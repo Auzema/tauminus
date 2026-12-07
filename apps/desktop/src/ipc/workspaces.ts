@@ -17,7 +17,7 @@ import {
   type SplitDirectionSpec,
   type TransportSpec,
   type UnavailableReasonSpec,
-  type WorkspaceSpec,
+  type WorkspaceSpec_Deserialize as WorkspaceSpec,
   commands,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";

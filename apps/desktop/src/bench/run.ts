@@ -11,7 +11,7 @@
  *
  * 0. 10 s with the UI hidden, then 10 s with nothing to parse: the
  *    display's own frame pace, and the app's cost on top of it;
- * 1. `flood text 500` in one pane, about 500 MiB of 120-column lines;
+ * 1. `flood text 500` in one pane with and without the design-system spinner;
  * 2. `flood yes 60` in three panes at once, three rounds 30 s apart, so the
  *    memory samples show whether the webview keeps growing run after run.
  *
@@ -23,6 +23,9 @@
  * outside, by the CI script, against the time stamps in the report.
  */
 
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { Spinner } from "@/design/Button.tsx";
 import type { AppShell } from "@/app/shell.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
@@ -54,6 +57,12 @@ function tail(controller: TerminalController, rows = 6): string {
   return lines.join("\n");
 }
 
+function isVisible(element: Element | null): boolean {
+  if (!element) return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility === "visible";
+}
+
 async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean> {
   const until = performance.now() + timeoutMs;
   while (performance.now() < until) {
@@ -69,8 +78,11 @@ async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean
  * erases it with a backspace, which every shell takes; cmd.exe has no
  * Ctrl+U to clear a line.
  */
-function probe(controller: TerminalController): Promise<number> {
-  const { terminal } = controller;
+export function probe(terminal: TerminalController["terminal"]): Promise<number> {
+  const buffer = terminal.buffer.active;
+  const wrap = buffer.cursorX >= terminal.cols;
+  const x = wrap ? 0 : buffer.cursorX;
+  const y = buffer.baseY + buffer.cursorY + Number(wrap);
   return new Promise((resolve) => {
     const started = performance.now();
     let parsed = false;
@@ -82,12 +94,17 @@ function probe(controller: TerminalController): Promise<number> {
       resolve(value);
     };
     const written = terminal.onWriteParsed(() => {
-      parsed = true;
+      parsed =
+        buffer.getLine(y)?.getCell(x)?.getChars() === "x" &&
+        buffer.baseY + buffer.cursorY === y &&
+        buffer.cursorX === x + 1;
     });
-    const rendered = terminal.onRender(() => {
-      if (parsed) finish(performance.now() - started);
+    const rendered = terminal.onRender(({ start, end }) => {
+      const row = y - buffer.viewportY;
+      if (parsed && start <= row && row <= end) finish(performance.now() - started);
     });
-    const timer = setTimeout(() => finish(Number.NaN), 2000);
+    // A missed echo still counts against the latency budget.
+    const timer = setTimeout(() => finish(performance.now() - started), 2000);
     terminal.input("x");
   });
 }
@@ -101,30 +118,34 @@ function note(controller: TerminalController, text: string): void {
   type(controller, `xtask flood note ${toHex(`${new Date().toISOString()} ${text}`)}`);
 }
 
-async function scenario(
+export async function scenario(
   name: string,
-  quiet: TerminalController,
-  watched: TerminalController,
+  quiet: TerminalController | undefined,
+  watched: TerminalController | undefined,
   start: () => void,
   done: () => boolean,
   timeoutMs: number,
 ): Promise<ScenarioResult> {
   const counter = new FrameCounter();
-  let running = true;
-  const frame = (at: number) => {
-    if (!running) return;
-    counter.tick(at);
+  let workFinished = Number.POSITIVE_INFINITY;
+  const firstFrame = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+  counter.tick(firstFrame);
+  const finalFrame = new Promise<number>((resolve) => {
+    const frame = (at: number) => {
+      counter.tick(at);
+      if (at >= workFinished) resolve(at);
+      else requestAnimationFrame(frame);
+    };
     requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
-  const startedAt = epoch();
+  });
+  const startedAt = performance.timeOrigin + firstFrame;
   start();
   const latencies: number[] = [];
   const until = performance.now() + timeoutMs;
   let completed = false;
   let nextNote = performance.now() + 60_000;
   while (performance.now() < until) {
-    if (performance.now() > nextNote) {
+    if (quiet && watched && performance.now() > nextNote) {
       nextNote += 60_000;
       const last = tail(watched, 1).slice(0, 60);
       note(
@@ -133,7 +154,7 @@ async function scenario(
       );
     }
     // oxlint-disable-next-line no-await-in-loop -- one probe at a time, 250 ms apart
-    latencies.push(await probe(quiet));
+    if (quiet) latencies.push(await probe(quiet.terminal));
     if (done()) {
       completed = true;
       break;
@@ -141,11 +162,13 @@ async function scenario(
     // oxlint-disable-next-line no-await-in-loop -- paces the probes
     await sleep(250);
   }
-  running = false;
+  // A frame already queued before completion can carry an earlier timestamp.
+  workFinished = performance.now();
+  const lastFrame = await finalFrame;
   return {
     name,
     startedAt,
-    endedAt: epoch(),
+    endedAt: performance.timeOrigin + lastFrame,
     frames: counter.frames,
     droppedShare: counter.droppedShare,
     maxGapMs: counter.maxGapMs,
@@ -155,21 +178,52 @@ async function scenario(
 }
 
 export async function runBenchmark(shell: AppShell): Promise<void> {
+  shell.closeStart(false);
+  shell.setSidebarForm("tree");
+  shell.agentSessions?.setCollapsed(false);
   const workspace = shell.workspace;
+  if (!workspace.activeTab) {
+    const opened = await shell.newLocalTerminal();
+    if (!opened.ok) throw new Error(opened.reason);
+  }
   const first = (): TerminalController | undefined => {
     const tab = workspace.activeTab;
     return tab ? workspace.terminal(tab.focused) : undefined;
   };
   let firstOutputAt = Number.NaN;
   await waitFor(() => first() !== undefined, 10_000);
-  const firstPane = first()!;
+  const firstPane = first();
+  if (!firstPane || firstPane.spec.kind !== "local")
+    throw new Error("The benchmark needs a local shell");
   const stamp = firstPane.terminal.onWriteParsed(() => {
     firstOutputAt = epoch();
     stamp.dispose();
   });
-  await waitFor(() => !Number.isNaN(firstOutputAt), 30_000);
+  if (tail(firstPane).trim() !== "") {
+    stamp.dispose();
+    firstOutputAt = epoch();
+  } else if (!(await waitFor(() => Number.isFinite(firstOutputAt), 30_000))) {
+    throw new Error("The first terminal produced no output");
+  }
   await sleep(2000);
   note(firstPane, `first output; visibility ${document.visibilityState}`);
+  if (
+    !(await waitFor(
+      () =>
+        [
+          'aside[aria-label="Hosts"]',
+          'section[aria-label="Agents"] button[aria-expanded="true"]',
+          'section[aria-label="Project Inspector"]',
+        ].every((selector) => isVisible(document.querySelector(selector))),
+      5000,
+    ))
+  ) {
+    note(
+      firstPane,
+      "Full shell unavailable: Hosts, expanded Agents and docked Inspector must be visible",
+    );
+    throw new Error("Full shell unavailable");
+  }
   // Idle time for the CI script's memory sample.
   await sleep(30_000);
   const idleUntil = epoch();
@@ -180,13 +234,20 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
   workspace.focusPane(paneIds(tab.root)[0]!);
   shell.commands.run("pane.splitDown");
   const ids = paneIds(workspace.activeTab!.root);
+  if (ids.length !== 4) {
+    note(firstPane, "The benchmark needs four terminal panes");
+    throw new Error("The benchmark needs four terminal panes");
+  }
   const panes = ids.map((id) => workspace.terminal(id)!);
   const quiet = panes.at(-1)!;
   const floods = panes.slice(0, 3);
   // Keys go to the quiet pane, so that is where a user's focus would be.
   workspace.focusPane(ids.at(-1)!);
   // Every shell prints its prompt before anything is typed.
-  await waitFor(() => panes.every((pane) => tail(pane).trim() !== ""), 30_000);
+  if (!(await waitFor(() => panes.every((pane) => tail(pane).trim() !== ""), 30_000))) {
+    note(firstPane, "A terminal did not produce its initial prompt");
+    throw new Error("The benchmark needs four ready terminals");
+  }
   await sleep(3000);
   note(
     quiet,
@@ -206,8 +267,8 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
   results.push(
     await scenario(
       "blank page for 10 s",
-      quiet,
-      floods[0]!,
+      undefined,
+      floods[0],
       () => {},
       () => performance.now() > blankUntil,
       12_000,
@@ -227,15 +288,18 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
   const idleUntilAt = performance.now() + 10_000;
   results.push(
     await scenario(
-      "idle for 10 s",
-      quiet,
-      floods[0]!,
+      "full shell idle for 10 s",
+      undefined,
+      floods[0],
       () => {},
       () => performance.now() > idleUntilAt,
       12_000,
     ),
   );
-  const doneIn = (pane: TerminalController) => /flood-done/.test(tail(pane));
+  const finished = (pane: TerminalController, marker: string) =>
+    tail(pane)
+      .split("\n")
+      .some((line) => line.trim().startsWith(`flood-done ${marker} `));
   for (const counter of counters) counter.dispose();
   note(quiet, `idle redraws per pane: ${JSON.stringify(counts)}`);
   await sleep(1000);
@@ -243,29 +307,50 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
     await scenario(
       "text 500 MiB in one pane",
       quiet,
-      floods[0]!,
-      () => type(floods[0]!, "xtask flood text 500"),
-      () => doneIn(floods[0]!),
+      floods[0],
+      () => type(floods[0]!, "xtask flood text 500 plain"),
+      () => finished(floods[0]!, "plain"),
       900_000,
     ),
   );
-  const textSeconds = /flood-done ([\d.]+)/.exec(tail(floods[0]!))?.[1];
+  const textSeconds = /flood-done plain ([\d.]+)/.exec(tail(floods[0]!))?.[1];
   note(quiet, `text done: ${JSON.stringify(results.at(-1))}`);
   await sleep(30_000);
+  const host = document.createElement("div");
+  document.querySelector('section[aria-label="Project Inspector"]')!.prepend(host);
+  const spinner = createRoot(host);
+  spinner.render(createElement(Spinner));
+  try {
+    if (!(await waitFor(() => isVisible(host.querySelector(".tm-spinner-arc")), 3000))) {
+      throw new Error("The busy spinner did not render beside the terminal");
+    }
+    results.push(
+      await scenario(
+        "text 500 MiB with busy spinner",
+        quiet,
+        floods[0],
+        () => type(floods[0]!, "xtask flood text 500 spinner"),
+        () => finished(floods[0]!, "spinner"),
+        900_000,
+      ),
+    );
+  } finally {
+    spinner.unmount();
+    host.remove();
+  }
+  await sleep(30_000);
   for (const round of [1, 2, 3]) {
-    // The last round's flood-done lines scroll away once `yes` starts; only
-    // look for new ones after that.
-    const started = performance.now();
+    const marker = `round${round}`;
     results.push(
       // oxlint-disable-next-line no-await-in-loop -- rounds run one after the other
       await scenario(
         `yes for 60 s in three panes, round ${round}`,
         quiet,
-        floods[0]!,
+        floods[0],
         () => {
-          for (const pane of floods) type(pane, "xtask flood yes 60");
+          for (const pane of floods) type(pane, `xtask flood yes 60 ${marker}`);
         },
-        () => performance.now() - started > 2000 && floods.every(doneIn),
+        () => floods.every((pane) => finished(pane, marker)),
         120_000,
       ),
     );

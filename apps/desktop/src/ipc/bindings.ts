@@ -4003,6 +4003,7 @@ export type TransferView = {
 	/**  Where the bytes come from, and where they go. */
 	source: string,
 	destination: string,
+	publicationPending: boolean,
 	/**
 	 *  The ids of the saved hosts it reaches: its own and, for a host-to-host
 	 *  copy, the source's.

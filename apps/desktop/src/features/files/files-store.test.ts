@@ -16,6 +16,85 @@ async function opened(): Promise<FilesStore> {
 }
 
 describe("FilesStore", () => {
+  it("keeps an unseen completion for the queue at zero history and delivers changed snapshots once", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ historyKeep: 0, steps: 2, tickMs: 25 });
+      const queue = new FilesStore(client, "", () => {});
+      const stop = queue.watchQueue(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const session = await client.open("db", async () => ({
+        kind: "trustHostKey",
+        remember: false,
+      }));
+      const id = await client.upload(session.id, "/home/me/notes.txt", "/home/ops", false);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(queue.getSnapshot().transfers.map((row) => row.status.kind)).toEqual(["completed"]);
+      const unchanged = queue.getSnapshot().transfers;
+      await queue.refreshQueue();
+      expect(queue.getSnapshot().transfers).toBe(unchanged);
+      expect((await client.transfers()).map((row) => row.id)).toEqual([id]);
+      const hide = queue.watchQueue(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await client.transfers()).toEqual([]);
+      hide();
+      stop();
+      await client.close(session.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("coalesces progress within 100 ms per job and publishes a failure immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ tickMs: 30000 });
+      const session = await client.open("db", async () => ({ kind: "cancel" }));
+      const id = await client.upload(session.id, "/home/me/notes.txt", "/home/ops", false);
+      const [initial] = await client.transfers();
+      if (!initial) throw new Error("Upload was not queued");
+      let current: TransferView = { ...initial, status: { kind: "transferring" }, done: 1 };
+      vi.spyOn(client, "transfers").mockImplementation(async () => [current]);
+      const queue = new FilesStore(client, "", () => {});
+      const stop = queue.watchQueue(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const first = queue.getSnapshot().transfers[0];
+      current = { ...current, done: 2, revision: current.revision + 1 };
+      await vi.advanceTimersByTimeAsync(99);
+      await queue.refreshQueue();
+      expect(queue.getSnapshot().transfers[0]).toBe(first);
+      await vi.advanceTimersByTimeAsync(1);
+      await queue.refreshQueue();
+      expect(queue.getSnapshot().transfers[0]?.done).toBe(2);
+      current = {
+        ...current,
+        status: { kind: "failed", reason: "host disconnected" },
+        revision: current.revision + 1,
+      };
+      await queue.refreshQueue();
+      expect(queue.getSnapshot().transfers[0]?.status).toEqual(current.status);
+      stop();
+      await client.cancel(id);
+      await client.close(session.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("reports a failed queue read and recovers when the status bar reads again", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles();
+      vi.spyOn(client, "transfers").mockRejectedValueOnce(new Error("service unavailable"));
+      const queue = new FilesStore(client, "", () => {});
+      const stop = queue.watchQueue(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queue.getSnapshot().queueRead).toEqual({ error: "service unavailable" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(queue.getSnapshot().queueRead).toBe("ready");
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("keeps the remote session usable when this computer has no home folder", async () => {
     const client = fakeFiles();
     vi.spyOn(client, "localHome").mockRejectedValue(new Error("no home folder"));
@@ -420,6 +499,7 @@ describe("the queue from the store", () => {
     vi.useFakeTimers();
     try {
       const store = await queued({ steps: 4, historyKeep: 0 });
+      store.watchQueue(true);
       // The transfer finishes between two reads; the next read delivers it.
       await vi.advanceTimersByTimeAsync(1200);
       expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
@@ -427,7 +507,6 @@ describe("the queue from the store", () => {
       expect(kinds(store)).toEqual(["completed"]);
       // The setting applies from the next read on.
       await vi.advanceTimersByTimeAsync(3000);
-      await store.clearHistory();
       expect(store.getSnapshot().transfers).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -440,6 +519,7 @@ describe("the queue from the store", () => {
       const client = fakeFiles({ failOnce: ["app.log"], historyKeep: 0 });
       const store = new FilesStore(client, "db", () => {});
       await store.open();
+      store.watchQueue(true);
       store.select("remote", "app.log");
       await store.download();
       await vi.advanceTimersByTimeAsync(1500);
@@ -487,13 +567,14 @@ describe("the queue from the store", () => {
       };
       const first = new FilesStore(client, "db", () => {});
       await first.open();
+      const hide = first.watchQueue(true);
       first.select("remote", "app.log");
       await first.download();
       // The transfer completes. The next poll is held while the view closes.
       hold = true;
       await vi.advanceTimersByTimeAsync(1100);
       expect(release).toBeDefined();
-      first.close();
+      hide();
       hold = false;
       release?.();
       await vi.advanceTimersByTimeAsync(100);
@@ -501,6 +582,7 @@ describe("the queue from the store", () => {
       // A reopened view reads the same row and refreshes the destination.
       const second = new FilesStore(client, "db", () => {});
       await second.open();
+      second.watchQueue(true);
       await vi.advanceTimersByTimeAsync(100);
       expect(kinds(second)).toEqual(["completed"]);
       expect(second.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
@@ -530,6 +612,7 @@ describe("the queue from the store", () => {
       };
       store = new FilesStore(client, "db", () => {});
       await store.open();
+      store.watchQueue(true);
       store.select("remote", "app.log");
       await store.download();
       await vi.advanceTimersByTimeAsync(5000);
@@ -565,6 +648,7 @@ describe("the queue from the store", () => {
       };
       store = new FilesStore(client, "db", () => {});
       await store.open();
+      store.watchQueue(true);
       store.select("remote", "app.log");
       await store.download();
       await vi.advanceTimersByTimeAsync(200);
@@ -620,6 +704,7 @@ describe("the queue from the store", () => {
     vi.useFakeTimers();
     try {
       const store = await queued({ failAlways: ["app.log"], steps: 4 });
+      store.watchQueue(true);
       await vi.advanceTimersByTimeAsync(1500);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
       expect(kinds(store)).toEqual(["failed"]);
@@ -669,6 +754,7 @@ describe("the queue from the store", () => {
       };
       const store = new FilesStore(client, "db", () => {});
       await store.open();
+      store.watchQueue(true);
       store.select("remote", "app.log");
       await store.download();
       await vi.advanceTimersByTimeAsync(1500);

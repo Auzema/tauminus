@@ -13,6 +13,9 @@ name: Bench
 
 on:
   workflow_dispatch:
+  # An opt-in bench branch also runs on a fork before the workflow is indexed for dispatch.
+  push:
+    branches: ["bench/**"]
   # Also when the benchmark itself changes, so a change to it is seen to run.
   pull_request:
     paths:
@@ -48,6 +51,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Test budget gates
+        run: python ci/bench_summary_test.py
 
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
@@ -94,21 +100,25 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c '
             bash ci/bench.sh target/release/tauminus-desktop target/release bench-out &&
             bash ci/idle.sh tauminus Tauminus bench-out target/release/tauminus-desktop'
-          cat bench-out/summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run the benchmark (macOS)
         if: runner.os == 'macOS'
         run: |
           bash ci/bench.sh target/release/tauminus-desktop target/release bench-out
           bash ci/idle.sh tauminus Tauminus bench-out target/release/tauminus-desktop
-          cat bench-out/summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run the benchmark (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           pwsh ci/bench.ps1 target/release/tauminus-desktop.exe target/release bench-out
-          Get-Content bench-out/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          exit $LASTEXITCODE
+
+      - name: Publish measured budgets
+        if: always()
+        shell: bash
+        run: |
+          if test -f bench-out/summary.md; then cat bench-out/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Keep the results
         if: always()

@@ -101,8 +101,9 @@ pub struct TransferState {
     pub name: String,
     /// Where the bytes come from: a path on this machine or on the host.
     pub source: String,
-    /// Where they go.
+    /// Destination after all enclosing directories are published.
     pub destination: String,
+    pub publication_pending: bool,
     /// The saved hosts it reaches: its own and, for a host-to-host copy, the
     /// source's. None for a project download that stays on this machine.
     pub hosts: Vec<HostId>,
@@ -331,6 +332,8 @@ struct Item {
     name: String,
     source: String,
     destination: String,
+    /// The outermost enclosing staged directory that has yet to publish.
+    publication: Option<u64>,
     target: QueuedTarget,
     progress_tx: watch::Sender<TransferProgress>,
     progress: watch::Receiver<TransferProgress>,
@@ -394,6 +397,8 @@ struct State {
     items: HashMap<u64, Item>,
     /// None while the tree is enumerated, then descendants still able to write.
     directories: HashMap<u64, Option<Vec<u64>>>,
+    /// A detail view saw the child before its outer directory published or was abandoned.
+    staged_acks: HashMap<u64, (u64, u64)>,
     limits: TransferLimits,
     /// Files a transfer is writing: local paths, and `host/remote path` on
     /// a server, so two never share a partial copy or race to rename.
@@ -1107,6 +1112,7 @@ impl Files {
         let gone = state.machine.clear_history_except(&held);
         for id in &gone {
             state.items.remove(id);
+            state.staged_acks.remove(id);
         }
         let count = gone.len();
         drop(state);
@@ -1137,6 +1143,7 @@ impl Files {
                     name: item.name.clone(),
                     source: item.source.clone(),
                     destination: item.destination.clone(),
+                    publication_pending: item.publication.is_some(),
                     hosts: item.hosts.clone(),
                     progress,
                     status: shown.status,
@@ -1174,13 +1181,22 @@ impl Files {
     /// the oldest going first.
     pub fn acknowledge(&self, acks: &[(u64, u64)]) {
         let mut state = self.inner.lock();
-        let acks: Vec<(u64, u64)> = acks
-            .iter()
-            .take(2 * MAX_QUEUED)
-            .filter(|(id, _)| !state.cleaning.contains(id))
-            .copied()
-            .collect();
-        state.machine.acknowledge(&acks);
+        for &(id, revision) in acks.iter().take(2 * MAX_QUEUED) {
+            if state.cleaning.contains(&id) {
+                continue;
+            }
+            if let Some(owner) = state.items.get(&id).and_then(|item| item.publication)
+                && state.machine.status(id) == Some(TransferStatus::Completed)
+            {
+                // A newer publication revision will need its own acknowledgement. If the
+                // owner is cancelled instead, this still describes the unpublished child.
+                if state.machine.revision(id) == Some(revision) {
+                    state.staged_acks.insert(id, (owner, revision));
+                }
+            } else {
+                state.machine.acknowledge(&[(id, revision)]);
+            }
+        }
         prune(&mut state);
     }
 
@@ -1261,6 +1277,8 @@ impl Files {
             // A new transfer of the file resumes or replaces what a
             // cancelled one could not remove.
             supersede(&mut state, &key, id);
+            let (destination, publication) =
+                published_destination(&state, session, direction, &target, destination);
             state.items.insert(
                 id,
                 Item {
@@ -1271,6 +1289,7 @@ impl Files {
                     name,
                     source,
                     destination,
+                    publication,
                     target,
                     progress_tx,
                     progress,
@@ -1288,6 +1307,49 @@ impl Files {
         };
         pump(&self.inner);
         Ok(id)
+    }
+}
+
+/// Resolve a private directory receipt to the path and publication its descendants share.
+fn published_destination(
+    state: &State,
+    session: u64,
+    direction: Direction,
+    target: &QueuedTarget,
+    destination: String,
+) -> (String, Option<u64>) {
+    let local = session == 0 || direction == Direction::Download;
+    let path = match target.remote().map(|remote| &remote.job) {
+        Some(TransferJob::Copy(job)) => job.to.as_str(),
+        _ => destination.as_str(),
+    };
+    // The most specific receipt already carries its outermost publication and final path.
+    let parent = state
+        .directories
+        .keys()
+        .filter_map(|id| {
+            let dir = state.items.get(id)?;
+            if (local && dir.session != 0) || (!local && dir.session != session) {
+                return None;
+            }
+            let QueuedTarget::Directory(Some(handle)) = &dir.target else {
+                return None;
+            };
+            let work = handle.unpublished()?;
+            let suffix = path.strip_prefix(work)?;
+            if !(suffix.starts_with('/') || (local && cfg!(windows) && suffix.starts_with('\\'))) {
+                return None;
+            }
+            Some((work.len(), dir, *id, suffix))
+        })
+        .max_by_key(|(length, ..)| *length);
+    if let Some((_, dir, id, suffix)) = parent {
+        (
+            format!("{}{suffix}", dir.destination),
+            Some(dir.publication.unwrap_or(id)),
+        )
+    } else {
+        (destination, None)
     }
 }
 
@@ -1442,11 +1504,29 @@ fn prune(state: &mut State) {
         machine,
         cleaning,
         items,
+        staged_acks,
         ..
     } = state;
+    staged_acks.retain(|id, (owner, revision)| {
+        if !items
+            .get(id)
+            .is_some_and(|item| item.publication == Some(*owner))
+        {
+            return false;
+        }
+        if matches!(
+            machine.status(*owner),
+            None | Some(TransferStatus::Cancelled)
+        ) {
+            machine.acknowledge(&[(*id, *revision)]);
+            return false;
+        }
+        true
+    });
     held.extend(cleaning.iter().copied());
     for id in machine.prune_history(keep, &held) {
         items.remove(&id);
+        staged_acks.remove(&id);
     }
 }
 
@@ -1955,6 +2035,15 @@ fn start_directory_publication(
                 Err(e) => TransferOutcome::Failed(e.to_string()),
             };
             let status = state.machine.finish(id, outcome);
+            if status == Ok(TransferStatus::Completed) {
+                let State { items, machine, .. } = &mut *state;
+                for (child, item) in items {
+                    if item.publication == Some(id) {
+                        item.publication = None;
+                        machine.touch(*child);
+                    }
+                }
+            }
             let mut cleanup = None;
             if let Some(item) = state.items.get_mut(&id) {
                 item.stop = None;

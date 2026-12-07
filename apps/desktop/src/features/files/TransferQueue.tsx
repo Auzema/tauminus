@@ -1,81 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { memo, useCallback } from "react";
+import { memo, useId } from "react";
 import type { TransferView } from "@/ipc/index.ts";
-import type { FilesStore } from "./files-store.ts";
+import type { FilesState, FilesStore } from "./files-store.ts";
 import {
   type TransferAction,
   actionsFor,
   isActive,
   isFinished,
+  queueSummary,
+  sizeText,
   statusText,
+  transferDestination,
 } from "./transfer-text.ts";
-const BUTTON = "btn btn-sm text-xs";
-
-export function Transfers({
-  transfers,
-  store,
-}: {
-  transfers: readonly TransferView[];
-  store: FilesStore;
-}) {
-  const act = useCallback(
-    (id: number, action: TransferAction) => {
-      if (action === "pause") void store.pause(id);
-      else if (action === "resume") void store.resume(id);
-      else if (action === "retry") void store.retry(id);
-      else void store.cancel(id);
-    },
-    [store],
-  );
-  if (transfers.length === 0) return null;
-  const active = transfers.filter((t) => isActive(t.status.kind) || t.status.kind === "paused");
-  const finished = transfers.filter((t) => isFinished(t.status.kind));
-  return (
-    <section aria-label="Transfer queue" className="border-t border-current/10 px-4 py-2">
-      <div className="mb-1 flex items-center gap-2 text-xs">
-        <span className="flex-1 opacity-70">
-          {active.length} in the queue, {finished.length} finished
-        </span>
-        {active.length > 1 && (
-          <button
-            type="button"
-            className={BUTTON}
-            onClick={() => void store.cancelGroup(active.map((t) => t.id))}
-          >
-            Cancel all
-          </button>
-        )}
-        {finished.length > 0 && (
-          <button
-            type="button"
-            className={BUTTON}
-            title="Removes the rows. Transferred files stay where they are."
-            onClick={() => void store.clearHistory()}
-          >
-            Clear history
-          </button>
-        )}
-      </div>
-      <ul aria-label="Transfers" className="max-h-40 overflow-y-auto">
-        {transfers.map((t) => (
-          <TransferRow
-            key={t.id}
-            id={t.id}
-            name={t.name}
-            route={`${t.source} to ${t.destination}`}
-            download={t.direction === "download"}
-            share={t.total ? Math.round(((t.done ?? 0) / t.total) * 100) : 100}
-            text={statusText(t)}
-            actions={actionsFor(t).join(" ")}
-            onAct={act}
-          />
-        ))}
-      </ul>
-    </section>
-  );
-}
 
 const LABELS: Record<TransferAction, string> = {
   pause: "Pause",
@@ -84,51 +22,149 @@ const LABELS: Record<TransferAction, string> = {
   cancel: "Cancel",
 };
 
-// Each tick makes new objects for every transfer; rows get plain values so
-// only those that moved draw again.
-const TransferRow = memo(function TransferRow({
-  id,
-  name,
-  route,
-  download,
-  share,
-  text,
-  actions,
-  onAct,
+export function Transfers({
+  transfers,
+  queueRead,
+  store,
+  expanded,
+  toggle,
+  reveal,
+  hostNames,
 }: {
-  id: number;
-  name: string;
-  route: string;
-  download: boolean;
-  share: number;
-  text: string;
-  actions: string;
-  onAct: (id: number, action: TransferAction) => void;
+  transfers: readonly TransferView[];
+  queueRead: FilesState["queueRead"];
+  store: FilesStore;
+  expanded: boolean;
+  toggle: () => void;
+  reveal: (row: TransferView) => void;
+  hostNames: ReadonlyMap<string, string>;
 }) {
+  const listId = useId();
+  const summary = queueSummary(transfers);
+  const cancellable = transfers.filter(
+    (row) => isActive(row.status.kind) || row.status.kind === "paused",
+  );
   return (
-    <li className="flex items-center gap-3 py-0.5 text-xs">
-      <span className="w-4 opacity-60">{download ? "↓" : "↑"}</span>
-      <span className="w-48 truncate" title={route}>
-        {name}
-      </span>
-      <progress max={100} value={share} className="h-1.5 w-40" aria-label={`${name} progress`} />
-      <span className="min-w-0 flex-1 truncate opacity-80" title={text}>
-        {text}
-      </span>
-      {actions
-        .split(" ")
-        .filter((a): a is TransferAction => a in LABELS)
-        .map((action) => (
+    <section aria-label="Transfer queue" className="transfer-queue">
+      <button
+        type="button"
+        className="transfer-summary"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={toggle}
+      >
+        <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+        <strong>Transfers</strong>
+        <span>
+          {queueRead === "ready"
+            ? summary.text
+            : queueRead === "loading"
+              ? "Reading transfers…"
+              : "Transfer status unavailable"}
+        </span>
+        {queueRead === "ready" && summary.failed > 0 && (
+          <span className="transfer-failed">{summary.failed} failed</span>
+        )}
+      </button>
+      <div id={listId} hidden={!expanded}>
+        {typeof queueRead === "object" && <p role="alert">{queueRead.error}</p>}
+        {cancellable.length > 1 && (
           <button
-            key={action}
+            className="btn"
             type="button"
-            className={BUTTON}
-            aria-label={`${LABELS[action]} ${name}`}
-            onClick={() => onAct(id, action)}
+            onClick={() => void store.cancelGroup(cancellable.map((t) => t.id))}
           >
-            {LABELS[action]}
+            Cancel all
           </button>
-        ))}
+        )}
+        {transfers.some((row) => isFinished(row.status.kind)) && (
+          <button
+            className="btn"
+            type="button"
+            title="Remove finished rows. Transferred files stay in their destination."
+            onClick={() => void store.clearHistory()}
+          >
+            Clear history
+          </button>
+        )}
+        <ul aria-label="Transfers">
+          {expanded &&
+            transfers.map((row) => (
+              <TransferRow
+                key={row.id}
+                row={row}
+                store={store}
+                reveal={reveal}
+                hostNames={hostNames}
+              />
+            ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+const TransferRow = memo(function TransferRow({
+  row,
+  store,
+  reveal,
+  hostNames,
+}: {
+  row: TransferView;
+  store: FilesStore;
+  reveal: (row: TransferView) => void;
+  hostNames: ReadonlyMap<string, string>;
+}) {
+  const dest = transferDestination(row);
+  const hostName = (id: string) => hostNames.get(id) ?? (id || "This computer");
+  const srcHost = row.direction === "download" ? row.hosts[0] : undefined;
+  const source = srcHost ? hostName(srcHost) + ": " + row.source : row.source;
+  const route = `${source} → ${hostName(dest.host)}: ${dest.path}`;
+  return (
+    <li>
+      <strong>{row.name}</strong>
+      <span className="transfer-route" title={route}>
+        {route}
+      </span>
+      <span>{row.total === null ? "Size unknown" : sizeText(row.total)}</span>
+      <progress
+        aria-label={row.name + " progress"}
+        max={row.total || 1}
+        value={
+          row.status.kind === "completed"
+            ? row.total || 1
+            : row.total && row.done !== null
+              ? row.done
+              : undefined
+        }
+      />
+      <span className={row.status.kind === "failed" ? "transfer-failed" : undefined}>
+        {row.status.kind === "transferring" && row.total && !row.note && !row.stopping
+          ? "Transferring · "
+          : ""}
+        {statusText(row)}
+      </span>
+      {actionsFor(row).map((action) => (
+        <button
+          type="button"
+          className="btn"
+          key={action}
+          aria-label={LABELS[action] + " " + row.name}
+          onClick={() => void store[action](row.id)}
+        >
+          {LABELS[action]}
+        </button>
+      ))}
+      {row.status.kind === "completed" && !row.publicationPending && (
+        <button
+          type="button"
+          className="btn"
+          aria-label={"Reveal " + row.name + " in destination"}
+          onClick={() => reveal(row)}
+        >
+          Reveal in destination
+        </button>
+      )}
     </li>
   );
 });

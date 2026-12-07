@@ -28,14 +28,28 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
-        [mode, size] if mode == "text" => text(size.parse().context("MiB must be a number")?),
-        [mode, seconds] if mode == "yes" => yes(Duration::from_secs(
-            seconds.parse().context("seconds must be a number")?,
-        )),
+        [mode, amount, marker @ ..] if (mode == "text" || mode == "yes") && marker.len() <= 1 => {
+            let amount = amount
+                .parse()
+                .context("flood size or duration must be a number")?;
+            let marker = marker.first().map(String::as_str);
+            if !marker
+                .is_none_or(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            {
+                bail!("the flood marker must be alphanumeric");
+            }
+            if mode == "text" {
+                text(amount, marker)
+            } else {
+                yes(Duration::from_secs(amount), marker)
+            }
+        }
         [mode, hex] if mode == "report" => report(hex),
         [mode, hex] if mode == "note" => note(hex),
         _ => {
-            bail!("usage: cargo xtask flood text <MiB> | yes <seconds> | report <hex> | note <hex>")
+            bail!(
+                "usage: cargo xtask flood text <MiB> [marker] | yes <seconds> [marker] | report <hex> | note <hex>"
+            )
         }
     }
 }
@@ -49,7 +63,7 @@ fn line(n: usize, out: &mut [u8; LINE + 1]) {
     out[LINE] = b'\n';
 }
 
-fn text(mebibytes: u64) -> Result<()> {
+fn text(mebibytes: u64, marker: Option<&str>) -> Result<()> {
     let total = mebibytes * 1024 * 1024;
     let started = Instant::now();
     let stdout = io::stdout();
@@ -63,12 +77,16 @@ fn text(mebibytes: u64) -> Result<()> {
         written += buffer.len() as u64;
         n += 1;
     }
-    writeln!(out, "flood-done {:.3}", started.elapsed().as_secs_f64())?;
+    let elapsed = started.elapsed().as_secs_f64();
+    match marker {
+        Some(id) => writeln!(out, "flood-done {id} {elapsed:.3}")?,
+        None => writeln!(out, "flood-done {elapsed:.3}")?,
+    }
     out.flush()?;
     Ok(())
 }
 
-fn yes(duration: Duration) -> Result<()> {
+fn yes(duration: Duration, marker: Option<&str>) -> Result<()> {
     let started = Instant::now();
     let stdout = io::stdout();
     let mut out = io::BufWriter::with_capacity(64 * 1024, stdout.lock());
@@ -76,7 +94,14 @@ fn yes(duration: Duration) -> Result<()> {
     while started.elapsed() < duration {
         out.write_all(&chunk)?;
     }
-    writeln!(out, "flood-done")?;
+    match marker {
+        Some(id) => writeln!(
+            out,
+            "flood-done {id} {:.3}",
+            started.elapsed().as_secs_f64()
+        )?,
+        None => writeln!(out, "flood-done")?,
+    }
     out.flush()?;
     Ok(())
 }
