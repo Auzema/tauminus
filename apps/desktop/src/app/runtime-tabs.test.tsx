@@ -15,7 +15,7 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
-import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import {
   fakeMigrationNotice,
@@ -331,6 +331,80 @@ describe("attaching a session by its key", () => {
 });
 
 describe("a session of many windows", () => {
+  it("resumes its owning agent after switching to a moved-in agent and a shell, saving, and relaunching", async () => {
+    fakeAgents.reset();
+    const hosts = fakeHosts();
+    const host = (await hosts.saveHost({ label: "Work", address: "reconnect.test" })).hosts[0]!;
+    const store = fakeWorkspace();
+    const start = async () => {
+      const app = new AppShell({
+        sessions: fakeSessions,
+        runtime: fakeRuntimeClient,
+        agentSessions: fakeAgents,
+        hosts,
+        vault: fakeVault(),
+        userAgent: "test",
+        storage: localStorage,
+        root: document.documentElement,
+        clipboard: undefined,
+      });
+      shells.push(app);
+      await app.hosts.load();
+      await app.restoreWorkspace(store);
+      const view = await render(<Root shell={app} />);
+      return { app, view };
+    };
+    const { app, view } = await start();
+    const key = { hostId: host.id, ...keyOf(host.id, "$2") };
+    app.attachRuntimeSession(host.id, key, witness("$2"));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const focused = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    const tabId = app.workspace.activeTab!.id;
+    await waitFor(() => expect(focused().tmuxPane).toBeDefined());
+    const own = { cli: "codex", id: "thread-original", hostId: host.id };
+    fakeAgents.restore(key, "codex", focused().tmuxPane);
+    fakeAgents.report(key, { conversation: own.id });
+    await waitFor(() => expect(focused().spec).toMatchObject({ conversation: own }));
+    await app.runtimeTabs.switchWindow(tabId, 3);
+    await waitFor(() => expect(focused().getStatus().kind).toBe("running"));
+    const moved = { ...key, runtimeId: "$8" };
+    fakeAgents.restore(moved, "codex", focused().tmuxPane);
+    fakeAgents.report(moved, { conversation: "thread-other" });
+    await waitFor(() =>
+      expect(
+        app.agentSessions!.backendRows().some((row) => row.conversation === "thread-other"),
+      ).toBe(true),
+    );
+    await store.close();
+    const saved = () => store.saved!.tabs.find((tab) => tab.id === tabId)!.tree;
+    expect(saved()).toMatchObject({ launch: { conversation: own } });
+    await app.runtimeTabs.switchWindow(tabId, 4);
+    await waitFor(() => expect(focused().getStatus().kind).toBe("running"));
+    await store.close();
+    expect(saved()).toMatchObject({
+      launch: { conversation: own, runtimeId: key.runtimeId, witness: witness("$2") },
+    });
+    await view.unmount();
+    app.dispose();
+    shells.splice(shells.indexOf(app), 1);
+    fakeAgents.reset();
+    fakeRuntimeControls.end(host.id, key.runtimeId);
+    const restored = await start();
+    const terminal = () =>
+      restored.app.workspace.terminal(restored.app.workspace.activeTab!.focused)!;
+    await waitFor(() => expect(terminal().getStatus()).toMatchObject({ code: "session_gone" }));
+    fakeAgents.restore(key, "codex");
+    fakeAgents.report(key, { conversation: "replacement" });
+    expect(fakeAgents.starts).toEqual([]);
+    await restored.view.getByRole("button", { name: "Resume conversation" }).click();
+    await waitFor(() => expect(fakeAgents.starts).toHaveLength(1));
+    expect(fakeAgents.starts[0]).toMatchObject({
+      cli: "codex",
+      args: ["resume", own.id],
+      hostId: host.id,
+    });
+  });
+
   it("shows a pane for each window to four, then one pane under a window bar", async () => {
     const { app, host } = await setup();
     app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
