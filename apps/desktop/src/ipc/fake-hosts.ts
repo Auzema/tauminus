@@ -327,9 +327,11 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const host = hosts.find((item) => item.id === hostId);
       if (!host) throw new Error("Saved host unavailable");
       const rules = [...host.forwards];
-      const ruleId = edit.kind === "save" ? edit.rule.id : edit.id;
-      if (edit.kind === "save" && !ruleId) {
-        rules.push({ ...edit.rule, id: crypto.randomUUID() });
+      const ruleId = edit.kind === "save" || edit.kind === "add" ? edit.rule.id : edit.id;
+      if (edit.kind === "add" || (edit.kind === "save" && !ruleId)) {
+        if (ruleId && rules.some((rule) => rule.id === ruleId))
+          throw new Error("Tunnel already exists");
+        rules.push({ ...edit.rule, id: ruleId || crypto.randomUUID() });
       } else {
         const index = rules.findIndex((rule) => rule.id === ruleId);
         const original = rules[index];

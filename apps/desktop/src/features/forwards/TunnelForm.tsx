@@ -7,6 +7,7 @@ import { newRow, ruleRow, rulesToSave, isKind, opensToNetwork } from "./rules.ts
 import { validPort } from "./tunnels.ts";
 
 export function TunnelForm({
+  initialProject,
   rule,
   projects,
   owner,
@@ -15,6 +16,7 @@ export function TunnelForm({
   onDirty,
 }: {
   rule: ForwardSpec | undefined;
+  initialProject?: string | undefined;
   projects: readonly ProjectView[];
   owner: string;
   save: (rule: ForwardSpec) => Promise<void>;
@@ -27,7 +29,7 @@ export function TunnelForm({
       ? (rule.toHost.includes(":") ? "[" + rule.toHost + "]" : rule.toHost) + ":" + rule.toPort
       : "",
   );
-  const [project, setProject] = useState(rule?.project ?? "");
+  const [project, setProject] = useState(rule?.project ?? initialProject ?? "");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const prefix = useId();

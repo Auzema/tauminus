@@ -278,6 +278,26 @@ impl PreflightLease {
             ));
         }
         if self.family == OsFamily::Windows {
+            // This exact read-only request uses only fixed words and a base64 payload:
+            // cmd.exe and PowerShell both pass them through literally. All other Windows
+            // requests still need a shell-specific quoting and dispatch implementation.
+            if sink.is_none()
+                && stop.is_none()
+                && dispatch.is_none()
+                && request == crate::listeners::request(OsFamily::Windows)
+            {
+                return run_exec_command(
+                    &self.channels,
+                    OpenClass::Passive,
+                    &self.connection,
+                    &request.argv.join(" "),
+                    &request,
+                    None,
+                    None,
+                )
+                .await
+                .map(|output| Sent::Ran(output, None));
+            }
             return Err(ExecError::Spawn(
                 "Windows SSH login shell is unsupported".into(),
             ));

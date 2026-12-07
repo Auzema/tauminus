@@ -199,7 +199,13 @@ interface ShellState {
    * form; `group` opens the group form, a group's id or `null` for a new one.
    */
   hostTools?:
-    | { host: string | null; edit: boolean; group?: string | null; section?: "Tunnels" }
+    | {
+        host: string | null;
+        edit: boolean;
+        group?: string | null;
+        section?: "Tunnels";
+        tunnelProject?: string;
+      }
     | undefined;
   workspaceAction?: WorkspaceAction | undefined;
   restorePath?: { project: ProjectView; pane: PaneId } | undefined;
@@ -3831,10 +3837,23 @@ export class AppShell {
     });
   }
 
-  openHostTools(id: string | null, edit = false, section?: "Tunnels"): void {
+  openHostTools(
+    id: string | null,
+    edit = false,
+    section?: "Tunnels",
+    tunnelProject?: string,
+  ): void {
     if (id !== null && !this.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) return;
     this.settings.controller.close();
-    this.#set({ ...this.#state, hostTools: { host: id, edit, ...(section && { section }) } });
+    this.#set({
+      ...this.#state,
+      hostTools: {
+        host: id,
+        edit,
+        ...(section && { section }),
+        ...(tunnelProject && { tunnelProject }),
+      },
+    });
   }
 
   /**

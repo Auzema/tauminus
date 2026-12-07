@@ -190,12 +190,14 @@ export function HostToolsDialog({
   initialEdit = false,
   initialGroup,
   initialSection = "Hosts",
+  tunnelProject,
   onClose,
 }: {
   shell: AppShell;
   initialHost: string | null;
   initialEdit?: boolean;
   initialSection?: "Hosts" | "Tunnels" | undefined;
+  tunnelProject?: string | undefined;
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
   onClose: () => void;
@@ -239,6 +241,7 @@ export function HostToolsDialog({
   const deleting = pendingDeletes.has(target);
   const [tag, setTag] = useState("");
   const [section, setSection] = useState<Section>(initialSection);
+  const [newTunnelProject, setNewTunnelProject] = useState(tunnelProject);
   const [message, setMessage] = useState("");
   const host = view.hosts.find((item) => item.id === target);
   const group = groupId === null ? undefined : view.groups.find((item) => item.id === groupId);
@@ -513,6 +516,7 @@ export function HostToolsDialog({
                 disabled={tunnelEditing && section !== item}
                 key={item}
                 onClick={() => {
+                  if (item !== section) setNewTunnelProject(undefined);
                   setSection(item);
                   setLevel("page");
                   if (compact) {
@@ -716,6 +720,7 @@ export function HostToolsDialog({
               {section === "Tunnels" &&
                 (shell.forwards ? (
                   <TunnelsPage
+                    initialProject={newTunnelProject}
                     key={target}
                     shell={shell}
                     store={shell.forwards}

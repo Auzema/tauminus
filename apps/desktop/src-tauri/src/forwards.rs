@@ -14,7 +14,7 @@ use tauminus_app::{
     StartError,
 };
 use tauminus_domain::{
-    Bind, BindAddress, Destination, Exposure, Forward, ForwardId, ForwardRule, HostId, HostName,
+    Bind, BindAddress, Destination, Exposure, Forward, ForwardHost, ForwardId, ForwardRule, HostId,
     Label, PortOwner, ProjectId, ServiceState,
 };
 use tauri::State;
@@ -133,7 +133,7 @@ pub(crate) fn parse_rule(
         let port = spec
             .to_port
             .ok_or_else(|| invalid("this rule needs a destination port"))?;
-        Destination::new(HostName::parse(host).map_err(invalid)?, port).map_err(invalid)
+        Destination::from_host(ForwardHost::parse(host).map_err(invalid)?, port).map_err(invalid)
     };
     let forward = match spec.kind {
         ForwardKindSpec::Local => Forward::Local { bind, to: to()? },

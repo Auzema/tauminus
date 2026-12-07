@@ -228,6 +228,7 @@
     "allow-settings-import-legacy",
     "allow-settings-settled",
     "allow-inspector-context",
+    "allow-inspector-scan-ports",
     "allow-inspector-mutate",
     "allow-inspector-write",
     "allow-inspector-read",

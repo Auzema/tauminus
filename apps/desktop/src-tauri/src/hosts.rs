@@ -879,6 +879,7 @@ fn reconcile_rules(forwards: &Forwards, id: &HostId, before: &Inventory, invento
 #[derive(Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ForwardEditSpec {
+    Add { rule: ForwardSpec },
     Save { rule: ForwardSpec },
     Port { id: String, port: u16 },
     Delete { id: String },
@@ -899,6 +900,9 @@ pub(crate) async fn host_edit_forward(
     let book = hosts.book()?;
     let id = HostId::parse(&id).map_err(invalid)?;
     let change = match edit {
+        ForwardEditSpec::Add { rule } => {
+            ForwardEdit::Add(parse_rule(rule, || book.new_forward_id().map_err(invalid))?)
+        }
         ForwardEditSpec::Save { rule } => {
             let new = rule.id.is_none();
             let rule = parse_rule(rule, || book.new_forward_id().map_err(invalid))?;

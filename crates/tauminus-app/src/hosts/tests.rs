@@ -776,6 +776,27 @@ fn pg_rule(id: &str) -> ForwardRule {
 }
 
 #[tokio::test]
+async fn adding_a_tunnel_with_an_existing_id_keeps_the_saved_rule() {
+    let (store, book) = book().await;
+    let mut host = sample(&book, "db");
+    let original = pg_rule("taken");
+    host.forwards = vec![original.clone()];
+    let id = host.id.clone();
+    book.edit(|inventory| inventory.put_host(host))
+        .await
+        .unwrap();
+    let mut incoming = original.clone();
+    incoming.auto_start = !original.auto_start;
+    assert!(
+        book.edit_forward(&id, ForwardEdit::Add(incoming))
+            .await
+            .is_err()
+    );
+    let reopened = HostBook::open(store as Arc<dyn HostStore>).await.unwrap();
+    assert_eq!(reopened.forward_rules(&id).await.unwrap(), vec![original]);
+}
+
+#[tokio::test]
 async fn overlapping_tunnel_deletions_are_both_persisted() {
     use tauminus_domain::ForwardId;
     let (store, book) = book().await;

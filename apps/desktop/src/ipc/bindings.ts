@@ -865,6 +865,8 @@ export const commands = {
 	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
 	/**  Resolves only effective connection metadata; never reads credentials or opens a link. */
 	inspectorContext: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_context", { projectId })),
+	/**  Lists TCP listeners owned by the current account after the user requests a scan. */
+	inspectorScanPorts: (projectId: string) => typedError<ListeningService[], CommandError>(__TAURI_INVOKE("inspector_scan_ports", { projectId })),
 	inspectorMutate: (projectId: string, scope: InspectorReadScope, action: InspectorAction) => typedError<number, CommandError>(__TAURI_INVOKE("inspector_mutate", { projectId, scope, action })),
 	/**
 	 *  Saves editor text over the connection and root the file was read from,
@@ -1514,7 +1516,7 @@ export type FolderView = {
  */
 export type ForgeView = "github" | "gitlab" | "bitbucket";
 
-export type ForwardEditSpec = { kind: "save"; rule: ForwardSpec } | { kind: "port"; id: string; port: number } | { kind: "delete"; id: string };
+export type ForwardEditSpec = { kind: "add"; rule: ForwardSpec } | { kind: "save"; rule: ForwardSpec } | { kind: "port"; id: string; port: number } | { kind: "delete"; id: string };
 
 /**  Why a rule is not running, or why its last Apply did not take. */
 export type ForwardFailure = {
@@ -2331,6 +2333,12 @@ observedMs?: number | null;
  *  version outside the supported range (ADR 0044). Absent otherwise.
  */
 herdrNeedsUpdate?: string | null }) & { attempt?: never; reason?: never; retryAtMs?: never; sinceMs?: never } | ({ kind: "stateUnavailable"; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "reconnecting"; attempt: number; retryAtMs: number | null }) & { herdrNeedsUpdate?: never; observedMs?: never; reason?: never; runtimes?: never; sinceMs?: never } | ({ kind: "needsAttention"; reason: string; retryAtMs: number | null }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "unreachable"; sinceMs: number | null; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never } | ({ kind: "disabled" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "removed" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never };
+
+export type ListeningService = {
+	address: string,
+	port: number,
+	process: string | null,
+};
 
 /**  A folder's entries and where it is, so the view can go up. */
 export type Listing = {

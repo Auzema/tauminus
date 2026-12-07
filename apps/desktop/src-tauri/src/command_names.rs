@@ -230,6 +230,7 @@ const COMMANDS: &[&str] = &[
     "settings_import_legacy",
     "settings_settled",
     "inspector_context",
+    "inspector_scan_ports",
     "inspector_mutate",
     "inspector_write",
     "inspector_read",

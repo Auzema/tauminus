@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format, versions 1 to 18. Domain types stay free of serde; these types
+//! The file format, versions 1 to 19. Domain types stay free of serde; these types
 //! translate at the boundary and validate everything they read.
 
 use std::path::PathBuf;
@@ -34,7 +34,8 @@ use tauminus_domain::{
 /// settings (ADR 0044): a file of any older version reads them, reports what
 /// they held once ([`TmuxLeftover`]) and never writes them. Every save writes
 /// version 18, which adds optional host notes and favourite flags.
-pub(crate) const VERSION: u32 = 18;
+/// Version 19 supports interface zones on IPv6 tunnel destinations.
+pub(crate) const VERSION: u32 = 19;
 /// The oldest version this build reads.
 const VERSION_OLDEST: u32 = 1;
 
@@ -739,6 +740,11 @@ fn forward(r: &ForwardRecord) -> Result<ForwardRule, String> {
         let (Some(host), Some(port)) = (&r.to_host, r.to_port) else {
             return Err("a local or remote forwarding rule needs a destination".into());
         };
+        if host.contains('%') {
+            let scoped =
+                tauminus_domain::ForwardHost::parse(host).map_err(|e| err("destination", &e))?;
+            return Destination::from_host(scoped, port).map_err(|e| err("destination", &e));
+        }
         let host = HostName::parse_stored(host).map_err(|e| err("destination", &e))?;
         Destination::new(host, port).map_err(|e| err("destination", &e))
     };

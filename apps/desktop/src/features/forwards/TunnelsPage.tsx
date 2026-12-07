@@ -297,6 +297,7 @@ function TunnelCard({
 }
 
 export function TunnelsPage({
+  initialProject,
   shell,
   store,
   host,
@@ -312,6 +313,7 @@ export function TunnelsPage({
 }: {
   shell: AppShell;
   store: ForwardsStore;
+  initialProject?: string | undefined;
   host: HostView | undefined;
   hosts: readonly HostView[];
   projects: readonly ProjectView[];
@@ -326,7 +328,13 @@ export function TunnelsPage({
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   useEffect(() => store.watch(), [store]);
-  const [editor, setEditor] = useState<{ host: string; rule?: Saved }>();
+  const [editor, setEditor] = useState<
+    { host: string; rule?: Saved; project?: string } | undefined
+  >(() =>
+    host && initialProject && projects.some((p) => p.id === initialProject && p.host === host.id)
+      ? { host: host.id, project: initialProject }
+      : undefined,
+  );
   const selected = allHosts ? hosts : host ? [host] : [];
   const owner = editor && hosts.find((item) => item.id === editor.host);
   const forwardingHosts = new Set(
@@ -362,6 +370,7 @@ export function TunnelsPage({
         <TunnelForm
           key={original?.id ?? "new"}
           rule={original}
+          initialProject={editor.project}
           projects={projects.filter((item) => item.host === owner.id)}
           owner={ownerText(owner)}
           cancel={() => leave(() => setEditor(undefined))}

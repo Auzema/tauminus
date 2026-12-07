@@ -295,6 +295,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         settings::settings_import_legacy,
         settings::settings_settled,
         inspector::inspector_context,
+        inspector::ports::inspector_scan_ports,
         inspector::inspector_mutate::<tauri::Wry>,
         inspector::inspector_write::<tauri::Wry>,
         inspector::inspector_read::<tauri::Wry>,

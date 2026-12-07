@@ -3033,6 +3033,27 @@ async fn a_live_only_key_is_stale_after_a_host_route_edit() {
 }
 
 #[tokio::test]
+async fn listening_ports_use_one_fixed_command_on_a_live_windows_lease() {
+    let r = rig();
+    *r.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".into();
+    assert!(r.hosts.install_lease(&r.web).await.is_err());
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+    r.hosts.preflight_lease(&r.web).await.unwrap();
+    let windows = r.hosts.install_lease(&r.web).await.unwrap();
+    let request = crate::listeners::request(OsFamily::Windows);
+    let wire = request.argv.join(" ");
+    r.conn.reply_with("powershell.exe", Reply::Out("n127.0.0.1:8080", 0));
+    assert_eq!(
+        windows.run(&r.web, request.clone()).await.unwrap().stdout,
+        b"n127.0.0.1:8080"
+    );
+    let mut changed = request;
+    changed.argv.push("extra".into());
+    assert!(windows.run(&r.web, changed).await.is_err());
+    assert_eq!(*r.conn.commands.lock().unwrap(), vec![wire]);
+}
+
+#[tokio::test]
 async fn explicit_preflight_pins_all_commands_to_one_lease_and_does_not_re_resolve_host() {
     let r = rig();
     assert!(r.hosts.family_live(&r.web).await.is_err());

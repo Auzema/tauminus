@@ -8,7 +8,9 @@ import { SessionCommandError } from "@/ipc/sessions.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
+import { act } from "react";
 import { AppShell } from "@/app/shell.ts";
+import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -16,7 +18,7 @@ import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
-import type { InspectorClient, BranchSnapshot } from "@/ipc/inspector.ts";
+import type { InspectorClient, BranchSnapshot, ListeningService } from "@/ipc/inspector.ts";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "./inspector-store.ts";
@@ -685,6 +687,256 @@ it("Collapse all cancels a directory link while target resolution is pending", a
   await view.unmount();
 });
 
+it("scans only on request and forwards one suggestion into the selected project's tunnel list", async () => {
+  const f = await fixture();
+  const scan = vi
+    .fn<NonNullable<InspectorClient["scanPorts"]>>()
+    .mockRejectedValueOnce(new Error("Host disconnected"))
+    .mockResolvedValue([
+      { address: "0.0.0.0", port: 3000, process: "web" },
+      { address: "127.0.0.1", port: 4100, process: "worker" },
+      { address: "fe80::1", port: 4101, process: "unscoped" },
+    ]);
+  f.client.scanPorts = scan;
+  await f.shell.hosts.saveHost({
+    id: "dev",
+    label: "Dev",
+    address: "dev.test",
+    forwards: [
+      {
+        id: "other",
+        project: "other-project",
+        label: "Other service",
+        kind: "dynamic",
+        bind: "loopback",
+        port: 1080,
+      },
+    ],
+  });
+  const view = await render(
+    <Framed f={f} height={400} selectedProject={{ ...project, host: "dev" }} />,
+  );
+  await view.getByRole("button", { name: "Show Inspector" }).click();
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  await expect.element(view.getByText("No services declared")).toBeVisible();
+  expect(view.getByText("Other service").query()).toBeNull();
+  expect(scan).not.toHaveBeenCalled();
+  await view.getByRole("button", { name: "Scan ports" }).click();
+  await expect.element(view.getByText("Host disconnected")).toBeVisible();
+  await view.getByRole("button", { name: "Retry" }).click();
+  const suggestions = view.getByRole("list", { name: "Listening ports" });
+  const first = suggestions.getByRole("listitem").filter({ hasText: "web" });
+  const unscoped = suggestions.getByRole("listitem").filter({ hasText: "unscoped" });
+  await expect.element(unscoped.getByRole("button", { name: "Forward" })).toBeDisabled();
+  await expect.element(unscoped.getByText(/remote interface .* unknown/)).toBeVisible();
+  await expect.element(first.getByRole("button", { name: "Forward", exact: true })).toBeVisible();
+  expect(f.shell.hosts.getSnapshot().view.hosts[0]?.forwards).toHaveLength(1);
+  await first.getByRole("button", { name: "Forward", exact: true }).click();
+  const service = view
+    .getByRole("region", { name: "Project services" })
+    .getByRole("listitem", { name: "web", exact: true });
+  await expect.element(service.getByText("Forwarding", { exact: true })).toBeVisible();
+  const rule = f.shell.hosts
+    .getSnapshot()
+    .view.hosts[0]?.forwards.find((r) => r.project === project.id);
+  expect(rule).toMatchObject({
+    kind: "local",
+    bind: "loopback",
+    toHost: "127.0.0.1",
+    toPort: 3000,
+    port: 3000,
+  });
+  expect(f.shell.forwards!.isRunning("dev", rule!.id!)).toBe(true);
+  const second = suggestions.getByRole("listitem").filter({ hasText: "worker" });
+  await second.getByRole("button", { name: "Forward", exact: true }).click();
+  await expect
+    .element(view.getByRole("listitem", { name: "worker", exact: true }).getByText("Forwarding"))
+    .toBeVisible();
+  const openTools = () =>
+    render(
+      <HostToolsDialog
+        shell={f.shell}
+        initialHost="dev"
+        initialSection="Tunnels"
+        onClose={() => {}}
+      />,
+    );
+  const cardIn = (tools: Awaited<ReturnType<typeof openTools>>) =>
+    tools
+      .getByRole("dialog", { name: "Host tools" })
+      .getByRole("listitem", { name: "web", exact: true });
+
+  const tools = await openTools();
+  const card = cardIn(tools);
+  await expect
+    .element(card.getByRole("button", { name: "Stop", exact: true }).first())
+    .toBeVisible();
+  await card.getByRole("button", { name: "Stop", exact: true }).first().click();
+  await expect.element(service.getByText("Stopped", { exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "Start", exact: true }).first().click();
+  await expect.element(service.getByText("Forwarding", { exact: true })).toBeVisible();
+  await tools.unmount();
+
+  await service.getByRole("button", { name: "Stop" }).click();
+  await expect.element(service.getByText("Stopped", { exact: true })).toBeVisible();
+  const reopened = await openTools();
+  await expect
+    .element(cardIn(reopened).getByRole("button", { name: "Start", exact: true }).first())
+    .toBeVisible();
+  await reopened.unmount();
+  await view.getByRole("button", { name: "Add forward" }).click();
+  expect(f.shell.getState().hostTools).toMatchObject({
+    host: "dev",
+    section: "Tunnels",
+    tunnelProject: project.id,
+  });
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
+function deferred<T>() {
+  let resolve!: (result: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+async function scanDuringForwardSave() {
+  const f = await fixture();
+  const reply = deferred<ListeningService[]>();
+  const saved = deferred<void>();
+  const verification = deferred<string>();
+  const context = vi.fn<InspectorClient["context"]>().mockResolvedValue("same connection");
+  f.client.context = context;
+  const scan = vi
+    .fn<NonNullable<InspectorClient["scanPorts"]>>()
+    .mockResolvedValueOnce([{ address: "127.0.0.1", port: 3000, process: "web" }])
+    .mockReturnValueOnce(reply.promise)
+    .mockResolvedValue([]);
+  f.client.scanPorts = scan;
+  await f.shell.hosts.saveHost({ id: "dev", label: "Dev", address: "dev.test" });
+  const edit = f.shell.hosts.editForward.bind(f.shell.hosts);
+  vi.spyOn(f.shell.hosts, "editForward").mockImplementation(async (...args) => {
+    await saved.promise;
+    return edit(...args);
+  });
+  const view = await render(
+    <Framed f={f} height={400} selectedProject={{ ...project, host: "dev" }} />,
+  );
+  await view.getByRole("button", { name: "Show Inspector" }).click();
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  const scanButton = view.getByRole("button", { name: "Scan ports" });
+  await scanButton.click();
+  await view.getByRole("button", { name: "Forward", exact: true }).click();
+  await scanButton.click();
+  await expect.element(scanButton).toBeDisabled();
+  context.mockReturnValue(verification.promise);
+  saved.resolve();
+  await expect.element(view.getByText("Verifying connection context...")).toBeVisible();
+  return { reply, verification, scan, view, scanButton };
+}
+
+it("keeps a scan error received during tunnel-save verification and allows retry", async () => {
+  const { reply, verification, view, scan } = await scanDuringForwardSave();
+  reply.reject(new Error("Scan interrupted"));
+  verification.resolve("same connection");
+  await expect.element(view.getByRole("alert")).toHaveTextContent("Scan interrupted");
+  await view.getByRole("button", { name: "Retry" }).click();
+  await expect.element(view.getByText("No listening ports found.")).toBeVisible();
+  expect(scan).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a scan pending after tunnel-save verification and shows the returned listeners", async () => {
+  const { reply, verification, view, scan, scanButton } = await scanDuringForwardSave();
+  verification.resolve("same connection");
+  await expect.element(scanButton).toBeDisabled();
+  await expect.element(view.getByText("Reading listening ports…")).toBeVisible();
+  reply.resolve([{ address: "127.0.0.1", port: 4100, process: "worker" }]);
+  await expect.element(view.getByText("worker")).toBeVisible();
+  await expect.element(scanButton).toBeEnabled();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
+it.each(["project", "connection"])("discards a late scan after switching %s", async (change) => {
+  const f = await fixture();
+  const old = deferred<ListeningService[]>();
+  const fresh = deferred<ListeningService[]>();
+  const scan = vi
+    .fn<NonNullable<InspectorClient["scanPorts"]>>()
+    .mockReturnValueOnce(old.promise)
+    .mockReturnValueOnce(fresh.promise);
+  f.client.scanPorts = scan;
+  await f.shell.hosts.saveHost({ id: "dev", label: "Dev", address: "dev.test" });
+  const original = { ...project, host: "dev" };
+  const pane = (selectedProject: ProjectView) => (
+    <Framed f={f} height={400} selectedProject={selectedProject} />
+  );
+  const view = await render(pane(original));
+  await view.getByRole("button", { name: "Show Inspector" }).click();
+  const ports = view.getByRole("tab", { name: "Ports", exact: true });
+  await ports.click();
+  const scanButton = view.getByRole("button", { name: "Scan ports" });
+  await scanButton.click();
+  await expect.element(scanButton).toBeDisabled();
+  if (change === "project") {
+    await view.rerender(pane({ ...original, id: "another-project" }));
+    await ports.click();
+  } else {
+    f.client.context = async () => "another connection";
+    await f.shell.hosts.saveHost({ id: "dev", label: "Dev", address: "other.test" });
+  }
+  await scanButton.click();
+  await expect.element(scanButton).toBeDisabled();
+  fresh.resolve([{ address: "127.0.0.1", port: 4100, process: "new-listener" }]);
+  await expect.element(view.getByText("new-listener")).toBeVisible();
+  await act(async () => {
+    old.resolve([{ address: "127.0.0.1", port: 3000, process: "old-listener" }]);
+    await old.promise;
+  });
+  await expect.element(view.getByText("new-listener")).toBeVisible();
+  await expect.element(view.getByText("old-listener")).not.toBeInTheDocument();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
+it("clears listening ports when the project or its verified connection changes", async () => {
+  const f = await fixture();
+  let account = "first";
+  f.client.context = async () => account;
+  const scan = vi
+    .fn<NonNullable<InspectorClient["scanPorts"]>>()
+    .mockResolvedValue([{ address: "127.0.0.1", port: 4444, process: "scoped-listener" }]);
+  f.client.scanPorts = scan;
+  await f.shell.hosts.saveHost({ id: "dev", label: "Dev", address: "dev.test" });
+  const original = { ...project, host: "dev" };
+  const pane = (selectedProject: ProjectView) => (
+    <Framed f={f} height={400} selectedProject={selectedProject} />
+  );
+  const view = await render(pane(original));
+  await view.getByRole("button", { name: "Show Inspector" }).click();
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  const results = view.getByRole("list", { name: "Listening ports" });
+  const scanButton = view.getByRole("button", { name: "Scan ports" });
+  await scanButton.click();
+  await expect.element(results.getByText("scoped-listener")).toBeVisible();
+
+  account = "second";
+  await f.shell.hosts.saveHost({ id: "dev", label: "Dev", address: "other.test" });
+  await expect.element(scanButton).toBeVisible();
+  await expect.element(results).not.toBeInTheDocument();
+  await scanButton.click();
+  await expect.element(results.getByText("scoped-listener")).toBeVisible();
+
+  await view.rerender(pane({ ...original, id: "different-project" }));
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  await expect.element(results).not.toBeInTheDocument();
+  await view.rerender(pane(original));
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  await expect.element(results).not.toBeInTheDocument();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
 it("scrolls Changes and Ports to their last rows in a short Inspector sheet", async () => {
   const f = await fixture();
   vi.mocked(f.client.status).mockResolvedValue({
@@ -703,33 +955,20 @@ it("scrolls Changes and Ports to their last rows in a short Inspector sheet", as
       state: "modified",
     })),
   });
-  const forwards = f.shell.forwards!;
-  const snapshot = forwards.getSnapshot();
-  vi.spyOn(forwards, "getSnapshot").mockReturnValue({
-    ...snapshot,
-    running: new Map(
-      Array.from({ length: 40 }, (_, i) => [
-        String(i),
-        {
-          host: "saved",
-          rule: String(i),
-          port: 41000 + i,
-          starting: false,
-          open: 0,
-          total: 0,
-          resets: 0,
-          ended: null,
-          transportConnected: true,
-          phase: "active" as const,
-          spaces: [],
-          failure: null,
-          service: { state: "notChecked" as const, at: null, cause: null },
-          running: null,
-          exposed: false,
-          applying: false,
-        },
-      ]),
-    ),
+  await f.shell.hosts.saveHost({
+    id: "saved",
+    label: "dev",
+    address: "dev.test",
+    forwards: Array.from({ length: 40 }, (_, i) => ({
+      id: "rule-" + i,
+      label: "Service " + i,
+      project: project.id,
+      kind: "local",
+      bind: "loopback",
+      port: 41000 + i,
+      toHost: "localhost",
+      toPort: 3000 + i,
+    })),
   });
   const view = await render(
     <Framed f={f} height={360} selectedProject={{ ...project, host: "saved" }} />,

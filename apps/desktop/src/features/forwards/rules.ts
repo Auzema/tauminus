@@ -12,6 +12,23 @@ const MAX_LABEL = 128;
 /** The bind words `BindAddress::parse` takes besides an IP address. */
 const BIND_WORDS = new Set(["loopback", "localhost", "any"]);
 
+export function missingRemoteScope(host: string): boolean {
+  return /^fe[89ab][\da-f]:/i.test(host) && !host.includes("%");
+}
+
+function validDestination(host: string): boolean {
+  const [ip, zone, extra] = host.split("%");
+  if (zone === undefined) return isHostName(host);
+  return (
+    !!ip &&
+    extra === undefined &&
+    missingRemoteScope(ip) &&
+    isIpAddress(ip) &&
+    /^[a-z\d_.-]{1,63}$/i.test(zone) &&
+    (!/^\d+$/.test(zone) || (Number(zone) > 0 && Number(zone) <= 0xffffffff))
+  );
+}
+
 /** One rule as the host editor holds it: text fields, checked on save. */
 export interface RuleRow {
   /** Keys the row in a list while it has no id. */
@@ -127,7 +144,7 @@ export function rulesToSave(rows: readonly RuleRow[]): ForwardSpec[] | RuleError
     }
     const toHost = row.toHost.trim();
     if (!toHost) return fail("toHost", `${label}: give the destination host`);
-    if (!isHostName(toHost)) {
+    if (!validDestination(toHost)) {
       return fail("toHost", `${label}: the destination must be a host name or an IP address`);
     }
     const toPort = portOf(row.toPort, 1);

@@ -498,6 +498,24 @@ describe("Terminal settings in the dialog", () => {
       .toBeVisible();
   });
 
+  it("opens Add forward from the Inspector with its project selected and saves it to the host", async () => {
+    const { app, web } = await start(async () => {}, {
+      forwards: fakeForwards((_host, rule) => rule),
+    });
+    const { added } = await app.projects.add({ host: web, path: "/api", name: "API" });
+    app.openHostTools(web, false, "Tunnels", added.id);
+    const form = page.getByRole("form", { name: "New tunnel" });
+    await expect.element(form.getByRole("combobox", { name: "Project" })).toHaveValue(added.id);
+    await form.getByLabelText("Name", { exact: true }).fill("API docs");
+    await form.getByLabelText(/^Listen port/).fill("4310");
+    await form.getByLabelText(/^Target/).fill("localhost:3000");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .element(page.getByRole("listitem", { name: "API docs" }).getByText("Project · API"))
+      .toBeVisible();
+    expect(hostOf(app, "web").forwards[0]?.project).toBe(added.id);
+  });
+
   it.each(["mosh", "ssh"] as const)(
     "uses the live forwarding transport without an open %s terminal",
     async (protocol) => {

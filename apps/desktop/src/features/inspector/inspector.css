@@ -14,6 +14,23 @@
   border-bottom: 1px solid var(--color-line);
   flex-shrink: 0;
 }
+.inspector-ports {
+  overflow-wrap: anywhere;
+}
+.inspector-ports ul {
+  list-style: none;
+  padding: 0;
+}
+.inspector-ports li {
+  border-block-start: 1px solid var(--color-line);
+  padding-block: 8px;
+}
+.inspector-ports li > div {
+  font-family: var(--font-mono);
+}
+.inspector-ports li > button {
+  margin-inline-start: 6px;
+}
 .inspector-tabs button {
   padding: 9px 12px;
   border-bottom: 2px solid transparent;

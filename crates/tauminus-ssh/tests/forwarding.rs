@@ -81,6 +81,10 @@ async fn setup_with(configure: impl FnOnce(RusshConnector) -> RusshConnector) ->
 /// A TCP server on loopback that echoes everything back.
 async fn echo_server() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    serve_echo(listener)
+}
+
+fn serve_echo(listener: TcpListener) -> u16 {
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
@@ -160,6 +164,55 @@ async fn local_forward_carries_bytes_both_ways() {
     let status = handle.status();
     assert_eq!(status.total, 2);
     assert_eq!(status.ended, None);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_forward_reaches_a_scoped_ipv6_listener() {
+    use std::net::{Ipv6Addr, SocketAddrV6};
+    let table = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+    let Some((ip, index)) = table.lines().find_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        let ip = Ipv6Addr::from(u128::from_str_radix(fields.next()?, 16).ok()?);
+        let index = u32::from_str_radix(fields.next()?, 16).ok()?;
+        let name = fields.last()?;
+        (ip.is_unicast_link_local()
+            && !name.bytes().all(|b| b.is_ascii_digit())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+        .then_some((ip, index))
+    }) else {
+        return;
+    };
+    let Some(setup) = setup().await else { return };
+    let echo = serve_echo(
+        TcpListener::bind(SocketAddrV6::new(ip, 0, 0, index))
+            .await
+            .unwrap(),
+    );
+    let scan = tauminus_app::listeners::request(tauminus_domain::OsFamily::Posix);
+    let output = tokio::process::Command::new(&scan.argv[0])
+        .args(&scan.argv[1..])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    let fields = String::from_utf8(output.stdout).unwrap();
+    let prefix = format!("n{ip}%");
+    let suffix = format!(":{echo}");
+    let address = fields
+        .lines()
+        .filter(|line| line.starts_with(&prefix))
+        .find_map(|line| line.strip_prefix('n')?.strip_suffix(&suffix))
+        .expect("scanner identifies the bound interface");
+    let host = tauminus_domain::ForwardHost::parse(address).unwrap();
+    let forward = Forward::Local {
+        bind: loopback(0),
+        to: Destination::from_host(host, echo).unwrap(),
+    };
+    let handle = setup.connection.start_forward(&forward).await.unwrap();
+    round_trip(handle.port(), 8192).await;
 }
 
 #[tokio::test]
