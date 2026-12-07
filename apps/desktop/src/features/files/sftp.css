@@ -1,0 +1,81 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+.tm-dialog:has(.sftp-page) {
+  width: min(76rem, 96vw);
+  max-width: 96vw;
+}
+.sftp-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: stretch;
+}
+.sftp-pane {
+  border: 1px solid var(--tm-border);
+  border-radius: 0.4rem;
+  min-width: 0;
+  overflow: hidden;
+}
+.sftp-bar,
+.sftp-actions,
+.sftp-crumbs,
+.sftp-arrows {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.35rem;
+  flex-wrap: wrap;
+}
+.sftp-bar input,
+.sftp-bar select {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1;
+}
+.sftp-arrows {
+  flex-direction: column;
+  justify-content: center;
+}
+.sftp-scroll {
+  height: clamp(10rem, 40vh, 28rem);
+  overflow: auto;
+}
+.sftp-scroll table {
+  width: 100%;
+  font-size: 0.8rem;
+  border-collapse: collapse;
+}
+.sftp-scroll thead {
+  position: sticky;
+  top: 0;
+  background: var(--tm-panel);
+  z-index: 1;
+}
+.sftp-scroll th,
+.sftp-scroll td {
+  text-align: left;
+  white-space: nowrap;
+  padding: 0 0.35rem;
+}
+.sftp-scroll tr[data-row] {
+  height: 28px;
+}
+.sftp-scroll tr[aria-selected="true"] {
+  background: var(--tm-select);
+}
+.sftp-crumbs button + button::before {
+  content: "›";
+  margin-right: 0.35rem;
+}
+.sftp-pane p[role="alert"] {
+  color: var(--tm-danger);
+}
+@media (width < 640px), (height < 560px) {
+  .sftp-panes {
+    display: flex;
+    flex-direction: column;
+  }
+  .sftp-arrows {
+    order: 1;
+  }
+}

@@ -680,6 +680,7 @@ where
 
 #[tokio::test]
 async fn an_interrupted_download_resumes_where_it_stopped() {
+    use std::os::unix::fs::PermissionsExt as _;
     let Some(setup) = setup().await else { return };
     let size = 64 * MIB;
     write_pattern(&setup.scratch.path("remote"), size).await;
@@ -688,7 +689,8 @@ async fn an_interrupted_download_resumes_where_it_stopped() {
         setup.sftp.download(&job, tx, cancel)
     })
     .await;
-    assert!(setup.scratch.path("local.tauminus-part").exists());
+    let unfinished = std::fs::metadata(setup.scratch.path("local.tauminus-part")).unwrap();
+    assert_eq!(unfinished.permissions().mode() & 0o7177, 0);
     assert!(!setup.scratch.path("local").exists());
     let (tx, rx) = progress();
     let moved = setup.sftp.download(&job, tx, never()).await.unwrap();
@@ -703,6 +705,7 @@ async fn an_interrupted_download_resumes_where_it_stopped() {
 
 #[tokio::test]
 async fn an_interrupted_upload_resumes_where_it_stopped() {
+    use std::os::unix::fs::PermissionsExt as _;
     let Some(setup) = setup().await else { return };
     let size = 64 * MIB;
     write_pattern(&setup.scratch.path("local"), size).await;
@@ -715,6 +718,17 @@ async fn an_interrupted_upload_resumes_where_it_stopped() {
         !setup.scratch.path("remote").exists(),
         "not in place until whole"
     );
+    let part = std::fs::read_dir(&setup.scratch.0)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("remote.tauminus-part-")
+        })
+        .expect("the resumable upload retains its private part");
+    assert_eq!(part.metadata().unwrap().permissions().mode() & 0o7177, 0);
     let (tx, rx) = progress();
     let moved = setup.sftp.upload(&job, tx, never()).await.unwrap();
     let resumed = rx.borrow().resumed_from;
@@ -1386,6 +1400,62 @@ async fn a_new_file_keeps_the_local_files_permissions() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600, "never wider than the source");
+}
+
+#[tokio::test]
+async fn fresh_folder_children_preserve_safe_modes_and_times_in_both_directions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(setup) = setup().await else { return };
+    let when = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_001);
+    std::fs::create_dir(setup.scratch.path("source")).unwrap();
+    let script = setup.scratch.path("source/script");
+    std::fs::write(&script, b"folder child").unwrap();
+    std::fs::File::open(&script)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o1700)).unwrap();
+    let stage = setup
+        .sftp
+        .copy_directory(&setup.remote("uploaded"), 0o700, None)
+        .await
+        .unwrap();
+    let mut up = upload(&setup, "source/script", "uploaded/script");
+    up.remote = format!("{}/script", stage.work_path);
+    up.overwrite = false;
+    setup.sftp.upload(&up, progress().0, never()).await.unwrap();
+    setup.sftp.publish_directory(&stage).await.unwrap();
+    let check = |path: &Path, mode| {
+        let meta = std::fs::metadata(path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, mode);
+        assert_eq!(meta.modified().unwrap(), when);
+        assert_eq!(std::fs::read(path).unwrap(), b"folder child");
+    };
+    let remote = setup.scratch.path("uploaded/script");
+    check(&remote, 0o700);
+    std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o1700)).unwrap();
+    std::fs::create_dir(setup.scratch.path("downloaded")).unwrap();
+    let local = setup.scratch.path("downloaded/script");
+    let mut down = download(&setup, "uploaded/script", "downloaded/script");
+    down.overwrite = false;
+    setup
+        .sftp
+        .download(&down, progress().0, never())
+        .await
+        .unwrap();
+    check(&local, 0o700);
+    assert!(matches!(
+        setup.sftp.download(&down, progress().0, never()).await,
+        Err(SftpError::Exists(_))
+    ));
+    down.overwrite = true;
+    std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o600)).unwrap();
+    setup
+        .sftp
+        .download(&down, progress().0, never())
+        .await
+        .unwrap();
+    check(&local, 0o600);
 }
 
 #[tokio::test]

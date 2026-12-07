@@ -3265,3 +3265,207 @@ async fn sftp_snapshot_metadata_tells_missing_from_present_without_following_lin
         assert!(denied.is_err(), "{denied:?}");
     }
 }
+
+#[tokio::test]
+async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is_interrupted() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use tauminus_app::ports::{TransferProgress, Upload};
+    use tokio::sync::watch;
+
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let (sshd, connection) = forwarding_login(&client, &sshd_bin).await;
+    let sftp = connection.open_sftp().await.unwrap();
+    let landing = client.scratch.path("shared-landing");
+    std::fs::create_dir(&landing).unwrap();
+    std::fs::set_permissions(&landing, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let destination = landing.join("published");
+    let empty = sftp
+        .copy_directory(landing.join("cancel-empty").to_str().unwrap(), 0o755, None)
+        .await
+        .unwrap();
+    sftp.discard_empty_directory(&empty).await.unwrap();
+    assert!(!std::path::Path::new(&empty.work_path).exists());
+    let pending = sftp
+        .copy_directory(destination.to_str().unwrap(), 0o4555, Some(1_700_000_000))
+        .await
+        .unwrap();
+    assert!(!destination.exists());
+    assert!(!std::path::Path::new(&pending.work_path).starts_with(&landing));
+    let nested = sftp
+        .copy_directory(
+            &format!("{}/nested", pending.work_path),
+            0o550,
+            Some(1_600_000_000),
+        )
+        .await
+        .unwrap();
+    let source = client.scratch.path("child-source");
+    let contents = vec![0x55; 32 * 1024 * 1024];
+    std::fs::write(&source, &contents).unwrap();
+    let job = Upload {
+        local: source,
+        remote: format!("{}/child", nested.work_path),
+        host: "fixture".into(),
+        overwrite: false,
+        state: client.scratch.path("state"),
+        resume: true,
+        owner: 0,
+    };
+    let (progress, mut seen) = watch::channel(TransferProgress::default());
+    let (_stop, cancel) = watch::channel(());
+    let (result, ()) = tokio::join!(sftp.upload(&job, progress, cancel.clone()), async {
+        drop(seen.wait_for(|p| p.done > 0).await.unwrap());
+        connection.link().unwrap().disconnect();
+    });
+    assert!(result.is_err());
+    tokio::time::timeout(Duration::from_secs(15), connection.closed())
+        .await
+        .unwrap();
+    let endpoint = target(
+        sshd.endpoint(),
+        vec![],
+        Route::Direct,
+        key_auth(&[client.scratch.path("id")]),
+    );
+    let new = client
+        .connector
+        .connection(
+            &endpoint,
+            prompter(&ScriptedPrompter::trust()),
+            Arc::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let next = new.open_sftp().await.unwrap();
+    let (progress, _) = watch::channel(TransferProgress::default());
+    next.upload(&job, progress, cancel).await.unwrap();
+    assert!(next.discard_empty_directory(&nested).await.is_err());
+    assert!(
+        std::path::Path::new(&nested.work_path)
+            .join("child")
+            .is_file()
+    );
+    next.publish_directory(&nested).await.unwrap();
+    assert!(!destination.exists());
+    // The final name is still free for another ordinary operation. Nothing is replaced.
+    std::fs::create_dir(&destination).unwrap();
+    let original_mode = std::fs::metadata(&destination).unwrap().mode();
+    assert!(matches!(
+        next.publish_directory(&pending).await,
+        Err(tauminus_app::ports::SftpError::Exists(_))
+    ));
+    assert_eq!(
+        std::fs::metadata(&destination).unwrap().mode(),
+        original_mode
+    );
+    std::fs::remove_dir(&destination).unwrap();
+    next.publish_directory(&pending).await.unwrap();
+    next.publish_directory(&pending).await.unwrap();
+    let meta = std::fs::metadata(&destination).unwrap();
+    assert_eq!(meta.mode() & 0o7777, 0o555);
+    assert_eq!(meta.mtime(), 1_700_000_000);
+    let child = destination.join("nested");
+    assert_eq!(std::fs::metadata(&child).unwrap().mode() & 0o777, 0o550);
+    assert_eq!(std::fs::metadata(&child).unwrap().mtime(), 1_600_000_000);
+    assert_eq!(std::fs::read(child.join("child")).unwrap(), contents);
+    for dir in [destination, child] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_times() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let home = client.scratch.path("private-home");
+    let shared = client.scratch.path("shared-landing");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let key = client.user_key("id", "");
+    let sshd = Sshd::start(
+        &sshd_bin,
+        &[&client.scratch.path("id.pub")],
+        None,
+        SshdOptions {
+            extra: vec![
+                "Subsystem sftp internal-sftp".into(),
+                format!("ForceCommand internal-sftp -d {}", home.display()),
+            ],
+            ..SshdOptions::default()
+        },
+    );
+    let target = target(sshd.endpoint(), vec![], Route::Direct, key_auth(&[key]));
+    let connection = client
+        .connector
+        .connection(
+            &target,
+            prompter(&ScriptedPrompter::trust()),
+            Arc::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let sftp = connection.open_sftp().await.unwrap();
+    use std::os::unix::fs::MetadataExt as _;
+    for (mode, landing) in [
+        (0o555, &home),
+        (0o755, &home),
+        (0o555, &shared),
+        (0o755, &shared),
+    ] {
+        let path = landing.join(format!("mode-{mode:o}"));
+        let modified = 1_700_000_000;
+        let stage = sftp
+            .copy_directory(path.to_str().unwrap(), mode, Some(modified))
+            .await
+            .unwrap();
+        assert!(!path.exists());
+        assert!(matches!(
+            stage.identity,
+            tauminus_app::ports::DirectoryIdentity::Sftp { .. }
+        ));
+        assert!(std::path::Path::new(&stage.work_path).starts_with(&home));
+        let source = client.scratch.path(&format!("source-{mode:o}"));
+        std::fs::write(&source, b"child contents").unwrap();
+        let job = tauminus_app::ports::Upload {
+            local: source,
+            remote: format!("{}/child", stage.work_path),
+            host: "fixture".into(),
+            overwrite: false,
+            state: client.scratch.path("state"),
+            resume: true,
+            owner: 0,
+        };
+        let (progress, _) =
+            tokio::sync::watch::channel(tauminus_app::ports::TransferProgress::default());
+        let (_stop, cancel) = tokio::sync::watch::channel(());
+        sftp.upload(&job, progress, cancel).await.unwrap();
+        connection
+            .open_sftp()
+            .await
+            .unwrap()
+            .publish_directory(&stage)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(path.join("child")).unwrap(),
+            b"child contents"
+        );
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, mode);
+        assert_eq!(meta.mtime(), i64::try_from(modified).unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[path = "openssh/sftp_start_root.rs"]
+mod sftp_start_root;

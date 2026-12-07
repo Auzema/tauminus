@@ -15,7 +15,7 @@ use super::{
     FileAttributes, InFlight, LIST_AHEAD, ListError, MAX_CHUNK, RawError, Sftp, StatusCode,
     base_name, entry, is_eof, server_error,
 };
-mod stage_privacy;
+pub(super) mod stage_privacy;
 use stage_privacy::{StageExec, StagePrivacy};
 
 #[cfg(test)]

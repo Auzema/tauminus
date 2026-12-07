@@ -2053,6 +2053,71 @@ pub trait RemoteWrite: Send + Sync + 'static {
     fn abort(&self, keep: bool) -> BoxFuture<'_, ()>;
 }
 
+/// A newly created directory held by its handle while its children transfer.
+pub trait CopyDirectory: Send + Sync + 'static {
+    fn finish(&self, stop: watch::Receiver<()>) -> BoxFuture<'_, Result<(), SftpError>>;
+    /// Rebind interactive authentication when a new view retries a remote directory.
+    fn with_prompter(&self, _prompter: Arc<dyn Prompter>) -> Option<Arc<dyn CopyDirectory>> {
+        None
+    }
+    /// The original publication target, even after its browsing session closes.
+    fn destination_host(&self) -> Option<&tauminus_domain::HostId> {
+        None
+    }
+    /// The unpublished location, when an interrupted copy can be recovered.
+    fn unpublished(&self) -> Option<&str> {
+        None
+    }
+    fn discard_empty(&self) -> BoxFuture<'_, Result<(), SftpError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A private server-side directory and its publication receipt. These are
+/// retained by the queue independently of the SSH session that created them.
+#[derive(Clone, Debug)]
+pub enum DirectoryIdentity {
+    Native(String),
+    Sftp {
+        uid: u32,
+        nonce: String,
+        proof: Arc<SftpDirectoryProof>,
+    },
+}
+
+/// The queue retains this receipt when a request loses its SSH connection.
+pub struct SftpDirectoryProof {
+    /// Unpredictable entry name, visible only inside an owner-private directory.
+    pub marker: String,
+    pub phase: tokio::sync::Mutex<SftpDirectoryPhase>,
+}
+
+impl fmt::Debug for SftpDirectoryProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SftpDirectoryProof").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SftpDirectoryPhase {
+    Preparing,
+    Publishing,
+    /// The staged metadata was verified. This server cannot identify a marker-free rename after its reply is lost.
+    PublishingWithoutProof,
+    RetiringProof,
+    MetadataApplied,
+    Complete,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteCopyDirectory {
+    pub destination: String,
+    pub work_path: String,
+    pub identity: DirectoryIdentity,
+    pub mode: u32,
+    pub modified: Option<u64>,
+}
+
 /// Files on one server, over the SFTP subsystem of a connection.
 pub trait SftpPort: Send + Sync + 'static {
     /// At most 100 000 entries, without `.` and `..`.
@@ -2093,6 +2158,61 @@ pub trait SftpPort: Send + Sync + 'static {
     /// The absolute form of `path`; `.` is the login directory.
     fn canonicalize<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, SftpError>>;
     fn mkdir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
+    /// Creates a transfer directory with restrictive permissions in the mkdir request itself.
+    fn mkdir_mode<'a>(
+        &'a self,
+        _path: &'a str,
+        _mode: u32,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async {
+            Err(SftpError::Server(
+                "Creating a directory with permissions is unavailable".into(),
+            ))
+        })
+    }
+    /// Creates a protected directory on the destination filesystem for its children.
+    fn copy_directory<'a>(
+        &'a self,
+        _path: &'a str,
+        _mode: u32,
+        _modified: Option<u64>,
+    ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>> {
+        Box::pin(async {
+            Err(SftpError::Server(
+                "Directory handles are unavailable".into(),
+            ))
+        })
+    }
+    /// Applies the metadata to the staged directory and publishes without replacing a name.
+    fn publish_directory<'a>(
+        &'a self,
+        dir: &'a RemoteCopyDirectory,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        self.publish_directory_until(dir, None)
+    }
+    /// Check the stop signal immediately before the remote publication request.
+    /// After dispatch, observe the server result even if the sender drops.
+    fn publish_directory_until<'a>(
+        &'a self,
+        _dir: &'a RemoteCopyDirectory,
+        _stop: Option<&'a watch::Receiver<()>>,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async {
+            Err(SftpError::Server(
+                "Directory publication is unavailable".into(),
+            ))
+        })
+    }
+    fn discard_empty_directory<'a>(
+        &'a self,
+        _dir: &'a RemoteCopyDirectory,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async {
+            Err(SftpError::Server(
+                "Cannot discard the staged directory".into(),
+            ))
+        })
+    }
     fn remove_file<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
     fn remove_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
     /// Fails when `to` exists: renaming never replaces a file.

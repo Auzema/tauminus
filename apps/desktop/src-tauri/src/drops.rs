@@ -19,6 +19,8 @@ const MAX_PATHS: usize = 1_000;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DroppedFiles {
     pub(crate) paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
     /// Where they were dropped, in CSS pixels from the window's top left.
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -33,12 +35,7 @@ impl Drops {
     pub(crate) fn dropped(&self, paths: &[std::path::PathBuf], x: f64, y: f64) {
         let channel = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(channel) = channel.as_ref() {
-            let paths = paths
-                .iter()
-                .take(MAX_PATHS)
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            let _ = channel.send(DroppedFiles { paths, x, y });
+            let _ = channel.send(drop_event(paths, x, y));
         }
     }
 }
@@ -52,4 +49,35 @@ impl Drops {
 )]
 pub(crate) fn file_drops(drops: State<'_, Drops>, on_drop: Channel<DroppedFiles>) {
     *drops.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_drop);
+}
+
+fn drop_event(paths: &[std::path::PathBuf], x: f64, y: f64) -> DroppedFiles {
+    let valid: Vec<_> = paths
+        .iter()
+        .take(MAX_PATHS)
+        .filter_map(|p| p.to_str().map(str::to_owned))
+        .collect();
+    let error = (valid.len() != paths.len())
+        .then(|| "Some dropped paths could not be included.".to_owned());
+    DroppedFiles {
+        paths: valid,
+        error,
+        x,
+        y,
+    }
+}
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn mixed_drop_keeps_representable_files_and_reports_skipped_paths() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let paths = [
+            std::path::PathBuf::from("/tmp/readme"),
+            std::ffi::OsStr::from_bytes(b"/tmp/name-\xff").into(),
+        ];
+        let drop = super::drop_event(&paths, 20., 30.);
+        assert_eq!(drop.paths, ["/tmp/readme"]);
+        assert!(drop.error.is_some());
+        assert_eq!((drop.x, drop.y), (20., 30.));
+    }
 }

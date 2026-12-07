@@ -1,0 +1,896 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+import { SessionCommandError } from "@/ipc/sessions.ts";
+import { fakeFiles } from "@/ipc/fake-files.ts";
+import { SftpPage } from "./SftpPage.tsx";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("shows the destination's original write error at that pane", async () => {
+  const client = fakeFiles();
+  vi.spyOn(client, "upload").mockRejectedValue(new Error("Permission denied by the destination"));
+  const page = await render(
+    <SftpPage
+      shell={{ unlockVaultThen: () => {} }}
+      client={client}
+      target="db"
+      hosts={[]}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await expect.element(dest.getByText("No listing is cached for this host.")).toBeVisible();
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(dest.getByRole("grid")).toBeVisible();
+  await page
+    .getByRole("region", { name: "Source", exact: true })
+    .getByRole("row")
+    .filter({ hasText: "notes.txt" })
+    .click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await expect
+    .element(dest.getByRole("alert"))
+    .toHaveTextContent("Permission denied by the destination");
+});
+
+it("keeps navigation and a newer editor when a folder change finishes", async () => {
+  const client = fakeFiles();
+  const pending = deferred<void>();
+  vi.spyOn(client, "change").mockReturnValue(pending.promise);
+  const page = await render(
+    <SftpPage
+      shell={{ unlockVaultThen: () => {} }}
+      client={client}
+      target="db"
+      hosts={[]}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const pane = page.getByRole("region", { name: "Destination", exact: true });
+  await pane.getByRole("button", { name: "Connect to browse" }).click();
+  await pane.getByRole("button", { name: "New folder" }).click();
+  await pane.getByLabelText("New folder name").fill("first");
+  await pane.getByRole("button", { name: "Apply" }).click();
+  await pane.getByRole("row").filter({ hasText: "deploy" }).dblClick();
+  await expect.element(pane.getByRole("row").filter({ hasText: "run.sh" })).toBeVisible();
+  await pane.getByRole("button", { name: "New folder" }).click();
+  await pane.getByLabelText("New folder name").fill("second");
+  pending.resolve();
+  await expect.element(pane.getByLabelText("Destination path")).toHaveValue("/home/ops/deploy");
+  await expect.element(pane.getByLabelText("New folder name")).toHaveValue("second");
+});
+
+it("keeps the destination on navigation during enqueue and ignores an empty picker", async () => {
+  const client = fakeFiles();
+  const pending = deferred<number>();
+  const upload = vi.spyOn(client, "upload").mockReturnValue(pending.promise);
+  const pick = vi.spyOn(client, "pick").mockResolvedValue([]);
+  const page = await render(
+    <SftpPage
+      shell={{ unlockVaultThen: () => {} }}
+      client={client}
+      target="db"
+      hosts={[]}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await dest.getByRole("button", { name: "Pick files" }).click();
+  expect(pick).toHaveBeenCalledOnce();
+  expect(upload).not.toHaveBeenCalled();
+  await page
+    .getByRole("region", { name: "Source", exact: true })
+    .getByRole("row")
+    .filter({ hasText: "notes.txt" })
+    .click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  expect(upload).toHaveBeenCalledOnce();
+  await dest.getByRole("row").filter({ hasText: "deploy" }).dblClick();
+  await expect.element(dest.getByRole("row").filter({ hasText: "run.sh" })).toBeVisible();
+  pending.resolve(42);
+  await expect.element(dest.getByLabelText("Destination path")).toHaveValue("/home/ops/deploy");
+});
+
+const hosts = [
+  { id: "db", label: "db", protocol: "ssh" as const },
+  { id: "idle", label: "Idle test host", protocol: "ssh" as const },
+];
+const shell = { unlockVaultThen: () => {} };
+async function startFolderCopy(client = fakeFiles({ tickMs: 15 })) {
+  await client.localChange({
+    kind: "rename",
+    from: "/home/me/notes.txt",
+    to: "/home/me/photos/notes.txt",
+  });
+  const afterFirstChild = deferred<void>();
+  const continueQueueing = deferred<void>();
+  const originalUpload = client.upload.bind(client);
+  const upload = vi.spyOn(client, "upload").mockImplementationOnce(async (...args) => {
+    const id = await originalUpload(...args);
+    afterFirstChild.resolve();
+    await continueQueueing.promise;
+    return id;
+  });
+  const close = vi.spyOn(client, "close");
+  const seal = vi.spyOn(client, "localChange");
+  const originalCancel = client.cancelGroup.bind(client);
+  const cleanup = vi.spyOn(client, "cancelGroup");
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={hosts}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await page
+    .getByRole("region", { name: "Source", exact: true })
+    .getByRole("row")
+    .filter({ hasText: "photos" })
+    .click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await afterFirstChild.promise;
+  const session = upload.mock.calls[0]![0];
+  return {
+    client,
+    dest,
+    page,
+    session,
+    upload,
+    close,
+    seal,
+    cleanup,
+    originalCancel,
+    continueQueueing,
+  };
+}
+
+it.each(["switch hosts", "unmount"] as const)(
+  "finishes queuing a folder to its original host when panes %s",
+  async (action) => {
+    const { client, dest, page, session, upload, close, seal, cleanup, continueQueueing } =
+      await startFolderCopy();
+    if (action === "switch hosts") {
+      await dest.getByRole("combobox").selectOptions("idle");
+      await dest.getByRole("button", { name: "Connect to browse" }).click();
+      await dest.getByRole("button", { name: "Refresh" }).click();
+    } else {
+      await page.unmount();
+    }
+    expect(close).not.toHaveBeenCalled();
+    continueQueueing.resolve();
+    await expect.poll(() => close.mock.calls).toEqual([[session]]);
+    expect(upload.mock.calls.map(([id]) => id)).toEqual([session, session]);
+    expect(cleanup).not.toHaveBeenCalled();
+    await expect
+      .poll(async () => (await client.transfers()).map((t) => t.status.kind))
+      .toEqual(["completed", "completed", "completed"]);
+    const [directory, first, second] = await client.transfers();
+    expect(seal).toHaveBeenCalledWith({
+      kind: "sealDirectory",
+      id: directory!.id,
+      children: [first!.id, second!.id],
+    });
+  },
+);
+
+it.each(["cancel", "restart"] as const)(
+  "lets a reopened page %s a failed group published after it mounted",
+  async (action) => {
+    const client = fakeFiles({
+      tickMs: 15,
+      failOnce: ["notes.txt"],
+      failureReason: "Permission denied by db",
+    });
+    const { page, continueQueueing, cleanup } = await startFolderCopy(client);
+    await page.unmount();
+    const reopened = await render(
+      <SftpPage
+        client={client}
+        shell={shell}
+        hosts={hosts}
+        links={new Map()}
+        target="db"
+        compact={false}
+      />,
+    );
+    const dest = reopened.getByRole("region", { name: "Destination", exact: true });
+    await dest.getByRole("button", { name: "Connect to browse" }).click();
+    continueQueueing.resolve();
+    const restart = reopened.getByRole("button", { name: "Restart group in a new folder" });
+    await expect.element(restart).toBeVisible();
+    const cancel = reopened.getByRole("button", { name: "Cancel group" });
+    await expect.element(cancel).toBeVisible();
+    await expect.element(dest.getByRole("alert")).toHaveTextContent("Permission denied by db");
+    await dest.getByRole("combobox").selectOptions("idle");
+    await dest.getByRole("button", { name: "Connect to browse" }).click();
+    await expect.element(dest.getByRole("alert")).not.toBeInTheDocument();
+    await dest.getByRole("combobox").selectOptions("db");
+    await dest.getByRole("button", { name: "Connect to browse" }).click();
+    await expect.element(dest.getByRole("alert")).toHaveTextContent("Permission denied by db");
+    const original = (await client.transfers()).map((row) => row.id);
+    if (action === "restart") {
+      await restart.click();
+      const form = reopened.getByRole("form", { name: "Restart transfer group" });
+      await form.getByLabelText("New folder name").fill("Recovered");
+      await form.getByRole("button", { name: "Restart copy" }).click();
+    } else {
+      await cancel.click();
+    }
+    await expect.poll(() => cleanup.mock.calls).toContainEqual([original]);
+    const copies = (await client.transfers()).filter((row) => !original.includes(row.id));
+    expect(copies.map((row) => row.name).slice(1)).toEqual(
+      action === "restart" ? ["photos", "cat.jpg", "notes.txt"] : [],
+    );
+  },
+);
+
+it("delivers an enqueue rejection to the reopened destination when there are no queue rows", async () => {
+  const client = fakeFiles();
+  const pending = deferred<void>();
+  const upload = vi.spyOn(client, "upload").mockImplementation(async () => {
+    await pending.promise;
+    throw new Error("Destination rejected the write");
+  });
+  const props = { client, shell, hosts, links: new Map(), target: "db", compact: false };
+  const page = await render(<SftpPage {...props} />);
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await dest.getByRole("button", { name: "Pick files" }).click();
+  await expect.poll(() => upload.mock.calls.length).toBe(1);
+  await page.unmount();
+  const reopened = await render(<SftpPage {...props} />);
+  const current = reopened.getByRole("region", { name: "Destination", exact: true });
+  await current.getByRole("button", { name: "Connect to browse" }).click();
+  pending.resolve();
+  await expect
+    .element(current.getByRole("alert"))
+    .toHaveTextContent("Destination rejected the write");
+  expect(await client.transfers()).toEqual([]);
+});
+
+it("releases a detached folder-copy session after a failed child's group is cleaned up", async () => {
+  const { client, page, session, close, cleanup, originalCancel, continueQueueing } =
+    await startFolderCopy();
+  await page.unmount();
+  await client.localChange({ kind: "removeFile", path: "/home/me/photos/notes.txt" });
+  const cleanupStarted = deferred<void>();
+  const finishCleanup = deferred<void>();
+  cleanup.mockImplementationOnce(async (ids) => {
+    cleanupStarted.resolve();
+    await finishCleanup.promise;
+    return originalCancel(ids);
+  });
+  continueQueueing.resolve();
+  await cleanupStarted.promise;
+  const rows = await client.transfers();
+  expect(cleanup).toHaveBeenCalledWith(rows.map((row) => row.id));
+  expect(close).not.toHaveBeenCalled();
+  finishCleanup.resolve();
+  await expect.poll(() => close.mock.calls).toEqual([[session]]);
+  expect((await client.transfers())[0]?.status.kind).toBe("cancelled");
+});
+
+it("keeps a partial-copy error through refreshes and shows newly created empty folders", async () => {
+  const client = fakeFiles();
+  const local = client.localList.bind(client);
+  vi.spyOn(client, "localList").mockImplementation(async (path) => {
+    if (path === "/home/me/empty") return { path, parent: "/home/me", entries: [] };
+    const list = await local(path);
+    return path === "/home/me"
+      ? {
+          ...list,
+          entries: [
+            ...list.entries,
+            { name: "empty", kind: "dir", size: null, modified: null, mode: null },
+          ],
+        }
+      : list;
+  });
+  const original = client.change.bind(client);
+  vi.spyOn(client, "change").mockImplementation((id, c) =>
+    c.kind === "transferMkdir" && c.name === "photos"
+      ? Promise.reject(new Error("Directory creation refused"))
+      : original(id, c),
+  );
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={client}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const source = page.getByRole("region", { name: "Source", exact: true }),
+    dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await source.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await source
+    .getByRole("row")
+    .filter({ hasText: "photos" })
+    .click({ modifiers: ["Control"] });
+  // Files sort after folders; include both regular and folder selections with the file first in the picker.
+  vi.spyOn(client, "pick").mockResolvedValue(["/home/me/notes.txt", "/home/me/photos"]);
+  await dest.getByRole("button", { name: "Pick files" }).click();
+  await expect.element(dest.getByRole("alert")).toHaveTextContent("Directory creation refused");
+  await dest.getByRole("button", { name: "Refresh" }).click();
+  await expect.element(dest.getByRole("alert")).toHaveTextContent("Directory creation refused");
+  await expect
+    .element(page.getByRole("list", { name: "Transfers" }).getByText("notes.txt"))
+    .toBeVisible();
+  await source.getByRole("row").filter({ hasText: "empty" }).click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await expect.element(dest.getByRole("row").filter({ hasText: "empty" })).toBeVisible();
+});
+it("keeps the queue and a destination failure visible after selecting a disconnected source", async () => {
+  const client = fakeFiles({ failAlways: ["notes.txt"], tickMs: 30 });
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={client}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const source = page.getByRole("region", { name: "Source", exact: true }),
+    dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await source.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await source.getByRole("combobox").selectOptions("idle");
+  await expect.element(source.getByText("No listing is cached for this host.")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Retry notes.txt" })).toBeVisible();
+  await expect.element(dest.getByRole("alert")).toBeVisible();
+});
+
+it("shows a skipped drop path and a later host write failure on the same destination", async () => {
+  const client = fakeFiles({ failAlways: ["notes.txt"], tickMs: 30 });
+  const onDrop = vi.spyOn(client, "onDrop");
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={client}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(dest.getByRole("grid")).toBeVisible();
+  const { x, y } = dest.element().getBoundingClientRect();
+  const inspect = vi.spyOn(client, "localEntry");
+  const parentListing = vi
+    .spyOn(client, "localList")
+    .mockRejectedValue(new Error("An unrelated filename cannot be represented"));
+  onDrop.mock.lastCall![0]({
+    paths: ["/home/me/notes.txt"],
+    x: x + 2,
+    y: y + 2,
+    error: "Skipped a path that cannot be represented",
+  });
+  await expect.element(page.getByRole("button", { name: "Retry notes.txt" })).toBeVisible();
+  expect(inspect).toHaveBeenCalledWith("/home/me/notes.txt");
+  expect(parentListing).not.toHaveBeenCalled();
+  await expect
+    .element(dest.getByRole("alert"))
+    .toHaveTextContent("Skipped a path that cannot be represented the connection closed");
+});
+
+it("keeps a tab stop after scrolling and resets the virtual list on host change", async () => {
+  const client = fakeFiles();
+  const items = Array.from({ length: 300 }, (_, i) => ({
+    kind: "file" as const,
+    name: "item-" + String(i).padStart(3, "0"),
+    size: i,
+    mode: 0o600,
+    modified: 0,
+  }));
+  vi.spyOn(client, "localList").mockResolvedValue({
+    path: "/home/me",
+    parent: "/home",
+    entries: items,
+  });
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={client}
+      target=""
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const source = page.getByRole("region", { name: "Source", exact: true });
+  await source.getByRole("row").filter({ hasText: "item-000" }).click();
+  const container = source.getByRole("grid").element().parentElement!;
+  container.scrollTop = 28 * 200;
+  container.dispatchEvent(new Event("scroll"));
+  await expect.element(source.getByRole("row").filter({ hasText: "item-200" })).toBeVisible();
+  const tab = source.element().querySelector<HTMLElement>("tr[data-row][tabindex='0']");
+  expect(tab).not.toBeNull();
+  await source.getByRole("combobox").selectOptions("db");
+  await source.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(source.getByRole("row").filter({ hasText: "app.log" })).toBeVisible();
+});
+
+it("allows typing a different folder when the signed-in home cannot be listed", async () => {
+  const client = fakeFiles();
+  const list = client.list.bind(client);
+  vi.spyOn(client, "list").mockImplementation((id, path) =>
+    path === "/home/ops" ? Promise.reject(new Error("Home unavailable")) : list(id, path),
+  );
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={client}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(dest.getByRole("alert")).toHaveTextContent("Home unavailable");
+  await dest.getByLabelText("Destination path").fill("/home/ops/deploy");
+  await dest.getByLabelText("Destination path").click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(dest.getByRole("row").filter({ hasText: "run.sh" })).toBeVisible();
+});
+it("saves a delayed destination rejection across a same-folder refresh", async () => {
+  const client = fakeFiles();
+  const reject = deferred<void>();
+  vi.spyOn(client, "change").mockImplementation(async () => {
+    await reject.promise;
+    throw new Error("Write refused here");
+  });
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={client}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true }),
+    source = page.getByRole("region", { name: "Source", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await source.getByRole("row").filter({ hasText: "photos" }).click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await dest.getByRole("button", { name: "Refresh" }).click();
+  reject.resolve();
+  await expect.element(dest.getByRole("alert")).toHaveTextContent("Write refused here");
+});
+it("shows Send only beside the selected compact destination", async () => {
+  const page = await render(
+    <SftpPage
+      shell={shell}
+      client={fakeFiles()}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact
+    />,
+  );
+  await page.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await page.getByRole("button", { name: "Choose destination" }).click();
+  await page.getByRole("combobox", { name: "Destination host" }).selectOptions("idle");
+  await page.getByRole("button", { name: "Connect to browse" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Copy selected to Destination" }))
+    .toBeEnabled();
+  await page.getByRole("button", { name: "Choose source" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Copy selected to Destination" }))
+    .not.toBeInTheDocument();
+});
+
+it("restarts the original selection in a fresh folder after reopening Host tools", async () => {
+  const client = fakeFiles({ failOnce: ["notes.txt"], tickMs: 15 });
+  const props = { client, shell, hosts, target: "db", links: new Map(), compact: false };
+  const first = await render(<SftpPage {...props} />);
+  const dest = first.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  const source = first.getByRole("region", { name: "Source", exact: true });
+  await source.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await first.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await expect
+    .element(first.getByRole("button", { name: "Restart group in a new folder" }))
+    .toBeVisible();
+  await first.unmount();
+  const reopened = await render(<SftpPage {...props} />);
+  await reopened
+    .getByRole("region", { name: "Destination", exact: true })
+    .getByRole("button", { name: "Connect to browse" })
+    .click();
+  await reopened.getByRole("button", { name: "Restart group in a new folder" }).click();
+  const form = reopened.getByRole("form", { name: "Restart transfer group" });
+  const mkdir = vi.spyOn(client, "change");
+  const upload = vi.spyOn(client, "upload");
+  await form.getByLabelText("New folder name").fill("Restart");
+  await form.getByRole("button", { name: "Restart copy" }).click();
+  await expect.poll(() => upload.mock.calls.length).toBe(1);
+  expect(upload.mock.calls[0]?.[2]).toContain(".tauminus-copy-");
+  expect(upload.mock.calls[0]?.[3]).toBe(false);
+  expect(
+    mkdir.mock.calls.some(
+      ([, change]) => change.kind === "transferMkdir" && change.name === "Restart",
+    ),
+  ).toBe(true);
+});
+
+it.each(["retry", "resume"] as const)(
+  "authenticates directory %s in the reopened queue and publishes the staged folder",
+  async (action) => {
+    const client = fakeFiles({ tickMs: 15 });
+    const props = { client, shell, hosts, target: "db", links: new Map(), compact: false };
+    const first = await render(<SftpPage {...props} />);
+    const dest = first.getByRole("region", { name: "Destination", exact: true });
+    const open = vi.spyOn(client, "open");
+    await dest.getByRole("button", { name: "Connect to browse" }).click();
+    const { id: session } = await open.mock.results[0]!.value;
+    const directory = await client.change(session, {
+      kind: "transferMkdir",
+      parent: "/home/ops",
+      name: "Copy",
+      local_source: true,
+      mode: 0o700,
+      modified: null,
+    });
+    if (typeof directory !== "object") throw Error("expected staged directory");
+    if (action === "retry") {
+      await client.change(session, { kind: "mkdir", path: "/home/ops/Copy" });
+    } else {
+      await client.pause(directory.id);
+    }
+    await client.change(session, { kind: "sealDirectory", id: directory.id, children: [] });
+    await expect
+      .poll(async () => (await client.transfers()).find((r) => r.id === directory.id)?.status.kind)
+      .toBe(action === "retry" ? "failed" : "paused");
+    if (action === "retry")
+      await client.change(session, { kind: "removeDir", path: "/home/ops/Copy" });
+    await first.unmount();
+
+    const requeue = client[action].bind(client);
+    vi.spyOn(client, action).mockImplementation(async (id, ask) => {
+      const answer = await ask({
+        kind: "keyboardInteractive",
+        endpoint: "db",
+        name: "MFA",
+        instructions: "",
+        fields: [{ text: "One-time code", echo: false }],
+      });
+      expect(answer).toEqual({ kind: "responses", values: ["123456"] });
+      await requeue(id, ask);
+    });
+    const reopened = await render(<SftpPage {...props} />);
+    await reopened
+      .getByRole("button", { name: action === "retry" ? /^Retry / : /^Resume / })
+      .click();
+    await reopened.getByLabelText("One-time code").fill("123456");
+    await reopened.getByRole("button", { name: "Continue" }).click();
+    await expect
+      .poll(async () =>
+        (await client.list(session, "/home/ops")).entries.some((e) => e.name === "Copy"),
+      )
+      .toBe(true);
+  },
+);
+
+it("offers confirmed deletion only for an SSH destination", async () => {
+  const client = fakeFiles();
+  const localChange = vi.spyOn(client, "localChange");
+  const remoteChange = vi.spyOn(client, "change");
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={hosts}
+      links={new Map()}
+      target=""
+      compact={false}
+    />,
+  );
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await userEvent.keyboard("{Delete}");
+  await dest.getByText("Row actions").click();
+  await expect.element(dest.getByRole("button", { name: "Rename" })).toBeVisible();
+  await expect
+    .element(dest.getByRole("button", { name: "Delete", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(dest.getByRole("button", { name: "Confirm delete" }))
+    .not.toBeInTheDocument();
+  expect(localChange).not.toHaveBeenCalled();
+
+  await dest.getByRole("combobox").selectOptions("db");
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  const remoteFile = dest.getByRole("row").filter({ hasText: "app.log" });
+  await remoteFile.click();
+  await dest.getByText("Row actions").click();
+  await dest.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect.element(dest.getByText("Delete the file /home/ops/app.log on db?")).toBeVisible();
+  expect(remoteChange).not.toHaveBeenCalled();
+  await dest.getByRole("button", { name: "Confirm delete" }).click();
+  await expect.element(remoteFile).not.toBeInTheDocument();
+  expect(remoteChange).toHaveBeenCalledExactlyOnceWith(expect.any(Number), {
+    kind: "removeFile",
+    path: "/home/ops/app.log",
+  });
+  expect(localChange).not.toHaveBeenCalled();
+});
+
+it.each(["Permissions", "Rename", "Delete", "New folder"])(
+  "discards a pending %s action when the remote session ends",
+  async (action) => {
+    const client = fakeFiles();
+    const open = client.open.bind(client);
+    let disconnected: (() => void) | undefined;
+    vi.spyOn(client, "open").mockImplementation((host, ask, closed) => {
+      disconnected = closed;
+      return open(host, ask, closed);
+    });
+    const list = client.list.bind(client);
+    vi.spyOn(client, "list").mockImplementation(async (session, path) => {
+      const listing = await list(session, path);
+      const config = {
+        name: "config",
+        kind: "file" as const,
+        mode: path.endsWith("/deploy") ? 0o644 : 0o600,
+        size: 8,
+        modified: null,
+      };
+      return { ...listing, entries: [...listing.entries, config] };
+    });
+    const mutate = vi.spyOn(client, "change");
+    const view = await render(
+      <SftpPage
+        client={client}
+        shell={shell}
+        target="db"
+        hosts={hosts}
+        links={new Map()}
+        compact={false}
+      />,
+    );
+    const pane = view.getByRole("region", { name: "Destination", exact: true });
+    const connect = pane.getByRole("button", { name: "Connect to browse" });
+    await connect.click();
+    await pane.getByRole("row").filter({ hasText: "deploy" }).dblClick();
+    await pane.getByRole("row").filter({ hasText: "config" }).click();
+    if (action === "New folder") {
+      await pane.getByRole("button", { name: action, exact: true }).click();
+      await pane.getByLabelText("New folder name").fill("output");
+    } else {
+      await pane.getByText("Row actions").click();
+      await pane.getByRole("group").getByRole("button", { name: action, exact: true }).click();
+    }
+    const form = pane.getByRole("form", {
+      name: action === "Permissions" ? "Change permissions" : "File action",
+    });
+    await expect.element(form).toBeVisible();
+    const octal = pane.getByLabelText("Octal permissions").query();
+    expect(octal instanceof HTMLInputElement ? octal.value : undefined).toBe(
+      action === "Permissions" ? "644" : undefined,
+    );
+    if (!disconnected) throw new Error("missing browse observer");
+    disconnected();
+    await connect.click();
+    await expect.element(pane.getByRole("row").filter({ hasText: "config" })).toBeVisible();
+    const submit = form.getByRole("button", {
+      name: action === "Delete" ? "Confirm delete" : "Apply",
+    });
+    if (submit.query()) await submit.click();
+    expect(mutate).not.toHaveBeenCalled();
+    await expect.element(form).not.toBeInTheDocument();
+  },
+);
+
+it("opens a pane for a supervised connection and clears the listing after link removal", async () => {
+  const client = fakeFiles();
+  const props = { client, shell, target: "db", hosts, compact: false };
+  const view = await render(
+    <SftpPage
+      {...props}
+      links={
+        new Map([
+          [
+            "db",
+            {
+              kind: "status",
+              connection: { kind: "connected" },
+              runtime: { kind: "notRunning" },
+              freshness: { kind: "live", atMs: 1 },
+              runtimes: [],
+              survivesLogout: "unknown",
+              survivesReboot: "unknown",
+            },
+          ],
+        ])
+      }
+    />,
+  );
+  const pane = view.getByRole("region", { name: "Destination", exact: true });
+  await expect.element(pane.getByRole("grid")).toBeVisible();
+  await view.rerender(<SftpPage {...props} links={new Map()} />);
+  await expect.element(pane.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect.element(pane.getByRole("grid")).not.toBeInTheDocument();
+});
+
+it("preserves a permission change made in the other pane when applying the original mode", async () => {
+  const client = fakeFiles();
+  const change = vi.spyOn(client, "change");
+  const view = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const source = view.getByRole("region", { name: "Source", exact: true });
+  const dest = view.getByRole("region", { name: "Destination", exact: true });
+  await source.getByRole("combobox").selectOptions("db");
+  const openPermissions = async (pane: typeof source) => {
+    await pane.getByRole("button", { name: "Connect to browse" }).click();
+    await pane.getByRole("row").filter({ hasText: "app.log" }).click();
+    await pane.getByText("Row actions").click();
+    await pane.getByRole("group").getByRole("button", { name: "Permissions", exact: true }).click();
+  };
+  await openPermissions(source);
+  await openPermissions(dest);
+  await expect.element(source.getByLabelText("Octal permissions")).toHaveValue("644");
+  await dest.getByLabelText("Octal permissions").fill("600");
+  await dest.getByRole("button", { name: "Apply" }).click();
+  await expect
+    .element(dest.getByRole("gridcell", { name: "rw-------", exact: true }))
+    .toBeVisible();
+  await source.getByRole("button", { name: "Apply" }).click();
+  await expect.element(source.getByLabelText("Octal permissions")).not.toBeInTheDocument();
+  expect(change).toHaveBeenCalledTimes(1);
+  await source.getByRole("button", { name: "Refresh" }).click();
+  await expect
+    .element(source.getByRole("gridcell", { name: "rw-------", exact: true }))
+    .toBeVisible();
+});
+
+it("invalidates an idle standalone pane on transport closure without a refresh", async () => {
+  const client = fakeFiles();
+  const original = client.open.bind(client);
+  let disconnected: (() => void) | undefined;
+  vi.spyOn(client, "open").mockImplementation((host, ask, closed) => {
+    disconnected = closed;
+    return original(host, ask, closed);
+  });
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const pane = page.getByRole("region", { name: "Destination", exact: true });
+  await pane.getByRole("button", { name: "Connect to browse" }).click();
+  await pane.getByRole("row").filter({ hasText: "app.log" }).click();
+  const copy = page.getByRole("button", { name: "Copy selected to Source" });
+  await expect.element(copy).toBeEnabled();
+  if (!disconnected) throw new Error("missing connection observer");
+  const prior = disconnected;
+  prior();
+  await expect.element(pane.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect.element(pane.getByRole("grid")).not.toBeInTheDocument();
+  await expect.element(copy).toBeDisabled();
+  await pane.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(pane.getByRole("grid")).toBeVisible();
+  prior();
+  await expect.element(pane.getByText("Connected", { exact: true })).toBeVisible();
+});
+
+it("clears a lost standalone browse session and reconnects from the same pane", async () => {
+  const client = fakeFiles(),
+    close = vi.spyOn(client, "close"),
+    open = vi.spyOn(client, "open");
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      target="db"
+      hosts={hosts}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const pane = page.getByRole("region", { name: "Destination", exact: true });
+  await pane.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(pane.getByRole("grid")).toBeVisible();
+  vi.spyOn(client, "list").mockRejectedValueOnce(
+    new SessionCommandError({ code: "connect_failed", message: "The SFTP connection closed" }),
+  );
+  await pane.getByRole("button", { name: "Refresh" }).click();
+  await expect.element(pane.getByRole("alert")).toHaveTextContent("The SFTP connection closed");
+  await expect.element(pane.getByRole("grid")).not.toBeInTheDocument();
+  await expect.element(pane.getByText("Not connected", { exact: true })).toBeVisible();
+  expect(close).toHaveBeenCalledOnce();
+  await pane.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(pane.getByRole("grid")).toBeVisible();
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it.each(["cancel", "withdraw"] as const)(
+  "clears the challenge form when the first queued prompt ends by %s",
+  async (action) => {
+    const client = fakeFiles();
+    const abort = new AbortController();
+    const answers: unknown[] = [];
+    vi.spyOn(client, "open").mockImplementation(async (_host, ask) => {
+      const show = (endpoint: string, echo: boolean, signal?: AbortSignal) =>
+        ask(
+          {
+            kind: "keyboardInteractive",
+            endpoint,
+            name: "MFA",
+            instructions: "",
+            fields: [{ text: "Code", echo }],
+          },
+          signal,
+        );
+      answers.push(
+        ...(await Promise.all([show("first", false, abort.signal), show("second", true)])),
+      );
+      throw Error("End fixture");
+    });
+    const page = await render(
+      <SftpPage
+        client={client}
+        shell={shell}
+        target="db"
+        hosts={hosts}
+        links={new Map()}
+        compact={false}
+      />,
+    );
+    await page.getByRole("button", { name: "Connect to browse" }).click();
+    await page.getByLabelText("Code", { exact: true }).fill("first-only");
+    if (action === "cancel")
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    else abort.abort();
+    await expect.element(page.getByLabelText("Code", { exact: true })).toHaveValue("");
+    await page.getByLabelText("Code", { exact: true }).fill("second-only");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect
+      .poll(() => answers)
+      .toEqual([{ kind: "cancel" }, { kind: "responses", values: ["second-only"] }]);
+  },
+);

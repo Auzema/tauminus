@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { fakeFiles } from "@/ipc/fake-files.ts";
+import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { TransferAck, TransferView } from "@/ipc/index.ts";
 
 import { FilesStore, joinPath, modeText, parseMode, sorted } from "./files-store.ts";
@@ -15,6 +16,116 @@ async function opened(): Promise<FilesStore> {
 }
 
 describe("FilesStore", () => {
+  it("keeps the remote session usable when this computer has no home folder", async () => {
+    const client = fakeFiles();
+    vi.spyOn(client, "localHome").mockRejectedValue(new Error("no home folder"));
+    const close = vi.spyOn(client, "close");
+    const store = new FilesStore(client, "db", () => {});
+    try {
+      await store.open();
+      expect(store.getSnapshot()).toMatchObject({
+        status: "open",
+        remote: { path: "/home/ops" },
+        local: { error: "no home folder" },
+      });
+      expect(store.session).toBeDefined();
+    } finally {
+      store.close();
+    }
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("closes a detached session after its last copy releases it, even after reopening", async () => {
+    const client = fakeFiles();
+    const close = vi.spyOn(client, "close");
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    const original = store.session;
+    const first = store.retainSession(original);
+    const second = store.retainSession(original);
+    store.close();
+    expect(store.session).toBeUndefined();
+    expect(store.getSnapshot().status).toBe("closed");
+    await store.open();
+    const replacement = store.session;
+    expect(replacement).not.toBe(original);
+    expect(() => store.retainSession(original)).toThrow("Connect to browse");
+    first();
+    expect(close).not.toHaveBeenCalled();
+    second();
+    expect(close.mock.calls).toEqual([[original]]);
+    expect(store.session).toBe(replacement);
+    store.close();
+    expect(close.mock.calls).toEqual([[original], [replacement]]);
+  });
+
+  it("ignores a deferred vault unlock after the user leaves the pane", async () => {
+    const client = fakeFiles();
+    const open = vi
+      .spyOn(client, "open")
+      .mockRejectedValueOnce(
+        new SessionCommandError({ code: "vault_locked", message: "Vault locked" }),
+      );
+    const unlock = vi.fn<(retry: () => void) => void>();
+    const store = new FilesStore(client, "db", unlock);
+    await store.open();
+    expect(unlock).toHaveBeenCalledOnce();
+    store.close();
+    unlock.mock.calls[0]![0]();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps simultaneous MFA retries independent, including withdrawal and closing", async () => {
+    const client = fakeFiles({ tickMs: 10, steps: 2, failOnce: ["app.log", "notes.txt"] });
+    const session = await client.open("db", async () => ({ kind: "cancel" }));
+    const ids = [
+      await client.download(session.id, "/home/ops/app.log", "/home/me", true),
+      await client.upload(session.id, "/home/me/notes.txt", "/home/ops", true),
+    ];
+    await vi.waitFor(async () =>
+      expect((await client.transfers()).map((r) => r.status.kind)).toEqual(["failed", "failed"]),
+    );
+    const queue = new FilesStore(client, "", () => {});
+    await queue.openQueue();
+    const requeue = client.retry.bind(client);
+    const seen: number[] = [];
+    const signals = new Map<number, AbortController>();
+    vi.spyOn(client, "retry").mockImplementation(async (id, ask) => {
+      const withdrawn = new AbortController();
+      signals.set(id, withdrawn);
+      const answer = await ask({ kind: "password", endpoint: String(id) }, withdrawn.signal);
+      if (answer.kind === "cancel") return;
+      expect(answer).toEqual({ kind: "secret", value: String(id) });
+      seen.push(id);
+      await requeue(id, ask);
+    });
+    const first = ids[0]!,
+      second = ids[1]!;
+    const retryBoth = () => [queue.retry(first), queue.retry(second)];
+    const cancelled = retryBoth();
+    signals.get(second)!.abort();
+    expect(queue.getSnapshot().prompt?.prompt).toEqual({
+      kind: "password",
+      endpoint: String(first),
+    });
+    queue.close();
+    await Promise.all(cancelled);
+    expect(seen).toEqual([]);
+    await queue.openQueue();
+    const running = retryBoth();
+    for (const id of ids) {
+      const shown = queue.getSnapshot().prompt;
+      expect(shown?.prompt).toEqual({ kind: "password", endpoint: String(id) });
+      shown?.answer({ kind: "secret", value: String(id) });
+    }
+    await Promise.all(running);
+    expect(seen).toEqual(ids);
+    await vi.waitFor(async () =>
+      expect((await client.transfers()).every((r) => r.status.kind === "completed")).toBe(true),
+    );
+    queue.close();
+  });
+
   it("opens on both home folders, folders first", async () => {
     const store = await opened();
     const { local, remote, status } = store.getSnapshot();
@@ -630,4 +741,28 @@ describe("helpers", () => {
       sorted([entry("b", "file"), entry("z", "dir"), entry("a", "file")]).map((e) => e.name),
     ).toEqual(["z", "a", "b"]);
   });
+});
+
+it("does not restart polling when an enqueue finishes after the pane closes", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = fakeFiles();
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    let finish!: (id: number) => void;
+    vi.spyOn(client, "upload").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    store.select("local", "notes.txt");
+    const enqueue = store.upload();
+    store.close();
+    finish(3);
+    await enqueue;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

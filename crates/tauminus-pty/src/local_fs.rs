@@ -35,7 +35,24 @@ mod platform;
 #[path = "local_fs/windows.rs"]
 mod platform;
 
+pub use platform::LocalCopyStage;
 use platform::{Located, Root};
+
+fn copy_stage_name() -> String {
+    use std::hash::BuildHasher as _;
+    let nonce = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
+    format!(".tauminus-copy-{nonce:016x}")
+}
+
+fn check_copy_name(name: &OsStr) -> std::io::Result<()> {
+    if Path::new(name).file_name() != Some(name) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "Expected one native directory name",
+        ));
+    }
+    Ok(())
+}
 
 #[cfg(windows)]
 pub(crate) use platform::create_private_directory;

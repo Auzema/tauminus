@@ -264,6 +264,112 @@ impl Drop for GitIndexStage {
     }
 }
 
+/// A created directory whose handle pins its identity while children are copied.
+#[derive(Debug)]
+pub struct LocalCopyStage {
+    root: Root,
+    target: PathBuf,
+    path: PathBuf,
+    holder: File,
+    file: File,
+}
+
+impl LocalCopyStage {
+    pub fn create(parent: &Path, name: &OsStr) -> io::Result<Self> {
+        super::check_copy_name(name)?;
+        let root = Root::open(parent.to_owned()).map_err(io::Error::other)?;
+        let target = parent.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let holder_path = parent.join(super::copy_stage_name());
+        let location = root.locate(&holder_path).map_err(io::Error::other)?;
+        let leaf = location
+            .leaf
+            .as_deref()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let sid = current_user_sid(&holder_path).map_err(io::Error::other)?;
+        let sd = security_descriptor(&format!("D:P(A;OICI;FA;;;{sid})"), &holder_path)
+            .map_err(io::Error::other)?;
+        // Create and acquire the directory in one syscall. Denying delete sharing
+        // pins the child's public work path even in a parent writable by others.
+        let holder = relative_open_with_sd(
+            &location.parent,
+            leaf,
+            DELETE | FILE_LIST_DIRECTORY,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+            FILE_SHARE_READ_WRITE,
+            sd.0,
+            &holder_path,
+        )
+        .map_err(io::Error::other)?;
+        let path = holder_path.join("contents");
+        let file = relative_open(
+            &holder,
+            OsStr::new("contents"),
+            0x0100,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+            FILE_SHARE_ALL,
+            &path,
+        )
+        .map_err(io::Error::other)?;
+        drop(location);
+        Ok(Self {
+            root,
+            target,
+            path,
+            holder,
+            file,
+        })
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+    pub fn publish(&self) -> io::Result<()> {
+        let source = relative_open(
+            &self.holder,
+            OsStr::new("contents"),
+            DELETE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+            FILE_SHARE_ALL,
+            &self.path,
+        )
+        .map_err(io::Error::other)?;
+        self.root
+            .locate(&self.target)
+            .and_then(|to| to.rename_handle(&source, FILE_RENAME_INFORMATION, 0))
+            .map_err(io::Error::other)?;
+        self.clean_holder();
+        Ok(())
+    }
+    pub fn discard_empty(&self) -> io::Result<()> {
+        let source = relative_open(
+            &self.holder,
+            OsStr::new("contents"),
+            DELETE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+            FILE_SHARE_ALL,
+            &self.path,
+        )
+        .map_err(io::Error::other)?;
+        discard_stage(&source, &self.path).map_err(io::Error::other)?;
+        self.clean_holder();
+        Ok(())
+    }
+    fn clean_holder(&self) {
+        if let Err(error) = discard_stage(&self.holder, &self.path) {
+            tracing::warn!(%error, "could not remove empty directory-copy stage");
+        }
+    }
+}
+
 impl Root {
     pub(super) fn open(original: PathBuf) -> Result<Self, FsError> {
         let canonical = fs::canonicalize(&original).map_err(|error| map_io(error, &original))?;

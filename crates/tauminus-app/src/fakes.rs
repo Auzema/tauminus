@@ -106,6 +106,7 @@ pub(crate) struct FakeConnector {
     /// Every connection made, so a test can close one.
     pub(crate) made: Mutex<Vec<Arc<FakeConnection>>>,
     pub(crate) refuse: AtomicBool,
+    pub(crate) require_mfa: AtomicBool,
     /// Files each new connection's server holds, by path.
     pub(crate) seeded: Mutex<std::collections::BTreeMap<String, FakeFile>>,
     /// Fails logins as an unreachable network would, for a while.
@@ -122,7 +123,7 @@ impl SshConnector for FakeConnector {
     fn connection<'a>(
         &'a self,
         _target: &'a SshTarget,
-        _prompter: Arc<dyn Prompter>,
+        prompter: Arc<dyn Prompter>,
         credentials: Arc<Credentials>,
         forward_agent: bool,
     ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
@@ -137,6 +138,21 @@ impl SshConnector for FakeConnector {
                     port: 22,
                     seconds: 15,
                 });
+            }
+            if self.require_mfa.load(Ordering::Relaxed) {
+                let prompt = Prompt::KeyboardInteractive {
+                    endpoint: "db.internal".into(),
+                    name: "MFA".into(),
+                    instructions: String::new(),
+                    fields: vec![crate::ports::ChallengeField {
+                        text: "One-time code".into(),
+                        echo: false,
+                    }],
+                };
+                if !matches!(prompter.ask(prompt).await, Answer::Responses(values) if values.len() == 1 && values[0].as_str() == "123456")
+                {
+                    return Err(ConnectError::Cancelled);
+                }
             }
             if self.fetch_password {
                 credentials
@@ -186,6 +202,7 @@ impl FakeConnector {
 #[derive(Default)]
 pub(crate) struct FakeConnection {
     pub(crate) closed: AtomicBool,
+    closed_event: watch::Sender<bool>,
     pub(crate) next_port: AtomicUsize,
     /// Forwards started, kept so a test can end them.
     pub(crate) forwards: Mutex<Vec<Arc<watch::Sender<ForwardStatus>>>>,
@@ -194,6 +211,7 @@ pub(crate) struct FakeConnection {
     pub(crate) sftp: Arc<FakeSftp>,
     /// SFTP sessions opened on this connection.
     pub(crate) sftp_opens: AtomicUsize,
+    pub(crate) next_sftp_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub(crate) busy: Arc<Mutex<HashSet<u16>>>,
     pub(crate) fault: Arc<Mutex<Option<Fault>>>,
     pub(crate) fault_once: Arc<Mutex<Option<Fault>>>,
@@ -232,6 +250,7 @@ const FAKE_SIZE: u64 = 10;
 /// at a time, leave a partial copy when stopped, and remember what ran.
 #[derive(Default)]
 pub(crate) struct FakeSftp {
+    pub(crate) published_directories: Mutex<Vec<String>>,
     pub(crate) delay: Mutex<Duration>,
     pub(crate) running: AtomicUsize,
     pub(crate) most_at_once: AtomicUsize,
@@ -634,6 +653,23 @@ impl FakeSftp {
 }
 
 impl crate::ports::SftpPort for FakeSftp {
+    fn publish_directory_until<'a>(
+        &'a self,
+        dir: &'a crate::ports::RemoteCopyDirectory,
+        stop: Option<&'a watch::Receiver<()>>,
+    ) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {
+        Box::pin(async move {
+            if stop.is_some_and(|rx| rx.has_changed().unwrap_or(true)) {
+                return Err(crate::ports::SftpError::Cancelled);
+            }
+            self.published_directories
+                .lock()
+                .unwrap()
+                .push(dir.destination.clone());
+            Ok(())
+        })
+    }
+
     fn list<'a>(
         &'a self,
         _dir: &'a str,
@@ -988,6 +1024,7 @@ impl FakeConnection {
     /// Ends every forward this connection runs, as a dropped link does.
     pub(crate) fn drop_link(&self) {
         self.closed.store(true, Ordering::Relaxed);
+        self.closed_event.send_replace(true);
         for status in self.forwards.lock().unwrap().iter() {
             status.send_modify(|s| s.ended = Some("the connection closed".into()));
         }
@@ -1099,7 +1136,13 @@ impl SshConnection for FakeConnection {
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn crate::ports::SftpPort>, ConnectError>> {
         self.sftp_opens.fetch_add(1, Ordering::SeqCst);
         let sftp = Arc::clone(&self.sftp) as Arc<dyn crate::ports::SftpPort>;
-        Box::pin(async move { Ok(sftp) })
+        let gate = self.next_sftp_gate.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _permit = gate.acquire().await.unwrap();
+            }
+            Ok(sftp)
+        })
     }
 
     fn is_open(&self) -> bool {
@@ -1107,7 +1150,10 @@ impl SshConnection for FakeConnection {
     }
 
     fn closed(&self) -> BoxFuture<'_, ()> {
-        Box::pin(std::future::pending())
+        let mut closed = self.closed_event.subscribe();
+        Box::pin(async move {
+            let _ = closed.wait_for(|v| *v).await;
+        })
     }
 }
 

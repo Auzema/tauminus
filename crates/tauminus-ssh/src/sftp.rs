@@ -11,7 +11,9 @@
 //! and only `SSH_FX_EOF` ends a file. Every name and size the server sends
 //! is data: the rules for what may become a local file are in the domain.
 
+mod copy_directory;
 mod project_fs;
+mod sftp_directory;
 mod transfer;
 
 pub use project_fs::SftpProjectFs;
@@ -26,8 +28,9 @@ use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as RawError;
 use russh_sftp::protocol::{FileAttributes, FileType, StatusCode};
 use tauminus_app::ports::{
-    BoxFuture, ConnectError, Download, EntryKind, HostCopy, RemoteEntry, RemoteMetadata,
-    RemoteRead, RemoteWrite, SftpError, SftpPort, TransferJob, TransferProgress, Upload,
+    BoxFuture, ConnectError, Download, EntryKind, HostCopy, RemoteCopyDirectory, RemoteEntry,
+    RemoteMetadata, RemoteRead, RemoteWrite, SftpError, SftpPort, TransferJob, TransferProgress,
+    Upload,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
@@ -78,7 +81,8 @@ pub(crate) struct Sftp {
     write_len: u32,
     /// Transfers running on this session, for [`transfer::Pace`].
     active: Arc<std::sync::atomic::AtomicUsize>,
-    _connection: Option<Arc<Connection>>,
+    connection: Option<Arc<Connection>>,
+    directory_helper: Arc<tokio::sync::OnceCell<bool>>,
 }
 
 struct MonitoredStream<S> {
@@ -365,6 +369,14 @@ fn sftp_protocol(error: &RawError) -> ConnectError {
 /// server's text; React shows it as text, and it is cut to 512 characters.
 pub(crate) fn server_error(error: RawError) -> SftpError {
     match error {
+        RawError::Status(status)
+            if matches!(
+                status.status_code,
+                StatusCode::NoConnection | StatusCode::ConnectionLost
+            ) =>
+        {
+            SftpError::Closed
+        }
         RawError::Status(status) => {
             let words: String = status.error_message.chars().take(512).collect();
             if words.trim().is_empty() {
@@ -529,7 +541,8 @@ impl Sftp {
             read_len: read_len.max(MIN_CHUNK),
             write_len: write_len.max(MIN_CHUNK),
             active: Arc::default(),
-            _connection: connection,
+            connection,
+            directory_helper: Arc::default(),
         })
     }
 
@@ -757,6 +770,55 @@ impl SftpPort for Sftp {
                 .await
                 .map(drop)
                 .map_err(server_error)
+        })
+    }
+
+    fn mkdir_mode<'a>(&'a self, path: &'a str, mode: u32) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            self.raw
+                .mkdir(
+                    path,
+                    FileAttributes {
+                        permissions: Some(mode & 0o777),
+                        ..FileAttributes::default()
+                    },
+                )
+                .await
+                .map(drop)
+                .map_err(server_error)
+        })
+    }
+
+    fn copy_directory<'a>(
+        &'a self,
+        path: &'a str,
+        mode: u32,
+        modified: Option<u64>,
+    ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>> {
+        Box::pin(self.prepare_directory(path, mode, modified))
+    }
+
+    fn publish_directory_until<'a>(
+        &'a self,
+        dir: &'a RemoteCopyDirectory,
+        stop: Option<&'a watch::Receiver<()>>,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(self.finish_directory(dir, stop))
+    }
+    fn discard_empty_directory<'a>(
+        &'a self,
+        dir: &'a RemoteCopyDirectory,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            let tauminus_app::ports::DirectoryIdentity::Native(identity) = &dir.identity else {
+                return self.discard_sftp_directory(dir).await;
+            };
+            self.directory_request(
+                &["discard", &dir.destination, &dir.work_path, identity],
+                None,
+            )
+            .await?;
+            Ok(())
         })
     }
 

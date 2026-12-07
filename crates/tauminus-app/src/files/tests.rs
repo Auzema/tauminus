@@ -30,6 +30,28 @@ async fn open(files: &Files) -> u64 {
         .unwrap()
 }
 
+#[tokio::test]
+async fn standalone_browse_observes_its_transport_ending_without_a_request() {
+    let (connector, files) = files();
+    let (send, recv) = tokio::sync::oneshot::channel();
+    let id = files
+        .open_observed(
+            &login("db", "db.internal"),
+            prompter(),
+            Some(Box::new(move || {
+                let _ = send.send(());
+            })),
+        )
+        .await
+        .unwrap();
+    connector.made.lock().unwrap()[0].drop_link();
+    tokio::time::timeout(Duration::from_secs(2), recv)
+        .await
+        .unwrap()
+        .unwrap();
+    files.close(id);
+}
+
 fn limits(concurrent: usize) -> TransferLimits {
     TransferLimits {
         concurrent,
@@ -573,6 +595,170 @@ async fn cancelling_a_group_cancels_each_member_and_removes_part_files() {
     assert_eq!(fake.discard_calls.load(Ordering::SeqCst), 2);
     // Nothing is queued behind the cancelled items either.
     assert_eq!(fake.most_at_once.load(Ordering::SeqCst), 2);
+}
+
+fn queued_directory(files: &Files, session: u64) -> u64 {
+    files
+        .remote_directory(
+            session,
+            "copies",
+            crate::ports::RemoteCopyDirectory {
+                work_path: "/private-stage/copies".into(),
+                destination: "/copies".into(),
+                mode: 0o755,
+                modified: None,
+                identity: crate::ports::DirectoryIdentity::Native("receipt".into()),
+            },
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cancel_while_requesting_the_destination_session_never_publishes_the_directory() {
+    let (connector, files) = files();
+    let session = open(&files).await;
+    let connection = Arc::clone(&connector.made.lock().unwrap()[0]);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let opened = connection.sftp_opens.load(Ordering::SeqCst);
+    *connection.next_sftp_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let directory = queued_directory(&files, session);
+    files.seal_directory(directory, vec![]).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while connection.sftp_opens.load(Ordering::SeqCst) == opened {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(files.cancel(directory));
+    gate.add_permits(1);
+    let _ = until(&files, directory, |row| {
+        row.status == TransferStatus::Cancelled && !row.cleaning
+    })
+    .await;
+    assert!(
+        connection
+            .sftp
+            .published_directories
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn reopened_queue_answers_mfa_when_retrying_a_failed_directory() {
+    reopened_queue_publication(false).await;
+}
+
+#[tokio::test]
+async fn reopened_queue_answers_mfa_when_resuming_a_paused_directory() {
+    reopened_queue_publication(true).await;
+}
+
+async fn reopened_queue_publication(paused: bool) {
+    use crate::ports::{Answer, BoxFuture, Prompt, Secret};
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct ActivePrompt(AtomicUsize);
+    impl Prompter for ActivePrompt {
+        fn ask(&self, prompt: Prompt) -> BoxFuture<'_, Answer> {
+            assert!(
+                matches!(prompt, Prompt::KeyboardInteractive { endpoint, fields, .. } if endpoint == "db.internal" && fields[0].text == "One-time code")
+            );
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Answer::Responses(vec![Secret::new("123456".into())]) })
+        }
+    }
+    let original = Arc::new(ActivePrompt::default());
+    let reopened = Arc::new(ActivePrompt::default());
+    let (connector, files) = files();
+    let session = files
+        .open(&login("db", "db.internal"), original.clone())
+        .await
+        .unwrap();
+    let directory = queued_directory(&files, session);
+    if paused {
+        files.pause(directory).unwrap();
+    }
+    let child = download(&files, session, "child");
+    until(&files, child, |row| row.status == TransferStatus::Completed).await;
+    connector.made.lock().unwrap()[0].drop_link();
+    connector.refuse.store(!paused, Ordering::SeqCst);
+    files.seal_directory(directory, vec![child]).unwrap();
+    let status = if paused {
+        TransferStatus::Paused
+    } else {
+        TransferStatus::Failed
+    };
+    until(&files, directory, |row| row.status == status).await;
+    files.close(session);
+    connector.refuse.store(false, Ordering::SeqCst);
+    connector.require_mfa.store(true, Ordering::SeqCst);
+    if paused {
+        files
+            .resume_with_prompter(directory, reopened.clone())
+            .unwrap();
+    } else {
+        files
+            .retry_with_prompter(directory, reopened.clone())
+            .unwrap();
+    }
+    until(&files, directory, |row| {
+        row.status == TransferStatus::Completed
+    })
+    .await;
+    assert_eq!(original.0.load(Ordering::Relaxed), 0);
+    assert_eq!(reopened.0.load(Ordering::Relaxed), 1);
+    let connection = Arc::clone(connector.made.lock().unwrap().last().unwrap());
+    assert_eq!(
+        *connection.sftp.published_directories.lock().unwrap(),
+        ["/copies"]
+    );
+}
+
+#[tokio::test]
+async fn clearing_history_preserves_a_failed_child_until_its_directory_can_publish() {
+    struct Publication(PathBuf);
+    impl crate::ports::CopyDirectory for Publication {
+        fn finish(
+            &self,
+            _stop: watch::Receiver<()>,
+        ) -> crate::ports::BoxFuture<'_, Result<(), SftpError>> {
+            Box::pin(async {
+                std::fs::create_dir(&self.0).map_err(|e| SftpError::Server(e.to_string()))
+            })
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("published");
+    let (connector, files) = files();
+    let session = open(&files).await;
+    let fake = sftp(&connector);
+    let parent = files
+        .directory(
+            session,
+            target.to_str().unwrap(),
+            "published",
+            Arc::new(Publication(target.clone())),
+        )
+        .unwrap();
+    *fake.fail.lock().unwrap() = Some("Permission denied".into());
+    let child = download(&files, session, "child");
+    until(&files, child, |row| row.status == TransferStatus::Failed).await;
+    assert_eq!(files.clear_history(), 0);
+    files.seal_directory(parent, vec![child]).unwrap();
+    assert_eq!(files.clear_history(), 0);
+    assert!(!target.exists());
+    *fake.fail.lock().unwrap() = None;
+    files.retry(child).unwrap();
+    until(&files, parent, |row| {
+        row.status == TransferStatus::Completed
+    })
+    .await;
+    assert!(target.is_dir());
+    assert_eq!(files.clear_history(), 2);
 }
 
 #[tokio::test]

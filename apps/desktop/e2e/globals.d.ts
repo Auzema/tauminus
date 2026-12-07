@@ -8,7 +8,7 @@ interface Window {
   /** Pretends files were dropped on the window; see src/ipc/fake-files.ts. */
   /** Everything the fake host received as input; see src/ipc/fake.ts. */
   tauminusSentToHost?: string[];
-  tauminusTestDrop?: (paths: string[]) => void;
+  tauminusTestDrop?: (paths: string[], x?: number, y?: number) => void;
   /** Scripts the fake session inventory; see src/ipc/fake-inventory.ts. */
   tauminusInventory?: { delayMs?: number; fail?: (string | null)[] };
 }

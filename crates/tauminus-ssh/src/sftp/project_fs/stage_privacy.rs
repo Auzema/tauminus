@@ -179,7 +179,7 @@ pub(super) fn acl_command(os: RemoteOs, path: &str, nonce: Option<&[u8]>) -> Str
     }
 }
 
-fn python_command(script: &str, args: &[&str]) -> String {
+pub(crate) fn python_command(script: &str, args: &[&str]) -> String {
     // The outer shell sees a fixed POSIX script and arguments restricted to plain ASCII.
     format!(
         r#"sh -c 'PATH=/usr/bin:/bin; export PATH; exec python3 -I -c "import sys;exec(bytes.fromhex(sys.argv.pop(1)))" "$@"' sh {} {}"#,
@@ -188,7 +188,7 @@ fn python_command(script: &str, args: &[&str]) -> String {
     )
 }
 
-pub(super) fn framed_token<'a>(
+pub(crate) fn framed_token<'a>(
     capture: &'a ExecCapture,
     begin: &str,
     end: &str,
