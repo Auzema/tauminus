@@ -7,7 +7,44 @@ import "@/features/inspector/inspector.css";
 import { expect, test } from "vitest";
 import { page } from "vitest/browser";
 import { disposeShells, fixture } from "@/features/editor/test-support.tsx";
-import { editorBenchmark } from "./editor.tsx";
+import { editorBenchmark, frameWindow, painted } from "./editor.tsx";
+
+test("includes later callbacks in the frame that first shows the text", async () => {
+  const glyph = document.createElement("span");
+  document.body.append(glyph);
+  try {
+    requestAnimationFrame(() => {
+      glyph.textContent = "x";
+    });
+    const visible = painted(() => glyph.textContent === "x");
+    let finished = Infinity;
+    requestAnimationFrame(() => {
+      const until = performance.now() + 80;
+      while (performance.now() < until) {
+        /* Slow sibling render. */
+      }
+      finished = performance.now();
+    });
+    expect(await visible).toBeGreaterThanOrEqual(finished);
+  } finally {
+    glyph.remove();
+  }
+});
+
+test("counts a blocked final frame after ordinary display frames", async () => {
+  let workMs = 0;
+  const measured = await frameWindow(async () => {
+    const started = performance.now();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const end = performance.now() + 120;
+    while (performance.now() < end) {
+      /* Busy work occupies the webview thread. */
+    }
+    workMs = performance.now() - started;
+  });
+  expect(measured.durationMs).toBeGreaterThanOrEqual(workMs);
+  expect(measured.droppedShare).toBeGreaterThan(0.05);
+});
 
 test("receives all edits, both diff layouts and the neighbour's terminal output", async () => {
   const f = await fixture();

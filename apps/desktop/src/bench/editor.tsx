@@ -19,31 +19,39 @@ const path = "generated.txt";
 const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** The first rendering opportunity with the expected glyphs laid out. */
-async function painted(check: () => boolean, timeout = 15_000) {
+/** Sample after the rendering update with the expected glyphs, including later frame callbacks. */
+export async function painted(check: () => boolean, timeout = 15_000) {
   const until = performance.now() + timeout;
   do {
     // oxlint-disable-next-line no-await-in-loop -- check the receiver once per display frame
     await frame();
-    if (check()) return performance.now();
+    if (check()) {
+      // Animation callbacks run before paint. A task posted here runs after the full update.
+      // oxlint-disable-next-line no-await-in-loop -- wait for the candidate frame to complete
+      await delay(0);
+      if (check()) return performance.now();
+    }
   } while (performance.now() < until);
   throw new Error("Timed out waiting for benchmark content to render");
 }
 
-async function frameWindow(work: () => Promise<void>) {
+export async function frameWindow(work: () => Promise<void>) {
   const counter = new FrameCounter();
   const start = await frame();
   counter.tick(start);
   let pending = 0;
   let finish: ((at: number) => void) | undefined;
+  let finishedAt = Infinity;
   const count = (now: number) => {
     counter.tick(now);
-    if (finish) finish(now);
+    if (finish && now >= finishedAt) finish(now);
     else pending = requestAnimationFrame(count);
   };
   pending = requestAnimationFrame(count);
   try {
     await work();
+    // A frame already queued before the last work can report an older timestamp.
+    finishedAt = performance.now();
     const end = await new Promise<number>((resolve) => {
       finish = resolve;
     });
