@@ -624,6 +624,58 @@ describe("opening a plain agent's row", () => {
 });
 
 describe("the seen watcher", () => {
+  it("marks a moved agent pane seen only when its row reveals it in the other session", async () => {
+    const { app, agents, host, key, agentWindow } = await agentWithShells(2);
+    const destination = { instance: key.instance, runtimeId: "$6" };
+    fakeRuntimeControls.add(host.id, {
+      id: destination.runtimeId,
+      name: "other",
+      witness: 42,
+      windows: Array.from({ length: 5 }, (_, index) => ({
+        index,
+        name: "shell",
+        panes: 1,
+        pane: 100 + index,
+      })),
+    });
+    await show(app);
+    await rowButton(/^work/).click();
+    await allRunning(app, 2);
+    const sourceTab = app.workspace.activeTab!;
+    const sourceControl = app.runtimeTabs.runtimeInfo(sourceTab.focused)!.control!;
+    app.attachRuntimeSession(host.id, destination, 42);
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, destination)).toBeDefined());
+    await allRunning(app, 1);
+    const destinationTab = app.workspace.activeTab!;
+    const destinationControl = app.runtimeTabs.runtimeInfo(destinationTab.focused)!.control!;
+
+    app.workspace.newTab(HOME_TERMINAL);
+    const otherTab = app.workspace.activeTab!.id;
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    fakeRuntimeControls.remoteClose(sourceControl, agentWindow);
+    fakeRuntimeControls.replacePane(destinationControl, 4, AGENT_PANE, true);
+    app.showTab(sourceTab.id);
+    await allRunning(app, 1);
+    expect(agents.seenCalls).toEqual([]);
+    app.showTab(destinationTab.id);
+    expect(paneOfWindow(app, 4)).toBeUndefined();
+    expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(true);
+    app.showTab(otherTab);
+
+    await rowButton(/^work/).click();
+    await waitFor(() => {
+      const pane = paneOfWindow(app, 4);
+      expect(pane).toBeDefined();
+      expect(app.workspace.activeTab?.id).toBe(destinationTab.id);
+      expect(app.workspace.activeTab?.focused).toBe(pane);
+      expect(
+        document.querySelector(`[data-pane-id="${pane}"]`)?.contains(document.activeElement),
+      ).toBe(true);
+      expect(agents.seenCalls).toEqual([key]);
+      expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(false);
+    });
+  });
+
   it("keeps the result unread behind Start until its terminal is shown", async () => {
     const { app, agents, host, key } = await hostRow();
     await show(app);

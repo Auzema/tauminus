@@ -4102,9 +4102,23 @@ export class AppShell {
         const plain = this.#livePlainAgentKey(pane);
         if (plain) return agentKeyId(plain);
         const runtime = this.runtimeTabs.runtimeInfo(pane);
-        return runtime?.attachState === "Attached"
-          ? agentKeyId({ hostId: runtime.hostId, ...runtime.key })
-          : undefined;
+        if (runtime?.attachState !== "Attached") return undefined;
+        if (runtime.path !== "control")
+          return agentKeyId({ hostId: runtime.hostId, ...runtime.key });
+        const shown = runtime.shownWindows.find((entry) => entry.pane === pane);
+        if (!shown || this.workspace.terminal(pane)?.getStatus().kind !== "running")
+          return undefined;
+        const tmuxPane = runtime.windows.find((entry) => entry.window === shown.window)?.pane;
+        // A pane can move between sessions on the same tmux server.
+        let sessionKey: AgentKeyView | undefined;
+        for (const row of agents.backendRows()) {
+          if (row.key.hostId !== runtime.hostId || row.key.instance !== runtime.key.instance)
+            continue;
+          if (row.pane === tmuxPane) return agentKeyId(row.key);
+          if (row.pane === null && row.key.runtimeId === runtime.key.runtimeId)
+            sessionKey = row.key;
+        }
+        return sessionKey && agentKeyId(sessionKey);
       };
       // The focused pane first; a tab that shows several panes falls back to
       // the others when the focused one holds no session.
