@@ -53,7 +53,7 @@ const INPUT_QUEUE: usize = 64;
 /// still in the PTY before reporting the exit.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
-pub use local_fs::LocalProjectFs;
+pub use local_fs::{LocalCopyStage, LocalProjectFs};
 pub use local_host::LocalHost;
 pub use shells::NativeShellFinder;
 

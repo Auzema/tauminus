@@ -1380,7 +1380,7 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     let login = call(
         &b,
         "sftp_open",
-        json!({"host": host, "onPrompt": "__CHANNEL__:1"}),
+        json!({"host": host, "onPrompt": "__CHANNEL__:1", "onClosed": "__CHANNEL__:2"}),
     )
     .unwrap_err();
     assert_eq!(login["code"], "needs_review", "{login}");
@@ -1640,7 +1640,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     let held = call(
         &b,
         "sftp_open",
-        json!({"host": host, "onPrompt": "__CHANNEL__:1"}),
+        json!({"host": host, "onPrompt": "__CHANNEL__:1", "onClosed": "__CHANNEL__:2"}),
     );
     assert_eq!(held.unwrap_err()["code"], "needs_review");
     assert_eq!(install(&b), "needs_review");

@@ -251,10 +251,11 @@ async fn capture(
         permit,
         closed,
         limit,
-        command,
+        || Some(command),
         async move { client.channel_open_session().await },
     )
     .await
+    .map(Option::unwrap)
 }
 
 struct TrustTestHost;
@@ -311,6 +312,39 @@ fn fixture_target(port: u16) -> SshTarget {
         AuthOptions::default(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn cancellation_while_opening_the_native_helper_channel_skips_dispatch() {
+    let fixture = Arc::new(Fixture {
+        hold_open: true,
+        delayed_slot: Some(DelayedSlot::default()),
+        ..Fixture::default()
+    });
+    let connection = connected_fixture(Arc::clone(&fixture)).await;
+    let (stop, receiver) = watch::channel(());
+    let job = tokio::spawn(async move {
+        connection
+            .exec_capture_if(
+                || (!receiver.has_changed().unwrap_or(true)).then_some("ok"),
+                Duration::from_secs(5),
+                32,
+            )
+            .await
+    });
+    fixture.opening.notified().await;
+    drop(stop);
+    fixture.allow_open.notify_one();
+    assert!(job.await.unwrap().unwrap().is_none());
+    assert_eq!(
+        fixture
+            .delayed_slot
+            .as_ref()
+            .unwrap()
+            .commands
+            .load(Ordering::Relaxed),
+        0
+    );
 }
 
 #[tokio::test]

@@ -801,7 +801,23 @@ impl ProjectFiles {
                 return Err("Source changed during download".to_owned());
             }
             output.flush().await.map_err(|e| e.to_string())?;
-            drop(output);
+            if scope.host == HostRef::Local {
+                let file = output.into_std().await;
+                if let Some(stamp) = stat.entry.modified {
+                    let time = std::time::UNIX_EPOCH
+                        .checked_add(std::time::Duration::from_secs(stamp))
+                        .ok_or("Unsupported file modification time")?;
+                    file.set_modified(time).map_err(|e| e.to_string())?;
+                }
+                #[cfg(unix)]
+                if let Some(mode) = stat.entry.mode {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+                        .map_err(|e| e.to_string())?;
+                }
+            } else {
+                drop(output);
+            }
             if cancel.has_changed().unwrap_or(true) {
                 return Err("Transfer stopped".to_owned());
             }

@@ -694,14 +694,28 @@ export const commands = {
 	 *  Opens SFTP to a saved host, on the connection its forwards share, with
 	 *  any question on `on_prompt`.
 	 */
-	sftpOpen: (host: string, onPrompt: Channel<PromptRequest>) => typedError<SftpHandle, CommandError>(__TAURI_INVOKE("sftp_open", { host, onPrompt })),
+	sftpOpen: (host: string, onPrompt: Channel<PromptRequest>, onClosed: Channel<null>) => typedError<SftpHandle, CommandError>(__TAURI_INVOKE("sftp_open", { host, onPrompt, onClosed })),
 	sftpClose: (id: number) => __TAURI_INVOKE<void>("sftp_close", { id }),
 	/**  A remote folder's entries, at most 100 000. */
 	sftpList: (id: number, path: string) => typedError<Listing, CommandError>(__TAURI_INVOKE("sftp_list", { id, path })),
 	/**  One change to the server's files. */
-	sftpChange: (id: number, change: ChangeSpec) => typedError<null, CommandError>(__TAURI_INVOKE("sftp_change", { id, change })),
+	sftpChange: (id: number, change: ChangeSpec) => typedError<{
+	id: number,
+	workPath: string,
+} | null, CommandError>(__TAURI_INVOKE("sftp_change", { id, change })),
+	/**  Local changes initiated in a file pane. Removing a directory requires it to be empty. */
+	localChange: (change: ChangeSpec) => typedError<{
+	id: number,
+	workPath: string,
+} | null, CommandError>(__TAURI_INVOKE("local_change", { change })),
+	/**  Opens the native multi-file or folder picker for a local transfer source. */
+	transferPick: (folder: boolean) => typedError<string[], CommandError>(__TAURI_INVOKE("transfer_pick", { folder })),
+	/**  Queues a local file through the same anchored reader used for project downloads. */
+	transferLocal: (path: string, into: string) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into })),
 	/**  A folder on this machine. Links are listed as links, not followed. */
 	localList: (path: string) => typedError<Listing, CommandError>(__TAURI_INVOKE("local_list", { path })),
+	/**  Inspects only the selected local path without following its final symlink. */
+	localEntry: (path: string) => typedError<EntryView, CommandError>(__TAURI_INVOKE("local_entry", { path })),
 	/**  The user's home folder, where the local side starts. */
 	localHome: () => typedError<string, CommandError>(__TAURI_INVOKE("local_home")),
 	/**  Copies a remote file into a local folder under its checked name. */
@@ -727,9 +741,9 @@ export const commands = {
 	/**  Stops a transfer and keeps its part file, or holds a waiting one back. */
 	transferPause: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_pause", { id })),
 	/**  Puts a paused transfer back in the queue at its old place. */
-	transferResume: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resume", { id })),
+	transferResume: (id: number, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resume", { id, onPrompt })),
 	/**  Queues a failed transfer again. */
-	transferRetry: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_retry", { id })),
+	transferRetry: (id: number, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_retry", { id, onPrompt })),
 	/**  Removes the finished rows from the list. No file is touched. */
 	transfersClearHistory: () => __TAURI_INVOKE<number>("transfers_clear_history"),
 	/**
@@ -739,7 +753,7 @@ export const commands = {
 	 */
 	transfersAck: (acks: AckSpec[]) => __TAURI_INVOKE<void>("transfers_ack", { acks }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
-	fileDrops: (onDrop: Channel<DroppedFiles>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
+	fileDrops: (onDrop: Channel<DroppedFiles_Deserialize>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
 	/**
 	 *  Checks the readings of a command line about to run on a saved host
 	 *  against its prod guard. Lines are never logged: they may hold a secret
@@ -1173,7 +1187,7 @@ export type ChallengeFieldSpec = {
 	echo: boolean,
 };
 
-export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
+export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "transferMkdir"; parent: string; name: string; local_source: boolean; mode: number | null; modified?: number | null } | { kind: "sealDirectory"; id: number; children: number[] } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
 
 export type ChangeView = {
 	path: string,
@@ -1314,6 +1328,12 @@ export type DirectionSpec = "download" | "upload" |
 /**  From one host to another, through this machine. */
 "copy";
 
+/**  One change to the server's files. */
+export type DirectoryWork = {
+	id: number,
+	workPath: string,
+};
+
 export type DiscoveryView = {
 	name: string,
 	path: string,
@@ -1324,8 +1344,19 @@ export type DiscoveryView = {
 	observedMs: number | null,
 };
 
-export type DroppedFiles = {
+export type DroppedFiles = DroppedFiles_Serialize | DroppedFiles_Deserialize;
+
+export type DroppedFiles_Deserialize = {
 	paths: string[],
+	error: string | null,
+	/**  Where they were dropped, in CSS pixels from the window's top left. */
+	x: number | null,
+	y: number | null,
+};
+
+export type DroppedFiles_Serialize = {
+	paths: string[],
+	error?: string | null,
 	/**  Where they were dropped, in CSS pixels from the window's top left. */
 	x: number | null,
 	y: number | null,

@@ -25,12 +25,16 @@ export interface TransferAck {
 
 /** Files on saved hosts and on this machine, and the transfers between them. */
 export interface FilesClient {
-  open(host: string, onPrompt: PromptHandler): Promise<SftpHandle>;
+  open(host: string, onPrompt: PromptHandler, onClosed?: () => void): Promise<SftpHandle>;
   close(id: number): Promise<void>;
   list(id: number, path: string): Promise<Listing>;
-  change(id: number, change: ChangeSpec): Promise<void>;
+  change(id: number, change: ChangeSpec): Promise<void | number | { id: number; workPath: string }>;
   localList(path: string): Promise<Listing>;
+  localEntry(path: string): Promise<EntryView>;
   localHome(): Promise<string>;
+  localChange(change: ChangeSpec): Promise<void | number | { id: number; workPath: string }>;
+  pick(folder: boolean): Promise<string[]>;
+  localCopy(path: string, into: string): Promise<number>;
   download(id: number, remote: string, into: string, overwrite: boolean): Promise<number>;
   upload(id: number, local: string, into: string, overwrite: boolean): Promise<number>;
   /**
@@ -47,9 +51,9 @@ export interface FilesClient {
   /** Keeps the part file and frees the slot, or holds a waiting transfer back. */
   pause(transfer: number): Promise<void>;
   /** Puts a paused transfer back in the queue at its old place. */
-  resume(transfer: number): Promise<void>;
+  resume(transfer: number, onPrompt: PromptHandler): Promise<void>;
   /** Queues a failed transfer again; it resumes or starts over as the plan says. */
-  retry(transfer: number): Promise<void>;
+  retry(transfer: number, onPrompt: PromptHandler): Promise<void>;
   /** Removes the finished rows from the list. No file is touched. */
   clearHistory(): Promise<number>;
   /**
@@ -77,15 +81,20 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriFiles: FilesClient = {
-  open: (host, onPrompt) => {
+  open: (host, onPrompt, onClosed) => {
     const prompts = promptChannel(onPrompt);
-    return unwrap(commands.sftpOpen(host, prompts));
+    const closed = new Channel<null>(() => onClosed?.());
+    return unwrap(commands.sftpOpen(host, prompts, closed));
   },
   close: (id) => commands.sftpClose(id).then(() => {}),
   list: (id, path) => unwrap(commands.sftpList(id, path)),
-  change: (id, change) => unwrap(commands.sftpChange(id, change)).then(() => {}),
+  change: (id, change) => unwrap(commands.sftpChange(id, change)).then((row) => row ?? undefined),
   localList: (path) => unwrap(commands.localList(path)),
+  localEntry: (path) => unwrap(commands.localEntry(path)),
   localHome: () => unwrap(commands.localHome()),
+  localChange: (change) => unwrap(commands.localChange(change)).then((row) => row ?? undefined),
+  pick: (folder) => unwrap(commands.transferPick(folder)),
+  localCopy: (path, into) => unwrap(commands.transferLocal(path, into)),
   download: (id, remote, into, overwrite) =>
     unwrap(commands.transferDownload(id, remote, into, overwrite)),
   upload: (id, local, into, overwrite) =>
@@ -96,8 +105,10 @@ export const tauriFiles: FilesClient = {
   cancel: (transfer) => commands.transferCancel(transfer),
   cancelGroup: (transfers) => commands.transferCancelGroup([...transfers]),
   pause: (transfer) => unwrap(commands.transferPause(transfer)).then(() => {}),
-  resume: (transfer) => unwrap(commands.transferResume(transfer)).then(() => {}),
-  retry: (transfer) => unwrap(commands.transferRetry(transfer)).then(() => {}),
+  resume: (transfer, onPrompt) =>
+    unwrap(commands.transferResume(transfer, promptChannel(onPrompt))).then(() => {}),
+  retry: (transfer, onPrompt) =>
+    unwrap(commands.transferRetry(transfer, promptChannel(onPrompt))).then(() => {}),
   clearHistory: () => commands.transfersClearHistory(),
   ackTransfers: (acks) => commands.transfersAck(acks.map((a) => ({ ...a }))),
   onDrop: (onDrop) => {

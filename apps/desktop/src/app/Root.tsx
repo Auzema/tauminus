@@ -509,9 +509,9 @@ export function Root({
           shell={shell}
           key={hostTools.section ?? "Hosts"}
           initialHost={hostTools.host}
+          initialSection={hostTools.section}
           initialEdit={hostTools.edit}
           initialGroup={hostTools.group}
-          initialSection={hostTools.section}
           initialSnippet={hostTools.snippet}
           tunnelProject={hostTools.tunnelProject}
           onClose={() => shell.closeHostTools()}

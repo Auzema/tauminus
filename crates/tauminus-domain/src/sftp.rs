@@ -64,6 +64,15 @@ fn reorders(c: char) -> bool {
 /// what hides the real name (control and reordering characters), and on
 /// Windows what the OS treats specially. O(n) in the name's length.
 pub fn local_name(name: &str, os: LocalOs) -> Result<&str, NameError> {
+    transfer_name(name, os, false)
+}
+
+/// A component selected on the local filesystem. A backslash is an ordinary byte on Unix.
+pub fn native_transfer_name(name: &str, os: LocalOs) -> Result<&str, NameError> {
+    transfer_name(name, os, true)
+}
+
+fn transfer_name(name: &str, os: LocalOs, native: bool) -> Result<&str, NameError> {
     if name.is_empty() {
         return Err(NameError::Empty);
     }
@@ -81,7 +90,7 @@ pub fn local_name(name: &str, os: LocalOs) -> Result<&str, NameError> {
     let windows = os == LocalOs::Windows;
     if let Some(c) = name.chars().find(|&c| {
         c == '/'
-            || c == '\\'
+            || (c == '\\' && (windows || !native))
             || c.is_control()
             || reorders(c)
             || (windows && matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))

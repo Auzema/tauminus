@@ -19,6 +19,7 @@ interface Node {
   dir: boolean;
   size: number;
   mode: number;
+  modified?: number;
 }
 
 type Tree = Map<string, Node>;
@@ -54,7 +55,7 @@ function listing(nodes: Tree, path: string): Listing {
         name: nameOf(p),
         kind: n.dir ? "dir" : "file",
         size: n.size,
-        modified: 0,
+        modified: n.modified ?? 0,
         mode: n.mode,
       });
     }
@@ -64,7 +65,7 @@ function listing(nodes: Tree, path: string): Listing {
 
 declare global {
   interface Window {
-    tauminusTestDrop?: (paths: string[]) => void;
+    tauminusTestDrop?: (paths: string[], x?: number, y?: number) => void;
   }
 }
 
@@ -80,6 +81,8 @@ export interface FakeFilesOptions {
   readonly failOnce?: readonly string[];
   /** Names of files whose every transfer fails half way, a retry included. */
   readonly failAlways?: readonly string[];
+  /** Reason reported by failed transfers. */
+  readonly failureReason?: string;
   /** The warning a cancelled transfer that had moved bytes gets once its cleanup ends, as when its part file could not be removed. */
   readonly leftoverOnCancel?: string;
   /**
@@ -93,6 +96,7 @@ export interface FakeFilesOptions {
 /** A transfer the fake runs: its view and what it needs to land the file. */
 interface Job {
   view: TransferView;
+  directory?: { mode: number; modified: number; children?: number[]; publishAs?: string };
   source: Node;
   to: Tree;
   target: string;
@@ -147,7 +151,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   let drop: ((files: DroppedFiles) => void) | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   if (typeof window !== "undefined") {
-    window.tauminusTestDrop = (paths) => drop?.({ paths, x: 0, y: 0 });
+    window.tauminusTestDrop = (paths, x = 0, y = 0) => drop?.({ paths, x, y });
   }
 
   const kind = (job: Job) => job.view.status.kind;
@@ -161,6 +165,17 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     for (const job of jobs.values()) {
       if (running >= limit) break;
       if (kind(job) !== "queued") continue;
+      if (
+        job.directory &&
+        (!job.directory.children ||
+          job.directory.children.some((id) => {
+            const child = jobs.get(id);
+            return (
+              child && (child.view.cleaning || !["completed", "cancelled"].includes(kind(child)))
+            );
+          }))
+      )
+        continue;
       running += 1;
       set(job, { status: { kind: "transferring" }, resume: null, note: null });
       job.since = Date.now();
@@ -169,13 +184,35 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   };
 
   const advance = (job: Job) => {
+    if (job.directory) {
+      const final = job.directory.publishAs ?? job.target;
+      if (job.directory.publishAs) {
+        if (job.to.has(final)) {
+          set(job, { status: { kind: "failed", reason: final + " already exists" } });
+          return;
+        }
+        for (const [path, node] of job.to) {
+          if (path === job.target || path.startsWith(job.target + "/")) {
+            job.to.delete(path);
+            job.to.set(final + path.slice(job.target.length), node);
+          }
+        }
+      }
+      job.to.set(final, {
+        ...DIR,
+        mode: job.directory.mode,
+        modified: job.directory.modified,
+      });
+      set(job, { status: { kind: "completed" } });
+      return;
+    }
     const total = job.source.size;
     job.step += 1;
     const always = options.failAlways?.includes(job.view.name) === true;
     if ((always || failing.has(job.view.name)) && job.step >= Math.ceil(steps / 2)) {
       failing.delete(job.view.name);
       set(job, {
-        status: { kind: "failed", reason: "the connection closed" },
+        status: { kind: "failed", reason: options.failureReason ?? "the connection closed" },
         done: Math.ceil((total * job.step) / steps),
         resume: { kind: "from", offset: Math.ceil((total * job.step) / steps) },
         speed: null,
@@ -222,10 +259,12 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     to: Tree,
     into: string,
     overwrite: boolean,
+    directory?: Job["directory"],
   ): number => {
-    if (!sessions.has(id)) throw new Error("no such file session");
+    if (id !== 0 && !sessions.has(id)) throw new Error("no such file session");
     const source = from.get(path);
-    if (!source || source.dir) throw new Error(`${path} is not a file`);
+    if (!source || (source.dir && directory === undefined))
+      throw new Error(`${path} is not a file`);
     const name = nameOf(path);
     const target = join(into, name);
     if (!overwrite && to.has(target)) throw new Error(`${target} already exists`);
@@ -257,7 +296,16 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       cleaning: false,
       revision: 0,
     };
-    jobs.set(transfer, { view, source, to, target, step: 0, since: 0, doneAtStart: 0 });
+    jobs.set(transfer, {
+      view,
+      source,
+      to,
+      target,
+      step: 0,
+      since: 0,
+      doneAtStart: 0,
+      ...(directory === undefined ? {} : { directory }),
+    });
     run();
     return transfer;
   };
@@ -304,27 +352,60 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     return true;
   };
 
-  const change = (c: ChangeSpec) => {
+  const change = (
+    c: ChangeSpec,
+    nodes = remote,
+    session = 0,
+  ): number | void | { id: number; workPath: string } => {
     switch (c.kind) {
+      case "transferMkdir": {
+        const path = join(c.parent, c.name);
+        if (c.mode === 0o700 && c.modified === null) {
+          if (nodes.has(path)) throw new Error(path + " already exists");
+          const workPath = join(c.parent, ".tauminus-copy-" + crypto.randomUUID());
+          nodes.set(workPath, { ...DIR, mode: 0o700 });
+          const id = start(session, "copy", nodes, workPath, nodes, c.parent, true, {
+            mode: 0o700,
+            modified: 0,
+            publishAs: path,
+          });
+          return { id, workPath };
+        }
+        change({ kind: "mkdir", path }, nodes);
+        nodes.set(path, { ...DIR, mode: 0o700 });
+        const mode = c.mode === null ? 0o700 : c.mode & 0o777;
+        if (mode !== 0o700 || c.modified != null)
+          return start(session, "copy", nodes, path, nodes, c.parent, true, {
+            mode,
+            modified: c.modified ?? 0,
+          });
+        return;
+      }
+      case "sealDirectory": {
+        const job = jobs.get(c.id);
+        if (job?.directory) job.directory.children = c.children;
+        run();
+        return;
+      }
       case "mkdir":
-        if (remote.has(c.path)) throw new Error(`${c.path} exists`);
-        remote.set(c.path, DIR);
+        if (nodes.has(c.path)) throw new Error(`${c.path} exists`);
+        nodes.set(c.path, DIR);
         return;
       case "removeFile":
       case "removeDir":
-        if (!remote.delete(c.path)) throw new Error(`no ${c.path}`);
+        if (!nodes.delete(c.path)) throw new Error(`no ${c.path}`);
         return;
       case "rename": {
-        const node = remote.get(c.from);
+        const node = nodes.get(c.from);
         if (!node) throw new Error(`no ${c.from}`);
-        remote.delete(c.from);
-        remote.set(c.to, node);
+        nodes.delete(c.from);
+        nodes.set(c.to, node);
         return;
       }
       case "chmod": {
-        const node = remote.get(c.path);
+        const node = nodes.get(c.path);
         if (!node) throw new Error(`no ${c.path}`);
-        remote.set(c.path, { ...node, mode: c.mode });
+        nodes.set(c.path, { ...node, mode: c.mode });
         return;
       }
     }
@@ -351,8 +432,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     },
     change: (_id, c) => {
       try {
-        change(c);
-        return Promise.resolve();
+        return Promise.resolve(change(c, remote, _id));
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
       }
@@ -364,6 +444,21 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
       }
     },
+    localEntry: (path) =>
+      settled(() => {
+        const item = local.get(path);
+        if (!item) throw new Error("The selected file is missing.");
+        return {
+          name: nameOf(path),
+          kind: item.dir ? "dir" : "file",
+          size: item.size,
+          modified: item.modified ?? 0,
+          mode: item.mode,
+        };
+      }),
+    localChange: (c) => settled(() => change(c, local)),
+    pick: (folder) => Promise.resolve([folder ? "/home/me/photos" : "/home/me/notes.txt"]),
+    localCopy: (path, into) => settled(() => start(0, "download", local, path, local, into, false)),
     localHome: () => Promise.resolve("/home/me"),
     download: (id, path, into, overwrite) =>
       settled(() => start(id, "download", remote, path, local, into, overwrite)),
@@ -405,7 +500,19 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     retry: (transfer) => attempt(() => move(transfer, ["failed"], "queued", "retry")),
     clearHistory: () => {
       let removed = 0;
+      const directories = [...jobs.values()].filter(
+        (job) => job.directory && !["completed", "cancelled"].includes(kind(job)),
+      );
       for (const [id, job] of jobs) {
+        if (
+          ["failed", "cancelled"].includes(kind(job)) &&
+          directories.some((parent) =>
+            parent.directory?.children
+              ? parent.directory.children.includes(id)
+              : id > parent.view.id,
+          )
+        )
+          continue;
         if (["completed", "failed", "cancelled"].includes(kind(job))) {
           jobs.delete(id);
           delivered.delete(id);

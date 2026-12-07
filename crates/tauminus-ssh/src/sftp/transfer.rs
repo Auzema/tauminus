@@ -128,8 +128,21 @@ pub(super) async fn download(
     if !same_file(&file, &part).await {
         return Err(SftpError::Changed);
     }
+    let file = file.into_std().await;
+    if let Some(seconds) = remote.modified {
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))?;
+    }
+    #[cfg(not(unix))]
     drop(file);
-    commit(&part, &job.local, job.overwrite).await?;
+    let fresh = commit(&part, &job.local, job.overwrite).await?;
+    #[cfg(unix)]
+    if fresh && let Some(mode) = remote.mode {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Only widen a newly published file, through the handle we wrote.
+        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+    }
+    #[cfg(not(unix))]
+    let _ = fresh;
     let _ = tokio::fs::remove_file(&record).await;
     let _ = tokio::fs::remove_file(owner_path(&record)).await;
     Ok(copied)
@@ -412,36 +425,32 @@ async fn same_file(_open: &tokio::fs::File, path: &Path) -> bool {
 }
 
 /// Puts a finished partial copy in place: replacing what is there only
-/// when asked to.
-async fn commit(part: &Path, local: &Path, overwrite: bool) -> Result<(), SftpError> {
-    if overwrite {
-        // Replaces atomically, on Windows too.
-        tokio::fs::rename(part, local).await?;
-    } else {
-        // A link fails if a file appeared there meanwhile; nothing is
-        // replaced.
-        match tokio::fs::hard_link(part, local).await {
-            Ok(()) => tokio::fs::remove_file(part).await?,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+/// when asked to. True when the final name was created exclusively.
+async fn commit(part: &Path, local: &Path, overwrite: bool) -> Result<bool, SftpError> {
+    match tokio::fs::hard_link(part, local).await {
+        Ok(()) => {
+            tokio::fs::remove_file(part).await?;
+            return Ok(true);
+        }
+        Err(_) if overwrite => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(SftpError::Exists(local.display().to_string()));
+        }
+        // FAT, exFAT, and some network shares have no hard links.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            if tokio::fs::symlink_metadata(local).await.is_ok() {
                 return Err(SftpError::Exists(local.display().to_string()));
             }
-            // FAT, exFAT, and some network shares have no hard links: a
-            // last look, then a rename.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                if tokio::fs::symlink_metadata(local).await.is_ok() {
-                    return Err(SftpError::Exists(local.display().to_string()));
-                }
-                tokio::fs::rename(part, local).await?;
-            }
-            Err(error) => return Err(error.into()),
         }
+        Err(error) => return Err(error.into()),
     }
-    Ok(())
+    tokio::fs::rename(part, local).await?;
+    Ok(false)
 }
 
 /// A read request's offset, length, when it was sent, and its reply.
@@ -729,7 +738,7 @@ pub(super) async fn upload(
         let _ = sftp.raw.close(handle.as_str()).await;
         return Err(SftpError::Changed);
     }
-    finish_upload(sftp, &handle, existing, local_mode(&local)).await?;
+    finish_upload(sftp, &handle, existing, &local).await?;
     if job.overwrite {
         sftp.rename_over(&part, &job.remote).await?;
     } else if sftp
@@ -797,13 +806,28 @@ async fn finish_upload(
     sftp: &Sftp,
     handle: &str,
     existing: Option<FileAttributes>,
-    local_mode: u32,
+    local: &std::fs::Metadata,
 ) -> Result<(), SftpError> {
     let mode = existing
         .filter(|e| !e.is_symlink())
         .and_then(|e| e.permissions)
-        .unwrap_or(local_mode)
+        .unwrap_or_else(|| local_mode(local))
         & 0o777;
+    let seconds = local
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|elapsed| u32::try_from(elapsed.as_secs()).ok());
+    if let Some(seconds) = seconds {
+        // SFTP v3 encodes access and modification time together. A server may
+        // reject setting the times while still accepting the mode below.
+        let times = FileAttributes {
+            atime: Some(seconds),
+            mtime: Some(seconds),
+            ..FileAttributes::default()
+        };
+        let _ = sftp.raw.fsetstat(handle, times).await;
+    }
     let attrs = FileAttributes {
         permissions: Some(mode),
         ..FileAttributes::default()

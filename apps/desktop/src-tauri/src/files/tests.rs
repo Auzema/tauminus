@@ -19,7 +19,8 @@ fn a_local_listing_shows_links_as_links_and_names_its_parent() {
     std::fs::write(dir.join("file"), b"abc").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("file", dir.join("link")).unwrap();
-    let listing = read_local(&dir).unwrap();
+    assert!(read_local(&dir, 1).is_err());
+    let listing = read_local(&dir, MAX_LOCAL_ENTRIES).unwrap();
     let mut kinds: Vec<_> = listing
         .entries
         .iter()
@@ -35,7 +36,7 @@ fn a_local_listing_shows_links_as_links_and_names_its_parent() {
             .any(|k| k.0 == "sub" && k.1 == EntryKindSpec::Dir)
     );
     assert!(listing.parent.is_some());
-    assert!(read_local(&dir.join("missing")).is_err());
+    assert!(read_local(&dir.join("missing"), MAX_LOCAL_ENTRIES).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -70,6 +71,71 @@ fn file_errors_map_to_stable_codes() {
         )),
         ErrorCode::SecretUnavailable
     ));
+}
+
+#[test]
+fn local_transfer_accepts_only_ordinary_verbatim_windows_roots() {
+    for (native, ordinary) in [
+        (r"\\?\C:\Work", r"C:\Work"),
+        (r"\\?\UNC\files\share\Work", r"\\files\share\Work"),
+    ] {
+        assert_eq!(
+            local::windows_transfer_root(native).unwrap().as_str(),
+            ordinary
+        );
+    }
+    for invalid in [
+        r"\\?\Volume{test}\Work",
+        r"\\.\device",
+        r"\\?\C:\Work\..\other",
+        r"\\?\C:\Work\CON",
+    ] {
+        assert!(local::windows_transfer_root(invalid).is_err());
+    }
+}
+
+#[test]
+fn a_local_file_copies_between_paths_returned_by_native_listings() {
+    use tauri::Manager as _;
+
+    let (app, _scratch) = crate::ipc_tests::app("listing-transfer");
+    let root = std::env::temp_dir().join(format!("pane-copy-listing-{}", std::process::id()));
+    let from = root.join("Work");
+    let into = root.join("Backup");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&into).unwrap();
+    std::fs::write(from.join("notes.txt"), b"fixture").unwrap();
+    tauri::async_runtime::block_on(async {
+        let source = local_list(from.to_str().unwrap().into()).await.unwrap();
+        let destination = local_list(into.to_str().unwrap().into()).await.unwrap();
+        let path = Path::new(&source.path).join(&source.entries[0].name);
+        let id = local::transfer_local(
+            app.state(),
+            app.state(),
+            path.to_str().unwrap().into(),
+            destination.path,
+        )
+        .unwrap();
+        let files = app.state::<Arc<Files>>();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let row = files
+                    .transfers()
+                    .into_iter()
+                    .find(|row| row.id == u64::from(id))
+                    .unwrap();
+                if row.status == TransferStatus::Completed {
+                    break;
+                }
+                assert_ne!(row.status, TransferStatus::Failed, "{row:?}");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+    assert_eq!(std::fs::read(into.join("notes.txt")).unwrap(), b"fixture");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn state(status: TransferStatus) -> TransferState {
@@ -190,4 +256,256 @@ fn the_revision_reaches_the_view_and_an_ack_names_one() {
     assert_eq!(view["revision"], 7);
     let ack: AckSpec = serde_json::from_str(r#"{"id":3,"revision":7}"#).unwrap();
     assert_eq!((ack.id, ack.revision), (3, 7));
+}
+
+#[tokio::test]
+async fn local_pane_rename_preserves_an_existing_destination() {
+    let dir = std::env::temp_dir().join(format!("tauminus-pane-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = dir.join("from");
+    let to = dir.join("to");
+    std::fs::write(&from, b"source").unwrap();
+    std::fs::write(&to, b"destination").unwrap();
+    let change = || ChangeSpec::Rename {
+        from: from.to_str().unwrap().into(),
+        to: to.to_str().unwrap().into(),
+    };
+    assert!(local::apply_change(change()).await.is_err());
+    assert_eq!(std::fs::read(&from).unwrap(), b"source");
+    assert_eq!(std::fs::read(&to).unwrap(), b"destination");
+    std::fs::remove_file(&to).unwrap();
+    local::apply_change(change()).await.unwrap();
+    assert_eq!(std::fs::read(to).unwrap(), b"source");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_folder_keeps_its_native_backslash_component() {
+    let dir = std::env::temp_dir().join(format!("pane-native-name-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let name = r"work\notes";
+    let make = |name: &str, local_source| ChangeSpec::TransferMkdir {
+        parent: dir.to_str().unwrap().into(),
+        name: name.into(),
+        local_source,
+        mode: Some(0o700),
+        modified: None,
+    };
+    assert!(local::apply_change(make(name, false)).await.is_err());
+    for invalid in [".", "..", "a/b", "a/", "./a", "/a"] {
+        assert!(local::apply_change(make(invalid, true)).await.is_err());
+    }
+    let (_, _, stage) = local::apply_change(make(name, true))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!dir.join(name).exists());
+    let (_stop, cancel) = tokio::sync::watch::channel(());
+    stage.finish(cancel).await.unwrap();
+    assert_eq!(read_local(&dir, 1).unwrap().entries[0].name, name);
+    assert!(dir.join(name).is_dir());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_pane_owner_can_change_a_mode_zero_file_without_reading_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("tauminus-pane-chmod-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("private");
+    std::fs::write(&file, b"fixture").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+    let chmod = |path: &Path| ChangeSpec::Chmod {
+        path: path.to_str().unwrap().into(),
+        mode: 0o600,
+    };
+    local::apply_change(chmod(&file)).await.unwrap();
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let _ = local::apply_change(chmod(&link)).await;
+    assert_eq!(
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o7777,
+        0o400
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn listing_refuses_unrepresentable_names_before_exposing_an_action() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = std::env::temp_dir().join(format!("tauminus-pane-names-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let invalid = dir.join(std::ffi::OsStr::from_bytes(b"notes-\xff"));
+    let literal = dir.join("notes-\u{fffd}");
+    std::fs::write(&invalid, b"first").unwrap();
+    std::fs::write(&literal, b"second").unwrap();
+    assert!(read_local(&dir, 100).is_err());
+    let selected =
+        tauri::async_runtime::block_on(local_entry(literal.to_str().unwrap().into())).unwrap();
+    assert_eq!(selected.name, "notes-\u{fffd}");
+    assert!(matches!(selected.kind, EntryKindSpec::File));
+    assert_eq!(std::fs::read(&literal).unwrap(), b"second");
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"first");
+    std::fs::remove_file(invalid).unwrap();
+    assert_eq!(
+        read_local(&dir, 100).unwrap().entries[0].name,
+        "notes-\u{fffd}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn remote_folder_component_uses_the_download_name_policy() {
+    let dir = std::env::temp_dir().join(format!("tauminus-pane-component-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let make = |name: &str| ChangeSpec::TransferMkdir {
+        parent: dir.to_str().unwrap().into(),
+        name: name.into(),
+        local_source: false,
+        mode: Some(0o700),
+        modified: None,
+    };
+    assert!(local::apply_change(make("notes\u{202e}")).await.is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let (_, _, stage) = local::apply_change(make("notes")).await.unwrap().unwrap();
+    let (_stop, cancel) = tokio::sync::watch::channel(());
+    stage.finish(cancel).await.unwrap();
+    assert!(dir.join("notes").is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(dir.join("notes"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauri::Manager as _;
+
+    let (app, _scratch) = crate::ipc_tests::app("folder-mode");
+    let root = std::env::temp_dir().join(format!("pane-mode-{}", std::process::id()));
+    let source = root.join("source").join("folder");
+    let parent = root.join("target");
+    let target = parent.join("folder");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&parent).unwrap();
+    let child = source.join(r"work\notes");
+    std::fs::write(&child, b"fixture bytes").unwrap();
+    let chmod = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    chmod(&child, 0o755);
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    std::fs::File::open(&child)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    chmod(&source, 0o555);
+
+    tauri::async_runtime::block_on(async {
+        let files = app.state::<Arc<Files>>();
+        let folder = local::local_change(
+            app.state(),
+            ChangeSpec::TransferMkdir {
+                parent: parent.to_str().unwrap().into(),
+                name: "folder".into(),
+                local_source: true,
+                mode: Some(mode(&source)),
+                modified: Some(1_600_000_000),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let work = Path::new(&folder.work_path);
+        let folder = folder.id;
+        assert!(!target.exists());
+        assert_eq!(mode(work), 0o700);
+        // Reserve the child's final name to exercise a real failure followed by a retry.
+        std::fs::write(work.join(r"work\notes"), b"occupied").unwrap();
+        let file = local::transfer_local(
+            app.state(),
+            app.state(),
+            child.to_str().unwrap().into(),
+            work.to_str().unwrap().into(),
+        )
+        .unwrap();
+        files.pause(u64::from(folder)).unwrap();
+        local::local_change(
+            app.state(),
+            ChangeSpec::SealDirectory {
+                id: folder,
+                children: vec![file],
+            },
+        )
+        .await
+        .unwrap();
+        let wait = |id: u32, status: TransferStatus| {
+            let files = &files;
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    while !files
+                        .transfers()
+                        .iter()
+                        .any(|row| row.id == u64::from(id) && row.status == status)
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("waiting for {status:?}: {:?}", files.transfers()));
+            }
+        };
+        wait(file, TransferStatus::Failed).await;
+        assert_eq!(mode(work), 0o700);
+        std::fs::remove_file(work.join(r"work\notes")).unwrap();
+        files.retry(u64::from(file)).unwrap();
+        wait(file, TransferStatus::Completed).await;
+        assert_eq!(mode(work), 0o700);
+        files.resume(u64::from(folder)).unwrap();
+        wait(folder, TransferStatus::Completed).await;
+    });
+    assert_eq!(
+        std::fs::read(target.join(r"work\notes")).unwrap(),
+        b"fixture bytes"
+    );
+    assert_eq!(mode(&target), 0o555);
+    assert_eq!(mode(&target.join(r"work\notes")), 0o755);
+    assert_eq!(
+        std::fs::metadata(target.join(r"work\notes"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        stamp
+    );
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().modified().unwrap(),
+        stamp
+    );
+    chmod(&target, 0o700);
+    chmod(&source, 0o700);
+    std::fs::remove_dir_all(root).unwrap();
 }

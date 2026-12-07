@@ -1,92 +1,93 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Files on a saved host against the in-memory sides in
-// `src/ipc/fake-files.ts`: home is /home/me here and /home/ops there.
+import { expect, test, type Page } from "@playwright/test";
+import { frame } from "./pages/index.ts";
 
-import { type Page, expect, test } from "@playwright/test";
-import { dialogs, frame } from "./pages/index.ts";
-
-const focusedScreen = (page: Page) => frame(page).focusedScreen;
-const view = (page: Page) => dialogs(page).named("Files on db");
-const remote = (page: Page) => view(page).getByRole("list", { name: "db entries" });
-const local = (page: Page) => view(page).getByRole("list", { name: "This computer entries" });
-
+const pane = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+const row = (page: Page, name: string, file: string) =>
+  pane(page, name).getByRole("row").filter({ hasText: file });
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
-  await expect(focusedScreen(page)).toContainText("$");
   await frame(page).addHost({ name: "db", address: "db.internal" });
   await frame(page).hostAction("db", "Files");
-  await expect(remote(page)).toContainText("app.log");
-  await expect(local(page)).toContainText("notes.txt");
+  const dest = pane(page, "Destination");
+  await expect(dest.getByText("connecting", { exact: true })).toBeVisible();
+  await expect(dest.getByText("No listing is cached for this host.")).toBeVisible();
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await expect(row(page, "Destination", "app.log")).toBeVisible();
 });
-
-test("downloads a file and lists it here", async ({ page }) => {
-  await remote(page)
-    .getByRole("button", { name: /app\.log/ })
-    .click();
-  await view(page).getByRole("button", { name: "← Download" }).click();
-  const transfers = view(page).getByRole("list", { name: "Transfers" });
-  await expect(transfers).toContainText("app.log");
-  await expect(transfers).toContainText("Completed");
-  await expect(local(page)).toContainText("app.log");
+test("sorts with folders first and supports extended keyboard selection", async ({ page }) => {
+  const dest = pane(page, "Destination");
+  const rows = dest.locator("tr[data-row]");
+  await row(page, "Source", "notes.txt").click();
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await expect(row(page, "Destination", "notes.txt")).toBeVisible();
+  const names = rows.locator("td:first-child");
+  await dest.getByRole("button", { name: "Size", exact: true }).click();
+  await expect(names).toHaveText([/deploy/, "notes.txt", "app.log"]);
+  await dest.getByRole("button", { name: "Size", exact: true }).click();
+  await expect(names).toHaveText([/deploy/, "app.log", "notes.txt"]);
+  await rows.first().click();
+  await rows.nth(1).click({ modifiers: ["Shift"] });
+  await expect(dest.locator("tr[aria-selected=true]")).toHaveCount(2);
+  await rows.nth(1).click({ modifiers: ["Control"] });
+  await expect(dest.locator("tr[aria-selected=true]")).toHaveCount(1);
+  await rows.nth(1).press("Space");
+  await expect(dest.locator("tr[aria-selected=true]")).toHaveCount(2);
 });
-
-test("clearing the history removes the rows and keeps the file", async ({ page }) => {
-  await remote(page)
-    .getByRole("button", { name: /app\.log/ })
-    .click();
-  await view(page).getByRole("button", { name: "← Download" }).click();
-  const transfers = view(page).getByRole("list", { name: "Transfers" });
-  await expect(transfers).toContainText("Completed");
-  await view(page).getByRole("button", { name: "Clear history" }).click();
-  await expect(transfers).toHaveCount(0);
-  await expect(local(page)).toContainText("app.log");
+test("copies a folder and files in one group", async ({ page }) => {
+  const from = pane(page, "Source");
+  const to = pane(page, "Destination");
+  await row(page, "Destination", "app.log").click();
+  await page.getByRole("button", { name: "Copy selected to Source" }).click();
+  await expect(row(page, "Source", "app.log")).toBeVisible();
+  await row(page, "Destination", "deploy").dblclick();
+  await expect(to.getByLabel("Destination path")).toHaveValue("/home/ops/deploy");
+  await row(page, "Source", "notes.txt").click();
+  await row(page, "Source", "app.log").click({ modifiers: ["Control"] });
+  await row(page, "Source", "photos").click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await expect(page.getByRole("list", { name: "Transfers" })).toContainText("cat.jpg");
+  await expect(page.getByRole("list", { name: "Transfers" })).toContainText("notes.txt");
+  await expect(page.getByRole("button", { name: "Cancel group" })).toBeVisible();
+  await expect(page.getByText(/4 items .*\/home\/ops\/deploy/)).toBeVisible();
+  await expect(row(page, "Destination", "app.log")).toBeVisible();
+  await expect(row(page, "Destination", "notes.txt")).toBeVisible();
+  await expect(to.getByRole("row").filter({ hasText: "photos" })).toBeVisible();
+  await row(page, "Destination", "photos").dblclick();
+  await expect(row(page, "Destination", "cat.jpg")).toBeVisible();
+  await expect(from.getByLabel("Source path")).toHaveValue("/home/me");
 });
-
-test("goes into folders and back up", async ({ page }) => {
-  await remote(page)
-    .getByRole("button", { name: /deploy/ })
-    .dblclick();
-  await expect(remote(page)).toContainText("run.sh");
-  await expect(view(page).getByLabel("db folder")).toHaveValue("/home/ops/deploy");
-  await view(page).getByRole("button", { name: "Up from /home/ops/deploy" }).click();
-  await expect(remote(page)).toContainText("app.log");
+test("an OS drop goes to the folder under the pointer", async ({ page }) => {
+  await row(page, "Destination", "deploy").dblclick();
+  const bounds = await pane(page, "Destination").boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.evaluate(({ x, y }) => window.tauminusTestDrop?.(["/home/me/notes.txt"], x, y), {
+    x: bounds!.x + 15,
+    y: bounds!.y + 15,
+  });
+  await expect(row(page, "Destination", "notes.txt")).toBeVisible();
+  await expect(pane(page, "Destination").getByLabel("Destination path")).toHaveValue(
+    "/home/ops/deploy",
+  );
 });
-
-test("files dropped from the OS go to the remote folder", async ({ page }) => {
-  await page.evaluate(() => window.tauminusTestDrop?.(["/home/me/notes.txt"]));
-  await expect(view(page).getByRole("list", { name: "Transfers" })).toContainText("Completed");
-  await expect(remote(page)).toContainText("notes.txt");
-});
-
-test("makes, renames, changes, and deletes on the server", async ({ page }) => {
-  await view(page).getByRole("button", { name: "New folder" }).click();
-  await view(page).getByLabel("New folder name").fill("releases");
-  await view(page).getByLabel("New folder name").press("Enter");
-  await expect(remote(page)).toContainText("releases");
-
-  await remote(page)
-    .getByRole("button", { name: /releases/ })
-    .click();
-  await view(page).getByRole("button", { name: "Rename" }).click();
-  await view(page).getByLabel("New name for releases").fill("builds");
-  await view(page).getByLabel("New name for releases").press("Enter");
-  await expect(remote(page)).toContainText("builds");
-
-  await remote(page)
-    .getByRole("button", { name: /app\.log/ })
-    .click();
-  await view(page).getByRole("button", { name: "Permissions" }).click();
-  await view(page).getByLabel("Permissions of app.log").fill("9");
-  await view(page).getByLabel("Permissions of app.log").press("Enter");
-  await expect(view(page)).toContainText("Write the mode in octal");
-  await view(page).getByLabel("Permissions of app.log").fill("600");
-  await view(page).getByLabel("Permissions of app.log").press("Enter");
-  await expect(remote(page).getByRole("button", { name: /app\.log/ })).toContainText("rw-------");
-
-  await view(page).getByRole("button", { name: "Delete" }).click();
-  await expect(remote(page)).not.toContainText("app.log");
-  await page.keyboard.press("Escape");
-  await expect(view(page)).toHaveCount(0);
+test("changes explicit permissions and confirms deletion scope", async ({ page }) => {
+  const dest = pane(page, "Destination");
+  await row(page, "Destination", "app.log").click();
+  await dest.getByText("Row actions").click();
+  await dest.getByRole("button", { name: "Permissions", exact: true }).last().click();
+  await dest.getByLabel("Octal permissions").fill("600");
+  await dest.getByRole("button", { name: "Apply" }).click();
+  await expect(row(page, "Destination", "app.log")).toContainText("rw-------");
+  await dest.getByRole("button", { name: "Permissions", exact: true }).last().click();
+  await expect(dest.getByLabel("Octal permissions")).toHaveValue(/^0?600$/);
+  await dest.getByRole("button", { name: "Apply" }).click();
+  await expect(dest.getByLabel("Octal permissions")).toHaveCount(0);
+  await dest.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(row(page, "Destination", "app.log")).toContainText("rw-------");
+  await dest.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dest.getByText(/Delete the file .*app.log/)).toBeVisible();
+  await dest.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(row(page, "Destination", "app.log")).toHaveCount(0);
 });

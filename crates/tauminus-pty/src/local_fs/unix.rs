@@ -35,6 +35,170 @@ pub(super) struct Located {
 
 pub(super) type StageIdentity = (nix::libc::dev_t, nix::libc::ino_t);
 
+/// A private same-filesystem folder for a recursive pane copy.
+#[derive(Debug)]
+pub struct LocalCopyStage {
+    target: File,
+    name: OsString,
+    holder: File,
+    file: File,
+    path: PathBuf,
+}
+
+impl LocalCopyStage {
+    /// Prepare an unpublished child path under a protected directory.
+    pub fn create(parent: &Path, name: &OsStr) -> io::Result<Self> {
+        super::check_copy_name(name)?;
+        Self::create_with(parent, name, || Ok(()))
+    }
+
+    fn create_with(
+        parent: &Path,
+        name: &OsStr,
+        before_open: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+        let parent = parent.canonicalize()?;
+        let target = File::open(&parent)?;
+        let device = target.metadata()?.dev();
+        if fs::symlink_metadata(parent.join(name)).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let mut failure = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "No protected staging directory on the destination filesystem",
+        );
+        let home = std::env::home_dir();
+        let temp = std::env::temp_dir().canonicalize().ok();
+        for base in parent
+            .ancestors()
+            .chain(home.as_deref())
+            .chain(temp.as_deref())
+        {
+            if !protected_copy_base(base, device)? {
+                continue;
+            }
+            let holder_path = base.join(super::copy_stage_name());
+            if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&holder_path) {
+                if matches!(
+                    error.raw_os_error(),
+                    Some(nix::libc::ENOSPC | nix::libc::EDQUOT)
+                ) || failure.kind() == io::ErrorKind::PermissionDenied
+                {
+                    failure = error;
+                }
+                continue;
+            }
+            let path = holder_path.join("contents");
+            let prepared = (|| {
+                let holder = File::open(&holder_path)?;
+                fs::DirBuilder::new().mode(0o700).create(&path)?;
+                before_open()?;
+                let file = File::open(&path)?;
+                Ok((holder, file))
+            })();
+            return match prepared {
+                Ok((holder, file)) => Ok(Self {
+                    target,
+                    name: name.into(),
+                    holder,
+                    file,
+                    path,
+                }),
+                Err(error) => {
+                    let _ = fs::remove_dir(&path);
+                    let _ = fs::remove_dir(&holder_path);
+                    Err(error)
+                }
+            };
+        }
+        Err(failure)
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+    pub fn publish(&self) -> io::Result<()> {
+        rename_exclusive(
+            self.holder.as_raw_fd(),
+            OsStr::new("contents"),
+            self.target.as_raw_fd(),
+            &self.name,
+        )?;
+        self.clean_holder();
+        Ok(())
+    }
+    pub fn discard_empty(&self) -> io::Result<()> {
+        fs::remove_dir(&self.path)?;
+        self.clean_holder();
+        Ok(())
+    }
+    fn clean_holder(&self) {
+        if let Some(holder) = self.path.parent()
+            && let Err(error) = fs::remove_dir(holder)
+        {
+            tracing::warn!(%error, "could not remove empty directory-copy stage");
+        }
+    }
+}
+
+fn protected_copy_base(path: &Path, dev: u64) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+    let uid = nix::unistd::Uid::effective().as_raw();
+    let mut prefix = PathBuf::new();
+    for part in path.components() {
+        prefix.push(part);
+        let meta = fs::symlink_metadata(&prefix)?;
+        if !meta.is_dir()
+            || (meta.uid() != 0 && meta.uid() != uid)
+            || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
+        {
+            return Ok(false);
+        }
+        #[cfg(target_os = "macos")]
+        if macos_acl::has_macos_extended_acl(&File::open(&prefix)?)? {
+            return Ok(false);
+        }
+    }
+    Ok(fs::metadata(path)?.dev() == dev)
+}
+
+#[cfg(test)]
+#[test]
+fn directory_copy_changes_only_its_stage_when_the_destination_appears_before_open() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let root = std::env::temp_dir().join(super::copy_stage_name());
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let shared = root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let target = shared.join("copy");
+    let stage = LocalCopyStage::create_with(&shared, OsStr::new("copy"), || {
+        fs::DirBuilder::new().mode(0o700).create(&target)
+    })
+    .unwrap();
+    assert!(!stage.path().starts_with(&shared));
+    fs::write(stage.path().join("child"), b"complete").unwrap();
+    stage
+        .file()
+        .set_permissions(fs::Permissions::from_mode(0o755))
+        .unwrap();
+    assert_eq!(
+        stage.publish().unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    fs::remove_dir(&target).unwrap();
+    stage.publish().unwrap();
+    assert_eq!(fs::read(target.join("child")).unwrap(), b"complete");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(any(test, target_os = "macos"))]
 fn macos_acl_errno_means_absent(errno: Errno) -> bool {
     [

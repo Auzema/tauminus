@@ -6,7 +6,6 @@
 
 import { useSyncExternalStore } from "react";
 
-import { FilesView } from "@/features/files/FilesView.tsx";
 import { HistoryDialog } from "@/features/history/HistoryDialog.tsx";
 import { RecordingsDialog } from "@/features/recording/RecordingsDialog.tsx";
 import { SerialDialog } from "@/features/serial/SerialDialog.tsx";
@@ -19,7 +18,7 @@ import type { AppShell } from "./shell.ts";
 /** The old dialogs, each mounted while the bridge says it is open. */
 export function LegacyDialogs({ shell }: { shell: AppShell }) {
   const { legacy } = shell;
-  const { open, files } = useSyncExternalStore(legacy.subscribe, legacy.getState);
+  const { open } = useSyncExternalStore(legacy.subscribe, legacy.getState);
   const savedHosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot).view
     .hosts;
   const close = (dialog: Parameters<typeof legacy.close>[0]) => () => legacy.close(dialog);
@@ -34,14 +33,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
           onInsert={(command) => shell.insertText(command)}
           onCopy={(text) => shell.copyText(text)}
           onUnlock={(retry) => shell.unlockVaultThen(retry)}
-        />
-      )}
-      {files && shell.files && (
-        <FilesView
-          store={files.store}
-          client={shell.files}
-          hostLabel={files.host.label}
-          onClose={() => shell.closeFiles()}
         />
       )}
       {open.has("serial") && shell.serial && (

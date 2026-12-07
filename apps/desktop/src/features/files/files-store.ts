@@ -24,6 +24,9 @@ export interface Side {
   readonly selected: ReadonlySet<string>;
 }
 
+type FilePrompt = PendingPrompt & { readonly instance: number };
+let promptInstance = 0;
+
 export interface FilesState {
   readonly status: "opening" | "open" | "failed" | "closed";
   readonly error: string | undefined;
@@ -35,7 +38,7 @@ export interface FilesState {
   readonly overwrite: boolean;
   /** Why files could not be queued, until the next copy or dismissal. */
   readonly notice: string | undefined;
-  readonly prompt: PendingPrompt | undefined;
+  readonly prompt: FilePrompt | undefined;
 }
 
 const EMPTY_SIDE: Side = {
@@ -92,7 +95,7 @@ export class FilesStore {
   readonly #host: string;
   readonly #unlock: (retry: () => void) => void;
   readonly #listeners = new Set<() => void>();
-  #session: number | undefined;
+  #session: { id: number; owners: number } | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
   /** A status read is under way; a tick meanwhile is skipped. */
   #reading = false;
@@ -131,40 +134,125 @@ export class FilesStore {
 
   getSnapshot = (): FilesState => this.#state;
 
-  /** Signs in (asking what it must) and shows both home folders. */
-  async open(): Promise<void> {
-    this.#set({ ...this.#state, status: "opening", error: undefined });
-    try {
-      const [handle, home] = await Promise.all([
-        this.#client.open(this.#host, (prompt, withdrawn) => this.#ask(prompt, withdrawn)),
-        this.#client.localHome(),
-      ]);
-      if (this.#state.status === "closed") {
-        await this.#client.close(handle.id);
-        return;
-      }
-      this.#session = handle.id;
-      this.#set({ ...this.#state, status: "open" });
-      await Promise.all([this.goLocal(home), this.goRemote(handle.home)]);
-      // The queue lives in the backend: show what an earlier view left in it,
-      // and keep reading while any of it runs.
-      this.#watch();
-      await this.#readTransfers();
-    } catch (error) {
-      if (error instanceof SessionCommandError && error.code === "vault_locked") {
-        this.#unlock(() => void this.open());
-      }
-      this.#set({ ...this.#state, status: "failed", error: messageOf(error) });
-    } finally {
-      this.#state.prompt?.answer(CANCEL);
+  get session(): number | undefined {
+    return this.#session?.id;
+  }
+
+  /** Keep this exact browse handle available while a copy is still queueing children. */
+  retainSession(id: number | undefined): () => void {
+    const session = this.#session;
+    if (!session || session.id !== id) throw new Error("Connect to browse this host.");
+    session.owners++;
+    return () => this.#releaseSession(session);
+  }
+
+  #releaseSession(session: { id: number; owners: number }): void {
+    if (--session.owners === 0) void this.#client.close(session.id);
+  }
+
+  async openLocal(): Promise<void> {
+    const version = ++this.#openVersion;
+    this.#set({ ...this.#state, status: "open" });
+    await this.#loadLocalHome(version);
+    if (version === this.#openVersion) {
+      await this.refreshQueue().catch((error: unknown) => {
+        if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
+      });
     }
   }
 
+  async #loadLocalHome(version: number): Promise<void> {
+    try {
+      const path = await this.#client.localHome();
+      if (version === this.#openVersion) await this.goLocal(path);
+    } catch (error) {
+      if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
+    }
+  }
+
+  async openQueue(): Promise<void> {
+    this.#set({ ...this.#state, status: "open" });
+    await this.refreshQueue();
+  }
+
+  refreshQueue(): Promise<void> {
+    return this.#afterAction();
+  }
+
+  setSelection(side: "local" | "remote", selected: ReadonlySet<string>): void {
+    this.#setSide(side, { selected });
+  }
+
+  setPaneError(side: "local" | "remote", error: string | undefined): void {
+    this.#setSide(side, { error });
+  }
+
+  /** An action may refresh or report on the folder that initiated it while it is still visible. */
+  currentFolder(side: "local" | "remote"): () => boolean {
+    const version = this.#loadVersion[side];
+    const path = this.#state[side].path;
+    return () =>
+      this.#state.status === "open" &&
+      this.#loadVersion[side] === version &&
+      this.#state[side].path === path;
+  }
+
+  readonly #loadVersion = { local: 0, remote: 0 };
+
+  /** Signs in (asking what it must) and shows both home folders. */
+  #openVersion = 0;
+  async open(): Promise<void> {
+    const version = ++this.#openVersion;
+    this.#set({ ...this.#state, status: "opening", error: undefined });
+    try {
+      const handle = await this.#client.open(
+        this.#host,
+        (prompt, withdrawn) =>
+          version === this.#openVersion ? this.#ask(prompt, withdrawn) : Promise.resolve(CANCEL),
+        () => {
+          if (this.#openVersion === version) this.#disconnected("The SFTP connection closed");
+        },
+      );
+      if (version !== this.#openVersion || this.#state.status === "closed") {
+        await this.#client.close(handle.id);
+        return;
+      }
+      if (this.#session) this.#releaseSession(this.#session);
+      this.#session = { id: handle.id, owners: 1 };
+      this.#set({ ...this.#state, status: "open" });
+      await Promise.all([this.#loadLocalHome(version), this.goRemote(handle.home)]);
+      if (version !== this.#openVersion) return;
+      // The queue lives in the backend: show what an earlier view left in it,
+      // and keep reading while any of it runs.
+      this.#watch();
+      await this.#readTransfers().catch((error: unknown) => {
+        if (version === this.#openVersion) this.#set({ ...this.#state, error: messageOf(error) });
+      });
+    } catch (error) {
+      if (version !== this.#openVersion) return;
+      if (error instanceof SessionCommandError && error.code === "vault_locked") {
+        this.#unlock(() => {
+          if (version === this.#openVersion) void this.open();
+        });
+      }
+      this.#set({ ...this.#state, status: "failed", error: messageOf(error) });
+    }
+  }
+
+  #disconnected(error: string): void {
+    this.close();
+    this.#set({ ...this.#state, status: "failed", error });
+  }
+
   close(): void {
+    this.#openVersion++;
+    this.#loadVersion.local++;
+    this.#loadVersion.remote++;
+    while (this.#prompts.length) this.#prompts[0]?.answer(CANCEL);
     this.#stopWatching();
-    if (this.#session !== undefined) void this.#client.close(this.#session);
+    if (this.#session) this.#releaseSession(this.#session);
     this.#session = undefined;
-    this.#set({ ...this.#state, status: "closed" });
+    this.#set({ ...this.#state, status: "closed", local: EMPTY_SIDE, remote: EMPTY_SIDE });
   }
 
   async goLocal(path: string): Promise<void> {
@@ -172,7 +260,7 @@ export class FilesStore {
   }
 
   async goRemote(path: string): Promise<void> {
-    const session = this.#session;
+    const session = this.session;
     if (session === undefined) return;
     await this.#load("remote", path, (p) => this.#client.list(session, p));
   }
@@ -219,7 +307,7 @@ export class FilesStore {
 
   /** Copies files dropped from the OS into the remote folder. */
   async uploadPaths(paths: readonly string[]): Promise<void> {
-    const session = this.#session;
+    const session = this.session;
     if (session === undefined) return;
     const { remote, overwrite } = this.#state;
     const failures: string[] = [];
@@ -236,7 +324,7 @@ export class FilesStore {
 
   /** One change on the server, then the remote folder again. */
   async change(change: ChangeSpec): Promise<boolean> {
-    const session = this.#session;
+    const session = this.session;
     if (session === undefined) return false;
     try {
       await this.#client.change(session, change);
@@ -266,11 +354,15 @@ export class FilesStore {
   }
 
   async resume(transfer: number): Promise<void> {
-    await this.#act(() => this.#client.resume(transfer));
+    await this.#act(() =>
+      this.#client.resume(transfer, (prompt, withdrawn) => this.#ask(prompt, withdrawn)),
+    );
   }
 
   async retry(transfer: number): Promise<void> {
-    await this.#act(() => this.#client.retry(transfer));
+    await this.#act(() =>
+      this.#client.retry(transfer, (prompt, withdrawn) => this.#ask(prompt, withdrawn)),
+    );
   }
 
   /** Removes the finished rows. Files that were transferred stay. */
@@ -299,7 +391,7 @@ export class FilesStore {
     from: "local" | "remote",
     start: (session: number, name: string) => Promise<number>,
   ): Promise<void> {
-    const session = this.#session;
+    const session = this.session;
     if (session === undefined) return;
     const side = this.#state[from];
     const files = side.entries.filter((e) => side.selected.has(e.name) && e.kind === "file");
@@ -330,9 +422,12 @@ export class FilesStore {
       entries: EntryView[];
     }>,
   ): Promise<void> {
+    if (this.#state.status === "closed") return;
+    const version = ++this.#loadVersion[side];
     this.#setSide(side, { loading: true, error: undefined });
     try {
       const listing = await list(path);
+      if (version !== this.#loadVersion[side]) return;
       const keep = this.#state[side].path === listing.path;
       this.#set({
         ...this.#state,
@@ -346,12 +441,22 @@ export class FilesStore {
         },
       });
     } catch (error) {
-      this.#setSide(side, { loading: false, error: messageOf(error) });
+      if (version !== this.#loadVersion[side]) return;
+      if (
+        side === "remote" &&
+        error instanceof SessionCommandError &&
+        (error.code === "connect_failed" || error.code === "not_found")
+      ) {
+        this.#disconnected(messageOf(error));
+      } else {
+        this.#setSide(side, { loading: false, error: messageOf(error) });
+      }
     }
   }
 
   /** Reads transfers once a second until none is queued or running. */
   #watch(): void {
+    if (this.#state.status === "closed") return;
     this.#watched += 1;
     if (this.#timer !== undefined) return;
     this.#timer = setInterval(() => void this.#readTransfers(), 1000);
@@ -364,7 +469,7 @@ export class FilesStore {
 
   async #readTransfers(): Promise<void> {
     const session = this.#session;
-    if (session === undefined) return;
+    if (this.#state.status === "closed") return;
     if (this.#reading) {
       this.#readAgain = true;
       return;
@@ -393,8 +498,13 @@ export class FilesStore {
       const was = before.get(t.id);
       // A row first seen as completed counts only for this session: older
       // rows of the queue landed before this view existed.
-      const mine = was !== undefined || t.session === this.#session;
-      if (t.status.kind === "completed" && was !== "completed" && mine) {
+      const mine = was !== undefined || t.session === this.session;
+      if (
+        t.status.kind === "completed" &&
+        was !== "completed" &&
+        mine &&
+        (this.#state.local.path || this.#state.remote.path)
+      ) {
         landed.add(t.direction === "download" ? "local" : "remote");
       }
     }
@@ -479,19 +589,27 @@ export class FilesStore {
     setTimeout(reload, wait);
   }
 
+  readonly #prompts: FilePrompt[] = [];
+
   #ask(prompt: PromptKind, withdrawn?: AbortSignal): Promise<AnswerSpec> {
-    this.#state.prompt?.answer(CANCEL);
+    if (this.#state.status === "closed" || withdrawn?.aborted) return Promise.resolve(CANCEL);
     return new Promise((resolve) => {
-      const pending: PendingPrompt = {
+      const withdraw = () => pending.answer(CANCEL);
+      const pending: FilePrompt = {
+        instance: ++promptInstance,
         prompt,
         answer: (reply) => {
-          if (this.#state.prompt === pending) this.#set({ ...this.#state, prompt: undefined });
+          const index = this.#prompts.indexOf(pending);
+          if (index < 0) return;
+          withdrawn?.removeEventListener("abort", withdraw);
+          this.#prompts.splice(index, 1);
+          if (index === 0) this.#set({ ...this.#state, prompt: this.#prompts[0] });
           resolve(reply);
         },
       };
-      // No longer asked, as when a security key answered: it goes away.
-      withdrawn?.addEventListener("abort", () => pending.answer(CANCEL), { once: true });
-      this.#set({ ...this.#state, prompt: pending });
+      withdrawn?.addEventListener("abort", withdraw, { once: true });
+      this.#prompts.push(pending);
+      if (this.#prompts.length === 1) this.#set({ ...this.#state, prompt: pending });
     });
   }
 

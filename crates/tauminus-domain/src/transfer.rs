@@ -219,6 +219,8 @@ struct Entry {
     cause: Option<String>,
     /// Sits in `order` (it may be stale there; see [`Machine::start_next`]).
     in_order: bool,
+    /// Held outside the FIFO until its descendants stop writing.
+    deferred: bool,
     /// Holds one of the running slots.
     slot: bool,
     stop: Option<StopKind>,
@@ -282,6 +284,15 @@ impl Machine {
     /// # Errors
     /// [`TransitionError::Full`] at [`MAX_LIVE`] live items.
     pub fn add(&mut self) -> Result<u64, TransitionError> {
+        self.insert(false)
+    }
+
+    /// Reserves a queued row without giving it a worker slot until it is released.
+    pub fn add_deferred(&mut self) -> Result<u64, TransitionError> {
+        self.insert(true)
+    }
+
+    fn insert(&mut self, deferred: bool) -> Result<u64, TransitionError> {
         if self.live() >= MAX_LIVE {
             return Err(TransitionError::Full);
         }
@@ -292,7 +303,8 @@ impl Machine {
             Entry {
                 status: TransferStatus::Queued,
                 cause: None,
-                in_order: true,
+                deferred,
+                in_order: !deferred,
                 slot: false,
                 stop: None,
                 finished_at: 0,
@@ -301,9 +313,30 @@ impl Machine {
                 meter: Meter::default(),
             },
         );
-        self.order.push_back(id);
+        if !deferred {
+            self.order.push_back(id);
+        }
         self.compact();
         Ok(id)
+    }
+
+    /// Makes a deferred row eligible. A paused row enters the FIFO when resumed.
+    pub fn release_deferred(&mut self, id: u64) {
+        if let Some(entry) = self.items.get_mut(&id)
+            && entry.deferred
+        {
+            entry.deferred = false;
+            if entry.status == TransferStatus::Queued {
+                entry.in_order = true;
+                let at = self.order.partition_point(|other| *other < id);
+                self.order.insert(at, id);
+            }
+        }
+    }
+
+    /// The transfer's status without copying its progress or error text.
+    pub fn status(&self, id: u64) -> Option<TransferStatus> {
+        self.items.get(&id).map(|entry| entry.status)
     }
 
     /// Drops stale ids from the FIFO and stale records from the history
@@ -463,8 +496,8 @@ impl Machine {
         let entry = self.entry(id)?;
         entry.status = TransferStatus::Queued;
         entry.cause = None;
-        let place = !entry.in_order;
-        entry.in_order = true;
+        let place = !entry.in_order && !entry.deferred;
+        entry.in_order = !entry.deferred;
         if was_failed {
             // History no longer holds it. Its stale record is skipped.
             entry.finished_at = 0;
@@ -607,7 +640,12 @@ impl Machine {
     /// Drops every finished item and returns their ids: the history. No
     /// file is named here, so none can be deleted by it. O(n).
     pub fn clear_history(&mut self) -> Vec<u64> {
-        self.drop_finished_beyond(0, true, &HashSet::new())
+        self.clear_history_except(&HashSet::new())
+    }
+
+    /// Clears history while keeping outcomes that an unfinished transfer depends on.
+    pub fn clear_history_except(&mut self, held: &HashSet<u64>) -> Vec<u64> {
+        self.drop_finished_beyond(0, true, held)
     }
 
     /// Drops the oldest finished items past `keep` and returns their ids.
@@ -667,8 +705,8 @@ impl Machine {
             else {
                 continue;
             };
-            let stays = !all
-                && (!entry.seen || entry.status == TransferStatus::Failed || held.contains(&id));
+            let stays = held.contains(&id)
+                || (!all && (!entry.seen || entry.status == TransferStatus::Failed));
             if stays {
                 kept.push((id, at));
                 continue;
@@ -678,12 +716,17 @@ impl Machine {
             dropped.push(id);
         }
         // What must stay is bounded too: the oldest go first.
-        while kept.len() > MAX_LIVE {
-            let (id, _) = kept.remove(0);
-            self.items.remove(&id);
+        let mut excess = kept.len().saturating_sub(MAX_LIVE);
+        kept.retain(|(id, _)| {
+            if excess == 0 || held.contains(id) {
+                return true;
+            }
+            excess -= 1;
+            self.items.remove(id);
             self.finished -= 1;
-            dropped.push(id);
-        }
+            dropped.push(*id);
+            false
+        });
         for record in kept.into_iter().rev() {
             self.history.push_front(record);
         }

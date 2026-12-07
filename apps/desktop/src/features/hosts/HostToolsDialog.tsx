@@ -4,6 +4,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import type { AppShell, SnippetTarget } from "@/app/shell.ts";
+import { SftpPage } from "@/features/files/SftpPage.tsx";
 import { SnippetsPage } from "@/features/snippets/SnippetsPage.tsx";
 import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
 import { KeysPage } from "@/features/vault/KeysPage.tsx";
@@ -188,17 +189,17 @@ const commands = {
 export function HostToolsDialog({
   shell,
   initialHost,
+  initialSection = "Hosts",
   initialEdit = false,
   initialGroup,
-  initialSection = "Hosts",
   initialSnippet,
   tunnelProject,
   onClose,
 }: {
   shell: AppShell;
   initialHost: string | null;
-  initialEdit?: boolean;
   initialSection?: Section | undefined;
+  initialEdit?: boolean;
   initialSnippet?: { id: string; target: SnippetTarget } | undefined;
   tunnelProject?: string | undefined;
   /** Opens the group form: a group's id, or `null` for a new group. */
@@ -332,10 +333,8 @@ export function HostToolsDialog({
     else setMessage(result.reason);
   };
   const browse = () => {
-    if (host) {
-      onClose();
-      shell.openFiles(host);
-    }
+    setSection("SFTP");
+    setLevel("page");
   };
   const toggleFavourite = async () => {
     if (!host || savingFavourite) return;
@@ -470,7 +469,7 @@ export function HostToolsDialog({
         <output>
           {section === "Tunnels" &&
             host &&
-            (host.protocol === "ssh" ? "Supervised SSH link · " : "Terminal connection · ")}
+            (host.protocol === "ssh" ? "Supervised SSH link � " : "Terminal connection � ")}
           {connection}
         </output>
       </div>
@@ -737,7 +736,18 @@ export function HostToolsDialog({
                   )}
                 </>
               )}
-              {(section === "SFTP" || (section === "Hosts" && host)) && (
+              {section === "SFTP" && shell.files && (
+                <SftpPage
+                  key={target}
+                  client={shell.files}
+                  shell={shell}
+                  target={target}
+                  hosts={view.hosts}
+                  links={hostLinks}
+                  compact={compact}
+                />
+              )}
+              {section === "Hosts" && host && (
                 <button
                   type="button"
                   className="btn"
