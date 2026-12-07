@@ -46,6 +46,8 @@ export function HostLinkStatus({
 
 function describeLink(link: LinkView | undefined): string {
   switch (link?.kind) {
+    case "idle":
+      return "Not connected";
     case "connecting":
       return "Connecting";
     case "syncing":
