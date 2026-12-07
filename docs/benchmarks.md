@@ -3,6 +3,35 @@
 Measurements that back performance claims. Each entry records the build, the
 machine, and the exact command, so it can be repeated.
 
+## Editor and diff budgets
+
+The native Bench workflow opens 50,000 generated lines through the editor store,
+inserts 100 characters into CodeMirror, and opens 5,000 changed Git lines in
+each layout. Timers start when the file or diff reply arrives, or when text
+input is sent. They end at the first rendering opportunity showing the
+expected text. The editor occupies one terminal pane's rectangle. The other
+pane receives `xtask flood text 100` through its local shell. Each platform
+writes its measurements and budget verdicts to `bench-out/editor.md`.
+
+Local comparison on Windows build 26300, Ryzen 5 6600H, Playwright 1.65.1
+headless Chromium, using the development frontend and a 32 × 12 xterm.
+The browser fixture sent the 100 MiB directly to xterm in 54,272-byte writes.
+
+| Measurement | Windows Chromium | Budget |
+| --- | ---: | ---: |
+| First text in a 50,000-line file | 110.3 ms | < 200 ms |
+| Input to rendered text, p95 of 100 | 17.7 ms | < 16 ms |
+| Frames while typing | 60.0 fps, 0% dropped | ≥ 57 fps, ≤ 5% dropped |
+| Frames during 100 MiB of output | 60.0 fps, 0% dropped | ≥ 57 fps, ≤ 5% dropped |
+| First changed line, unified / side by side | 208.5 / 110.5 ms | < 300 ms each |
+
+The local p95 exceeded the budget by 1.7 ms. WebView2, WKWebView and
+WebKitGTK measurements use the release build and the native terminal path.
+The bundle check uses gzip level 9 on each emitted JavaScript file. The
+largest editor asset was 97,690 bytes. A cold editor open fetched 114,103
+compressed bytes across three assets. Markdown fetched 85,043 bytes across
+its dependencies. Each emitted language asset was below 75,000 bytes.
+
 ## 2026-10-21: local shell output through the full pipeline
 
 - Build: debug (`tauri build --debug --no-bundle`), commit of the skeleton.

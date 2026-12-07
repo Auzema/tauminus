@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import unittest
+
+from bench_editor import measure
+
+
+def report():
+    window = {"durationMs": 1000, "frames": 60, "droppedShare": 0}
+    return {"editor": {"openMs": 199.99, "unifiedMs": 299.99, "splitMs": 299.99,
+                       "keys": {"p95": 15.999, "n": 100},
+                       "typing": dict(window), "cat": dict(window)}}
+
+
+class EditorGate(unittest.TestCase):
+    def test_meets_budgets(self):
+        self.assertTrue(all(row[-1] for row in measure(report())))
+
+    def test_cost_and_coverage_limits(self):
+        for key, field, value in [
+            ("openMs", None, 200), ("unifiedMs", None, 300), ("splitMs", None, 300),
+            ("keys", "p95", 16), ("keys", "n", 99),
+            ("typing", "frames", 56), ("cat", "droppedShare", 0.05001),
+        ]:
+            with self.subTest(key=key, field=field):
+                example = report()
+                if field:
+                    example["editor"][key][field] = value
+                else:
+                    example["editor"][key] = value
+                self.assertFalse(all(row[-1] for row in measure(example)))
+
+    def test_missing_or_empty_workload(self):
+        with self.assertRaises(KeyError):
+            measure({})
+        example = report()
+        example["editor"]["cat"]["frames"] = 0
+        with self.assertRaises(ValueError):
+            measure(example)

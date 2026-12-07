@@ -274,7 +274,23 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
     await sleep(30_000);
   }
 
+  const { editorBenchmark } = await import("./editor.tsx");
+  const slot = quiet.terminal.element;
+  if (!slot) throw new Error("The editor benchmark needs a visible terminal");
+  const neighbour = floods[0]!;
+  // Only this unlabelled text flood prints a line with just a decimal duration.
+  const completedText = () =>
+    tail(neighbour)
+      .split("\n")
+      .some((line) => /^flood-done \d+\.\d+$/u.test(line.trim()));
+  if (completedText()) throw new Error("A previous text flood marker is still visible");
+  const editor = await editorBenchmark(shell, slot, neighbour, async () => {
+    type(neighbour, "xtask flood text 100");
+    if (!(await waitFor(completedText, 300_000)))
+      throw new Error("The editor's 100 MiB flood did not finish");
+  });
   const report = {
+    editor,
     userAgent: navigator.userAgent,
     firstOutputAt,
     idleUntil,

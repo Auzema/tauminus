@@ -9,6 +9,7 @@
 // merge view that Compare shows loads with `import()` on the first Compare.
 
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 import { type Rolldown, build } from "vite";
 import { expect, test } from "vitest";
@@ -51,6 +52,20 @@ function staticClosure(roots: readonly Chunk[], byFile: ReadonlyMap<string, Chun
   return seen;
 }
 
+/** Gate each shipped asset and report the incremental download including shared dependencies. */
+function checkAssets(label: string, closure: Set<Chunk>, cached: Set<Chunk>, limit: number) {
+  const sizes: number[] = [];
+  for (const chunk of closure) {
+    if (cached.has(chunk)) continue;
+    const size = gzipSync(chunk.code, { level: 9 }).byteLength;
+    expect(size, `${label}: ${chunk.fileName} gzip bytes`).toBeLessThan(limit);
+    sizes.push(size);
+  }
+  process.stdout.write(
+    `${label}: largest gzip asset ${Math.max(...sizes)} B, total ${sizes.reduce((a, b) => a + b, 0)} B\n`,
+  );
+}
+
 test("the editor chunk and each language chunk load only on first use", async () => {
   const result = await build({
     root: desktop,
@@ -84,6 +99,7 @@ test("the editor chunk and each language chunk load only on first use", async ()
   expect(startup.has(editor)).toBe(false);
   expect(chunks.some((chunk) => chunk.dynamicImports.includes(editor.fileName))).toBe(true);
   const withEditor = staticClosure([editor], byFile);
+  checkAssets("Editor", withEditor, startup, 110_000);
   expect(
     [...withEditor].some((c) => c.moduleIds.some((id) => id.includes("@codemirror/view/"))),
   ).toBe(true);
@@ -95,12 +111,14 @@ test("the editor chunk and each language chunk load only on first use", async ()
     byFile,
   );
   const languageChunks = new Set<Chunk>();
+  const cached = new Set([...startup, ...withEditor]);
   for (const [name, module] of LANGUAGES) {
     const language = owner(module);
     languageChunks.add(language);
     expect(startup.has(language), `${name} at start`).toBe(false);
     expect(withEditor.has(language), `${name} with the editor chunk`).toBe(false);
     expect(onDemand.has(language), `${name} loaded by the editor`).toBe(true);
+    checkAssets(name, staticClosure([language], byFile), cached, 75_000);
   }
   expect(languageChunks.size, "one chunk per language").toBe(LANGUAGES.length);
 
