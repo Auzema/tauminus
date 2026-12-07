@@ -51,12 +51,14 @@ const PALETTE_NAMES = [
 
 export interface HighlightDraft {
   original: TriggerSetView | undefined;
+  saving: boolean;
   name: string;
   rules: RuleSpec[];
 }
 
 const draftFor = (original?: TriggerSetView): HighlightDraft => ({
   original,
+  saving: false,
   name: original?.name ?? "",
   rules: original?.rules ?? [NEW_RULE],
 });
@@ -139,8 +141,13 @@ export function HighlightSettings({
               onChange={setDraft}
               client={store.client}
               onSave={async (input) => {
-                if (await store.save(input))
-                  setDraft((current) => (current === draft ? undefined : current));
+                const pending = { ...draft, saving: true };
+                setDraft(pending);
+                const saved = await store.save(input);
+                setDraft((current) => {
+                  if (current !== pending) return current;
+                  return saved ? undefined : draft;
+                });
               }}
               onCancel={() => leaveEditor(() => setDraft(undefined))}
             />
@@ -282,15 +289,13 @@ function SetEditor({
   onSave: (input: { id?: string; name: string; rules: RuleSpec[] }) => Promise<void>;
   onCancel: () => void;
 }) {
-  const { name, rules, original: set } = draft;
-  const [saving, setSaving] = useState(false);
+  const { name, rules, original: set, saving } = draft;
   const nameId = useId();
   const change = (at: number, rule: RuleSpec) =>
     onChange({ ...draft, rules: rules.map((r, i) => (i === at ? rule : r)) });
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (saving) return;
-    setSaving(true);
     void onSave({
       ...(set ? { id: set.id } : {}),
       name,
@@ -299,7 +304,7 @@ function SetEditor({
         ...r,
         name: r.name.trim() || Array.from(r.pattern).slice(0, 64).join(""),
       })),
-    }).finally(() => setSaving(false));
+    });
   };
   return (
     <form
