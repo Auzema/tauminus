@@ -1128,6 +1128,8 @@ export type AgentListEventView = { kind: "rows"; rows: AgentRowView[] } | { kind
 
 /**  One agent session of the Agents list. */
 export type AgentRowView = {
+	agent?: string | null,
+	guardHeld?: boolean | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,

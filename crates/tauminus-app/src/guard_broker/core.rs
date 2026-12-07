@@ -38,6 +38,7 @@ use super::held::{Entry, Found, HeldTable, Refused};
 use super::wire::{Choice, FromBroker, Key, Line, Outcome, ToBroker, hello};
 use tauminus_domain::agent_journal::HELPER_PROTOCOL;
 use tauminus_domain::agent_launch::is_plain_path;
+use tauminus_domain::invisible;
 
 /// From the exec to `bound`, `applied` and the first answer (ADR 0045, "Deadlines").
 pub const READY: u64 = 20_000;
@@ -155,10 +156,10 @@ pub struct Approval {
 
 /// `text` with every character that could hide or fake what a command says made
 /// visible: a control character becomes its control picture (`U+2400` block),
-/// a C1 control, a bidirectional control, a zero-width mark or a line or
-/// paragraph separator becomes `⟨U+XXXX⟩`. Nothing else changes, so the text a
-/// user reads is the text the shell would read, and two different commands never
-/// look alike. O(n).
+/// a C1 control, an invisible character or a non-ASCII space becomes
+/// `⟨U+XXXX⟩`. Literal control pictures and the
+/// opening escape delimiter are themselves encoded as code points, so the
+/// display distinguishes a real control character from its literal marker. O(n).
 #[must_use]
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -167,7 +168,11 @@ pub fn visible(text: &str) -> String {
         match code {
             0..=0x1f => out.push(char::from_u32(0x2400 + code).unwrap_or('?')),
             0x7f => out.push('\u{2421}'),
-            0x80..=0x9f | 0x061c | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff => {
+            _ if c.is_control()
+                || invisible(c)
+                || (c != ' ' && c.is_whitespace())
+                || matches!(code, 0x2400..=0x241f | 0x2421 | 0x27e8) =>
+            {
                 let _ = write!(out, "⟨U+{code:04X}⟩");
             }
             _ => out.push(c),

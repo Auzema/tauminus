@@ -11,11 +11,11 @@
 //! is applied. The link incarnation of `HostLinks` orders registrations: a
 //! smaller one is a no-op, a larger one replaces the entry.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use tauminus_domain::HostId;
+use tauminus_domain::{HostId, HostRef, agent_launch::LaunchToken};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
@@ -200,8 +200,10 @@ struct Sub {
 #[derive(Default)]
 struct State {
     slots: HashMap<HostId, Slot>,
-    pending: BTreeMap<ApprovalId, (HostId, Approval)>,
+    pending: BTreeMap<ApprovalId, (HostId, Approval, u128)>,
+    arrivals: u128,
     subs: Vec<Sub>,
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -338,9 +340,11 @@ impl Hub {
         if !current {
             return;
         }
+        state.arrivals += 1;
+        let arrival = state.arrivals;
         state
             .pending
-            .insert(approval.id, (host.clone(), approval.clone()));
+            .insert(approval.id, (host.clone(), approval.clone(), arrival));
         broadcast(
             &mut state,
             &ApprovalEvent::Request {
@@ -444,6 +448,22 @@ impl Hub {
 
     /// The pending approvals and a stream of every later event, made under one
     /// lock so none is delivered twice or missed.
+    pub(super) fn permission_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.lock().changed.subscribe()
+    }
+
+    pub(super) fn permission_agents(&self) -> HashSet<(HostRef, LaunchToken)> {
+        self.lock()
+            .pending
+            .values()
+            .filter_map(|(host, call, _)| {
+                LaunchToken::parse(call.agent.as_str())
+                    .ok()
+                    .map(|token| (HostRef::Saved(host.clone()), token))
+            })
+            .collect()
+    }
+
     pub(super) fn subscribe(&self) -> ApprovalStream {
         let mut state = self.lock();
         state.subs.retain(|sub| !sub.tx.is_closed());
@@ -454,10 +474,11 @@ impl Hub {
             state.subs.remove(0);
         }
         let (tx, rx) = mpsc::channel(SUBSCRIBER_QUEUE);
-        let first = state
-            .pending
-            .values()
-            .map(|(host, approval)| ApprovalEvent::Request {
+        let mut pending: Vec<_> = state.pending.values().collect();
+        pending.sort_unstable_by_key(|(_, _, arrival)| *arrival);
+        let first = pending
+            .into_iter()
+            .map(|(host, approval, _)| ApprovalEvent::Request {
                 host: host.clone(),
                 approval: approval.clone(),
             })
@@ -487,7 +508,7 @@ fn withdraw_host(state: &mut State, host: &HostId, why: Why) {
     let ids: Vec<ApprovalId> = state
         .pending
         .iter()
-        .filter(|(_, (owner, _))| owner == host)
+        .filter(|(_, (owner, _, _))| owner == host)
         .map(|(id, _)| *id)
         .collect();
     for id in ids {
@@ -507,6 +528,7 @@ fn withdraw_host(state: &mut State, host: &HostId, why: Why) {
 /// queue is full or that is gone is dropped: it subscribes again and reads
 /// the pending approvals from the start.
 fn broadcast(state: &mut State, event: &ApprovalEvent) {
+    state.changed.send_replace(());
     state
         .subs
         .retain(|sub| sub.tx.try_send(event.clone()).is_ok());

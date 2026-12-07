@@ -218,3 +218,27 @@ async fn a_replaced_reservation_cannot_attach_its_task_to_the_newer_slot() {
     let other = HostId::parse("db").unwrap();
     assert!(!hub.attach(&other, 1, abort()));
 }
+
+#[test]
+fn a_restored_subscriber_keeps_arrival_order_across_two_live_brokers() {
+    use crate::guard_broker::{ApprovalEvent, BrokerState};
+    let hub = Hub::default();
+    let earlier = HostId::parse("earlier").unwrap();
+    let later = HostId::parse("later").unwrap();
+    for (host, run) in [(&earlier, 1), (&later, 2)] {
+        assert!(matches!(hub.reserve(host, 1, run), Reservation::Made(_)));
+        hub.set_state(host, run, run, BrokerState::Starting);
+    }
+    let mut live = hub.subscribe();
+    for (host, run) in [(&later, 2), (&earlier, 1)] {
+        let mut call = approval(run, 1);
+        call.command = "pwd".into();
+        hub.deliver(host, run, call);
+    }
+    let mut restored = hub.subscribe();
+    for owner in [later, earlier] {
+        let event = live.try_next().unwrap();
+        assert!(matches!(&event, ApprovalEvent::Request {host,..} if host == &owner));
+        assert_eq!(restored.try_next(), Some(event));
+    }
+}

@@ -285,6 +285,10 @@ pub enum Applied {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRow {
     pub key: SessionKey,
+    /// The launch token the guard broker registered, if this session has one.
+    pub agent: Option<LaunchToken>,
+    /// An active broker request supplies the displayed permission status.
+    pub guard_held: bool,
     /// `None` for a session found without a launch of Tauminus.
     pub cli: Option<AgentCli>,
     pub project: Option<ProjectId>,
@@ -703,6 +707,7 @@ struct Book {
     /// Within one server and second, session numbers bound the local time of a new row.
     tmux_starts: HashMap<(HostRef, tauminus_domain::RuntimeInstance, u64), BTreeMap<u64, u32>>,
     by_agent: HashMap<LaunchToken, SessionKey>,
+    guard_permissions: HashMap<(HostRef, LaunchToken), HostTime>,
     by_stream: HashMap<SessionId, SessionKey>,
     prompt_tickets: HashMap<SessionId, PromptTicket>,
     next_ticket: u64,
@@ -860,11 +865,17 @@ impl Book {
     }
 
     fn row(&self, key: &SessionKey, record: &Record) -> AgentRow {
+        let permission = record.agent.as_ref().and_then(|token| {
+            self.guard_permissions
+                .get(&(key.host.clone(), token.clone()))
+        });
         AgentRow {
             key: key.clone(),
+            agent: record.agent.clone(),
             cli: record.cli,
             project: record.project.clone(),
-            state: record.state,
+            guard_held: permission.is_some(),
+            state: permission.map_or(record.state, |since| record.state.awaiting_guard(*since)),
             attached: record.attached,
             unseen: record.state.is_unseen(record.seen_serial),
             cancel_report: record.cancel_report,
@@ -936,6 +947,35 @@ impl AgentSessions {
 
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Updates permissions from the broker's authoritative pending set. Multiple
+    /// calls from one agent are a single status until its last call is gone.
+    pub fn set_guard_permissions(&self, waiting: HashSet<(HostRef, LaunchToken)>) {
+        let mut book = self.book();
+        let now = (self.clock)();
+        let old = std::mem::take(&mut book.guard_permissions);
+        let changed: Vec<_> = old
+            .keys()
+            .filter(|id| !waiting.contains(*id))
+            .chain(waiting.iter().filter(|id| !old.contains_key(*id)))
+            .filter_map(|(host, token)| {
+                book.by_agent
+                    .get(token)
+                    .filter(|key| &key.host == host)
+                    .cloned()
+            })
+            .collect();
+        book.guard_permissions = waiting
+            .into_iter()
+            .map(|id| {
+                let since = old.get(&id).copied().unwrap_or(now);
+                (id, since)
+            })
+            .collect();
+        for key in changed {
+            self.publish(&book, &key);
+        }
     }
 
     /// Sends the row of `key` to subscribers, if it has a record. Called

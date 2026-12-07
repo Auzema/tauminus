@@ -982,6 +982,9 @@ fn manage_agents<R: tauri::Runtime>(
         Arc::clone(sessions),
         agents::now,
     ));
+    if let Some(guard) = &app.state::<guard::GuardState>().0 {
+        tauri::async_runtime::spawn(guard.broker.follow_permissions(&agent_sessions));
+    }
     // The broker of a host stops with the last session that used it.
     if let Some(launch) = launch {
         tauri::async_runtime::spawn(launch.follow(agent_sessions.subscribe()));

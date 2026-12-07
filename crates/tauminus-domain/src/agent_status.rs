@@ -552,6 +552,20 @@ impl AgentState {
             && !matches!(self.view.activity, Activity::NeedsInput)
     }
 
+    /// A pending broker request is direct permission evidence. This copy is
+    /// published while it waits; the original continues receiving CLI reports.
+    #[must_use]
+    pub const fn awaiting_guard(mut self, since: HostTime) -> Self {
+        self.view.activity = Activity::NeedsInput;
+        self.view.kind = Some(InputKind::Permission);
+        self.view.suggested = false;
+        self.source = Some(Source::Hook);
+        self.stale = None;
+        self.changed_at = since;
+        self.confirmed_at = since;
+        self
+    }
+
     pub const fn activity(&self) -> Activity {
         if self.screen_danger_overrides() {
             Activity::NeedsInput

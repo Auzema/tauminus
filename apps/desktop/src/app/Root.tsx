@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { HeldCallNotice } from "@/features/agents/HeldCallNotice.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
@@ -243,6 +244,7 @@ export function Root({
                 onOpenUpdates={() => shell.settings.open({ group: "updates" })}
               />
             )}
+            <HeldCallNotice shell={shell} />
             <ConnectionCounts client={shell.hostLinks} hosts={sshHosts} />
             {clipboardSkipped && (
               <output>

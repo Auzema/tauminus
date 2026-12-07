@@ -300,6 +300,32 @@ impl GuardBroker {
         self.hub.subscribe()
     }
 
+    /// Publishes the broker's outstanding permissions to the agent list,
+    /// including the device's notification subscriber. A sleeping consumer
+    /// reads the current set on wake without replaying already-finished calls.
+    pub fn follow_permissions(
+        &self,
+        sessions: &Arc<crate::agents::AgentSessions>,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let hub = Arc::downgrade(&self.hub);
+        let sessions = Arc::downgrade(sessions);
+        let mut changes = self.hub.permission_changes();
+        async move {
+            loop {
+                changes.borrow_and_update();
+                match (hub.upgrade(), sessions.upgrade()) {
+                    (Some(hub), Some(sessions)) => {
+                        sessions.set_guard_permissions(hub.permission_agents())
+                    }
+                    _ => break,
+                }
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Answers a held call: written to the broker only if `id` names a call of
     /// the run that is live now and `revision` is the one the call was held
     /// under, the last written and the last applied. An Allow on a host that

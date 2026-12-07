@@ -287,6 +287,48 @@ async fn idle_agent(world: &World, on: &HostRef, id: u64) -> SessionKey {
 }
 
 #[tokio::test]
+async fn registered_guard_permissions_overlay_reports_until_the_last_call_is_gone() {
+    let world = world();
+    let web = host("web");
+    let other = host("other");
+    world.agents.set_tracking(&web, HOOKS);
+    let first = world.agents.start(request(&web)).await.unwrap();
+    let second = world.agents.start(request(&web)).await.unwrap();
+    world
+        .agents
+        .set_guard_permissions([(other, token(1))].into_iter().collect());
+    assert_eq!(
+        row(&world.agents, &first).state.activity(),
+        Activity::Starting
+    );
+    world.agents.cancel(&first).await.unwrap();
+    world
+        .agents
+        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
+    let waiting = row(&world.agents, &first);
+    assert!(waiting.guard_held);
+    assert_eq!(waiting.cancel_report, 0);
+    assert_eq!(waiting.state.activity(), Activity::NeedsInput);
+    assert_eq!(waiting.state.input_kind(), Some(InputKind::Permission));
+    assert_eq!(
+        row(&world.agents, &second).state.activity(),
+        Activity::Starting
+    );
+    world.agents.journal(&web, hook(1, 1, HookReport::Working));
+    assert_eq!(row(&world.agents, &first).cancel_report, 1);
+    assert_eq!(
+        row(&world.agents, &first).state.activity(),
+        Activity::NeedsInput
+    );
+    world.agents.set_guard_permissions(HashSet::new());
+    assert!(!row(&world.agents, &first).guard_held);
+    assert_eq!(
+        row(&world.agents, &first).state.activity(),
+        Activity::Working
+    );
+}
+
+#[tokio::test]
 async fn two_sessions_of_one_agent_in_one_project_are_two_records_and_never_merge() {
     let world = world();
     let web = host("web");
@@ -295,6 +337,9 @@ async fn two_sessions_of_one_agent_in_one_project_are_two_records_and_never_merg
     let second = world.agents.start(request(&web)).await.unwrap();
     assert_ne!(first, second);
     assert_eq!(world.agents.rows().len(), 2);
+
+    assert_eq!(row(&world.agents, &first).agent, Some(token(1)));
+    assert_eq!(row(&world.agents, &second).agent, Some(token(2)));
 
     // Evidence of one launch changes its own record only.
     world.agents.journal(&web, hook(1, 1, HookReport::Working));

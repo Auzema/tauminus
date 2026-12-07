@@ -825,3 +825,13 @@
   pointer-events: none;
   user-select: none;
 }
+
+@media (max-width: 420px) {
+  .tm-dialog.tm-held-call {
+    width: 100dvw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+  }
+}
