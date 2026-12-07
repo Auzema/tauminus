@@ -9,8 +9,9 @@ The native Bench workflow opens 50,000 generated lines through the editor store,
 inserts 100 characters into CodeMirror, and opens 5,000 changed Git lines in
 each layout. Timers start when the file or diff reply arrives, or when text
 input is sent. A task posted from the first frame containing the expected
-text samples the time after that rendering update. The editor occupies one terminal pane's rectangle. The other
-pane receives `xtask flood text 100` through its local shell. Each platform
+text samples the time after that rendering update. The editor occupies one
+terminal pane's rectangle. The other pane receives `xtask flood text 100`
+through its local shell. Each platform
 writes its measurements and budget verdicts to `bench-out/editor.md`.
 
 Local comparison on Windows build 26300, Ryzen 5 6600H, Playwright 1.65.1
@@ -19,15 +20,13 @@ The browser fixture sent the 100 MiB directly to xterm in 54,272-byte writes.
 
 | Measurement | Windows Chromium | Budget |
 | --- | ---: | ---: |
-| First text in a 50,000-line file | 110.3 ms | < 200 ms |
-| Input to rendered text, p95 of 100 | 17.7 ms | < 16 ms |
-| Frames while typing | 60.0 fps, 0% dropped | ≥ 57 fps, ≤ 5% dropped |
-| Frames during 100 MiB of output | 60.0 fps, 0% dropped | ≥ 57 fps, ≤ 5% dropped |
-| First changed line, unified / side by side | 208.5 / 110.5 ms | < 300 ms each |
+| First text in a 50,000-line file | 118.2 ms | < 200 ms |
+| Input to rendered text, p95 of 100 | 19.3 ms | < 16 ms |
+| Frames while typing | 60.0 fps, 0.0% dropped | ≥ 57 fps, ≤ 5% dropped |
+| Frames during 100 MiB of output | 60.0 fps, 0.0% dropped | ≥ 57 fps, ≤ 5% dropped |
+| First changed line, unified / side by side | 216.5 / 125.8 ms | < 300 ms each |
 
-This development sample measured the first frame callback containing the glyph.
-The subsequent post-render timing fix includes the rest of the frame.
-The local p95 exceeded the budget by 1.7 ms. WebView2, WKWebView and
+The local p95 exceeded the budget by 3.3 ms. WebView2, WKWebView and
 WebKitGTK measurements use the release build and the native terminal path.
 The bundle check uses gzip level 9 on each emitted JavaScript file. The
 largest editor asset was 97,690 bytes. A cold editor open fetched 114,103
