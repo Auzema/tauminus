@@ -4105,10 +4105,8 @@ export class AppShell {
         if (runtime?.attachState !== "Attached") return undefined;
         if (runtime.path !== "control")
           return agentKeyId({ hostId: runtime.hostId, ...runtime.key });
-        const shown = runtime.shownWindows.find((entry) => entry.pane === pane);
-        if (!shown || this.workspace.terminal(pane)?.getStatus().kind !== "running")
-          return undefined;
-        const tmuxPane = runtime.windows.find((entry) => entry.window === shown.window)?.pane;
+        const tmuxPane = this.workspace.terminal(pane)?.tmuxPane;
+        if (tmuxPane === undefined) return undefined;
         // A pane can move between sessions on the same tmux server.
         let sessionKey: AgentKeyView | undefined;
         for (const row of agents.backendRows()) {
@@ -4124,7 +4122,7 @@ export class AppShell {
       // the others when the focused one holds no session.
       const focused = tab.focused;
       const focusedKey = liveKey(focused);
-      if (focusedKey !== undefined) return focusedKey;
+      if (focusedKey !== undefined || this.#state.maximized === tab.id) return focusedKey;
       for (const pane of paneIds(tab.root)) {
         if (pane === focused) continue;
         const text = liveKey(pane);

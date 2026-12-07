@@ -249,7 +249,7 @@ describe("opening a saved host", () => {
     expect(tmux.topology).not.toHaveBeenCalled();
     attachReply.resolve(ok(49));
 
-    await expect(opened).resolves.toMatchObject({ id: 49 });
+    await expect(opened).resolves.toMatchObject({ id: 49, tmuxPane: FIRST_WINDOW.pane });
     expect(tmux.attached).toHaveBeenCalledWith(control(7));
     expect(tmux.topology.mock.calls).toEqual([[early], [event]]);
     expect(commands.runtimeDetach).not.toHaveBeenCalled();
@@ -594,7 +594,7 @@ describe("opening a saved host", () => {
     };
     await expect(
       tauriSessions.open(spec, SIZE, { onOutput: () => {}, onExit: () => {} }),
-    ).resolves.toMatchObject({ id: 64 });
+    ).resolves.toMatchObject({ id: 64, tmuxPane: 3 });
     expect(commands.runtimePaneAttach.mock.calls[0]?.slice(0, 4)).toEqual([5, 2, 3, SIZE]);
     expect(commands.hostOpenBegin).not.toHaveBeenCalled();
   });
@@ -610,7 +610,7 @@ describe("opening a saved host", () => {
     const spec: SessionSpec = { ...TMUX, control: 5, window: 2, pane: 3 };
     await expect(
       tauriSessions.open(spec, SIZE, { onOutput: () => {}, onExit: () => {} }),
-    ).resolves.toMatchObject({ id: 65 });
+    ).resolves.toMatchObject({ id: 65, tmuxPane: 9 });
     expect(commands.runtimeWindowResolve.mock.calls).toEqual([[5, 2]]);
     expect(commands.runtimePaneAttach.mock.calls.map((c) => c.slice(0, 3))).toEqual([
       [5, 2, 3],

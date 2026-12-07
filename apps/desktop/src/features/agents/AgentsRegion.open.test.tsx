@@ -624,6 +624,22 @@ describe("opening a plain agent's row", () => {
 });
 
 describe("the seen watcher", () => {
+  it("keeps a result unread behind a maximized shell until the agent's row shows its pane", async () => {
+    const { app, agents, key, agentWindow } = await agentWithShells(2);
+    await show(app);
+    await rowButton(/^work/).click();
+    await allRunning(app, 2);
+    const agentPane = paneOfWindow(app, agentWindow)!;
+    app.workspace.focusPane(siblingOf(app, agentPane)!);
+    app.toggleMaximize();
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    expect(agents.seenCalls).toEqual([]);
+
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
+    expect(agents.seenCalls).toEqual([key]);
+  });
+
   it("marks a moved agent pane seen only when its row reveals it in the other session", async () => {
     const { app, agents, host, key, agentWindow } = await agentWithShells(2);
     const destination = { instance: key.instance, runtimeId: "$6" };

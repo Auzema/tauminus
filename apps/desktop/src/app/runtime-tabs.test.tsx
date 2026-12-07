@@ -15,6 +15,7 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import {
   fakeMigrationNotice,
@@ -44,6 +45,7 @@ async function setup(
   options: {
     defaultRuntime?: (host: string) => "plain" | "tmux";
     hostLinks?: HostLinkClient;
+    agentSessions?: FakeAgents;
   } = {},
 ) {
   const hosts = fakeHosts();
@@ -488,8 +490,8 @@ describe("names the host wrote", () => {
 });
 
 /** Attaches `$2` grown to `count` windows, and returns what a test needs. */
-async function attachedWith(count: number) {
-  const { app, host } = await setup();
+async function attachedWith(count: number, options?: Parameters<typeof setup>[0]) {
+  const { app, host } = await setup(options);
   fakeRuntimeControls.growSession(host.id, "$2", count);
   app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
   await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
@@ -2082,9 +2084,17 @@ describe("the notice for dropped settings", () => {
 });
 
 describe("a pane swap between resolving a window and attaching it", () => {
-  it("never shows the pane of the other window", async () => {
-    const { app, tabId, bar, control } = await attachedWith(8);
+  it("opens the replacement pane and keeps the agent unread until its own pane is shown", async () => {
+    const agents = new FakeAgents();
+    const { app, host, tabId, bar } = await attachedWith(8, { agentSessions: agents });
     const focused = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    app.workspace.newTab(HOME_TERMINAL);
+    const key = { hostId: host.id, ...keyOf(host.id, "$0") };
+    agents.restore(key, "claude-code", 6);
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    const unread = browserPage
+      .getByRole("region", { name: "Agents" })
+      .getByRole("button", { name: /Not opened yet/ });
     // Window 5 holds pane 6 and window 1 pane 2. Another client swaps them
     // after the lookup answered and before the attach reaches the host.
     let swapped = false;
@@ -2094,7 +2104,7 @@ describe("a pane swap between resolving a window and attaching it", () => {
       fakeRuntimeControls.swapPanes(c, 5, 1);
     });
     const before = shows().length;
-    await app.runtimeTabs.switchWindow(tabId, 5);
+    await unread.click();
     await waitFor(() => expect(bar()?.active).toBe(5));
     await waitFor(() => expect(focused().getStatus().kind).toBe("running"));
     const asked = shows().slice(before);
@@ -2103,7 +2113,12 @@ describe("a pane swap between resolving a window and attaching it", () => {
     expect(asked.some((c) => c.endsWith(" 5 %2"))).toBe(true);
     expect(fakeRuntimeControls.commands().filter((c) => c.endsWith(" 1 %6"))).toHaveLength(0);
     expect(swapped).toBe(true);
-    void control;
+    expect(agents.seenCalls).toEqual([]);
+    await expect.element(unread).toBeVisible();
+
+    await app.runtimeTabs.switchWindow(tabId, 1);
+    await waitFor(() => expect(agents.seenCalls).toEqual([key]));
+    await expect.element(unread).not.toBeInTheDocument();
   });
 });
 

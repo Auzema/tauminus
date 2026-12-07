@@ -286,6 +286,8 @@ export interface SessionEvents {
 
 export interface TerminalSession {
   readonly agentKey?: AgentKeyView;
+  /** The tmux pane this control-mode terminal successfully attached. */
+  readonly tmuxPane?: number;
   readonly id: number;
   write(data: string): Promise<void>;
   /**
@@ -334,6 +336,8 @@ export interface SessionClient {
 type CommandResult<T> = Promise<
   { status: "ok"; data: T } | { status: "error"; error: CommandError }
 >;
+
+type OpenedSession = Pick<TerminalSession, "id" | "tmuxPane" | "agentKey">;
 
 async function unwrap<T>(result: CommandResult<T>): Promise<T> {
   const outcome = await result;
@@ -400,12 +404,17 @@ async function attachWindowPane(
   pane: number,
   size: GridSize,
   channels: () => readonly [Channel<ArrayBuffer>, Channel<SessionExit>],
-): CommandResult<number> {
-  const first = await commands.runtimePaneAttach(control, window, pane, size, ...channels());
+): CommandResult<OpenedSession> {
+  const attach = async (target: number): CommandResult<OpenedSession> => {
+    const result = await commands.runtimePaneAttach(control, window, target, size, ...channels());
+    return result.status === "ok"
+      ? { status: "ok", data: { id: result.data, tmuxPane: target } }
+      : result;
+  };
+  const first = await attach(pane);
   if (first.status === "ok" || first.error.code !== "window_changed") return first;
   const found = await commands.runtimeWindowResolve(control, window);
-  if (found.status === "error") return { status: "error", error: found.error };
-  return commands.runtimePaneAttach(control, window, found.data.pane, size, ...channels());
+  return found.status === "ok" ? attach(found.data.pane) : found;
 }
 
 export const tauriSessions: SessionClient = {
@@ -421,15 +430,13 @@ export const tauriSessions: SessionClient = {
       return [output, exit] as const;
     };
     const prompts = () => promptChannel(events.onPrompt);
-    let opening: CommandResult<number>;
-    let agentKey: AgentKeyView | undefined;
+    let opening: CommandResult<number | OpenedSession>;
     if (spec.kind === "plain-agent") {
       const request = spec.takeRequest?.();
       if (!request) throw new Error("Start this agent again from New tab.");
       opening = commands.agentOpenPlain(request, size, ...channels()).then((result) => {
         if (result.status === "error") return result;
-        agentKey = result.data.key;
-        return { status: "ok", data: result.data.session };
+        return { status: "ok", data: { id: result.data.session, agentKey: result.data.key } };
       });
     } else if (spec.kind === "runtime" && spec.control !== undefined && spec.pane !== undefined) {
       // The window is named with its pane: the backend shows the pane only as
@@ -469,7 +476,9 @@ export const tauriSessions: SessionClient = {
         ),
       );
     }
-    const id = await unwrap(opening);
+    const opened = await unwrap(opening);
+    const session = typeof opened === "number" ? { id: opened } : opened;
+    const { id } = session;
     if (
       events.signal?.aborted &&
       (spec.kind === "plain-agent" ||
@@ -481,8 +490,7 @@ export const tauriSessions: SessionClient = {
       throw openCancelled();
     }
     return {
-      id,
-      ...(agentKey ? { agentKey } : {}),
+      ...session,
       write: (data) => done(commands.sessionWrite(id, data)),
       writeAutomatic: (data, confirmed, guards) =>
         unwrap(commands.agentWriteInput(id, data, confirmed, [...guards])),
@@ -508,7 +516,7 @@ async function openRuntime(
   size: GridSize,
   channels: () => readonly [Channel<ArrayBuffer>, Channel<SessionExit>],
   { onPrompt, signal, runtime }: SessionEvents,
-): CommandResult<number> {
+): CommandResult<OpenedSession> {
   const publish = (event: TopologyView) => runtime?.topology(event);
   const pending: TopologyView[] = [];
   let overflow = false;
@@ -598,7 +606,7 @@ async function openRuntime(
           }
         : {}),
     });
-    return { status: "ok", data: view.session };
+    return { status: "ok", data: { id: view.session } };
   }
   const { control, windows, total } = view;
   // The session exists from here on. Its key goes to the pane before the
@@ -628,7 +636,7 @@ async function openRuntime(
     const attached = await attachWindowPane(control, first.window, first.pane, size, channels);
     if (signal?.aborted || overflow) {
       if (attached.status === "ok")
-        await commands.sessionClose(attached.data).catch(openCleanupFailed);
+        await commands.sessionClose(attached.data.id).catch(openCleanupFailed);
       if (overflow) throw topologyOverflow();
       throw openCancelled();
     }

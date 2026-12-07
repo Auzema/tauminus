@@ -667,7 +667,7 @@ async function showWindow(
     forget();
     await closing();
   };
-  return inner;
+  return Object.assign(inner, { tmuxPane: paneOf(shown) });
 }
 
 /**
