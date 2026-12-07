@@ -273,6 +273,8 @@ struct FakeConn {
     send_gate: StdMutex<Option<Arc<tokio::sync::Notify>>>,
     /// False once the connection has ended: the pool logs in again.
     ended: AtomicBool,
+    /// The next SFTP session open is refused, once, with the connection kept.
+    refuse_next_sftp: AtomicBool,
     /// What a Unix socket opened on the server answers, request by request.
     /// `None` refuses the open.
     socket_replies: StdMutex<Option<Vec<&'static [u8]>>>,
@@ -510,7 +512,15 @@ impl SshConnection for FakeConn {
     }
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
         let sftp = Arc::clone(&self.sftp) as Arc<dyn SftpPort>;
-        Box::pin(async move { Ok(sftp) })
+        let refused = self.refuse_next_sftp.swap(false, Ordering::SeqCst);
+        Box::pin(async move {
+            if refused {
+                return Err(ConnectError::Protocol(
+                    "the sftp channel was refused".into(),
+                ));
+            }
+            Ok(sftp)
+        })
     }
     fn is_open(&self) -> bool {
         !self.ended.load(Ordering::SeqCst)
@@ -1222,6 +1232,7 @@ async fn pinned_ssh_exec_preserves_exit_and_rechecks_with_other_exec_slots_occup
             connection: Arc::clone(&conn) as Arc<dyn SshConnection>,
             channels: channels.clone(),
             pending: Mutex::default(),
+            admission: None,
         };
         let mut request = ExecRequest::new(vec!["stage".into()]);
         request.pins.push(PathPin::Absent {

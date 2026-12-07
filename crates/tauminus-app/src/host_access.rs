@@ -59,9 +59,9 @@ use crate::hosts::HostBook;
 use crate::ports::{
     BoundHostExec, BoxFuture, ConnectError, ControlChannel, DirIdentity, EntryKind,
     ExecChannelStream, ExecCloseState, ExecError, ExecEvent, ExecOutput, ExecRequest,
-    FolderProblem, FolderScan, HostExec, HostFolders, MAX_GIT_INDEX_SNAPSHOT_BYTES,
-    MAX_PINNED_FILE_BYTES, OutputLimit, PathPin, PinnedFile, Prompter, RemoteEntry, SftpError,
-    SftpPort, SshConnection, SubFolder, exec_cancelled,
+    FolderProblem, FolderScan, FsError, HostExec, HostFolders, MAX_GIT_INDEX_SNAPSHOT_BYTES,
+    MAX_PINNED_FILE_BYTES, OutputLimit, PathPin, PinnedFile, ProjectFs, Prompter, QueueFence,
+    RemoteEntry, SftpError, SftpPort, SshConnection, SubFolder, exec_cancelled,
 };
 use crate::vault::Vault;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -241,6 +241,8 @@ pub struct PreflightLease {
     pub binding: String,
     /// `user@host:port` of the login the link was made for. No secret is in it.
     pub endpoint: String,
+    /// `user@host:port` of each jump host of that login, in order.
+    pub via: Vec<String>,
 }
 impl std::fmt::Debug for PreflightLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -307,7 +309,7 @@ impl PreflightLease {
         request.argv = crate::preflight::wire_argv(&request.argv);
         let Some(sink) = sink else {
             return self
-                .bound()
+                .bound(None)
                 .run(request)
                 .await
                 .map(|out| Sent::Ran(out, None));
@@ -394,7 +396,7 @@ impl HostExec for PreflightLease {
                     "Windows SSH login shell is unsupported".into(),
                 ));
             }
-            let bound: Arc<dyn BoundHostExec> = Arc::new(self.bound());
+            let bound: Arc<dyn BoundHostExec> = Arc::new(self.bound(None));
             Ok(bound)
         })
     }
@@ -438,12 +440,145 @@ impl crate::inventory::HerdrSource for PreflightLease {
 }
 
 impl PreflightLease {
-    fn bound(&self) -> SshBoundExec {
+    fn bound(&self, admission: Option<Arc<dyn QueueFence>>) -> SshBoundExec {
         SshBoundExec {
             pending: Mutex::default(),
             connection: Arc::clone(&self.connection),
             channels: self.channels.clone(),
+            admission,
         }
+    }
+
+    /// Runs `request` over the lease's connection, queued under `admission`
+    /// when there is one.
+    async fn run_on_lease(
+        &self,
+        request: ExecRequest,
+        admission: Option<Arc<dyn QueueFence>>,
+    ) -> Result<ExecOutput, ExecError> {
+        // The quoting is POSIX.
+        if self.family == OsFamily::Windows {
+            return Err(ExecError::Spawn(
+                "commands on a Windows host are not supported yet".into(),
+            ));
+        }
+        if !self.connection.is_open() {
+            return Err(ExecError::Unreachable("the connection ended".into()));
+        }
+        self.bound(admission).run(request).await
+    }
+}
+
+/// An install's connection is its lease: the steps go over the connection the
+/// lease authorized, never over one looked up again by the host's id.
+impl crate::guard_broker::InstallLink for PreflightLease {
+    fn binding(&self) -> &str {
+        &self.binding
+    }
+
+    fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    fn via(&self) -> &[String] {
+        &self.via
+    }
+
+    fn family(&self) -> OsFamily {
+        self.family
+    }
+
+    fn is_open(&self) -> bool {
+        self.connection.is_open()
+    }
+
+    fn run(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(self.run_on_lease(request, None))
+    }
+
+    fn run_fenced(
+        &self,
+        request: ExecRequest,
+        fence: Arc<dyn QueueFence>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(self.run_on_lease(request, Some(fence)))
+    }
+
+    fn files(
+        &self,
+        fence: Arc<dyn QueueFence>,
+    ) -> BoxFuture<'_, Result<Arc<dyn ProjectFs>, FsError>> {
+        Box::pin(async move {
+            if !self.connection.is_open() {
+                return Err(FsError::Disconnected("the connection ended".into()));
+            }
+            self.connection
+                .open_fenced_project_fs(fence)
+                .await
+                .map_err(|error| FsError::Disconnected(error.to_string()))
+        })
+    }
+
+    fn home(&self) -> BoxFuture<'_, Result<String, FsError>> {
+        Box::pin(async move {
+            let read = async {
+                let sftp = open_sftp(&self.channels.opens, OpenClass::Regular, &self.connection)
+                    .await
+                    .map_err(FsError::Disconnected)?;
+                let home = sftp
+                    .canonicalize(".")
+                    .await
+                    .map_err(|error| FsError::Disconnected(error.to_string()))?;
+                from_sftp_path(self.family, &home)
+                    .map(|path| path.as_str().to_owned())
+                    .map_err(|error| FsError::Io(error.to_string()))
+            };
+            tokio::time::timeout(PROBE_TIMEOUT, read)
+                .await
+                .unwrap_or_else(|_| Err(FsError::Disconnected("did not answer".into())))
+        })
+    }
+}
+
+impl crate::guard_broker::InstallLinks for SshHosts {
+    fn link<'a>(
+        &'a self,
+        host: &'a HostId,
+    ) -> BoxFuture<
+        'a,
+        Result<Arc<dyn crate::guard_broker::InstallLink>, crate::guard_broker::Unavailable>,
+    > {
+        Box::pin(async move {
+            let at = HostRef::Saved(host.clone());
+            match self.install_lease(&at).await {
+                Ok(lease) => Ok(Arc::new(lease) as Arc<dyn crate::guard_broker::InstallLink>),
+                // The family read over SFTP failed or the lease stalled: the
+                // host is not shown as disconnected while a live connection
+                // of it is still open.
+                Err(LeaseFailure {
+                    reason:
+                        crate::preflight::Reason::ConnectFailed | crate::preflight::Reason::LeaseTimeout,
+                    ..
+                }) if self
+                    .connection_with(&at, true)
+                    .await
+                    .is_ok_and(|(_, connection)| connection.is_open()) =>
+                {
+                    Err(crate::guard_broker::Unavailable::Unchecked)
+                }
+                Err(_) => Err(crate::guard_broker::Unavailable::NoLink),
+            }
+        })
+    }
+
+    fn login<'a>(
+        &'a self,
+        host: &'a HostId,
+    ) -> BoxFuture<'a, Option<crate::guard_broker::CheckedLogin>> {
+        Box::pin(async move {
+            let login = self.logins.login(host).await.ok()?;
+            Some(crate::guard_broker::CheckedLogin::of(&login))
+        })
     }
 }
 
@@ -702,14 +837,16 @@ impl SshHosts {
             .login(id)
             .await
             .map_err(|_| crate::preflight::Reason::Unreachable)?;
-        let binding = crate::preflight::login_binding(&login);
-        let destination = &login.target.destination;
-        let endpoint = format!(
-            "{}@{}:{}",
-            destination.user, destination.host, destination.port
-        );
+        let crate::guard_broker::CheckedLogin {
+            binding,
+            endpoint,
+            via,
+        } = crate::guard_broker::CheckedLogin::of(&login);
         *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(binding.clone());
         let connection = if live_only {
+            // The connection of the login resolved above, never of one looked
+            // up again: the binding of the lease is the one its connection
+            // serves, even when the saved address changes meanwhile.
             self.connections
                 .authorized_live(&login, admitted)
                 .map_err(|_| crate::preflight::Reason::NotConnected)?
@@ -734,6 +871,7 @@ impl SshHosts {
             family,
             binding,
             endpoint,
+            via,
         })
     }
 
@@ -998,7 +1136,7 @@ impl SshHosts {
                     .push(sub_folder(&entry, false, account.as_ref())),
                 EntryKind::Link if links.len() < MAX_LINKS => links.push(entry.name),
                 EntryKind::Link => scan.links_skipped += 1,
-                EntryKind::File | EntryKind::Other | EntryKind::NoAccess => {}
+                EntryKind::File | EntryKind::Other | EntryKind::NoAccess | EntryKind::Unknown => {}
             }
         }
         scan.folders
@@ -1662,7 +1800,7 @@ struct ExecReceipt<'a> {
     sent: Option<&'a AtomicBool>,
     /// The decision the command was admitted under: the command is queued
     /// only if it still holds, in the one step the fence makes of the two.
-    admission: Option<&'a crate::ports::AdmissionFence>,
+    admission: Option<&'a dyn QueueFence>,
 }
 
 #[expect(clippy::too_many_arguments, reason = "one exec and what it reports")]
@@ -1674,7 +1812,7 @@ async fn run_command_noting(
     cap: usize,
     timeout: Duration,
     sent: &AtomicBool,
-    admission: Option<&crate::ports::AdmissionFence>,
+    admission: Option<&dyn QueueFence>,
 ) -> Result<ExecOutput, ExecError> {
     let permits = channels.admit(class)?;
     run_admitted_exec(
@@ -1764,7 +1902,7 @@ async fn run_admitted_exec(
         if ready_now(cancelled.as_mut()) {
             Err(ExecError::Cancelled)
         } else {
-            match fence.enqueue(channel.exec(command.to_owned())) {
+            match crate::ports::enqueue(fence, channel.exec(command.to_owned())) {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(error)) if connection.is_open() => Err(ExecError::Spawn(error.to_string())),
                 Ok(Err(_)) => Err(ExecError::Unreachable("the connection was lost".into())),
@@ -1922,6 +2060,8 @@ struct SshBoundExec {
     connection: Arc<dyn SshConnection>,
     channels: ExecChannels,
     pending: Mutex<Option<watch::Receiver<bool>>>,
+    /// The decision every command of this binding is queued under, if any.
+    admission: Option<Arc<dyn QueueFence>>,
 }
 
 impl BoundHostExec for SshBoundExec {
@@ -2035,7 +2175,7 @@ impl BoundHostExec for SshBoundExec {
                 ExecReceipt {
                     pending: Some(&self.pending),
                     sent: None,
-                    admission: None,
+                    admission: self.admission.as_deref(),
                 },
             )
             .await?;
@@ -2171,6 +2311,7 @@ impl HostExec for SshHosts {
                 connection,
                 channels,
                 pending: Mutex::default(),
+                admission: None,
             });
             Ok(bound)
         })
@@ -2968,6 +3109,7 @@ pub(crate) mod herdr_cli;
 mod herdr_scan;
 mod journal_scan;
 mod tmux_scan;
+pub use helper::SshBroker;
 pub(crate) use herdr_cli::{
     GATE_GO, HerdrAction, HerdrReply, HerdrRescan, HerdrStatus, SCREEN_WAITS, ScreenRead,
     herdr_attach_command, read_gate,

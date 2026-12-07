@@ -63,7 +63,11 @@ impl Sftp {
                     return false;
                 };
                 let Ok(result) = connection
-                    .exec_capture(&python_command(PROBE, &[]), Duration::from_secs(5), 2048)
+                    .exec_capture(
+                        &python_command(&HEXLOWER.encode(PROBE.as_bytes()), &[]),
+                        Duration::from_secs(5),
+                        2048,
+                    )
                     .await
                 else {
                     return false;
@@ -82,7 +86,7 @@ impl Sftp {
         let destination = args[1];
         let encoded: Vec<_> = args.iter().map(|s| HEXLOWER.encode(s.as_bytes())).collect();
         let args: Vec<_> = encoded.iter().map(String::as_str).collect();
-        let command = python_command(HELPER, &args);
+        let command = python_command(&HEXLOWER.encode(HELPER.as_bytes()), &args);
         let result = connection
             .exec_capture_if(
                 || {

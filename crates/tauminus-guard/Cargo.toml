@@ -24,5 +24,11 @@ tauminus-domain.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", default-features = false, features = ["fs", "socket", "user"] }
 
+[dev-dependencies]
+# The desktop's guard broker core, for the contract test that replays this
+# broker's frames into it (src/broker/core/contract.rs). Test builds only:
+# the helper binary does not link it.
+tauminus-app.workspace = true
+
 [lints]
 workspace = true

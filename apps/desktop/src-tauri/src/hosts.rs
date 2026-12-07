@@ -1293,6 +1293,7 @@ pub(crate) async fn host_delete(
     forwards: State<'_, Arc<Forwards>>,
     settings: State<'_, crate::settings::Settings>,
     installs: State<'_, crate::runtime_install::InstallState>,
+    guard: State<'_, crate::guard::GuardState>,
     id: String,
 ) -> Result<HostsView, CommandError> {
     let id = HostId::parse(&id).map_err(invalid)?;
@@ -1305,6 +1306,10 @@ pub(crate) async fn host_delete(
         installs
             .forget(&tauminus_domain::HostRef::Saved(id.clone()))
             .await;
+    }
+    // And the guard helper's noexec mark: a verdict about a host that is gone.
+    if let Some(guard) = &guard.0 {
+        guard.installer.host_removed(&id).await;
     }
     // The host is gone; its setting overrides go with it. A failure leaves
     // them for the next start's cleanup, so it does not fail the delete.

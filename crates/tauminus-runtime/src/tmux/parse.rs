@@ -113,7 +113,10 @@ pub(super) fn parse(
                 ..
             }),
         ) if scan.records.is_empty() => Ok(ScanFacts {
-            runtimes: vec![runtime(RuntimeState::NotRunning, scan.session_rows_well_formed)],
+            runtimes: vec![runtime(
+                RuntimeState::NotRunning,
+                scan.session_rows_well_formed,
+            )],
             sessions: Vec::new(),
             skipped: scan.skipped,
         }),

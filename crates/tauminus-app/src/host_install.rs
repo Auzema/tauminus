@@ -34,7 +34,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use crate::ports::{BoxFuture, Clock, ExecError, ExecOutput, HostExec};
+use crate::ports::{BoxFuture, Clock, ExecError, ExecOutput, HostExec, QueueFence, Withheld};
 use crate::preflight::Preflight;
 use commands::{Step, StepRole, Tools, digest, display, request, tmux_steps_with};
 use facts::{HostFacts, Privilege, Recovery, Tool, decide};
@@ -48,7 +48,7 @@ use tauminus_domain::host_install::{
     MANUAL_HERDR, Outcome, PackageManager, Phase, PlanId, Refusal,
 };
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
-use tauminus_domain::{HostRef, OsFamily, TmuxVersion};
+use tauminus_domain::{HostId, HostRef, OsFamily, TmuxVersion};
 use tokio::sync::watch;
 
 pub use log::{BATCH_CAP, BATCH_EVERY_MS, LINE_CAP, LOG_CAP, LogBatcher, LogFlusher, VIEW_CAP};
@@ -108,6 +108,23 @@ pub struct GuardRead {
 pub trait InstallGuard: Send + Sync + 'static {
     /// `Err` when the policy cannot be read. The caller denies.
     fn read<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<GuardRead, ()>>;
+
+    /// A fence over the policy of `host` at `revision` (a [`GuardRead`]'s): a
+    /// request sent under it is queued only while the policy is still at that
+    /// revision, checked under the lock a policy save takes to move it. The
+    /// default withholds every request.
+    fn fence(&self, _host: &HostId, _revision: u64) -> Arc<dyn QueueFence> {
+        Arc::new(Withholding)
+    }
+}
+
+/// A fence that queues nothing.
+struct Withholding;
+
+impl QueueFence for Withholding {
+    fn hold(&self, _queue: &mut dyn FnMut()) -> Result<(), Withheld> {
+        Err(Withheld::Stale)
+    }
 }
 
 /// Where a run reports progress. Calls are short and never block.
