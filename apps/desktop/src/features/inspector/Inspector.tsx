@@ -33,6 +33,7 @@ import {
 } from "./tree.ts";
 import { useFileActions } from "./file-actions.tsx";
 import { ChangesPanel } from "./ChangesPanel.tsx";
+import { ProjectPorts, usePortScan } from "./ProjectPorts.tsx";
 import type { GitClient, GitStatusView } from "@/ipc/git.ts";
 import "./inspector.css";
 
@@ -65,6 +66,8 @@ export function Inspector({
   );
   const settingsScope = useSyncExternalStore(connectionFeed.subscribe, connectionFeed.current);
   const [contextTick, setContextTick] = useState(0);
+  const [portsProject, setPortsProject] = useState<string>();
+  const projectScope = JSON.stringify([project?.id, project?.host, project?.path]);
   const requestKey = JSON.stringify([
     contextTick,
     project?.id,
@@ -100,6 +103,7 @@ export function Inspector({
   }, [active, project, requestKey, store]);
   const context = resolved?.key === requestKey ? resolved.context : undefined;
   const tree = project && context !== undefined ? store.tree(project, context) : undefined;
+  const portScan = usePortScan(projectScope, tree);
   return (
     <section className="inspector" aria-label="Project Inspector">
       {!project?.path ? (
@@ -120,6 +124,9 @@ export function Inspector({
           key={JSON.stringify([project.id, project.host, project.path, context])}
           gitClient={store.git}
           tree={tree}
+          portsSelected={portsProject === project.id}
+          portScan={portScan}
+          selectPorts={(selected) => setPortsProject(selected ? project.id : undefined)}
           shell={shell}
           visible={active}
           refreshContext={() => setContextTick((t) => t + 1)}
@@ -139,6 +146,9 @@ export function Inspector({
 }
 
 function TreePane({
+  portScan,
+  portsSelected,
+  selectPorts,
   gitClient,
   tree,
   shell,
@@ -149,6 +159,9 @@ function TreePane({
 }: {
   onOpenFile?: () => void;
   gitClient: GitClient | undefined;
+  portsSelected: boolean;
+  portScan: ReturnType<typeof usePortScan>;
+  selectPorts: (selected: boolean) => void;
   refreshContext: () => void;
   tree: ProjectTree;
   shell: AppShell;
@@ -156,7 +169,12 @@ function TreePane({
   editor?: EditorStore;
 }) {
   const frame = useFrame();
-  const [tab, setTab] = useState<"files" | "changes" | "ports">("files");
+  const [fileTab, setFileTab] = useState<"files" | "changes">("files");
+  const tab = portsSelected ? "ports" : fileTab;
+  const setTab = (next: "files" | "changes" | "ports") => {
+    selectPorts(next === "ports");
+    if (next !== "ports") setFileTab(next);
+  };
   const state = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const panelId = useId();
   const [changesError, setChangesError] = useState("Checking Git repository...");
@@ -249,9 +267,6 @@ function TreePane({
     else tree.deactivate();
   }, [tree, visible, tab]);
   useEffect(() => () => tree.deactivate(), [tree]);
-  useEffect(() => {
-    if (visible && tab === "ports") void shell.forwards?.refresh();
-  }, [visible, tab, shell]);
   const fileActions = useFileActions(tree, host, (text) => shell.toast(text));
   // A file opens over the work area in the editor; a narrow window's sheet
   // goes away so it shows. Without an editor it opens in the preview.
@@ -635,7 +650,7 @@ function TreePane({
         </header>
         {state.notice && <output className="inspector-note">{state.notice}</output>}
         {tab === "ports" ? (
-          <Ports shell={shell} host={tree.project.host} />
+          visible && <ProjectPorts shell={shell} tree={tree} scan={portScan} />
         ) : tab === "changes" && gitClient ? (
           visible && (
             <ChangesPanel
@@ -1045,49 +1060,6 @@ function Preview({
       <output>{status}</output>
       <textarea ref={doc} readOnly spellCheck={false} aria-label="Read-only file contents" />
     </section>
-  );
-}
-
-function Ports({ shell, host }: { shell: AppShell; host: string | null }) {
-  const store = shell.forwards;
-  if (!store) return <p className="inspector-note">Port forwarding is unavailable.</p>;
-  return <PortRows shell={shell} host={host} store={store} />;
-}
-function PortRows({
-  shell,
-  host,
-  store,
-}: {
-  shell: AppShell;
-  host: string | null;
-  store: NonNullable<AppShell["forwards"]>;
-}) {
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const rows = [...state.running.values()].filter((r) => r.host === host);
-  return (
-    <div className="inspector-note inspector-scroll">
-      <p>Managed port forwards for this host. No port scan runs here.</p>
-      {host === null ? (
-        <p>Port forwarding needs a saved SSH host.</p>
-      ) : (
-        <>
-          <Button size="sm" onClick={() => shell.legacy.open("forwards")}>
-            Manage forwards
-          </Button>
-          {rows.length ? (
-            <ul>
-              {rows.map((r) => (
-                <li key={r.rule}>
-                  {r.port ?? "No listener"} {r.starting ? "Starting" : (r.ended ?? "Listening")}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>No active forwards.</p>
-          )}
-        </>
-      )}
-    </div>
   );
 }
 

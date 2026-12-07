@@ -1983,7 +1983,7 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
             match first.events.recv().await {
                 Some(TerminalEvent::Lost) => return true,
                 Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => return false,
-                Some(TerminalEvent::Output(_)) => {}
+                Some(TerminalEvent::Output(_) | TerminalEvent::Drawn) => {}
             }
         }
     })
@@ -2998,7 +2998,10 @@ async fn a_stale_or_missing_unix_socket_never_delivers_bytes() {
             match stream.events.recv().await {
                 Some(TerminalEvent::Output(chunk)) => panic!("a dead socket sent {chunk:?}"),
                 Some(
-                    TerminalEvent::Exited { .. } | TerminalEvent::Closed | TerminalEvent::Lost,
+                    TerminalEvent::Exited { .. }
+                    | TerminalEvent::Closed
+                    | TerminalEvent::Lost
+                    | TerminalEvent::Drawn,
                 )
                 | None => {}
             }

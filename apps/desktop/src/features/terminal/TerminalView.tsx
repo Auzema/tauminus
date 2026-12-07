@@ -6,8 +6,14 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
-import { ConnectFailure } from "./ConnectFailure.tsx";
-import type { CompletionState, TerminalController, TerminalStatus } from "./controller.ts";
+import { PaneFailure } from "./PaneFailure.tsx";
+import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
+import type {
+  CompletionState,
+  LiveSessionStep,
+  TerminalController,
+  TerminalStatus,
+} from "./controller.ts";
 import { GuardQuestion } from "./GuardQuestion.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
@@ -19,6 +25,8 @@ interface TerminalViewProps {
   onUnlockVault?: (retry: () => void) => void;
   /** Shows the review of the pane's saved host, then retries. */
   onReview?: (retry: () => void, host: string | undefined) => void;
+  /** Opens where the host's runtime is updated, for a core too old to use. */
+  onFixRuntime?: (host: string | undefined) => void;
   /** The folder of the pane's own project, for the prod guard and paste questions. */
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
@@ -34,11 +42,13 @@ export function TerminalView({
   className,
   onUnlockVault,
   onReview,
+  onFixRuntime,
   project,
   tab,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
+  const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
   const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
@@ -83,7 +93,9 @@ export function TerminalView({
           Connecting to {controller.defaultTitle}…
         </output>
       )}
-      {status.kind === "cached" && <CachedPane status={status} controller={controller} />}
+      {status.kind === "cached" && (
+        <CachedPane status={status} liveSession={liveSession} controller={controller} />
+      )}
       {controller.restoredLocal && status.kind === "running" && (
         <output className="border-t border-line px-3 py-1 text-xs text-muted">
           The previous local shell ended. A new shell is running.
@@ -167,11 +179,13 @@ export function TerminalView({
             </button>
           </div>
         ) : remote ? (
-          <ConnectFailure
+          <PaneFailure
             target={controller.defaultTitle}
             code={status.code}
+            errorClass={status.errorClass}
             message={status.message}
             docked={runtime || status.afterLoss === true}
+            sessionOnHost={controller.spec.kind === "runtime"}
             {...(runtime && controller.newSession ? { onNewSession: controller.newSession } : {})}
             {...(controller.spec.kind === "runtime" &&
             controller.spec.key.instance.startsWith("herdr:")
@@ -180,6 +194,16 @@ export function TerminalView({
             onRetry={() => controller.retry()}
             {...(controller.rescan ? { onRescan: controller.rescan } : {})}
             {...(onUnlockVault ? { onUnlockVault } : {})}
+            {...(onFixRuntime
+              ? {
+                  onFixRuntime: () =>
+                    onFixRuntime(
+                      "hostId" in controller.spec
+                        ? (controller.spec.hostId ?? undefined)
+                        : undefined,
+                    ),
+                }
+              : {})}
             {...(onReview
               ? {
                   onReview: (retry: () => void) =>
@@ -396,31 +420,148 @@ function names(list: string[], more: number): string {
   return more > 0 ? `${list.join(", ")} and ${more} more` : list.join(", ");
 }
 
-/** A cached screen and its supervised host state. */
+/**
+ * A cached screen and its supervised host state (spec 4.6-R6, 4.6-R7): the
+ * time it was last known, and input locked until the host reconnects and
+ * sends a fresh screen.
+ */
 function CachedPane({
   status,
+  liveSession,
   controller,
 }: {
   status: Extract<TerminalStatus, { kind: "cached" }>;
+  liveSession: LiveSessionStep | undefined;
   controller: TerminalController;
 }) {
+  const removed = status.link?.kind === "removed";
+  const connection = connectionOf(status.link);
   const notice = status.error ?? cachedConnectionText(status.link);
-  const link = status.link;
-  const canOpen = link?.kind !== "disabled" && link?.kind !== "removed";
+  const canOpen = !removed && connection?.kind !== "disabled";
   const retrying =
-    link?.kind === "connecting" ||
-    link?.kind === "syncing" ||
-    link?.kind === "reconnecting" ||
-    (link?.kind === "needsAttention" && link.retryAtMs !== null);
+    connection?.kind === "connecting" ||
+    connection?.kind === "reconnecting" ||
+    (connection?.kind === "needsAttention" && connection.retryAtMs !== null);
+  // The time this pane's own screen was last live, not the host's.
+  const at = status.since;
+  if (liveSession === "offered") {
+    return (
+      <div
+        data-testid="cached-terminal"
+        className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+      >
+        <output className="min-w-0 flex-1">
+          Attached again. This session&apos;s client never says when its screen is complete and
+          cannot be asked to confirm a redraw, so the cached screen stays and input is locked. Show
+          the live session to discard the cached screen and its scrollback and watch the session,
+          read only.
+        </output>
+        <button
+          type="button"
+          className="btn btn-primary btn-xs"
+          onClick={() => controller.showLiveSession()}
+        >
+          Show live session
+        </button>
+        {controller.openFresh && (
+          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+            New terminal
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (liveSession === "unmarked") {
+    return (
+      <div
+        data-testid="cached-terminal"
+        className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+      >
+        <output className="min-w-0 flex-1">
+          The screen above is the session&apos;s live output, read only. Its client does not say
+          when its screen is complete and cannot be asked to confirm a redraw, so this pane cannot
+          verify a fresh screen and input stays locked.
+          {controller.openFresh && " Open a new terminal to type."}
+        </output>
+        {controller.openFresh && (
+          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+            New terminal
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (liveSession === "checking") {
+    return (
+      <div
+        data-testid="cached-terminal"
+        className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+      >
+        <output className="min-w-0 flex-1">
+          Attached again. tmux was asked to draw the whole screen again, and input opens here once
+          it confirms the redraw is complete.
+        </output>
+        {controller.openFresh && (
+          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+            New terminal
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (liveSession === "marking") {
+    return (
+      <div
+        data-testid="cached-terminal"
+        className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+      >
+        <output className="min-w-0 flex-1">
+          Attached again. The cached screen is in the scrollback, and the screen above is the
+          session&apos;s own, read only until the session says it is complete.
+        </output>
+        {controller.openFresh && (
+          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+            New terminal
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (controller.canShowLive) {
+    return (
+      <div
+        data-testid="cached-terminal"
+        className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+      >
+        <output className="min-w-0 flex-1">
+          Attached again. Input opens once the session says its screen is complete. If that does not
+          come, show the live screen: the cached one moves to the scrollback.
+        </output>
+        <button
+          type="button"
+          className="btn btn-primary btn-xs"
+          onClick={() => controller.showLive()}
+        >
+          Show live screen
+        </button>
+        {controller.openFresh && (
+          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+            New terminal
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       data-testid="cached-terminal"
       className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
     >
       <output className="min-w-0 flex-1">
-        Cached since {new Date(status.since).toLocaleTimeString()}. {notice}
+        Cached at {new Date(at).toLocaleTimeString()}. Input is locked until the host reconnects and
+        sends a fresh screen. {notice}
       </output>
-      {link && canOpen && link.kind !== "connecting" && (
+      {connection && canOpen && connection.kind !== "connecting" && (
         <button
           type="button"
           className="btn btn-ghost btn-xs"
@@ -447,33 +588,19 @@ function CachedPane({
   );
 }
 
-function nextTry(time: number | null): string {
-  return time === null ? "" : ` Next try at ${new Date(time).toLocaleTimeString()}.`;
+function cachedConnectionText(link: Extract<TerminalStatus, { kind: "cached" }>["link"]): string {
+  if (link?.kind === "removed") return "The saved host was removed.";
+  if (link?.kind !== "status") return "The previous connection was lost.";
+  if (link.connection.kind === "connected") {
+    const issue = runtimeIssue(link.runtime);
+    return issue ? sentence(issue) : "The previous session has not been verified.";
+  }
+  if (link.connection.kind === "disabled") return "This host is disabled.";
+  return sentence(connectionDetail(link.connection));
 }
 
-function cachedConnectionText(link: Extract<TerminalStatus, { kind: "cached" }>["link"]): string {
-  switch (link?.kind) {
-    case "connecting":
-      return "Connecting to the host.";
-    case "syncing":
-      return "Reading current host state.";
-    case "reconnecting":
-      return `Reconnecting to the host (try ${link.attempt}).${nextTry(link.retryAtMs)}`;
-    case "stateUnavailable":
-      return `SSH is available. ${link.reason}`;
-    case "connected":
-      return "The previous session has not been verified.";
-    case "needsAttention":
-      return `${link.reason}.${nextTry(link.retryAtMs)}`;
-    case "unreachable":
-      return link.reason;
-    case "disabled":
-      return "This host is disabled.";
-    case "removed":
-      return "The saved host was removed.";
-    default:
-      return "The previous connection was lost.";
-  }
+function sentence(text: string): string {
+  return text.endsWith(".") ? text : `${text}.`;
 }
 
 /**

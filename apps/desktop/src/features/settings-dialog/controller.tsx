@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { AgentsClient } from "@/ipc/agents.ts";
 import { useSyncExternalStore } from "react";
 
 import type { HostDependenciesClient } from "@/ipc/index.ts";
@@ -61,6 +62,7 @@ export interface SettingsMountProps {
   shortcuts?: ShortcutsSetup;
   /** The inventory client for the Terminal group. */
   preflight?: PreflightClient | undefined;
+  agents?: (() => Promise<AgentsClient>) | undefined;
   /** Inventory and explicit checks for the selected host. */
   dependencies?: HostDependenciesClient | undefined;
   installs?: InstallClient | undefined;
@@ -86,6 +88,7 @@ export function SettingsMount({
   onChange,
   shortcuts,
   preflight,
+  agents,
   installs,
   dependencies,
   onOpenHostTools,
@@ -106,6 +109,7 @@ export function SettingsMount({
       onClose={() => controller.close()}
       shortcuts={shortcuts}
       preflight={preflight}
+      agents={agents}
       dependencies={dependencies}
       installs={installs}
       onOpenHostTools={onOpenHostTools}

@@ -1288,6 +1288,38 @@ fn a_closed_atomic_write_with_uncertain_admission_never_returns_clean_cancel() {
 }
 
 #[tokio::test]
+async fn tmux_state_keeps_a_failed_version_check_beside_a_listing_that_worked() {
+    use crate::host_links::{TmuxSessionScan, TmuxVersionRead};
+
+    let r = rig_with(true);
+    let host = HostId::parse("web").unwrap();
+    let lease = r.dyn_conn();
+    // A wrapper lists the sessions, and answers `-V` with no version.
+    r.reply("list-sessions", Reply::Out("123 456 $0 789\n", 0));
+    r.reply("'-V'", Reply::Out("wrapper 1\n", 0));
+    let (scan, version) = r.hosts.scan_tmux_state(&host, &lease).await.unwrap();
+    assert!(matches!(scan, TmuxSessionScan::Sessions(sessions) if sessions.len() == 1));
+    assert_eq!(
+        version,
+        TmuxVersionRead::Failed("The reply of tmux could not be read.".into())
+    );
+    // A tmux that names its version.
+    r.conn.replies.lock().unwrap().clear();
+    r.reply("list-sessions", Reply::Out("123 456 $0 789\n", 0));
+    r.reply("'-V'", Reply::Out("tmux 3.1c\n", 0));
+    let (_, version) = r.hosts.scan_tmux_state(&host, &lease).await.unwrap();
+    assert_eq!(version, TmuxVersionRead::Read("3.1c".into()));
+    // No tmux on the host: no check is asked for.
+    r.conn.replies.lock().unwrap().clear();
+    r.reply("list-sessions", Reply::Out("", 127));
+    let before = r.conn.commands.lock().unwrap().len();
+    let (scan, version) = r.hosts.scan_tmux_state(&host, &lease).await.unwrap();
+    assert_eq!(scan, TmuxSessionScan::NotInstalled);
+    assert_eq!(version, TmuxVersionRead::NotAsked);
+    assert_eq!(r.conn.commands.lock().unwrap().len(), before + 1);
+}
+
+#[tokio::test]
 async fn tmux_state_uses_the_exact_lease_and_its_existing_open_slots() {
     use crate::host_links::TmuxSessionScan;
 
@@ -3030,6 +3062,27 @@ async fn a_live_only_key_is_stale_after_a_host_route_edit() {
     assert!(lease.is_open());
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
     assert!(r.conn.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn listening_ports_use_one_fixed_command_on_a_live_windows_lease() {
+    let r = rig();
+    *r.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".into();
+    assert!(r.hosts.install_lease(&r.web).await.is_err());
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+    r.hosts.preflight_lease(&r.web).await.unwrap();
+    let windows = r.hosts.install_lease(&r.web).await.unwrap();
+    let request = crate::listeners::request(OsFamily::Windows);
+    let wire = request.argv.join(" ");
+    r.conn.reply_with("powershell.exe", Reply::Out("n127.0.0.1:8080", 0));
+    assert_eq!(
+        windows.run(&r.web, request.clone()).await.unwrap().stdout,
+        b"n127.0.0.1:8080"
+    );
+    let mut changed = request;
+    changed.argv.push("extra".into());
+    assert!(windows.run(&r.web, changed).await.is_err());
+    assert_eq!(*r.conn.commands.lock().unwrap(), vec![wire]);
 }
 
 #[tokio::test]
@@ -6529,7 +6582,7 @@ impl crate::ports::AgentAdmission for AdmitAll {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_plain_agent_gets_its_staged_data_before_its_pty_and_leaves_none_when_it_fails() {
+async fn a_plain_agent_gets_its_complete_data_before_its_pty() {
     let home = std::env::temp_dir().join(format!("tauminus-plain-stage-{}", std::process::id()));
     std::fs::create_dir_all(home.join("tmp")).unwrap();
     let r = connected().await;
@@ -6547,7 +6600,6 @@ async fn a_plain_agent_gets_its_staged_data_before_its_pty_and_leaves_none_when_
     let staging = PlainStaging {
         write: "cat > \"$HOME/launch.json\"".into(),
         data: data.clone(),
-        remove: "rm -f \"$HOME/launch.json\"".into(),
     };
 
     r.hosts
@@ -6560,22 +6612,6 @@ async fn a_plain_agent_gets_its_staged_data_before_its_pty_and_leaves_none_when_
     assert_eq!(std::fs::read(&file).unwrap(), sent);
     assert_eq!(*r.conn.agent_ptys.lock().unwrap(), ["agent"]);
     assert!(!home.join("run").exists());
-
-    // The PTY is refused: the file goes, in the background.
-    r.conn.refuse_agent_pty.store(true, Ordering::SeqCst);
-    let error = r
-        .hosts
-        .open_plain_agent(&r.web, None, size, "agent", Some(&staging))
-        .await
-        .unwrap_err();
-    assert!(!error.to_string().contains("touch"));
-    for _ in 0..200 {
-        if !file.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(!file.exists());
 
     // A write that fails opens no PTY, and names its status only.
     let failing = PlainStaging {
@@ -6594,5 +6630,5 @@ async fn a_plain_agent_gets_its_staged_data_before_its_pty_and_leaves_none_when_
             "the host could not save the agent's launch data (exit status 3)".into()
         )
     );
-    assert_eq!(r.conn.agent_ptys.lock().unwrap().len(), 2);
+    assert_eq!(r.conn.agent_ptys.lock().unwrap().len(), 1);
 }

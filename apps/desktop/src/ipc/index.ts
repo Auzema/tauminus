@@ -228,6 +228,9 @@ export {
   tauriLifecycle,
 } from "./lifecycle.ts";
 export {
+  type AgentInputConfirmationView,
+  type AgentInputGateView,
+  type AgentInputGuardView,
   type AgentKeyView,
   type AgentListEventView,
   type AgentRowView,
@@ -319,6 +322,7 @@ export {
   type SshTargetSpec,
   type TabWindowView,
   type TerminalSession,
+  type HerdrScreen,
   type RuntimeAttached,
   type RuntimeClient,
   type WindowPage,
@@ -359,7 +363,15 @@ export async function agentsClient(): Promise<AgentsClient> {
   return (await import("./agents.ts")).tauriAgents;
 }
 
-export type { HostLinkClient, LinkView } from "./host-links.ts";
+export type {
+  ConnectionView,
+  ErrorClassView,
+  FreshnessView,
+  HostLinkClient,
+  KnownView,
+  LinkView,
+  HostRuntimeView,
+} from "./host-links.ts";
 
 export async function hostLinksClient(): Promise<HostLinkClient> {
   if (import.meta.env.MODE === "e2e") {
@@ -692,6 +704,7 @@ export async function inspectorClient(): Promise<InspectorClient> {
   const files = new FakeProjectFilesClient(readSeed()?.files);
   const branches = new Map<string, readonly string[]>();
   return {
+    scanPorts: async () => [{ port: 3000, address: "127.0.0.1", process: "dev server" }],
     context: async (project) => project,
     mutate: (p, scope, action) => files.mutate(p, scope, action),
     list: (project, path) => files.list(project, path),

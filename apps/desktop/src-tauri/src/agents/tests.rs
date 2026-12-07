@@ -2135,12 +2135,11 @@ mod runtime {
         // The gate does not name a prompt. It may still say Stale: the host
         // monitor of this fake host can mark the row at any moment.
         let first = state.sessions.gate(&[session]);
-        assert!(
-            first
-                .skipped
-                .iter()
-                .all(|skip| skip.refusal == tauminus_domain::agent_gate::Refusal::Stale)
-        );
+        assert!(first.skipped.iter().all(|skip| matches!(
+            skip.refusal,
+            tauminus_domain::agent_gate::Refusal::Stale
+                | tauminus_domain::agent_gate::Refusal::Advisory
+        )));
 
         // The prompt of a tool permission appears.
         to_app
@@ -3025,6 +3024,8 @@ mod runtime {
         link.send(LinkStatus::Reconnecting {
             attempt: 1,
             retry_at_ms: 0,
+            reason: "the link stopped answering".into(),
+            class: tauminus_domain::ConnectionErrorClass::Timeout,
         })
         .unwrap();
         for _ in 0..5 {
@@ -3467,6 +3468,8 @@ mod runtime {
         tauminus_app::host_links::LinkStatus::Reconnecting {
             attempt: 1,
             retry_at_ms: 0,
+            reason: "the link stopped answering".into(),
+            class: tauminus_domain::ConnectionErrorClass::Timeout,
         }
     }
 
@@ -3869,6 +3872,8 @@ mod runtime {
         link.send(LinkStatus::Reconnecting {
             attempt: 1,
             retry_at_ms: 0,
+            reason: "the link stopped answering".into(),
+            class: tauminus_domain::ConnectionErrorClass::Timeout,
         })
         .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -5065,7 +5070,10 @@ mod runtime {
         let gated = sessions.gate(&[SessionId::new(1)]);
         assert_eq!(gated.allowed, []);
         assert_eq!(gated.skipped.len(), 1);
-        assert_eq!(gated.skipped[0].key.as_ref(), Some(&keys[0]));
+        assert_eq!(
+            gated.skipped[0].refusal,
+            tauminus_domain::agent_gate::Refusal::Gone
+        );
 
         // The 64 streams are taken, and the 65th session cannot attach.
         for (n, key) in keys.iter().enumerate().take(MAX_ATTACHED).skip(1) {

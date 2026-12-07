@@ -34,15 +34,22 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// line that lacks its newline. Created files get mode 0600.
 const ADD: &str = r#"umask 077
 f=$1 l=$2
-if [ -f "$f" ] && grep -qxF -- "$l" "$f"; then exit 0; fi
+if [ -f "$f" ]; then
+    grep -qxF -- "$l" "$f"
+    case $? in 0) exit 3;; 1) ;; *) exit 1;; esac
+fi
 if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then printf '\n' >> "$f" || exit 1; fi
 printf '%s\n' "$l" >> "$f""#;
 
-/// Removes every line equal to the entry, keeping the file and its mode.
+/// Removes the recorded line only if it is unambiguous, keeping the file and its mode.
 const REMOVE: &str = r#"umask 077
 f=$1 l=$2
 [ -f "$f" ] || exit 0
-t="$f.tauminus.$$"
+count=$(grep -xcF -- "$l" "$f")
+case $? in 1) exit 0;; 0) ;; *) exit 1;; esac
+[ "$count" = 1 ] || exit 4
+t=$(mktemp "${f}.tauminus.XXXXXXXX") || exit 1
+trap 'rm -f "$t"' 0
 grep -vxF -- "$l" "$f" > "$t"
 s=$?
 if [ "$s" -gt 1 ]; then rm -f "$t"; exit "$s"; fi
@@ -64,8 +71,15 @@ pub struct Consent {
     pub host: HostRef,
     pub entry: ConfigEntry,
     pub answer: Answer,
+    pub change: Change,
     /// When the user answered, in Unix milliseconds.
     pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Add,
+    Remove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +104,10 @@ pub enum EntryError {
     NoConsent,
     #[error("the entry is not a single line under {MAX_ENTRY} bytes for an absolute path")]
     Invalid,
+    #[error("the config file already contains this entry")]
+    AlreadyPresent,
+    #[error("the config file contains multiple matching entries")]
+    Ambiguous,
     #[error(transparent)]
     Exec(#[from] ExecError),
     #[error("the host could not change the file (status {0:?})")]
@@ -123,10 +141,18 @@ impl ConfigEntries {
         consent: Option<&Consent>,
     ) -> Result<AddedEntry, EntryError> {
         let consent = consent
-            .filter(|c| c.answer == Answer::Yes && c.host == *host && c.entry == *entry)
+            .filter(|c| {
+                c.change == Change::Add
+                    && c.answer == Answer::Yes
+                    && c.host == *host
+                    && c.entry == *entry
+            })
             .ok_or(EntryError::NoConsent)?;
         check(entry)?;
-        self.run(host, ADD, entry).await?;
+        match self.run(host, ADD, entry).await {
+            Err(EntryError::Failed(Some(3))) => return Err(EntryError::AlreadyPresent),
+            result => result?,
+        }
         Ok(AddedEntry {
             host: host.clone(),
             entry: entry.clone(),
@@ -136,9 +162,24 @@ impl ConfigEntries {
 
     /// Removes an entry this device added: the user's Remove in the host's
     /// settings.
-    pub async fn remove(&self, added: &AddedEntry) -> Result<(), EntryError> {
+    pub async fn remove(
+        &self,
+        added: &AddedEntry,
+        confirmation: Option<&Consent>,
+    ) -> Result<(), EntryError> {
+        confirmation
+            .filter(|c| {
+                c.change == Change::Remove
+                    && c.answer == Answer::Yes
+                    && c.host == added.host
+                    && c.entry == added.entry
+            })
+            .ok_or(EntryError::NoConsent)?;
         check(&added.entry)?;
-        self.run(&added.host, REMOVE, &added.entry).await
+        match self.run(&added.host, REMOVE, &added.entry).await {
+            Err(EntryError::Failed(Some(4))) => Err(EntryError::Ambiguous),
+            result => result,
+        }
     }
 
     async fn run(

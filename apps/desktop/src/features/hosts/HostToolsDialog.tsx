@@ -4,8 +4,9 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import type { AppShell } from "@/app/shell.ts";
+import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
-import type { AnswerSpec, HostLinkClient, PromptKind } from "@/ipc/index.ts";
+import type { AnswerSpec, HostLinkClient, LinkView, PromptKind } from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
 
@@ -14,6 +15,7 @@ import { useEditorRun } from "./editor-run.ts";
 import { GroupForm, HostForm } from "./HostEditForm.tsx";
 import { inheritedConnection } from "./host-edit.ts";
 import { hostAxes, observedAt } from "./host-axes.ts";
+import { connectionOf, knownText, runtimeFix } from "./host-status.ts";
 import { isProd } from "./hosts-store.ts";
 import { rescanReason } from "./inventory-store.ts";
 
@@ -28,6 +30,10 @@ function subscribeCompact(update: () => void) {
 }
 
 const noSubscribe = () => () => {};
+
+/** The runtime axis's fix of a saved SSH host's link, if its runtime has one. */
+const runtimeFixOf = (link: LinkView | undefined) =>
+  link?.kind === "status" ? runtimeFix(link.runtime) : undefined;
 
 function HostEnvironment({
   client,
@@ -174,7 +180,6 @@ const sections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"]
 type Section = (typeof sections)[number];
 const commands = {
   "Keys & vaults": ["vault.open"],
-  Tunnels: ["forwards.open"],
   "Terminal tools": [
     "snippets.open",
     "history.open",
@@ -189,11 +194,15 @@ export function HostToolsDialog({
   initialHost,
   initialEdit = false,
   initialGroup,
+  initialSection = "Hosts",
+  tunnelProject,
   onClose,
 }: {
   shell: AppShell;
   initialHost: string | null;
   initialEdit?: boolean;
+  initialSection?: "Hosts" | "Tunnels" | undefined;
+  tunnelProject?: string | undefined;
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
   onClose: () => void;
@@ -207,6 +216,8 @@ export function HostToolsDialog({
   const [target, setTarget] = useState(initialHost ?? "");
   const selected = useRef(target);
   const [dirty, setDirty] = useState(false);
+  const [tunnelEditing, setTunnelEditing] = useState(false);
+  const [savingTunnel, setSavingTunnel] = useState(false);
   const leave = useRef<((then: () => void) => void) | null>(null);
   const [editing, setEditing] = useState<"add" | "edit" | "group" | undefined>(
     initialGroup !== undefined
@@ -234,7 +245,8 @@ export function HostToolsDialog({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const deleting = pendingDeletes.has(target);
   const [tag, setTag] = useState("");
-  const [section, setSection] = useState<Section>("Hosts");
+  const [section, setSection] = useState<Section>(initialSection);
+  const [newTunnelProject, setNewTunnelProject] = useState(tunnelProject);
   const [message, setMessage] = useState("");
   const host = view.hosts.find((item) => item.id === target);
   const group = groupId === null ? undefined : view.groups.find((item) => item.id === groupId);
@@ -262,6 +274,7 @@ export function HostToolsDialog({
     .filter((item) => (!tag || item.tags.includes(tag)) && (!onlyFavourites || item.favourite));
   const tags = [...new Set(view.hosts.flatMap((item) => item.tags))].toSorted();
   const link = host ? hostLinks.get(host.id) : undefined;
+  const hostDisabled = connectionOf(link)?.kind === "disabled";
   const hostInventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
     host ? shell.inventory?.state(host.id) : undefined,
   );
@@ -377,7 +390,8 @@ export function HostToolsDialog({
       size="lg"
       title="Host tools"
       className="tm-host-tools"
-      dirty={dirty}
+      dirty={dirty && !savingTunnel}
+      dismissBlocked={savingTunnel ? "Saving tunnel…" : undefined}
       leaveRef={leave}
       onClose={onClose}
     >
@@ -386,7 +400,7 @@ export function HostToolsDialog({
           Filter by tag
           <select
             className="field"
-            disabled={Boolean(editing) || Boolean(savingFavourite)}
+            disabled={Boolean(editing) || tunnelEditing || Boolean(savingFavourite)}
             value={tag}
             onChange={(event) => {
               const value = event.target.value;
@@ -404,7 +418,7 @@ export function HostToolsDialog({
           Target host
           <select
             className="field"
-            disabled={Boolean(editing)}
+            disabled={Boolean(editing) || tunnelEditing}
             value={target}
             onChange={(event) => changeTarget(event.target.value)}
           >
@@ -432,7 +446,7 @@ export function HostToolsDialog({
           <input
             type="checkbox"
             checked={onlyFavourites}
-            disabled={Boolean(editing) || Boolean(savingFavourite)}
+            disabled={Boolean(editing) || tunnelEditing || Boolean(savingFavourite)}
             onChange={(event) => {
               setOnlyFavourites(event.target.checked);
               if (event.target.checked && host && !host.favourite) changeTarget("");
@@ -454,7 +468,12 @@ export function HostToolsDialog({
         {host && isProd(host) && (
           <span className="rounded border border-warn px-2 text-warn">Production</span>
         )}
-        <output>{connection}</output>
+        <output>
+          {section === "Tunnels" &&
+            host &&
+            (host.protocol === "ssh" ? "Supervised SSH link · " : "Terminal connection · ")}
+          {connection}
+        </output>
       </div>
       {editing === "group" && (groupId === null || group) ? (
         <GroupForm
@@ -500,8 +519,10 @@ export function HostToolsDialog({
                 type="button"
                 className="btn"
                 aria-current={section === item ? "page" : undefined}
+                disabled={tunnelEditing && section !== item}
                 key={item}
                 onClick={() => {
+                  if (item !== section) setNewTunnelProject(undefined);
                   setSection(item);
                   setLevel("page");
                   if (compact) {
@@ -524,11 +545,14 @@ export function HostToolsDialog({
             >
               <button
                 className="btn tm-host-tools-back"
+                disabled={savingTunnel}
                 onClick={() => {
-                  setLevel("sections");
-                  requestAnimationFrame(() =>
-                    nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus(),
-                  );
+                  leave.current?.(() => {
+                    setLevel("sections");
+                    requestAnimationFrame(() =>
+                      nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus(),
+                    );
+                  });
                 }}
                 type="button"
               >
@@ -563,6 +587,14 @@ export function HostToolsDialog({
                       <dd>{axes.runtime}</dd>
                       <dt>Freshness</dt>
                       <dd>{axes.freshness}</dd>
+                      {link?.kind === "status" && (
+                        <>
+                          <dt>Survives logout</dt>
+                          <dd>{knownText(link.survivesLogout)}</dd>
+                          <dt>Survives reboot</dt>
+                          <dd>{knownText(link.survivesReboot)}</dd>
+                        </>
+                      )}
                       {axes.state !== undefined && (
                         <>
                           <dt>Host state</dt>
@@ -597,7 +629,7 @@ export function HostToolsDialog({
                         key={host.id}
                         client={shell.hostLinks}
                         host={host.id}
-                        disabled={link?.kind === "disabled"}
+                        disabled={hostDisabled}
                         report={setMessage}
                       />
                     ) : (
@@ -621,6 +653,20 @@ export function HostToolsDialog({
                         Reconnect
                       </button>
                     ))}
+                  {host && runtimeFixOf(link) && (
+                    // The runtime axis's fix (spec 2.4-R3): Updates and
+                    // dependencies installs and updates tmux and Herdr Core.
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        onClose();
+                        shell.settings.open({ group: "updates", host: host.id });
+                      }}
+                    >
+                      {runtimeFixOf(link)?.label}
+                    </button>
+                  )}
                   {host &&
                     (confirmDelete ? (
                       <div>
@@ -669,7 +715,7 @@ export function HostToolsDialog({
                       <button
                         className="btn"
                         type="button"
-                        disabled={link?.kind === "disabled"}
+                        disabled={hostDisabled}
                         onClick={() => void openTerminal()}
                       >
                         Open terminal
@@ -699,7 +745,29 @@ export function HostToolsDialog({
                   Browse files
                 </button>
               )}
+              {section === "Tunnels" &&
+                (shell.forwards ? (
+                  <TunnelsPage
+                    initialProject={newTunnelProject}
+                    key={target}
+                    shell={shell}
+                    store={shell.forwards}
+                    host={host}
+                    allHosts={!target}
+                    onEditing={setTunnelEditing}
+                    onSaving={setSavingTunnel}
+                    links={hostLinks}
+                    nowMs={openedMs}
+                    onDirty={setDirty}
+                    leave={(done) => leave.current?.(done)}
+                    hosts={view.hosts}
+                    projects={projects}
+                  />
+                ) : (
+                  <p>Port forwarding is unavailable.</p>
+                ))}
               {section !== "Hosts" &&
+                section !== "Tunnels" &&
                 section !== "SFTP" &&
                 commands[section].map((id) => {
                   const command = shell.commands.get(id);

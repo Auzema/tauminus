@@ -81,7 +81,15 @@ export const CATALOG: readonly Entry[] = [
     description: "Choose how new agent sessions run on this host.",
     optionLabels: { plain: "Plain PTY", tmux: "tmux" },
   },
+  {
+    id: "agents.customExecutable",
+    group: "agents",
+    label: "Custom command",
+    description:
+      "Full path to the executable on this host. Leave empty to hide the custom command in New tab.",
+  },
   ...Object.entries({
+    custom: "Custom command",
     claude: "Claude Code",
     codex: "Codex",
     opencode: "OpenCode",

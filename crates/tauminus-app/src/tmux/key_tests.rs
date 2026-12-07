@@ -293,11 +293,18 @@ impl Server {
     /// Runs the arguments after `tmux`. `Attach` for a command line that
     /// attaches a client.
     fn run(&mut self, args: &[String]) -> Outcome {
-        let args: Vec<&str> = args
-            .iter()
-            .map(String::as_str)
-            .filter(|a| !matches!(*a, "-u" | "-C"))
-            .collect();
+        // The client's flags: -u, -C, and -T with its features.
+        let mut words = args.iter().map(String::as_str);
+        let mut args: Vec<&str> = Vec::new();
+        while let Some(word) = words.next() {
+            match word {
+                "-u" | "-C" => {}
+                "-T" => {
+                    words.next();
+                }
+                _ => args.push(word),
+            }
+        }
         match args.as_slice() {
             ["-V"] => Outcome::exit(0, format!("tmux {}\n", self.version)),
             ["display-message", ..] => self.probe(&args),
@@ -866,6 +873,50 @@ fn words(command: &str) -> Vec<String> {
 }
 
 /// What reaches the reader of a PTY attach in the shape the test chose.
+/// The outer shell writes where tmux's output begins, right before it runs
+/// tmux, when the command asks.
+fn write_start(to_app: &mpsc::Sender<TerminalEvent>, options: &SessionOptions, args: &[String]) {
+    if options
+        .command
+        .as_deref()
+        .is_some_and(|c| c.contains("tauminus-start"))
+    {
+        let nonce = nonce_of(args).expect("a pty attach carries its nonce");
+        to_app
+            .try_send(TerminalEvent::Output(
+                format!("\x1b]777;tauminus-start;{nonce};/dev/pts/7\x07").into_bytes(),
+            ))
+            .unwrap();
+    }
+}
+
+/// The client's redraw, between synchronized-output marks with `sync`.
+fn draw(to_app: &mpsc::Sender<TerminalEvent>, stream: PtyStream, sync: bool) {
+    let mut first = Vec::new();
+    if sync {
+        first.extend_from_slice(b"[?2026h");
+    }
+    first.extend_from_slice(b"[?1049h[H");
+    to_app.try_send(TerminalEvent::Output(first)).unwrap();
+    if let PtyStream::Redraw(total) | PtyStream::Flood(total) | PtyStream::RedrawAfterAck(total) =
+        stream
+    {
+        let mut left = total;
+        while left > 0 {
+            let chunk = left.min(512 * 1024);
+            to_app
+                .try_send(TerminalEvent::Output(vec![b'x'; chunk]))
+                .unwrap();
+            left -= chunk;
+        }
+    }
+    if sync {
+        to_app
+            .try_send(TerminalEvent::Output(b"[?2026l".to_vec()))
+            .unwrap();
+    }
+}
+
 fn send_acknowledgement(stream: PtyStream, ack: Vec<u8>, to_app: &mpsc::Sender<TerminalEvent>) {
     match stream {
         PtyStream::Flood(_) | PtyStream::Silent => {}
@@ -882,7 +933,7 @@ fn send_acknowledgement(stream: PtyStream, ack: Vec<u8>, to_app: &mpsc::Sender<T
             });
         }
         PtyStream::Lost => to_app.try_send(TerminalEvent::Lost).unwrap(),
-        PtyStream::Plain | PtyStream::Redraw(_) => {
+        PtyStream::Plain | PtyStream::Redraw(_) | PtyStream::RedrawAfterAck(_) => {
             to_app.try_send(TerminalEvent::Output(ack)).unwrap();
         }
     }
@@ -910,6 +961,9 @@ enum PtyStream {
     Plain,
     /// This many bytes of redraw come first, in chunks.
     Redraw(usize),
+    /// The acknowledgement first, then the redraw of this many bytes: tmux
+    /// deferred it while what it queued before went out.
+    RedrawAfterAck(usize),
     /// The acknowledgement arrives in two chunks.
     SplitAck,
     /// This many bytes and no acknowledgement ever, the channel staying open.
@@ -1121,21 +1175,19 @@ impl SshConnection for Host {
                     Some(())
                 }
                 Outcome::Attach(_) => {
-                    // The client draws, and only then does the queue go on to
-                    // write the acknowledgement of this attempt.
-                    to_app
-                        .try_send(TerminalEvent::Output(b"\x1b[?1049h\x1b[H".to_vec()))
-                        .unwrap();
                     let stream = self.state().pty_stream;
-                    if let PtyStream::Redraw(total) | PtyStream::Flood(total) = stream {
-                        let mut left = total;
-                        while left > 0 {
-                            let chunk = left.min(512 * 1024);
-                            to_app
-                                .try_send(TerminalEvent::Output(vec![b'x'; chunk]))
-                                .unwrap();
-                            left -= chunk;
-                        }
+                    write_start(&to_app, options, &args);
+                    // A client with the sync feature gets its redraw between
+                    // synchronized-output marks, as tmux 3.2 and later write.
+                    let sync = args
+                        .windows(2)
+                        .any(|w| w[0] == "-T" && w[1].split([',', ':']).any(|f| f == "sync"));
+                    // The client draws, and the queue goes on to write the
+                    // acknowledgement of this attempt; a redraw tmux deferred
+                    // comes after it.
+                    let after_ack = matches!(stream, PtyStream::RedrawAfterAck(_));
+                    if !after_ack {
+                        draw(&to_app, stream, sync);
                     }
                     if let Some(text) = self.state().pty_fails_after_guard.take() {
                         // tmux says why and ends: no acknowledgement follows.
@@ -1150,6 +1202,9 @@ impl SshConnection for Host {
                         let nonce = nonce_of(&args).expect("a pty attach carries its nonce");
                         let ack = format!("\x1b]777;tauminus-ack;{nonce}\x07").into_bytes();
                         send_acknowledgement(stream, ack, &to_app);
+                        if after_ack {
+                            draw(&to_app, stream, sync);
+                        }
                         // The client stays attached: keep the sender alive.
                         tokio::spawn(async move {
                             let _keep = to_app;
@@ -1655,8 +1710,104 @@ async fn a_session_with_a_split_window_an_old_tmux_or_another_character_set_uses
         assert!(!args.contains(&"-C".to_owned()));
         assert_eq!(args.contains(&"-u".to_owned()), encoding == Encoding::Utf8);
         assert!(!args.contains(&"-d".to_owned()));
+        // The sync feature, which marks where the redraw ends, from 3.2 on.
+        let sync = args.windows(2).any(|w| w[0] == "-T" && w[1] == "sync");
+        assert_eq!(sync, version != "3.1c", "{version}");
         assert!(!rig.host.created_any());
     }
+}
+
+/// Acknowledges what the view got, as xterm does, until the first screen is
+/// marked or two seconds passed.
+async fn until_drawn(rig: &Rig, attached: &Attached, sink: &Sink) {
+    let AttachedHow::Pty(id) = attached.how else {
+        unreachable!("not a control client");
+    };
+    let mut acknowledged = 0;
+    for _ in 0..400 {
+        if !sink.drawn().is_empty() {
+            return;
+        }
+        let shown = sink.bytes().len();
+        if shown > acknowledged {
+            let _ = rig.sessions.acknowledge(id, shown - acknowledged);
+            acknowledged = shown;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn tmuxs_own_client_marks_its_first_screen_where_the_redraw_ends_after_the_acknowledgement() {
+    // tmux deferred the redraw: it comes after the acknowledgement, large.
+    for total in [20 * 1024, 300 * 1024] {
+        let (rig, key, witness) = pty_rig();
+        rig.host.state().pty_stream = PtyStream::RedrawAfterAck(total);
+        let sink = Sink::default();
+        let attached = rig
+            .attach_into(&rig.login, &key, Some(witness), sink.clone())
+            .await
+            .unwrap();
+        until_drawn(&rig, &attached, &sink).await;
+        let drawn = sink.drawn();
+        assert_eq!(drawn.len(), 1, "{total}: {drawn:?}");
+        // The mark is right after the redraw's end, with all of it before.
+        let screen = &sink.bytes()[..drawn[0]];
+        assert!(screen.ends_with(b"\x1b[?2026l"), "{total}");
+        let redrawn: usize = screen.iter().map(|b| usize::from(*b == b'x')).sum();
+        assert_eq!(redrawn, total);
+    }
+}
+
+#[tokio::test]
+async fn a_synchronized_pair_in_the_logins_banner_is_not_the_redraws_end() {
+    // The login's shell prints a banner with a synchronized pair of its own
+    // before tmux runs; tmux's redraw comes after the acknowledgement.
+    let total = 20 * 1024;
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_greeting = Some(b"\x1b[?2026hWelcome\x1b[?2026l\r\n".to_vec());
+    rig.host.state().pty_stream = PtyStream::RedrawAfterAck(total);
+    let sink = Sink::default();
+    let attached = rig
+        .attach_into(&rig.login, &key, Some(witness), sink.clone())
+        .await
+        .unwrap();
+    assert!(attached.first_screen_mark);
+    until_drawn(&rig, &attached, &sink).await;
+    let drawn = sink.drawn();
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    let bytes = sink.bytes();
+    // The mark follows tmux's whole redraw, not the banner's pair, and the
+    // banner is not the session: it is not shown.
+    let screen = &bytes[..drawn[0]];
+    assert!(!String::from_utf8_lossy(&bytes).contains("Welcome"));
+    let redrawn: usize = screen.iter().map(|b| usize::from(*b == b'x')).sum();
+    assert_eq!(redrawn, total);
+    // Neither marker is shown.
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("tauminus-start") && !text.contains("tauminus-ack"));
+}
+
+#[tokio::test]
+async fn an_old_tmux_client_marks_no_first_screen() {
+    let mut server = Server::new("3.1c");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    let sink = Sink::default();
+    let attached = rig
+        .attach_into(&rig.login, &key, Some(witness), sink.clone())
+        .await
+        .unwrap();
+    assert!(!is_control(&attached));
+    // The view is told: a pane waiting for a fresh screen has no mark to
+    // wait for.
+    assert!(!attached.first_screen_mark);
+    until_drawn(&rig, &attached, &sink).await;
+    // tmux before 3.2 says nowhere where its redraw ends: nothing is taken
+    // for its end.
+    assert_ne!(sink.bytes().len(), 0);
+    assert_eq!(sink.drawn(), Vec::<usize>::new());
 }
 
 /// A session with a split window, so the attach takes tmux's own client.
@@ -1765,13 +1916,22 @@ async fn a_greeting_is_never_the_acknowledgement_so_a_vanished_server_is_still_r
 }
 
 #[tokio::test]
-async fn a_real_attach_behind_a_greeting_still_attaches_and_shows_the_greeting() {
+async fn a_real_attach_behind_a_greeting_still_attaches_and_shows_only_tmux() {
     for greeting in GREETINGS {
         let (rig, key, witness) = pty_rig();
         rig.host.state().pty_greeting = Some(greeting.to_vec());
-        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        let sink = Sink::default();
+        let attached = rig
+            .attach_into(&rig.login, &key, Some(witness), sink.clone())
+            .await
+            .unwrap();
         assert!(!is_control(&attached), "{greeting:?}");
         assert!(rig.tmuxes.is_open(&key));
+        // What the login printed before tmux ran is not the session.
+        until_drawn(&rig, &attached, &sink).await;
+        let bytes = sink.bytes();
+        // What the view gets starts with tmux's own redraw.
+        assert!(bytes.starts_with(b"\x1b[?2026h"), "{greeting:?}: {bytes:?}");
     }
 }
 
@@ -1868,6 +2028,38 @@ async fn a_full_redraw_before_the_acknowledgement_is_no_sign_of_failure() {
                 .count(),
             before
         );
+        // The first screen is marked once, where tmux ended the redraw.
+        until_drawn(&rig, &attached, &sink).await;
+        let drawn = sink.drawn();
+        assert_eq!(drawn.len(), 1, "{before}: {drawn:?}");
+        assert!(drawn[0] >= before, "{before}: {drawn:?}");
+        assert!(sink.bytes()[..drawn[0]].ends_with(b"\x1b[?2026l"));
+    }
+}
+
+#[test]
+fn the_redraws_end_is_found_however_the_stream_is_cut() {
+    for (start, end) in [
+        (&b"\x1b[?2026h"[..], &b"\x1b[?2026l"[..]),
+        (b"\x1bP=1s\x1b\\", b"\x1bP=2s\x1b\\"),
+    ] {
+        // An end before any start is not the redraw's.
+        let mut stream = b"greeting".to_vec();
+        stream.extend_from_slice(end);
+        stream.extend_from_slice(start);
+        stream.extend_from_slice(b"screen");
+        stream.extend_from_slice(end);
+        let at = stream.len();
+        stream.extend_from_slice(b"after");
+        stream.extend_from_slice(end);
+        for cut in 1..stream.len() {
+            let mut finder = attach::RedrawEnd::default();
+            let (a, b) = stream.split_at(cut);
+            let found = finder
+                .feed(a)
+                .or_else(|| finder.feed(b).map(|end| cut + end));
+            assert_eq!(found, Some(at), "cut at {cut}");
+        }
     }
 }
 
@@ -1916,9 +2108,15 @@ async fn an_acknowledgement_cut_across_two_chunks_is_found() {
             events,
             terminator: Box::new(Ended),
         };
-        let mut confirmed = attach::confirm_client(stream, &marker, b"MISMATCH x")
+        let attach::Confirmed {
+            stream: mut confirmed,
+            marked: scoped,
+            client,
+        } = attach::confirm_client(stream, &marker, b"MISMATCH x", None, false)
             .await
             .unwrap();
+        assert!(!scoped);
+        assert!(client.is_none());
         let mut all = Vec::new();
         while let Ok(Some(TerminalEvent::Output(bytes))) =
             tokio::time::timeout(Duration::from_millis(50), confirmed.events.recv()).await
@@ -1927,6 +2125,160 @@ async fn an_acknowledgement_cut_across_two_chunks_is_found() {
         }
         assert_eq!(all, b"greeting\r\ndrawn", "cut at {cut}");
     }
+}
+
+/// A PTY client whose start marker named its terminal: the screen is
+/// marked drawn only at the second nonce's title, which tmux writes after
+/// all of the redraw that followed the first's, and neither title reaches
+/// the view. Pending pane output (the alphabet over and over, the nonces'
+/// characters in order, one per row and as a whole, inside sequences that
+/// are no title) while the redraw and the titles are held marks nothing,
+/// and so does the first title alone.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one client's stream, read by read, and what the view gets of each"
+)]
+async fn a_screen_check_marks_the_screen_only_at_tmux_s_second_title_never_at_pane_output() {
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let ack = format!("\x1b]777;tauminus-ack;{nonce}\x07").into_bytes();
+    let start = attach_start(nonce);
+    let (events_tx, events) = mpsc::channel(16);
+    let (input, _input_rx) = mpsc::channel(1);
+    let first = [
+        &b"Last login: today\r\n"[..],
+        &start,
+        b";/dev/pts/7\x07\x1b[?1049h",
+        &ack,
+    ]
+    .concat();
+    events_tx.send(TerminalEvent::Output(first)).await.unwrap();
+    let stream = TerminalStream {
+        input,
+        events,
+        terminator: Box::new(Ended),
+    };
+    let attach::Confirmed {
+        stream: mut confirmed,
+        marked,
+        client,
+    } = attach::confirm_client(stream, &ack, b"MISMATCH x", Some(&start), false)
+        .await
+        .unwrap();
+    assert!(!marked, "no synchronized output, no mark of its own");
+    let (tty, sentinel) = client.expect("the start marker named the terminal");
+    assert_eq!(tty, "/dev/pts/7");
+    let check = screen_check::ScreenCheck::new(
+        TmuxSessionIdentity {
+            key: SessionKey::new(
+                HostRef::Saved(tauminus_domain::HostId::parse("web").unwrap()),
+                RuntimeInstance::tmux(4000, 1_700_000_000),
+                RuntimeId::parse("$3").unwrap(),
+            ),
+            created_seconds: 1_700_000_101,
+        },
+        tty,
+        Arc::clone(&sentinel),
+    );
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_millis(200), confirmed.events.recv())
+            .await
+            .ok()
+            .flatten()
+    };
+    let output = |event: Option<TerminalEvent>| match event {
+        Some(TerminalEvent::Output(bytes)) => bytes,
+        other => panic!("not output: {other:?}"),
+    };
+    assert_eq!(output(next().await), b"\x1b[?1049h");
+
+    let armed = check.arm();
+    let [n1, n2] = armed.nonces.clone();
+    let title = |nonce: &str| format!("\x1b]0;{nonce}\x07").into_bytes();
+
+    // Output the pane wrote before tmux drew anything the check asked for:
+    // the alphabet over and over, both nonces as text, each of their
+    // characters on a status row of its own, and the nonces inside
+    // sequences that are no title. The redraw and both titles are held.
+    let mut pending = Vec::new();
+    for _ in 0..32 {
+        pending.extend_from_slice(b"0123456789abcdefghijklmnopqrstuvwxyz\r\n");
+    }
+    for nonce in [&n1, &n2] {
+        pending.extend_from_slice(nonce.as_bytes());
+        for c in nonce.bytes() {
+            pending.extend_from_slice(b"\x1b[24;1H\x1b[30m\x1b[43m");
+            pending.push(c);
+            pending.extend_from_slice(b"\x1b[m");
+        }
+        for wrong in ["\x1b]1;", "\x1b]7;", "\x1b]52;c;", "\x1b]0; "] {
+            pending.extend_from_slice(wrong.as_bytes());
+            pending.extend_from_slice(nonce.as_bytes());
+            pending.push(0x07);
+        }
+    }
+    for piece in pending.chunks(97) {
+        events_tx
+            .send(TerminalEvent::Output(piece.to_vec()))
+            .await
+            .unwrap();
+    }
+    let mut shown = Vec::new();
+    while let Some(event) = next().await {
+        shown.extend(output(Some(event)));
+    }
+    assert_eq!(shown, pending, "pending output goes on as it is, unmarked");
+
+    // The first title and the redraw after it, cut before its last row:
+    // still no mark, and the title is not shown.
+    events_tx
+        .send(TerminalEvent::Output(
+            [&title(&n1)[..], b"\x1b[?25l\x1b[H$ vim\x1b[K\r\n"].concat(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(output(next().await), b"\x1b[?25l\x1b[H$ vim\x1b[K\r\n");
+    assert!(next().await.is_none(), "the first title marks nothing");
+    // Its last row, then more pane output with the second nonce in it.
+    let after = [
+        &b"\x1b[K\x1b[24;1Hstatus\x1b[?25h"[..],
+        n2.as_bytes(),
+        b"\r\n",
+    ]
+    .concat();
+    events_tx
+        .send(TerminalEvent::Output(after.clone()))
+        .await
+        .unwrap();
+    assert_eq!(output(next().await), after);
+    assert!(
+        next().await.is_none(),
+        "the second nonce as text marks nothing"
+    );
+
+    // The second title, cut in two reads: the mark, where it was.
+    let second = title(&n2);
+    let (head, tail) = second.split_at(7);
+    events_tx
+        .send(TerminalEvent::Output([&b"x"[..], head].concat()))
+        .await
+        .unwrap();
+    events_tx
+        .send(TerminalEvent::Output([tail, &b"\x1b[?25l"[..]].concat()))
+        .await
+        .unwrap();
+    assert_eq!(output(next().await), b"x");
+    assert!(matches!(next().await, Some(TerminalEvent::Drawn)));
+    assert_eq!(output(next().await), b"\x1b[?25l");
+    // Found once: the same title again is output.
+    events_tx
+        .send(TerminalEvent::Output(second.clone()))
+        .await
+        .unwrap();
+    assert_eq!(output(next().await), second);
+    drop(events_tx);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(check.ended(), "the stream ended, and the check with it");
 }
 
 #[tokio::test]

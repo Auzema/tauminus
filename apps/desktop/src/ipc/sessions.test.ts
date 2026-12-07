@@ -29,6 +29,10 @@ const commands = vi.hoisted(() => ({
     .fn<typeof wireCommands.runtimeDetach>()
     .mockResolvedValue({ status: "ok", data: null }),
   runtimeEnd: vi.fn<typeof wireCommands.runtimeEnd>(),
+  runtimeScreenCheck: vi
+    .fn<typeof wireCommands.runtimeScreenCheck>()
+    .mockResolvedValue({ status: "ok", data: null }),
+  runtimeHerdrScreen: vi.fn<typeof wireCommands.runtimeHerdrScreen>(),
   sessionClose: vi
     .fn<typeof wireCommands.sessionClose>()
     .mockResolvedValue({ status: "ok", data: null }),
@@ -290,6 +294,8 @@ describe("opening a saved host", () => {
       "session_gone",
       "check_failed",
       "unsupported",
+      "runtime_missing",
+      "runtime_failed",
     ] as const) {
       commands.hostOpenBegin.mockResolvedValueOnce(ok(19));
       commands.runtimeAttach.mockResolvedValueOnce({
@@ -310,12 +316,91 @@ describe("opening a saved host", () => {
   it("returns the session of a tmux client on a PTY and attaches no pane", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(20));
     commands.runtimeAttach.mockResolvedValueOnce(
-      ok({ path: "pty", key: KEY, witness: 1700000005, session: 61, herdr: null }),
+      ok({
+        path: "pty",
+        key: KEY,
+        witness: 1700000005,
+        session: 61,
+        herdr: null,
+        firstScreenMark: true,
+        screenCheck: false,
+        screenRead: false,
+      }),
     );
     const { opened, tmux } = savedOpen(TMUX);
     await expect(opened).resolves.toMatchObject({ id: 61 });
-    expect(tmux.attached).toHaveBeenCalledWith({ path: "pty", key: KEY, witness: 1700000005 });
+    expect(tmux.attached).toHaveBeenCalledWith({
+      path: "pty",
+      key: KEY,
+      witness: 1700000005,
+      firstScreenMark: true,
+    });
     expect(commands.runtimePaneAttach).not.toHaveBeenCalled();
+  });
+
+  it("passes on a screen check that asks the attached client's tmux", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(24));
+    commands.runtimeAttach.mockResolvedValueOnce(
+      ok({
+        path: "pty",
+        key: KEY,
+        witness: 1700000005,
+        session: 65,
+        herdr: null,
+        firstScreenMark: false,
+        screenCheck: true,
+        screenRead: false,
+      }),
+    );
+    const { opened, tmux } = savedOpen(TMUX);
+    await opened;
+    const info = tmux.attached.mock.calls[0]?.[0];
+    if (info?.path !== "pty" || !info.checkScreen) throw new Error("no screen check");
+    await info.checkScreen();
+    expect(commands.runtimeScreenCheck).toHaveBeenCalledWith("db", 65);
+    commands.runtimeScreenCheck.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "unavailable", message: "The host is not connected." },
+    });
+    await expect(info.checkScreen()).rejects.toThrow("The host is not connected.");
+  });
+
+  it("passes on a screen read of a Herdr client, bound to its session", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(25));
+    commands.runtimeAttach.mockResolvedValueOnce(
+      ok({
+        path: "pty",
+        key: KEY,
+        witness: 1700000005,
+        session: 66,
+        herdr: { session: "train", space: null },
+        firstScreenMark: false,
+        screenCheck: false,
+        screenRead: true,
+      }),
+    );
+    const { opened, tmux } = savedOpen(TMUX);
+    await opened;
+    const info = tmux.attached.mock.calls[0]?.[0];
+    if (info?.path !== "pty" || !info.readScreen) throw new Error("no screen read");
+    expect(info.checkScreen).toBeUndefined();
+    commands.runtimeHerdrScreen.mockResolvedValueOnce(
+      ok({ cols: 80, rows: 24, paint: [0x18, 0x24, 0x20] }),
+    );
+    await expect(info.readScreen()).resolves.toEqual({
+      cols: 80,
+      rows: 24,
+      paint: Uint8Array.from([0x18, 0x24, 0x20]),
+    });
+    expect(commands.runtimeHerdrScreen).toHaveBeenCalledWith("db", 66);
+    commands.runtimeHerdrScreen.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "check_failed",
+        message: "The Herdr core's paint of the screen did not arrive whole.",
+      },
+    });
+    await expect(info.readScreen()).rejects.toThrow("did not arrive whole");
   });
 
   it("passes on the name and space a Herdr attach verified", async () => {
@@ -327,6 +412,9 @@ describe("opening a saved host", () => {
         witness: 1700000005,
         session: 64,
         herdr: { session: "train", space: null },
+        firstScreenMark: false,
+        screenCheck: false,
+        screenRead: false,
       }),
     );
     const { opened, tmux } = savedOpen(TMUX);
@@ -336,13 +424,23 @@ describe("opening a saved host", () => {
       key: KEY,
       witness: 1700000005,
       herdr: { session: "train" },
+      firstScreenMark: false,
     });
   });
 
   it("sends the key and witness to an attach and a ticket of the runtime kind", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(21));
     commands.runtimeAttach.mockResolvedValueOnce(
-      ok({ path: "pty", key: KEY, witness: 1700000005, session: 62, herdr: null }),
+      ok({
+        path: "pty",
+        key: KEY,
+        witness: 1700000005,
+        session: 62,
+        herdr: null,
+        firstScreenMark: true,
+        screenCheck: false,
+        screenRead: false,
+      }),
     );
     await savedOpen(TMUX).opened;
     expect(commands.hostOpenBegin).toHaveBeenCalledWith("db", "runtime");
@@ -360,7 +458,16 @@ describe("opening a saved host", () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(22));
     commands.runtimeCreate.mockResolvedValueOnce({
       status: "ok",
-      data: { path: "pty", key: KEY, witness: 1700000006, session: 63, herdr: null },
+      data: {
+        path: "pty",
+        key: KEY,
+        witness: 1700000006,
+        session: 63,
+        herdr: null,
+        firstScreenMark: true,
+        screenCheck: false,
+        screenRead: false,
+      },
     });
     const { opened } = savedOpen({
       kind: "runtime-new",

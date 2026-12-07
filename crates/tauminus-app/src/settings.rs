@@ -169,9 +169,28 @@ impl std::fmt::Debug for Core {
 /// Checks the setting's storage representation at the application boundary.
 fn check_value(def: &Definition, value: &Value) -> Result<(), SettingsError> {
     def.kind.check(def.id, value)?;
+    if def.id == "agents.customExecutable"
+        && let Value::Text(path) = value
+        && !path.is_empty()
+        && ![
+            tauminus_domain::OsFamily::Posix,
+            tauminus_domain::OsFamily::Windows,
+        ]
+        .into_iter()
+        .any(|family| tauminus_domain::agent_launch::custom_executable(path, family))
+    {
+        return Err(SettingsError::Invalid {
+            id: def.id.into(),
+            why: "enter the full path to an executable on the host".into(),
+        });
+    }
     if !matches!(
         def.id,
-        "agents.claudeArgs" | "agents.codexArgs" | "agents.opencodeArgs" | "agents.geminiArgs"
+        "agents.customArgs"
+            | "agents.claudeArgs"
+            | "agents.codexArgs"
+            | "agents.opencodeArgs"
+            | "agents.geminiArgs"
     ) {
         return Ok(());
     }

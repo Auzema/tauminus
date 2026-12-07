@@ -23,6 +23,8 @@ pub enum ForwardError {
     Duplicate(String),
     #[error("the destination port must be between 1 and 65535")]
     DestinationPort,
+    #[error("invalid forwarding destination {0:?}")]
+    DestinationHost(String),
     #[error("bind address {0:?} is not an IP address, `loopback` or `any`")]
     BindAddress(String),
     #[error("no forwarding rule {0}")]
@@ -156,13 +158,56 @@ impl Bind {
 
 /// Where forwarded connections go.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ForwardHost(String);
+
+impl ForwardHost {
+    /// Interface zones have meaning only on an IPv6 link-local destination.
+    pub fn parse(text: &str) -> Result<Self, ForwardError> {
+        if let Some((address, zone)) = text.split_once('%') {
+            if address
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok_and(|ip| ip.is_unicast_link_local())
+                && !zone.is_empty()
+                && zone.len() <= 63
+                && zone
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                && (!zone.bytes().all(|b| b.is_ascii_digit())
+                    || zone.parse::<u32>().is_ok_and(|n| n > 0))
+            {
+                return Ok(Self(text.to_owned()));
+            }
+            return Err(ForwardError::DestinationHost(text.into()));
+        }
+        HostName::parse(text)
+            .map(|h| Self(h.to_string()))
+            .map_err(|_| ForwardError::DestinationHost(text.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ForwardHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An SSH forwarding destination, resolved on the side that connects to it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Destination {
-    pub host: HostName,
+    pub host: ForwardHost,
     port: u16,
 }
 
 impl Destination {
     pub fn new(host: HostName, port: u16) -> Result<Self, ForwardError> {
+        Self::from_host(ForwardHost(host.to_string()), port)
+    }
+
+    pub fn from_host(host: ForwardHost, port: u16) -> Result<Self, ForwardError> {
         if port == 0 {
             return Err(ForwardError::DestinationPort);
         }

@@ -7,9 +7,13 @@ import {
   type AgentKeyView,
   type AgentStartView,
   type AnswerSpec,
+  type AgentInputGateView,
+  type AgentInputConfirmationView,
+  type AgentInputGuardView,
   type CommandError,
   type EndpointSpec,
   type EndView,
+  type ErrorClassView,
   type ErrorCode,
   type GridSize,
   type HostOpenKind,
@@ -153,6 +157,12 @@ export interface WindowPage {
   windows: TabWindowView[];
 }
 
+/**
+ * A Herdr terminal's screen as its core painted it for a new observer: its
+ * size, and the paint from its start to the mode that ends it.
+ */
+export type HerdrScreen = { cols: number; rows: number; paint: Uint8Array };
+
 /** How a session reached the view, once the backend confirmed its key. */
 export type RuntimeAttached = {
   key: SessionKeyView;
@@ -162,6 +172,28 @@ export type RuntimeAttached = {
       path: "pty";
       /** A Herdr terminal's name and space, from the record its check read. */
       herdr?: { session: string; space?: string };
+      /**
+       * The stream marks where its first screen is complete. Not for tmux
+       * before 3.2, a client whose terminal-overrides took `Sync` away, or a
+       * Herdr client, which say nowhere where it ends.
+       */
+      firstScreenMark: boolean;
+      /**
+       * Asks tmux to draw this client's whole screen again and to mark the
+       * stream once it has: the empty chunk on `onOutput`, after every byte
+       * of that redraw. It resolves when tmux took the request; a mark that
+       * never comes is a check to ask again. Only for tmux's own client
+       * whose terminal the backend knows, never for Herdr.
+       */
+      checkScreen?: () => Promise<void>;
+      /**
+       * Reads a Herdr terminal's screen as its core paints it for a new
+       * observer now: a request made after the call, bound to the core,
+       * terminal and creation time the attach verified. It rejects when the
+       * paint did not arrive whole. A view whose own screen matches it has a
+       * whole screen. Only for a Herdr client.
+       */
+      readScreen?: () => Promise<HerdrScreen>;
     }
   | {
       path: "control";
@@ -225,11 +257,14 @@ export function promptChannel(ask: PromptHandler | undefined): Channel<PromptReq
 /** A failed session command, carrying the stable code from the backend. */
 export class SessionCommandError extends Error {
   readonly code: ErrorCode;
+  /** For a failed connect, its class of spec 4.3, which the code alone does not tell. */
+  readonly errorClass: ErrorClassView | undefined;
 
   constructor(error: CommandError) {
     super(error.message);
     this.name = "SessionCommandError";
     this.code = error.code;
+    this.errorClass = error.class ?? undefined;
   }
 }
 
@@ -253,6 +288,22 @@ export interface TerminalSession {
   readonly agentKey?: AgentKeyView;
   readonly id: number;
   write(data: string): Promise<void>;
+  /**
+   * Checks the current prompt and admits automatic input in one native
+   * operation. It is sent only if its transport takes it at once and each
+   * of `guards` still holds there; a `busy` refusal sent nothing, and the
+   * caller checks its target again before it retries.
+   */
+  writeAutomatic?(
+    data: string,
+    confirmed: AgentInputConfirmationView | null,
+    guards: readonly AgentInputGuardView[],
+  ): Promise<AgentInputGateView>;
+  /**
+   * The pane's input epoch is now `epoch`: a write decided at an older one
+   * is refused where its transport takes it.
+   */
+  inputChanged?(epoch: number): void | Promise<void>;
   /** Bytes that are not valid UTF-8, such as legacy mouse reports. */
   writeBytes(data: Uint8Array): Promise<void>;
   resize(size: GridSize): Promise<void>;
@@ -433,6 +484,9 @@ export const tauriSessions: SessionClient = {
       id,
       ...(agentKey ? { agentKey } : {}),
       write: (data) => done(commands.sessionWrite(id, data)),
+      writeAutomatic: (data, confirmed, guards) =>
+        unwrap(commands.agentWriteInput(id, data, confirmed, [...guards])),
+      inputChanged: (epoch) => commands.agentInputChanged(id, epoch),
       writeBytes: (data) => done(commands.sessionWriteBytes(id, [...data])),
       resize: (next) => done(commands.sessionResize(id, next)),
       acknowledge: (bytes) => done(commands.sessionAcknowledge(id, bytes)),
@@ -498,7 +552,8 @@ async function openRuntime(
             if (result.status === "ok") return result;
             // The host made the session before this failed: the tab keeps
             // its key, so a retry attaches it and never creates another.
-            const { created, ...error } = result.error;
+            const { created, ...rest } = result.error;
+            const error: CommandError = rest;
             if (created && created.witness !== null) {
               runtime?.created({ key: created.key, witness: created.witness });
             }
@@ -522,6 +577,18 @@ async function openRuntime(
       path: "pty",
       key: view.key,
       witness: view.witness ?? 0,
+      firstScreenMark: view.firstScreenMark,
+      ...(view.screenCheck
+        ? { checkScreen: () => done(commands.runtimeScreenCheck(spec.hostId, view.session)) }
+        : {}),
+      ...(view.screenRead
+        ? {
+            readScreen: async () => {
+              const screen = await unwrap(commands.runtimeHerdrScreen(spec.hostId, view.session));
+              return { cols: screen.cols, rows: screen.rows, paint: Uint8Array.from(screen.paint) };
+            },
+          }
+        : {}),
       ...(herdr
         ? {
             herdr: {

@@ -44,7 +44,8 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::connections::{DialPermit, Login};
 use crate::host_access::{
-    Attach, Guarded, SshHosts, attach_acknowledgement, attach_refusal, verified_tmux_attach,
+    Attach, Guarded, SshHosts, attach_acknowledgement, attach_refusal, attach_start,
+    verified_tmux_attach,
 };
 use crate::host_links::TmuxSessionIdentity;
 #[cfg(test)]
@@ -138,7 +139,7 @@ pub enum TmuxError {
     Refused(String),
     #[error("the tmux session ended")]
     Ended,
-    #[error("tmux did not start on the host: is it installed, and on the login shell's PATH?")]
+    #[error("the tmux client ended while the session was set up")]
     NotStarted,
     #[error("no such tmux pane")]
     NoSuchPane,
@@ -299,6 +300,13 @@ pub struct TmuxSessions {
     /// The keys open now, each held by one client: [`attach::Slot`].
     open: StdMutex<HashMap<SessionKey, attach::Slot>>,
     claims: AtomicU64,
+    /// The screen check of each PTY client that has one, by its session.
+    checks: StdMutex<HashMap<SessionId, Arc<screen_check::ScreenCheck>>>,
+    /// One turn at a time for the screen checks of each tmux session: a
+    /// check sets the session's title options and puts them back.
+    title_turns: StdMutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// What a screen read of each Herdr client needs, by its session.
+    herdr_reads: StdMutex<HashMap<SessionId, Arc<herdr::HerdrRead>>>,
     #[cfg(test)]
     handoff_hook: StdMutex<Option<HandoffHook>>,
 }
@@ -348,6 +356,8 @@ struct Reply {
 /// was asked before it, and a pane keeps it only in the phase that waits for it.
 /// A stale reply is dropped and noted in `Control::dropped`.
 enum Pending {
+    /// This reply exists only if the transport sent the guarded line.
+    Conditional(Arc<crate::ports::WriteDecision>, Box<Pending>),
     Ignore,
     Reply(oneshot::Sender<Reply>),
     /// The windows, again: after one was added (`targeted` false), or after a
@@ -387,6 +397,7 @@ enum Pending {
 }
 
 enum Outgoing {
+    Keys(TmuxCommand, crate::ports::InputDelivery),
     Command(TmuxCommand, Option<oneshot::Sender<Reply>>),
     /// A command on a pane, carrying the generation of the pane it was decided
     /// for. The reader writes it only while that is still the pane's: one
@@ -699,6 +710,9 @@ impl TmuxSessions {
             next: AtomicU64::new(1),
             open: StdMutex::default(),
             claims: AtomicU64::new(1),
+            checks: StdMutex::default(),
+            title_turns: StdMutex::default(),
+            herdr_reads: StdMutex::default(),
             #[cfg(test)]
             handoff_hook: StdMutex::default(),
         }
@@ -741,12 +755,12 @@ impl TmuxSessions {
         });
         let mut cancellation = StartingControl(Some(control.terminator.as_ref()));
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (lines, mut to_write) = mpsc::unbounded_channel::<Zeroizing<String>>();
+        let (lines, mut to_write) = mpsc::unbounded_channel::<TerminalInput>();
         let channel = stream.input;
         tokio::spawn(async move {
             // As a secret: the transport wipes it once sent.
             while let Some(line) = to_write.recv().await {
-                if channel.send(TerminalInput::Secret(line)).await.is_err() {
+                if channel.send(line).await.is_err() {
                     return;
                 }
             }
@@ -999,6 +1013,7 @@ impl TmuxSessions {
                 transfers: false,
                 agent: control.agent || tagged,
                 tmux_client: false,
+                software_flow: false,
             },
         );
         // The sink is installed: the reader finds the pane through the map, and
@@ -1050,6 +1065,10 @@ impl TmuxSessions {
         state.phase = Phase::Capturing;
         state.confirmed = false;
         state.behind = false;
+        // Output before the capture is in the screen it reads: the showing's
+        // first chunk is that screen.
+        state.queue.clear();
+        state.bytes = 0;
         state.epoch += 1;
         Ok((state.epoch, state.life.generation))
     }
@@ -1842,7 +1861,7 @@ struct Reader {
     /// To the writer task, in order: the reader never waits on a write,
     /// which would wait on the reader. Bounded with the replies awaited, at
     /// [`MAX_PENDING`]. Lines are wiped once written: one may carry keys.
-    input: mpsc::UnboundedSender<Zeroizing<String>>,
+    input: mpsc::UnboundedSender<TerminalInput>,
     /// Why the client must end, once it must.
     broken: Option<&'static str>,
     parser: ControlParser,
@@ -1888,6 +1907,8 @@ impl Reader {
                         }
                     }
                     Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => break (None, false),
+                    // A control channel draws no screen of its own.
+                    Some(TerminalEvent::Drawn) => {}
                     Some(TerminalEvent::Lost) => break (None, true),
                 },
                 request = requests.recv() => match request {
@@ -1905,61 +1926,109 @@ impl Reader {
     }
 
     fn line(&mut self, line: String, pending: Pending) {
-        let line = Zeroizing::new(line);
+        self.line_for(line, pending, None);
+    }
+
+    fn discard_refused(&mut self) {
+        while matches!(self.fifo.front(), Some(Pending::Conditional(refused, _)) if refused.refused())
+        {
+            self.fifo.pop_front();
+        }
+    }
+
+    fn pending_for(&mut self, pending: Pending, delivery: Option<&crate::ports::InputDelivery>) {
+        self.fifo.push_back(
+            match delivery.and_then(crate::ports::InputDelivery::decision) {
+                Some(decision) => Pending::Conditional(decision, Box::new(pending)),
+                None => pending,
+            },
+        );
+    }
+
+    fn line_for(
+        &mut self,
+        line: String,
+        pending: Pending,
+        delivery: Option<&crate::ports::InputDelivery>,
+    ) {
+        self.discard_refused();
+        let line =
+            TerminalInput::ControlLine(Zeroizing::new(line)).with_delivery(delivery.cloned());
         if self.fifo.len() >= MAX_PENDING {
             self.broken = Some("tmux stopped answering");
             return;
         }
-        self.fifo.push_back(pending);
+        self.pending_for(pending, delivery);
         let _ = self.input.send(line);
+    }
+
+    /// Writes `command`'s lines. Keys under `delivery` exist in `fifo` only
+    /// if the transport sends their guarded line.
+    fn write_command(
+        &mut self,
+        mut command: TmuxCommand,
+        mut reply: Option<oneshot::Sender<Reply>>,
+        delivery: Option<&crate::ports::InputDelivery>,
+    ) {
+        let encoded = command.encode();
+        // Guarded keys: each line has the reply of the check, then the
+        // reply of the keys or of the refusal.
+        let guarded = match &command {
+            TmuxCommand::Guarded {
+                pane,
+                attach,
+                window,
+                command,
+            } if matches!(**command, TmuxCommand::Keys { .. }) => Some((*pane, *attach, *window)),
+            _ => None,
+        };
+        wipe(&mut command);
+        let mut lines = encoded.into_iter().peekable();
+        while let Some(line) = lines.next() {
+            if let Some((pane, generation, window)) = guarded {
+                self.line_for(
+                    line,
+                    Pending::Guard {
+                        pane,
+                        generation,
+                        window,
+                        branches: 1,
+                    },
+                    delivery,
+                );
+                if self.broken.is_none() {
+                    self.pending_for(Pending::Keys(pane, generation, window), delivery);
+                }
+                continue;
+            }
+            // One reply per line; the waiter takes the last one's.
+            let pending = match (lines.peek(), reply.take()) {
+                (None, Some(reply)) => Pending::Reply(reply),
+                (_, taken) => {
+                    reply = taken;
+                    Pending::Ignore
+                }
+            };
+            self.line(line, pending);
+        }
     }
 
     fn write(&mut self, request: Outgoing) {
         match request {
-            Outgoing::Command(mut command, mut reply) => {
-                let encoded = command.encode();
-                // Guarded keys: each line has the reply of the check, then the
-                // reply of the keys or of the refusal.
-                let guarded = match &command {
-                    TmuxCommand::Guarded {
-                        pane,
-                        attach,
-                        window,
-                        command,
-                    } if matches!(**command, TmuxCommand::Keys { .. }) => {
-                        Some((*pane, *attach, *window))
-                    }
-                    _ => None,
-                };
-                wipe(&mut command);
-                let mut lines = encoded.into_iter().peekable();
-                while let Some(line) = lines.next() {
-                    if let Some((pane, generation, window)) = guarded {
-                        self.line(
-                            line,
-                            Pending::Guard {
-                                pane,
-                                generation,
-                                window,
-                                branches: 1,
-                            },
-                        );
-                        if self.broken.is_none() {
-                            self.fifo.push_back(Pending::Keys(pane, generation, window));
-                        }
-                        continue;
-                    }
-                    // One reply per line; the waiter takes the last one's.
-                    let pending = match (lines.peek(), reply.take()) {
-                        (None, Some(reply)) => Pending::Reply(reply),
-                        (_, taken) => {
-                            reply = taken;
-                            Pending::Ignore
-                        }
-                    };
-                    self.line(line, pending);
+            Outgoing::Keys(mut command, delivery) => {
+                // The client's writer is shared by every pane and control
+                // command: an interrupt behind any line not yet answered
+                // would be queued, so it is skipped. Every line written
+                // holds a place in `fifo` until tmux answers it.
+                self.discard_refused();
+                if delivery.is_nonblocking() && !self.fifo.is_empty() {
+                    wipe(&mut command);
+                    delivery.skip_busy();
+                } else {
+                    self.write_command(command, None, Some(&delivery));
                 }
             }
+            Outgoing::Command(command, reply) => self.write_command(command, reply, None),
             Outgoing::Pane {
                 pane,
                 generation,
@@ -2015,17 +2084,28 @@ impl Reader {
         }
     }
 
+    /// What the next reply answers: refused conditional lines were never
+    /// written, so they get none. Ends an untargeted listing in flight, and
+    /// says whether another was asked for meanwhile.
+    fn next_reply(&mut self) -> (Option<Pending>, bool) {
+        self.discard_refused();
+        let popped = self.fifo.pop_front().map(|pending| match pending {
+            Pending::Conditional(_, pending) => *pending,
+            other => other,
+        });
+        let listing = matches!(popped, Some(Pending::Windows { targeted: false }));
+        if listing {
+            self.list_in_flight = false;
+        }
+        (popped, listing && std::mem::take(&mut self.list_again))
+    }
+
     /// `Some` when the client ended: why, and whether the link was lost.
     fn handle(&mut self, event: ControlEvent) -> Option<(Option<String>, bool)> {
         let control = self.control.upgrade()?;
         match event {
             ControlEvent::Reply { ok, lines, .. } => {
-                let popped = self.fifo.pop_front();
-                let relist = matches!(popped, Some(Pending::Windows { targeted: false }))
-                    && std::mem::take(&mut self.list_again);
-                if matches!(popped, Some(Pending::Windows { targeted: false })) {
-                    self.list_in_flight = false;
-                }
+                let (popped, relist) = self.next_reply();
                 match popped {
                     Some(Pending::Reply(tx)) => {
                         let _ = tx.send(Reply { ok, lines });
@@ -2052,7 +2132,13 @@ impl Reader {
                             ));
                         }
                     }
-                    Some(Pending::Ignore | Pending::Windows { .. } | Pending::Panes { .. })
+                    // `next_reply` unwraps a conditional reply.
+                    Some(
+                        Pending::Ignore
+                        | Pending::Conditional(..)
+                        | Pending::Windows { .. }
+                        | Pending::Panes { .. },
+                    )
                     | None => {}
                 }
                 if relist {
@@ -2239,6 +2325,7 @@ impl Reader {
                 }
             }
             Pending::Ignore
+            | Pending::Conditional(..)
             | Pending::Reply(_)
             | Pending::Windows { .. }
             | Pending::Panes { .. }
@@ -2421,6 +2508,9 @@ async fn forward(
     window: WindowId,
     epoch: u64,
 ) {
+    // The showing's first chunk is the screen its capture read: the view is
+    // told right after it, once.
+    let mut drawn = false;
     loop {
         let (chunk, resume, ended) = {
             let mut state = lock(&pane.state);
@@ -2471,6 +2561,12 @@ async fn forward(
         if let Some(chunk) = chunk {
             if events.send(TerminalEvent::Output(chunk)).await.is_err() {
                 return;
+            }
+            if !drawn {
+                drawn = true;
+                if events.send(TerminalEvent::Drawn).await.is_err() {
+                    return;
+                }
             }
             continue;
         }
@@ -2526,12 +2622,17 @@ async fn keys(
     bound: Binding,
 ) {
     while let Some(input) = inputs.recv().await {
+        let (input, delivery) = input.split_delivery();
         let mut bytes = match input {
+            TerminalInput::Pending(..) => unreachable!("delivery split above"),
             TerminalInput::Text(text) => text.into_bytes(),
             TerminalInput::Data(bytes) => bytes,
+            TerminalInput::SecretBytes(bytes) => bytes.to_vec(),
             // Hex on a command line, like any key: the bytes are wiped once
             // encoded, and the line once written.
-            TerminalInput::Secret(secret) => secret.as_bytes().to_vec(),
+            TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
+                secret.as_bytes().to_vec()
+            }
             TerminalInput::Resize(size) => {
                 let Some(control) = control.upgrade() else {
                     return;
@@ -2549,10 +2650,31 @@ async fn keys(
                 continue;
             }
         };
+        // An interrupt waits for nothing: not for the pane's window to be
+        // confirmed, and not for the client's shared queue.
+        let nonblocking = delivery.as_ref().filter(|d| d.is_nonblocking());
+        if let Some(delivery) = nonblocking {
+            let ready = tokio::select! {
+                biased;
+                ready = confirmed(&shared, bound.epoch) => Some(ready),
+                () = std::future::ready(()) => None,
+            };
+            match ready {
+                Some(true) => {}
+                Some(false) => {
+                    bytes.zeroize();
+                    return;
+                }
+                None => {
+                    bytes.zeroize();
+                    delivery.skip_busy();
+                    continue;
+                }
+            }
         // The wait holds the bytes and no strong reference to the client, and
         // ends with the pane: input of a showing that ended before it was
         // confirmed is wiped, and the inputs behind it go with this task.
-        if !confirmed(&shared, bound.epoch).await {
+        } else if !confirmed(&shared, bound.epoch).await {
             bytes.zeroize();
             return;
         }
@@ -2569,10 +2691,34 @@ async fn keys(
                 bytes,
             }),
         };
-        let _ = control
-            .outgoing
-            .send(Outgoing::Command(command, None))
-            .await;
+        match delivery {
+            Some(delivery) if delivery.is_nonblocking() => {
+                if let Err(full) = control
+                    .outgoing
+                    .try_send(Outgoing::Keys(command, delivery.clone()))
+                {
+                    let (mpsc::error::TrySendError::Full(Outgoing::Keys(mut command, _))
+                    | mpsc::error::TrySendError::Closed(Outgoing::Keys(mut command, _))) = full
+                    else {
+                        unreachable!("sent keys come back as keys");
+                    };
+                    wipe(&mut command);
+                    delivery.skip_busy();
+                }
+            }
+            Some(delivery) => {
+                let _ = control
+                    .outgoing
+                    .send(Outgoing::Keys(command, delivery))
+                    .await;
+            }
+            None => {
+                let _ = control
+                    .outgoing
+                    .send(Outgoing::Command(command, None))
+                    .await;
+            }
+        }
     }
 }
 
@@ -2625,8 +2771,11 @@ mod attach;
 pub(crate) mod herdr;
 pub(crate) use attach::interruptible;
 mod pane_life;
+mod screen_check;
 
-pub use attach::{AttachRequest, Attached, AttachedHow, CreateProgress, EndOutcome, HerdrOrigin};
+pub use attach::{
+    AttachRequest, Attached, AttachedHow, CreateProgress, EndOutcome, HerdrOrigin, ScreenProof,
+};
 
 #[cfg(test)]
 mod key_tests;

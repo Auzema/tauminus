@@ -6,12 +6,14 @@ import {
   type BaselineView,
   type BranchSnapshot,
   type InspectorAction,
+  type ListeningService,
   type InspectorReadScope,
   type SearchPageView,
   type SearchVersion,
   type InspectorSaveView,
 } from "./bindings.ts";
 export type {
+  ListeningService,
   BaselineView,
   BranchSnapshot,
   InspectorReadScope,
@@ -52,6 +54,7 @@ export interface InspectorWriteOptions {
 }
 
 export interface InspectorClient {
+  scanPorts?(project: string): Promise<ListeningService[]>;
   mutate(
     this: void,
     project: string,
@@ -129,6 +132,7 @@ async function unwrap<T>(
 }
 
 export const tauriInspector: InspectorClient = {
+  scanPorts: (project) => unwrap(commands.inspectorScanPorts(project)),
   preparePager: (project, scope) => unwrap(commands.inspectorPreparePager(project, scope)),
   mutate: (project, scope, action) => unwrap(commands.inspectorMutate(project, scope, action)),
   context: (project) => unwrap(commands.inspectorContext(project)),

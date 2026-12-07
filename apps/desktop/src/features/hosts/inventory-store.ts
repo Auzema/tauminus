@@ -14,8 +14,8 @@
 //      answer as it was and only adds its cause.
 //   2. One scan per host at a time: a scan asked while one runs joins it.
 //   3. A scan runs after each connect: the link going from not usable to
-//      usable (`connected`, or `stateUnavailable` where SSH is up and only the
-//      host state is missing). Staying usable runs nothing, and a link that
+//      usable (connection `connected`, whatever the runtime check says, so
+//      also when SSH is up and only the host state is missing). Staying usable runs nothing, and a link that
 //      goes down and up again runs one more. Nothing else starts a scan but
 //      Rescan and Retry.
 //   4. A read (`get`) during which a scan started or ended is dropped, since
@@ -34,6 +34,8 @@ import {
   type SessionInventoryView,
   SessionCommandError,
 } from "@/ipc/index.ts";
+
+import { connectionOf } from "./host-status.ts";
 
 export interface HostInventory {
   readonly scanning: boolean;
@@ -142,28 +144,40 @@ export function discoveryOf(snapshot: InventorySnapshot, host: string): Discover
   return message === undefined ? undefined : { kind: "failed", message };
 }
 
-/** A link on which a scan can run: SSH is up, with or without the host state. */
+/** A link on which a scan can run: SSH is up, whatever its runtime check says. */
 export function linkIsUp(link: LinkView | undefined): boolean {
-  return link?.kind === "connected" || link?.kind === "stateUnavailable";
+  return connectionOf(link)?.kind === "connected";
+}
+
+/**
+ * The link state a scan is confirmed on: the connection kind, with Connected
+ * split by whether the host state read. A scan made before the state became
+ * unreadable is not confirmed after it, and the reverse.
+ */
+function linkStateOf(link: LinkView): string {
+  if (link.kind === "removed") return "removed";
+  const { connection, freshness, runtime } = link;
+  return connection.kind === "connected" &&
+    freshness.kind !== "live" &&
+    runtime.kind === "checkFailed"
+    ? "stateUnavailable"
+    : connection.kind;
 }
 
 /** Why Rescan sessions is off, or `undefined` when it can run. */
 export function rescanReason(link: LinkView | undefined, scanning: boolean): string | undefined {
   if (scanning) return "A scan of this host is already running";
-  switch (link?.kind) {
+  if (link?.kind === "removed") return "This saved host was removed";
+  const connection = connectionOf(link);
+  switch (connection?.kind) {
     case "connected":
-    case "stateUnavailable":
       return undefined;
     case "connecting":
-      return "The host is connecting";
-    case "syncing":
-      return "The host state is being read";
+      return connection.syncing ? "The host state is being read" : "The host is connecting";
     case "reconnecting":
       return "The host is reconnecting";
     case "disabled":
       return "This host is disabled";
-    case "removed":
-      return "This saved host was removed";
     default:
       return "Connect to this host first";
   }
@@ -214,7 +228,8 @@ export class InventoryStore {
   // A restore reads each host once, even if several projects refer to that desktop.
   readonly #spaceChecks = new Map<string, { names?: Set<string> }>();
   readonly #attempted = new Set<string>();
-  readonly #linkStates = new Map<string, { kind: LinkView["kind"]; generation: number }>();
+  /** Each host's link state (`linkStateOf`), and how often it changed. */
+  readonly #linkStates = new Map<string, { kind: string; generation: number }>();
   /** Counts the starts and ends of scans per host: rule 4. */
   readonly #activity = new Map<string, number>();
   /** Counts the times a host left the tree: rule 5. */
@@ -304,8 +319,9 @@ export class InventoryStore {
     watch.up = up;
 
     const before = this.#linkStates.get(host);
-    if (before?.kind === link.kind) return;
-    this.#linkStates.set(host, { kind: link.kind, generation: (before?.generation ?? 0) + 1 });
+    const kind = linkStateOf(link);
+    if (before?.kind === kind) return;
+    this.#linkStates.set(host, { kind, generation: (before?.generation ?? 0) + 1 });
     if (before) {
       if (linkIsUp(link)) this.#attempted.delete(host);
       this.#spaceChecks.delete(host);
@@ -454,7 +470,9 @@ export class InventoryStore {
     const sameLink =
       !this.#links ||
       (link?.generation === generation &&
-        (link?.kind === "idle" || link?.kind === "connected" || link?.kind === "stateUnavailable"));
+        (link?.kind === "connected" ||
+          link?.kind === "stateUnavailable" ||
+          link?.kind === "connecting"));
     this.#update(host, {
       scanning: false,
       view: answer.view,

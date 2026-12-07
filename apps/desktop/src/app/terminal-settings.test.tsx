@@ -10,6 +10,14 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
+import {
+  connectedLink,
+  connectingLink,
+  needsUpdateLink,
+  reconnectingLink,
+  stateUnavailableLink,
+  unreachableLink,
+} from "@/features/hosts/test-support.ts";
 import { AppShell } from "@/app/shell.ts";
 import { observedAt } from "@/features/hosts/host-axes.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
@@ -65,8 +73,11 @@ async function start(
   await seed(settings, ids);
   const projects = fakeProjects({
     home: "/home/me",
-    folders: [{ host: null, path: "/home/me" }],
-    hosts: () => [],
+    folders: [
+      { host: null, path: "/home/me" },
+      { host: ids["web"]!, path: "/api" },
+    ],
+    hosts: () => Object.values(ids),
     windowsHosts: [],
   });
   const app = new AppShell({
@@ -130,7 +141,7 @@ function linkHub() {
     subscribe: (id, listener) => {
       const set = listeners.get(id) ?? new Set();
       listeners.set(id, set.add(listener));
-      listener({ kind: "idle" });
+      listener(connectingLink());
       return () => set.delete(listener);
     },
     reconnect: async () => {},
@@ -281,6 +292,46 @@ describe("Terminal settings in the dialog", () => {
     expect(page.getByRole("dialog", { name: "Settings" }).elements()).toHaveLength(0);
   });
 
+  it("shows the host's connection with its reason and survival in Host tools", async () => {
+    const links = linkHub();
+    const { app, web } = await start(async () => {}, { hostLinks: links.client });
+    const retryAt = todayAt(23, 59);
+    app.openHostTools(web);
+    const dialog = page.getByRole("dialog", { name: "Host tools" });
+    links.emit(web, reconnectingLink(3, retryAt));
+    await statusAxes(dialog)(
+      `Reconnecting, attempt 3, next try ${observedAt(retryAt, Date.now())}: The SSH link stopped answering`,
+      "Not checked yet",
+      "Not read yet",
+    );
+    const status = dialog.getByRole("definition").elements();
+    expect(status.slice(3, 5).map((dd) => dd.textContent)).toEqual(["Unknown", "Unknown"]);
+  });
+
+  it("offers Open updates in Host tools for a connected host whose runtime needs an update", async () => {
+    const links = linkHub();
+    const { app, web } = await start(async () => {}, { hostLinks: links.client });
+    app.openHostTools(web);
+    const dialog = page.getByRole("dialog", { name: "Host tools" });
+    const update = dialog.getByRole("button", { name: "Open updates" });
+    links.emit(web, connectedLink(["tmux"], todayAt(14, 32)));
+    await statusAxes(dialog)("Connected", "Running tmux", "Live, read at 14:32");
+    expect(update.elements()).toHaveLength(0);
+    // The shape the backend sends for a Herdr core that is too old.
+    links.emit(
+      web,
+      needsUpdateLink(
+        "herdr",
+        "0.1.20",
+        "Herdr 0.1.20 needs an update. Tauminus supports Herdr core protocol generation 1, version 0.1.22 or later",
+        todayAt(14, 40),
+      ),
+    );
+    await update.click();
+    expect(app.settings.controller.request).toEqual({ group: "updates", host: web });
+    expect(app.getState().hostTools).toBeUndefined();
+  });
+
   it("opens a group's form inside Host tools, and a new group's, closing Settings", async () => {
     const { app, hosts } = await start(async () => {});
     await app.hosts.saveGroup({ name: "Ops", parent: null, settings: {} });
@@ -307,6 +358,375 @@ describe("Terminal settings in the dialog", () => {
         "Ops",
       ]),
     );
+  });
+
+  it("keeps a stopped tunnel's listener status during a delayed Duplicate", async () => {
+    const forwards = fakeForwards((_host, rule) => rule);
+    const { app, web } = await start(async () => {}, { forwards });
+    const original = {
+      id: "relay",
+      label: "relay",
+      kind: "dynamic" as const,
+      port: 1080,
+      bind: "loopback",
+    };
+    await app.hosts.saveHost({ ...hostOf(app, "web"), forwards: [original] });
+    let release!: () => void;
+    const hold = new Promise<void>((done) => {
+      release = done;
+    });
+    vi.spyOn(forwards, "duplicate").mockImplementationOnce(async () => {
+      await hold;
+      const copy = { ...original, id: null, label: "relay copy" };
+      await app.hosts.editForward(web, { kind: "save", rule: copy });
+      return copy;
+    });
+    app.openHostTools(web, false, "Tunnels");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const card = tools.getByRole("listitem", { name: "relay", exact: true });
+    await card.getByText("More", { exact: true }).click();
+    await card.getByRole("button", { name: "Duplicate" }).click();
+    try {
+      await expect.element(card.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+      await expect.element(card.getByText("Stopped", { exact: true })).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect
+      .element(tools.getByRole("listitem", { name: "relay copy", exact: true }))
+      .toBeVisible();
+    expect(app.forwards!.isRunning(web, original.id)).toBe(false);
+  });
+
+  it("keeps a stopped tunnel's listener status during a delayed Delete", async () => {
+    const { app, hosts, web } = await start(async () => {}, {
+      forwards: fakeForwards((_host, rule) => rule),
+    });
+    await app.hosts.saveHost({
+      ...hostOf(app, "web"),
+      forwards: [{ id: "relay", label: "relay", kind: "dynamic", port: 1080, bind: "loopback" }],
+    });
+    const write = hosts.editForward.bind(hosts);
+    let release!: () => void;
+    const hold = new Promise<void>((done) => {
+      release = done;
+    });
+    vi.spyOn(hosts, "editForward").mockImplementationOnce(async (...args) => {
+      await hold;
+      return write(...args);
+    });
+    app.openHostTools(web, false, "Tunnels");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const card = tools.getByRole("listitem", { name: "relay", exact: true });
+    await card.getByText("More", { exact: true }).click();
+    await card.getByRole("button", { name: "Delete", exact: true }).click();
+    await card.getByRole("button", { name: "Confirm delete" }).click();
+    try {
+      await expect.element(card.getByRole("button", { name: "Confirm delete" })).toBeDisabled();
+      await expect.element(card.getByText("Stopped", { exact: true })).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect.element(card).not.toBeInTheDocument();
+    expect(app.forwards!.isRunning(web, "relay")).toBe(false);
+  });
+
+  it.each(["success", "failure"])(
+    "keeps a pending tunnel save visible after dismissal is requested (%s)",
+    async (outcome) => {
+      const { app, hosts, web } = await start(async () => {}, {
+        forwards: fakeForwards((_host, rule) => rule),
+      });
+      const write = hosts.editForward.bind(hosts);
+      let release!: () => void;
+      const held = new Promise<void>((done) => {
+        release = done;
+      });
+      vi.spyOn(hosts, "editForward").mockImplementationOnce(async (...args) => {
+        await held;
+        if (outcome === "failure") throw new Error("Unable to write the tunnel");
+        return write(...args);
+      });
+      app.openHostTools(web, false, "Tunnels");
+      const tools = page.getByRole("dialog", { name: "Host tools" });
+      await tools.getByRole("button", { name: "New", exact: true }).click();
+      const form = tools.getByRole("form", { name: "New tunnel" });
+      const name = form.getByLabelText("Name", { exact: true });
+      await name.fill("submitted");
+      await form.getByLabelText("Target", { exact: true }).fill("localhost:3000");
+      await form.getByLabelText("Listen port").fill("1080");
+      await form.getByRole("button", { name: "Save", exact: true }).click();
+      try {
+        await expect.element(name).toBeDisabled();
+        await expect.element(form.getByRole("button", { name: "Saving tunnel…" })).toBeVisible();
+        await expect
+          .element(form.getByRole("button", { name: "Cancel", exact: true }))
+          .toBeDisabled();
+        await expect
+          .element(tools.getByRole("button", { name: "Close", exact: true }))
+          .toBeDisabled();
+        await userEvent.keyboard("{Escape}");
+        await expect.element(form).toBeVisible();
+        await expect
+          .element(tools.getByRole("button", { name: "Discard", exact: true }))
+          .not.toBeInTheDocument();
+      } finally {
+        release();
+      }
+      const failed = outcome === "failure";
+      const error = form.getByText("Unable to write the tunnel");
+      await expect.poll(() => form.query() === null || error.query() !== null).toBe(true);
+      expect(error.query() !== null).toBe(failed);
+      expect(name.query()?.getAttribute("value")).toBe(failed ? "submitted" : undefined);
+      expect(name.query()?.hasAttribute("disabled")).toBe(failed ? false : undefined);
+      expect(hostOf(app, "web").forwards.map((rule) => rule.label)).toEqual(
+        failed ? [] : ["submitted"],
+      );
+      if (failed) {
+        await form.getByRole("button", { name: "Cancel", exact: true }).click();
+        await tools.getByRole("button", { name: "Keep editing" }).click();
+        await form.getByRole("button", { name: "Save", exact: true }).click();
+      }
+      await expect.element(form).not.toBeInTheDocument();
+      await app.hosts.load();
+      expect(hostOf(app, "web").forwards.map((rule) => rule.label)).toEqual(["submitted"]);
+    },
+  );
+
+  it("shows each tunnel's SSH host and live connection on This computer and in its editor", async () => {
+    const links = linkHub();
+    const { app, web } = await start(async () => {}, {
+      forwards: fakeForwards((_host, rule) => rule),
+      hostLinks: links.client,
+    });
+    const rule = {
+      id: "relay",
+      label: "relay",
+      kind: "dynamic" as const,
+      port: 1080,
+      bind: "loopback",
+    };
+    const { added } = await app.projects.add({ host: web, path: "/api", name: "API service" });
+    await app.hosts.saveHost({
+      ...hostOf(app, "web"),
+      forwards: [{ ...rule, project: added.id }],
+    });
+    await app.hosts.saveHost({
+      ...hostOf(app, "db"),
+      forwards: [{ ...rule, label: "database relay" }],
+    });
+    app.openHostTools(null, false, "Tunnels");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const webCard = tools.getByRole("listitem", { name: "relay", exact: true });
+    const dbCard = tools.getByRole("listitem", { name: "database relay", exact: true });
+    await expect.element(webCard.getByText("Project · API service", { exact: true })).toBeVisible();
+    await expect.element(dbCard.getByText("No project", { exact: true })).toBeVisible();
+    links.emit(web, connectedLink([], null));
+    await expect
+      .element(webCard.getByText("SSH host web · Connected", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(dbCard.getByText("SSH host db · Connecting", { exact: true }))
+      .toBeVisible();
+    await webCard.getByText("More", { exact: true }).click();
+    await webCard.getByRole("button", { name: "Edit", exact: true }).click();
+    const form = tools.getByRole("form", { name: "Edit tunnel" });
+    await expect.element(form.getByText("SSH host web · Connected", { exact: true })).toBeVisible();
+    links.emit(web, connectingLink());
+    await expect
+      .element(form.getByText("SSH host web · Connecting", { exact: true }))
+      .toBeVisible();
+    await form.getByLabelText("Name", { exact: true }).fill("web edit");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => hostOf(app, "web").forwards[0]?.label).toBe("web edit");
+    expect(hostOf(app, "db").forwards[0]?.label).toBe("database relay");
+    await app.projects.remove(added.id);
+    await expect
+      .element(tools.getByRole("listitem", { name: "web edit" }).getByText("Project unavailable"))
+      .toBeVisible();
+  });
+
+  it("opens Add forward from the Inspector with its project selected and saves it to the host", async () => {
+    const { app, web } = await start(async () => {}, {
+      forwards: fakeForwards((_host, rule) => rule),
+    });
+    const { added } = await app.projects.add({ host: web, path: "/api", name: "API" });
+    app.openHostTools(web, false, "Tunnels", added.id);
+    const form = page.getByRole("form", { name: "New tunnel" });
+    await expect.element(form.getByRole("combobox", { name: "Project" })).toHaveValue(added.id);
+    await form.getByLabelText("Name", { exact: true }).fill("API docs");
+    await form.getByLabelText(/^Listen port/).fill("4310");
+    await form.getByLabelText(/^Target/).fill("localhost:3000");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .element(page.getByRole("listitem", { name: "API docs" }).getByText("Project · API"))
+      .toBeVisible();
+    expect(hostOf(app, "web").forwards[0]?.project).toBe(added.id);
+  });
+
+  it.each(["mosh", "ssh"] as const)(
+    "uses the live forwarding transport without an open %s terminal",
+    async (protocol) => {
+      const client = fakeForwards((_host, rule) => rule);
+      const links = linkHub();
+      const { app, web } = await start(async () => {}, {
+        forwards: client,
+        hostLinks: links.client,
+      });
+      await app.hosts.saveHost({
+        ...hostOf(app, "web"),
+        protocol,
+        forwards: [{ id: "relay", label: "relay", kind: "dynamic", port: 1080, bind: "loopback" }],
+      });
+      app.openHostTools(null, false, "Tunnels");
+      const tools = page.getByRole("dialog", { name: "Host tools" });
+      const card = tools.getByRole("listitem", { name: "relay", exact: true });
+      // A link nothing has connected yet reads as connecting.
+      const fallback = protocol === "mosh" ? "Status unknown" : "Connecting";
+      await expect
+        .element(card.getByText("SSH host web · " + fallback, { exact: true }))
+        .toBeVisible();
+      await card.getByRole("button", { name: "Start", exact: true }).first().click();
+      await tools.getByRole("combobox", { name: "Target host" }).selectOptions(web);
+      const headerScope = protocol === "ssh" ? "Supervised SSH link" : "Terminal connection";
+      await expect.element(tools.getByText(new RegExp(headerScope + " · "))).toBeVisible();
+      await expect
+        .element(card.getByText("SSH host web · Connected", { exact: true }))
+        .toBeVisible();
+      await card.getByText("More", { exact: true }).click();
+      await card.getByRole("button", { name: "Edit", exact: true }).click();
+      const form = tools.getByRole("form", { name: "Edit tunnel" });
+      await expect
+        .element(form.getByText("SSH host web · Connected", { exact: true }))
+        .toBeVisible();
+      const status = client.status.bind(client);
+      vi.spyOn(client, "status").mockImplementation(async () =>
+        (await status()).map((row) => Object.assign({}, row, { transportConnected: false })),
+      );
+      await app.forwards!.refresh();
+      await expect
+        .element(form.getByText("SSH host web · " + fallback, { exact: true }))
+        .toBeVisible();
+      await form.getByRole("button", { name: "Cancel", exact: true }).click();
+      await app.forwards!.stop(web, "relay");
+      await expect
+        .element(card.getByText("SSH host web · " + fallback, { exact: true }))
+        .toBeVisible();
+    },
+  );
+
+  it("keeps two overlapping tunnel card deletions after reloading the host", async () => {
+    const { app, hosts, web } = await start(async () => {}, {
+      forwards: fakeForwards((_host, rule) => rule),
+    });
+    const host = hostOf(app, "web");
+    await app.hosts.saveHost({
+      ...host,
+      forwards: ["one", "two", "keep"].map((id) => ({
+        id,
+        label: id,
+        kind: "dynamic",
+        port: 1080,
+        bind: "loopback",
+      })),
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const mutate = hosts.editForward.bind(hosts);
+    const writing = vi.spyOn(hosts, "editForward").mockImplementation(async (...args) => {
+      await hold;
+      return mutate(...args);
+    });
+    app.openHostTools(web, false, "Tunnels");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const remove = async (name: string) => {
+      const card = tools.getByRole("listitem", { name, exact: true });
+      await card.getByText("More", { exact: true }).click();
+      await card.getByRole("button", { name: "Delete", exact: true }).click();
+      await card.getByRole("button", { name: "Confirm delete" }).click();
+    };
+    try {
+      await remove("one");
+      await remove("two");
+      expect(writing).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+    }
+    await expect
+      .element(tools.getByRole("listitem", { name: "two", exact: true }))
+      .not.toBeInTheDocument();
+    await app.hosts.load();
+    expect(hostOf(app, "web").forwards.map((rule) => rule.id)).toEqual(["keep"]);
+  });
+
+  it("keeps a delayed SSH question visible while creating another tunnel", async () => {
+    const forwards = fakeForwards((_host, rule) => rule);
+    let ready!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    vi.spyOn(forwards, "start").mockImplementation(async (_host, _rule, ask) => {
+      await delayed;
+      await ask({ kind: "password", endpoint: "web.test" });
+      return 4310;
+    });
+    const { app, web } = await start(async () => {}, { forwards });
+    await app.hosts.saveHost({
+      ...hostOf(app, "web"),
+      forwards: [{ id: "socks", label: "socks", kind: "dynamic", port: 1080, bind: "loopback" }],
+    });
+    app.openHostTools(web, false, "Tunnels");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    await tools.getByRole("button", { name: "Start", exact: true }).click();
+    await tools.getByRole("button", { name: "New", exact: true }).click();
+    ready();
+    await expect.element(page.getByText("web.test", { exact: false }).last()).toBeVisible();
+    const password = page.getByLabelText("Password", { exact: true });
+    await expect.element(password).toBeVisible();
+    await expect.element(tools.getByRole("form", { name: "New tunnel" })).toBeInTheDocument();
+  });
+
+  it("selects the existing preview and counts only the stopped tunnel's tabs", async () => {
+    const forwards = fakeForwards((_host, rule) => rule);
+    const { app, web, db } = await start(async () => {}, { forwards });
+    const host = hostOf(app, "web");
+    await app.hosts.saveHost({
+      ...host,
+      forwards: [
+        {
+          id: "service",
+          label: "Service",
+          kind: "local",
+          bind: "loopback",
+          port: 4310,
+          toHost: "localhost",
+          toPort: 3000,
+          project: "project",
+        },
+      ],
+    });
+    await app.forwards!.start(web, "service");
+    const showPreview = (hostId: string, rule: string) => {
+      app.workspace.newTab({ host: hostId, project: "project", kind: "preview" }, undefined, {
+        previewRule: rule,
+      });
+      return app.workspace.activeTab!.id;
+    };
+    const first = showPreview(web, "service");
+    showPreview(web, "service");
+    showPreview(web, "other");
+    showPreview(db, "service");
+    app.openHostTools(web, false, "Tunnels");
+    const dialog = page.getByRole("dialog", { name: "Host tools" });
+    const card = dialog.getByRole("listitem", { name: "Service" });
+    await expect.element(card.getByText("2 preview tabs use this service.")).toBeVisible();
+    await card.getByRole("button", { name: "Open preview" }).click();
+    expect(app.workspace.activeTab?.id).toBe(first);
+    app.openHostTools(web, false, "Tunnels");
+    await card.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.element(card.getByText("Stopped. 2 preview tabs lost the service.")).toBeVisible();
   });
 
   it("keeps the active pane and running work when changing targets or editing inside Host tools", async () => {
@@ -559,7 +979,7 @@ describe("Terminal settings in the dialog", () => {
     const { app, web } = await start(async () => {}, {
       hostLinks: {
         subscribe: (_id, emit) => {
-          emit({ kind: "idle" });
+          emit(connectingLink());
           return () => {};
         },
         reconnect,
@@ -915,15 +1335,15 @@ describe("Terminal settings in the dialog", () => {
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    await axes("Not connected", "Not checked yet", "Not read yet");
+    await axes("Connecting", "Not checked yet", "Not read yet");
     await expect
       .element(
         dialog.getByText(`tmux 3.4, seen at ${factsSeen}. Latest check failed: ssh: timed out`),
       )
       .toBeVisible();
-    emit({ kind: "connected", runtimes: ["tmux"], observedMs: readAt });
+    emit(connectedLink(["tmux"], readAt));
     await axes("Connected", "Running tmux", "Live, read at 14:32");
-    emit({ kind: "unreachable", sinceMs: readAt + 60_000, reason: "Connection refused" });
+    emit(unreachableLink(readAt + 60_000, "Connection refused"));
     await axes(
       "Unreachable since 14:33: Connection refused",
       "Unverifiable, last seen running tmux",
@@ -932,7 +1352,7 @@ describe("Terminal settings in the dialog", () => {
     await expect
       .element(dialog.getByText("Unreachable since 14:33: Connection refused").first())
       .toBeVisible();
-    emit({ kind: "stateUnavailable", reason: "Current remote state is unavailable." });
+    emit(stateUnavailableLink("Current remote state is unavailable."));
     await axes("Connected", "Unverifiable, last seen running tmux", "Cached at 14:32");
     await expect
       .element(dialog.getByText("Could not be read: Current remote state is unavailable."))
@@ -953,7 +1373,7 @@ describe("Terminal settings in the dialog", () => {
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    links.emit(web, { kind: "connected", runtimes: ["herdr", "tmux"], observedMs: readAt });
+    links.emit(web, connectedLink(["herdr", "tmux"], readAt));
     // The scan after connecting confirms both.
     await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
     await axes("Connected", "Running Herdr and tmux", "Live, read at 14:33");
@@ -976,11 +1396,11 @@ describe("Terminal settings in the dialog", () => {
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    links.emit(web, { kind: "connected", runtimes: ["herdr", "tmux"], observedMs: readAt });
+    links.emit(web, connectedLink(["herdr", "tmux"], readAt));
     await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
     await axes("Connected", "Running Herdr and tmux", "Live, read at 14:33");
     const journal = "The agent journal is malformed.";
-    links.emit(web, { kind: "stateUnavailable", reason: journal });
+    links.emit(web, stateUnavailableLink(journal));
     await axes("Connected", "Unverifiable, last seen running Herdr and tmux", "Cached at 14:33");
     const state = dialog.getByText(`Could not be read: ${journal}`, { exact: true });
     await expect.element(state).toBeVisible();

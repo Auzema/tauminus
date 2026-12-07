@@ -390,6 +390,8 @@ pub const READERS: &[&str] = &[
     "agents.codexArgs",
     "agents.opencodeArgs",
     "agents.geminiArgs",
+    "agents.customArgs",
+    "agents.customExecutable",
     "appearance.theme",
     "appearance.uiFont",
     "appearance.uiSize",
@@ -465,6 +467,19 @@ pub const BUILTIN: &[Definition] = &[
     agent_args("agents.codexArgs"),
     agent_args("agents.opencodeArgs"),
     agent_args("agents.geminiArgs"),
+    agent_args("agents.customArgs"),
+    Definition {
+        id: "agents.customExecutable",
+        group: "agents",
+        kind: Kind::Text {
+            max: MAX_VALUE_BYTES,
+            check: TextCheck::Any,
+        },
+        default: DefaultValue::Text(""),
+        apply: ApplyMode::NewSessions,
+        host: true,
+        device: false,
+    },
     Definition {
         id: "appearance.theme",
         group: "appearance",

@@ -14,7 +14,16 @@ use tauminus_domain::{Inventory, Library, ProjectList, Repair};
 /// # Errors
 /// Serialization failing, which it does not for a valid inventory.
 pub fn hosts_to_json(inventory: &Inventory) -> Result<Vec<u8>, String> {
-    let version = if inventory
+    let scoped = inventory.hosts().any(|host| {
+        host.forwards.iter().any(|rule| {
+            rule.forward
+                .destination()
+                .is_some_and(|d| d.host.as_str().contains('%'))
+        })
+    });
+    let version = if scoped {
+        HOSTS_WIRE_VERSION_SCOPED_FORWARD
+    } else if inventory
         .hosts()
         .any(|h| !h.notes.is_empty() || h.favourite)
     {
@@ -96,6 +105,8 @@ pub const HOSTS_WIRE_VERSION_PROJECTS: u32 = 14;
 pub const HOSTS_WIRE_VERSION_ORDER: u32 = 16;
 /// Host notes and favourites, stamped independently.
 pub const HOSTS_WIRE_VERSION_METADATA: u32 = 18;
+/// Older host decoders cannot retain a scoped IPv6 forwarding destination.
+pub const HOSTS_WIRE_VERSION_SCOPED_FORWARD: u32 = 19;
 /// The newest `snippets.json` version this build reads and writes.
 pub const SNIPPETS_VERSION: u32 = crate::snippets::VERSION;
 /// The newest project document version this build reads and writes.
@@ -221,7 +232,7 @@ mod tests {
         // keeps the build's version.
         let bytes = hosts_to_json(&host_with_rule(None)).unwrap();
         assert_eq!(hosts_version(&bytes), Some(12));
-        assert_eq!(HOSTS_VERSION, 18);
+        assert_eq!(HOSTS_VERSION, 19);
     }
 
     #[test]

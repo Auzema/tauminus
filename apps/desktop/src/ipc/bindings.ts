@@ -136,6 +136,25 @@ export const commands = {
 	 */
 	runtimeRename: (id: string, key: SessionKeyView, witness: number | null, name: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_rename", { id, key, witness, name, onPrompt })),
 	/**
+	 *  Asks tmux to draw the whole screen of `session`, tmux's own client of a
+	 *  session on saved host `id`, again, and to mark it on the stream once
+	 *  drawn: the empty chunk on `on_output`. Runs on the host's live connection
+	 *  only, and never asks the person anything: with no live connection the
+	 *  check fails as `unavailable`, and the view asks again later. A check whose
+	 *  mark never comes leaves the pane as it was.
+	 */
+	runtimeScreenCheck: (id: string, session: SessionHandle) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_screen_check", { id, session })),
+	/**
+	 *  Reads the screen of `session`, a Herdr client of a terminal on saved
+	 *  host `id`, as the terminal's core paints it for a new observer now, on
+	 *  the socket and for the core, terminal and creation time the attach
+	 *  verified. Runs on the host's live connection only, and never asks the
+	 *  person anything: with no live connection it fails as `unavailable`, and
+	 *  the view asks again later. A paint that did not arrive whole fails as
+	 *  `check_failed`.
+	 */
+	runtimeHerdrScreen: (id: string, session: SessionHandle) => typedError<HerdrScreenView, CommandError>(__TAURI_INVOKE("runtime_herdr_screen", { id, session })),
+	/**
 	 *  Ends the session in the server that holds it, bound to the verified key
 	 *  and witness. An answer that is not one of the documented ones is
 	 *  `unconfirmed`: the call is not repeated, and a scan decides.
@@ -175,7 +194,7 @@ export const commands = {
 	hostOpenBegin: (hostId: string, kind: HostOpenKind) => typedError<number, CommandError>(__TAURI_INVOKE("host_open_begin", { hostId, kind })),
 	hostOpenCancel: (attempt: number) => __TAURI_INVOKE<boolean>("host_open_cancel", { attempt }),
 	hostsList: () => typedError<HostsView, CommandError>(__TAURI_INVOKE("hosts_list")),
-	linkStatus: (id: string, onStatus: Channel<LinkView_Deserialize>) => typedError<number, CommandError>(__TAURI_INVOKE("link_status", { id, onStatus })),
+	linkStatus: (id: string, onStatus: Channel<LinkView>) => typedError<number, CommandError>(__TAURI_INVOKE("link_status", { id, onStatus })),
 	linkStatusRelease: (id: string, subscription: number) => typedError<null, CommandError>(__TAURI_INVOKE("link_status_release", { id, subscription })),
 	linkReconnect: (id: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("link_reconnect", { id, onPrompt })),
 	linkCancel: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("link_cancel", { id })),
@@ -183,6 +202,8 @@ export const commands = {
 	linkWake: () => __TAURI_INVOKE<void>("link_wake"),
 	/**  Adds a host, or replaces the one with the same id. */
 	hostSave: (host: HostInput) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_save", { host })),
+	/**  Applies a tunnel card's change to the latest host under the inventory lock. */
+	hostEditForward: (id: string, edit: ForwardEditSpec) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_edit_forward", { id, edit })),
 	/**  Changes the picker flag without resubmitting connection settings or notes. */
 	hostSetFavourite: (id: string, favourite: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_favourite", { id, favourite })),
 	/**
@@ -337,6 +358,27 @@ export const commands = {
 	 *  stays.
 	 */
 	agentResume: (key: AgentKeyView) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_resume", { key })),
+	/**  Checks one automatic input operation immediately before it types. */
+	agentGateInput: (session: SessionHandle, confirmed: {
+	key: AgentKeyView,
+	stamp: string,
+} | null) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_gate_input", { session, confirmed })),
+	/**
+	 *  Admits one automatic write to the live session. It goes out only if its
+	 *  transport takes it at once and its `guards` still hold there; a busy
+	 *  refusal says so, and the caller checks its target again before it
+	 *  retries.
+	 */
+	agentWriteInput: (session: SessionHandle, data: string, confirmed: {
+	key: AgentKeyView,
+	stamp: string,
+} | null, guards: AgentInputGuardView[]) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_write_input", { session, data, confirmed, guards })),
+	/**
+	 *  The pane of `session` left or joined a broadcast, or its sign-in state
+	 *  changed: an automatic write the view decided before `epoch` is refused
+	 *  where its transport takes it.
+	 */
+	agentInputChanged: (session: SessionHandle, epoch: number) => __TAURI_INVOKE<void>("agent_input_changed", { session, epoch }),
 	/**  This device showed the session's result to the user. */
 	agentSeen: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_seen", { key })),
 	/**  The current workspace; empty when none was saved. */
@@ -842,6 +884,8 @@ export const commands = {
 	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
 	/**  Resolves only effective connection metadata; never reads credentials or opens a link. */
 	inspectorContext: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_context", { projectId })),
+	/**  Lists TCP listeners owned by the current account after the user requests a scan. */
+	inspectorScanPorts: (projectId: string) => typedError<ListeningService[], CommandError>(__TAURI_INVOKE("inspector_scan_ports", { projectId })),
 	inspectorMutate: (projectId: string, scope: InspectorReadScope, action: InspectorAction) => typedError<number, CommandError>(__TAURI_INVOKE("inspector_mutate", { projectId, scope, action })),
 	/**
 	 *  Saves editor text over the connection and root the file was read from,
@@ -977,6 +1021,30 @@ export type AgentCapabilitiesView = {
 	structured: SupportView,
 	resume: SupportView,
 	preToolHook: SupportView,
+};
+
+export type AgentInputConfirmationView = {
+	key: AgentKeyView,
+	stamp: string,
+};
+
+export type AgentInputGateView = { kind: "allowed" } | { kind: "skipped"; reason: string; confirmation: AgentInputConfirmationView | null; 
+/**
+ *  Only the queue or the transport stood in the way: the same write
+ *  may succeed once the caller has checked its target again.
+ */
+busy: boolean };
+
+/**
+ *  What the view decided an automatic write on, for one pane's session:
+ *  its input epoch then, and the output it had parsed when the write
+ *  belongs to the line shown.
+ */
+export type AgentInputGuardView = {
+	session: SessionHandle,
+	epoch: number,
+	/**  Bytes of output parsed; a count below 2^53. */
+	seen: number | null,
 };
 
 /**
@@ -1210,7 +1278,16 @@ export type CloudSkipped = {
 export type CommandError = {
 	code: ErrorCode,
 	message: string,
+	/**
+	 *  For a failed connect, which of the eight classes of spec 4.3 it is,
+	 *  so the pane names the real cause rather than one per code.
+	 */
+	class?: ErrorClassView | null,
 };
+
+export type ConnectionView = { kind: "connecting"; 
+/**  The link is up and the host's current state is being read. */
+syncing: boolean } | { kind: "connected" } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null; reason: string; class: ErrorClassView } | { kind: "needsAttention"; reason: string; retryAtMs: number | null; class: ErrorClassView } | { kind: "unreachable"; sinceMs: number | null; reason: string; class: ErrorClassView } | { kind: "disabled" };
 
 export type CreateKindSpec = "file" | "dir";
 
@@ -1296,6 +1373,9 @@ export type EnvSpec = {
 	value: string,
 };
 
+/**  The eight connection error classes of spec 4.3. */
+export type ErrorClassView = "networkOrDns" | "timeout" | "authentication" | "hostKey" | "proxyOrJump" | "missingPermission" | "runtimeNeedsUpdate" | "unsupportedPlatform";
+
 /**
  *  Stable error codes the view can branch on. Messages are for logs and may
  *  change.
@@ -1327,6 +1407,18 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  plain way instead.
  */
 "unsupported" | 
+/**
+ *  The host has no runtime to run the session: tmux is not installed,
+ *  or not on the login shell's PATH. Installing it is the fix, not
+ *  another platform.
+ */
+"runtime_missing" | 
+/**
+ *  tmux is on the host, and its client ended while the session was set
+ *  up. Whether a session was made is known apart: a create that made one
+ *  keeps its key.
+ */
+"runtime_failed" | 
 /**
  *  The state of the session forbids it, such as a transfer that is
  *  still running.
@@ -1478,6 +1570,8 @@ export type FolderView = {
  */
 export type ForgeView = "github" | "gitlab" | "bitbucket";
 
+export type ForwardEditSpec = { kind: "add"; rule: ForwardSpec } | { kind: "save"; rule: ForwardSpec } | { kind: "port"; id: string; port: number } | { kind: "delete"; id: string };
+
 /**  Why a rule is not running, or why its last Apply did not take. */
 export type ForwardFailure = {
 	kind: ForwardFailureKind,
@@ -1535,6 +1629,8 @@ export type ForwardState = {
 	rule: string,
 	/**  The port listening, while it runs. */
 	port: number | null,
+	/**  The running listener has an authorized, open SSH transport. */
+	transportConnected: boolean,
 	/**  Logging in or binding now. */
 	starting: boolean,
 	open: number,
@@ -1560,6 +1656,14 @@ export type ForwardState = {
 	/**  An Apply is under way. */
 	applying: boolean,
 };
+
+/**
+ *  The freshness axis: live, cached at the time the host's state was last
+ *  fresh, or never read (spec 2.4-R1, 4.6-R6).
+ */
+export type FreshnessView = 
+/**  Read at `at_ms`, and the link still holds that state. */
+{ kind: "live"; atMs: number | null } | { kind: "cached"; atMs: number | null } | { kind: "neverRead" };
 
 export type FsEntryView = {
 	/**  Host component name; never join onto a local path without `local_name`. */
@@ -1790,6 +1894,16 @@ export type HerdrOriginView = {
 	space: string | null,
 };
 
+/**
+ *  A Herdr terminal's screen as its core painted it for a new observer: the
+ *  terminal's size, and the paint from its start to the mode that ends it.
+ */
+export type HerdrScreenView = {
+	cols: number,
+	rows: number,
+	paint: number[],
+};
+
 export type HistoryHitSpec = {
 	/**  Pass to `history_output` for the full output. */
 	id: number,
@@ -1914,6 +2028,14 @@ export type HostOverridesView = {
 	host: string,
 	values: OverrideView[],
 };
+
+export type HostRuntimeView = { kind: "unchecked" } | { kind: "running"; version: string | null } | { kind: "notRunning" } | 
+/**  tmux is not on the host and Herdr does not run: why, for the row. */
+{ kind: "notInstalled"; reason: string } | { kind: "needsUpdate"; 
+/**  The runtime to update, as `runtimes` names it: `tmux` or `herdr`. */
+name: string; version: string | null; 
+/**  Which runtime, and the range Tauminus supports, when known. */
+reason: string | null } | { kind: "checkFailed"; reason: string };
 
 /**  How a try of a host went, when it reached the host. */
 export type HostTestView = 
@@ -2173,6 +2295,8 @@ export type KeychainSpec = { kind: "unavailable"; reason: string } | { kind: "of
  */
 { kind: "on"; presence: boolean };
 
+export type KnownView = "yes" | "no" | "unknown";
+
 /**
  *  A connection typed in by hand that became an unavailable pane. The
  *  endpoint is shown once and not stored.
@@ -2262,35 +2386,21 @@ export type LinkTargetView = {
 	directory: boolean,
 };
 
-export type LinkView = LinkView_Serialize | LinkView_Deserialize;
+/**  A saved host's status on its three axes (spec 2.4), as the view reads it. */
+export type LinkView = { kind: "status"; connection: ConnectionView; runtime: HostRuntimeView; freshness: FreshnessView; 
+/**
+ *  Persistent runtimes (`"tmux"`, `"herdr"`) the live host snapshot
+ *  confirmed running; empty unless freshness is live.
+ */
+runtimes: string[]; survivesLogout: KnownView; survivesReboot: KnownView } | 
+/**  The saved host was deleted; the stream ends. */
+{ kind: "removed" };
 
-export type LinkView_Deserialize = ({ kind: "idle" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connecting" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "syncing" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connected"; 
-/**
- *  Persistent runtimes (`"tmux"`, `"herdr"`) confirmed running by this
- *  connection's host snapshot.
- */
-runtimes?: string[]; 
-/**  Unix millisecond timestamp when this connection snapshot was observed. */
-observedMs?: number | null; 
-/**
- *  Why the host's Herdr core cannot be used: it runs a protocol or
- *  version outside the supported range (ADR 0044). Absent otherwise.
- */
-herdrNeedsUpdate?: string | null }) & { attempt?: never; reason?: never; retryAtMs?: never; sinceMs?: never } | ({ kind: "stateUnavailable"; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "reconnecting"; attempt: number; retryAtMs: number | null }) & { herdrNeedsUpdate?: never; observedMs?: never; reason?: never; runtimes?: never; sinceMs?: never } | ({ kind: "needsAttention"; reason: string; retryAtMs: number | null }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "unreachable"; sinceMs: number | null; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never } | ({ kind: "disabled" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "removed" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never };
-
-export type LinkView_Serialize = ({ kind: "idle" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connecting" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "syncing" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connected"; 
-/**
- *  Persistent runtimes (`"tmux"`, `"herdr"`) confirmed running by this
- *  connection's host snapshot.
- */
-runtimes?: string[]; 
-/**  Unix millisecond timestamp when this connection snapshot was observed. */
-observedMs?: number | null; 
-/**
- *  Why the host's Herdr core cannot be used: it runs a protocol or
- *  version outside the supported range (ADR 0044). Absent otherwise.
- */
-herdrNeedsUpdate?: string | null }) & { attempt?: never; reason?: never; retryAtMs?: never; sinceMs?: never } | ({ kind: "stateUnavailable"; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "reconnecting"; attempt: number; retryAtMs: number | null }) & { herdrNeedsUpdate?: never; observedMs?: never; reason?: never; runtimes?: never; sinceMs?: never } | ({ kind: "needsAttention"; reason: string; retryAtMs: number | null }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "unreachable"; sinceMs: number | null; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never } | ({ kind: "disabled" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "removed" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never };
+export type ListeningService = {
+	address: string,
+	port: number,
+	process: string | null,
+};
 
 /**  A folder's entries and where it is, so the view can go up. */
 export type Listing = {
@@ -2754,7 +2864,27 @@ total: number } |
 /**  tmux's own client on a PTY: one session streams to the channels given. */
 { path: "pty"; key: SessionKeyView; witness: number | null; session: SessionHandle; 
 /**  A Herdr terminal's name and space, from the record its check read. */
-herdr: HerdrOriginView | null };
+herdr: HerdrOriginView | null; 
+/**
+ *  The stream may send an empty chunk where its first screen is
+ *  complete. Without it (tmux before 3.2, a Herdr client) nothing
+ *  says so. With it the chunk may still never come (tmux set not to
+ *  write synchronized output). A pane waiting for a fresh screen opens
+ *  input only on the chunk, the first screen's or a screen check's.
+ */
+firstScreenMark: boolean; 
+/**
+ *  `runtime_screen_check` can ask tmux to draw this client's whole
+ *  screen again: the stream then sends the empty chunk after that
+ *  redraw. Not for a Herdr client.
+ */
+screenCheck: boolean; 
+/**
+ *  `runtime_herdr_screen` can read this Herdr client's screen as its
+ *  core paints it for a new observer: a view whose screen matches it
+ *  has a whole screen.
+ */
+screenRead: boolean };
 
 /**
  *  A failed create. When the host had made the session already, `created`
@@ -2764,6 +2894,8 @@ herdr: HerdrOriginView | null };
 export type RuntimeCreateError = {
 	code: ErrorCode,
 	message: string,
+	/**  The failure's class of spec 4.3, as a [`CommandError`] carries it. */
+	class?: ErrorClassView | null,
 	created: CreatedSessionView | null,
 };
 

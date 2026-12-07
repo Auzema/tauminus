@@ -92,6 +92,21 @@ const PARTS: usize = 4;
 /// The lowest hosts version that holds the document (ADR 0030). A clear
 /// still needs the host-order version so older writers cannot delete it.
 fn hosts_wire_version(doc: &Doc) -> u32 {
+    if doc.records.iter().any(|(key, record)| {
+        key.starts_with("host:")
+            && record.alive()
+            && record.fields.iter().any(|(name, cell)| {
+                name.starts_with("forwards/")
+                    && cell
+                        .value
+                        .get("rule")
+                        .and_then(|r| r.get("toHost"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|host| host.contains('%'))
+            })
+    }) {
+        return interchange::HOSTS_WIRE_VERSION_SCOPED_FORWARD;
+    }
     // A stamped clear still needs a reader that understands its field.
     if doc.records.iter().any(|(key, record)| {
         key.starts_with("host:")

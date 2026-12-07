@@ -7,6 +7,8 @@ import { Root } from "./Root.tsx";
 import { AppShell } from "./shell.ts";
 import type { HostLinkClient, LinkView, ProjectView, SessionInventoryView } from "@/ipc/index.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { connectionOf } from "@/features/hosts/host-status.ts";
+import { connectingLink } from "@/features/hosts/test-support.ts";
 import { fakeHostLinks } from "@/ipc/fake-host-links.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -130,7 +132,7 @@ async function restored(
 it("checks only the restored project on a cold idle link and leaves an unreadable desktop unconfirmed", async () => {
   const { project, herdrSpaceIds, screen } = await restored(null);
   await vi.waitFor(() => expect(herdrSpaceIds).toHaveBeenCalledWith(project.host));
-  expect(app.getState().hostLinks.get(project.host!)?.kind).toBe("idle");
+  expect(connectionOf(app.getState().hostLinks.get(project.host!))?.kind).toBe("connecting");
   expect(app.missingSpaceSessions(project)).toBeUndefined();
   await expect
     .element(screen.getByRole("region", { name: "Restore Reports" }))
@@ -153,7 +155,7 @@ it("waits for the initial status and then checks an idle restored host once", as
   expect(app.getState().hostLinks.has(project.host!)).toBe(false);
   expect(readHost).not.toHaveBeenCalled();
   expect(herdrSpaceIds).not.toHaveBeenCalled();
-  for (const status of listeners) status({ kind: "idle" });
+  for (const status of listeners) status(connectingLink());
   await expect.element(screen.getByRole("region", { name: "Restore Reports" })).toBeVisible();
   expect(readHost).toHaveBeenCalledTimes(1);
   expect(herdrSpaceIds).toHaveBeenCalledTimes(1);

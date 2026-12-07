@@ -52,6 +52,11 @@ export class FakeAgents implements AgentsClient {
   readonly seenCalls: AgentKeyView[] = [];
   capabilityRows: AgentCapabilitiesView[] = [];
 
+  /** Fake terminal streams have no native agent attachment. */
+  gateInput() {
+    return { kind: "allowed" } as const;
+  }
+
   reset(): void {
     this.#rows.clear();
     this.#listeners.clear();

@@ -815,9 +815,10 @@ async fn every_combination_of_dropped_settings_loads_as_the_file_without_them() 
 
 #[test]
 fn a_file_of_a_newer_version_is_still_refused() {
-    let bytes = old_file(19, "{}", "{}");
+    let newer = format::VERSION + 1;
+    let bytes = old_file(newer, "{}", "{}");
     let error = format::from_json_reporting(bytes.as_bytes()).err().unwrap();
-    assert!(error.contains("version 19"), "{error}");
+    assert!(error.contains(&format!("version {newer}")), "{error}");
 }
 
 #[tokio::test]
@@ -1092,7 +1093,7 @@ async fn a_file_without_policy_revisions_loads_at_the_first() {
     store.save(&inventory).await.unwrap();
     let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
     assert!(!text.contains("policyRevision"), "{text}");
-    assert!(text.contains("\"version\": 18"), "{text}");
+    assert!(text.contains("\"version\": 19"), "{text}");
 }
 
 #[tokio::test]
@@ -1108,7 +1109,7 @@ async fn a_damaged_or_newer_file_is_reported_and_kept() {
     let path = dir.0.join("hosts.json");
     for (label, contents) in [
         ("not json", "{ hosts: ".to_owned()),
-        ("newer", r#"{"version": 19, "hosts": []}"#.to_owned()),
+        ("newer", serde_json::json!({"version": format::VERSION + 1, "hosts":[]}).to_string()),
         (
             "highlight set id",
             r#"{"version": 8, "hosts": [{"id": "a", "label": "a", "address": "a", "settings": {"triggers": ["no spaces"]}}]}"#.to_owned(),
@@ -2017,8 +2018,8 @@ async fn a_file_one_version_newer_than_the_build_is_refused_and_left_as_it_is() 
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("hosts.json");
-    let contents = r#"{"version": 19, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "dynamic", "bind": "loopback", "port": 1080, "project": "web-app"}]}]}"#;
-    std::fs::write(&path, contents).unwrap();
+    let contents = serde_json::json!({"version": format::VERSION + 1, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "dynamic", "bind": "loopback", "port": 1080, "project": "web-app"}]}]}).to_string();
+    std::fs::write(&path, &contents).unwrap();
     let result = dir.store().load().await;
     let Err(StoreError::Corrupt(message)) = result else {
         panic!("{result:?}");

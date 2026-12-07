@@ -24,6 +24,7 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import type { SessionInventoryClient } from "@/ipc/inventory.ts";
+import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -41,10 +42,10 @@ afterEach(async () => {
 /** A host link the test drives by hand, so a host can be shown connected or not. */
 class DrivenLinks implements HostLinkClient {
   readonly #watchers = new Set<(link: LinkView) => void>();
-  #now: LinkView = { kind: "idle" };
+  #now: LinkView | undefined;
   subscribe(_id: string, status: (link: LinkView) => void): () => void {
     this.#watchers.add(status);
-    status(this.#now);
+    if (this.#now) status(this.#now);
     return () => this.#watchers.delete(status);
   }
   emit(link: LinkView): void {
@@ -124,7 +125,7 @@ const startRequest = {
 async function hostRow() {
   const links = new DrivenLinks();
   const { app, agents, host } = await setup({ links });
-  links.emit({ kind: "connected" });
+  links.emit(connectedLink());
   const key = await agents.start({ ...startRequest, hostId: host.id });
   const id = key.runtimeId;
   const instance = fakeRuntimeControls.instance(host.id);
@@ -144,7 +145,7 @@ const AGENT_PANE = 70;
 async function agentWithShells(count: number) {
   const links = new DrivenLinks();
   const { app, agents, host } = await setup({ links });
-  links.emit({ kind: "connected" });
+  links.emit(connectedLink());
   const instance = fakeRuntimeControls.instance(host.id);
   const id = "$5";
   const key = { hostId: host.id, instance, runtimeId: id };
@@ -380,7 +381,7 @@ describe("opening an Agents row", () => {
   it("attaches a detached row exactly once on a double click and starts nothing", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = await agents.start({ ...startRequest, hostId: host.id });
     // A host of the test's own: one session, the one the row names.
     const id = key.runtimeId;
@@ -417,7 +418,7 @@ describe("opening an Agents row", () => {
     const links = new DrivenLinks();
     const held = deferredInventory();
     const { app, agents, host } = await setup({ links, inventory: held.client });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = await agents.start({ ...startRequest, hostId: host.id });
     const id = key.runtimeId;
     const instance = fakeRuntimeControls.instance(host.id);
@@ -506,7 +507,7 @@ describe("opening a plain agent's row", () => {
   it("focuses a running saved host's plain agent's pane while another tab is active", async () => {
     const links = new DrivenLinks();
     const { app, host } = await setup({ links, agents: fakeAgents });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     expect(
       app.openPlainAgent({ ...startRequest, hostId: host.id }, "claude-code", host.label).ok,
     ).toBe(true);
@@ -542,7 +543,7 @@ describe("the seen watcher", () => {
   it("marks a result seen once its tab is the visible active tab", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = await agents.start({ ...startRequest, hostId: host.id });
     fakeRuntimeControls.setSessions(host.id, [
       {
@@ -576,7 +577,7 @@ describe("the seen watcher", () => {
   it("marks a second result that arrives during a pending seen, with exactly two calls", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = await agents.start({ ...startRequest, hostId: host.id });
     fakeRuntimeControls.setSessions(host.id, [
       {
@@ -626,7 +627,7 @@ describe("the seen watcher", () => {
   it("does not mark a result seen while its tab is not active", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = await agents.start({ ...startRequest, hostId: host.id });
     fakeRuntimeControls.setSessions(host.id, [
       {
@@ -646,7 +647,7 @@ describe("the seen watcher", () => {
   it("marks a completed and a failed result seen after each attach, once each", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const keyA = await agents.start({ ...startRequest, hostId: host.id });
     const keyB = await agents.start({ ...startRequest, hostId: host.id });
     fakeRuntimeControls.setSessions(host.id, [
@@ -857,7 +858,7 @@ describe("the row menu", () => {
     await userEvent.keyboard("{Escape}");
     await settle();
     // The link drops while the row works: the reason names the host.
-    links.emit({ kind: "reconnecting", attempt: 1, retryAtMs: null });
+    links.emit(reconnectingLink(1, null));
     agents.report(key, { activity: "working" });
     await settle();
     await more.click();

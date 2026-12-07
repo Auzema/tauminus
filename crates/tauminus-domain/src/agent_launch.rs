@@ -110,6 +110,14 @@ impl fmt::Display for AgentCli {
     }
 }
 
+/// An explicit executable path for a custom launch. A POSIX env operand
+/// containing an equals sign would be read as an environment assignment.
+#[must_use]
+pub fn custom_executable(path: &str, family: crate::OsFamily) -> bool {
+    !(family == crate::OsFamily::Posix && path.contains('='))
+        && crate::HostPath::parse(family, path).is_ok_and(|p| p.file_name().is_some())
+}
+
 /// Whether `word` is a path that no shell and no command line splits or
 /// expands: absolute, and only letters, digits and `/ . _ + @ : , -`. There is no
 /// `=`: GNU `env`, which the remote command line runs a program through, reads a

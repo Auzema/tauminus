@@ -99,7 +99,7 @@ fn each_failure_has_the_code_the_view_acts_on() {
         ),
         (TmuxError::CheckFailed("x".into()), ErrorCode::CheckFailed),
         (TmuxError::Unconfirmed, ErrorCode::Unconfirmed),
-        (TmuxError::NotInstalled, ErrorCode::Unsupported),
+        (TmuxError::NotInstalled, ErrorCode::RuntimeMissing),
         (TmuxError::TooOld("3.1".into()), ErrorCode::Unsupported),
         (TmuxError::Refused("x".into()), ErrorCode::ProtocolError),
         (TmuxError::Ended, ErrorCode::NotFound),
@@ -194,6 +194,67 @@ fn what_the_host_proved_after_a_failed_attach_picks_the_code_and_so_the_action()
             "{text} became {code:?}"
         );
     }
+}
+
+#[test]
+fn a_failed_create_keeps_the_class_of_its_connect_failure() {
+    use tauminus_app::ports::ConnectError;
+    let progress = tauminus_app::CreateProgress::default();
+    for (error, class) in [
+        (
+            ConnectError::Timeout {
+                host: "web".into(),
+                port: 22,
+                seconds: 15,
+            },
+            ErrorClassView::Timeout,
+        ),
+        (
+            ConnectError::Proxy("bastion refused the forward".into()),
+            ErrorClassView::ProxyOrJump,
+        ),
+    ] {
+        let failure = create_failure(
+            CommandError::from(TmuxError::Connect(error)),
+            None,
+            &progress,
+        );
+        assert_eq!(failure.code, ErrorCode::ConnectFailed);
+        assert_eq!(failure.class, Some(class));
+        let json = serde_json::to_value(&failure).unwrap();
+        assert!(json["class"].is_string(), "{json}");
+    }
+}
+
+#[test]
+fn an_old_tmux_core_needs_a_runtime_update_not_another_platform() {
+    for error in [
+        TmuxError::TooOld("3.1".into()),
+        TmuxError::Version("3.0a".into()),
+    ] {
+        let failure = CommandError::from(error);
+        assert_eq!(failure.code, ErrorCode::Unsupported);
+        assert_eq!(failure.class, Some(ErrorClassView::RuntimeNeedsUpdate));
+    }
+    // Not installed is no update: it keeps no class.
+    assert_eq!(CommandError::from(TmuxError::NotInstalled).class, None);
+}
+
+#[test]
+fn a_missing_tmux_is_a_runtime_to_install_not_an_unsupported_platform() {
+    let failure = CommandError::from(TmuxError::NotInstalled);
+    assert_eq!(failure.code, ErrorCode::RuntimeMissing);
+    assert_eq!(failure.class, None);
+    // A tmux that ran and whose client then ended is no missing one.
+    assert_eq!(
+        CommandError::from(TmuxError::NotStarted).code,
+        ErrorCode::RuntimeFailed
+    );
+    // A split window is something tabs cannot show, on any platform.
+    assert_eq!(
+        CommandError::from(TmuxError::Split).code,
+        ErrorCode::Unsupported
+    );
 }
 
 #[test]

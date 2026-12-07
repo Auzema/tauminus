@@ -4358,8 +4358,6 @@ dependencies = [
 [[package]]
 name = "russh"
 version = "0.65.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "569d8c45e20c123af2fc5ecb4803fde0a98572449ba4c24ed97741d7b02fedf7"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
@@ -5546,6 +5544,7 @@ dependencies = [
 name = "tauminus-app"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "rand",
  "serde",
  "serde_json",
@@ -5728,6 +5727,7 @@ dependencies = [
 name = "tauminus-pty"
 version = "0.0.0"
 dependencies = [
+ "filedescriptor",
  "nix 0.28.0",
  "portable-pty",
  "tauminus-app",

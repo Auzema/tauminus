@@ -26,6 +26,7 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import type { SessionInventoryClient } from "@/ipc/inventory.ts";
+import { connectedLink } from "@/features/hosts/test-support.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -43,10 +44,10 @@ afterEach(async () => {
 /** A host link the test drives by hand, so a host can be shown connected or not. */
 class DrivenLinks implements HostLinkClient {
   readonly #watchers = new Set<(link: LinkView) => void>();
-  #now: LinkView = { kind: "idle" };
+  #now: LinkView | undefined;
   subscribe(_id: string, status: (link: LinkView) => void): () => void {
     this.#watchers.add(status);
-    status(this.#now);
+    if (this.#now) status(this.#now);
     return () => this.#watchers.delete(status);
   }
   emit(link: LinkView): void {
@@ -148,7 +149,7 @@ const startRequest = {
 async function hostRow() {
   const links = new DrivenLinks();
   const { app, agents, host } = await setup({ links, hostProject: false });
-  links.emit({ kind: "connected" });
+  links.emit(connectedLink());
   const key = await agents.start({ ...startRequest, hostId: host.id });
   const id = key.runtimeId;
   const instance = fakeRuntimeControls.instance(host.id);
@@ -261,7 +262,7 @@ describe("opening a row from the Agents flyout", () => {
   it("focuses the agent's own pane in its open tab, not the sibling that had the focus", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links, hostProject: false });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = {
       hostId: host.id,
       instance: fakeRuntimeControls.instance(host.id),
@@ -357,7 +358,7 @@ describe("opening a row from the Agents flyout", () => {
       inventory: held.client,
       hostProject: false,
     });
-    links.emit({ kind: "connected" });
+    links.emit(connectedLink());
     const key = await agents.start({ ...startRequest, hostId: host.id });
     const id = key.runtimeId;
     const instance = fakeRuntimeControls.instance(host.id);

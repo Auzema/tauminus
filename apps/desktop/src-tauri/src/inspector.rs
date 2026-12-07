@@ -16,6 +16,7 @@ use tauminus_app::{ProjectFiles, project_git::ProjectGit};
 use tauri::{Manager, State, ipc::Channel};
 
 pub(crate) mod pager;
+pub(crate) mod ports;
 
 pub(crate) struct GitState(pub Option<Arc<ProjectGit>>);
 

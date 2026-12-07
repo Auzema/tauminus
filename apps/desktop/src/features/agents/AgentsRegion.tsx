@@ -42,6 +42,7 @@ import type { HostsState } from "@/features/hosts/hosts-store.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { ProjectsSnapshot } from "@/features/hosts/projects-store.ts";
 import type { InventorySnapshot } from "@/features/hosts/inventory-store.ts";
+import { connectionOf } from "@/features/hosts/host-status.ts";
 import { linkIsUp } from "@/features/hosts/inventory-store.ts";
 import type { LinkView } from "@/ipc/host-links.ts";
 import { HerdrAttachDialog } from "@/features/hosts/HerdrAttachDialog.tsx";
@@ -188,20 +189,18 @@ export interface OpenRow {
 
 /** The host link's state as the tree words it; "not connected" for the rest. */
 function linkWord(link: LinkView | undefined): string {
-  switch (link?.kind) {
+  if (link?.kind === "removed") return "saved host removed";
+  const connection = connectionOf(link);
+  switch (connection?.kind) {
     case "connecting":
-      return "connecting";
-    case "syncing":
-      return "reading host state";
+      return connection.syncing ? "reading host state" : "connecting";
     case "reconnecting":
       return "reconnecting";
     case "needsAttention":
     case "unreachable":
-      return link.reason;
+      return connection.reason;
     case "disabled":
       return "disabled";
-    case "removed":
-      return "saved host removed";
     default:
       return "not connected";
   }

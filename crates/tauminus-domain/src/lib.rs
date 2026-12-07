@@ -19,6 +19,7 @@ pub mod git_status;
 mod guard;
 mod history;
 pub mod host_install;
+mod host_status;
 mod hosts;
 pub mod inspector;
 mod keys;
@@ -35,6 +36,7 @@ pub mod project_files;
 pub mod reconnect;
 mod recording;
 mod runtime;
+mod secret_prompt;
 mod secret_ref;
 mod serial;
 mod session;
@@ -56,9 +58,9 @@ mod zmodem;
 
 pub use flow::{FlowControl, FlowSignal, Watermarks};
 pub use forward::{
-    Bind, BindAddress, Destination, Exposure, Forward, ForwardError, ForwardKind, ForwardRule,
-    MAX_FORWARDS, MAX_PROCESS_NAME, PortConflict, PortOwner, ProcessName, SUGGESTED_PORTS,
-    ServiceState, clean_text, suggest_port, suggestion_window,
+    Bind, BindAddress, Destination, Exposure, Forward, ForwardError, ForwardHost, ForwardKind,
+    ForwardRule, MAX_FORWARDS, MAX_PROCESS_NAME, PortConflict, PortOwner, ProcessName,
+    SUGGESTED_PORTS, ServiceState, clean_text, suggest_port, suggestion_window,
 };
 pub use guard::{
     CheckFailure, Decision, DenyReason, Finding, GuardSettings, MAX_LINE, MAX_PATTERNS,
@@ -68,6 +70,11 @@ pub use guard::{
 pub use history::{
     EXCERPT_FROM, ExitFilter, HistoryEntry, HistoryHit, HistoryQuery, HistoryQueryError,
     MAX_COMMAND, MAX_OUTPUT, MAX_RESULTS, Retention, invisible,
+};
+pub use host_status::{
+    Connection as HostConnection, ErrorClass as ConnectionErrorClass, ExitCause, FixAction,
+    Freshness, HostStatus, Known, PaneInput, Process as ProcessState, Runtime as HostRuntime,
+    Survival, offline_and_reconnecting,
 };
 pub use hosts::{
     Exposed, ForwardId, Group, GroupId, Hop, Host, HostId, HostMoveTarget, HostsError, IdentityId,
@@ -99,6 +106,7 @@ pub use runtime::{
     AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,
     herdr_terminal_number,
 };
+pub use secret_prompt::{at_secret_prompt, secret_prompt};
 pub use secret_ref::{SecretCommand, SecretRef, SecretRefError, SecretSlot};
 pub use serial::{
     BAUD_RATES, Parity, SerialError, SerialFlow, SerialPortInfo, SerialSettings, StopBits,
