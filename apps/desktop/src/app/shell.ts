@@ -3013,15 +3013,17 @@ export class AppShell {
    * the key has no open tab.
    */
   showSessionPane(hostId: string, key: SessionKeyView, pane: number | null): boolean {
-    const tab = this.runtimeTabs.openTab(hostId, key);
+    const current = this.runtimeTabs.keyForAgentPane(hostId, key, pane);
+    const tab = this.runtimeTabs.openTab(hostId, current);
     if (!tab) return false;
     this.showTab(tab.id);
     if (pane === null) return true;
-    void this.runtimeTabs.paneFor(hostId, key, pane).then((found) => {
+    void this.runtimeTabs.paneFor(hostId, current, pane).then((found) => {
       // The person may have moved on while a window was shown: the focus
       // moves only while the tab is still the one shown.
-      if (found !== undefined && this.workspace.activeTab?.id === tab.id) {
-        this.workspace.focusPane(found);
+      if (this.workspace.activeTab?.id === tab.id) {
+        if (found !== undefined) this.workspace.focusPane(found);
+        else this.toast("The agent's pane could not be found in the open session");
       }
     });
     return true;
@@ -3036,22 +3038,18 @@ export class AppShell {
   }
 
   /**
-   * Shows the open tab of a plain agent whose pane carries `key` and focuses
-   * that pane, whichever pane of the tab had focus. False when no live pane
-   * carries the key. O(p).
+   * Finds the open tab and live pane carrying a plain agent's key. O(p).
    */
-  showPlainAgentPane(key: AgentKeyView): boolean {
+  plainAgentPane(key: AgentKeyView): { tab: Tab; pane: PaneId } | undefined {
     const id = agentKeyId(key);
     for (const tab of this.workspace.getSnapshot().tabs) {
       for (const pane of paneIds(tab.root)) {
         const plain = this.#livePlainAgentKey(pane);
         if (!plain || agentKeyId(plain) !== id) continue;
-        this.showTab(tab.id);
-        this.workspace.focusPane(pane);
-        return true;
+        return { tab, pane };
       }
     }
-    return false;
+    return undefined;
   }
 
   showTabFromPalette(tabId: string): void {
@@ -4160,7 +4158,9 @@ export class AppShell {
       checking = true;
       try {
         followTerminals();
-        const text = shownKey();
+        const visible =
+          !this.start.getSnapshot().open && !(typeof document !== "undefined" && document.hidden);
+        const text = visible ? shownKey() : undefined;
         // A different session became the shown one: retry blocked results, and
         // drop the memory-only unread override for the session now shown.
         if (text !== this.#watchShownKey) {
@@ -4171,7 +4171,6 @@ export class AppShell {
             if (row) agents.clearUnread(row.key);
           }
         }
-        if (typeof document !== "undefined" && document.hidden) return;
         if (text === undefined) return;
         for (const row of agents.backendRows()) {
           if (!row.unseen || (row.result !== "completed" && row.result !== "failed")) continue;
@@ -4205,10 +4204,10 @@ export class AppShell {
       }
     };
     const onVisibility = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
       this.#seenBlocked.clear();
       check();
     };
+    const unsubStart = this.start.subscribe(check);
     const unsubStore = agents.subscribe(check);
     const unsubWorkspace = this.workspace.subscribe(check);
     const unsubShell = this.subscribe(check);
@@ -4217,6 +4216,7 @@ export class AppShell {
       document.addEventListener("visibilitychange", onVisibility);
     }
     this.#stopSeenWatch = () => {
+      unsubStart();
       unsubStore();
       unsubWorkspace();
       unsubShell();

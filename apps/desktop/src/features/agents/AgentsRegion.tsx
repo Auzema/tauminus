@@ -48,13 +48,14 @@ import type { SessionInventoryView } from "@/ipc/inventory.ts";
 import type { LinkView } from "@/ipc/host-links.ts";
 import { HerdrAttachDialog } from "@/features/hosts/HerdrAttachDialog.tsx";
 import { type SessionRef, sessionAttachReason } from "@/features/hosts/session-rows.ts";
-import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
+import { HOME_PROJECT, type Placement } from "@/features/workspace/workspace.ts";
 
 import {
   cliName,
   inputKindText,
   type ListedAgent,
   type StatusWord,
+  statusLabel,
   statusWord,
 } from "./agents-list.ts";
 import { AGENTS_DEFAULT, type AgentsStore } from "./agents-store.ts";
@@ -130,6 +131,15 @@ function rowProject(projects: ProjectsSnapshot, row: AgentRowView, session?: Inv
   return projects.projects.find((project) => project.id === id && project.host === row.key.hostId);
 }
 
+function agentPlacement(
+  projects: ProjectsSnapshot,
+  row: AgentRowView,
+  session?: InventorySession,
+): Placement {
+  const project = rowProject(projects, row, session);
+  return { host: project?.host ?? null, project: project?.id ?? HOME_PROJECT, kind: "agent" };
+}
+
 interface Labels {
   readonly host: (hostId: string | null) => string;
   readonly project: (row: AgentRowView, session?: InventorySession) => string | undefined;
@@ -137,7 +147,7 @@ interface Labels {
 }
 
 /** The names around a row, read from the shell's store snapshots. */
-function labelsOf(
+export function labelsOf(
   hosts: HostsState,
   projects: ProjectsSnapshot,
   inventory: InventorySnapshot | undefined,
@@ -169,10 +179,9 @@ const STATUS_ICON: Record<StatusWord, (props: { className?: string }) => React.J
 };
 
 function StatusIcon({ row }: { row: ListedAgent }) {
-  const kind =
-    !row.cancelling && row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
   const word = statusWord(row);
-  const label = `${kind === null ? word : `${word}: ${kind}`}${row.stale ? " (last known)" : ""}`;
+  const status = statusLabel(row);
+  const label = `${status}${row.stale ? " (last known)" : ""}`;
   const Icon = STATUS_ICON[word];
   const colour =
     word === "Needs input"
@@ -181,8 +190,8 @@ function StatusIcon({ row }: { row: ListedAgent }) {
         ? "text-danger"
         : "text-muted";
   return (
-    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
     <span
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- the span names an inline SVG
       role="img"
       aria-label={label}
       data-tip={label}
@@ -193,7 +202,7 @@ function StatusIcon({ row }: { row: ListedAgent }) {
         aria-hidden="true"
         className={row.cancelling ? "text-muted" : "hidden text-muted any-pointer-coarse:inline"}
       >
-        {word}
+        {row.result !== null && row.activity !== "idle" ? status : word}
       </span>
     </span>
   );
@@ -272,7 +281,10 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
       dismiss();
       return;
     }
-    if (shell.showPlainAgentPane(row.key)) {
+    const plain = shell.plainAgentPane(row.key);
+    if (plain) {
+      shell.showTab(plain.tab.id);
+      shell.workspace.focusPane(plain.pane);
       dismiss();
       return;
     }
@@ -333,7 +345,6 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
         shell.toast(reason);
         return;
       }
-      const project = rowProject(shell.projects.getSnapshot(), row, found)?.id ?? HOME_PROJECT;
       // A Herdr attach keeps its confirm dialog (ADR 0044).
       if (ref.runtime === "herdr") {
         setHerdr({ session: ref, row });
@@ -341,11 +352,12 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
       }
       // The agent's pane takes the focus once the session attaches.
       shell.runtimeTabs.landOn(hostId, key, row.pane);
-      const result = shell.attachRuntimeSession(hostId, key, ref.witness ?? 0, {
-        host: hostId,
-        project,
-        kind: "agent",
-      });
+      const result = shell.attachRuntimeSession(
+        hostId,
+        key,
+        ref.witness ?? 0,
+        agentPlacement(shell.projects.getSnapshot(), row, found),
+      );
       if (result.ok) dismiss();
       else shell.runtimeTabs.landOn(hostId, key, null);
     } catch (error) {
@@ -370,16 +382,11 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
           herdr.session.host,
           { instance: herdr.session.instance, runtimeId: herdr.session.id },
           herdr.session.witness ?? 0,
-          {
-            host: herdr.session.host,
-            project:
-              rowProject(
-                shell.projects.getSnapshot(),
-                herdr.row,
-                listedSession(shell.inventory?.getSnapshot(), herdr.row),
-              )?.id ?? HOME_PROJECT,
-            kind: "agent",
-          },
+          agentPlacement(
+            shell.projects.getSnapshot(),
+            herdr.row,
+            listedSession(shell.inventory?.getSnapshot(), herdr.row),
+          ),
           {
             session: herdr.session.name,
             ...(herdr.session.space === undefined ? {} : { space: herdr.session.space }),
@@ -418,25 +425,17 @@ function AgentRow({
   const listed = labels.session(row);
   const project = labels.project(row, listed);
   const place = project === undefined ? host : `${project} on ${host}`;
-  const session = listed?.name ?? row.key.runtimeId;
-  const when = relativeTime(row.changedMs, now);
+  const when = relativeTime(row.confirmedMs, now);
   const cli = cliName(row.cli);
   const kind =
     !row.cancelling && row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
   const id = agentKeyId(row.key);
   const isOpening = opening === id;
-  const target: OpenRow = { row, session, place };
-  const activate = () => open(target);
 
   // The accessible name (9.2): the session, its CLI, its place and host, the
   // status word, and whether it is unseen and last known.
-  const word = statusWord(row);
   const hostId = row.key.hostId;
   const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
-  const nameParts = [session, `${cli}, ${place}`, kind === null ? word : `${word}: ${kind}`];
-  if (row.unseen) nameParts.push("Not opened yet");
-  if (row.stale) nameParts.push("Last known");
-  const accessible = nameParts.join(". ");
   const subscribeTabs = useCallback(
     (listener: () => void) => {
       const offWorkspace = shell.workspace.subscribe(listener);
@@ -450,9 +449,22 @@ function AgentRow({
     },
     [shell],
   );
-  const tabId = useSyncExternalStore(subscribeTabs, () =>
-    hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id,
+  const tabId = useSyncExternalStore(
+    subscribeTabs,
+    () =>
+      (hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id) ??
+      shell.plainAgentPane(row.key)?.tab.id,
   );
+  const tabName = useSyncExternalStore(
+    shell.tabNames.subscribe,
+    () => tabId && shell.tabNames.nameOf(tabId),
+  );
+  const session = listed?.name ?? (tabName || row.key.runtimeId);
+  const activate = () => open({ row, session, place });
+  const nameParts = [session, `${cli}, ${place}`, statusLabel(row)];
+  if (row.unseen) nameParts.push("Not opened yet");
+  if (row.stale) nameParts.push("Last known");
+  const accessible = nameParts.join(". ");
 
   const finished = row.result === "completed" || row.result === "failed";
   const link = useSyncExternalStore(shell.subscribe, () =>
@@ -461,9 +473,13 @@ function AgentRow({
   const cancelReason = row.cancelling
     ? "Waiting for confirmation from the agent"
     : row.activity === "starting" || row.activity === "working" || row.activity === "needsInput"
-      ? row.stale || !linkIsUp(link)
-        ? `${host} is not connected`
-        : undefined
+      ? row.cli === "custom" || row.cli === null
+        ? "This agent has no known cancel key"
+        : row.stale || (hostId !== null && !linkIsUp(link))
+          ? `${host} is not connected`
+          : row.key.runtimeId === "pty"
+            ? "Cancel task requires a verified tmux agent pane"
+            : undefined
       : "Nothing to cancel";
 
   const entries: MenuEntry[] = [
@@ -482,11 +498,7 @@ function AgentRow({
       ? {
           label: "Session info",
           icon: <Info />,
-          run: () => {
-            const infoTabId =
-              hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id;
-            if (infoTabId !== undefined) shell.showSessionInfo(infoTabId);
-          },
+          run: () => shell.showSessionInfo(tabId),
         }
       : { label: "Session info", icon: <Info />, reason: "Open the session first" },
     "sep",

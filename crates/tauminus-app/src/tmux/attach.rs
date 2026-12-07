@@ -347,7 +347,7 @@ impl TmuxSessions {
                     )
                     .await
                 {
-                    Ok((identity, _)) => identity,
+                    Ok((identity, ..)) => identity,
                     // The reply was lost or cannot be read: the session may
                     // exist. Ask again; what cannot be settled stays the error.
                     Err(

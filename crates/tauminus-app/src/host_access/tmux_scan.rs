@@ -478,7 +478,7 @@ impl SshHosts {
         shell: Option<&(String, Vec<String>)>,
         sent: &Arc<AtomicBool>,
         admission: Option<&AdmissionFence>,
-    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>), TmuxError> {
+    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>, u32), TmuxError> {
         check_create_request(token, folder)?;
         if let Some(launch) = launch {
             check_launch(launch)?;
@@ -508,8 +508,15 @@ impl SshHosts {
                 command.to_owned(),
             ]);
         }
-        let command =
-            created_tmux_command(args.iter().map(String::as_str)).map_err(|e| exec_failure(&e))?;
+        let command = tmux_command(
+            if launch.is_some() {
+                Wire::AgentStarting
+            } else {
+                Wire::Starting
+            },
+            args.iter().map(String::as_str),
+        )
+        .map_err(|e| exec_failure(&e))?;
         let output = self
             .exec_tmux_acting(host, connection, &command, sent, admission)
             .await?;
@@ -517,6 +524,11 @@ impl SshHosts {
         if output.truncated {
             return Err(unreadable());
         }
+        let (text, host_ms) = if launch.is_some() {
+            agent_create_stamp(text)
+        } else {
+            (text, 0)
+        };
         let made = if launch.is_some() {
             read_created_with_pane(name, output.code, text)
                 .map(|(instance, id, created, pane)| (instance, id, created, Some(pane)))
@@ -531,6 +543,11 @@ impl SshHosts {
                     created_seconds,
                 },
                 pane,
+                if host_ms / 1000 == created_seconds {
+                    u32::try_from(host_ms % 1000).unwrap_or(0)
+                } else {
+                    0
+                },
             )),
             Err(CreateError::Duplicate) => Err(TmuxError::NameTaken(name.as_str().to_owned())),
             Err(CreateError::Refused) => {
@@ -982,18 +999,8 @@ impl SshHosts {
                 Some(fence),
             )
             .await;
-        // `named`: the pane and process the reply that made the session gave.
-        // A session found by its token has none, and its pane is read.
         let (identity, named, created_millis) = match created {
-            Ok((identity, named)) => {
-                // Observe the create reply before waiting for the pane's tag and liveness.
-                let millis = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .filter(|at| at.as_secs() == identity.created_seconds)
-                    .map_or(0, |at| at.subsec_millis());
-                (identity, named, millis)
-            }
+            Ok(made) => made,
             // Nothing was sent before the request reached the channel, so
             // there is nothing to look for: a refusal or a failed version
             // check stands.
@@ -2401,6 +2408,8 @@ pub(super) enum Wire {
     /// `-L default`: creates the socket directory, for the one command that
     /// may start a server.
     Starting,
+    /// Observe the create on the host before its SSH reply travels to the desktop.
+    AgentStarting,
     /// A client that draws on the channel's PTY: the user's locale stays.
     Client,
 }
@@ -2521,6 +2530,7 @@ awk '/^#status [0-9]+$/ {{ done=1; status=$2; exit }} NF {{ print }} END {{ exit
             r#"uid=$(id -u) || exit 125; {GUARD} T=$(tty) || exit 125; n=$#; while [ $n -gt 0 ]; do a=$1; shift; case $a in *@TTY@*) a=${{a%%@TTY@*}}$T${{a#*@TTY@}};; esac; set -- "$@" "$a"; n=$((n-1)); done; exec tmux -S "$d/default" "$@" 2>&1"#
         ),
         Wire::Starting => r#"exec tmux -L default "$@" 2>&1"#.to_owned(),
+        Wire::AgentStarting => r#"tmux -L default "$@" 2>&1 || exit $?; stamp=$(date +%s%3N 2>/dev/null) || stamp=; printf 'T %s\n' "$stamp""#.to_owned(),
     };
     let mut words = vec!["sh".to_owned(), "-c".to_owned(), script, "sh".to_owned()];
     words.extend(args.into_iter().map(str::to_owned));
@@ -2549,6 +2559,19 @@ fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<S
     tmux_command(Wire::Listing, args)
 }
 
+/// Hosts without fractional `date` support retain the tmux creation second and sequence.
+fn agent_create_stamp(reply: &str) -> (&str, u64) {
+    let Some((line, stamp)) = reply.rsplit_once("\nT ") else {
+        return (reply, 0);
+    };
+    let millis = stamp
+        .strip_suffix('\n')
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    (&reply[..=line.len()], millis)
+}
+
+#[cfg(test)]
 fn created_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
     tmux_command(Wire::Starting, args)
 }
@@ -2800,6 +2823,36 @@ fn invalid_listing() -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_creation_is_timed_on_the_host_before_the_reply_travels() {
+        let reply = "P 14 2 $5 1700000000 %7 40\n";
+        assert_eq!(
+            agent_create_stamp(&format!("{reply}T 1700000000100\n")),
+            (reply, 1_700_000_000_100)
+        );
+        assert_eq!(
+            agent_create_stamp(&format!("{reply}T 1700000000%3N\n")),
+            (reply, 0)
+        );
+        assert_eq!(agent_create_stamp(reply), (reply, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_create_carries_the_hosts_clock_across_a_delayed_reply() {
+        let request = tmux_request(Wire::AgentStarting, ["new-session"]);
+        let script = &request.argv[2];
+        let reply = std::process::Command::new("sh")
+            .args(["-c", &format!(
+                "tmux() {{ printf 'P 14 2 $5 1700000000 %s 40\\n' '%7'; }}; date() {{ echo 1700000000100; }}; {script}"
+            )])
+            .output().unwrap();
+        assert!(reply.status.success());
+        // The desktop can receive this at .900. A plain agent opened at .500 is newer.
+        let (_, millis) = agent_create_stamp(std::str::from_utf8(&reply.stdout).unwrap());
+        assert!(millis == 1_700_000_000_100 && millis < 1_700_000_000_500);
+    }
 
     fn reply(text: &str, code: Option<i32>) -> ExecOutput {
         ExecOutput {

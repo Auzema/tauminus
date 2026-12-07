@@ -1087,6 +1087,8 @@ export type AgentRowView = {
 	stale: boolean,
 	/**  When the status last changed, on the host's clock. */
 	changedMs: number | null,
+	/**  When the host last confirmed the status, including a repeated report. */
+	confirmedMs: number | null,
 	attached: boolean,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,

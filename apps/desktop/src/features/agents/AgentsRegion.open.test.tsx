@@ -28,6 +28,7 @@ import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.t
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { workspaceSpecOf } from "@/features/workspace/persist.ts";
 
 import { AgentsStore } from "./agents-store.ts";
 
@@ -141,7 +142,7 @@ async function hostRow() {
 }
 
 /** The tmux pane the agent runs in, in the agent's own window. */
-const AGENT_PANE = 70;
+const AGENT_PANE = 7000;
 
 /**
  * A connected saved host whose agent session has `count` windows: the agent
@@ -220,7 +221,9 @@ async function plainAgentRunning(app: AppShell, tabId: string): Promise<PaneId> 
 async function clickRowOwnPane(app: AppShell, tabId: string): Promise<void> {
   const attach = vi.spyOn(app, "attachRuntimeSession");
   const starts = fakeAgents.starts.length;
-  await rowButton(/^pty/).click();
+  await region()
+    .getByRole("button", { name: `${app.tabNames.nameOf(tabId)}.`, exact: false })
+    .click();
   await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
   const pane = plainPane(app, tabId);
   expect(pane).toBeDefined();
@@ -279,6 +282,13 @@ describe("opening an Agents row", () => {
     await show(app);
     const row = rowButton(/^work.*Ops on dev/);
     await expect.element(row).toBeVisible();
+    app.setPaletteOpen(true);
+    const search = page.getByRole("combobox");
+    await search.fill("codex");
+    await expect.element(page.getByRole("option", { name: /work/i })).toBeVisible();
+    await search.fill("Ops");
+    await expect.element(page.getByRole("option", { name: /work/i })).toBeVisible();
+    app.setPaletteOpen(false);
     await row.click();
     await waitFor(() => expect(app.workspace.activeTab?.project).toBe(added.id));
   });
@@ -295,6 +305,11 @@ describe("opening an Agents row", () => {
     const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
     await waitFor(() => expect(sessionTab()).toBeDefined());
     const sessionTabId = sessionTab()!.id;
+    const saved = workspaceSpecOf(
+      app.workspace.getSnapshot(),
+      (pane) => app.workspace.terminal(pane)?.spec,
+    );
+    await expect(fakeWorkspace().save(saved)).resolves.toBeUndefined();
     // Another tab becomes the active one.
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
@@ -377,6 +392,17 @@ describe("opening an Agents row", () => {
     await waitFor(() =>
       expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, agentWindow)),
     );
+  });
+
+  it("finds the launch pane beyond the first 256 tmux windows", async () => {
+    const { app, agentWindow } = await agentWithShells(258);
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => {
+      const pane = paneOfWindow(app, agentWindow);
+      expect(pane).toBeDefined();
+      expect(app.workspace.activeTab?.focused).toBe(pane);
+    });
   });
 
   it("focuses the agent's pane from the Open item of the row menu", async () => {
@@ -531,6 +557,7 @@ describe("opening a plain agent's row", () => {
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
     const pane = await plainAgentRunning(app, agentTab);
+    app.workspace.renameTab(agentTab, "Review compiler");
     const spec = app.workspace.terminal(pane)?.spec;
     if (spec?.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
     // The person moves to another tab while the agent keeps running.
@@ -541,6 +568,9 @@ describe("opening a plain agent's row", () => {
     fakeAgents.report(spec.key, { activity: "idle", result: "completed", unseen: true });
     expect(fakeAgents.seenCalls).toEqual([]);
     await clickRowOwnPane(app, agentTab);
+    await region().getByRole("button", { name: "Actions for Review compiler" }).click();
+    await page.getByRole("menuitem", { name: "Session info" }).click();
+    expect(app.getState().sessionInfo).toBe(agentTab);
     await settle();
     expect(fakeAgents.seenCalls).toEqual([spec.key]);
     expect(
@@ -594,6 +624,17 @@ describe("opening a plain agent's row", () => {
 });
 
 describe("the seen watcher", () => {
+  it("keeps the result unread behind Start until its terminal is shown", async () => {
+    const { app, agents, host, key } = await hostRow();
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    app.openStart();
+    agents.report(key, { activity: "idle", result: "failed", unseen: true });
+    expect(agents.seenCalls).toHaveLength(0);
+    app.closeStart();
+    await waitFor(() => expect(agents.seenCalls).toEqual([key]));
+  });
   it("marks a result seen once its tab is the visible active tab", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });

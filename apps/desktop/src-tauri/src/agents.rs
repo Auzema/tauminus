@@ -1362,6 +1362,8 @@ pub(crate) struct AgentRowView {
     pub(crate) stale: bool,
     /// When the status last changed, on the host's clock.
     pub(crate) changed_ms: f64,
+    /// When the host last confirmed the status, including a repeated report.
+    pub(crate) confirmed_ms: f64,
     pub(crate) attached: bool,
     /// A Completed or Failed result this device has not shown.
     pub(crate) unseen: bool,
@@ -1386,7 +1388,8 @@ impl From<&AgentRow> for AgentRowView {
             clippy::cast_precision_loss,
             reason = "Unix milliseconds fit JavaScript Date's numeric representation"
         )]
-        let changed_ms = state.changed_at().0 as f64;
+        let (changed_ms, confirmed_ms) =
+            (state.changed_at().0 as f64, state.confirmed_at().0 as f64);
         Self {
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1419,6 +1422,7 @@ impl From<&AgentRow> for AgentRowView {
             }),
             stale: state.is_stale(),
             changed_ms,
+            confirmed_ms,
             attached: row.attached.is_some(),
             unseen: row.unseen,
             cancel_report: row.cancel_report,

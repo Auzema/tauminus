@@ -98,6 +98,17 @@ export function statusWord(row: Status): StatusWord {
   return ACTIVITY_WORD[row.activity];
 }
 
+/** The exact activity and last result for the row's tooltip and accessible name. */
+export function statusLabel(row: ListedAgent): string {
+  const word = statusWord(row);
+  if (row.cancelling) return word;
+  const input = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+  const activity = input === null ? word : `${word}: ${input}`;
+  return row.activity !== "idle" && row.result !== null
+    ? `${activity}, last result ${IDLE_WORD[row.result]}`
+    : activity;
+}
+
 const INPUT_KIND_TEXT: Record<NonNullable<AgentRowView["inputKind"]>, string> = {
   permission: "permission",
   question: "question",

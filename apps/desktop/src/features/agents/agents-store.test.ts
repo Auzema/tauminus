@@ -57,6 +57,7 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     source: "hook",
     stale: false,
     changedMs: 1,
+    confirmedMs: 1,
     attached: false,
     unseen: false,
     cancelReport: 0,
@@ -80,13 +81,13 @@ describe("AgentsStore", () => {
     const id = agentKeyId(key);
     let delivered!: () => void;
     const deliver = client.cancel.bind(client);
-    const send = vi.spyOn(client, "cancel").mockImplementation(async (key) => {
-      await deliver(key);
+    const send = vi.spyOn(client, "cancel").mockImplementation(async (target) => {
+      await deliver(target);
       await new Promise<void>((resolve) => {
         delivered = resolve;
       });
     });
-    const error = vi.fn();
+    const error = vi.fn<(reason: string) => void>();
     const pending = desktop.cancel(key, error);
     await desktop.cancel(key, error);
     client.attach(key);
@@ -108,6 +109,33 @@ describe("AgentsStore", () => {
     phone.dispose();
   });
 
+  it("reports a late send failure without ending a newer cancel", async () => {
+    const client = new FakeAgents();
+    const store = new AgentsStore(client);
+    store.start();
+    const { key } = session("$1", 1);
+    client.restore(key, "codex");
+    client.report(key, { activity: "working" });
+    let failSend!: (error: Error) => void;
+    const first = new Promise<void>((_resolve, reject) => {
+      failSend = reject;
+    });
+    vi.spyOn(client, "cancel").mockReturnValueOnce(first);
+    const error = vi.fn<(reason: string) => void>();
+    try {
+      const pending = store.cancel(key, error);
+      client.report(key, { activity: "needsInput", inputKind: "permission" });
+      expect(store.isCancelling(agentKeyId(key))).toBe(false);
+      await store.cancel(key, error);
+      failSend(new Error("No key was sent"));
+      await pending;
+      expect(error).toHaveBeenCalledExactlyOnceWith("No key was sent");
+      expect(store.isCancelling(agentKeyId(key))).toBe(true);
+    } finally {
+      store.dispose();
+    }
+  });
+
   it("explains a cancel timeout and restores the evidenced status", async () => {
     vi.useFakeTimers();
     const client = new FakeAgents();
@@ -117,7 +145,7 @@ describe("AgentsStore", () => {
       const { key } = session("$1", 1);
       client.restore(key, "claude-code");
       client.report(key, { activity: "needsInput", inputKind: "permission" });
-      const reason = vi.fn();
+      const reason = vi.fn<(message: string) => void>();
       await store.cancel(key, reason);
       vi.advanceTimersByTime(9_999);
       expect(store.isCancelling(agentKeyId(key))).toBe(true);
@@ -288,6 +316,7 @@ describe("AgentsStore", () => {
       source: null,
       stale: false,
       changedMs: 1,
+      confirmedMs: 1,
       attached: false,
       unseen: false,
       cancelReport: 0,

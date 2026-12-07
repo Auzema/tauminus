@@ -283,9 +283,11 @@ export class AgentsStore {
     try {
       await this.#client.cancel(key);
     } catch (error) {
-      if (this.#cancels.get(id)?.timer !== timer) return;
-      this.#endCancel(id);
-      this.#rebuild();
+      if (this.#disposed) return;
+      if (this.#cancels.get(id)?.timer === timer) {
+        this.#endCancel(id);
+        this.#rebuild();
+      }
       onError(messageOf(error));
     }
   }

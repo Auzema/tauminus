@@ -302,6 +302,24 @@ export class RuntimeTabs {
     return this.#tabOfRecord(record);
   }
 
+  keyForAgentPane(hostId: string, key: SessionKeyView, pane: number | null): SessionKeyView {
+    const own = this.#byKey.get(keyText(hostId, key));
+    if (pane == null || own?.path === "pty" || own?.windows.some((window) => window.pane === pane))
+      return key;
+    // A tmux pane keeps its id on its server when moved to another session.
+    return (
+      [...this.#byKey.values()].find(
+        (record) =>
+          record.hostId === hostId &&
+          record.key.instance === key.instance &&
+          !record.ended &&
+          !record.detached &&
+          this.#holdsClient(record) &&
+          record.windows.some((window) => window.pane === pane),
+      )?.key ?? key
+    );
+  }
+
   /** The tab that holds a pane of `record`. O(P). */
   #tabOfRecord(record: Record): Tab | undefined {
     const panes = new Set([record.primary, ...record.shown.values()]);
@@ -336,12 +354,32 @@ export class RuntimeTabs {
   async #reveal(record: Record, pane: number): Promise<PaneId | undefined> {
     if (record.path === "pty") return record.primary;
     if (record.path !== "control") return undefined;
-    const view = record.windows.find((w) => w.pane === pane);
+    let view = record.windows.find((w) => w.pane === pane);
+    const tab = this.#tabOfRecord(record);
+    if (!tab) return undefined;
+    if (!view && record.total > record.windows.length) {
+      const client = clientKey(record);
+      const selection = record.selection;
+      const wasActive = this.#host.workspace.activeTab?.id === tab.id;
+      const pageSize = 100;
+      for (let offset = 0; offset < record.total; offset += pageSize) {
+        // oxlint-disable-next-line no-await-in-loop -- stop at the first page containing the pane
+        const page = await this.windowsPage(tab.id, "", offset, pageSize, client).catch(
+          () => undefined,
+        );
+        if (
+          !page ||
+          record.selection !== selection ||
+          (wasActive && this.#host.workspace.activeTab?.id !== tab.id)
+        )
+          return undefined;
+        view = page.windows.find((window) => window.pane === pane);
+        if (view || offset + pageSize >= page.matched) break;
+      }
+    }
     if (!view) return undefined;
     const shown = record.shown.get(view.window);
     if (shown !== undefined) return shown;
-    const tab = this.#tabOfRecord(record);
-    if (!tab) return undefined;
     const result = await this.showWindow(tab.id, { window: view.window }).catch(
       () => "unavailable" as const,
     );

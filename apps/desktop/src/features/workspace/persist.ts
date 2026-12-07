@@ -17,7 +17,7 @@ import type {
 } from "@/ipc/index.ts";
 
 import type { LayoutNode, PaneId, Template } from "./layout.ts";
-import type { WorkspaceSnapshot } from "./workspace.ts";
+import { HOME_PROJECT, type WorkspaceSnapshot } from "./workspace.ts";
 
 /** How a pane was launched, as the backend keeps it. O(1). */
 export function launchOf(spec: SessionSpec | undefined, detached = false): PaneLaunchSpec {
@@ -122,7 +122,8 @@ export function workspaceSpecOf(
         // Only a name the user gave is kept. A tab without one is named by
         // what runs in it, which for a typed-in connection is its endpoint.
         title: tab.name ?? "",
-        hostId: tab.host,
+        // Home is local in a saved workspace, even when its live pane reaches a saved host.
+        hostId: tab.project === HOME_PROJECT ? null : tab.host,
         projectId: tab.project,
         kind: tab.kind,
         folder: tab.folder ?? null,

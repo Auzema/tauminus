@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { formatEndpoint } from "@/features/ssh/destination.ts";
+import { labelsOf, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { cliName } from "@/features/agents/agents-list.ts";
+import { agentKeyId } from "@/ipc/agents.ts";
 import { snippetTitle } from "@/features/snippets/snippets-store.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import type { HostView, ProjectView, SnippetView } from "@/ipc/index.ts";
@@ -17,6 +20,7 @@ export function paletteCommands(
   projects: readonly ProjectView[],
   names: ReadonlyMap<string, string>,
   snippets: readonly SnippetView[],
+  openAgent?: (target: OpenRow) => void,
 ): Command[] {
   const hostNames = new Map(hosts.map((host) => [host.id, host.label]));
   const projectsById = new Map(projects.map((project) => [project.id, project]));
@@ -53,10 +57,37 @@ export function paletteCommands(
   });
   if (scope === "projects") return [...openTabs, ...savedProjects];
 
+  const labels = labelsOf(
+    shell.hosts.getSnapshot(),
+    shell.projects.getSnapshot(),
+    shell.inventory?.getSnapshot(),
+  );
+  const listedAgents = new Set<string>();
+  const agents = openAgent
+    ? (shell.agentSessions?.getSnapshot().rows ?? []).map((row): Command => {
+        const id = agentKeyId(row.key);
+        listedAgents.add(id);
+        const listed = labels.session(row);
+        const plain = shell.plainAgentPane(row.key);
+        const session = listed?.name ?? (plain && names.get(plain.tab.id)) ?? row.key.runtimeId;
+        const project = labels.project(row, listed);
+        const host = labels.host(row.key.hostId);
+        const place = project ? `${project} on ${host}` : host;
+        return {
+          id: `nav.agent.${id}`,
+          group: "Project & sessions",
+          label: session,
+          target: place,
+          keywords: ["agent", "session", cliName(row.cli), row.cli ?? "", session],
+          run: () => openAgent({ row, session, place }),
+        };
+      })
+    : [];
   return [
     ...shell.commands.list().filter(({ id }) => id !== "palette.open"),
     ...openTabs,
     ...savedProjects,
+    ...agents,
     ...(shell.preflight
       ? [
           { host: null, label: "This computer" },
@@ -88,7 +119,17 @@ export function paletteCommands(
     // Attach the scanned runtime identity in its project when one was confirmed.
     ...hosts.flatMap((host) =>
       (shell.inventory?.state(host.id).view?.sessions ?? [])
-        .filter((session) => session.runtime === "tmux")
+        .filter(
+          (session) =>
+            session.runtime === "tmux" &&
+            !listedAgents.has(
+              agentKeyId({
+                hostId: host.id,
+                instance: session.instance,
+                runtimeId: session.id,
+              }),
+            ),
+        )
         .map((session): Command => ({
           id: `runtime.attach.${host.id}.${session.id}`,
           group: "Project & sessions",

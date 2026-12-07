@@ -206,13 +206,6 @@ pub struct HelperHosts {
     pub id: HostId,
 }
 
-impl HelperHosts {
-    /// Connects another app instance to this same host.
-    pub fn connector(&self) -> Arc<dyn SshConnector> {
-        Arc::new(Connector(Arc::clone(&self.host)))
-    }
-}
-
 struct NoPrompts;
 
 impl Prompter for NoPrompts {

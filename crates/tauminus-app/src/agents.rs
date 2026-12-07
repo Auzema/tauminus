@@ -564,7 +564,10 @@ impl Record {
             self.report_after_cancel = false;
             self.cancel_report = self.cancel_report.wrapping_add(1);
         }
-        let changed = confirmed || state.shows_differently(&self.state);
+        // The list shows relative time. At most one repeated-status update per host second.
+        let changed = confirmed
+            || state.confirmed_at().0 / 1000 != self.state.confirmed_at().0 / 1000
+            || state.shows_differently(&self.state);
         self.state = state;
         changed
     }

@@ -140,6 +140,7 @@ export class FakeAgents implements AgentsClient {
     this.#change(key, {
       stale: false,
       changedMs: this.now,
+      confirmedMs: this.now,
       cancelReport:
         this.#row(key).cancelReport + Number(this.#awaitingReport.delete(agentKeyId(key))),
       ...patch,
@@ -243,6 +244,7 @@ export class FakeAgents implements AgentsClient {
       source: null,
       stale: false,
       changedMs: this.now,
+      confirmedMs: this.now,
       attached: plain,
       unseen: false,
       cancelReport: 0,

@@ -3318,7 +3318,7 @@ pub struct AgentStarted {
     /// (`#{session_created}` of tmux), `0` when it could not be had: what the
     /// record's start order is timed by.
     pub witness: u64,
-    /// Milliseconds within the witnessed creation second, observed at the create reply.
+    /// Milliseconds observed on the creating host before returning the tmux reply.
     /// Zero when only the server's creation second is known.
     pub created_millis: u32,
 }

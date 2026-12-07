@@ -247,6 +247,10 @@ describe("AgentsRegion", () => {
         .toContain("now");
       await vi.advanceTimersByTimeAsync(60_000);
       await expect.poll(() => region().getByRole("listitem").element().textContent).toContain("1m");
+      agents.report(a, { activity: "working", confirmedMs: Date.now() });
+      await expect
+        .poll(() => region().getByRole("listitem").element().textContent)
+        .toContain("now");
     } finally {
       vi.useRealTimers();
     }

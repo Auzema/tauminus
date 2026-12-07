@@ -163,6 +163,7 @@ mod sessions {
                     "source": "hook",
                     "stale": true,
                     "changedMs": 1_700_000_000_500.0,
+                    "confirmedMs": 1_700_000_000_500.0,
                     "attached": false,
                     "unseen": false,
                     "cancelReport": 0,
@@ -1166,15 +1167,16 @@ mod runtime {
             "MISMATCH",
             &format!("A 32 {token}\nC 5 codex\nP %7 35 {token}40 40\n"),
         );
-        let (app, _scratch, tmux, _) = app_with("detached-rescan", |builder| {
-            builder.manage(remote.connector())
-        });
+        let (app, _scratch, tmux, _) = app_over("detached-rescan", &remote);
         let state = tauri::Manager::state::<AgentsState>(&app);
         assert!(state.sessions.rows().is_empty());
         for _ in 0..2 {
             let scan = call(&app, "inventory_scan", json!({"hostId": "web"})).unwrap();
             assert_eq!(scan["failure"], Value::Null);
             assert_eq!(scan["sessions"][0]["attached"], 0);
+            tauri::async_runtime::block_on(row_where(&state.sessions, |row| {
+                row.key.runtime_id.as_str() == "$1"
+            }));
             let rows = state.sessions.rows();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].key.runtime_id.as_str(), "$1");

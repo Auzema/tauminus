@@ -13,6 +13,7 @@ import {
   groupRows,
   inputKindText,
   needsInputCount,
+  statusLabel,
   statusWord,
 } from "./agents-list.ts";
 
@@ -29,6 +30,7 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     source: null,
     stale: false,
     changedMs: 0,
+    confirmedMs: 0,
     attached: false,
     unseen: false,
     cancelReport: 0,
@@ -104,6 +106,12 @@ describe("AGENT_GROUPS", () => {
 });
 
 describe("statusWord", () => {
+  it("explains an attention row whose process exited", () => {
+    const ended = row("x", { activity: "unknown", result: "interrupted" });
+    expect(groupOf(ended)).toBe("attention");
+    expect(statusLabel(ended)).toBe("Unknown, last result Interrupted");
+  });
+
   it("names the current activity", () => {
     expect(statusWord(row("x", { activity: "needsInput" }))).toBe("Needs input");
     expect(statusWord(row("x", { activity: "starting" }))).toBe("Starting");

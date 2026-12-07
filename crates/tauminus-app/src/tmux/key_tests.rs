@@ -981,7 +981,10 @@ fn tmux_args(command: &str) -> Vec<String> {
     let words = words(command);
     let script = words
         .iter()
-        .position(|w| w.starts_with("uid=$(id -u)") || w.starts_with("exec tmux -L default"))
+        .position(|w| {
+            w.starts_with("uid=$(id -u)")
+                || w.trim_start_matches("exec ").starts_with("tmux -L default")
+        })
         .unwrap_or_else(|| panic!("no tmux script in {command}"));
     words[script + 2..].to_vec()
 }
