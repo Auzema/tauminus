@@ -73,6 +73,8 @@ pub enum LaunchError {
     NotInstalled { cli: AgentCli, host: String },
     #[error("the executable is empty or holds a control character")]
     BadExecutable,
+    #[error("enter the full path to the custom executable on this host")]
+    BadCustomExecutable,
     #[error("at most {MAX_ARGS} arguments")]
     TooManyArgs,
     #[error("the arguments are at most {MAX_ARG_BYTES} bytes in all")]
@@ -444,6 +446,11 @@ impl Launcher {
     ) -> Result<LaunchPlan, LaunchError> {
         if request.cli == AgentCli::Custom {
             let executable = request.executable.as_deref().unwrap_or_default();
+            if !executable.is_empty()
+                && !tauminus_domain::agent_launch::custom_executable(executable, request.family)
+            {
+                return Err(LaunchError::BadCustomExecutable);
+            }
             return plan(executable, request);
         }
         match self.inventory.find(host, request.cli).await? {

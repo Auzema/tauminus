@@ -10,6 +10,7 @@
 
 import type { LegacyEntryInput, LegacyReportView, SettingView } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
+import { normalisePath } from "./fake-projects.ts";
 import { parseAgentArguments } from "./agent-arguments.ts";
 import { LEGACY_KEYS, type SettingValue, type SettingsClient, toSpec } from "./settings.ts";
 
@@ -25,7 +26,7 @@ export interface FakeDefinition {
   readonly host: boolean;
   readonly device: boolean;
   /** What else a text value must satisfy; the backend's `TextCheck`. */
-  readonly check?: "proxyJump" | "identity" | "agentArgs";
+  readonly check?: "proxyJump" | "identity" | "agentArgs" | "agentExecutable";
 }
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
@@ -41,7 +42,17 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     host: true,
     device: false,
   },
-  ...["claude", "codex", "opencode", "gemini"].map((cli): FakeDefinition => ({
+  {
+    id: "agents.customExecutable",
+    check: "agentExecutable",
+    group: "agents",
+    kind: { type: "text", max: 16384 },
+    default: "",
+    apply: "newSessions",
+    host: true,
+    device: false,
+  },
+  ...["claude", "codex", "opencode", "gemini", "custom"].map((cli): FakeDefinition => ({
     id: `agents.${cli}Args`,
     group: "agents",
     kind: { type: "text", max: 16384 },
@@ -421,6 +432,18 @@ interface State {
 
 /** The backend's `TextCheck` for a text setting, by the name a definition gives. */
 const TEXT_CHECKS: Record<NonNullable<FakeDefinition["check"]>, (text: string) => boolean> = {
+  agentExecutable: (text) => {
+    if (text === "") return true;
+    try {
+      const family = text.startsWith("/") ? "posix" : "windows";
+      const path = normalisePath(family, text);
+      return family === "posix"
+        ? path !== "/" && !path.includes("=")
+        : path.split("\\").filter(Boolean).length > (path.startsWith("\\\\") ? 2 : 1);
+    } catch {
+      return false;
+    }
+  },
   agentArgs: (text) => parseAgentArguments(text) !== undefined,
   // At most eight hops, each `[user@]host[:port]` with no space or control character.
   proxyJump: (text) =>

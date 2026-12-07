@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { AgentsClient } from "@/ipc/agents.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
@@ -66,6 +67,7 @@ export interface SettingsDialogProps {
   shortcuts?: ShortcutsSetup | undefined;
   /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
   preflight?: PreflightClient | undefined;
+  agents?: (() => Promise<AgentsClient>) | undefined;
   /** Inventory and explicit checks for the selected host. */
   dependencies?: HostDependenciesClient | undefined;
   installs?: InstallClient | undefined;
@@ -157,6 +159,7 @@ export function SettingsDialog({
   root,
   shortcuts,
   preflight,
+  agents,
   installs,
   dependencies,
   onOpenHostTools,
@@ -718,10 +721,22 @@ export function SettingsDialog({
         {group === "agents" && (
           <>
             <p className="tm-set-note">Tauminus starts an agent only from New tab.</p>
+            <section aria-label="Hook entries">
+              <h3>Hook entries</h3>
+              <p>No entries added. The supported agents use per-run settings.</p>
+            </section>
+            <section aria-label="Attach and restore">
+              <h3>Attach and restore</h3>
+              <p>
+                Restore checks for the original runtime session before attaching. Start a
+                replacement from New tab. A plain PTY agent ends when its terminal closes.
+              </p>
+            </section>
             {preflight && (
               <AgentInventory
                 key={hostId ?? "local"}
                 client={preflight}
+                agents={agents}
                 host={hostId ?? null}
                 online={host?.ssh !== false && host?.online !== false}
               />

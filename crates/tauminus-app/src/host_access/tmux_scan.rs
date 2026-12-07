@@ -100,9 +100,9 @@ fn plain_path(word: &str) -> bool {
 
 /// What an agent launch must hold before anything is sent. The argv goes to
 /// `new-session` as words after the launch wrapper's own, so there are always
-/// several and tmux runs them without a shell. The executable is a plain
-/// absolute path all the same, which the host's check and the wrapper's
-/// `exec` read the same way. tmux
+/// several and tmux runs them without a shell. The host's precheck receives
+/// the executable as one positional parameter and the wrapper uses `exec "$@"`.
+/// A custom program can therefore use the POSIX paths Settings accepts. tmux
 /// reads a `;` at the end of an argument as the end of a command, and a `\;`
 /// as an escaped one that it rewrites (`a\\;b` arrives as `a\;b`), so a word
 /// that ends in `;` or holds `\;` is refused rather than started or changed.
@@ -110,7 +110,11 @@ fn plain_path(word: &str) -> bool {
 /// shell cannot carry. Every other word reaches the agent as it is, `#`,
 /// `%`, quotes and non-ASCII text included: tmux does not expand an argument
 /// of the command. The `TAUMINUS_AGENT` value is a launch token.
-fn check_launch_words(agent: &str, argv: &[String]) -> Result<(), TmuxError> {
+fn check_launch_words(
+    agent: &str,
+    cli: Option<AgentCli>,
+    argv: &[String],
+) -> Result<(), TmuxError> {
     let refuse = |why: &str| Err(TmuxError::Refused(why.into()));
     if !token_ok(agent) {
         return refuse("the agent key is not 128 bits");
@@ -118,10 +122,13 @@ fn check_launch_words(agent: &str, argv: &[String]) -> Result<(), TmuxError> {
     let Some(executable) = argv.first() else {
         return refuse("the agent has no command to run");
     };
-    if !plain_path(executable) {
-        return refuse(
-            "the agent's executable is not an absolute path of letters, digits and / . _ + @ : , -",
-        );
+    let valid = if cli == Some(AgentCli::Custom) {
+        tauminus_domain::agent_launch::custom_executable(executable, OsFamily::Posix)
+    } else {
+        plain_path(executable)
+    };
+    if !valid {
+        return refuse("the agent's executable is not a valid absolute path for this launch");
     }
     if argv.len() > MAX_LAUNCH_WORDS
         || argv.iter().map(String::len).sum::<usize>() > MAX_LAUNCH_BYTES
@@ -142,7 +149,7 @@ fn check_launch_words(agent: &str, argv: &[String]) -> Result<(), TmuxError> {
 
 /// [`check_launch_words`] and the host's tmux, which the wrapper runs.
 fn check_launch(launch: &Launch<'_>) -> Result<(), TmuxError> {
-    check_launch_words(launch.agent, launch.argv)?;
+    check_launch_words(launch.agent, launch.cli, launch.argv)?;
     if !plain_path(launch.tmux) {
         return Err(TmuxError::Refused(
             "the host's tmux is not an absolute path of letters, digits and / . _ + @ : , -".into(),
@@ -920,7 +927,7 @@ impl SshHosts {
         // The words are checked before the host is asked anything. The tmux
         // path then comes from the host, and is checked with them again
         // before the create.
-        check_launch_words(start.agent.as_str(), &start.argv)?;
+        check_launch_words(start.agent.as_str(), Some(start.cli), &start.argv)?;
         let first = &start.argv[0];
         let tmux = self
             .check_launch_on_host(host, connection, first, start.folder.as_deref())
@@ -6094,7 +6101,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tauminus-real-tmux-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let agent = dir.join("agent.sh");
+        let bin = dir.join("my agent");
+        std::fs::create_dir(&bin).unwrap();
+        let agent = bin.join("custom runner.sh");
         std::fs::write(
             &agent,
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$TAUMINUS_TEST_OUT\"\nprintf '%s %s' \"$TAUMINUS_AGENT\" \"$TAUMINUS_SESSION\" > \"$TAUMINUS_TEST_OUT.env\"\n",
@@ -6102,6 +6111,15 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let exe = agent.to_string_lossy().into_owned();
+        let precheck = launch_precheck_command(&exe, Some(dir.to_str().unwrap())).unwrap();
+        assert!(
+            tokio::process::Command::new("sh")
+                .args(["-c", &precheck])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
 
         // What `check_launch` lets through reaches the agent as it is: tmux
         // expands none of it, and only a trailing or escaped `;` is its own.
@@ -6131,7 +6149,7 @@ mod tests {
             let mut command_words = vec![exe.clone()];
             command_words.extend(extra);
             let launch = Launch {
-                cli: None,
+                cli: Some(AgentCli::Custom),
                 agent: "fedcba9876543210fedcba9876543210",
                 argv: &command_words,
                 tmux: &tmux_path(),

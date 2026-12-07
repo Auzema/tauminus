@@ -8,6 +8,8 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { settingFromSpec } from "@/ipc/index.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import type { PreflightClient } from "@/ipc/index.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 
 import { SettingsController, SettingsMount } from "./controller.tsx";
@@ -484,10 +486,24 @@ it("reads the host agent inventory and rescans only when requested", async () =>
     herdrBackgroundSessions: { enabled: false, needsUpdate: false, reason: "none" },
   };
   const preflight = {
-    get: vi.fn(async () => inventory),
-    run: vi.fn(async () => inventory),
-    setDefaultShell: vi.fn(async () => inventory),
+    get: vi.fn<PreflightClient["get"]>(async () => inventory),
+    run: vi.fn<PreflightClient["run"]>(async () => inventory),
+    setDefaultShell: vi.fn<PreflightClient["setDefaultShell"]>(async () => inventory),
   };
+  const agents = new FakeAgents();
+  const unavailable = { state: "unavailable" as const, reason: "fixture" };
+  agents.capabilityRows = [
+    {
+      id: "custom",
+      name: "Custom command",
+      launch: { state: "available" },
+      status: "process",
+      statusNote: "fixture status note",
+      structured: unavailable,
+      resume: unavailable,
+      preToolHook: unavailable,
+    },
+  ];
   const screen = await render(
     <SettingsDialog
       client={fakeSettings()}
@@ -496,12 +512,19 @@ it("reads the host agent inventory and rescans only when requested", async () =>
       host="h1"
       onClose={() => {}}
       preflight={preflight}
+      agents={async () => agents}
     />,
   );
   await expect
     .element(screen.getByText("Tauminus starts an agent only from New tab."))
     .toBeVisible();
   await expect.element(screen.getByText("Agent CLIs have not been checked yet.")).toBeVisible();
+  await expect.element(screen.getByText("Process presence")).toBeVisible();
+  await expect.element(screen.getByText("fixture status note")).toBeVisible();
+  await expect.element(screen.getByRole("region", { name: "Attach and restore" })).toBeVisible();
+  await expect
+    .element(screen.getByText("No entries added. The supported agents use per-run settings."))
+    .toBeVisible();
   expect(preflight.get).toHaveBeenCalledWith("h1");
   expect(preflight.run).not.toHaveBeenCalled();
   await screen.getByRole("button", { name: "Rescan" }).click();

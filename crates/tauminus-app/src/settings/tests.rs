@@ -1482,6 +1482,7 @@ fn launch_arguments_preserve_literal_values_and_reject_invalid_settings() {
         "agents.codexArgs",
         "agents.opencodeArgs",
         "agents.geminiArgs",
+        "agents.customArgs",
     ] {
         let def = registry.get(id).unwrap();
         assert!(def.host);
@@ -1493,5 +1494,32 @@ fn launch_arguments_preserve_literal_values_and_reject_invalid_settings() {
         }
         let many = serde_json::to_string(&vec![""; 65]).unwrap();
         assert!(check_value(def, &Value::Text(many)).is_err());
+    }
+}
+
+#[test]
+fn a_custom_executable_names_one_absolute_file() {
+    let registry = Registry::builtin();
+    let def = registry.get("agents.customExecutable").unwrap();
+    for path in [
+        "",
+        "/opt/my agent/run",
+        r"C:\Apps\agent.exe",
+        r"\\server\share\app.exe",
+    ] {
+        check_value(def, &Value::Text(path.into())).unwrap();
+    }
+    for path in [
+        "relative",
+        "./agent",
+        "/opt/../agent",
+        "A=agent",
+        "/file=argument",
+        "/invalid\npath",
+    ] {
+        assert!(
+            check_value(def, &Value::Text(path.into())).is_err(),
+            "{path}"
+        );
     }
 }

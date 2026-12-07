@@ -68,6 +68,7 @@ fn consent(host: HostRef, entry: ConfigEntry, answer: Answer) -> Consent {
         host,
         entry,
         answer,
+        change: Change::Add,
         at_ms: 1_700_000_000_000,
     }
 }
@@ -113,7 +114,24 @@ async fn a_yes_adds_the_entry_once_through_a_fixed_script_and_remove_takes_it_ou
             consented_at_ms: yes.at_ms,
         }
     );
-    entries.remove(&added).await.unwrap();
+    assert_eq!(
+        entries.remove(&added, None).await,
+        Err(EntryError::NoConsent)
+    );
+    let wrong = consent(host("other"), entry(), Answer::Yes);
+    assert_eq!(
+        entries.remove(&added, Some(&wrong)).await,
+        Err(EntryError::NoConsent)
+    );
+    assert_eq!(
+        entries.remove(&added, Some(&yes)).await,
+        Err(EntryError::NoConsent)
+    );
+    let confirmed = Consent {
+        change: Change::Remove,
+        ..consent(web.clone(), entry(), Answer::Yes)
+    };
+    entries.remove(&added, Some(&confirmed)).await.unwrap();
     let calls = exec.calls();
     assert_eq!(calls.len(), 2);
     for ((on, argv), script) in calls.iter().zip([ADD, REMOVE]) {
@@ -151,10 +169,55 @@ async fn a_malformed_entry_or_a_failed_write_is_reported() {
     }
     assert_eq!(exec.calls(), []);
 
+    let existing = ConfigEntries::new(FakeExec::new(Some(3)));
+    let yes = consent(web.clone(), entry(), Answer::Yes);
+    assert_eq!(
+        existing.add(&web, &entry(), Some(&yes)).await,
+        Err(EntryError::AlreadyPresent)
+    );
     let failing = ConfigEntries::new(FakeExec::new(Some(1)));
     let yes = consent(web.clone(), entry(), Answer::Yes);
     assert_eq!(
         failing.add(&web, &entry(), Some(&yes)).await,
         Err(EntryError::Failed(Some(1)))
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preexisting_or_ambiguous_line_stays_in_the_file() {
+    use std::process::Command;
+    let root = std::env::temp_dir().join(format!(
+        "tauminus-entry-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("config");
+    let line = "status = 'fixture'";
+    let run = |script| {
+        Command::new("sh")
+            .args(["-c", script, "sh"])
+            .arg(&file)
+            .arg(line)
+            .status()
+            .unwrap()
+            .code()
+    };
+    let original = "first = 1\nstatus = 'fixture-extra'\n";
+    std::fs::write(&file, original).unwrap();
+    assert_eq!(run(ADD), Some(0));
+    let added = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(added, format!("{original}{line}\n"));
+    assert_eq!(run(ADD), Some(3));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), added);
+    let ambiguous = format!("{added}{line}\n");
+    std::fs::write(&file, &ambiguous).unwrap();
+    assert_eq!(run(REMOVE), Some(4));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), ambiguous);
+    std::fs::write(&file, added).unwrap();
+    assert_eq!(run(REMOVE), Some(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }

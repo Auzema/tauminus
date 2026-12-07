@@ -481,6 +481,7 @@ export function Root({
           client={shell.settings.client}
           hosts={settingsHosts}
           preflight={shell.preflight}
+          agents={shell.agents}
           installs={shell.installs}
           dependencies={shell.dependencies}
           onOpenHostTools={(id) => shell.openHostTools(id, true)}

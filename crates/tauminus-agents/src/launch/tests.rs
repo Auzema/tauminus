@@ -451,6 +451,13 @@ async fn an_agent_absent_from_the_inventory_has_no_plan() {
     let mut custom = request(AgentCli::Custom, &[]);
     custom.executable = Some("/opt/run".into());
     launcher.plan(&host(), "web-1", &custom).await.unwrap();
+    custom.family = OsFamily::Windows;
+    assert_eq!(
+        launcher.plan(&host(), "web-1", &custom).await,
+        Err(LaunchError::BadCustomExecutable)
+    );
+    custom.executable = Some(r"C:\Apps\agent.exe".into());
+    launcher.plan(&host(), "web-1", &custom).await.unwrap();
     assert_eq!(*inventory.finds.lock().unwrap(), 2);
 }
 
