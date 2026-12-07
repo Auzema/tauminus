@@ -1063,7 +1063,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(Arc::new(tauminus_app::Files::new(Arc::clone(&connections))));
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
-    app.manage(drops::Drops::default());
+    drops::install(app);
     let forwards = Arc::new(tauminus_app::Forwards::new(
         Arc::clone(&connections),
         Arc::new(tauminus_ssh::OsPorts),
@@ -1359,19 +1359,6 @@ pub fn run() -> anyhow::Result<()> {
                         handle
                             .state::<Arc<host_links::SavedLinks>>()
                             .focus(*focused);
-                    }
-                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-                        paths,
-                        position,
-                    }) = event
-                    {
-                        // Per drop: the window may have moved to another screen.
-                        let scale = this.scale_factor().unwrap_or(1.0);
-                        handle.state::<drops::Drops>().dropped(
-                            paths,
-                            position.x / scale,
-                            position.y / scale,
-                        );
                     }
                 });
             }

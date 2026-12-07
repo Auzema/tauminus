@@ -442,7 +442,9 @@ Run on each platform:
 8. Drop: a file dropped on the view starts no transfer.
 
 Record the engine version and the date next to the constant when it is set.
-Issue #195's cookie criterion stays unverified until item 1 has run.
+The Linux fixture passed all eight checks on WebKitGTK 2.52.6 on 2026-12-07
+UTC, including isolation from the main webview, a second preview and a
+reopened preview. Windows and macOS still await their native runs.
 
 ## Alternatives rejected
 

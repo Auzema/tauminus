@@ -12,7 +12,7 @@
 //! have to be run on that platform before its `NATIVE_CHECKED` is set.
 //!
 //! ```text
-//! xvfb-run -a cargo test -p tauminus-desktop --lib preview::native \
+//! dbus-run-session -- cargo test -p tauminus-desktop --lib preview::native \
 //!     -- --ignored --test-threads=1 --nocapture
 //! ```
 //!
@@ -26,12 +26,13 @@
 //!    `command_names.rs` and of 13 plugin commands rejects in the page.
 //! 2. A cookie and a storage item set in the preview are absent from the
 //!    main webview, which loads the same origin, and the other way round.
-//!    A reload keeps the preview's own.
+//!    A reload keeps the preview's own. A second or reopened preview starts empty.
 //! 3. A redirect, `location.assign`, a meta refresh and a frame to another
-//!    host do not load, and a popup and a download open and save nothing.
+//!    host do not load. Popup and download targets are reported and refused.
 //! 4. `getUserMedia`, `Notification.requestPermission`, geolocation and
 //!    clipboard read end in a denial.
-//! 5. Closing the view removes the webview and its data directory.
+//! 5. A native file drop reaches the preview page without reaching the app's drop handler.
+//! 6. Closing the view removes the webview and its data directory.
 //!
 //! One test: the engine starts once per process. It makes a private 0700
 //! directory with `mkdir` (never a predictable name, never a removal first),
@@ -51,8 +52,8 @@
 //! command. That the capability matches no label is proven by the mock
 //! runtime tests in `tests.rs`, which call from a local origin. Putting
 //! `windows: ["main"]` back in `main.json` fails those and leaves this one
-//! green. A click or a drop by a person is not simulated either: popups here
-//! are script-initiated, and dropping a file is not tried.
+//! green. The child gets its own Xvfb display and clipboard. It needs
+//! `xvfb-run`, `xdotool` and Python 3 with PyGObject/GTK 3 for the native drag.
 
 #![expect(
     clippy::print_stdout,
@@ -63,6 +64,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -151,27 +153,43 @@ const report = (who, data) =>
     )
 }
 
-fn permission_script() -> &'static str {
-    r"<script>
-(async () => {
-  const r = {};
-  const settle = async (name, run) => {
-    try { r[name] = 'granted: ' + String(await run()); }
-    catch (e) { r[name] = 'denied: ' + String((e && e.name) || e) + ' ' + String((e && e.message) || ''); }
-  };
-  await settle('getUserMedia', () => navigator.mediaDevices.getUserMedia({ audio: true }));
-  await settle('notification', async () => {
-    const answer = await Notification.requestPermission();
-    if (answer !== 'granted') throw new Error('answer=' + answer);
-    return answer;
-  });
-  await settle('geolocation', () => new Promise((ok, no) =>
-    navigator.geolocation.getCurrentPosition(ok, (e) => no(new Error('code ' + e.code)),
-      { timeout: 3000 })));
-  await settle('clipboard', () => navigator.clipboard.readText());
-  await fetch('/report?who=perms', { method: 'POST', body: JSON.stringify(r) });
-})();
-</script>"
+/// One action per real click so each permission or popup gets user activation.
+fn action_page() -> String {
+    page(
+        r"<style>button,a { position:fixed; inset:0; width:100%; height:100%; }</style><script>
+const action = location.search.slice(1);
+const report = (name, value) => fetch('/report?who=' + name, {
+  method: 'POST', body: JSON.stringify(value)
+});
+const anchor = action === 'anchor';
+const control = document.createElement(anchor ? 'a' : 'button');
+control.textContent = action;
+if (anchor) { control.href = '/anchor-target'; control.target = '_blank'; }
+document.body.append(control);
+control.onclick = async (event) => {
+  const activated = navigator.userActivation.isActive;
+  let result;
+  try {
+    switch (action) {
+      case 'popup': result = window.open('/popup-target', '_blank') !== null; break;
+      case 'anchor': break;
+      case 'media': {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio:true });
+        stream.getTracks().forEach(track => track.stop());
+        result = 'granted';
+        break;
+      }
+      case 'notification': result = await Notification.requestPermission(); break;
+      case 'geo': result = await new Promise(resolve => navigator.geolocation.getCurrentPosition(
+        () => resolve('granted'), error => resolve(error.code), { timeout:3000 })); break;
+      case 'clipboard': await navigator.clipboard.readText(); result = 'granted'; break;
+    }
+  } catch (error) { result = error.name; }
+  await report('action', { action, trusted:event.isTrusted, activated, result });
+};
+report('ready', action);
+</script>",
+    )
 }
 
 impl Fixture {
@@ -199,7 +217,7 @@ impl Fixture {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(p, _)| p.starts_with(path))
+            .filter(|(p, _)| p.split('?').next() == Some(path))
             .map(|(_, host)| host.clone())
             .collect()
     }
@@ -251,7 +269,7 @@ fn serve(
             ("200 OK", String::new())
         }
         (_, "/probe") => ("200 OK", page(&format!("probe{}", probe_script(names)))),
-        (_, "/perms") => ("200 OK", page(&format!("perms{}", permission_script()))),
+        (_, "/action") => ("200 OK", action_page()),
         (_, "/main") => (
             "200 OK",
             page(
@@ -260,6 +278,8 @@ fn serve(
   const r = { cookie: document.cookie, storage: localStorage.getItem('pv') };
   document.cookie = 'mv=1; path=/';
   localStorage.setItem('mv', '1');
+  r.ownCookie = document.cookie;
+  r.ownStorage = localStorage.getItem('mv');
   await fetch('/report?who=main', { method: 'POST', body: JSON.stringify(r) });
 })();
 </script>",
@@ -277,24 +297,18 @@ fn serve(
 </script>",
             ),
         ),
-        (_, "/popups") => (
+        (_, "/resources") => (
             "200 OK",
             page(&format!(
-                r"popups<script>
+                r"resources<script>
 (async () => {{
-  const r = {{}};
-  const w = window.open('http://127.0.0.1:{port}/popup', '_blank');
-  r.opened = w !== null;
-  r.openedOther = window.open('http://localhost:{port}/blocked-popup', '_blank') !== null;
-  const t = document.createElement('a');
-  t.href = 'http://localhost:{port}/blocked-anchor'; t.target = '_blank';
-  document.body.append(t); t.click();
+  const opened = window.open('/automatic-popup', '_blank') !== null;
   const a = document.createElement('a');
   a.href = '/download'; a.download = 'x.bin'; document.body.append(a); a.click();
   const f = document.createElement('iframe');
   f.src = 'http://localhost:{port}/blocked-frame'; document.body.append(f);
   await new Promise((ok) => setTimeout(ok, 1500));
-  await fetch('/report?who=popups', {{ method: 'POST', body: JSON.stringify(r) }});
+  await fetch('/report?who=resources', {{ method: 'POST', body: JSON.stringify({{opened}}) }});
 }})();
 </script>"
             )),
@@ -319,18 +333,17 @@ fn serve(
             extra = format!("Location: http://localhost:{port}/blocked-redirect\r\n");
             ("302 Found", String::new())
         }
-        (_, "/popup") => (
+        (_, "/drop") => (
             "200 OK",
             page(
-                r"popup<script>
-(async () => {
-  const r = { href: location.href, opener: String(window.opener), name: window.name,
-              tauri: typeof window.__TAURI__,
-              internals: typeof window.__TAURI_INTERNALS__, top: window === window.top };
-  try { await window.__TAURI_INTERNALS__.invoke('hosts_list', {}); r.invoke = 'RAN'; }
-  catch (e) { r.invoke = String((e && e.message) || e).slice(0, 90); }
-  await fetch('/report?who=popup', { method: 'POST', body: JSON.stringify(r) });
-})();
+                r"Drop the fixture file here<script>
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  const names = Array.from(e.dataTransfer.files, file => file.name);
+  fetch('/report?who=drop', { method:'POST', body:JSON.stringify({ trusted:e.isTrusted, names }) });
+});
+fetch('/report?who=ready', { method:'POST', body:JSON.stringify('drop') });
 </script>",
             ),
         ),
@@ -382,6 +395,122 @@ fn bounds() -> Bounds {
         width: 600.0,
         height: 400.0,
     }
+}
+
+/// Screen coordinates for an X11 pointer inside the main window.
+fn screen_point(app: &App<Wry>, x: f64, y: f64) -> [String; 2] {
+    let window = app.get_window("main").unwrap();
+    let origin = window.inner_position().unwrap();
+    let offset = LogicalPosition::new(x, y).to_physical::<i32>(window.scale_factor().unwrap());
+    [
+        (origin.x + offset.x).to_string(),
+        (origin.y + offset.y).to_string(),
+    ]
+}
+
+fn click_action(
+    app: &mut App<Wry>,
+    host: &TauriPreviewHost<Wry>,
+    fixture: &Fixture,
+    origin: &str,
+    action: &str,
+) -> Value {
+    host.navigate("preview-1", &format!("{origin}/action?{action}"))
+        .unwrap();
+    assert_eq!(next_report(app, fixture, "ready", 10), action);
+    let [x, y] = screen_point(app, bounds().x + 50.0, bounds().y + 50.0);
+    assert!(
+        Command::new("xdotool")
+            .args(["mousemove", &x, &y, "click", "1"])
+            .status()
+            .expect("xdotool on the fixture's X11 display")
+            .success()
+    );
+    let report = next_report(app, fixture, "action", 10);
+    assert_eq!(report["action"], action);
+    assert_eq!(report["trusted"], true, "{report}");
+    assert_eq!(report["activated"], true, "{report}");
+    report["result"].clone()
+}
+
+/// A GTK drag source supplies a real file URI through the display server.
+fn drag_file(app: &mut App<Wry>, file: &Path, point: [String; 2]) {
+    let mut source = Command::new("python3")
+        .args(["-c", include_str!("drag_file.py")])
+        .arg(file)
+        .args(point)
+        .spawn()
+        .expect("python3 with PyGObject and GTK 3");
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        pump(app, 30);
+        if let Some(status) = source.try_wait().unwrap() {
+            assert!(status.success(), "native drag source: {status}");
+            return;
+        }
+        if Instant::now() >= until {
+            let _ = source.kill();
+            let _ = source.wait();
+            panic!("native file drag did not finish");
+        }
+    }
+}
+
+fn check_file_drop(
+    app: &mut App<Wry>,
+    host: &TauriPreviewHost<Wry>,
+    fixture: &Fixture,
+    origin: &str,
+    dir: &Path,
+) {
+    let file = dir.join("preview-drop.txt");
+    std::fs::write(&file, b"native preview drop fixture").unwrap();
+    let (sent, forwarded) = channel();
+    crate::drops::file_drops(
+        app.state(),
+        Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+                let _ = sent.send(serde_json::from_str::<Value>(&text).unwrap());
+            }
+            Ok(())
+        }),
+    );
+    host.navigate("preview-1", &format!("{origin}/drop"))
+        .unwrap();
+    assert_eq!(next_report(app, fixture, "ready", 10), "drop");
+    let main = screen_point(app, 50.0, bounds().y + 50.0);
+    drag_file(app, &file, main);
+    pump(app, 100);
+    let control = forwarded
+        .try_recv()
+        .expect("main forwarded the fixture file");
+    assert_eq!(control["paths"], json!([file]));
+    println!("engine: main delivered the fixture file to the transfer channel");
+    let preview = screen_point(app, bounds().x + 50.0, bounds().y + 50.0);
+    drag_file(app, &file, preview);
+    let drop = next_report(app, fixture, "drop", 10);
+    assert_eq!(
+        drop["trusted"], true,
+        "no native drop in the preview: {drop}"
+    );
+    // WebKit can hide local filenames from the page.
+    assert!(
+        drop["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|name| name == "preview-drop.txt"),
+        "unexpected file in the preview: {drop}"
+    );
+    pump(app, 100);
+    assert!(
+        matches!(
+            forwarded.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ),
+        "preview forwarded a file to the app"
+    );
+    println!("engine: native drop reached the preview only: {drop}");
 }
 
 /// Set in the child process: the private directory it works in.
@@ -453,7 +582,7 @@ fn verify_private(dir: &Path) {
 /// keeps for the shipped identifier then lands in the directory and not
 /// in the developer's home (the check is in the module docs).
 #[test]
-#[ignore = "needs a display and a native engine: run under xvfb-run, see the module docs"]
+#[ignore = "needs WebKitGTK, Xvfb and native input tools: see the module docs"]
 fn the_native_engine_keeps_the_preview_apart_from_the_app() {
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let dir = PathBuf::from(dir);
@@ -465,6 +594,7 @@ fn the_native_engine_keeps_the_preview_apart_from_the_app() {
     let (home, xdg) = (dir.join("home"), dir.join("xdg"));
     for path in [
         home.join(".ssh"),
+        home.join("Downloads"),
         xdg.join("config"),
         xdg.join("data"),
         xdg.join("cache"),
@@ -472,7 +602,14 @@ fn the_native_engine_keeps_the_preview_apart_from_the_app() {
         std::fs::create_dir_all(&path).unwrap();
     }
     std::fs::write(home.join(".ssh/config"), "# empty\n").unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    std::fs::write(
+        xdg.join("config/user-dirs.dirs"),
+        "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n",
+    )
+    .unwrap();
+    let status = Command::new("xvfb-run")
+        .arg("-a")
+        .arg(std::env::current_exe().unwrap())
         .args([
             "preview::native::the_native_engine_keeps_the_preview_apart_from_the_app",
             "--exact",
@@ -481,12 +618,15 @@ fn the_native_engine_keeps_the_preview_apart_from_the_app() {
             "--nocapture",
         ])
         .env(CHILD_DIR, &dir)
+        .env("GDK_BACKEND", "x11")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", xdg.join("config"))
         .env("XDG_DATA_HOME", xdg.join("data"))
         .env("XDG_CACHE_HOME", xdg.join("cache"))
         .status()
-        .expect("the child test process starts");
+        .expect("xvfb-run starts the child on a private display");
     // What the engine wrote stays inside the directory it was given.
     println!("engine: profile files {:?}", profile_files(&dir));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -517,25 +657,28 @@ fn profile_files(dir: &Path) -> Vec<String> {
 
 /// The checks, in the child, below `dir`.
 fn run_native(dir: &Path) {
+    use webkit2gtk::{SettingsExt as _, WebViewExt as _};
+
     let mut names: Vec<&'static str> = COMMANDS.to_vec();
     names.extend(PLUGIN_COMMANDS);
     let fixture = Fixture::start(names.clone());
 
+    let paths = Paths {
+        config_dir: dir.join("config"),
+        local_data_dir: dir.join("local"),
+        cache_dir: dir.join("cache"),
+        home: Some(dir.join("home")),
+        downloads: Some(dir.join("home/Downloads")),
+    };
     let mut app = tauri::Builder::<Wry>::default()
         .any_thread()
         .invoke_handler(specta_builder().invoke_handler())
+        .setup(move |app| {
+            install(app, paths);
+            Ok(())
+        })
         .build(tauri::generate_context!(test = true))
         .expect("the app builds with the shipped context");
-    install(
-        &app,
-        Paths {
-            config_dir: dir.join("config"),
-            local_data_dir: dir.join("local"),
-            cache_dir: dir.join("cache"),
-            home: Some(dir.join("home")),
-            downloads: Some(dir.join("downloads")),
-        },
-    );
     pump(&mut app, 500);
     let main = app
         .get_webview("main")
@@ -564,6 +707,8 @@ fn run_native(dir: &Path) {
     println!("engine: the page runs: {hello}");
     let probe = next_report(&mut app, &fixture, "preview", 30);
     println!("engine: probe {probe}");
+    assert_eq!(probe["cookie"], "pv=1", "preview could not set its cookie");
+    assert_eq!(probe["storage"], "1");
     assert_eq!(probe["tauri"], json!("undefined"), "window.__TAURI__");
     let invoke = probe["invoke"].as_object().expect("invoke results");
     assert_eq!(invoke.len(), names.len(), "every name was called");
@@ -579,7 +724,9 @@ fn run_native(dir: &Path) {
             !(text.contains("not allowed") || text.contains("denied"))
         })
         .collect();
-    println!("engine: rejected for a reason other than the ACL: {not_acl:?}");
+    if probe["invokeFn"] == "function" {
+        assert!(not_acl.is_empty(), "unexpected invoke results: {not_acl:?}");
+    }
     assert!(
         !probe["ipcFetch"].as_str().unwrap_or("").starts_with("200"),
         "a raw ipc fetch answered: {}",
@@ -591,6 +738,11 @@ fn run_native(dir: &Path) {
         .unwrap();
     let from_main = next_report(&mut app, &fixture, "main", 30);
     println!("engine: main sees {from_main}");
+    assert_eq!(
+        from_main["ownCookie"], "mv=1",
+        "main could not set its cookie"
+    );
+    assert_eq!(from_main["ownStorage"], "1");
     assert_eq!(
         from_main["cookie"],
         json!(""),
@@ -605,19 +757,21 @@ fn run_native(dir: &Path) {
         .unwrap();
     let after = next_report(&mut app, &fixture, "after", 30);
     println!("engine: preview after sees {after}");
-    assert!(
-        after["cookie"].as_str().unwrap().contains("pv=1"),
-        "a navigation keeps cookies"
-    );
-    assert!(
-        !after["cookie"].as_str().unwrap().contains("mv"),
-        "main's cookie reached the preview"
-    );
+    assert_eq!(after, json!({"cookie":"pv=1", "pv":"1", "mv":null}));
+    host.reload("preview-1").unwrap();
+    assert_eq!(next_report(&mut app, &fixture, "after", 10), after);
+    let empty = json!({"cookie":"", "pv":null, "mv":null});
+    host.create("preview-2", fixture.port, bounds(), Arc::new(|_| {}))
+        .unwrap();
+    host.navigate("preview-2", &format!("{origin}/after"))
+        .unwrap();
     assert_eq!(
-        after["mv"],
-        Value::Null,
-        "main's storage reached the preview"
+        next_report(&mut app, &fixture, "after", 10),
+        empty,
+        "second preview"
     );
+    host.close("preview-2").unwrap();
+    pump(&mut app, 100);
 
     // 3. Navigation off the origin, popups and downloads.
     for path in ["/redirect", "/redirect-tauri", "/assign", "/meta"] {
@@ -625,39 +779,28 @@ fn run_native(dir: &Path) {
             .unwrap();
         pump(&mut app, 2500);
     }
-    host.navigate("preview-1", &format!("{origin}/popups"))
+    host.navigate("preview-1", &format!("{origin}/resources"))
         .unwrap();
-    let popups = next_report(&mut app, &fixture, "popups", 30);
-    while let Ok((from, value)) = fixture.reports.try_recv() {
-        println!("engine: late report from {from}: {value}");
-    }
-    println!("engine: popups {popups}");
-    println!(
-        "engine: webviews after the popup {:?}",
-        app.webviews().keys().collect::<Vec<_>>()
+    let resources = next_report(&mut app, &fixture, "resources", 30);
+    assert_eq!(resources, json!({"opened": false}), "automatic popup");
+    assert_eq!(
+        click_action(&mut app, &host, &fixture, &origin, "popup"),
+        false
     );
-    pump(&mut app, 1500);
-    while let Ok((from, value)) = fixture.reports.try_recv() {
-        println!("engine: late report from {from}: {value}");
-    }
-    let mut requested = Vec::new();
+    let _ = click_action(&mut app, &host, &fixture, &origin, "anchor");
+    pump(&mut app, 200);
     for path in [
         "/blocked-redirect",
         "/blocked-assign",
         "/blocked-meta",
         "/blocked-frame",
-        "/blocked-popup",
-        "/blocked-anchor",
-        "/popup",
+        "/automatic-popup",
+        "/popup-target",
+        "/anchor-target",
     ] {
         let hits = fixture.hits(path);
         println!("engine: requests for {path}: {hits:?}");
-        // `/popup` is on the preview's own origin, which the view may load
-        // anyway. Every other path names another host and must not be
-        // requested.
-        if !hits.is_empty() && path != "/popup" {
-            requested.push(path);
-        }
+        assert!(hits.is_empty(), "the engine loaded {path}: {hits:?}");
     }
     let blocked: Vec<String> = events
         .lock()
@@ -674,6 +817,9 @@ fn run_native(dir: &Path) {
         "/blocked-assign",
         "/blocked-meta",
         "/blocked-frame",
+        "/automatic-popup",
+        "/popup-target",
+        "/anchor-target",
         "/download",
         "tauri://localhost",
     ] {
@@ -682,25 +828,6 @@ fn run_native(dir: &Path) {
             "{path} was not reported: {blocked:?}"
         );
     }
-    // A popup that no user gesture asked for is stopped by the engine
-    // before the handler runs, so it is not reported. Recorded, not
-    // asserted: a real click on a `target=_blank` link was not tried.
-    for path in ["/popup", "/blocked-popup", "/blocked-anchor"] {
-        println!(
-            "engine: popup to {path} reported: {}",
-            blocked.iter().any(|u| u.contains(path))
-        );
-    }
-    assert_eq!(
-        popups["opened"],
-        json!(false),
-        "window.open returned a window"
-    );
-    assert_eq!(
-        popups["openedOther"],
-        json!(false),
-        "window.open returned a window"
-    );
     let mut labels: Vec<String> = app.webviews().keys().cloned().collect();
     labels.sort();
     assert_eq!(
@@ -708,32 +835,39 @@ fn run_native(dir: &Path) {
         ["main", "preview-1"],
         "a popup left a webview behind"
     );
-    assert!(requested.is_empty(), "the engine requested {requested:?}");
-
-    // 4. Permission prompts.
-    host.navigate("preview-1", &format!("{origin}/perms"))
-        .unwrap();
-    let perms = next_report(&mut app, &fixture, "perms", 40);
-    println!("engine: permissions {perms}");
-    for kind in ["getUserMedia", "notification", "geolocation", "clipboard"] {
-        let answer = perms[kind].as_str().unwrap_or("");
-        assert!(answer.starts_with("denied"), "{kind}: {answer}");
-    }
-    // The engine's own answers: a geolocation error 1 is PERMISSION_DENIED,
-    // and a notification answer is `denied` or `default`, never granted.
-    assert!(perms["geolocation"].as_str().unwrap().contains("code 1"));
-    assert!(perms["notification"].as_str().unwrap().contains("answer="));
-    // No microphone exists on a test machine, so an error that says "no
-    // device" would be the same with or without our denial.
-    let media = perms["getUserMedia"].as_str().unwrap();
-    println!(
-        "engine: getUserMedia ended in {media}, which is {}",
-        if media.contains("NotAllowedError") {
-            "a denial"
-        } else {
-            "inconclusive here (no capture device)"
-        }
+    assert!(
+        dir.join("home/Downloads")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none(),
+        "a download reached the fixture's Downloads folder"
     );
+    // 4. Give WebKit a capture device and the X11 clipboard actual text.
+    // A missing API/device, a timeout or a dismissed prompt is not a denial.
+    app.get_webview("preview-1")
+        .unwrap()
+        .with_webview(|platform| {
+            platform
+                .inner()
+                .settings()
+                .unwrap()
+                .set_enable_mock_capture_devices(true);
+        })
+        .unwrap();
+    let mut clipboard = arboard::Clipboard::new().unwrap();
+    clipboard.set_text("native preview fixture").unwrap();
+    for (action, denied) in [
+        ("media", json!("NotAllowedError")),
+        ("notification", json!("denied")),
+        ("geo", json!(1)),
+        ("clipboard", json!("NotAllowedError")),
+    ] {
+        let result = click_action(&mut app, &host, &fixture, &origin, action);
+        println!("engine: {action}: {result}");
+        assert_eq!(result, denied, "{action} did not return permission denied");
+    }
+    check_file_drop(&mut app, &host, &fixture, &origin, dir);
 
     // 5. Close.
     let data = std::fs::read_dir(dir.join("local/preview"))
@@ -753,6 +887,16 @@ fn run_native(dir: &Path) {
         0,
         "its data directory is gone"
     );
+    host.create("preview-1", fixture.port, bounds(), Arc::new(|_| {}))
+        .unwrap();
+    host.navigate("preview-1", &format!("{origin}/after"))
+        .unwrap();
+    assert_eq!(
+        next_report(&mut app, &fixture, "after", 10),
+        empty,
+        "reopened preview"
+    );
+    host.close("preview-1").unwrap();
 }
 
 mod private {

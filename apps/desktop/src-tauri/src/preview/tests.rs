@@ -578,7 +578,6 @@ fn a_rule_id_on_two_hosts_resolves_by_project_and_ambiguity_is_refused() {
 
 #[test]
 fn the_preview_is_refused_while_the_native_checks_are_not_done() {
-    // False on every platform until someone runs the engine checks.
     let checked = std::hint::black_box(NATIVE_CHECKED);
     let gate = require_native_checks(checked);
     let availability = preview_available();
