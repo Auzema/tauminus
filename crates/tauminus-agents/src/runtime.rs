@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tauminus_app::ports::{
     AgentInventory, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted, AgentTmux,
-    AgentTmuxStart, BoxFuture, CancelKey, HelperLocator, Reconciled,
+    AgentTmuxStart, BoxFuture, HelperLocator, Reconciled,
 };
 use tauminus_domain::agent_launch::{AgentCli, LaunchToken, is_plain_path};
 use tauminus_domain::{
@@ -111,7 +111,7 @@ impl AttemptKey {
 struct Tokens {
     agent: LaunchToken,
     session: LaunchToken,
-    conversation: Option<AgentRef>,
+    conversation: LaunchConversation,
 }
 
 /// Where one start is.
@@ -218,16 +218,127 @@ impl std::fmt::Debug for TmuxAgentRuntime {
     }
 }
 
+fn random_bytes() -> Option<[u8; 16]> {
+    let mut bytes = [0u8; 16];
+    rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut bytes)
+        .ok()
+        .map(|()| bytes)
+}
+
+/// A version 4 UUID from 16 random bytes: what Claude Code takes as a
+/// conversation id.
+fn new_conversation(entropy: Option<[u8; 16]>) -> Result<AgentRef, AgentRuntimeError> {
+    let mut bytes =
+        entropy.ok_or_else(|| AgentRuntimeError::Failed("no source of random numbers".into()))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    let id = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    AgentRef::parse(&id)
+        .ok()
+        .filter(|id| is_conversation_uuid(id.as_str()))
+        .ok_or_else(|| AgentRuntimeError::Failed("the conversation id is malformed".into()))
+}
+
+/// A reference identified by this launch. Only a new conversation takes
+/// `--session-id`; a resume already names its own conversation in argv.
+#[derive(Debug, Clone)]
+pub enum LaunchConversation {
+    New(AgentRef),
+    Existing(AgentRef),
+    Unknown,
+}
+
+impl LaunchConversation {
+    /// The UUID the launcher gives a new Claude Code conversation.
+    #[must_use]
+    pub fn new_id(&self) -> Option<String> {
+        match self {
+            Self::New(id) => Some(id.as_str().to_owned()),
+            Self::Existing(_) | Self::Unknown => None,
+        }
+    }
+
+    /// The reference the agent record retains after launch.
+    #[must_use]
+    pub fn reference(self) -> Option<AgentRef> {
+        match self {
+            Self::New(id) | Self::Existing(id) => Some(id),
+            Self::Unknown => None,
+        }
+    }
+}
+
+/// The conversation selected for a foreground launch.
+///
+/// # Errors
+/// If a new Claude conversation requires entropy and the host cannot provide it.
+pub fn plain_conversation(
+    cli: AgentCli,
+    args: &[String],
+) -> Result<LaunchConversation, AgentRuntimeError> {
+    select_conversation(cli, args, random_bytes)
+}
+
+fn select_conversation(
+    cli: AgentCli,
+    args: &[String],
+    entropy: impl FnOnce() -> Option<[u8; 16]>,
+) -> Result<LaunchConversation, AgentRuntimeError> {
+    let exact = match args {
+        [flag, id]
+            if (cli == AgentCli::ClaudeCode && matches!(flag.as_str(), "--resume" | "-r"))
+                || (cli == AgentCli::Codex && flag == "resume") =>
+        {
+            Some(id.as_str())
+        }
+        [flag] if cli == AgentCli::ClaudeCode => flag.strip_prefix("--resume="),
+        _ => None,
+    };
+    // Both CLIs can select by name. A name can be reassigned, so remember
+    // only a concrete thread id from user-supplied arguments.
+    if let Some(id) = exact.filter(|id| is_conversation_uuid(id)) {
+        return Ok(LaunchConversation::Existing(
+            AgentRef::parse(id).map_err(|error| AgentRuntimeError::Failed(error.to_string()))?,
+        ));
+    }
+    // A selector may open an existing conversation by name, latest, or an interactive picker.
+    // Without its exact id there is nothing to record. Ignore words after the option delimiter.
+    if cli != AgentCli::ClaudeCode
+        || args.iter().take_while(|arg| *arg != "--").any(|arg| {
+            let flag = arg.split('=').next().unwrap_or(arg);
+            matches!(
+                flag,
+                "--resume"
+                    | "--continue"
+                    | "--from-pr"
+                    | "--fork-session"
+                    | "--no-session-persistence"
+                    | "--remote"
+                    | "--teleport"
+            ) || (flag.starts_with('-') && !flag.starts_with("--") && flag.contains(['r', 'c']))
+        })
+    {
+        return Ok(LaunchConversation::Unknown);
+    }
+    new_conversation(entropy()).map(LaunchConversation::New)
+}
+
 impl TmuxAgentRuntime {
     /// Tokens come from the operating system's random source.
     #[must_use]
     pub fn new(inventory: Arc<dyn AgentInventory>, tmux: Arc<dyn AgentTmux>) -> Self {
-        Self::with_entropy(inventory, tmux, || {
-            let mut bytes = [0u8; 16];
-            rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut bytes)
-                .ok()
-                .map(|()| bytes)
-        })
+        Self::with_entropy(inventory, tmux, random_bytes)
     }
 
     /// As [`Self::new`], with the source of the tokens given.
@@ -335,7 +446,7 @@ impl TmuxAgentRuntime {
                     return Ok(Some(AgentStarted {
                         key: created.key,
                         agent: attempt.tokens.agent,
-                        conversation: attempt.tokens.conversation,
+                        conversation: attempt.tokens.conversation.reference(),
                         pane: created.pane,
                         witness: created.witness,
                         created_millis: 0,
@@ -410,7 +521,7 @@ impl TmuxAgentRuntime {
                         started: AgentStarted {
                             key: created.key,
                             agent: attempt.tokens.agent,
-                            conversation: attempt.tokens.conversation.or(attempt.key.resume),
+                            conversation: attempt.tokens.conversation.reference(),
                             pane: created.pane,
                             witness: created.witness,
                             created_millis: 0,
@@ -430,31 +541,6 @@ impl TmuxAgentRuntime {
                 }
             }
         }
-    }
-
-    /// A version 4 UUID from 16 random bytes: what Claude Code takes as a
-    /// conversation id.
-    fn new_conversation(&self) -> Result<AgentRef, AgentRuntimeError> {
-        let mut bytes = (self.entropy)()
-            .ok_or_else(|| AgentRuntimeError::Failed("no source of random numbers".into()))?;
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let mut hex = String::with_capacity(32);
-        for byte in bytes {
-            let _ = write!(hex, "{byte:02x}");
-        }
-        let id = format!(
-            "{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
-        );
-        AgentRef::parse(&id)
-            .ok()
-            .filter(|id| is_conversation_uuid(id.as_str()))
-            .ok_or_else(|| AgentRuntimeError::Failed("the conversation id is malformed".into()))
     }
 
     fn token(&self) -> Result<LaunchToken, AgentRuntimeError> {
@@ -484,10 +570,9 @@ impl TmuxAgentRuntime {
                 "the random source repeated a token".into(),
             ));
         }
-        let conversation = if start.cli == AgentCli::ClaudeCode && start.resume.is_none() {
-            Some(self.new_conversation()?)
-        } else {
-            None
+        let conversation = match &start.resume {
+            Some(id) => LaunchConversation::Existing(id.clone()),
+            None => select_conversation(start.cli, &start.args, &*self.entropy)?,
         };
         let tokens = Tokens {
             agent,
@@ -575,7 +660,7 @@ impl TmuxAgentRuntime {
             // tmux runs on POSIX hosts only.
             family: OsFamily::Posix,
             executable: start.executable.clone(),
-            conversation: conversation.as_ref().map(|id| id.as_str().to_owned()),
+            conversation: conversation.new_id(),
         };
         let plan = self
             .launcher
@@ -621,7 +706,7 @@ impl TmuxAgentRuntime {
         Ok(AgentStarted {
             key: created.key,
             agent,
-            conversation: conversation.or_else(|| start.resume.clone()),
+            conversation: conversation.reference(),
             pane: created.pane,
             witness: created.witness,
             created_millis: created.created_millis,
@@ -645,7 +730,7 @@ impl AgentRuntime for TmuxAgentRuntime {
         launch: Option<&'a LaunchToken>,
     ) -> BoxFuture<'a, Result<(), AgentRuntimeError>> {
         Box::pin(async move {
-            let key_name = cancel_key(cli)?;
+            let key_name = tauminus_app::agents::cancel_key(cli)?;
             let launch = launch.ok_or_else(|| {
                 AgentRuntimeError::Unavailable(
                     "the launch of this agent is not known, so its pane cannot be proven and no key is sent"
@@ -726,27 +811,6 @@ fn resume_words(
         AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Custom => Err(
             AgentRuntimeError::Unavailable(format!("{cli} cannot resume a conversation yet")),
         ),
-    }
-}
-
-/// The key that stops a turn. Cancel is a key and not an End of the session:
-/// the user asked to stop the turn the agent runs, and ending the session
-/// would end the process and the conversation with it. Escape is what Claude
-/// Code and Codex stop on (spike `M5-01`, ADR 0037) and is assumed the same
-/// for the CLIs not measured yet; it never ends a process. A custom command
-/// or an unknown agent has no known cancel key, and a key sent blind could
-/// end it.
-fn cancel_key(cli: Option<AgentCli>) -> Result<CancelKey, AgentRuntimeError> {
-    match cli {
-        Some(AgentCli::ClaudeCode | AgentCli::Codex | AgentCli::OpenCode | AgentCli::GeminiCli) => {
-            Ok(CancelKey::Escape)
-        }
-        Some(AgentCli::Custom) => Err(AgentRuntimeError::Unavailable(
-            "this agent has no known cancel key".into(),
-        )),
-        None => Err(AgentRuntimeError::Unavailable(
-            "the agent CLI of this session is not known (an earlier version started it and did not record it), so no cancel key is sent".into(),
-        )),
     }
 }
 

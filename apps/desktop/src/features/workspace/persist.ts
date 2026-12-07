@@ -44,9 +44,19 @@ export function launchOf(spec: SessionSpec | undefined, detached = false): PaneL
         instance: spec.key.instance,
         runtimeId: spec.key.runtimeId,
         witness: spec.witness,
+        ...(spec.conversation ? { conversation: spec.conversation } : {}),
         ...(detached ? { detached: true } : {}),
       };
     case "plain-agent":
+      if (spec.conversation) {
+        return {
+          kind: "unavailable",
+          label: spec.label,
+          reason: spec.exited ? "plainAgentExited" : "plainAgent",
+          conversation: spec.conversation,
+        };
+      }
+      return { kind: "unavailable", label: spec.label, reason: "notRestorable" };
     case "runtime-new":
       // Nothing was created yet, and restoring never creates.
       return { kind: "unavailable", label: spec.label, reason: "notRestorable" };
@@ -76,15 +86,30 @@ function treeOf(
   root: LayoutNode,
   launch: (pane: PaneId) => PaneLaunchSpec,
   session: (pane: PaneId) => string | undefined,
-  seen: Set<string>,
+  seen: Map<string, PaneLaunchSpec>,
 ): PaneTreeSpec | undefined {
   if (root.kind === "pane") {
     const key = session(root.id);
+    const current = launch(root.id);
     if (key !== undefined) {
-      if (seen.has(key)) return undefined;
-      seen.add(key);
+      const first = seen.get(key);
+      if (first) {
+        // Only one attachment is restored for all these windows. The agent
+        // can be in a later window while the first one displays a shell.
+        if (
+          first.kind === "session" &&
+          current.kind === "session" &&
+          first.witness === current.witness &&
+          !first.conversation &&
+          current.conversation
+        ) {
+          first.conversation = current.conversation;
+        }
+        return undefined;
+      }
+      seen.set(key, current);
     }
-    return { kind: "pane", launch: launch(root.id) };
+    return { kind: "pane", launch: current };
   }
   const kept = root.children.flatMap((child, index) => {
     const tree = treeOf(child, launch, session, seen);
@@ -143,7 +168,7 @@ export function workspaceSpecOf(
               tab.root,
               (pane) => launchOf(specOf(pane), detachedOf(pane)),
               (pane) => sessionOf(specOf(pane)),
-              new Set(),
+              new Map(),
             ) ?? { kind: "pane", launch: { kind: "local" } }),
       };
     }),

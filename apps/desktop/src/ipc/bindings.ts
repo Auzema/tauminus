@@ -1395,6 +1395,13 @@ export type ConnectionView = { kind: "connecting";
 /**  The link is up and the host's current state is being read. */
 syncing: boolean } | { kind: "connected" } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null; reason: string; class: ErrorClassView } | { kind: "needsAttention"; reason: string; retryAtMs: number | null; class: ErrorClassView } | { kind: "unreachable"; sinceMs: number | null; reason: string; class: ErrorClassView } | { kind: "disabled" };
 
+export type ConversationSpec = {
+	cli: string,
+	id: string,
+	/**  Null explicitly identifies This computer. */
+	hostId: string | null,
+};
+
 export type CreateKindSpec = "file" | "dir";
 
 /**  The identity of a session a create made before it failed. */
@@ -2801,9 +2808,9 @@ export type PaneLaunchSpec = { kind: "diff"; path: string; root: string; scope?:
  */
 { kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null; 
 /**  The person detached the tab: a restore shows it detached. */
-detached?: boolean } | { kind: "serial"; port: SerialSpec } | 
+detached?: boolean; conversation?: ConversationSpec | null } | { kind: "serial"; port: SerialSpec } | 
 /**  Shown in an error state; opens nothing. */
-{ kind: "unavailable"; label: string; reason: UnavailableReasonSpec };
+{ kind: "unavailable"; label: string; reason: UnavailableReasonSpec; conversation?: ConversationSpec | null };
 
 export type PaneLayoutClass = "desktop" | "phone";
 
@@ -2849,6 +2856,7 @@ reason: string };
 export type PlainAgentOpened = {
 	session: SessionHandle,
 	key: AgentKeyView,
+	conversation: string | null,
 };
 
 export type PlanReply = { kind: "offered"; plan: InstallPlanView } | { kind: "refused"; refusal: RefusalView };
@@ -3843,7 +3851,11 @@ export type UnavailableReasonSpec =
  */
 "connectionNotSaved" | 
 /**  The pane cannot be opened again, or its saved form did not read. */
-"notRestorable";
+"notRestorable" | 
+/**  The old foreground PTY cannot be reattached. */
+"plainAgent" | 
+/**  An exit was observed before saving the workspace. */
+"plainAgentExited";
 
 /**
  *  Answer to `update_check`: always carries the running app's version, plus the

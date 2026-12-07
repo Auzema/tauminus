@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use tauminus_app::workspaces::{LegacyReport, LoadedWorkspace, Workspaces, WorkspacesError};
 use tauminus_domain::workspace::{
-    Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, Transport,
+    Conversation, Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, Transport,
     UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
 use tauminus_domain::{HostId, HostRef, Parity, ProjectId, SerialFlow, StopBits};
@@ -109,6 +109,41 @@ pub(crate) enum UnavailableReasonSpec {
     ConnectionNotSaved,
     /// The pane cannot be opened again, or its saved form did not read.
     NotRestorable,
+    /// The old foreground PTY cannot be reattached.
+    PlainAgent,
+    /// An exit was observed before saving the workspace.
+    PlainAgentExited,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConversationSpec {
+    cli: String,
+    id: String,
+    /// Null explicitly identifies This computer.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[specta(type = Option<String>)]
+    host_id: Option<String>,
+}
+
+impl From<ConversationSpec> for Conversation {
+    fn from(c: ConversationSpec) -> Self {
+        Self {
+            cli: c.cli,
+            id: c.id,
+            host_id: c.host_id,
+        }
+    }
+}
+
+impl From<Conversation> for ConversationSpec {
+    fn from(c: Conversation) -> Self {
+        Self {
+            cli: c.cli,
+            id: c.id,
+            host_id: c.host_id,
+        }
+    }
 }
 
 /// What a pane opens when the workspace is restored. Never a command line,
@@ -149,6 +184,8 @@ pub(crate) enum PaneLaunchSpec {
         /// The person detached the tab: a restore shows it detached.
         #[serde(default)]
         detached: bool,
+        #[serde(default)]
+        conversation: Option<ConversationSpec>,
     },
     Serial {
         port: SerialSpec,
@@ -157,6 +194,8 @@ pub(crate) enum PaneLaunchSpec {
     Unavailable {
         label: String,
         reason: UnavailableReasonSpec,
+        #[serde(default)]
+        conversation: Option<ConversationSpec>,
     },
 }
 
@@ -325,19 +364,28 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
             runtime_id,
             witness,
             detached,
+            conversation,
         } => PaneLaunch::Session {
             host: host_id,
             instance,
             runtime_id,
             witness: crate::runtime_sessions::witness_of(witness)?,
             detached,
+            conversation: conversation.map(Into::into),
         },
         PaneLaunchSpec::Serial { port } => PaneLaunch::Serial(crate::serial::settings(&port)?),
-        PaneLaunchSpec::Unavailable { label, reason } => PaneLaunch::Unavailable {
+        PaneLaunchSpec::Unavailable {
+            label,
+            reason,
+            conversation,
+        } => PaneLaunch::Unavailable {
+            conversation: conversation.map(Into::into),
             label,
             reason: match reason {
                 UnavailableReasonSpec::ConnectionNotSaved => UnavailableReason::ConnectionNotSaved,
                 UnavailableReasonSpec::NotRestorable => UnavailableReason::NotRestorable,
+                UnavailableReasonSpec::PlainAgent => UnavailableReason::PlainAgent,
+                UnavailableReasonSpec::PlainAgentExited => UnavailableReason::PlainAgentExited,
             },
         },
     })
@@ -440,12 +488,14 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
             runtime_id,
             witness,
             detached,
+            conversation,
         } => PaneLaunchSpec::Session {
             host_id: host,
             instance,
             runtime_id,
             witness: crate::runtime_sessions::witness_f64(witness),
             detached,
+            conversation: conversation.map(Into::into),
         },
         PaneLaunch::Serial(port) => PaneLaunchSpec::Serial {
             port: SerialSpec {
@@ -469,11 +519,18 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
                 encoding: Some(port.encoding.into()),
             },
         },
-        PaneLaunch::Unavailable { label, reason } => PaneLaunchSpec::Unavailable {
+        PaneLaunch::Unavailable {
+            label,
+            reason,
+            conversation,
+        } => PaneLaunchSpec::Unavailable {
+            conversation: conversation.map(Into::into),
             label,
             reason: match reason {
                 UnavailableReason::ConnectionNotSaved => UnavailableReasonSpec::ConnectionNotSaved,
                 UnavailableReason::NotRestorable => UnavailableReasonSpec::NotRestorable,
+                UnavailableReason::PlainAgent => UnavailableReasonSpec::PlainAgent,
+                UnavailableReason::PlainAgentExited => UnavailableReasonSpec::PlainAgentExited,
             },
         },
     }
@@ -734,7 +791,9 @@ mod tests {
             "id": "t1", "title": "api", "hostId": "web", "projectId": "alpha",
             "kind": "agent",
             "tree": {"kind": "split", "direction": "row", "sizes": [1, 1], "children": [
-              {"kind": "pane", "launch": {"kind": "host", "hostId": "web", "transport": "ssh"}},
+              {"kind": "pane", "launch": {"kind": "session", "hostId": "web",
+                "instance": "tmux:1:1", "runtimeId": "$2", "witness": 5, "detached": true,
+                "conversation": {"cli":"codex","id":"thread-7","hostId":"web"}}},
               {"kind": "pane", "launch": {"kind": "unavailable", "label": "x",
                 "reason": "connectionNotSaved"}}
             ]}
@@ -745,6 +804,12 @@ mod tests {
         let spec: WorkspaceSpec = serde_json::from_str(json).unwrap();
         let doc = doc_of(spec).unwrap();
         let back = workspace_spec(doc.clone());
+        let persisted = serde_json::to_value(&back).unwrap();
+        let launch = &persisted["tabs"][0]["tree"]["children"][0]["launch"];
+        assert_eq!(
+            launch["conversation"],
+            serde_json::json!({"cli":"codex","id":"thread-7","hostId":"web"})
+        );
         assert_eq!(doc_of(back).unwrap(), doc);
         assert_eq!(doc.tabs[0].project.as_str(), "alpha");
         assert_eq!(

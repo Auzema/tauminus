@@ -417,6 +417,7 @@ impl Workspaces {
                 PaneTree::Pane(PaneLaunch::Unavailable {
                     label: UNREADABLE_TAB.to_owned(),
                     reason: UnavailableReason::NotRestorable,
+                    conversation: None,
                 })
             });
             let tab = SavedTab {
@@ -856,12 +857,14 @@ fn tree_of(
         LegacyTree::Pane(LegacyPane::Tmux) => PaneTree::Pane(PaneLaunch::Unavailable {
             label: TMUX_FROM_EARLIER.to_owned(),
             reason: UnavailableReason::NotRestorable,
+            conversation: None,
         }),
         LegacyTree::Pane(LegacyPane::Ssh { endpoint }) => {
             endpoints.push(endpoint.clone());
             PaneTree::Pane(PaneLaunch::Unavailable {
                 label: CONNECTION_NOT_SAVED.to_owned(),
                 reason: UnavailableReason::ConnectionNotSaved,
+                conversation: None,
             })
         }
         LegacyTree::Split {

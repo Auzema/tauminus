@@ -96,6 +96,7 @@ async function setup({
         : {}),
     },
     agents: () => Promise.resolve(fakeAgents),
+    agentSessions: fakeAgents,
     runtime: fakeRuntimeClient,
     inventory,
     projects,
@@ -355,12 +356,14 @@ describe("TabStrip", () => {
     const row = () => fakeAgents.rows().find((item) => agentKeyId(item.key) === agentKeyId(key));
     const status = () => document.getElementById(`tab-agent-status-${id}`);
     fakeAgents.report(key, { activity: "working" });
-    await vi.waitFor(() => expect(status()?.textContent).toBe("Working"));
+    await vi.waitFor(() => expect(status()?.getAttribute("aria-label")).toBe("Working"));
 
     terminal.type("drop\r");
     await vi.waitFor(() => expect(row()?.stale).toBe(true));
     expect(row()).toMatchObject({ attached: false, activity: "working" });
-    await vi.waitFor(() => expect(status()?.textContent).toBe("Working (cached)"));
+    await vi.waitFor(() =>
+      expect(status()?.getAttribute("aria-label")).toBe("Working (last known)"),
+    );
   });
 
   it("shows a plain agent tab as Starting while its open is pending", async () => {

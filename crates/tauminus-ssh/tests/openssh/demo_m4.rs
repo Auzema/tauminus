@@ -50,6 +50,7 @@ async fn save_and_quit(
             runtime_id: key.runtime_id.to_string(),
             witness,
             detached: false,
+            conversation: None,
         }),
     };
     // Destroy the writer runtime too: its sleeping autosave task holds the SQLite handle.
@@ -86,6 +87,7 @@ async fn load_session(path: &std::path::Path) -> (SessionKey, u64) {
         runtime_id,
         witness,
         detached: false,
+        conversation: None,
     }) = &tab.tree
     else {
         panic!("expected attached session: {:?}", tab.tree)

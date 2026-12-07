@@ -4,6 +4,7 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
+  type ConversationSpec,
   type FailedTabView,
   type LegacyConversionView,
   type LegacyImportView,
@@ -22,6 +23,7 @@ import {
 import { SessionCommandError } from "./sessions.ts";
 
 export type {
+  ConversationSpec,
   FailedTabView,
   LegacyConversionView,
   LegacyImportView,

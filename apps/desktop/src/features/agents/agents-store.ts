@@ -276,7 +276,7 @@ export class AgentsStore {
     const timer = setTimeout(() => {
       this.#endCancel(id);
       this.#rebuild();
-      onError("No confirmation from the agent within 10 seconds");
+      onError("Cancel not confirmed: no response from the agent within 10 seconds");
     }, 10_000);
     this.#cancels.set(id, { row, timer });
     this.#rebuild();

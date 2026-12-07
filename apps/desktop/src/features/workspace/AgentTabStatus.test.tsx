@@ -1,49 +1,115 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { expect, it } from "vitest";
-import { render } from "vitest-browser-react";
-import { FakeAgents } from "@/ipc/fake-agents.ts";
-import { AgentsStore } from "@/features/agents/agents-store.ts";
-import { agentKeyId } from "@/ipc/agents.ts";
-import { AgentTabStatus } from "./AgentTabStatus.tsx";
+import "@/app/styles.css";
 
-it("follows the launched session from Starting through evidence and link loss", async () => {
-  const client = new FakeAgents();
-  client.trackHooks("build");
-  const request = {
-    hostId: "build",
-    projectId: "p",
-    folder: "/work",
-    cli: "codex",
-    executable: null,
-    args: [],
+import { expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import { Root } from "@/app/Root.tsx";
+import { AppShell } from "@/app/shell.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import type { SessionClient } from "@/ipc/sessions.ts";
+
+it("keeps tab and list on the same evidence while typing an answer and requesting a cancel", async () => {
+  fakeAgents.reset();
+  const writes: string[] = [];
+  const open: SessionClient["open"] = async (...args) => {
+    const session = await fakeSessions.open(...args);
+    const write = session.write.bind(session);
+    vi.spyOn(session, "write").mockImplementation((text) => {
+      writes.push(text);
+      return write(text);
+    });
+    return session;
   };
-  const key = await client.start(request);
-  const other = await client.start(request);
-  const store = new AgentsStore(client);
-  store.start();
-  const screen = await render(
-    <AgentTabStatus
-      store={store}
-      agents={async () => client}
-      session={agentKeyId(key)}
-      id="status"
-    />,
-  );
-  client.report(other, { activity: "idle" });
-  await expect.element(screen.getByText("Starting")).toBeVisible();
-  client.report(key, { activity: "needsInput" });
-  await expect.element(screen.getByText("Needs input")).toBeVisible();
-  await store.cancel(key, (message) => {
-    throw new Error(message);
+  const shell = new AppShell({
+    sessions: { ...fakeSessions, open },
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    agentSessions: fakeAgents,
+    userAgent: "test",
+    storage: undefined,
+    root: document.documentElement,
+    clipboard: undefined,
   });
-  await expect.element(screen.getByText("Cancelling…")).toBeVisible();
-  client.report(key, { activity: "needsInput" });
-  await expect.element(screen.getByText("Needs input")).toBeVisible();
-  client.loseLink("build");
-  await expect.element(screen.getByText("Needs input (cached)")).toBeVisible();
-  client.remove(key);
-  await expect.element(screen.getByText("Unknown")).toBeVisible();
-  store.dispose();
+  try {
+    const request = {
+      cli: "codex",
+      hostId: null,
+      projectId: null,
+      folder: null,
+      executable: null,
+      args: [],
+    };
+    expect(shell.openPlainAgent(request, "Codex", "This computer").ok).toBe(true);
+    shell.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={shell} />
+      </div>,
+    );
+    const tab = shell.workspace.activeTab!;
+    const terminal = shell.workspace.terminal(tab.focused)!;
+    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
+    const spec = terminal.spec;
+    if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
+    const key = spec.key;
+    const tabStatus = page.getByRole("tablist").getByRole("tab");
+    const row = page.getByRole("region", { name: "Agents" }).getByRole("listitem");
+    const checkMarks = async (label: string) => {
+      const tabIcon = tabStatus.getByRole("img", { name: label, exact: true });
+      const rowIcon = row.getByRole("img", { name: label, exact: true });
+      await expect.element(tabIcon).toBeVisible();
+      await expect.element(rowIcon).toBeVisible();
+      expect(tabIcon.element().getAttribute("data-tip")).toBe(label);
+      expect(tabIcon.element().querySelector("svg")?.innerHTML).toBe(
+        rowIcon.element().querySelector("svg")?.innerHTML,
+      );
+    };
+    await checkMarks("Starting");
+    fakeAgents.report(key, { activity: "needsInput", inputKind: "permission" });
+    await checkMarks("Needs input: permission");
+    const count = () => shell.agentSessions!.getSnapshot().needsInput;
+    terminal.type("yes\r");
+    await vi.waitFor(() => expect(writes.join("")).toContain("yes\r"));
+    expect(count()).toBe(1);
+    await checkMarks("Needs input: permission");
+
+    const more = page.getByRole("tablist").getByRole("button", { name: /^More actions/ });
+    const cancel = page.getByRole("menuitem", { name: "Cancel agent task" });
+    await more.click();
+    await cancel.click();
+    expect(fakeAgents.cancels).toEqual([key]);
+    expect(count()).toBe(1);
+    await checkMarks("Cancelling…");
+    await more.click();
+    await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel.element().textContent).toContain("Waiting for confirmation");
+    await userEvent.keyboard("{Escape}");
+    expect(fakeAgents.rows()[0]).toMatchObject({ activity: "needsInput", result: null });
+
+    fakeAgents.report(key, { activity: "idle", inputKind: null, result: "cancelled" });
+    await checkMarks("Cancelled");
+    expect(count()).toBe(0);
+    const checkDisabled = async (reason: string) => {
+      await more.click();
+      await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+      expect(cancel.element().textContent).toContain(reason);
+      await userEvent.keyboard("{Escape}");
+    };
+    fakeAgents.report(key, { activity: "idle", result: "completed" });
+    await checkDisabled("Nothing to cancel: Completed");
+    fakeAgents.report(key, { activity: "idle", result: "failed" });
+    await checkDisabled("Nothing to cancel: Failed");
+    fakeAgents.report(key, { activity: "unknown", result: null });
+    await checkDisabled("Agent status is unknown");
+    expect(fakeAgents.cancels).toEqual([key]);
+  } finally {
+    shell.dispose();
+  }
 });

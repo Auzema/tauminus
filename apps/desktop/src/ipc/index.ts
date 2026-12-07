@@ -206,6 +206,7 @@ export {
   tauriProjects,
 } from "./projects.ts";
 export {
+  type ConversationSpec,
   type LegacyImportView,
   type LoadedWorkspaceView,
   type PaneLaunchSpec,

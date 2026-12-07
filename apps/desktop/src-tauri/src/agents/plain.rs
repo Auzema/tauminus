@@ -27,6 +27,7 @@ mod windows;
 pub(crate) struct PlainAgentOpened {
     session: SessionHandle,
     key: AgentKeyView,
+    conversation: Option<String>,
 }
 
 /// What starts the agent: a local process with the pipe its script takes a
@@ -157,6 +158,8 @@ pub(crate) async fn agent_open_plain(
         tauminus_domain::HostPath::parse(family, folder).map_err(launch_error)?;
     }
     let (token, key, agent_slot) = agents.sessions.reserve_plain(&host)?;
+    let conversation = tauminus_agents::runtime::plain_conversation(request.cli, &request.args)
+        .map_err(launch_error)?;
     let plan = Launcher::new(Arc::new(PreflightInventory(Arc::clone(preflight_book))))
         .plan(
             &host,
@@ -172,7 +175,7 @@ pub(crate) async fn agent_open_plain(
                 hook: None,
                 family,
                 executable: request.executable.clone(),
-                conversation: None,
+                conversation: conversation.new_id(),
             },
         )
         .await
@@ -217,7 +220,13 @@ pub(crate) async fn agent_open_plain(
     });
     let session = sessions.attach(session_slot, stream, sink, meta);
     handle.set(session).expect("new stream handle");
-    if let Err(error) = agents.sessions.record_plain(request, key.clone(), token) {
+    let conversation = conversation.reference();
+    let opened = PlainAgentOpened {
+        session: SessionHandle::try_from(session)?,
+        key: (&key).into(),
+        conversation: conversation.as_ref().map(|id| id.as_str().to_owned()),
+    };
+    if let Err(error) = agents.sessions.record_plain(request, key.clone(), token, conversation) {
         let _ = sessions.close(session);
         return Err(error.into());
     }
@@ -229,14 +238,17 @@ pub(crate) async fn agent_open_plain(
         size,
         None,
     ) {
+        // The PTY opened and has delivered its exit (or lost link) before
+        // enrolment finished. The caller needs its identity to apply that
+        // event, even when the agent row has already left the list.
+        if matches!(error, AgentError::NotFound) && handle.has_ended() {
+            return Ok(opened);
+        }
         let _ = sessions.close(session);
         let _ = agents.sessions.remove(&key);
         return Err(error.into());
     }
-    Ok(PlainAgentOpened {
-        session: SessionHandle::try_from(session)?,
-        key: (&key).into(),
-    })
+    Ok(opened)
 }
 
 #[cfg(test)]
@@ -244,6 +256,57 @@ mod tests {
     use super::*;
     use tauminus_domain::agent_launch::AgentCli;
     use tauminus_domain::agent_status::Source;
+
+    /// Exercise the foreground adapter with a child that prints the words it
+    /// received, both directly and through the POSIX host exec request.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_foreground_resume_delivers_the_existing_id_with_no_new_session_id() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let args = vec!["--resume".to_owned(), id.to_owned()];
+        let cli = AgentCli::ClaudeCode;
+        let conversation = tauminus_agents::runtime::plain_conversation(cli, &args).unwrap();
+        let plan = tauminus_agents::launch::plan(
+            "/bin/echo",
+            &LaunchRequest {
+                cli,
+                args,
+                agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
+                session: None,
+                hook: None,
+                family: OsFamily::Posix,
+                executable: None,
+                conversation: conversation.new_id(),
+            },
+        )
+        .unwrap();
+        let remote = posix_command(&plan, Some("/"));
+        let Start::Local(shell, _) =
+            start_of(plan, &HostRef::Local, OsFamily::Posix, Some("/")).unwrap()
+        else {
+            panic!("expected a local process")
+        };
+        let local = tokio::process::Command::new(shell.program.unwrap())
+            .args(shell.args)
+            .current_dir(shell.cwd.unwrap())
+            .envs(shell.env)
+            .output()
+            .await
+            .unwrap();
+        let host = tokio::process::Command::new("sh")
+            .args(["-c", &remote])
+            .output()
+            .await
+            .unwrap();
+        for child in [local, host] {
+            assert!(child.status.success());
+            assert_eq!(
+                String::from_utf8(child.stdout).unwrap(),
+                format!("--permission-mode default --resume {id}\n")
+            );
+        }
+        assert_eq!(conversation.reference().unwrap().as_str(), id);
+    }
 
     #[cfg(unix)]
     #[tokio::test]

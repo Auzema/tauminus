@@ -1574,7 +1574,7 @@ mod tests {
         assert_eq!(saved.active_tab.as_deref(), Some("build"));
         assert!(matches!(saved.tabs.as_slice(), [tab] if matches!(&tab.tree,
             tauminus_domain::workspace::PaneTree::Pane(tauminus_domain::workspace::PaneLaunch::Session {
-                host, instance, runtime_id, witness:789, detached:false
+                host, instance, runtime_id, witness:789, detached:false, conversation: None
             }) if host == "dev-box" && instance == "tmux:123:456" && runtime_id == "$7")));
     }
 

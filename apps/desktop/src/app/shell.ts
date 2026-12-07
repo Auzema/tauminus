@@ -63,6 +63,7 @@ import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { type HostImpact, computeHostImpact } from "@/features/hosts/host-impact.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import { InventoryStore } from "@/features/hosts/inventory-store.ts";
+import { plainAgentSpec, rememberPaneConversation, resumeLostPane } from "./agent-conversation.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
@@ -744,6 +745,7 @@ export class AppShell {
               }
             : undefined;
         const controller = new TerminalController(options.sessions, {
+          resumeConversation: () => resumeLostPane(this, paneId),
           restoredLocal: this.#openingSaved && spec?.kind === "local",
           ...(chooseProjectFolder ? { chooseFolder: chooseProjectFolder } : {}),
           ...((spec?.kind === "host" && (spec.folder !== undefined || spec.restoreProjectFolder)) ||
@@ -904,6 +906,7 @@ export class AppShell {
         // A secret typed into a session that went away ends with it: the next
         // session starts at its own prompt.
         controller.subscribe(() => {
+          rememberPaneConversation(this, paneId, controller);
           if (controller.getStatus().kind !== "running") this.#forget(paneId);
           this.#surface(paneId);
           if (spec?.kind === "runtime") this.#alreadyOpen(paneId, spec, controller);
@@ -943,6 +946,11 @@ export class AppShell {
     void this.migration?.load();
     this.tabNames = new TabNames(this.workspace);
     this.#startSeenWatch();
+    this.#stopConversations = this.agentSessions?.subscribe(() => {
+      this.workspace.forEachTerminal((terminal, pane) =>
+        rememberPaneConversation(this, pane, terminal),
+      );
+    });
     this.workspace.subscribe(() => this.#syncWatched());
     const discardDisabled = () =>
       this.workspace.forEachTerminal((pane) => {
@@ -1231,6 +1239,7 @@ export class AppShell {
   readonly #linkUnsubs = new Map<string, () => void>();
   readonly #clipboard: TextClipboard | undefined;
   readonly #history: HistoryClient | undefined;
+  #stopConversations: (() => void) | undefined;
   /** Stops the Agents seen watcher. */
   #stopSeenWatch: (() => void) | undefined;
   /** The result keys a `seen` call is already in flight for, so none repeats. */
@@ -1499,22 +1508,11 @@ export class AppShell {
   }
 
   openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opened {
-    // Pane splits and retries can copy this spec. Only the first open may start a process.
-    let pending: AgentStartView | undefined = request;
     return this.#opened(
       this.workspace.newTab(
         { host: request.hostId, project: request.projectId ?? HOME_PROJECT, kind: "agent" },
-        {
-          kind: "plain-agent",
-          hostId: request.hostId,
-          hostLabel,
-          label,
-          takeRequest() {
-            const first = pending;
-            pending = undefined;
-            return first;
-          },
-        },
+        plainAgentSpec(request, label, hostLabel),
+        request.folder ? { folder: request.folder } : undefined,
       ),
     );
   }
@@ -2544,9 +2542,15 @@ export class AppShell {
         case "unavailable":
           return unavailablePane(
             launch.label,
-            launch.reason === "connectionNotSaved"
-              ? "This pane was opened over a connection typed in by hand, which is not kept. Choose a saved host to open it."
-              : "This pane could not be opened again.",
+            launch.reason === "plainAgentExited"
+              ? "The previous agent terminal has ended."
+              : launch.reason === "plainAgent"
+                ? launch.conversation?.hostId === null
+                  ? "The previous local agent terminal has ended."
+                  : "The previous agent terminal cannot be reattached. The remote process is unverified."
+                : launch.reason === "connectionNotSaved"
+                  ? "This pane was opened over a connection typed in by hand, which is not kept. Choose a saved host to open it."
+                  : "This pane could not be opened again.",
             launch,
           );
         default: {
@@ -2594,6 +2598,7 @@ export class AppShell {
               label: host.label,
               key: { instance: launch.instance, runtimeId: launch.runtimeId },
               witness: launch.witness ?? 0,
+              ...(launch.conversation ? { conversation: launch.conversation } : {}),
               ...(launch.detached === true ? { detached: true } : {}),
               // A Herdr tab waits for the person's Rescan or Start core: a
               // restore runs no Herdr command, which could start a stopped core.
@@ -4281,6 +4286,7 @@ export class AppShell {
     for (const unsub of this.#linkUnsubs.values()) unsub();
     this.#linkUnsubs.clear();
     this.inventory?.dispose();
+    this.#stopConversations?.();
     this.#stopSeenWatch?.();
     this.agentSessions?.dispose();
     this.tabNames.dispose();
@@ -5083,6 +5089,14 @@ export function sessionHost(
   if (id !== undefined && spec && "label" in spec) return { id, label: spec.label };
   if (spec?.kind === "unavailable" && spec.saved.kind === "host") {
     return { id: spec.saved.hostId, label: spec.label };
+  }
+  if (
+    spec?.kind === "unavailable" &&
+    spec.saved.kind === "unavailable" &&
+    (spec.saved.reason === "plainAgent" || spec.saved.reason === "plainAgentExited") &&
+    spec.saved.conversation?.hostId
+  ) {
+    return { id: spec.saved.conversation.hostId, label: spec.label };
   }
   return undefined;
 }

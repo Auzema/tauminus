@@ -127,7 +127,10 @@ it("opens a foreground agent on its own PTY and returns its agent key", async ()
     executable: null,
   };
   const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
-  commands.agentOpenPlain.mockResolvedValueOnce({ status: "ok", data: { session: 70, key } });
+  commands.agentOpenPlain.mockResolvedValueOnce({
+    status: "ok",
+    data: { session: 70, key, conversation: "thread-id" },
+  });
   const { opened } = savedOpen({
     kind: "plain-agent",
     hostId: null,
@@ -135,7 +138,11 @@ it("opens a foreground agent on its own PTY and returns its agent key", async ()
     label: "Codex",
     takeRequest: () => request,
   });
-  await expect(opened).resolves.toMatchObject({ id: 70, agentKey: key });
+  await expect(opened).resolves.toMatchObject({
+    id: 70,
+    agentKey: key,
+    conversation: { cli: "codex", id: "thread-id", hostId: null },
+  });
   expect(commands.agentOpenPlain).toHaveBeenCalledExactlyOnceWith(
     request,
     SIZE,

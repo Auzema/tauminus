@@ -172,6 +172,7 @@ describe("a persistent session in a saved tab", () => {
   });
 
   it("keeps one pane for a session whose windows show as several panes", () => {
+    const conversation = { cli: "codex", id: "original-thread", hostId: "web" };
     const tree = {
       kind: "split" as const,
       id: "s1",
@@ -181,7 +182,7 @@ describe("a persistent session in a saved tab", () => {
     };
     const specs = new Map<string, SessionSpec>([
       ["p1", { ...attach, control: 1, window: 0, pane: 1 }],
-      ["p2", { ...attach, control: 1, window: 1, pane: 2 }],
+      ["p2", { ...attach, control: 1, window: 1, pane: 2, conversation }],
     ]);
     const saved = workspaceSpecOf(
       {
@@ -195,7 +196,7 @@ describe("a persistent session in a saved tab", () => {
     expect(saved.tabs).toHaveLength(1);
     expect(saved.tabs[0]?.tree).toEqual({
       kind: "pane",
-      launch: expect.objectContaining({ kind: "session", runtimeId: "$3" }),
+      launch: expect.objectContaining({ kind: "session", runtimeId: "$3", conversation }),
     });
   });
   it("keeps the other panes of a tab beside the one pane of the session", () => {

@@ -29,6 +29,7 @@ fn every_kind() -> PaneTree {
                     PaneTree::Pane(PaneLaunch::Unavailable {
                         label: "SSH connection typed in by hand".into(),
                         reason: UnavailableReason::ConnectionNotSaved,
+                        conversation: None,
                     }),
                     PaneTree::Pane(PaneLaunch::Local { folder: None }),
                 ],
@@ -165,6 +166,7 @@ fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
         runtime_id: id.into(),
         witness,
         detached: false,
+        conversation: None,
     })
 }
 
@@ -194,6 +196,7 @@ fn a_detached_session_pane_keeps_the_bit_and_an_older_text_reads_as_attached() {
         runtime_id: "$0".into(),
         witness: 5,
         detached: true,
+        conversation: None,
     });
     let text = JsonPaneTrees.encode(&detached);
     assert!(text.contains(r#""detached":true"#), "{text}");
@@ -203,6 +206,34 @@ fn a_detached_session_pane_keeps_the_bit_and_an_older_text_reads_as_attached() {
     assert!(!JsonPaneTrees.encode(&attached).contains("detached"));
     let old = r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0","witness":5}}}"#;
     assert_eq!(JsonPaneTrees.decode(old).unwrap(), attached);
+}
+
+#[test]
+fn plain_conversation_exit_evidence_survives_the_workspace_codec() {
+    for (reason, wire) in [
+        (UnavailableReason::PlainAgent, "plainAgent"),
+        (UnavailableReason::PlainAgentExited, "plainAgentExited"),
+    ] {
+        let pane = PaneTree::Pane(PaneLaunch::Unavailable {
+            label: "Codex".into(),
+            reason,
+            conversation: Some(Conversation {
+                cli: "codex".into(),
+                id: "conversation-17".into(),
+                host_id: Some("web".into()),
+            }),
+        });
+        let text = JsonPaneTrees.encode(&pane);
+        let encoded: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(encoded["tree"]["pane"]["reason"], wire);
+        assert_eq!(JsonPaneTrees.decode(&text).unwrap().check().unwrap(), pane);
+        let mut missing_host = encoded;
+        missing_host["tree"]["pane"]["conversation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hostId");
+        assert!(JsonPaneTrees.decode(&missing_host.to_string()).is_err());
+    }
 }
 
 #[test]
@@ -256,6 +287,7 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
     let unavailable = PaneTree::Pane(PaneLaunch::Unavailable {
         label: "tmux session from an earlier version".into(),
         reason: UnavailableReason::NotRestorable,
+        conversation: None,
     });
     assert_eq!(
         tree,

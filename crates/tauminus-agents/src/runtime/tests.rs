@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use tauminus_app::agents::AgentError;
-use tauminus_app::ports::{AgentTmuxCreated, FoundAgent, HelperLocator, InventoryError};
+use tauminus_app::ports::{AgentTmuxCreated, CancelKey, FoundAgent, HelperLocator, InventoryError};
 use tauminus_domain::{HostId, LaunchPane, PaneId, ProjectId, RuntimeId, RuntimeInstance};
 
 use super::*;
@@ -582,6 +582,45 @@ async fn a_resume_names_the_conversation_for_the_agents_that_take_one() {
         );
     }
     assert_eq!(world.tmux.starts.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn foreground_and_tmux_launches_record_the_conversation_their_arguments_select() {
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    for (cli, args, expected) in [
+        (AgentCli::ClaudeCode, vec!["--resume", uuid], Some(uuid)),
+        (AgentCli::ClaudeCode, vec!["-r", uuid], Some(uuid)),
+        (AgentCli::Codex, vec!["resume", uuid], Some(uuid)),
+        (AgentCli::ClaudeCode, vec!["--continue"], None),
+        (
+            AgentCli::ClaudeCode,
+            vec!["--resume", "weekly planning"],
+            None,
+        ),
+        (
+            AgentCli::ClaudeCode,
+            vec!["--resume", uuid, "--fork-session"],
+            None,
+        ),
+        (AgentCli::ClaudeCode, vec!["--no-session-persistence"], None),
+        (AgentCli::Codex, vec!["resume", "--last"], None),
+        (AgentCli::Codex, vec!["resume", "weekly planning"], None),
+    ] {
+        let world = world();
+        let request = start(cli, &args);
+        let foreground = plain_conversation(cli, &request.args).unwrap();
+        assert_eq!(foreground.new_id(), None);
+        assert_eq!(
+            foreground.reference().as_ref().map(AgentRef::as_str),
+            expected
+        );
+        let tmux = world.runtime.start(&request).await.unwrap();
+        assert_eq!(tmux.conversation.as_ref().map(AgentRef::as_str), expected);
+        let launches = world.tmux.starts.lock().unwrap();
+        let received = &launches[0].1.argv;
+        assert!(!received.iter().any(|arg| arg == "--session-id"));
+        assert!(received.ends_with(&request.args));
+    }
 }
 
 /// Claude Code's new conversation gets a UUID the launch chose; the others

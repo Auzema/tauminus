@@ -117,8 +117,8 @@ use tokio::time::Instant;
 
 use crate::host_links::LinkStatus;
 use crate::ports::{
-    AgentRuntime, AgentRuntimeError, AgentStart, JournalItem, OutputSink, PaneSignal, ProcessCheck,
-    ProcessTarget, ProcessVerdict, Replay, ScreenModel, SinkClosed,
+    AgentRuntime, AgentRuntimeError, AgentStart, CancelKey, JournalItem, OutputSink, PaneSignal,
+    ProcessCheck, ProcessTarget, ProcessVerdict, Replay, ScreenModel, SinkClosed,
 };
 use crate::session::{SessionManager, TapKind};
 
@@ -159,6 +159,30 @@ pub enum AgentError {
     NoConversation,
     #[error(transparent)]
     Runtime(#[from] AgentRuntimeError),
+}
+
+/// The key that stops a turn. Cancel is a key and not an End of the session:
+/// the user asked to stop the turn the agent runs, and ending the session
+/// would end the process and the conversation with it. Escape is what Claude
+/// Code and Codex stop on (spike `M5-01`, ADR 0037) and is assumed the same
+/// for the CLIs not measured yet; it never ends a process. A custom command
+/// or an unknown agent has no known cancel key, and a key sent blind could
+/// end it.
+///
+/// # Errors
+/// An unavailable runtime when the CLI has no known interrupt.
+pub fn cancel_key(cli: Option<AgentCli>) -> Result<CancelKey, AgentRuntimeError> {
+    match cli {
+        Some(AgentCli::ClaudeCode | AgentCli::Codex | AgentCli::OpenCode | AgentCli::GeminiCli) => {
+            Ok(CancelKey::Escape)
+        }
+        Some(AgentCli::Custom) => Err(AgentRuntimeError::Unavailable(
+            "this agent has no known cancel key".into(),
+        )),
+        None => Err(AgentRuntimeError::Unavailable(
+            "the agent CLI of this session is not known (an earlier version started it and did not record it), so no cancel key is sent".into(),
+        )),
+    }
 }
 
 /// What the link watcher does about the link's state in one pass.
@@ -2086,6 +2110,7 @@ impl AgentSessions {
         request: StartRequest,
         key: SessionKey,
         token: LaunchToken,
+        conversation: Option<AgentRef>,
     ) -> Result<SessionKey, AgentError> {
         self.record_started(
             key,
@@ -2104,7 +2129,7 @@ impl AgentSessions {
                 created_millis: 0,
                 order: String::new(),
                 applied_restart: 0,
-                conversation: None,
+                conversation,
             },
         )
     }
@@ -2515,6 +2540,9 @@ impl AgentSessions {
     /// # Errors
     /// [`AgentError::NotFound`] and the runtime's.
     pub async fn cancel(&self, key: &SessionKey) -> Result<(), AgentError> {
+        if key.kind() == tauminus_domain::RuntimeKind::Plain {
+            return self.cancel_plain(key).await;
+        }
         let (cli, mut pane, launch) = {
             let mut book = self.book();
             let record = book.records.get_mut(key).ok_or(AgentError::NotFound)?;
@@ -2537,6 +2565,71 @@ impl AgentSessions {
             pane = Some(found);
         }
         Ok(self.runtime.cancel(key, cli, pane, launch.as_ref()).await?)
+    }
+
+    /// The foreground PTY belongs to the launch. Check that it still belongs
+    /// to this row when the writer takes the key, including after a disconnect.
+    async fn cancel_plain(&self, key: &SessionKey) -> Result<(), AgentError> {
+        let unavailable = |why: &str| AgentRuntimeError::Unavailable(why.to_owned());
+        let (id, interrupt) = {
+            let book = self.book();
+            let record = book.records.get(key).ok_or(AgentError::NotFound)?;
+            let id = record
+                .attached
+                .ok_or_else(|| unavailable("the agent's terminal is no longer attached"))?;
+            (id, cancel_key(record.cli)?)
+        };
+        let busy = || unavailable("the agent's terminal is busy or has changed");
+        let failed = |error: crate::session::SessionError| unavailable(&error.to_string());
+        let permit = self
+            .sessions
+            .try_reserve_input(id)
+            .map_err(failed)?
+            .ok_or_else(busy)?;
+        let key = key.clone();
+        let book = Arc::clone(&self.book);
+        let admitted = Instant::now();
+        let (report, written) = tokio::sync::oneshot::channel();
+        let check: crate::ports::BeginWrite = Box::new(move |write| {
+            let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(record) = book.records.get_mut(&key) else {
+                return false;
+            };
+            if record.attached != Some(id)
+                || record.state.is_stale()
+                || matches!(
+                    record.state.activity(),
+                    tauminus_domain::agent_status::Activity::Idle
+                        | tauminus_domain::agent_status::Activity::Unknown
+                )
+                || admitted.elapsed() > HANDOFF
+            {
+                return false;
+            }
+            if write() == std::task::Poll::Ready(true) {
+                record.report_after_cancel = true;
+                return true;
+            }
+            false
+        });
+        let report = Box::new(move |sent| {
+            let _ = report.send(sent);
+        });
+        let byte = match interrupt {
+            CancelKey::Escape => '\u{1b}',
+            CancelKey::CtrlC => '\u{3}',
+        };
+        if !self
+            .sessions
+            .admit_text(id, permit, byte.to_string(), true, (check, report))
+            .map_err(failed)?
+        {
+            return Err(busy().into());
+        }
+        match tokio::time::timeout(HANDOFF, written).await {
+            Ok(Ok(true)) => Ok(()),
+            _ => Err(busy().into()),
+        }
     }
 
     /// This device showed `key`'s result to the user.

@@ -17,7 +17,8 @@ use tauminus_app::{HostBook, Projects};
 use tauminus_domain::sidebar::{Sidebar, SidebarForm};
 use tauminus_domain::tree::{OpenBranches, TreeNode};
 use tauminus_domain::workspace::{
-    Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, WorkspaceDoc,
+    Conversation, Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind,
+    UnavailableReason, WorkspaceDoc,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily, ProjectOrigin};
 use tauminus_store::state::SqliteStateStore;
@@ -305,6 +306,23 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                     sizes: vec![40.0, 60.0],
                     children: vec![pane.clone(), pane],
                 },
+            },
+            SavedTab {
+                id: "agent".into(),
+                title: "Review agent".into(),
+                host: HostRef::Local,
+                project: first.id.clone(),
+                kind: TabKind::Agent,
+                folder: Some(first.path.as_str().into()),
+                tree: PaneTree::Pane(PaneLaunch::Unavailable {
+                    label: "Codex".into(),
+                    reason: UnavailableReason::PlainAgent,
+                    conversation: Some(Conversation {
+                        cli: "codex".into(),
+                        id: "conversation-17".into(),
+                        host_id: None,
+                    }),
+                }),
             },
         ],
         active_tab: Some("review".into()),

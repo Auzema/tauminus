@@ -48,6 +48,10 @@ export function TerminalView({
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
+  const conversation = useSyncExternalStore(
+    controller.subscribeSpec,
+    () => controller.lostConversation,
+  );
   const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
   const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
@@ -87,6 +91,15 @@ export function TerminalView({
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
+      {conversation && controller.resumeConversation && (
+        <button
+          type="button"
+          className="btn btn-primary mx-2 my-1 self-start"
+          onClick={controller.resumeConversation}
+        >
+          Resume conversation
+        </button>
+      )}
       {status.kind === "starting" && remote && !prompt && (
         <output className="absolute top-2 right-3 flex items-center gap-2 rounded-full border border-line bg-surface-3 px-3 py-1 text-xs text-muted shadow-lg">
           <span aria-hidden className="size-1.5 rounded-full bg-accent" />
@@ -171,6 +184,14 @@ export function TerminalView({
               Start new agent
             </button>
           </div>
+        ) : !controller.openFresh &&
+          controller.spec.kind === "unavailable" &&
+          controller.spec.saved.kind === "unavailable" &&
+          (controller.spec.saved.reason === "plainAgent" ||
+            controller.spec.saved.reason === "plainAgentExited") ? (
+          <output className="border-t border-line px-3 py-1 text-sm text-muted">
+            {status.message}
+          </output>
         ) : controller.spec.kind === "unavailable" && controller.openFresh ? (
           <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
             <output className="min-w-0 flex-1">{status.message}</output>

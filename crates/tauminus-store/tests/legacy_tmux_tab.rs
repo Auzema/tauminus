@@ -78,6 +78,7 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
             PaneTree::Pane(PaneLaunch::Unavailable {
                 label: TMUX_FROM_EARLIER.into(),
                 reason: UnavailableReason::NotRestorable,
+                conversation: None,
             }),
         ],
     };

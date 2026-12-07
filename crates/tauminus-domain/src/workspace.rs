@@ -80,6 +80,38 @@ pub enum UnavailableReason {
     ConnectionNotSaved,
     /// A pane that only exists while another pane runs.
     NotRestorable,
+    /// A foreground agent whose PTY cannot be reattached.
+    PlainAgent,
+    /// The foreground agent was observed exiting before the workspace was saved.
+    PlainAgentExited,
+}
+
+/// The CLI-owned conversation on its original host. Opening a workspace never resumes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    pub cli: String,
+    pub id: String,
+    pub host_id: Option<String>,
+}
+
+impl Conversation {
+    fn check(&self) -> Result<(), WorkspaceError> {
+        if crate::agent_launch::AgentCli::from_id(&self.cli).is_none()
+            || crate::AgentRef::parse(&self.id).is_err()
+        {
+            return Err(WorkspaceError::Invalid {
+                what: "agent conversation",
+                why: "unknown CLI or invalid conversation id",
+            });
+        }
+        if let Some(host) = &self.host_id {
+            crate::HostId::parse(host).map_err(|_| WorkspaceError::Invalid {
+                what: "agent conversation",
+                why: "invalid saved host id",
+            })?;
+        }
+        Ok(())
+    }
 }
 
 /// What a pane opens.
@@ -117,6 +149,7 @@ pub enum PaneLaunch {
         /// The person detached the tab: a restore shows it detached and
         /// attaches nothing until they do.
         detached: bool,
+        conversation: Option<Conversation>,
     },
     /// A serial port and its line settings.
     Serial(SerialSettings),
@@ -124,6 +157,7 @@ pub enum PaneLaunch {
     Unavailable {
         label: String,
         reason: UnavailableReason,
+        conversation: Option<Conversation>,
     },
 }
 
@@ -289,9 +323,19 @@ impl PaneLaunch {
                 instance,
                 runtime_id,
                 witness,
+                conversation,
                 ..
             } => {
                 id("host id", host)?;
+                if let Some(reference) = conversation {
+                    reference.check()?;
+                    if reference.host_id.as_ref() != Some(host) {
+                        return Err(WorkspaceError::Invalid {
+                            what: "agent conversation",
+                            why: "the conversation belongs to another host",
+                        });
+                    }
+                }
                 let invalid = |why| WorkspaceError::Invalid {
                     what: "session key",
                     why,
@@ -308,7 +352,25 @@ impl PaneLaunch {
             }
             // Its fields were checked when it was built.
             Self::Serial(_) => Ok(()),
-            Self::Unavailable { label, .. } => bytes("pane label", label, MAX_LABEL_BYTES),
+            Self::Unavailable {
+                label,
+                reason,
+                conversation,
+            } => {
+                bytes("pane label", label, MAX_LABEL_BYTES)?;
+                if conversation.is_some()
+                    && !matches!(
+                        reason,
+                        UnavailableReason::PlainAgent | UnavailableReason::PlainAgentExited
+                    )
+                {
+                    return Err(WorkspaceError::Invalid {
+                        what: "agent conversation",
+                        why: "only a lost agent has a conversation",
+                    });
+                }
+                conversation.as_ref().map_or(Ok(()), Conversation::check)
+            }
         }
     }
 

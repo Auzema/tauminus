@@ -40,8 +40,8 @@ import { type Activity, mostUrgent } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
 import { Launcher } from "./Launcher.tsx";
-import { AgentTabStatus } from "./AgentTabStatus.tsx";
-import { agentKeyId } from "@/ipc/index.ts";
+import { tabAgentStatus } from "./AgentTabStatus.tsx";
+import { AgentStatusIcon } from "@/features/agents/AgentStatusIcon.tsx";
 import { paneIds } from "./layout.ts";
 import { LIFECYCLE_LABEL, type OriginKind, tabLifecycleOf, tabOriginOf } from "./origin.ts";
 import { useKeymap } from "@/app/use-keymap.ts";
@@ -78,9 +78,6 @@ const MARKS: Record<
     ),
   },
 };
-
-/** A plain agent tab whose open has not returned its key yet. */
-const PENDING_AGENT = "pending";
 
 /** The origin marks: each kind its own shape, with its words as the name. */
 const ORIGIN_ICONS: Record<OriginKind, (props: IconProps) => React.ReactNode> = {
@@ -336,29 +333,25 @@ function TabItem({
   // Read as plain values, so a render sees the change.
   const originKind = useSyncExternalStore(subscribeSpecs, () => originNow()?.kind);
   const originLabel = useSyncExternalStore(subscribeSpecs, () => originNow()?.label);
-  // A plain agent has its key only once its open returns: until then it is
-  // Starting, and a pane whose open failed shows no agent status.
+  // The agent can change when a pane opens, when focus moves or when evidence arrives.
   const subscribeAgent = useCallback(
     (listener: () => void) => {
       const stopSpecs = subscribeSpecs(listener);
       const stopPanes = subscribePanes(listener);
+      const stopStore = shell.agentSessions?.subscribe(listener);
+      const stopRuntime = shell.runtimeTabs.subscribe(listener);
       return () => {
         stopSpecs();
         stopPanes();
+        stopStore?.();
+        stopRuntime();
       };
     },
-    [subscribeSpecs, subscribePanes],
+    [subscribeSpecs, subscribePanes, shell],
   );
-  const agentSession = useSyncExternalStore(subscribeAgent, () => {
-    if (tab.kind !== "agent") return undefined;
-    const terminal = workspace.terminal(tab.focused);
-    const spec = terminal?.spec;
-    if (spec?.kind === "plain-agent") {
-      if (spec.key) return agentKeyId(spec.key);
-      return terminal?.getStatus().kind === "starting" ? PENDING_AGENT : undefined;
-    }
-    return spec?.kind === "runtime" ? agentKeyId({ hostId: spec.hostId, ...spec.key }) : undefined;
-  });
+  const agentStatus = useSyncExternalStore(subscribeAgent, () =>
+    tabAgentStatus(shell, tab, maximized),
+  );
   const agentStatusId = `tab-agent-status-${tab.id}`;
   const origin =
     originKind === undefined || originLabel === undefined
@@ -368,7 +361,7 @@ function TabItem({
   // The tab's name overrides what it holds, so the marks describe it.
   const described = [
     recording ? recordingId : undefined,
-    agentSession ? agentStatusId : undefined,
+    agentStatus ? agentStatusId : undefined,
     origin ? originId : undefined,
     guarded ? prodId : undefined,
     mark ? markId : undefined,
@@ -480,21 +473,7 @@ function TabItem({
               Recording
             </span>
           )}
-          {agentSession === PENDING_AGENT ? (
-            <span id={agentStatusId} className="shrink-0 text-xs text-muted">
-              Starting
-            </span>
-          ) : (
-            agentSession && (
-              <AgentTabStatus
-                key={agentSession}
-                agents={shell.agents}
-                store={shell.agentSessions}
-                session={agentSession}
-                id={agentStatusId}
-              />
-            )
-          )}
+          {agentStatus && <AgentStatusIcon id={agentStatusId} status={agentStatus} />}
           {origin && (
             <span
               data-tip={origin.label}

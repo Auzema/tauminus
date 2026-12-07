@@ -95,7 +95,7 @@ describe("AgentsStore", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(desktop.getSnapshot().groups.map((group) => group.id)).toEqual(["progress"]);
     expect(desktop.isCancelling(id)).toBe(true);
-    expect(desktop.getSnapshot().needsInput).toBe(0);
+    expect(desktop.getSnapshot().needsInput).toBe(1);
     expect(phone.isCancelling(id)).toBe(false);
     expect(phone.getSnapshot().needsInput).toBe(1);
     // A fresh confirmation can repeat the permission prompt at the same timestamp.
@@ -152,7 +152,9 @@ describe("AgentsStore", () => {
       vi.advanceTimersByTime(1);
       expect(store.isCancelling(agentKeyId(key))).toBe(false);
       expect(store.getSnapshot().rows[0]).toMatchObject({ activity: "needsInput", result: null });
-      expect(reason).toHaveBeenCalledWith("No confirmation from the agent within 10 seconds");
+      expect(reason).toHaveBeenCalledWith(
+        "Cancel not confirmed: no response from the agent within 10 seconds",
+      );
     } finally {
       store.dispose();
       vi.useRealTimers();

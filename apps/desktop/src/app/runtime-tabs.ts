@@ -816,6 +816,7 @@ export class RuntimeTabs {
     for (const [window, pane] of record.shown) if (pane === paneId) record.shown.delete(window);
     this.#adopting = record;
     let fresh: PaneId | undefined;
+    const old = workspace.terminal(paneId)?.spec;
     try {
       fresh = workspace.replacePane(
         paneId,
@@ -825,6 +826,9 @@ export class RuntimeTabs {
           label: record.label,
           key: record.key,
           witness: record.witness,
+          ...(old?.kind === "runtime" && old.conversation
+            ? { conversation: old.conversation }
+            : {}),
         },
         (terminal) => settled(terminal),
       );

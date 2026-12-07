@@ -6,6 +6,7 @@ import { Channel } from "@tauri-apps/api/core";
 import {
   type AgentKeyView,
   type AgentStartView,
+  type ConversationSpec,
   type AnswerSpec,
   type AgentInputGateView,
   type AgentInputConfirmationView,
@@ -63,6 +64,9 @@ export type SessionSpec =
       hostLabel: string;
       takeRequest?: () => AgentStartView | undefined;
       key?: AgentKeyView;
+      conversation?: ConversationSpec;
+      /** The agent's own terminal reported an exit before the workspace was saved. */
+      exited?: boolean;
     }
 
   /**
@@ -102,6 +106,7 @@ export type SessionSpec =
       key: SessionKeyView;
       /** The creation second kept beside the key. */
       witness: number;
+      conversation?: ConversationSpec;
       /**
        * Restored from a tab the person had detached: it opens nothing and
        * shows the tab detached, until they attach it.
@@ -286,6 +291,7 @@ export interface SessionEvents {
 
 export interface TerminalSession {
   readonly agentKey?: AgentKeyView;
+  readonly conversation?: ConversationSpec;
   /** The tmux pane this control-mode terminal successfully attached. */
   readonly tmuxPane?: number;
   readonly id: number;
@@ -337,7 +343,7 @@ type CommandResult<T> = Promise<
   { status: "ok"; data: T } | { status: "error"; error: CommandError }
 >;
 
-type OpenedSession = Pick<TerminalSession, "id" | "tmuxPane" | "agentKey">;
+type OpenedSession = Pick<TerminalSession, "id" | "tmuxPane" | "agentKey" | "conversation">;
 
 async function unwrap<T>(result: CommandResult<T>): Promise<T> {
   const outcome = await result;
@@ -436,7 +442,17 @@ export const tauriSessions: SessionClient = {
       if (!request) throw new Error("Start this agent again from New tab.");
       opening = commands.agentOpenPlain(request, size, ...channels()).then((result) => {
         if (result.status === "error") return result;
-        return { status: "ok", data: { id: result.data.session, agentKey: result.data.key } };
+        const { session: id, key: agentKey, conversation } = result.data;
+        return {
+          status: "ok",
+          data: {
+            id,
+            agentKey,
+            ...(conversation
+              ? { conversation: { id: conversation, cli: request.cli, hostId: request.hostId } }
+              : {}),
+          },
+        };
       });
     } else if (spec.kind === "runtime" && spec.control !== undefined && spec.pane !== undefined) {
       // The window is named with its pane: the backend shows the pane only as

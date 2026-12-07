@@ -9,6 +9,8 @@ import type { MenuEntry } from "@/design/Menu.tsx";
 import { type Action, type Keymap, displayChord } from "@/features/keymap/keymap.ts";
 import type { AppShell } from "@/app/shell.ts";
 
+import { paneAgent } from "./AgentTabStatus.tsx";
+import { cancelAgentAction } from "@/features/agents/cancel-action.tsx";
 import { MAX_TAB_NAME_BYTES, type Tab } from "./workspace.ts";
 
 /** Why Share session is unavailable (D23). */
@@ -25,6 +27,11 @@ export function tabActions(
   maximized: boolean,
   onRename: () => void,
 ): MenuEntry[] {
+  const agent = paneAgent(shell, tab.focused, true);
+  const currentAgent = () => {
+    const current = shell.workspace.getSnapshot().tabs.find((item) => item.id === tab.id);
+    return current && paneAgent(shell, current.focused);
+  };
   const split = tab.root.kind === "split";
   const chord = (action: Action) => {
     const first = keymap.chords(action)[0];
@@ -65,6 +72,18 @@ export function tabActions(
         ]
       : []),
     { label: "Session info", icon: <Info />, run: () => shell.showSessionInfo(tab.id) },
+    ...(agent || shell.workspace.terminal(tab.focused)?.spec.kind === "plain-agent"
+      ? [
+          cancelAgentAction(
+            shell,
+            agent,
+            "Cancel agent task",
+            shell.tabNames.nameOf(tab.id) || "agent",
+            agent && !currentAgent() ? "The agent's terminal is no longer attached" : undefined,
+            currentAgent,
+          ),
+        ]
+      : []),
     { label: "Rename tab", icon: <Pencil />, hint: "F2", run: onRename },
     "sep",
     {

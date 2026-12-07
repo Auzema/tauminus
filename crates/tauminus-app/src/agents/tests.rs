@@ -2210,7 +2210,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
         RuntimeId::parse("pty").unwrap(),
     );
     agents
-        .record_plain(request(&local), plain.clone(), plain_token)
+        .record_plain(request(&local), plain.clone(), plain_token, None)
         .unwrap();
     let second_start = tokio::spawn({
         let agents = Arc::clone(&agents);
@@ -2765,11 +2765,20 @@ mod streams {
         let (token, key, slot) = world.agents.reserve_plain(&host).unwrap();
         world
             .agents
-            .record_plain(request(&host), key.clone(), token)
+            .record_plain(
+                request(&host),
+                key.clone(),
+                token,
+                Some(AgentRef::parse("known-thread").unwrap()),
+            )
             .unwrap();
         assert_eq!(
             row(&world.agents, &key).state.activity(),
             Activity::Starting
+        );
+        assert_eq!(
+            row(&world.agents, &key).conversation.unwrap().as_str(),
+            "known-thread"
         );
         let session = open(&world);
         world
@@ -2779,6 +2788,73 @@ mod streams {
         assert_eq!(row(&world.agents, &key).attached, Some(session));
         world.agents.stream_ended(session);
         assert_eq!(world.agents.rows().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn plain_cancel_writes_escape_only_to_the_requested_pty_and_waits_for_evidence() {
+        use tauminus_domain::agent_status::TurnResult;
+        let world = world();
+        let host = HostRef::Local;
+        let screens = Screens::default();
+        let (token, key, slot) = world.agents.reserve_plain(&host).unwrap();
+        world
+            .agents
+            .record_plain(request(&host), key.clone(), token.clone(), None)
+            .unwrap();
+        let (session, _stream, mut receiver) = gate_stream_with_input(&world, true);
+        let (_, _other_stream, mut other) = gate_stream_with_input(&world, true);
+        world
+            .agents
+            .stream_started(slot, session, &StreamHandle::default(), &screens, size())
+            .unwrap();
+        let evidence = |seq, report| {
+            let mut item = hook(1, seq, report);
+            if let JournalItem::Evidence { agent, .. } = &mut item {
+                *agent = token.clone();
+            }
+            world.agents.journal(&host, item);
+        };
+        evidence(1, HookReport::Working);
+        let (sent, input) = tokio::join!(world.agents.cancel(&key), async {
+            receiver.recv().await.unwrap().at_writer().unwrap().0
+        });
+        sent.unwrap();
+        assert_eq!(input, crate::ports::TerminalInput::Text("\u{1b}".into()));
+        assert!(other.try_recv().is_err());
+        assert!(world.runtime.cancels.lock().unwrap().is_empty());
+        assert_eq!(row(&world.agents, &key).state.activity(), Activity::Working);
+        assert_eq!(row(&world.agents, &key).cancel_report, 0);
+        evidence(2, HookReport::Cancelled);
+        assert_eq!(
+            row(&world.agents, &key).state.result(),
+            Some(TurnResult::Cancelled)
+        );
+        assert_eq!(row(&world.agents, &key).cancel_report, 1);
+    }
+
+    #[tokio::test]
+    async fn plain_cancel_refuses_a_replaced_stream_before_its_writer_takes_the_key() {
+        let world = world();
+        let host = HostRef::Local;
+        let (token, key, slot) = world.agents.reserve_plain(&host).unwrap();
+        world
+            .agents
+            .record_plain(request(&host), key.clone(), token, None)
+            .unwrap();
+        let (session, _stream, mut original) = gate_stream_with_input(&world, true);
+        let (replacement, _other, mut receiver) = gate_stream_with_input(&world, true);
+        world.agents.attach(slot, session).unwrap();
+        let (sent, ()) = tokio::join!(world.agents.cancel(&key), async {
+            let queued = original.recv().await.unwrap();
+            world
+                .agents
+                .attach(world.agents.reserve(&key).unwrap(), replacement)
+                .unwrap();
+            assert!(queued.at_writer().is_none());
+        });
+        assert!(sent.is_err());
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(row(&world.agents, &key).cancel_report, 0);
     }
 
     /// A saved host's connection drops under a plain agent: the process may
@@ -2792,7 +2868,7 @@ mod streams {
         let (token, key, slot) = world.agents.reserve_plain(&web).unwrap();
         world
             .agents
-            .record_plain(request(&web), key.clone(), token)
+            .record_plain(request(&web), key.clone(), token, None)
             .unwrap();
         let session = open(&world);
         let (sink, id) = world.agents.sink(Quiet);
@@ -2832,7 +2908,7 @@ mod streams {
         let (token, ended, slot) = world.agents.reserve_plain(&web).unwrap();
         world
             .agents
-            .record_plain(request(&web), ended.clone(), token)
+            .record_plain(request(&web), ended.clone(), token, None)
             .unwrap();
         let session = open(&world);
         let (sink, id) = world.agents.sink(Quiet);

@@ -15,7 +15,9 @@ use serde_json::Value;
 use tauminus_app::workspaces::{
     LegacyPane, LegacyPayload, LegacySkip, LegacyTree, LegacyWorkspace, PaneTreeCodec,
 };
-use tauminus_domain::workspace::{Direction, PaneLaunch, PaneTree, Transport, UnavailableReason};
+use tauminus_domain::workspace::{
+    Conversation, Direction, PaneLaunch, PaneTree, Transport, UnavailableReason,
+};
 use tauminus_domain::{Encoding, Parity, SerialFlow, SerialSettings, StopBits};
 
 const VERSION: u32 = 1;
@@ -70,6 +72,37 @@ enum TransportRecord {
 enum ReasonRecord {
     ConnectionNotSaved,
     NotRestorable,
+    PlainAgent,
+    PlainAgentExited,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConversationRecord {
+    cli: String,
+    id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    host_id: Option<String>,
+}
+
+impl From<&Conversation> for ConversationRecord {
+    fn from(c: &Conversation) -> Self {
+        Self {
+            cli: c.cli.clone(),
+            id: c.id.clone(),
+            host_id: c.host_id.clone(),
+        }
+    }
+}
+
+impl From<ConversationRecord> for Conversation {
+    fn from(c: ConversationRecord) -> Self {
+        Self {
+            cli: c.cli,
+            id: c.id,
+            host_id: c.host_id,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +138,8 @@ enum Launch {
         /// Only written when set, so a file from before reads as attached.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         detached: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ConversationRecord>,
     },
     #[serde(rename_all = "camelCase")]
     Serial {
@@ -119,6 +154,8 @@ enum Launch {
     Unavailable {
         label: String,
         reason: ReasonRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<ConversationRecord>,
     },
 }
 
@@ -202,12 +239,14 @@ fn launch_of(launch: &PaneLaunch) -> Launch {
             runtime_id,
             witness,
             detached,
+            conversation,
         } => Launch::Session {
             host: host.clone(),
             instance: instance.clone(),
             runtime_id: runtime_id.clone(),
             witness: *witness,
             detached: *detached,
+            conversation: conversation.as_ref().map(Into::into),
         },
         PaneLaunch::Serial(port) => Launch::Serial {
             path: port.path().to_owned(),
@@ -221,11 +260,18 @@ fn launch_of(launch: &PaneLaunch) -> Launch {
             flow: flow_label(port.flow).to_owned(),
             encoding: port.encoding.label().to_owned(),
         },
-        PaneLaunch::Unavailable { label, reason } => Launch::Unavailable {
+        PaneLaunch::Unavailable {
+            label,
+            reason,
+            conversation,
+        } => Launch::Unavailable {
+            conversation: conversation.as_ref().map(Into::into),
             label: label.clone(),
             reason: match reason {
                 UnavailableReason::ConnectionNotSaved => ReasonRecord::ConnectionNotSaved,
                 UnavailableReason::NotRestorable => ReasonRecord::NotRestorable,
+                UnavailableReason::PlainAgent => ReasonRecord::PlainAgent,
+                UnavailableReason::PlainAgentExited => ReasonRecord::PlainAgentExited,
             },
         },
     }
@@ -287,6 +333,7 @@ fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
                     return Ok(PaneLaunch::Unavailable {
                         label: tauminus_app::workspaces::TMUX_FROM_EARLIER.to_owned(),
                         reason: UnavailableReason::NotRestorable,
+                        conversation: None,
                     });
                 }
             },
@@ -297,12 +344,14 @@ fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
             runtime_id,
             witness,
             detached,
+            conversation,
         } => PaneLaunch::Session {
             host,
             instance,
             runtime_id,
             witness,
             detached,
+            conversation: conversation.map(Into::into),
         },
         Launch::Serial {
             path,
@@ -315,11 +364,18 @@ fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
         } => PaneLaunch::Serial(serial(
             &path, baud, data_bits, &parity, stop_bits, &flow, &encoding,
         )?),
-        Launch::Unavailable { label, reason } => PaneLaunch::Unavailable {
+        Launch::Unavailable {
+            label,
+            reason,
+            conversation,
+        } => PaneLaunch::Unavailable {
+            conversation: conversation.map(Into::into),
             label,
             reason: match reason {
                 ReasonRecord::ConnectionNotSaved => UnavailableReason::ConnectionNotSaved,
                 ReasonRecord::NotRestorable => UnavailableReason::NotRestorable,
+                ReasonRecord::PlainAgent => UnavailableReason::PlainAgent,
+                ReasonRecord::PlainAgentExited => UnavailableReason::PlainAgentExited,
             },
         },
     })

@@ -601,6 +601,7 @@ async fn a_tab_that_cannot_be_read_becomes_one_placeholder() {
         PaneTree::Pane(PaneLaunch::Unavailable {
             label: UNREADABLE_TAB.into(),
             reason: UnavailableReason::NotRestorable,
+            conversation: None,
         })
     );
 }
@@ -866,6 +867,7 @@ async fn an_all_ssh_legacy_workspace_keeps_its_shape_with_placeholders() {
         PaneTree::Pane(PaneLaunch::Unavailable {
             label: CONNECTION_NOT_SAVED.into(),
             reason: UnavailableReason::ConnectionNotSaved,
+            conversation: None,
         })
     };
     let mut trees = Vec::new();

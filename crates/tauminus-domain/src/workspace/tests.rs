@@ -104,6 +104,7 @@ fn an_empty_split_and_oversized_fields_are_refused() {
     let label = PaneTree::Pane(PaneLaunch::Unavailable {
         label: "x".repeat(MAX_LABEL_BYTES + 1),
         reason: UnavailableReason::ConnectionNotSaved,
+        conversation: None,
     });
     assert!(label.check().is_err());
     let folder = PaneTree::Pane(PaneLaunch::Local {
@@ -272,6 +273,7 @@ fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
         runtime_id: id.into(),
         witness,
         detached: false,
+        conversation: None,
     })
 }
 
@@ -286,6 +288,58 @@ fn a_session_pane_keeps_a_key_the_runtime_would_accept() {
         assert_eq!(tree.clone().check().unwrap(), tree, "{instance} {id}");
         assert_eq!(tree.launches()[0].host(), Some("web"));
     }
+}
+
+#[test]
+fn a_stored_conversation_belongs_to_its_agent_and_host() {
+    let conversation = Conversation {
+        cli: "codex".into(),
+        id: "conversation-17".into(),
+        host_id: Some("web".into()),
+    };
+    let PaneTree::Pane(mut launch) = session("tmux:1:1", "$0", 5) else {
+        unreachable!()
+    };
+    for (host_id, valid) in [(Some("web"), true), (Some("other"), false), (None, false)] {
+        let PaneLaunch::Session {
+            conversation: saved,
+            ..
+        } = &mut launch
+        else {
+            unreachable!()
+        };
+        *saved = Some(Conversation {
+            host_id: host_id.map(str::to_owned),
+            ..conversation.clone()
+        });
+        assert_eq!(launch.check().is_ok(), valid);
+    }
+    let placeholder = |reason, id: &str| PaneLaunch::Unavailable {
+        label: "Codex".into(),
+        reason,
+        conversation: Some(Conversation {
+            id: id.into(),
+            host_id: None,
+            ..conversation.clone()
+        }),
+    };
+    assert!(
+        placeholder(UnavailableReason::NotRestorable, "conversation-17")
+            .check()
+            .is_err()
+    );
+    assert!(
+        placeholder(UnavailableReason::PlainAgent, "")
+            .check()
+            .is_err()
+    );
+    // A bounded CLI reference is saved as data. Only the explicit resume action decides
+    // whether it is usable as an argument and can explain a broken reference.
+    assert!(
+        placeholder(UnavailableReason::PlainAgent, "-invalid")
+            .check()
+            .is_ok()
+    );
 }
 
 #[test]
@@ -315,6 +369,7 @@ fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
         runtime_id: "$0".into(),
         witness: 1,
         detached: false,
+        conversation: None,
     });
     assert!(pane.check().is_err());
 }

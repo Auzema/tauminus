@@ -114,6 +114,7 @@ async function show(app: AppShell) {
 }
 
 const region = () => page.getByRole("region", { name: "Agents" });
+const tabMark = (tabId: string) => document.getElementById(`tab-agent-status-${tabId}`);
 const rowButton = (name: string | RegExp) => region().getByRole("button", { name });
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 40));
 const waitFor = (check: () => unknown) => vi.waitFor(check, { timeout: 5000 });
@@ -673,6 +674,7 @@ describe("the seen watcher", () => {
     app.showTab(sourceTab.id);
     await allRunning(app, 1);
     expect(agents.seenCalls).toEqual([]);
+    expect(tabMark(sourceTab.id)).toBeNull();
     app.showTab(destinationTab.id);
     expect(paneOfWindow(app, 4)).toBeUndefined();
     expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(true);
@@ -690,6 +692,36 @@ describe("the seen watcher", () => {
       expect(agents.seenCalls).toEqual([key]);
       expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(false);
     });
+    await waitFor(() =>
+      expect(tabMark(destinationTab.id)?.getAttribute("aria-label")).toBe("Completed"),
+    );
+    agents.report(key, { activity: "working", result: null });
+    await page
+      .getByRole("tablist")
+      .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
+      .click();
+    await page.getByRole("menuitem", { name: "Cancel agent task" }).click();
+    expect(agents.cancels).toEqual([key]);
+    agents.report(key, { activity: "needsInput", inputKind: "permission" });
+    fakeRuntimeControls.loseLink(host.id);
+    agents.loseLink(host.id);
+    await waitFor(() => {
+      expect(app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+        "cached",
+      );
+      expect(tabMark(destinationTab.id)?.getAttribute("aria-label")).toBe(
+        "Needs input: permission (last known)",
+      );
+      expect(tabMark(sourceTab.id)).toBeNull();
+    });
+    await page
+      .getByRole("tablist")
+      .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
+      .click();
+    const cancel = page.getByRole("menuitem", { name: "Cancel agent task" });
+    await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel.element().textContent).toContain("no longer attached");
+    expect(agents.cancels).toEqual([key]);
   });
 
   it("keeps the result unread behind Start until its terminal is shown", async () => {

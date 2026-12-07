@@ -176,5 +176,5 @@ export function groupRows(rows: readonly ListedAgent[]): AgentGroupRows[] {
 
 /** The number the rail badge shows: sessions waiting for input (7.4-R6). O(n). */
 export function needsInputCount(rows: readonly ListedAgent[]): number {
-  return rows.filter((row) => !row.cancelling && row.activity === "needsInput").length;
+  return rows.filter((row) => row.activity === "needsInput").length;
 }
