@@ -51,14 +51,12 @@
 //! cmd.exe exits the script waits, still holding the handle and for two
 //! seconds at most, until no other file is open through the letter, as
 //! while a stopped process tree is still closing its files. Then it
-//! queries the handle. When the query fails the letter is no longer the
-//! one the script mapped, and stays. When it succeeds the script closes
-//! the handle and at once removes the letter, never by force, so a file
-//! open on it keeps it. That removal is the script's last use of the
-//! letter: a refused one is not tried again, since once the handle is
-//! closed nothing tells the script's mapping from a new one. Between the
-//! close and the removal lie a few microseconds in which a forced removal
-//! and a new mapping of the same letter would be taken for the script's.
+//! opens the DOS device symbolic link for the letter, then checks the
+//! folder handle. Both must succeed before it removes anything. Holding
+//! the link reserves the name until the non-forced removal returns:
+//! another process can disconnect the share, but cannot reassign the
+//! letter between the folder check and removal. The script closes its
+//! folder handle before removal so other open files still prevent it.
 //! `popd` is not used: Windows does not document how it removes the
 //! letter, and a forced removal would close the user's files.
 //!
@@ -127,7 +125,9 @@ const SHIM_BYTES: usize = 4096;
 /// grants every account by default. `Alive` reads the 40-byte
 /// `FILE_BASIC_INFO`, which needs `FILE_READ_ATTRIBUTES` and nothing else.
 /// `Opens` returns `ui1_refcount` of the letter's `USE_INFO_1`, the files
-/// and folders open through it, or -1. C# 5 for `PowerShell` 5.1, on one
+/// and folders open through it, or -1. `Pin` opens the DOS device link
+/// itself with `SYMBOLIC_LINK_QUERY`. Windows keeps a temporary object's
+/// name until its last handle closes. C# 5 for `PowerShell` 5.1, on one
 /// line, as a `PowerShell` string: it holds no `'`.
 const DRIVE_API: &str = concat!(
     "[DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] ",
@@ -148,7 +148,21 @@ const DRIVE_API: &str = concat!(
     "IntPtr information; ",
     "if (NetUseGetInfo(null, letter, 1, out information) != 0) { return -1; } ",
     "try { return Marshal.ReadInt32(information, 3 * IntPtr.Size + 8); } ",
-    "finally { NetApiBufferFree(information); } }",
+    "finally { NetApiBufferFree(information); } } ",
+    "[StructLayout(LayoutKind.Sequential)] private struct UnicodeName { public ushort Length, MaximumLength; public IntPtr Buffer; } ",
+    "[StructLayout(LayoutKind.Sequential)] private struct ObjectAttributes { public int Length; public IntPtr RootDirectory, ObjectName; public uint Attributes; public IntPtr SecurityDescriptor, SecurityQualityOfService; } ",
+    "[DllImport(\"ntdll.dll\")] private static extern int NtOpenSymbolicLinkObject(out Microsoft.Win32.SafeHandles.SafeFileHandle link, uint access, ref ObjectAttributes attributes); ",
+    "public static Microsoft.Win32.SafeHandles.SafeFileHandle Pin(string letter) { ",
+    r#"string path = @"\??\" + letter; "#,
+    "var pathHandle = GCHandle.Alloc(path, GCHandleType.Pinned); try { ",
+    "ushort length = checked((ushort)(path.Length * 2)); ",
+    "var name = new UnicodeName { Length = length, MaximumLength = (ushort)(length + 2), Buffer = pathHandle.AddrOfPinnedObject() }; ",
+    "var nameHandle = GCHandle.Alloc(name, GCHandleType.Pinned); try { ",
+    "var attributes = new ObjectAttributes { Length = Marshal.SizeOf(typeof(ObjectAttributes)), ObjectName = nameHandle.AddrOfPinnedObject(), Attributes = 64 }; ",
+    "Microsoft.Win32.SafeHandles.SafeFileHandle link; ",
+    "if (NtOpenSymbolicLinkObject(out link, 1, ref attributes) == 0) { return link; } ",
+    "if (link != null) { link.Dispose(); } return null; ",
+    "} finally { nameHandle.Free(); } } finally { pathHandle.Free(); } }",
 );
 /// The rights the stop pipe grants this account, and all its client asks
 /// for: `FILE_WRITE_DATA`, then `FILE_READ_ATTRIBUTES` and `SYNCHRONIZE`,
@@ -295,11 +309,17 @@ const SCRIPT: &str = r#"try {
             $ours = $false
             if ($held) {
                 for ($wait = 0; $wait -lt 20 -and [Tauminus.Drive]::Opens($letter) -gt 1; $wait++) { Start-Sleep -Milliseconds 100 }
-                try { $ours = [Tauminus.Drive]::Alive($held) } catch { }
+                $pin = $null
+                try {
+                    $pin = [Tauminus.Drive]::Pin($letter)
+                    $ours = $pin -and [Tauminus.Drive]::Alive($held)
+                } catch { }
                 $held.Dispose()
-            }
-            if ($ours) {
-                try { $network.RemoveNetworkDrive($letter, $false, $false) } catch { }
+                try {
+                    if ($ours) { $network.RemoveNetworkDrive($letter, $false, $false) }
+                } catch { } finally {
+                    if ($pin) { $pin.Dispose() }
+                }
             }
         }
     }
@@ -1465,18 +1485,21 @@ mod tests {
         let idle = cleanup
             .find("$ours = $false\n            if ($held) {\n                for ($wait = 0; $wait -lt 20 -and [Tauminus.Drive]::Opens($letter) -gt 1; $wait++) { Start-Sleep -Milliseconds 100 }")
             .unwrap();
-        // The held folder must then answer a query: after a forced removal
-        // it does not, whatever maps the letter now. Without a handle the
-        // letter stays.
+        // Pin the letter before checking the folder handle. A missing pin
+        // or stale folder leaves the current mapping alone.
+        let pin = cleanup
+            .find("$pin = [Tauminus.Drive]::Pin($letter)")
+            .unwrap();
         let query = cleanup
-            .find("try { $ours = [Tauminus.Drive]::Alive($held) } catch { }\n                $held.Dispose()\n            }")
+            .find("$ours = $pin -and [Tauminus.Drive]::Alive($held)")
             .unwrap();
-        // Then the handle is closed and the letter goes at once, with
-        // force and profile off, which fails while a file is open on it.
+        let close_folder = cleanup.find("$held.Dispose()").unwrap();
         let remove = cleanup
-            .find("if ($ours) {\n                try { $network.RemoveNetworkDrive($letter, $false, $false) } catch { }\n            }")
+            .find("if ($ours) { $network.RemoveNetworkDrive($letter, $false, $false) }")
             .unwrap();
-        assert!(off < idle && idle < query && query < remove);
+        let release = cleanup.find("if ($pin) { $pin.Dispose() }").unwrap();
+        assert!(off < idle && idle < pin && pin < query);
+        assert!(query < close_folder && close_folder < remove && remove < release);
     }
 
     #[test]
@@ -1495,7 +1518,11 @@ mod tests {
                 .count(),
             1
         );
-        assert!(after.contains("try { $network.RemoveNetworkDrive($letter, $false, $false) } catch { }\n            }\n        }"));
+        assert!(
+            after.contains(
+                "} catch { } finally {\n                    if ($pin) { $pin.Dispose() }"
+            )
+        );
         for absent in [
             "Hold",
             "Alive",
@@ -1514,9 +1541,9 @@ mod tests {
         assert_eq!(script.matches("RemoveNetworkDrive").count(), 1);
         assert_eq!(script.matches("$held.Dispose()").count(), 1);
         assert!(!script.contains("$try"));
-        // Before the close, the letter is read only to count its opens.
+        // Before the close, the letter is read to count opens and pin its name.
         let before = &cleanup[..closed];
-        assert_eq!(before.matches("$letter").count(), 2);
+        assert_eq!(before.matches("$letter").count(), 3);
         assert!(before.starts_with("} finally {\n        if ($letter) {"));
         assert!(before.contains("[Tauminus.Drive]::Opens($letter)"));
     }
@@ -2626,6 +2653,49 @@ mod tests {
     #[test]
     fn an_idle_unsaved_mapping_made_during_a_run_survives_its_normal_end() {
         assert!(replaced_during_a_run("idle", Replacement::Idle));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reassignment_at_the_final_removal_preserves_the_new_mapping() {
+        let _launches = one_launcher();
+        let letter = free_letters().into_iter().next().unwrap();
+        let share = share_of(&unc(&std::env::temp_dir()));
+        let before = mapped();
+        // Interleave a second client's disconnect and reassignment after
+        // the production ownership check, immediately before its removal.
+        let remove = "$network.RemoveNetworkDrive($letter, $false, $false)";
+        let cleanup = block(&script(), CLEANUP).replace(
+            remove,
+            &format!(
+                "$network.RemoveNetworkDrive($letter, $true, $false)\n\
+                 'disconnected'\n\
+                 try {{ $network.MapNetworkDrive($letter, $share, $false); $reassigned = $true }} catch {{ }}\n\
+                 {remove}"
+            ),
+        );
+        let output = ps(&format!(
+            r"$ErrorActionPreference = 'Stop'
+Add-Type -Namespace Tauminus -Name Drive -MemberDefinition '{DRIVE_API}'
+$network = New-Object -ComObject WScript.Network
+$letter = '{letter}'
+$share = '{share}'
+$reassigned = $false
+$network.MapNetworkDrive($letter, $share, $false)
+try {{
+    $held = [Tauminus.Drive]::Hold($letter + '\')
+    try {{
+        if (-not $held) {{ throw 'could not hold the test folder' }}
+    {cleanup}
+    if (-not $reassigned) {{ $network.MapNetworkDrive($letter, $share, $false) }}
+    if ([IO.Directory]::Exists($letter + '\')) {{ 'replacement reachable' }}
+}} finally {{
+    try {{ $network.RemoveNetworkDrive($letter, $false, $false) }} catch {{ }}
+}}
+exit 0"
+        ));
+        assert_eq!(mapped(), before);
+        assert_eq!(output, ["disconnected", "replacement reachable"]);
     }
 
     /// A launch that ends normally removes the letter it mapped, and only
