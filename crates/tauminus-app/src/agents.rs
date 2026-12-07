@@ -280,7 +280,7 @@ pub struct AgentRow {
     /// starts takes it when its record is made; one a restart finds takes
     /// the creation the host reports for it, not the moment it was found.
     /// Never changed for a record.
-    pub order: u64,
+    pub order: (u64, u64),
 }
 
 /// A change to the list.
@@ -539,8 +539,8 @@ struct Record {
     witness: u64,
     /// The record's place in the creation order (see `order_of`), set once
     /// when it is inserted and never changed: what the list sorts by as
-    /// the oldest start. `0` until it is inserted.
-    order: u64,
+    /// the oldest start.
+    order: (u64, u64),
     /// The highest restart of the journal that a line applied to this row was
     /// decoded after, or that was applied to it: the row is past every restart up to
     /// it, and a delivery of one of those marks nothing.
@@ -554,16 +554,14 @@ struct Record {
 /// gives the place within a second. The server issues these numbers in
 /// creation order. Other runtimes and sessions with no creation time use
 /// the count of records made so far.
-/// The creation seconds are held to 32 bits, so the value stays below 2^53
-/// and the list's `f64` order carries it exactly.
-fn order_of(key: &SessionKey, witness: u64, at: HostTime, made: u64) -> u64 {
+fn order_of(key: &SessionKey, witness: u64, at: HostTime, made: u64) -> (u64, u64) {
     let created = if witness != 0 { witness } else { at.0 / 1000 };
     let place = if witness != 0 {
         tmux_session_number(key).unwrap_or(made)
     } else {
         made
     };
-    (created.min(u64::from(u32::MAX)) << 20) | (place & 0xF_FFFF)
+    (created, place)
 }
 
 /// The number of a tmux session id (`$12`): the order the tmux server gave
@@ -944,7 +942,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: started.witness,
-                order: 0,
+                order: (0, 0),
                 applied_restart: 0,
                 conversation: started.conversation,
             },
@@ -978,7 +976,7 @@ impl AgentSessions {
                             attached: None,
                             seen_serial: 0,
                             witness: found.started.witness,
-                            order: 0,
+                            order: (0, 0),
                             applied_restart: 0,
                             conversation: found.started.conversation,
                         },
@@ -1049,7 +1047,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: started.witness,
-                order: 0,
+                order: (0, 0),
                 applied_restart: 0,
                 conversation: started.conversation.or(start.resume),
             },
@@ -1082,7 +1080,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: 0,
-                order: 0,
+                order: (0, 0),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -1123,7 +1121,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness,
-                order: 0,
+                order: (0, 0),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -2031,7 +2029,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: 0,
-                order: 0,
+                order: (0, 0),
                 applied_restart: 0,
                 conversation: None,
             },

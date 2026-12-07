@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
+import { fakeStartOrder } from "@/ipc/fake-agents.ts";
 import type { AgentRowView } from "@/ipc/agents.ts";
 
 import {
@@ -33,7 +34,7 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     conversation: null,
     tracked: "test",
     pane: null,
-    startOrder: 0,
+    startOrder: fakeStartOrder(0),
     ...patch,
   };
 }
@@ -137,9 +138,9 @@ describe("inputKindText", () => {
 
 describe("groupRows", () => {
   it("keeps the order inside a group when a row is reported without a status change", () => {
-    const a = row("a", { activity: "working", startOrder: 1 });
-    const b = row("b", { activity: "working", startOrder: 2 });
-    const c = row("c", { activity: "working", startOrder: 3 });
+    const a = row("a", { activity: "working", startOrder: fakeStartOrder(1) });
+    const b = row("b", { activity: "working", startOrder: fakeStartOrder(2) });
+    const c = row("c", { activity: "working", startOrder: fakeStartOrder(3) });
     expect(groupRows([a, b, c]).map((group) => ids(group.rows))).toEqual([["a", "b", "c"]]);
 
     const changed = { ...b, changedMs: 99, stale: true };
@@ -147,10 +148,10 @@ describe("groupRows", () => {
   });
 
   it("hides empty groups and puts unseen rows first, then the oldest start", () => {
-    const a = row("a", { startOrder: 1 });
-    const b = row("b", { result: "completed", unseen: true, startOrder: 4 });
-    const c = row("c", { result: "completed", startOrder: 2 });
-    const d = row("d", { activity: "unknown", startOrder: 3 });
+    const a = row("a", { startOrder: fakeStartOrder(1) });
+    const b = row("b", { result: "completed", unseen: true, startOrder: fakeStartOrder(4) });
+    const c = row("c", { result: "completed", startOrder: fakeStartOrder(2) });
+    const d = row("d", { activity: "unknown", startOrder: fakeStartOrder(3) });
 
     const groups = groupRows([d, c, b, a]);
     expect(groups.map((group) => group.id)).toEqual(["completed", "idle", "unknown"]);
@@ -161,15 +162,15 @@ describe("groupRows", () => {
 
   it("sorts by the backend's start order, whatever order the rows arrive in", () => {
     // The newer session first, as a snapshot read from a map may list them.
-    const newer = row("$9", { activity: "working", startOrder: 7 });
-    const older = row("$2", { activity: "working", startOrder: 3 });
+    const newer = row("$9", { activity: "working", startOrder: fakeStartOrder(7) });
+    const older = row("$2", { activity: "working", startOrder: fakeStartOrder(3) });
     expect(groupRows([newer, older]).map((group) => ids(group.rows))).toEqual([["$2", "$9"]]);
     expect(groupRows([older, newer]).map((group) => ids(group.rows))).toEqual([["$2", "$9"]]);
   });
 
   it("orders rows of an equal start order by their key, the same way every time", () => {
-    const b = row("b", { startOrder: 5 });
-    const a = row("a", { startOrder: 5 });
+    const b = row("b", { startOrder: fakeStartOrder(5) });
+    const a = row("a", { startOrder: fakeStartOrder(5) });
     expect(groupRows([b, a]).map((group) => ids(group.rows))).toEqual([["a", "b"]]);
     expect(groupRows([a, b]).map((group) => ids(group.rows))).toEqual([["a", "b"]]);
   });

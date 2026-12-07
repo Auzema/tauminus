@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AgentListEventView, AgentRowView } from "@/ipc/agents.ts";
-import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { FakeAgents, fakeStartOrder } from "@/ipc/fake-agents.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 
 import { AgentsStore } from "./agents-store.ts";
@@ -62,7 +62,7 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     conversation: null,
     tracked: "hook",
     pane: null,
-    startOrder,
+    startOrder: fakeStartOrder(startOrder),
   };
 }
 
@@ -229,7 +229,7 @@ describe("AgentsStore", () => {
       conversation: null,
       tracked: "hook",
       pane: null,
-      startOrder: 1,
+      startOrder: fakeStartOrder(1),
     };
     client.emit({ kind: "row", row });
     await settle();

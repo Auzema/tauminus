@@ -131,7 +131,7 @@ export interface AgentGroupRows extends AgentGroup {
  */
 function compareRows(a: AgentRowView, b: AgentRowView): number {
   if (a.unseen !== b.unseen) return a.unseen ? -1 : 1;
-  if (a.startOrder !== b.startOrder) return a.startOrder - b.startOrder;
+  if (a.startOrder !== b.startOrder) return a.startOrder < b.startOrder ? -1 : 1;
   const keyA = agentKeyId(a.key);
   const keyB = agentKeyId(b.key);
   return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;

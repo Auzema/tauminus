@@ -1094,11 +1094,10 @@ export type AgentRowView = {
 	 */
 	pane: number | null,
 	/**
-	 *  The session's creation as an order: the creation time over its place
-	 *  within that second, never changed for a row. The list sorts by it as
-	 *  the oldest start. Exact as a number: below 2^53.
+	 *  Stable chronological sort key. The creation second and tie-break are each
+	 *  16 lowercase hex digits, most significant digit first.
 	 */
-	startOrder: number,
+	startOrder: string,
 };
 
 /**  What to start. */

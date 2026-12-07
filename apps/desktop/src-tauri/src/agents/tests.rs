@@ -168,14 +168,13 @@ mod sessions {
                     "conversation": null,
                     "tracked": "Hook events are read; its screen is read only through a pane stream (a full tmux view shows whichever window is selected); process exits are not checked now",
                     "pane": null,
-                    "startOrder": 1_782_579_200_000_001.0,
+                    "startOrder": "000000006553f1000000000000000001",
                 }]
             })
         );
     }
 
-    /// Two rows at creation times a minute apart carry different start orders,
-    /// in the right order, and the numbers hold them exactly (below 2^53).
+    /// The wire key preserves creation order and the full width of both components.
     #[test]
     fn start_order_of_two_rows_at_real_creation_times_is_exact_and_ordered() {
         fn at(seconds: u64, place: u64, id: &str) -> AgentRow {
@@ -188,28 +187,22 @@ mod sessions {
                 cli: None,
                 project: None,
                 state: tauminus_domain::agent_status::AgentState::launched(HostTime(
-                    seconds * 1000,
+                    seconds.saturating_mul(1000),
                 )),
                 attached: None,
                 unseen: false,
                 conversation: None,
                 tracking: Tracking::default(),
                 pane: None,
-                order: (seconds << 20) | place,
+                order: (seconds, place),
             }
         }
 
-        let older = AgentRowView::from(&at(1_800_000_000, 1, "$1"));
-        let younger = AgentRowView::from(&at(1_800_000_060, 1, "$2"));
+        let older = AgentRowView::from(&at(u64::MAX - 1, u64::MAX, "$1"));
+        let younger = AgentRowView::from(&at(u64::MAX, 0, "$2"));
         assert!(older.start_order < younger.start_order);
-        assert_eq!(
-            older.start_order.to_bits(),
-            1_887_436_800_000_001.0_f64.to_bits()
-        );
-        assert_eq!(
-            younger.start_order.to_bits(),
-            1_887_436_862_914_561.0_f64.to_bits()
-        );
+        assert_eq!(older.start_order, "fffffffffffffffeffffffffffffffff");
+        assert_eq!(younger.start_order, "ffffffffffffffff0000000000000000");
     }
 
     #[test]
@@ -1216,7 +1209,7 @@ mod runtime {
             assert_eq!(rows[0].key.runtime_id.as_str(), "$1");
             assert_eq!(rows[0].cli, Some(AgentCli::Codex));
             assert_eq!(rows[0].pane, Some(PaneId(7)));
-            assert_eq!(rows[0].order, (30 << 20) | 1);
+            assert_eq!(rows[0].order, (30, 1));
             assert_eq!(rows[0].attached, None);
         }
         assert!(tmux.starts.lock().unwrap().is_empty());

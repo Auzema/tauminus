@@ -1372,10 +1372,9 @@ pub(crate) struct AgentRowView {
     /// The tmux pane the agent runs in (`%N` without the `%`), or `null` when
     /// it is not known: the pane a row focuses among its tab's panes.
     pub(crate) pane: Option<u32>,
-    /// The session's creation as an order: the creation time over its place
-    /// within that second, never changed for a row. The list sorts by it as
-    /// the oldest start. Exact as a number: below 2^53.
-    pub(crate) start_order: f64,
+    /// Stable chronological sort key. The creation second and tie-break are each
+    /// 16 lowercase hex digits, most significant digit first.
+    pub(crate) start_order: String,
 }
 
 impl From<&AgentRow> for AgentRowView {
@@ -1386,10 +1385,7 @@ impl From<&AgentRow> for AgentRowView {
             reason = "Unix milliseconds fit JavaScript Date's numeric representation"
         )]
         let changed_ms = state.changed_at().0 as f64;
-        // Creation seconds over a 20-bit place: below 2^53, so the number
-        // holds the order exactly.
-        #[expect(clippy::cast_precision_loss, reason = "the order is below 2^53")]
-        let start_order = row.order as f64;
+        let (second, place) = row.order;
         Self {
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1427,7 +1423,7 @@ impl From<&AgentRow> for AgentRowView {
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
             pane: row.pane.map(|pane| pane.0),
-            start_order,
+            start_order: format!("{second:016x}{place:016x}"),
         }
     }
 }

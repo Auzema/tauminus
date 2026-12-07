@@ -2092,7 +2092,7 @@ async fn the_start_order_rises_with_each_record_and_never_changes() {
         keys.push(world.agents.start(request(&web)).await.unwrap());
     }
     let order_of = |key: &SessionKey| row(&world.agents, key).order;
-    let made: Vec<u64> = keys.iter().map(order_of).collect();
+    let made: Vec<_> = keys.iter().map(order_of).collect();
     assert!(made.windows(2).all(|pair| pair[0] < pair[1]), "{made:?}");
     // Sorting a snapshot by it gives the order the sessions started in,
     // whatever order the map hands the rows out in.
@@ -2106,7 +2106,7 @@ async fn the_start_order_rises_with_each_record_and_never_changes() {
     attach(&world.agents, &keys[1], 7);
     world.agents.seen(&keys[1]).unwrap();
     world.agents.mark_stale(&keys[3]);
-    let after: Vec<u64> = keys.iter().map(order_of).collect();
+    let after: Vec<_> = keys.iter().map(order_of).collect();
     assert_eq!(after, made);
 
     // A record that goes leaves a gap; the next one is newer than every other.
@@ -2213,13 +2213,12 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     let older_order = row(&agents, &older).order;
     let younger_order = row(&agents, &younger).order;
     assert_eq!(
-        older_order >> 20,
-        younger_order >> 20,
+        older_order.0, younger_order.0,
         "both created in the same second"
     );
     assert!(
         older_order < younger_order,
-        "the record made last is the older session: {older_order} vs {younger_order}"
+        "the record made last is the older session: {older_order:?} vs {younger_order:?}"
     );
 }
 
@@ -2231,8 +2230,16 @@ fn two_sessions_discovered_in_one_second_sort_by_their_session_number() {
     let world = world();
     let web = host("web");
     let second = 1_800_000_000u64;
-    let newer = key_on(&web, 2);
-    let older = key_on(&web, 1);
+    // Adjacent session numbers straddle the old 20-bit tie-break limit.
+    let key = |id: &str| {
+        SessionKey::new(
+            web.clone(),
+            RuntimeInstance::tmux(4242, 1_700_000_000),
+            RuntimeId::parse(id).unwrap(),
+        )
+    };
+    let newer = key("$1048576");
+    let older = key("$1048575");
     world
         .agents
         .restored(newer.clone(), token(2), launch_pane(20), None, second)
@@ -2245,13 +2252,12 @@ fn two_sessions_discovered_in_one_second_sort_by_their_session_number() {
     let newer_order = row(&world.agents, &newer).order;
     let older_order = row(&world.agents, &older).order;
     assert_eq!(
-        older_order >> 20,
-        newer_order >> 20,
+        older_order.0, newer_order.0,
         "both created in the same second"
     );
     assert!(
         older_order < newer_order,
-        "the session found second is the older one: {older_order} vs {newer_order}"
+        "the session found second is the older one: {older_order:?} vs {newer_order:?}"
     );
     let mut rows = world.agents.rows();
     rows.sort_by_key(|row| row.order);

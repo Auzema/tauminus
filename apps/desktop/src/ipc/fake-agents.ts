@@ -232,8 +232,7 @@ export class FakeAgents implements AgentsClient {
       conversation,
       tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,
       pane,
-      // As the backend: each session made takes the next number, once.
-      startOrder: this.#next,
+      startOrder: fakeStartOrder(this.#next),
     };
   }
 
@@ -252,6 +251,11 @@ export class FakeAgents implements AgentsClient {
   #emit(event: AgentListEventView): void {
     for (const listener of this.#listeners) listener(event);
   }
+}
+
+/** Order of a fake session created in the same second as its peers. */
+export function fakeStartOrder(sequence: number): string {
+  return sequence.toString(16).padStart(32, "0");
 }
 
 export const fakeAgents = new FakeAgents(createFakeAgentSession);
