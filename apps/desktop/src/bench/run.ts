@@ -206,7 +206,21 @@ export async function withAnimatedSpinner(inspector: Element, workload: () => Pr
       firstTransform ??= style.transform;
       return style.transform !== firstTransform;
     }, 3000);
-    if (!turning) throw new Error("The busy spinner did not turn in the Inspector");
+    if (!turning) {
+      const arc = host.querySelector(".tm-spinner-arc");
+      const style = arc && getComputedStyle(arc);
+      const rect = arc?.getBoundingClientRect();
+      throw new Error(
+        `The busy spinner did not turn in the Inspector: ${JSON.stringify({
+          animation: style?.animationName,
+          playState: style?.animationPlayState,
+          size: rect ? [rect.width, rect.height] : null,
+          transform: style?.transform,
+          systemReducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          appMotion: document.documentElement.getAttribute("data-motion"),
+        })}`,
+      );
+    }
     await workload();
   } finally {
     spinner.unmount();

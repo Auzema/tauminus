@@ -68,6 +68,7 @@ def main(directory, system=None):
         "grid": report["grid"],
         "platform": system,
         "spinnerMode": report.get("spinnerMode"),
+        "reducedMotionRequested": report.get("reducedMotionRequested"),
         "scenarios": [],
         "failures": [],
     }
@@ -159,6 +160,9 @@ def main(directory, system=None):
         name = entry["name"]
         if name == SPINNER:
             mode = summary["spinnerMode"] or "presentation unrecorded"
+            requested = summary["reducedMotionRequested"]
+            if requested is not None:
+                mode += ", reduced motion requested" if requested else ", reduced motion not requested"
             name = f"{name} ({mode})"
         lines.append(
             f"| {name} | {'yes' if entry['completed'] else 'no'} | {entry['seconds']} s | {entry['fps']} "

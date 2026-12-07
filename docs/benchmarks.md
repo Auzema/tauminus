@@ -298,9 +298,35 @@ The fork next ran the #425 head, which recorded the host's spinner presentation.
 Linux measured the animated arc. Windows requested reduced motion and measured
 the static mark. The animated-spinner criterion was still open on Windows.
 GitHub could not allocate either macOS runner on the first attempt.
-[Run 47918569846](https://github.com/hofang42/tauminus/actions/runs/47918569846/attempts/1) ? [Commit 193bcce5](https://github.com/hofang42/tauminus/commit/193bcce5464e9c1f14da6c24d339d9cdb312b073)
+[Run 47918569846](https://github.com/hofang42/tauminus/actions/runs/47918569846/attempts/1) · [Commit 193bcce5](https://github.com/hofang42/tauminus/commit/193bcce5464e9c1f14da6c24d339d9cdb312b073)
 
 | Platform and renderer | Idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three flood rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Gate |
 |---|---:|---:|---:|---:|---:|---|
 | Linux, auto | 0% | 0.1% / 22 ms | Animated, 0.1% / 24 ms | 0.6% / 30 ms | 392, 369, 376 | Passed |
 | Windows, auto | 0% | 0% / 16.5 ms | Static (reduced motion), 0% / 16.1 ms | 0% / 54.7 ms | 365, 337, 320 | Round 3 latency exceeded 50 ms |
+
+## 2026-12-07: full-shell budgets with a verified animated spinner
+
+The benchmark waited for the visible arc in the Inspector to change transform
+before starting the second 500 MiB flood. The reports also recorded whether the
+host requested reduced motion. Linux and Windows ran the #428 head, whose tree
+matches the upstream merge. GitHub could not allocate the macOS arm64 runners.
+A separate fork run used the same source and changed only the job matrix to
+select standard macOS 26 Intel runners for auto and DOM rendering.
+[Linux and Windows run 47926483635](https://github.com/hofang42/tauminus/actions/runs/47926483635) /
+[upstream commit 2a6e7a09](https://github.com/KKloudTarus/tauminus/commit/2a6e7a0953124020edea53b9ca10f45a0fa52ff4) /
+[macOS Intel run 47928926725](https://github.com/hofang42/tauminus/actions/runs/47928926725) /
+[runner selection d1f4884f](https://github.com/hofang42/tauminus/commit/d1f4884ff84419200bb2a7eeba798d054503e63f)
+
+| Platform and renderer | Idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three flood rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Gate |
+|---|---:|---:|---:|---:|---:|---|
+| Linux, auto | 0% | 0.274% / 23 ms | Animated, 0.5% / 29 ms | 3.045% / 42 ms | 378, 409, 366 | Passed |
+| Windows, auto | 0% | 0% / 16.5 ms | Animated (reduced motion requested), 0% / 29.4 ms | 0.025% / 29.7 ms | 367, 339, 320 | Passed |
+| macOS Intel, auto | 50.082% | 50.535% / 121 ms | Animated (reduced motion requested), 50.293% / 80 ms | 51.286% / 205 ms | 339, 339, 340 | Missed budget |
+| macOS Intel, DOM | 50.083% | 50.281% / 49 ms | Animated (reduced motion requested), 50.044% / 28 ms | 50.754% / 114 ms | 321, 322, 328 | Missed budget |
+
+The hidden-root baseline on Intel macOS ran at 30.0 fps (auto) and 30.2 fps
+(DOM). Both renderers exceeded the dropped-frame limit in every scenario and
+the input-latency limit in all three simultaneous flood rounds. Post-round RSS
+stayed within 50 MiB on all four jobs. The macOS result blocks the M11-11
+sign-off. [Performance follow-up #429](https://github.com/KKloudTarus/tauminus/issues/429)

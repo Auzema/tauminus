@@ -87,3 +87,24 @@ it("measures a turning Inspector arc while normal reduced-motion indicators stay
     document.documentElement.removeAttribute("data-motion");
   }
 });
+
+it("reports the paused arc and removes it before any flood can start", async () => {
+  const inspector = document.createElement("section");
+  const style = document.createElement("style");
+  style.textContent =
+    ".tm-bench-spinner .tm-spinner-arc { animation-play-state: paused !important }";
+  document.body.append(inspector, style);
+  try {
+    let started = false;
+    await expect(
+      withAnimatedSpinner(inspector, async () => {
+        started = true;
+      }),
+    ).rejects.toThrow(/"playState":"paused","size":\[.*"systemReducedMotion":/);
+    expect(started).toBe(false);
+    expect(inspector.childElementCount).toBe(0);
+  } finally {
+    inspector.remove();
+    style.remove();
+  }
+});
