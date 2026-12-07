@@ -20,11 +20,8 @@ import {
 import type { SessionSpec } from "@/ipc/index.ts";
 
 import { cx } from "@/design/cx.ts";
-import {
-  type Activity,
-  type TerminalController,
-  mostUrgent,
-} from "@/features/terminal/controller.ts";
+import { type Activity, mostUrgent } from "@/features/terminal/activity.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
 
 import { type Direction, type LayoutNode, type PaneId, minSpan, paneIds } from "./layout.ts";

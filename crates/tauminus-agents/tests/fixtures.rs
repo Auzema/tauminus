@@ -358,7 +358,9 @@ fn the_codex_turn_end_survives_a_replay_read_as_one_chunk() {
 /// Applies the evidence in `signals`, in order.
 fn applied(state: AgentState, signals: &[PaneSignal]) -> AgentState {
     signals.iter().fold(state, |state, signal| match signal {
-        PaneSignal::Evidence { evidence, .. } => state.apply(*evidence),
+        PaneSignal::Evidence { evidence, .. } | PaneSignal::Question { evidence, .. } => {
+            state.apply(*evidence)
+        }
         PaneSignal::Gap => state,
     })
 }

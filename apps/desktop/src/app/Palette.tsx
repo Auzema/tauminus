@@ -84,7 +84,7 @@ function PaletteDialog({
 
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
-  useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
+  const agentList = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
     shell.agentSessions?.getSnapshot(),
   );
   useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
@@ -108,6 +108,7 @@ function PaletteDialog({
     names,
     snippets?.snippets ?? [],
     openAgent,
+    agentList,
   );
   const groups = groupCommands(commands, query, scoped ? [] : recent).map(
     ({ group, rows }, index) => ({

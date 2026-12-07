@@ -26,6 +26,7 @@ import {
   type AgentGroupRows,
   type ListedAgent,
   groupOf,
+  inputCountLabel,
   groupRows,
   needsInputCount,
 } from "./agents-list.ts";
@@ -44,6 +45,12 @@ export interface AgentsSnapshot {
   readonly error: string | undefined;
   /** When the last event was applied (`Date.now()`), so relative times can advance. */
   readonly at: number;
+}
+
+/** An empty count is confirmed only after the initial subscription has supplied rows. */
+export function reportedInputLabel(snapshot: AgentsSnapshot | undefined): string {
+  if (!snapshot || snapshot.error !== undefined) return "Input status unavailable";
+  return snapshot.loaded ? inputCountLabel(snapshot.needsInput) : "Checking for input…";
 }
 
 /** The region's own chrome: the divider share and whether the region is collapsed. Memory only. */
@@ -265,9 +272,32 @@ export class AgentsStore {
     return rows.map((row) => {
       const id = agentKeyId(row.key);
       const unseen = row.unseen || this.#unread.has(id);
-      if (this.isCancelling(id)) return { ...row, unseen, cancelling: true };
+      const cancel = this.#cancels.get(id);
+      if (cancel) {
+        // A broker overlay does not confirm cancellation or replace the pending CLI question.
+        const prompt = row.guardHeld ? cancel.row : row;
+        return {
+          ...row,
+          activity: prompt.activity,
+          inputKind: prompt.inputKind,
+          question: prompt.question,
+          askedMs: prompt.askedMs,
+          changedMs: prompt.changedMs,
+          unseen,
+          cancelling: true,
+        };
+      }
       if (this.#held.has(heldAgentId(row.key.hostId, row.agent)))
-        return { ...row, activity: "needsInput", inputKind: "permission", stale: false, unseen };
+        return {
+          ...row,
+          activity: "needsInput",
+          inputKind: "permission",
+          question: null,
+          askedMs: null,
+          changedMs: row.guardHeld ? row.changedMs : null,
+          stale: false,
+          unseen,
+        };
       return unseen === row.unseen ? row : { ...row, unseen };
     });
   }

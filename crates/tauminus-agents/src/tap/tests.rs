@@ -79,6 +79,7 @@ fn drain(receiver: &mut mpsc::Receiver<PaneSignal>) -> Vec<String> {
                 evidence: Evidence::Weak(_),
                 ..
             } => "weak".to_owned(),
+            PaneSignal::Question { .. } => "question".to_owned(),
             other @ PaneSignal::Evidence { .. } => panic!("{other:?}"),
         });
     }

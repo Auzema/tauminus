@@ -1342,6 +1342,9 @@ pub enum PaneSignal {
         evidence: Evidence,
         rule: Option<RuleRef>,
     },
+    /// A blocked OSC 7501 report accompanied by the user's question. Its
+    /// evidence is applied with the same precedence as a report without text.
+    Question { evidence: Evidence, text: String },
     /// Output was dropped before the model read it. Screen evidence stops
     /// until the program redraws its whole screen; the state should be
     /// marked with a gap in the screen source.

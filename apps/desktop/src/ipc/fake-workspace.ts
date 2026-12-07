@@ -16,6 +16,7 @@
 // and its tests live in the backend.
 
 import { SessionCommandError } from "./sessions.ts";
+import type { WorkspaceSpec_Deserialize } from "./bindings.ts";
 import type {
   FailedTabView,
   LegacyImportView,
@@ -143,7 +144,8 @@ const UNREADABLE: PaneTreeSpec = {
 };
 
 export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace {
-  let saved: WorkspaceSpec | undefined;
+  // Legacy input may omit fields that a fully serialized workspace always contains.
+  let saved: WorkspaceSpec_Deserialize | undefined;
   try {
     const kept = options.storage?.getItem(KEY);
     // A test fake: what it wrote itself is taken as it is.
