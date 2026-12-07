@@ -8,6 +8,8 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
+import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
+import { SyncStore } from "@/features/sync/sync-store.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { type FakeLayout, fakeLayout } from "@/ipc/fake-layout.ts";
@@ -761,6 +763,33 @@ describe("HostsPanel", () => {
         "alpha",
         "Add project",
       ]);
+  });
+
+  it("removes a waiting synced project only after confirmation", async () => {
+    let known = ["peer"];
+    const projects = fakeProjects({
+      hosts: () => known,
+      folders: [{ host: "peer", path: "/srv/notes" }],
+    });
+    await projects.add({ host: "peer", path: "/srv/notes", name: "notes" });
+    known = [];
+    const { app } = await setup({ list: projects.list, remove: projects.remove });
+    const base = fakeSync();
+    const status = await base.status();
+    const store = new SyncStore({
+      ...base,
+      status: async () => ({ ...status, setup: { kind: "on", through: "folder", shown: "/sync" } }),
+    });
+    await render(<SyncSettings store={store} shell={app} onOpenVault={() => {}} />);
+    const remove = page.getByRole("button", { name: "Remove notes" });
+    await remove.click();
+    const dialog = page.getByRole("dialog", { name: "Remove notes from the workspace?" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(remove).toBeVisible();
+    await remove.click();
+    await dialog.getByRole("button", { name: "Remove project" }).click();
+    await expect.element(remove).not.toBeInTheDocument();
+    expect((await projects.list()).some((p) => p.name === "notes")).toBe(false);
   });
 
   it("refreshes the sidebar project order without a restart when sync brings changes", async () => {

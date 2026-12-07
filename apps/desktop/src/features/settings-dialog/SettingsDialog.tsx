@@ -747,7 +747,7 @@ export function SettingsDialog({
         {group === "security" && historyShell?.sync && (
           <SyncSettings
             store={historyShell.sync}
-            projects={historyShell.projects}
+            shell={historyShell}
             onOpenVault={() => leave.current?.(() => historyShell.openVault())}
             onReviewed={(ids) => historyShell.syncReviewed(ids)}
           />

@@ -3,10 +3,12 @@
 
 import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
+import type { AppShell } from "@/app/shell.ts";
+import { Button } from "@/design/Button.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
-import type { ReportView, ReviewView, S3Input, TargetKind } from "@/ipc/index.ts";
+import { RemoveProjectDialog } from "@/features/hosts/ProjectRowMenu.tsx";
+import type { ProjectView, ReportView, ReviewView, S3Input, TargetKind } from "@/ipc/index.ts";
 import type { SyncPreferencesView, SyncStatusView } from "@/ipc/sync.ts";
-import type { ProjectsStore } from "@/features/hosts/projects-store.ts";
 
 import type { SyncStore } from "./sync-store.ts";
 
@@ -17,7 +19,7 @@ export const MIN_PASSPHRASE = 12;
 
 interface SyncSettingsProps {
   store: SyncStore;
-  projects?: ProjectsStore;
+  shell?: AppShell;
   onOpenVault: () => void;
   /** Hears the hosts each accept let through; a connect waiting on one
    * of them closes the dialog and goes ahead. */
@@ -25,7 +27,7 @@ interface SyncSettingsProps {
 }
 
 /** Sets up sync, shows how it went, and lists what other devices changed. */
-export function SyncSettings({ store, projects, onOpenVault, onReviewed }: SyncSettingsProps) {
+export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSettingsProps) {
   const { status, reviews, noted } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -92,7 +94,7 @@ export function SyncSettings({ store, projects, onOpenVault, onReviewed }: SyncS
           onAccepted={(hosts) => onReviewed?.(hosts)}
         />
       )}
-      {projects && setup?.kind === "on" && <WaitingProjects projects={projects} />}
+      {shell && setup?.kind === "on" && <WaitingProjects shell={shell} />}
     </section>
   );
 }
@@ -106,17 +108,36 @@ const SYNC_OPTIONS = [
   ["automatic", "Sync automatically"],
 ] as const satisfies readonly (readonly [keyof SyncPreferencesView, string])[];
 
-function WaitingProjects({ projects }: { projects: ProjectsStore }) {
-  const state = useSyncExternalStore(projects.subscribe, projects.getSnapshot);
+function WaitingProjects({ shell }: { shell: AppShell }) {
+  const state = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
+  const [removing, setRemoving] = useState<ProjectView>();
   const waiting = state.projects.filter((project) => project.host !== null && !project.hostKnown);
   return (
-    <List title="Waiting for their host">
-      {waiting.map((project) => (
-        <li key={project.id}>
-          {project.name} · {project.path}
-        </li>
-      ))}
-    </List>
+    <>
+      <List title="Waiting for their host">
+        {waiting.map((project) => (
+          <li key={project.id}>
+            {project.name} · {project.path}{" "}
+            <Button
+              size="sm"
+              aria-label={`Remove ${project.name}`}
+              onClick={() => setRemoving(project)}
+            >
+              Remove
+            </Button>
+          </li>
+        ))}
+      </List>
+      {removing?.host && (
+        <RemoveProjectDialog
+          shell={shell}
+          project={removing}
+          host={removing.host}
+          onClose={() => setRemoving(undefined)}
+          onRemoved={() => setRemoving(undefined)}
+        />
+      )}
+    </>
   );
 }
 

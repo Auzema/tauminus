@@ -89,7 +89,7 @@ impl Syncer {
             Some(shared) => shared.vault.sync_preferences().await?,
             None => Default::default(),
         };
-        let identities = identities.filter(|_| preferences.credentials);
+        let sharing = identities.filter(|_| preferences.credentials);
         let settings = self.settings.as_ref().filter(|_| preferences.settings);
         for _ in 0..ATTEMPTS {
             let mut settings_notice = None;
@@ -110,13 +110,19 @@ impl Syncer {
                 snippets: snippets.snapshot().await,
                 projects: projects.map_or_else(Default::default, |book| (*book.snapshot()).clone()),
                 projects_unavailable: projects.is_none(),
-                identities: match identities {
+                identities: match sharing {
                     Some(shared) => shared.vault.synced_identities().await?,
                     None => Vec::new(),
                 },
             };
             let mut merged = remote.merge(local.clone()).await?;
             let (before, after) = match identities {
+                Some(shared) if !preferences.credentials => {
+                    // Opting out changes no local identity. A missing fingerprint
+                    // would tell the review list that the identity was deleted.
+                    let prints = shared.vault.identity_prints(None).await?;
+                    (prints.clone(), prints)
+                }
                 Some(shared) => {
                     // Read under one lock with the check that the shared
                     // identities are still what the merge began with.
@@ -140,7 +146,7 @@ impl Syncer {
             // Each part saved is adopted at once: a sync that stops after
             // this compares against what this device holds, so it never
             // takes another device's values for edits of its own.
-            if let Some(shared) = identities {
+            if let Some(shared) = sharing {
                 match shared
                     .vault
                     .apply_synced(

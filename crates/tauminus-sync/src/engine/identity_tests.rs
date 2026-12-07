@@ -440,6 +440,46 @@ async fn an_identity_no_longer_shared_elsewhere_stays_here_unshared() {
 }
 
 #[tokio::test]
+async fn credential_opt_out_preserves_a_pending_local_identity_review() {
+    let (a, b, root) = pair("opt-out-review").await;
+    let id = a
+        .vault
+        .save_identity(identity("deploy", "first-password", true))
+        .await
+        .unwrap();
+    a.sync().await;
+    b.sync().await;
+    b.accept_all().await;
+    let mut changed = identity("deploy", "changed-password", true);
+    changed.id = Some(id.clone());
+    a.vault.save_identity(changed).await.unwrap();
+    a.sync().await;
+    b.sync().await;
+    assert!(matches!(
+        b.check_identity(&id).await,
+        Err(tauminus_app::trust::TrustError::NeedsReview(_))
+    ));
+
+    b.vault
+        .save_sync_preferences(SyncPreferences {
+            credentials: false,
+            ..SyncPreferences::default()
+        })
+        .await
+        .unwrap();
+    let merged = b.sync().await;
+    assert!(merged.data.identities.is_empty());
+    assert!(matches!(
+        b.check_identity(&id).await,
+        Err(tauminus_app::trust::TrustError::NeedsReview(_))
+    ));
+    assert!(b.vault.identities().await.unwrap()[0].sync);
+    b.accept_all().await;
+    b.check_identity(&id).await.unwrap();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn an_identity_another_device_changed_waits_for_review_shared_or_not() {
     let (a, b, root) = pair("review").await;
     let id = a

@@ -374,6 +374,70 @@ async fn settings_merge_resets_opaque_values_and_host_overrides_without_device_s
 }
 
 #[tokio::test]
+async fn an_absent_hosts_opaque_override_reopens_and_republishes_exactly() {
+    use tauminus_app::settings::{SettingsBook, SettingsStore};
+    use tauminus_domain::settings::{Registry, Value as Setting};
+    use tauminus_store::JsonSettingsStore;
+
+    let (a, b, root) = pair("opaque-waiting-host").await;
+    let missing = HostId::parse("waiting").unwrap();
+    let raw = r#"{ "duplicate":1, "duplicate":2, "items":[ 1.50, null ] }"#;
+    let source = root.join("a/settings.json");
+    std::fs::write(
+        &source,
+        format!(r#"{{"version":1,"hosts":{{"waiting":{{"future.setting":{raw}}}}}}}"#),
+    )
+    .unwrap();
+    let sent = SyncData {
+        settings: Some(JsonSettingsStore::new(source).load().await.unwrap()),
+        ..SyncData::default()
+    };
+    sync_projects(&a.remote, sent).await;
+    let path = root.join("b/settings.json");
+    let store = JsonSettingsStore::new(path.clone());
+    let mut received = sync_projects(
+        &b.remote,
+        SyncData {
+            settings: Some(store.load().await.unwrap()),
+            ..SyncData::default()
+        },
+    )
+    .await
+    .data;
+    assert!(received.hosts.host(&missing).is_none());
+    store
+        .save(received.settings.as_ref().unwrap())
+        .await
+        .unwrap();
+    drop(store);
+    let book = SettingsBook::open_without_device(
+        Registry::builtin(),
+        Arc::new(JsonSettingsStore::new(path)),
+        "no device settings".into(),
+    )
+    .await
+    .unwrap();
+    let reopened = book.saved_snapshot().await.unwrap();
+    assert_eq!(
+        reopened.hosts[&missing]["future.setting"],
+        Setting::Opaque(raw.into())
+    );
+    received.settings = Some(reopened);
+    let b = restarted(b, &root, "b");
+    received
+        .hosts
+        .put_host(new_host("other", "another host", "db.internal"))
+        .unwrap();
+    sync_projects(&b.remote, received).await;
+    let snapshots = objects(&Folder::new(root.join("target")), &a.remote.inner.key);
+    assert_eq!(snapshots.len(), 2);
+    let key = "setting:host/waiting";
+    let cell = |i: usize| &snapshots[i].1["documents"]["settings"]["doc"]["records"][key][1]["future.setting"];
+    assert_eq!(cell(0)[3]["raw"], raw);
+    assert_eq!(cell(1), cell(0));
+}
+
+#[tokio::test]
 async fn a_held_setting_waits_across_restart_and_accepts_only_the_value_reviewed() {
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};
     let (a, b, root) = pair("settings-review").await;

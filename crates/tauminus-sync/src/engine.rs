@@ -1263,7 +1263,8 @@ impl Inner {
     }
 
     fn merge(&self, local: SyncData) -> Result<Merged, SyncError> {
-        self.idle_merge.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.idle_merge
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let (mut state, on_disk) = self.load()?;
         let now = (self.now)();
         self.target.refresh().map_err(|e| target_error(&e))?;
@@ -1286,7 +1287,8 @@ impl Inner {
             && nothing_new(&state, &names, now)
         {
             *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            self.idle_merge.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.idle_merge
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             return Ok(Merged {
                 resolved: Vec::new(),
                 data: local,
@@ -1884,7 +1886,10 @@ impl Inner {
         else {
             // A failed merge also leaves no pending work. Only a successful idle
             // merge may advance the last-sync time without an adopted list.
-            if !self.idle_merge.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            if !self
+                .idle_merge
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
                 return Ok(());
             }
             let (mut state, exists) = self.load()?;
