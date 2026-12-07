@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, de::DeserializeOwned};
@@ -13,8 +14,9 @@ use crate::ports::{
     BoxFuture, EntryKind, ExecError, RemoteMetadata, RemoteRead, SftpPort, SshConnection,
     TerminalEvent, TerminalInput, TerminalStream,
 };
+use crate::tmux::{Change, EndOutcome, TmuxError};
 
-use super::{ExecStream, OpenClass, OpenSlots, SnapshotEnv, open_owned};
+use super::{ExecStream, OpenClass, OpenSlots, SnapshotEnv, SshHosts, open_owned, snapshot_env};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONFIG: u64 = 64 * 1024;
@@ -147,6 +149,92 @@ async fn open_core(
         reply => reply?,
     };
     Ok(Some((stream, hello)))
+}
+
+impl SshHosts {
+    /// Ends one reviewed terminal through the existing core socket. A stopped
+    /// core is never started, and the End request is never replayed.
+    pub(crate) async fn end_herdr(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        key: &SessionKey,
+        witness: u64,
+        sent: &AtomicBool,
+    ) -> Result<EndOutcome, TmuxError> {
+        let end = async {
+            // Host removal may inspect the socket through SFTP, but must
+            // never fall back to running file commands on the host.
+            let channels = self.exec_channels(host, connection);
+            let check_failed = |error: ExecError| TmuxError::CheckFailed(error.to_string());
+            let (sftp, env) = snapshot_env(&channels, connection)
+                .await
+                .map_err(check_failed)?;
+            let (mut stream, hello) = open_core(connection, &channels.opens, sftp.as_ref(), &env)
+                .await
+                .map_err(check_failed)?
+                .ok_or_else(|| TmuxError::CheckFailed("The Herdr core is not listening.".into()))?;
+            end_on_core(&mut stream.stream, &hello, host, key, witness, sent).await
+        };
+        tokio::time::timeout(SCAN_TIMEOUT, end)
+            .await
+            .unwrap_or_else(|_| {
+                if sent.load(Ordering::SeqCst) {
+                    Err(TmuxError::Unconfirmed)
+                } else {
+                    Err(TmuxError::CheckFailed(
+                        "The Herdr core did not answer.".into(),
+                    ))
+                }
+            })
+    }
+}
+
+async fn end_on_core(
+    stream: &mut TerminalStream,
+    hello: &Hello,
+    host: &HostId,
+    key: &SessionKey,
+    witness: u64,
+    sent: &AtomicBool,
+) -> Result<EndOutcome, TmuxError> {
+    let check_failed = |error: ExecError| TmuxError::CheckFailed(error.to_string());
+    let instance = hello.instance().map_err(check_failed)?;
+    if instance != key.instance
+        || key.host != HostRef::Saved(host.clone())
+        || !terminal_id(key.runtime_id.as_str())
+    {
+        return Err(TmuxError::Changed(Change::Mismatch));
+    }
+    // A tN address is never reused on one core. Keep this stream for the
+    // kill so a replacement core cannot answer between the check and End.
+    let listing: Listing = rpc(stream, 2, LIST, MAX_LISTING)
+        .await
+        .map_err(check_failed)?;
+    let sessions = listing.sessions(host, &instance).map_err(check_failed)?;
+    let Some(terminal) = sessions.iter().find(|terminal| terminal.key == *key) else {
+        return Ok(EndOutcome::AlreadyGone);
+    };
+    if terminal.created_ms != Some(witness) {
+        return Err(TmuxError::Changed(Change::Mismatch));
+    }
+    let address = key.runtime_id.as_str();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0", "id": 3, "method": "terminal.kill", "params": { "terminal": address }
+    });
+    sent.store(true, Ordering::SeqCst);
+    let reply: Terminal = rpc(stream, 3, &format!("{request}\n"), MAX_LISTING)
+        .await
+        .map_err(|_| TmuxError::Unconfirmed)?;
+    if reply.address == address
+        && reply
+            .metadata()
+            .is_some_and(|m| m.created_ms == witness && m.state == "finished")
+    {
+        Ok(EndOutcome::Requested)
+    } else {
+        Err(TmuxError::Unconfirmed)
+    }
 }
 
 /// The socket an explicit Herdr action is pinned to with `HC_SOCKET`,
