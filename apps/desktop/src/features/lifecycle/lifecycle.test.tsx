@@ -45,6 +45,8 @@ function makeHost(id: string, label: string): HostView {
     id,
     label,
     address: `${label}.example`,
+    notes: "",
+    favourite: false,
     group: null,
     tags: [],
     settings: {},
