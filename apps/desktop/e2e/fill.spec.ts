@@ -8,7 +8,7 @@
 import { type Page, expect, test } from "@playwright/test";
 import { dialogs, frame } from "./pages/index.ts";
 
-const vault = (page: Page) => dialogs(page).named("Vault");
+const vault = (page: Page) => dialogs(page).vault;
 const pane = (page: Page) => frame(page).focusedPane;
 const screen = (page: Page) => pane(page).locator(".xterm-rows");
 

@@ -38,6 +38,11 @@ impl Clock {
         &self.device
     }
 
+    /// Retain the observed high-water mark while attributing future stamps to a new publisher.
+    pub(crate) fn change_device(&mut self, device: String) {
+        self.device = device;
+    }
+
     /// A stamp later than every one this clock gave or saw. O(1).
     pub fn tick(&mut self, now_ms: u64) -> Stamp {
         if now_ms > self.last_ms {

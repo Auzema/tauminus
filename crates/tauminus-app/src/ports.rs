@@ -1448,6 +1448,10 @@ impl From<tokio::time::Instant> for ImportDeadline {
 /// a load the caller read but did not take in cannot let its next save
 /// replace what that load found.
 pub trait HostStore: Send + Sync + 'static {
+    /// Excludes every writer of this store, including other processes, until dropped.
+    fn hold_writers(&self) -> BoxFuture<'_, Result<StoreLock, StoreError>> {
+        unsupported_store_lock()
+    }
     /// An empty inventory when nothing was saved yet, and the version read.
     fn load(&self)
     -> BoxFuture<'_, Result<(tauminus_domain::Inventory, StoreVersion), StoreError>>;
@@ -1495,6 +1499,7 @@ pub struct SyncData {
 /// `Debug` shows no secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SyncedIdentity {
+    pub certificate: Option<String>,
     pub id: String,
     pub name: String,
     pub user: Option<String>,
@@ -1515,6 +1520,10 @@ impl fmt::Debug for SyncedIdentity {
 
 /// Derives an OpenSSH private key's public half, `authorized_keys` form.
 pub trait KeyDeriver: Send + Sync + 'static {
+    /// Validates a user certificate against a locally derived public key.
+    fn check_certificate(&self, _public: &str, _certificate: &str) -> Result<(), String> {
+        Err("This key provider cannot validate certificates".into())
+    }
     /// # Errors
     /// Not a key, or the passphrase does not open it.
     fn public_key(&self, private_key: &str, passphrase: Option<&str>) -> Result<String, String>;
@@ -1660,6 +1669,18 @@ pub trait TrustStore: Send + Sync + 'static {
 /// of the bytes, or `None` when nothing was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoreVersion(pub Option<u64>);
+
+/// An owned writer lock on a backing store. Its lifetime can span a vault commit.
+pub type StoreLock = Box<dyn Send + Sync>;
+
+pub(crate) fn unsupported_store_lock<'a>() -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+    Box::pin(async {
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the backing store cannot exclude other writers",
+        )))
+    })
+}
 
 /// One of the lists a sync saves on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

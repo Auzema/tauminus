@@ -46,6 +46,7 @@ function identity(id: string, publicKey: string | null = "ssh-ed25519 AAAA"): Id
     user: null,
     hasPassword: false,
     hasKey: publicKey !== null,
+    certificateValidity: null,
     publicKey,
     sync: false,
     references: {},
@@ -565,6 +566,30 @@ describe("Add host authentication", () => {
       identitiesOnly: true,
       methods: ["publicKey", "keyboardInteractive"],
     });
+  });
+
+  it("keeps a permitted matching-agent signer for a selected vault security key", () => {
+    for (const [allowed, permitted] of [
+      [["agent"], true],
+      [["password", "keyboardInteractive"], false],
+      [null, true],
+    ] as const) {
+      const host = saved({ methods: allowed && [...allowed] });
+      const opened = savedForm(host, VAULT);
+      const selected = withIdentity(opened.shown, YUBI);
+      const settings = toInput(selected, opened).settings;
+      expect(settings).toMatchObject({
+        identity: YUBI.id,
+        identitiesOnly: true,
+        identityFiles: [],
+        methods: permitted
+          ? ["publicKey", "agent", "keyboardInteractive"]
+          : ["publicKey", "keyboardInteractive"],
+      });
+      expect(toInput(withIdentity(opened.shown, WORK), opened).settings?.methods).not.toContain(
+        "agent",
+      );
+    }
   });
 
   it("sends the agent or a password with no identity, and keeps no password", () => {

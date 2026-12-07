@@ -3,22 +3,24 @@
 
 import {
   type FormEvent,
-  memo,
   type ReactNode,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 
-import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
+import type { AppShell } from "@/app/shell.ts";
+import { KnownHosts } from "./KnownHosts.tsx";
+import { IdentityDetails, keyType, Fingerprint } from "./IdentityDetails.tsx";
+import { indexAssignments } from "./assignments.ts";
+import type { KeyTools } from "./PublicKey.tsx";
 import type {
-  AnswerSpec,
   HostView,
   IdentityView,
   KeyKindSpec,
-  PromptKind,
   SecretRefSpec,
   SecretRefsSpec,
 } from "@/ipc/index.ts";
@@ -48,69 +50,97 @@ const FIELD = "field";
 /** Auto-lock choices, in minutes. */
 const IDLE_CHOICES = [1, 5, 15, 30, 60, 240, 1440];
 
-/** What the identity editor offers for a public key: copying it, and
- * installing it on a saved host. */
-export interface KeyTools {
-  hosts: readonly HostView[];
-  copy: (text: string) => void;
-}
-
-interface VaultDialogProps {
-  store: VaultStore;
-  tools: KeyTools;
-  onClose: () => void;
-  /** Called once the vault is unlocked, for a connect waiting on it. */
-  onUnlocked?: () => void;
-}
-
-/** Sets up, unlocks, and manages the vault. A modal dialog: Escape closes it. */
-export function VaultDialog({ store, tools, onClose, onUnlocked }: VaultDialogProps) {
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
+/** The local vault and known SSH hosts, within Host tools. */
+export function KeysPage({ shell, host }: { shell: AppShell; host: HostView | undefined }) {
+  const store = shell.vault;
+  const { status, identities } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { view, status: hostStatus } = useSyncExternalStore(
+    shell.hosts.subscribe,
+    shell.hosts.getSnapshot,
+  );
+  const [tab, setTab] = useState("Identities");
+  const [error, setError] = useState<string>();
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
-    void store.refresh().catch((error: unknown) => console.warn("vault status failed", error));
+    void store.refresh().catch((e) => setError(messageOf(e)));
   }, [store]);
-  const status = state.status;
+  const tools: KeyTools = {
+    hosts: view.hosts,
+    groups: view.groups,
+    host,
+    shell,
+    copy: (text) => shell.copyText(text),
+  };
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      onClose={onClose}
-      className="panel modal w-[min(640px,92vw)] p-4"
-    >
-      <h2 id={titleId} className="mb-3 font-semibold">
-        Vault
-      </h2>
-      {!status ? (
-        <p className="opacity-70">Reading the vault…</p>
-      ) : !status.exists ? (
-        <SetUp store={store} onDone={onUnlocked} />
-      ) : !status.unlocked ? (
-        <Unlock
-          store={store}
-          keychain={
-            status.keychain.kind !== "on" ||
-            // The check cannot run here: only the password unlocks.
-            (status.keychain.presence && status.presence.unavailable !== null)
-              ? undefined
-              : status.keychain.presence
-                ? `Unlock with ${status.presence.name}`
-                : "Unlock with the system keychain"
-          }
-          onDone={onUnlocked}
-        />
-      ) : (
-        <Unlocked store={store} identities={state.identities} tools={tools} />
-      )}
-      <div className="mt-4 flex justify-end">
-        <button type="button" onClick={() => dialogRef.current?.close()} className="btn">
-          Close
-        </button>
+    <div className="tm-keys">
+      <h3>Keys &amp; vaults</h3>
+      <div className="flex gap-2">
+        {["Identities", "Known hosts"].map((item) => (
+          <button
+            key={item}
+            type="button"
+            className="btn btn-sm"
+            aria-pressed={tab === item}
+            onClick={() => setTab(item)}
+          >
+            {item}
+          </button>
+        ))}
       </div>
-    </dialog>
+      {tab === "Known hosts" ? (
+        <KnownHosts store={store} />
+      ) : (
+        <section className="tm-vault-card" aria-label="Personal vault">
+          <header>
+            <strong>Personal vault</strong>
+            <span>This device</span>
+            <strong>
+              {status?.exists
+                ? status.unlocked
+                  ? "Unlocked"
+                  : "Locked"
+                : status
+                  ? "Not set up"
+                  : "Loading"}
+            </strong>
+            {status?.unlocked && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void store.lock().catch((e) => setError(messageOf(e)))}
+              >
+                Lock
+              </button>
+            )}
+          </header>
+          {!status ? (
+            <p>Reading the vault...</p>
+          ) : !status.exists ? (
+            <SetUp store={store} onDone={() => shell.vaultUnlocked()} />
+          ) : !status.unlocked ? (
+            <Unlock
+              store={store}
+              keychain={
+                status.keychain.kind !== "on" ||
+                (status.keychain.presence && status.presence.unavailable !== null)
+                  ? undefined
+                  : status.keychain.presence
+                    ? "Unlock with " + status.presence.name
+                    : "Unlock with the system keychain"
+              }
+              onDone={() => shell.vaultUnlocked()}
+            />
+          ) : (
+            <Unlocked
+              store={store}
+              identities={identities}
+              tools={tools}
+              hostsReady={hostStatus === "ready"}
+            />
+          )}
+        </section>
+      )}
+      <Problem text={error} />
+    </div>
   );
 }
 
@@ -176,6 +206,7 @@ function Unlock({
   keychain: string | undefined;
   onDone: (() => void) | undefined;
 }) {
+  const errorId = useId();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | undefined>();
   // A system prompt is open: one at a time.
@@ -198,6 +229,8 @@ function Unlock({
       <Field label="Master password">
         <input
           type="password"
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? errorId : undefined}
           autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -205,7 +238,11 @@ function Unlock({
           ref={first}
         />
       </Field>
-      <Problem text={error} />
+      {error && (
+        <p className="text-error" role="alert" id={errorId}>
+          {error}
+        </p>
+      )}
       <div className="flex gap-2">
         <Submit>Unlock</Submit>
         {keychain && (
@@ -234,78 +271,95 @@ function Unlocked({
   store,
   identities,
   tools,
+  hostsReady,
 }: {
   store: VaultStore;
   identities: readonly IdentityView[];
   tools: KeyTools;
+  hostsReady: boolean;
 }) {
-  const [editing, setEditing] = useState<IdentityView | "new" | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const status = state.status;
+  const [edit, setEdit] = useState<"generate" | "import" | "edit">();
+  const [selected, setSelected] = useState<string>();
+  const { hosts, groups, shell } = tools;
+  const connectionIdentity = useSyncExternalStore(
+    shell.settings.subscribeIdentities,
+    shell.settings.getIdentityLookup,
+  );
+  const assignments = useMemo(() => {
+    if (!hostsReady) return undefined;
+    const index = indexAssignments(hosts, groups, connectionIdentity);
+    return index.complete ? index : undefined;
+  }, [hostsReady, hosts, groups, connectionIdentity]);
+  const identity = identities.find((item) => item.id === selected);
+  const { status } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  if (edit)
+    return (
+      <IdentityForm
+        store={store}
+        identity={edit === "edit" ? identity : undefined}
+        initialSource={edit === "generate" ? "ed25519" : "paste"}
+        onDone={() => {
+          setEdit(undefined);
+          setSelected(undefined);
+        }}
+      />
+    );
+  if (identity)
+    return (
+      <IdentityDetails
+        identity={identity}
+        assignments={assignments}
+        tools={tools}
+        store={store}
+        onBack={() => setSelected(undefined)}
+        onEdit={() => setEdit("edit")}
+      />
+    );
   return (
     <div>
-      <div className="mb-3 flex items-center gap-2">
-        <h3 className="flex-1 font-medium">Identities</h3>
-        <button type="button" onClick={() => setEditing("new")} className="btn btn-sm">
-          New identity
+      <h4>Identities</h4>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn" onClick={() => setEdit("generate")}>
+          Generate key
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            store.lock().catch((failure: unknown) => setError(messageOf(failure)));
-          }}
-          className="btn btn-sm"
-        >
-          Lock now
+        <button type="button" className="btn" onClick={() => setEdit("import")}>
+          Import key
         </button>
       </div>
-      {editing ? (
-        <IdentityForm
-          store={store}
-          identity={editing === "new" ? undefined : editing}
-          tools={tools}
-          onDone={() => setEditing(undefined)}
-        />
-      ) : identities.length === 0 ? (
-        <p className="mb-3 opacity-70">
-          No identities yet. An identity is a user, a password, and a key that several hosts can
-          share.
-        </p>
+      {identities.length === 0 ? (
+        <p>No identities in Personal vault.</p>
       ) : (
-        <ul
-          aria-label="Identities"
-          className="mb-3 divide-y divide-current/10 rounded border border-current/15"
-        >
-          {identities.map((identity) => (
-            <li key={identity.id} className="flex items-center gap-2 px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="font-medium">{identity.name}</div>
-                <div className="truncate text-xs opacity-70">
-                  {[
-                    identity.user,
-                    held("password", identity.hasPassword, identity.references.password),
-                    held("key", identity.hasKey, identity.references.privateKey),
-                    held("passphrase", false, identity.references.passphrase),
-                    identity.sync ? "shared through sync" : undefined,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "nothing stored"}
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label={`Edit ${identity.name}`}
-                onClick={() => setEditing(identity)}
-                className="rounded px-2 py-1 hover:bg-current/10"
-              >
-                Edit
+        <ul aria-label="Identities">
+          {identities.map((item) => (
+            <li key={item.id}>
+              <button className="tm-key-row" type="button" onClick={() => setSelected(item.id)}>
+                <span>
+                  <strong>{item.name}</strong>
+                  <small>
+                    {[
+                      keyType(item),
+                      item.user,
+                      held("password", item.hasPassword, item.references.password),
+                      held("key", item.hasKey, item.references.privateKey),
+                      held("passphrase", false, item.references.passphrase),
+                      item.sync ? "shared through sync" : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" \u00b7 ")}{" "}
+                    {"\u00b7"}{" "}
+                    {assignments
+                      ? assignments.labelsByIdentity.get(item.id)?.join(", ") || "Not used"
+                      : "Host assignments unavailable"}
+                  </small>
+                </span>
+                <code>
+                  <Fingerprint line={item.publicKey} short />
+                </code>
               </button>
             </li>
           ))}
         </ul>
       )}
-      <Problem text={error} />
       {status && <Settings store={store} status={status} />}
     </div>
   );
@@ -331,27 +385,27 @@ const KEY_SOURCES: readonly { value: "paste" | KeyKindSpec; label: string }[] = 
 function IdentityForm({
   store,
   identity,
-  tools,
+  initialSource,
   onDone,
 }: {
   store: VaultStore;
   identity: IdentityView | undefined;
-  tools: KeyTools;
+  initialSource: "paste" | KeyKindSpec;
   onDone: () => void;
 }) {
-  const [source, setSource] = useState<"paste" | KeyKindSpec>("paste");
+  const [source, setSource] = useState<"paste" | KeyKindSpec>(initialSource);
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState(identity?.name ?? "");
   const [user, setUser] = useState(identity?.user ?? "");
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
+  const [certificate, setCertificate] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [removePassword, setRemovePassword] = useState(false);
   const [removeKey, setRemoveKey] = useState(false);
   const [shared, setShared] = useState(identity?.sync ?? false);
   const [refs, setRefs] = useState<SecretRefsSpec>(setReferences(identity?.references ?? {}));
   const [error, setError] = useState<string | undefined>();
-  const [confirming, setConfirming] = useState(false);
   const first = useRef<HTMLInputElement>(null);
   useInitialFocus(first);
   const was = setReferences(identity?.references ?? {});
@@ -375,6 +429,10 @@ function IdentityForm({
     store
       .saveIdentity({
         generate,
+        certificate:
+          !keyGone && !refs.privateKey && privateKey.trim() && certificate.trim()
+            ? certificate.trim()
+            : null,
         id: identity?.id ?? null,
         name,
         user: user || null,
@@ -477,6 +535,17 @@ function IdentityForm({
               />
             </Field>
           )}
+          {source === "paste" && !removeKey && privateKey.trim() && (
+            <Field label="OpenSSH user certificate (optional)">
+              <textarea
+                rows={2}
+                value={certificate}
+                onChange={(e) => setCertificate(e.target.value)}
+                className={FIELD}
+                spellCheck={false}
+              />
+            </Field>
+          )}
           {storedKey && (
             <Remove checked={removeKey} onChange={setRemoveKey}>
               Remove the stored key and its passphrase
@@ -528,24 +597,6 @@ function IdentityForm({
         )}
         <Problem text={error} />
         <div className="flex gap-2">
-          {identity && (
-            <button
-              type="button"
-              onClick={() => {
-                if (!confirming) {
-                  setConfirming(true);
-                  return;
-                }
-                store
-                  .deleteIdentity(identity.id)
-                  .then(onDone)
-                  .catch((failure: unknown) => setError(messageOf(failure)));
-              }}
-              className="btn btn-danger"
-            >
-              {confirming ? "Confirm delete" : "Delete"}
-            </button>
-          )}
           <span className="flex-1" />
           <button type="button" onClick={onDone} className="btn">
             Cancel
@@ -553,122 +604,9 @@ function IdentityForm({
           <Submit disabled={saving}>{saving && generate ? "Generating…" : "Save"}</Submit>
         </div>
       </form>
-      {identity?.publicKey && (
-        // Outside the form: the prompts it shows have forms of their own.
-        <PublicKey store={store} identity={identity} publicKey={identity.publicKey} tools={tools} />
-      )}
     </>
   );
 }
-
-type InstallState =
-  | { kind: "idle" }
-  | { kind: "busy" }
-  | { kind: "done"; label: string }
-  | { kind: "failed"; text: string };
-
-/**
- * A stored key's public half: copy it, or add it to a saved host. Memoized:
- * its host list can hold thousands of options, and typing in the editor
- * above it should not rebuild them.
- */
-const PublicKey = memo(function PublicKey({
-  store,
-  identity,
-  publicKey,
-  tools,
-}: {
-  store: VaultStore;
-  identity: IdentityView;
-  publicKey: string;
-  tools: KeyTools;
-}) {
-  const [host, setHost] = useState("");
-  const [state, setState] = useState<InstallState>({ kind: "idle" });
-  const [prompt, setPrompt] = useState<
-    { prompt: PromptKind; answer: (answer: AnswerSpec) => void } | undefined
-  >();
-  // A prompt left open when this closes is declined, so the connect ends
-  // instead of waiting for its timeout.
-  const pending = useRef<((answer: AnswerSpec) => void) | undefined>(undefined);
-  useEffect(() => () => pending.current?.({ kind: "cancel" }), []);
-  const install = () => {
-    const target = tools.hosts.find((h) => h.id === host);
-    if (!target) return;
-    setState({ kind: "busy" });
-    store
-      .installKey(
-        identity.id,
-        target.id,
-        (asked, withdrawn) =>
-          new Promise<AnswerSpec>((resolve) => {
-            pending.current = resolve;
-            const answer = (reply: AnswerSpec) => {
-              pending.current = undefined;
-              setPrompt(undefined);
-              resolve(reply);
-            };
-            // No longer asked, as when a security key answered.
-            withdrawn?.addEventListener("abort", () => answer({ kind: "cancel" }), {
-              once: true,
-            });
-            setPrompt({ prompt: asked, answer });
-          }),
-      )
-      .then(() => setState({ kind: "done", label: target.label }))
-      .catch((failure: unknown) => setState({ kind: "failed", text: messageOf(failure) }))
-      // A prompt still shown when the install ends answers nothing now.
-      .finally(() => {
-        pending.current = undefined;
-        setPrompt(undefined);
-      });
-  };
-  return (
-    <div className="relative mb-3 rounded border border-current/15 p-2 text-xs">
-      <div className="mb-2 flex items-start gap-2">
-        <code className="min-w-0 flex-1 break-all select-all">{publicKey}</code>
-        <button type="button" onClick={() => tools.copy(publicKey)} className="btn btn-sm">
-          Copy public key
-        </button>
-      </div>
-      <div className="flex items-center gap-2">
-        <select
-          aria-label="Host to install the key on"
-          value={host}
-          onChange={(e) => setHost(e.target.value)}
-          className={`${FIELD} flex-1`}
-        >
-          <option value="">Choose a saved host…</option>
-          {tools.hosts
-            // Mosh hosts sign in over SSH too.
-            .filter((h) => h.protocol !== "telnet")
-            .map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.label}
-              </option>
-            ))}
-        </select>
-        <button
-          type="button"
-          disabled={!host || state.kind === "busy"}
-          onClick={install}
-          className="btn btn-sm"
-        >
-          {state.kind === "busy" ? "Installing…" : "Install on host"}
-        </button>
-      </div>
-      {state.kind === "done" && (
-        <output className="mt-2 block">The key is in authorized_keys on {state.label}.</output>
-      )}
-      {state.kind === "failed" && (
-        <p role="alert" className="mt-2 text-error">
-          {state.text}
-        </p>
-      )}
-      {prompt && <PromptDialog prompt={prompt.prompt} onAnswer={prompt.answer} />}
-    </div>
-  );
-});
 
 function Settings({
   store,

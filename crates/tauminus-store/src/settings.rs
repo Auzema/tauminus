@@ -233,6 +233,10 @@ impl JsonSettingsStore {
 }
 
 impl SettingsStore for JsonSettingsStore {
+    fn hold_writers(&self) -> BoxFuture<'_, Result<tauminus_app::ports::StoreLock, StoreError>> {
+        Box::pin(self.file.hold_writers())
+    }
+
     fn load(&self) -> BoxFuture<'_, Result<SettingsDoc, StoreError>> {
         Box::pin(async move {
             let loaded = self.file.load(SettingsDoc::default, from_json).await;

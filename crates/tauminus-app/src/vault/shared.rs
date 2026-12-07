@@ -26,6 +26,7 @@ fn shared(vault: &dyn OpenVault) -> Result<Vec<SyncedIdentity>, VaultError> {
         .into_iter()
         .filter(|identity| identity.sync)
         .map(|identity| SyncedIdentity {
+            certificate: identity.certificate,
             id: identity.id,
             name: identity.name,
             user: identity.user,
@@ -55,6 +56,10 @@ fn digest(key: &[u8; 32], identity: &SyncedIdentity, refs: &SecretRefs) -> [u8; 
         text(identity.private_key.as_deref().map(String::as_str)),
         text(identity.passphrase.as_deref().map(String::as_str)),
     ];
+    if let Some(cert) = &identity.certificate {
+        parts.push(b"certificate");
+        parts.push(cert.as_bytes());
+    }
     if let Some(named) = &named {
         parts.push(named.as_bytes());
     }
@@ -89,6 +94,9 @@ fn lines(
     ];
     if let Some(key) = public_key {
         out.push(("identity key", key.to_owned()));
+        if let Some(cert) = &identity.certificate {
+            out.push(("identity certificate", cert.clone()));
+        }
     }
     let managers: Vec<&str> = [&refs.password, &refs.private_key, &refs.passphrase]
         .into_iter()
@@ -116,6 +124,7 @@ fn print(
 fn synced(identity: Identity) -> (SyncedIdentity, Option<String>, bool, SecretRefs) {
     (
         SyncedIdentity {
+            certificate: identity.certificate,
             id: identity.id,
             name: identity.name,
             user: identity.user,
@@ -204,6 +213,7 @@ fn merged_prints(
 fn as_input(identity: &SyncedIdentity) -> IdentityInput {
     IdentityInput {
         id: Some(identity.id.clone()),
+        certificate: identity.certificate.clone(),
         name: identity.name.clone(),
         user: identity.user.clone(),
         password: identity.password.clone(),
@@ -387,19 +397,26 @@ async fn derive_keys(
     merged: &[SyncedIdentity],
     deriver: Arc<dyn KeyDeriver>,
 ) -> Result<BTreeMap<String, Result<String, String>>, VaultError> {
-    type Wanted = (String, Secret, Option<Secret>);
+    type Wanted = (String, Secret, Option<Secret>, Option<String>);
     let held: BTreeMap<&str, &SyncedIdentity> =
         expected.iter().map(|i| (i.id.as_str(), i)).collect();
     let wanted: Vec<Wanted> = merged
         .iter()
         .filter(|m| {
-            held.get(m.id.as_str())
-                .is_none_or(|h| (&h.private_key, &h.passphrase) != (&m.private_key, &m.passphrase))
+            held.get(m.id.as_str()).is_none_or(|h| {
+                (&h.private_key, &h.passphrase, &h.certificate)
+                    != (&m.private_key, &m.passphrase, &m.certificate)
+            })
         })
         .filter_map(|m| {
-            m.private_key
-                .clone()
-                .map(|key| (m.id.clone(), key, m.passphrase.clone()))
+            m.private_key.clone().map(|key| {
+                (
+                    m.id.clone(),
+                    key,
+                    m.passphrase.clone(),
+                    m.certificate.clone(),
+                )
+            })
         })
         .collect();
     if wanted.is_empty() {
@@ -408,8 +425,15 @@ async fn derive_keys(
     tokio::task::spawn_blocking(move || {
         wanted
             .into_iter()
-            .map(|(id, key, passphrase)| {
-                let line = deriver.public_key(&key, passphrase.as_deref().map(String::as_str));
+            .map(|(id, key, passphrase, cert)| {
+                let line = deriver
+                    .public_key(&key, passphrase.as_deref().map(String::as_str))
+                    .and_then(|line| {
+                        if let Some(cert) = &cert {
+                            deriver.check_certificate(&line, cert)?;
+                        }
+                        Ok(line)
+                    });
                 (id, line)
             })
             .collect()
@@ -473,6 +497,7 @@ fn take(
     };
     Ok(Some(Identity {
         id: identity.id.clone(),
+        certificate: identity.certificate.clone(),
         name: name.to_owned(),
         user: identity.user.clone(),
         password: identity.password.clone(),

@@ -869,6 +869,9 @@ pub(crate) fn schedule(state: &SyncState) {
 pub(crate) struct SshKeys;
 
 impl tauminus_app::ports::KeyDeriver for SshKeys {
+    fn check_certificate(&self, public: &str, certificate: &str) -> Result<(), String> {
+        tauminus_ssh::certificate_for(public, certificate).map(|_| ())
+    }
     fn public_key(&self, private_key: &str, passphrase: Option<&str>) -> Result<String, String> {
         tauminus_ssh::public_key_line_bounded(private_key, passphrase.filter(|p| !p.is_empty()))
     }

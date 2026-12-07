@@ -7,7 +7,7 @@
 import { type Page, expect, test } from "@playwright/test";
 import { dialogs, frame } from "./pages/index.ts";
 
-const vault = (page: Page) => dialogs(page).named("Vault");
+const vault = (page: Page) => dialogs(page).vault;
 const sync = (page: Page) => dialogs(page).named("Sync");
 
 test.beforeEach(async ({ page }) => {

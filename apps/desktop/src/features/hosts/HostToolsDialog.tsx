@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 
 import type { AppShell } from "@/app/shell.ts";
 import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
+import { KeysPage } from "@/features/vault/KeysPage.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { AnswerSpec, HostLinkClient, LinkView, PromptKind } from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -179,7 +180,6 @@ function ReconnectHost({
 const sections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"] as const;
 type Section = (typeof sections)[number];
 const commands = {
-  "Keys & vaults": ["vault.open"],
   "Terminal tools": [
     "snippets.open",
     "history.open",
@@ -201,7 +201,7 @@ export function HostToolsDialog({
   shell: AppShell;
   initialHost: string | null;
   initialEdit?: boolean;
-  initialSection?: "Hosts" | "Tunnels" | undefined;
+  initialSection?: Section | undefined;
   tunnelProject?: string | undefined;
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
@@ -213,6 +213,11 @@ export function HostToolsDialog({
   );
   const { projects } = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { hostLinks, lastLive } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const [originDialog] = useState(() =>
+    initialSection === "Keys & vaults" && shell.legacy.anyOpen()
+      ? (document.querySelector<HTMLDialogElement>("dialog:modal") ?? undefined)
+      : undefined,
+  );
   const [target, setTarget] = useState(initialHost ?? "");
   const selected = useRef(target);
   const [dirty, setDirty] = useState(false);
@@ -389,6 +394,7 @@ export function HostToolsDialog({
     <Dialog
       size="lg"
       title="Host tools"
+      portalRoot={originDialog}
       className="tm-host-tools"
       dirty={dirty && !savingTunnel}
       dismissBlocked={savingTunnel ? "Saving tunnel…" : undefined}
@@ -745,6 +751,7 @@ export function HostToolsDialog({
                   Browse files
                 </button>
               )}
+              {section === "Keys & vaults" && <KeysPage shell={shell} host={host} />}
               {section === "Tunnels" &&
                 (shell.forwards ? (
                   <TunnelsPage
@@ -768,6 +775,7 @@ export function HostToolsDialog({
                 ))}
               {section !== "Hosts" &&
                 section !== "Tunnels" &&
+                section !== "Keys & vaults" &&
                 section !== "SFTP" &&
                 commands[section].map((id) => {
                   const command = shell.commands.get(id);

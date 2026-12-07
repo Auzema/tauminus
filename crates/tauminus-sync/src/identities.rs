@@ -18,7 +18,9 @@ pub(crate) const SECRET_FIELDS: [&str; 2] = ["password", "key"];
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Key {
+struct KeyMaterial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate: Option<String>,
     private_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passphrase: Option<String>,
@@ -34,7 +36,7 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<Key>,
+    key: Option<KeyMaterial>,
 }
 
 /// The list as JSON, in a buffer wiped when dropped. O(n).
@@ -46,8 +48,9 @@ pub(crate) fn to_json(identities: &[SyncedIdentity]) -> Result<Zeroizing<Vec<u8>
             name: i.name.clone(),
             user: i.user.clone(),
             password: i.password.as_deref().cloned(),
-            key: i.private_key.as_ref().map(|k| Key {
+            key: i.private_key.as_ref().map(|k| KeyMaterial {
                 private_key: k.as_str().to_owned(),
+                certificate: i.certificate.clone(),
                 passphrase: i.passphrase.as_deref().cloned(),
             }),
         })
@@ -96,6 +99,7 @@ pub(crate) fn from_lists(lists: &Map<String, Value>) -> (Vec<SyncedIdentity>, Ve
             Ok(mut record) => {
                 out.push(SyncedIdentity {
                     id: record.id.clone(),
+                    certificate: record.key.as_ref().and_then(|k| k.certificate.clone()),
                     name: record.name.clone(),
                     user: record.user.clone(),
                     password: record
@@ -128,6 +132,7 @@ mod tests {
 
     fn identity(id: &str) -> SyncedIdentity {
         SyncedIdentity {
+            certificate: None,
             id: id.into(),
             name: format!("{id} name"),
             user: Some("ops".into()),

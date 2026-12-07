@@ -7,7 +7,7 @@
 import { type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const vault = (page: Page) => dialogs(page).named("Vault");
+const vault = (page: Page) => dialogs(page).vault;
 const recordings = (page: Page) => dialogs(page).named("Recordings");
 const screen = (page: Page) => frame(page).focusedScreen;
 

@@ -201,6 +201,8 @@
     "allow-vault-change-password",
     "allow-vault-set-keychain",
     "allow-vault-set-presence",
+    "allow-known-hosts-list",
+    "allow-known-host-remove",
     "allow-identities-list",
     "allow-identity-save",
     "allow-identity-delete",

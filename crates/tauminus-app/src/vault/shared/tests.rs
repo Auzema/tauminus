@@ -17,6 +17,7 @@ fn input(name: &str, sync: bool) -> IdentityInput {
 
 fn remote(id: &str, name: &str, key: Option<&str>) -> SyncedIdentity {
     SyncedIdentity {
+        certificate: None,
         id: id.into(),
         name: name.into(),
         user: Some("ops".into()),

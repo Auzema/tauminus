@@ -48,7 +48,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use crate::ports::{BoxFuture, StoreError};
+use crate::ports::{BoxFuture, StoreError, StoreLock, unsupported_store_lock};
 use crate::state::{StateError, StateStore};
 
 #[cfg(any(test, feature = "testing"))]
@@ -63,6 +63,10 @@ const LEGACY_MARKER: &str = "_import.legacy";
 /// Keeps `settings.json`, replacing everything at once as
 /// [`HostStore`](crate::ports::HostStore) does.
 pub trait SettingsStore: Send + Sync + 'static {
+    /// Excludes every writer of the shared document until the guard drops.
+    fn hold_writers(&self) -> BoxFuture<'_, Result<StoreLock, StoreError>> {
+        unsupported_store_lock()
+    }
     /// An empty document when nothing was saved yet. A file at a newer
     /// version, or one that does not parse, is an error and stays as it is.
     fn load(&self) -> BoxFuture<'_, Result<SettingsDoc, StoreError>>;
@@ -894,9 +898,7 @@ impl SettingsBook {
         F: Future<Output = Result<T, SettingsBookError>> + Send + 'static,
     {
         let wait = self.core.timeout;
-        let guard = timeout(wait, Arc::clone(&self.core.writer).lock_owned())
-            .await
-            .map_err(|_| SettingsBookError::TimedOut("an earlier change is still being saved"))?;
+        let guard = self.hold_changes().await?;
         let core = Arc::clone(&self.core);
         let task = tokio::spawn(async move {
             let _guard = guard;
@@ -911,6 +913,43 @@ impl SettingsBook {
                 "the settings store did not answer in time",
             )),
         }
+    }
+
+    /// Keep effective settings stable through a mutation based on what the user reviewed.
+    ///
+    /// # Errors
+    /// Returns a timeout if a pending save cannot finish in time.
+    async fn hold_changes(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, SettingsBookError> {
+        timeout(
+            self.core.timeout,
+            Arc::clone(&self.core.writer).lock_owned(),
+        )
+        .await
+        .map_err(|_| SettingsBookError::TimedOut("an earlier change is still being saved"))
+    }
+
+    /// Refreshes shared settings, including host overrides, and excludes local
+    /// and other-process writers until the returned guards drop.
+    ///
+    /// # Errors
+    /// A pending writer, failed lock or unreadable shared document prevents confirmation.
+    pub async fn hold_saved_settings(
+        &self,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, StoreLock), SettingsBookError> {
+        let local = self.hold_changes().await?;
+        let core = Arc::clone(&self.core);
+        // Keep the two locks and the store's last-read version together even if the
+        // caller times out while the backing store is reading.
+        let read = tokio::spawn(async move {
+            let persisted = core.shared.hold_writers().await?;
+            let doc = core.shared.load().await?;
+            core.write_inner().doc = doc;
+            Ok((local, persisted))
+        });
+        timeout(self.core.timeout, read)
+            .await
+            .map_err(|_| SettingsBookError::TimedOut("the settings store did not answer in time"))?
+            .map_err(|e| StoreError::Io(std::io::Error::other(e)))?
     }
 
     /// Waits up to `wait` for the change in flight, if any, to settle. `true`

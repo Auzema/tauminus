@@ -787,10 +787,12 @@ export const commands = {
 	 *  once now, either way; the check runs here, not in the view.
 	 */
 	vaultSetPresence: (on: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("vault_set_presence", { on })),
+	knownHostsList: () => typedError<KnownHostView[], CommandError>(__TAURI_INVOKE("known_hosts_list")),
+	knownHostRemove: (line: number, token: string) => typedError<null, CommandError>(__TAURI_INVOKE("known_host_remove", { line, token })),
 	identitiesList: () => typedError<IdentityView[], CommandError>(__TAURI_INVOKE("identities_list")),
 	/**  Adds or edits an identity. Returns its id. */
 	identitySave: (identity: IdentityEdit) => typedError<string, CommandError>(__TAURI_INVOKE("identity_save", { identity })),
-	identityDelete: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id })),
+	identityDelete: (id: string, expectedHosts: ([string, string])[]) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id, expectedHosts })),
 	/**
 	 *  Adds an identity's public key to `~/.ssh/authorized_keys` on a saved
 	 *  host, signing in as a connect to that host would, prompts included.
@@ -2090,6 +2092,7 @@ export type IdentityEdit = {
 	user?: string | null,
 	password?: string | null,
 	privateKey?: string | null,
+	certificate?: string | null,
 	passphrase?: string | null,
 	generate?: KeyKindSpec | null,
 	/**  Whether this device shares it through sync; left out keeps it. */
@@ -2109,6 +2112,7 @@ export type IdentityView = {
 	hasPassword: boolean,
 	hasKey: boolean,
 	publicKey: string | null,
+	certificateValidity: [string, string] | null,
 	/**  This device shares it through sync. */
 	sync: boolean,
 	/**  Where a password manager holds a secret: names only. */
@@ -2283,6 +2287,17 @@ export type KeychainSpec = { kind: "unavailable"; reason: string } | { kind: "of
  *  keychain's key is used.
  */
 { kind: "on"; presence: boolean };
+
+/**  One known host key, with public metadata and an opaque token for owned records. */
+export type KnownHostView = {
+	host: string,
+	algorithm: string,
+	fingerprint: string,
+	source: string,
+	status: string,
+	line: number,
+	token: string | null,
+};
 
 export type KnownView = "yes" | "no" | "unknown";
 

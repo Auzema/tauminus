@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, watch};
 use crate::link_settings::LinkSettingsSource;
 use crate::ports::{
     ConfigHost, HostStore, ImportDeadline, ImportExpired, ImportPublicationUncertain,
-    SshConfigSource, StoreError, StoreVersion,
+    SshConfigSource, StoreError, StoreLock, StoreVersion,
 };
 
 /// A change to one saved forwarding rule. Each edit reads the owning host while the book is locked.
@@ -598,6 +598,30 @@ impl HostBook {
     /// lock until dropped: take the snippets' after it, never before.
     pub async fn reading(&self) -> Reading<'_, Inventory> {
         Reading::new(self.inventory.lock().await)
+    }
+
+    /// Reads and publishes the persisted inventory, then holds both writer locks
+    /// through a change that depends on the reviewed assignments.
+    ///
+    /// # Errors
+    /// Returns a store error when the inventory cannot be locked or refreshed.
+    pub async fn reading_saved(
+        &self,
+    ) -> Result<(Reading<'_, Inventory>, StoreLock), HostBookError> {
+        let mut current = self.inventory.lock().await;
+        for _ in 0..3 {
+            let writers = self.store.hold_writers().await?;
+            let (loaded, version) = self.store.load().await?;
+            if version == self.version() {
+                return Ok((Reading::new(current), writers));
+            }
+            // Reconciliation may itself save policy revisions. Release the file
+            // lock for that version-checked save, then verify under the lock again.
+            drop(writers);
+            self.adopt_loaded(&mut current, loaded, version, None)
+                .await?;
+        }
+        Err(StoreError::Conflict.into())
     }
 
     /// The decision whether an agent may start on `host` (ADR 0006, ADR 0038):

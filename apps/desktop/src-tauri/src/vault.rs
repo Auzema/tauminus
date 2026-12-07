@@ -16,7 +16,7 @@ use tauminus_app::vault::{
     VaultError, VaultStatus,
 };
 use tauminus_domain::SecretSlot;
-use tauri::State;
+use tauri::{Manager as _, State};
 
 use crate::ipc::{CommandError, ErrorCode};
 
@@ -24,7 +24,9 @@ impl From<VaultError> for CommandError {
     fn from(error: VaultError) -> Self {
         let code = match &error {
             VaultError::Locked => ErrorCode::VaultLocked,
-            VaultError::WrongKey => ErrorCode::WrongPassword,
+            VaultError::WrongKey
+            | VaultError::WrongPasswordAttempts(_)
+            | VaultError::PasswordCooldown => ErrorCode::WrongPassword,
             VaultError::Missing | VaultError::NoSuchIdentity(_) => ErrorCode::NotFound,
             VaultError::Exists | VaultError::Invalid(_) => ErrorCode::InvalidArgument,
             VaultError::KeychainUnavailable(_)
@@ -104,6 +106,7 @@ pub(crate) struct IdentityView {
     pub(crate) has_password: bool,
     pub(crate) has_key: bool,
     pub(crate) public_key: Option<String>,
+    pub(crate) certificate_validity: Option<[String; 2]>,
     /// This device shares it through sync.
     pub(crate) sync: bool,
     /// Where a password manager holds a secret: names only.
@@ -112,7 +115,19 @@ pub(crate) struct IdentityView {
 
 impl From<IdentitySummary> for IdentityView {
     fn from(summary: IdentitySummary) -> Self {
+        let certificate_validity = summary
+            .public_key
+            .as_deref()
+            .zip(summary.certificate.as_deref())
+            .and_then(|(key, line)| tauminus_ssh::certificate_for(key, line).ok())
+            .map(|cert| {
+                [
+                    cert.valid_after().to_string(),
+                    cert.valid_before().to_string(),
+                ]
+            });
         Self {
+            certificate_validity,
             id: summary.id,
             name: summary.name,
             user: summary.user,
@@ -164,6 +179,8 @@ pub(crate) struct IdentityEdit {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) private_key: Option<String>,
+    #[serde(default)]
+    pub(crate) certificate: Option<String>,
     #[serde(default)]
     pub(crate) passphrase: Option<String>,
     #[serde(default)]
@@ -251,6 +268,55 @@ async fn allowed(
             "reading the password manager was not allowed",
         ))
     }
+}
+
+/// One known host key, with public metadata and an opaque token for owned records.
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KnownHostView {
+    host: String,
+    algorithm: String,
+    fingerprint: String,
+    source: String,
+    status: String,
+    line: u32,
+    token: Option<String>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn known_hosts_list(
+    store: State<'_, tauminus_ssh::HostKeyStore>,
+) -> Result<Vec<KnownHostView>, CommandError> {
+    let rows = store
+        .records()
+        .await
+        .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| KnownHostView {
+            host: r.host,
+            algorithm: r.algorithm,
+            fingerprint: r.fingerprint,
+            source: r.source,
+            status: r.status,
+            line: r.line,
+            token: r.token,
+        })
+        .collect())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn known_host_remove(
+    store: State<'_, tauminus_ssh::HostKeyStore>,
+    line: u32,
+    token: String,
+) -> Result<(), CommandError> {
+    store
+        .remove_record(line, &token)
+        .await
+        .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))
 }
 
 type VaultState<'a> = State<'a, Arc<Vault>>;
@@ -381,6 +447,7 @@ pub(crate) async fn identity_save(
         private_key,
         passphrase,
         generate,
+        certificate,
         sync,
         references,
     } = identity;
@@ -461,7 +528,18 @@ pub(crate) async fn identity_save(
         }
         _ => None,
     };
+    if let Some(line) = certificate.as_deref() {
+        let key = public_key.as_deref().ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InvalidArgument,
+                "Import the matching private key with the certificate",
+            )
+        })?;
+        tauminus_ssh::certificate_for(key, line)
+            .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e))?;
+    }
     let input = IdentityInput {
+        certificate,
         id,
         name,
         user,
@@ -480,15 +558,59 @@ pub(crate) async fn identity_save(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn identity_delete(
-    vault: VaultState<'_>,
-    gate: State<'_, crate::sync::Gate>,
-    hosts: State<'_, crate::hosts::Hosts>,
+pub(crate) async fn identity_delete<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     id: String,
+    mut expected_hosts: Vec<(String, String)>,
 ) -> Result<(), CommandError> {
-    let (before, after) = vault.delete_identity_printed(id).await?;
-    gate.identities_edited(&hosts, &before, &after).await;
-    Ok(())
+    // Keep both source locks until the vault worker commits, even if the
+    // webview closes after the command starts.
+    tauri::async_runtime::spawn(async move {
+        let hosts = app.state::<crate::hosts::Hosts>();
+        let book = hosts.book()?;
+        let settings = app.state::<crate::settings::Settings>();
+        let vault = app.state::<Arc<Vault>>();
+        let (before, after) = {
+            let (inventory, _host_writers) = book.reading_saved().await?;
+            let mut settings_guard = None;
+            let mut actual = Vec::new();
+            for host in inventory
+                .hosts()
+                .filter(|host| host.protocol != tauminus_domain::Protocol::Telnet)
+            {
+                let assigned = match inventory
+                    .identity(&host.id)
+                    .map_err(|err| CommandError::new(ErrorCode::StoreFailed, err.to_string()))?
+                {
+                    Some(identity) => Some(identity),
+                    None => {
+                        if settings_guard.is_none() {
+                            settings_guard = Some(settings.book()?.hold_saved_settings().await?);
+                        }
+                        book.link_settings(&host.id).identity
+                    }
+                };
+                if assigned.as_ref().is_some_and(|value| value.as_str() == id) {
+                    actual.push((host.id.as_str().to_owned(), host.label.as_str().to_owned()));
+                }
+            }
+            actual.sort_unstable();
+            expected_hosts.sort_unstable();
+            if actual != expected_hosts {
+                return Err(CommandError::new(
+                    ErrorCode::NeedsReview,
+                    "Host assignments changed. Review the updated list before confirming deletion.",
+                ));
+            }
+            vault.delete_identity_printed(id).await?
+        };
+        app.state::<crate::sync::Gate>()
+            .identities_edited(&hosts, &before, &after)
+            .await;
+        Ok(())
+    })
+    .await
+    .map_err(|err| CommandError::new(ErrorCode::StoreFailed, err.to_string()))?
 }
 
 /// The `authorized_keys` line of an OpenSSH private key, which must decode

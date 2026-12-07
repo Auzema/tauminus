@@ -15,6 +15,8 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, specta_builder};
 
+mod identity_delete;
+
 pub(crate) struct Scratch(std::path::PathBuf);
 
 impl Drop for Scratch {
@@ -80,6 +82,41 @@ impl crate::secrets::ReferenceConsent for TestConsent {
         let allow = self.allow.load(std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { allow })
     }
+}
+
+#[test]
+fn identity_delete_preserves_the_identity_when_the_host_book_cannot_open() {
+    let (app, _dir) = app_with_config("identity-delete-unavailable-hosts", |config| {
+        std::fs::create_dir_all(config).unwrap();
+        std::fs::write(config.join("hosts.json"), b"broken host inventory").unwrap();
+    });
+    assert!(call(&app, "hosts_list", json!({})).is_err());
+    call(
+        &app,
+        "vault_create",
+        json!({"password":"test vault password"}),
+    )
+    .unwrap();
+    let id = call(
+        &app,
+        "identity_save",
+        json!({"identity":{"name":"Release","user":"ops"}}),
+    )
+    .unwrap();
+    let before = call(&app, "identities_list", json!({})).unwrap();
+    assert_eq!(before[0]["id"], id);
+    assert_eq!(
+        call(&app, "identity_delete", json!({"id":id,"expectedHosts":[]})).unwrap_err()["code"],
+        "store_failed"
+    );
+    call(&app, "vault_lock", json!({})).unwrap();
+    call(
+        &app,
+        "vault_unlock",
+        json!({"password":"test vault password"}),
+    )
+    .unwrap();
+    assert_eq!(call(&app, "identities_list", json!({})).unwrap(), before);
 }
 
 fn consent(app: &App<tauri::test::MockRuntime>) -> Arc<TestConsent> {
@@ -4383,4 +4420,42 @@ fn host_metadata_omission_clear_and_favourite_edits_use_the_saved_record() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn keys_page_ipc_exposes_only_public_metadata() {
+    let (app, _dir) = app("keys-page-metadata");
+    call(&app, "vault_create", json!({"password":"correct horse"})).unwrap();
+    call(
+        &app,
+        "identity_save",
+        json!({"identity":{"name":"signing","password":"private-password","generate":"ed25519"}}),
+    )
+    .unwrap();
+    let rows = call(&app, "identities_list", json!({})).unwrap();
+    let row = rows[0].as_object().unwrap();
+    let fields: std::collections::BTreeSet<_> = row.keys().map(String::as_str).collect();
+    assert_eq!(
+        fields,
+        std::collections::BTreeSet::from([
+            "id",
+            "name",
+            "user",
+            "hasPassword",
+            "hasKey",
+            "publicKey",
+            "certificateValidity",
+            "sync",
+            "references"
+        ])
+    );
+    assert!(
+        row["publicKey"]
+            .as_str()
+            .unwrap()
+            .starts_with("ssh-ed25519 ")
+    );
+    assert_eq!(row["hasPassword"], true);
+    assert_eq!(row["hasKey"], true);
+    assert!(!rows.to_string().contains("private-password"));
 }

@@ -4,7 +4,7 @@
 // Temporary. The old dialogs render here until each moves into the new
 // design; M9-12 deletes this file with the bridge.
 
-import { useMemo, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 import { FilesView } from "@/features/files/FilesView.tsx";
 import { HistoryDialog } from "@/features/history/HistoryDialog.tsx";
@@ -16,7 +16,6 @@ import { SnippetsDialog } from "@/features/snippets/SnippetsDialog.tsx";
 import { SyncDialog } from "@/features/sync/SyncDialog.tsx";
 import { CapturesDialog } from "@/features/triggers/CapturesDialog.tsx";
 import { TriggersDialog } from "@/features/triggers/TriggersDialog.tsx";
-import { VaultDialog } from "@/features/vault/VaultDialog.tsx";
 
 import type { AppShell } from "./shell.ts";
 
@@ -29,10 +28,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
   );
   const savedHosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot).view
     .hosts;
-  const keyTools = useMemo(
-    () => ({ hosts: savedHosts, copy: (text: string) => shell.copyText(text) }),
-    [savedHosts, shell],
-  );
   const close = (dialog: Parameters<typeof legacy.close>[0]) => () => legacy.close(dialog);
 
   return (
@@ -108,16 +103,11 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
         <SyncDialog
           store={shell.sync}
           onClose={close("sync")}
-          onOpenVault={() => legacy.change({ close: ["sync"], open: ["vault"], refocus: false })}
+          onOpenVault={() => {
+            legacy.change({ close: ["sync"], refocus: false });
+            shell.openVault();
+          }}
           onReviewed={(hosts) => shell.syncReviewed(hosts)}
-        />
-      )}
-      {open.has("vault") && (
-        <VaultDialog
-          store={shell.vault}
-          tools={keyTools}
-          onClose={close("vault")}
-          onUnlocked={() => shell.vaultUnlocked()}
         />
       )}
     </>

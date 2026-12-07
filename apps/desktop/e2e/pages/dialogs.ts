@@ -27,7 +27,9 @@ export class DialogsPage {
     return this.named("Host tools");
   }
   get vault(): Locator {
-    return this.named("Vault");
+    return this.hostTools.filter({
+      has: this.page.getByRole("region", { name: "Keys & vaults", exact: true }),
+    });
   }
   get recordings(): Locator {
     return this.named("Recordings");

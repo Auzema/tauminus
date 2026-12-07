@@ -57,6 +57,27 @@ describe("SettingsHub.load", () => {
   });
 });
 
+it("updates the vault's identity lookup on loading, changing and clearing connection defaults", async () => {
+  const client = fakeSettings();
+  await client.set("connections.identity", "default");
+  await client.override("a", "connections.identity", "personal");
+  const hub = hubOver(client);
+  await hub.load();
+  const before = hub.getIdentityLookup();
+  const changed = vi.fn<() => void>();
+  const stop = hub.subscribeIdentities(changed);
+  expect([before("a"), before("b")]).toEqual(["personal", "default"]);
+  hub.take(await client.override("a", "terminal.bell", "off"), "a");
+  expect(hub.getIdentityLookup()).toBe(before);
+  hub.take(await client.set("connections.identity", "team"));
+  expect(hub.getIdentityLookup()("b")).toBe("team");
+  hub.take(await client.clearOverride("a", "connections.identity"), "a");
+  expect(hub.getIdentityLookup()("a")).toBe("team");
+  expect(before("a")).toBe("personal");
+  expect(changed).toHaveBeenCalledTimes(2);
+  stop();
+});
+
 describe("SettingsHub.onAppChange", () => {
   it("tells each change of the App scope, the first read included, and no host scope", async () => {
     const client = fakeSettings();

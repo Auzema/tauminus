@@ -233,8 +233,6 @@ impl RusshConnector {
                 goodbye: &goodbye,
                 read: auth::Read::default(),
                 stored_last: false,
-                skipped_fido: false,
-                fido_failed: Vec::new(),
             }
             .run()
             .await
@@ -467,6 +465,23 @@ fn preferred(recorded: &[Algorithm], certificates: bool) -> russh::Preferred {
 pub fn public_key_line(pem: &str, passphrase: Option<&str>) -> Result<String, String> {
     let key = russh::keys::decode_secret_key(pem, passphrase).map_err(|e| e.to_string())?;
     key.public_key().to_openssh().map_err(|e| e.to_string())
+}
+
+/// Checks that a user certificate belongs to this public key.
+pub fn certificate_for(public: &str, line: &str) -> Result<russh::keys::Certificate, String> {
+    use russh::keys::ssh_key::certificate::CertType;
+    use russh::keys::{Certificate, PublicKey};
+    if line.len() > tauminus_app::vault::MAX_SECRET {
+        return Err("The certificate is too large".into());
+    }
+    let cert =
+        Certificate::from_openssh(line.trim()).map_err(|_| "Enter an OpenSSH user certificate")?;
+    let key =
+        PublicKey::from_openssh(public).map_err(|_| "The identity has no readable public key")?;
+    if cert.cert_type() != CertType::User || cert.public_key() != key.key_data() {
+        return Err("The user certificate must match the identity's public key".into());
+    }
+    Ok(cert)
 }
 
 /// Most bcrypt rounds a key from elsewhere may ask for: `ssh-keygen`

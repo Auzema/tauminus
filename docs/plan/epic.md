@@ -442,7 +442,7 @@ Line counts come from `wc -l` on `0ac58f0`.
 | `features/terminal/GuardDialog.tsx`, red pane frame styles | 93 + part | `M6-03` |
 | `features/files/FilesView.tsx`, `FilesView.test.tsx`, `e2e/files.spec.ts` | 543 + 120 + 97 | `M8-03` |
 | `features/forwards/ForwardsDialog.tsx` | 151 | `M8-08` |
-| `features/vault/VaultDialog.tsx` | 889 | `M9-02` |
+| Standalone vault dialog, replaced by `features/vault/KeysPage.tsx` in Host tools | 889 | `M9-02` |
 | `features/snippets/SnippetsDialog.tsx`, `SnippetHosts` grid run | 274 + part | `M9-03` |
 | `features/history/HistoryDialog.tsx`, `features/recording/RecordingsDialog.tsx` | 436 + 161 | `M9-04` |
 | `features/sync/SyncDialog.tsx`, `SyncDialog.test.tsx` | 541 + 147 | `M9-07` |

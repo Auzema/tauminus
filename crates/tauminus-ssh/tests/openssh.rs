@@ -290,6 +290,167 @@ async fn host_certificate_from_a_known_authority_needs_no_prompt() {
 }
 
 #[tokio::test]
+async fn a_missing_vault_security_key_cannot_fall_back_to_a_listed_file() {
+    use russh::keys::ssh_key::{LineEnding, PrivateKey, private, public};
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let fallback = client.user_key("usable", "");
+    let raw = std::fs::read_to_string(&fallback).unwrap();
+    let fallback_key = PrivateKey::from_openssh(&raw).unwrap();
+    let public = public::SkEd25519::new(
+        *fallback_key.public_key().key_data().ed25519().unwrap(),
+        "ssh:",
+    );
+    let sk = private::SkEd25519::new(public, 1, b"test handle".to_vec()).unwrap();
+    let missing = PrivateKey::new(private::KeypairData::SkEd25519(sk), "absent device").unwrap();
+    let server = Sshd::start(
+        &sshd_bin,
+        &[&client.scratch.path("usable.pub")],
+        None,
+        SshdOptions::default(),
+    );
+    let target = target(
+        server.endpoint(),
+        vec![],
+        Route::Direct,
+        key_auth(&[fallback]),
+    );
+    let credentials = identity_credentials(missing.to_openssh(LineEnding::LF).unwrap().to_string());
+    let result = client
+        .connector
+        .connect_with(
+            &target,
+            SIZE(),
+            prompter(&ScriptedPrompter::trust()),
+            credentials,
+        )
+        .await;
+    let error = result.expect_err("unexpectedly signed in");
+    assert!(
+        error.to_string().contains("Connect the security key"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn discovery_skips_an_unavailable_security_key_and_expired_certificate_for_a_valid_file() {
+    use russh::keys::ssh_key::{LineEnding, PrivateKey, private, public};
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let good = client.user_key("good", "");
+    let expired = client.user_key("expired", "");
+    let base = PrivateKey::from_openssh(std::fs::read_to_string(&good).unwrap()).unwrap();
+    let public = public::SkEd25519::new(*base.public_key().key_data().ed25519().unwrap(), "ssh:");
+    let sk = private::SkEd25519::new(public, 1, b"test handle".to_vec()).unwrap();
+    let sk_path = client.scratch.path("sk");
+    std::fs::write(
+        &sk_path,
+        PrivateKey::new(private::KeypairData::SkEd25519(sk), "missing")
+            .unwrap()
+            .to_openssh(LineEnding::LF)
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    keygen(
+        &client.scratch.0,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "ca"],
+    );
+    keygen(
+        &client.scratch.0,
+        &[
+            "-q",
+            "-s",
+            "ca",
+            "-I",
+            "expired",
+            "-V",
+            "-2h:-1h",
+            "expired.pub",
+        ],
+    );
+    let server = Sshd::start(
+        &sshd_bin,
+        &[&client.scratch.path("good.pub")],
+        None,
+        SshdOptions::default(),
+    );
+    let target = target(
+        server.endpoint(),
+        vec![],
+        Route::Direct,
+        key_auth(&[sk_path, expired, good]),
+    );
+    client
+        .connector
+        .connect(&target, SIZE(), prompter(&ScriptedPrompter::trust()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_expired_vault_certificate_cannot_fall_back_to_an_authorized_plain_key() {
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let private = client.user_key("id", "");
+    keygen(
+        &client.scratch.0,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "user_ca"],
+    );
+    keygen(
+        &client.scratch.0,
+        &[
+            "-q",
+            "-s",
+            "user_ca",
+            "-I",
+            "expired",
+            "-n",
+            &current_user(),
+            "-V",
+            "-2h:-1h",
+            "id.pub",
+        ],
+    );
+    let server = Sshd::start(
+        &sshd_bin,
+        &[&client.scratch.path("id.pub")],
+        Some(&client.scratch.path("user_ca.pub")),
+        SshdOptions::default(),
+    );
+    let target = target(
+        server.endpoint(),
+        vec![],
+        Route::Direct,
+        key_auth(std::slice::from_ref(&private)),
+    );
+    let credentials = Arc::new(tauminus_app::ports::Credentials {
+        private_key: Some(zeroize::Zeroizing::new(
+            std::fs::read_to_string(private).unwrap(),
+        )),
+        certificate: Some(std::fs::read_to_string(client.scratch.path("id-cert.pub")).unwrap()),
+        ..Default::default()
+    });
+    let result = client
+        .connector
+        .connect_with(
+            &target,
+            SIZE(),
+            prompter(&ScriptedPrompter::trust()),
+            credentials,
+        )
+        .await;
+    let error = result.expect_err("unexpectedly signed in");
+    assert!(error.to_string().contains("Renew"), "{error}");
+}
+
+#[tokio::test]
 async fn user_certificate_logs_in_without_an_authorized_key() {
     let Some(sshd_bin) = sshd_binary() else {
         return;
@@ -451,6 +612,24 @@ async fn agent_key_logs_in(kind: &[&str], public_only: bool) {
         &["-q", "-t", "ed25519", "-N", "", "-f", "decoy"],
     );
     let socket = client.scratch.path("agent.sock");
+    // The agent presents the decoy's expired certificate before the usable identity.
+    keygen(
+        &client.scratch.0,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "decoy-ca"],
+    );
+    keygen(
+        &client.scratch.0,
+        &[
+            "-q",
+            "-s",
+            "decoy-ca",
+            "-I",
+            "expired",
+            "-V",
+            "-2h:-1h",
+            "decoy.pub",
+        ],
+    );
     let mut agent = std::process::Command::new("ssh-agent")
         .args(["-D", "-a"])
         .arg(&socket)
@@ -1717,6 +1896,7 @@ async fn a_generated_key_installed_by_script_then_logs_in() {
             Route::Direct,
             key_auth(std::slice::from_ref(&key)),
         );
+        let before = std::fs::read(sshd.dir.path("authorized_keys")).unwrap();
         let outcome = client
             .connector
             .run_script(
@@ -1728,6 +1908,11 @@ async fn a_generated_key_installed_by_script_then_logs_in() {
             .await
             .unwrap();
         assert_eq!(outcome.status, Some(0), "{kind:?}: {}", outcome.output);
+        let after = std::fs::read(sshd.dir.path("authorized_keys")).unwrap();
+        assert!(
+            after.starts_with(&before),
+            "install changed an existing line"
+        );
         let options = AuthOptions {
             methods: vec![AuthMethod::PublicKey],
             identity_files: vec![client.scratch.path("absent")],

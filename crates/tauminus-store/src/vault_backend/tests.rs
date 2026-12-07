@@ -81,6 +81,7 @@ fn identity(id: &str) -> Identity {
         password: Some(secret("hunter2")),
         private_key: Some(secret("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n")),
         passphrase: None,
+        certificate: None,
         public_key: Some("ssh-ed25519 AAAA deploy@host".into()),
         sync: false,
         references: SecretRefs::default(),
@@ -124,6 +125,106 @@ fn references_survive_the_file_beside_the_secrets_left() {
     let read = open.identity("r1").unwrap().unwrap();
     assert_eq!(read.references, references);
     assert_eq!(read, stored);
+}
+
+#[test]
+fn certificates_are_separate_from_the_identity_records_an_older_vault_lists() {
+    let (_dir, backend) = backend(Arc::default());
+    let password = secret("correct horse");
+    let mut open = backend.create(&password).unwrap();
+    open.put_identity(&identity("plain")).unwrap();
+    let mut certified = identity("signed");
+    certified.certificate = Some("signed fixture".into());
+    open.put_identity(&certified).unwrap();
+    open.save().unwrap();
+    let raw = backend.file.open_with_password(b"correct horse").unwrap();
+    let mut count = 0;
+    for key in raw.ids().filter(|key| key.starts_with("identity-")) {
+        let record: serde_json::Value = serde_json::from_slice(raw.get(key).unwrap()).unwrap();
+        assert!(record.get("certificate").is_none());
+        count += 1;
+    }
+    assert_eq!(count, 2);
+    assert!(raw.get("cert-signed").is_some());
+    assert_eq!(
+        backend
+            .unlock(&password)
+            .unwrap()
+            .identity("signed")
+            .unwrap()
+            .unwrap(),
+        certified
+    );
+    certified.certificate = None;
+    open.put_identity(&certified).unwrap();
+    open.save().unwrap();
+    assert!(
+        backend
+            .file
+            .open_with_password(b"correct horse")
+            .unwrap()
+            .get("cert-signed")
+            .is_none()
+    );
+}
+
+#[test]
+fn opening_an_inline_certificate_moves_it_to_an_encrypted_sidecar() {
+    let (_dir, backend) = backend(Arc::default());
+    let password = secret("correct horse");
+    let mut open = backend.create(&password).unwrap();
+    open.put_identity(&identity("signed")).unwrap();
+    open.save().unwrap();
+    let mut raw = backend.file.open_with_password(b"correct horse").unwrap();
+    let mut inline: serde_json::Value =
+        serde_json::from_slice(raw.get("identity-signed").unwrap()).unwrap();
+    inline["certificate"] = serde_json::json!("preview fixture");
+    raw.put("identity-signed", serde_json::to_vec(&inline).unwrap())
+        .unwrap();
+    raw.save(&backend.file).unwrap();
+    let current = backend.unlock(&password).unwrap();
+    assert_eq!(
+        current
+            .identity("signed")
+            .unwrap()
+            .unwrap()
+            .certificate
+            .as_deref(),
+        Some("preview fixture")
+    );
+    let raw = backend.file.open_with_password(b"correct horse").unwrap();
+    let plain: serde_json::Value =
+        serde_json::from_slice(raw.get("identity-signed").unwrap()).unwrap();
+    assert!(plain.get("certificate").is_none());
+    assert!(raw.get("cert-signed").is_some());
+}
+
+#[test]
+fn replacing_a_private_key_in_a_legacy_identity_does_not_reuse_its_certificate() {
+    let (_dir, backend) = backend(Arc::default());
+    let password = secret("correct horse");
+    let mut open = backend.create(&password).unwrap();
+    let mut signed = identity("signed");
+    signed.certificate = Some("fixture certificate".into());
+    open.put_identity(&signed).unwrap();
+    open.save().unwrap();
+    let mut raw = backend.file.open_with_password(b"correct horse").unwrap();
+    let mut previous: serde_json::Value =
+        serde_json::from_slice(raw.get("identity-signed").unwrap()).unwrap();
+    previous["privateKey"] = serde_json::json!("replacement key");
+    raw.put("identity-signed", serde_json::to_vec(&previous).unwrap())
+        .unwrap();
+    raw.save(&backend.file).unwrap();
+    assert!(
+        backend
+            .unlock(&password)
+            .unwrap()
+            .identity("signed")
+            .unwrap()
+            .unwrap()
+            .certificate
+            .is_none()
+    );
 }
 
 #[test]

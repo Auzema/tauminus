@@ -203,6 +203,8 @@ const COMMANDS: &[&str] = &[
     "vault_change_password",
     "vault_set_keychain",
     "vault_set_presence",
+    "known_hosts_list",
+    "known_host_remove",
     "identities_list",
     "identity_save",
     "identity_delete",

@@ -187,15 +187,20 @@ impl Target for Folder {
             names.push(KEY.to_owned());
         }
         let devices = self.root.join(DEVICES);
-        let Ok(entries) = std::fs::read_dir(&devices) else {
-            return Ok(names);
+        self.check_dirs("devices/entry")?;
+        let entries = match std::fs::read_dir(&devices) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(names),
+            Err(error) => return Err(error),
         };
-        for device in entries.flatten() {
+        for device in entries {
+            let device = device?;
             let device_name = device.file_name().to_string_lossy().into_owned();
             if !valid_device(&device_name) || !device.file_type()?.is_dir() {
                 continue;
             }
-            for object in std::fs::read_dir(device.path())?.flatten() {
+            for object in std::fs::read_dir(device.path())? {
+                let object = object?;
                 let name = format!(
                     "{DEVICES}/{device_name}/{}",
                     object.file_name().to_string_lossy()

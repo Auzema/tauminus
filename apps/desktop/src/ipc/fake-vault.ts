@@ -34,12 +34,34 @@ export function sharedFakeVault(): FakeVault {
 export function fakeVault(): FakeVault {
   let password: string | undefined;
   let unlocked = false;
+  let attempts = 0;
+  let blockedUntil = 0;
   let keychain = false;
   // The fake OS confirms every presence check.
   let presence = false;
   let idleMinutes = 15;
   let next = 1;
   let identities: Stored[] = [];
+  let records = [
+    {
+      host: "build.test",
+      algorithm: "ssh-ed25519",
+      fingerprint: "SHA256:fixture",
+      source: "Tauminus known_hosts:1",
+      status: "Trusted",
+      line: 1,
+      token: "fixture",
+    },
+    {
+      host: "old.test",
+      algorithm: "ssh-rsa",
+      fingerprint: "SHA256:old",
+      source: "OpenSSH known_hosts:1",
+      status: "Revoked",
+      line: 1,
+      token: null,
+    },
+  ];
   const installed: string[] = [];
   const open = () => {
     if (!unlocked) fail("vault_locked", "the vault is locked");
@@ -66,7 +88,22 @@ export function fakeVault(): FakeVault {
     },
     async unlock(given) {
       if (password === undefined) fail("not_found", "no vault exists yet");
-      if (given !== password) fail("wrong_password", "the password is wrong");
+      if (Date.now() < blockedUntil)
+        fail("wrong_password", "Wait 5 minutes before trying the master password again.");
+      if (given !== password) {
+        attempts++;
+        if (attempts === 3) {
+          blockedUntil = Date.now() + 300_000;
+          attempts = 0;
+          fail("wrong_password", "Wait 5 minutes before trying the master password again.");
+        }
+        fail(
+          "wrong_password",
+          "the password is wrong. " + (3 - attempts) + " attempts left before a 5-minute lock.",
+        );
+      }
+      attempts = 0;
+      blockedUntil = 0;
       unlocked = true;
     },
     async unlockWithKeychain() {
@@ -98,6 +135,14 @@ export function fakeVault(): FakeVault {
       if (!keychain) fail("invalid_argument", "turn on unlocking with the keychain first");
       presence = on;
     },
+    async knownHosts() {
+      return [...records];
+    },
+    async removeKnownHost(line, token) {
+      if (!records.some((r) => r.line === line && r.token === token))
+        fail("not_found", "Known host changed");
+      records = records.filter((r) => r.line !== line || r.token !== token);
+    },
     async identities() {
       open();
       return identities.map(view).toSorted((a, b) => a.name.localeCompare(b.name));
@@ -116,11 +161,18 @@ export function fakeVault(): FakeVault {
         hasKey: false,
         sync: edit.sync ?? old?.sync ?? false,
         references: edit.references ?? old?.references ?? {},
+        certificateValidity: edit.certificate
+          ? ["0", "18446744073709551615"]
+          : edit.privateKey != null || edit.generate || edit.references?.privateKey
+            ? null
+            : (old?.certificateValidity ?? null),
         publicKey: generated
-          ? `ssh-${edit.generate} AAAAgenerated tauminus-${edit.name.trim()}`
-          : edit.privateKey
-            ? "ssh-ed25519 AAAAfake"
-            : (old?.publicKey ?? null),
+          ? `ssh-${edit.generate} AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA tauminus-${edit.name.trim()}`
+          : edit.privateKey === "" || edit.references?.privateKey
+            ? null
+            : edit.privateKey
+              ? "ssh-ed25519 AAAAfake"
+              : (old?.publicKey ?? null),
       };
       if (!stored.name) fail("invalid_argument", "a name must be 1 to 128 characters");
       // As the vault: a slot holds a secret or a reference, and a reference

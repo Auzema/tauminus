@@ -45,6 +45,10 @@ pub enum VaultError {
     Locked,
     #[error("the password is wrong")]
     WrongKey,
+    #[error("the password is wrong. {0} attempts left before a 5-minute lock.")]
+    WrongPasswordAttempts(u8),
+    #[error("Too many incorrect passwords. Wait up to 5 minutes before trying again.")]
+    PasswordCooldown,
     #[error("no identity {0}")]
     NoSuchIdentity(String),
     #[error("{0}")]
@@ -205,6 +209,7 @@ pub struct Identity {
     /// The key's public half, in `authorized_keys` form, kept beside it so
     /// the list can show it without decrypting the key.
     pub public_key: Option<String>,
+    pub certificate: Option<String>,
     /// This device shares it through sync. Its own choice: nothing from
     /// the target turns it on for an identity this device holds.
     pub sync: bool,
@@ -235,6 +240,7 @@ pub struct IdentitySummary {
     pub has_password: bool,
     pub has_key: bool,
     pub public_key: Option<String>,
+    pub certificate: Option<String>,
     pub sync: bool,
     /// Where a password manager holds a secret: names, never the secret.
     pub references: SecretRefs,
@@ -250,6 +256,7 @@ impl From<&Identity> for IdentitySummary {
             has_password: identity.password.is_some() || refs.password.is_some(),
             has_key: identity.private_key.is_some() || refs.private_key.is_some(),
             public_key: identity.public_key.clone(),
+            certificate: identity.certificate.clone(),
             sync: identity.sync,
             references: refs.clone(),
         }
@@ -268,6 +275,7 @@ pub struct IdentityInput {
     pub private_key: Option<Secret>,
     pub passphrase: Option<Secret>,
     pub public_key: Option<String>,
+    pub certificate: Option<String>,
     /// Whether this device shares it through sync; `None` keeps the
     /// choice, off for a new one.
     pub sync: Option<bool>,
@@ -282,6 +290,7 @@ pub struct IdentityInput {
 /// What a connect may use from an identity.
 #[derive(Clone, Default)]
 pub struct Credentials {
+    pub certificate: Option<String>,
     pub user: Option<String>,
     pub password: Option<Secret>,
     pub private_key: Option<Secret>,
@@ -294,7 +303,8 @@ pub struct Credentials {
 
 impl Credentials {
     pub(crate) fn same_sign_in(&self, other: &Self) -> bool {
-        self.user == other.user
+        self.certificate == other.certificate
+            && self.user == other.user
             && self.password == other.password
             && self.private_key == other.private_key
             && self.passphrase == other.passphrase
@@ -558,6 +568,8 @@ pub struct Vault {
     /// One Argon2id run at a time: each takes the file's memory cost (64 MiB
     /// by default), so parallel unlocks must not add up.
     kdf: Mutex<()>,
+    /// Failed master-password unlocks and the end of their cooldown, shared by all windows.
+    attempts: StdMutex<(u8, Option<Instant>)>,
     secrets: std::sync::OnceLock<Arc<dyn SecretSource>>,
     authorization: watch::Sender<u64>,
     availability: watch::Sender<u64>,
@@ -599,6 +611,7 @@ impl Vault {
                 sessions: 0,
             })),
             kdf: Mutex::new(()),
+            attempts: StdMutex::new((0, None)),
             secrets: std::sync::OnceLock::new(),
             authorization,
             availability,
@@ -685,7 +698,29 @@ impl Vault {
         let backend = Arc::clone(&self.backend);
         let _kdf = self.kdf.lock().await;
         let locks = self.state.lock().await.locks;
-        let opened = blocking(move || backend.unlock(&password)).await?;
+        {
+            let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(until) = attempts.1 {
+                if Instant::now() < until {
+                    return Err(VaultError::PasswordCooldown);
+                }
+                *attempts = (0, None);
+            }
+        }
+        let opened = match blocking(move || backend.unlock(&password)).await {
+            Ok(opened) => opened,
+            Err(VaultError::WrongKey) => {
+                let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+                attempts.0 += 1;
+                if attempts.0 >= 3 {
+                    attempts.1 = Some(Instant::now() + Duration::from_mins(5));
+                    return Err(VaultError::PasswordCooldown);
+                }
+                return Err(VaultError::WrongPasswordAttempts(3 - attempts.0));
+            }
+            Err(error) => return Err(error),
+        };
+        *self.attempts.lock().unwrap_or_else(PoisonError::into_inner) = (0, None);
         self.keep(opened, locks).await;
         Ok(())
     }
@@ -840,6 +875,7 @@ impl Vault {
         self.with_open(move |vault| {
             let identity = vault.identity(&id)?.ok_or(VaultError::NoSuchIdentity(id))?;
             Ok(Credentials {
+                certificate: identity.certificate,
                 user: identity.user,
                 password: identity.password,
                 private_key: identity.private_key,
@@ -1291,6 +1327,11 @@ fn save_into(
             input.passphrase.clone(),
             old.as_ref().and_then(|o| o.passphrase.clone()),
         ),
+        certificate: if key_changed {
+            input.certificate.clone()
+        } else {
+            old.as_ref().and_then(|o| o.certificate.clone())
+        },
         public_key: if key_changed {
             input.public_key.clone()
         } else {
@@ -1364,6 +1405,13 @@ fn check_identity(input: &IdentityInput) -> Result<(), VaultError> {
                 return invalid("a secret is kept in the vault or in a password manager, not both");
             }
         }
+    }
+    if input.certificate.as_ref().is_some_and(|cert| {
+        cert.len() > MAX_SECRET || input.private_key.as_ref().is_none_or(|key| key.is_empty())
+    }) {
+        return invalid(
+            "Import the matching private key with the OpenSSH certificate (at most 16 KiB)",
+        );
     }
     for secret in [&input.password, &input.private_key, &input.passphrase]
         .into_iter()

@@ -118,6 +118,12 @@ impl std::fmt::Debug for Pause {
 }
 
 impl JsonFile {
+    async fn hold_writers(&self) -> Result<tauminus_app::ports::StoreLock, StoreError> {
+        let path = self.path.clone();
+        let what = self.what;
+        blocking(move || Ok(Box::new(lock_writers(&path, what)?) as _)).await
+    }
+
     fn new(path: PathBuf, what: &'static str) -> Self {
         Self {
             path,
@@ -531,6 +537,10 @@ impl JsonHostStore {
 }
 
 impl HostStore for JsonHostStore {
+    fn hold_writers(&self) -> BoxFuture<'_, Result<tauminus_app::ports::StoreLock, StoreError>> {
+        Box::pin(self.file.hold_writers())
+    }
+
     fn load(&self) -> BoxFuture<'_, Result<(Inventory, StoreVersion), StoreError>> {
         let notice = Arc::clone(&self.notice);
         let sidecar = self.sidecar.clone();
