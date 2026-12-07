@@ -15,8 +15,8 @@ use std::time::Duration;
 use russh::client::{Handle, Msg};
 use russh::{Channel, ChannelMsg, Disconnect};
 use tauminus_app::ports::{
-    BoxFuture, ConnectError, ControlChannel, ForwardHandle, ProjectFs, QueueFence, SftpPort,
-    SshConnection, SshLink, TerminalCodec, TerminalStream, TunnelError,
+    BoxFuture, ConnectError, ControlChannel, ForwardHandle, ProjectFs, SftpPort, SshConnection,
+    SshLink, TerminalCodec, TerminalStream, TunnelError,
 };
 use tauminus_domain::{Encoding, Forward, HostPath, SessionOptions, TerminalSize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -605,18 +605,6 @@ impl SshConnection for Connection {
             let fs =
                 crate::SftpProjectFs::open(sftp, self.is_windows_server, Some(self.lease())).await;
             Ok(Arc::new(fs) as Arc<dyn ProjectFs>)
-        })
-    }
-
-    fn open_fenced_project_fs(
-        &self,
-        fence: Arc<dyn QueueFence>,
-    ) -> BoxFuture<'_, Result<Arc<dyn ProjectFs>, ConnectError>> {
-        Box::pin(async move {
-            let sftp = crate::sftp::open(self.lease(), &|| true).await?;
-            let fs =
-                crate::SftpProjectFs::open(sftp, self.is_windows_server, Some(self.lease())).await;
-            Ok(Arc::new(fs.fenced(fence)) as Arc<dyn ProjectFs>)
         })
     }
 

@@ -284,12 +284,11 @@ impl<'a> Compare<'a> {
     }
 
     /// Whether `host` here has the policy `old` had in `before`: the same
-    /// `prod` tag, on a `prod` host the same label (the name typed to allow
-    /// a call there), the same `active`, and the same merged patterns, so
+    /// `prod` tag, the same `active`, and the same merged patterns, so
     /// patterns a removed group hands to its members change nothing.
     fn same_policy(&mut self, host: &'a Host, old: &'a Host) -> bool {
         let prod = |h: &Host| h.tags.iter().any(|t| t.as_str() == PROD_TAG);
-        if prod(host) != prod(old) || (prod(host) && host.label != old.label) {
+        if prod(host) != prod(old) {
             return false;
         }
         let (mine, theirs) = (&host.settings.guard, &old.settings.guard);

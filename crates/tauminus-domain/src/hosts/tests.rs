@@ -1344,20 +1344,6 @@ fn a_policy_revision_changes_with_the_hosts_own_guard_and_prod_tag() {
     })
     .unwrap();
     assert_eq!(revision(&inventory, "db"), 3);
-    // On a `prod` host the label is the name typed to allow a call: a
-    // rename is a new policy there, and only there.
-    let changed = carried(&mut inventory, |i| {
-        let mut db = i.host(&hid("db")).unwrap().clone();
-        db.label = Label::parse("Primary").unwrap();
-        i.put_host(db).unwrap();
-        let mut web = i.host(&hid("web")).unwrap().clone();
-        web.label = Label::parse("Front").unwrap();
-        i.put_host(web).unwrap();
-    })
-    .unwrap();
-    assert_eq!(changed, [hid("db")]);
-    assert_eq!(revision(&inventory, "db"), 4);
-    assert_eq!(revision(&inventory, "web"), 1);
 }
 
 #[test]

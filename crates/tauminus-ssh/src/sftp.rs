@@ -65,20 +65,12 @@ const POSIX_RENAME: &str = "posix-rename@openssh.com";
 /// One SFTP session. It holds a lease on its connection. Cloning shares
 /// the session: the ends of a host-to-host copy hold one each.
 #[derive(Clone)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per SFTP extension the server advertised"
-)]
 pub(crate) struct Sftp {
     raw: Arc<RawSftpSession>,
     invalid_names: InvalidNames,
     closed_tx: watch::Sender<bool>,
     closed_rx: watch::Receiver<bool>,
     posix_rename: bool,
-    /// `hardlink@openssh.com`: one `link(2)` on the server, which refuses an
-    /// existing name and has no fallback (OpenSSH `sftp-server.c`,
-    /// `process_extended_hardlink`).
-    hardlink: bool,
     fsync: bool,
     copy_data: bool,
     /// The read and write sizes the server allows, at most [`MAX_CHUNK`].
@@ -392,13 +384,8 @@ fn is_eof(error: &RawError) -> bool {
     matches!(error, RawError::Status(status) if status.status_code == StatusCode::Eof)
 }
 
-/// The type from the permissions' type bits. A server that leaves the
-/// permissions out reports no type: `Unknown`, never `Other`, which
-/// `FileAttributes` would give for the zero it puts in their place.
 pub(crate) fn kind(attrs: &FileAttributes) -> EntryKind {
-    if attrs.permissions.is_none() {
-        EntryKind::Unknown
-    } else if attrs.is_symlink() {
+    if attrs.is_symlink() {
         EntryKind::Link
     } else if attrs.is_dir() {
         EntryKind::Dir
@@ -412,7 +399,6 @@ pub(crate) fn kind(attrs: &FileAttributes) -> EntryKind {
 fn snapshot_metadata(attrs: &FileAttributes) -> RemoteMetadata {
     RemoteMetadata {
         kind: match attrs.file_type() {
-            _ if attrs.permissions.is_none() => EntryKind::Unknown,
             FileType::Dir => EntryKind::Dir,
             FileType::File => EntryKind::File,
             FileType::Symlink => EntryKind::Link,
@@ -538,7 +524,6 @@ impl Sftp {
             closed_tx,
             closed_rx,
             posix_rename: has(POSIX_RENAME, "1"),
-            hardlink: has(russh_sftp::extensions::HARDLINK, "1"),
             copy_data: has("copy-data", "1"),
             fsync: has(russh_sftp::extensions::FSYNC, "1"),
             read_len: read_len.max(MIN_CHUNK),
@@ -699,12 +684,6 @@ impl Sftp {
         }
         self.raw.rename(from, to).await.map_err(server_error)?;
         Ok(())
-    }
-
-    /// `link(from, to)` on the server: `to` becomes a second name of `from`'s
-    /// file, or the request fails and nothing changes.
-    async fn hardlink(&self, from: &str, to: &str) -> Result<(), RawError> {
-        self.raw.hardlink(from, to).await.map(drop)
     }
 
     async fn posix_rename(&self, from: &str, to: &str) -> Result<(), RawError> {
@@ -963,92 +942,6 @@ pub(crate) async fn idle_test_peer(mut stream: tokio::io::DuplexStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A regular file with every attribute the guard reads.
-    fn reported() -> FileAttributes {
-        FileAttributes {
-            size: Some(12),
-            uid: Some(1000),
-            user: None,
-            gid: Some(100),
-            group: None,
-            permissions: Some(0o100_700),
-            atime: None,
-            mtime: Some(1_700_000_000),
-        }
-    }
-
-    #[test]
-    fn every_reported_attribute_is_kept() {
-        let entry = entry_metadata("a".into(), &reported());
-        assert_eq!(entry.kind, EntryKind::File);
-        assert_eq!(
-            (entry.size, entry.modified, entry.mode, entry.uid, entry.gid),
-            (12, Some(1_700_000_000), Some(0o700), Some(1000), Some(100))
-        );
-        let meta = snapshot_metadata(&reported());
-        assert_eq!(meta.kind, EntryKind::File);
-        assert_eq!(
-            (meta.mode, meta.owner, meta.len, meta.mtime),
-            (Some(0o100_700), Some(1000), Some(12), Some(1_700_000_000))
-        );
-        // A type the server reported that is neither file, folder nor link.
-        let fifo = FileAttributes {
-            permissions: Some(0o010_600),
-            ..reported()
-        };
-        assert_eq!(kind(&fifo), EntryKind::Other);
-        assert_eq!(snapshot_metadata(&fifo).kind, EntryKind::Other);
-    }
-
-    /// The native shape the review found: no permissions. The type is
-    /// unknown and the mode absent, never `Other` with a zero mode, which
-    /// would read as a reported non-directory.
-    #[test]
-    fn permissions_left_out_give_an_unknown_kind_and_no_mode() {
-        let attrs = FileAttributes {
-            permissions: None,
-            ..reported()
-        };
-        assert_eq!(kind(&attrs), EntryKind::Unknown);
-        let entry = entry_metadata("a".into(), &attrs);
-        assert_eq!((entry.kind, entry.mode), (EntryKind::Unknown, None));
-        let meta = snapshot_metadata(&attrs);
-        assert_eq!((meta.kind, meta.mode), (EntryKind::Unknown, None));
-    }
-
-    /// Each other attribute left out stays absent, never a value: a missing
-    /// owner as 0 would read as root.
-    #[test]
-    fn each_attribute_left_out_stays_absent() {
-        let attrs = FileAttributes {
-            uid: None,
-            ..reported()
-        };
-        assert_eq!(entry_metadata("a".into(), &attrs).uid, None);
-        assert_eq!(snapshot_metadata(&attrs).owner, None);
-        let attrs = FileAttributes {
-            gid: None,
-            ..reported()
-        };
-        assert_eq!(entry_metadata("a".into(), &attrs).gid, None);
-        let attrs = FileAttributes {
-            mtime: None,
-            ..reported()
-        };
-        assert_eq!(entry_metadata("a".into(), &attrs).modified, None);
-        assert_eq!(snapshot_metadata(&attrs).mtime, None);
-        // The size: absent in the metadata; a listing shows 0, and
-        // `FsStat::known_size` keeps the absence for every check.
-        let attrs = FileAttributes {
-            size: None,
-            ..reported()
-        };
-        assert_eq!(snapshot_metadata(&attrs).len, None);
-        assert_eq!(entry_metadata("a".into(), &attrs).size, 0);
-        // Each left out alone keeps the type.
-        assert_eq!(entry_metadata("a".into(), &attrs).kind, EntryKind::File);
-    }
 
     #[test]
     fn base_names_and_ssh_strings() {

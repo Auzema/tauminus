@@ -40,8 +40,6 @@ pub struct HelperState {
     /// What `<path> version` prints, and its exit status.
     pub version_says: String,
     pub version_code: u32,
-    /// `version` ends with no exit status, as a run ended by a signal does.
-    pub version_unreported: bool,
     /// Every command line run through an exec channel, and every command given to
     /// a stdout-only channel (the journal stream).
     pub execs: Vec<String>,
@@ -55,8 +53,6 @@ pub struct HelperState {
     pub env_reads: usize,
     /// The connection is open.
     pub open: bool,
-    /// Asking SFTP for a path's attributes fails, as a dropped channel does.
-    pub fail_metadata: bool,
 }
 
 /// The connection to a host, and the controls of the test.
@@ -65,22 +61,6 @@ pub struct HelperHost {
     me: std::sync::Weak<HelperHost>,
     state: Mutex<HelperState>,
     closed: Notify,
-    on_version: Mutex<OnVersion>,
-}
-
-/// What runs once when the helper is next asked for its version, while the
-/// look that asked is still going.
-#[derive(Default)]
-struct OnVersion(Option<Box<dyn FnOnce() + Send>>);
-
-impl std::fmt::Debug for OnVersion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
-            "OnVersion(set)"
-        } else {
-            "OnVersion"
-        })
-    }
 }
 
 impl HelperHost {
@@ -182,27 +162,8 @@ impl HelperHost {
     }
 
     /// Makes `version` exit with this status.
-    /// Makes asking SFTP for a path's attributes fail, or work again.
-    pub fn set_fail_metadata(&self, fail: bool) {
-        self.state().fail_metadata = fail;
-    }
-
     pub fn set_version_status(&self, code: u32) {
         self.state().version_code = code;
-    }
-
-    /// Makes `version` end with no exit status, or with one again.
-    pub fn set_version_unreported(&self, unreported: bool) {
-        self.state().version_unreported = unreported;
-    }
-
-    /// Runs `hook` once, the next time the helper is asked for its version,
-    /// before the look that asked has its answer.
-    pub fn on_version(&self, hook: impl FnOnce() + Send + 'static) {
-        self.on_version
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0 = Some(Box::new(hook));
     }
 
     /// Makes the helper print this on `version`.
@@ -307,17 +268,14 @@ pub async fn helper_hosts(id: &str) -> HelperHosts {
             files: HashMap::new(),
             version_says: String::new(),
             version_code: 127,
-            version_unreported: false,
             execs: Vec::new(),
             journals: Vec::new(),
             feeds: VecDeque::new(),
             terminated: 0,
             env_reads: 0,
             open: true,
-            fail_metadata: false,
         }),
         closed: Notify::new(),
-        on_version: Mutex::default(),
     });
     let destination = Endpoint::new(
         UserName::parse("dev").unwrap(),
@@ -374,8 +332,6 @@ impl ControlChannel for Channel {
         if command.contains("XDG_STATE_HOME") {
             state.env_reads += 1;
         }
-        let asks_version = command.contains("version") && command.contains(HELPER_FILE);
-        let unreported = asks_version && state.version_unreported;
         let (out, code) = if command.contains("XDG_STATE_HOME") {
             // The state paths of the login: home, no runtime or config or state
             // folder of its own, then the uid.
@@ -386,27 +342,13 @@ impl ControlChannel for Channel {
             (String::new(), 127)
         };
         drop(state);
-        if asks_version {
-            let hook = self
-                .host
-                .on_version
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .0
-                .take();
-            if let Some(hook) = hook {
-                hook();
-            }
-        }
         if !out.is_empty() {
             to_app
                 .try_send(TerminalEvent::Output(out.into_bytes()))
                 .unwrap();
         }
         to_app
-            .try_send(TerminalEvent::Exited {
-                code: (!unreported).then_some(code),
-            })
+            .try_send(TerminalEvent::Exited { code: Some(code) })
             .unwrap();
         TerminalStream {
             input,
@@ -447,13 +389,7 @@ impl SftpPort for Files {
         &'a self,
         path: &'a str,
     ) -> BoxFuture<'a, Result<Option<RemoteMetadata>, SftpError>> {
-        Box::pin(async move {
-            let state = self.host.state();
-            if state.fail_metadata {
-                return Err(SftpError::Server("the channel dropped".into()));
-            }
-            Ok(state.files.get(path).copied())
-        })
+        Box::pin(async move { Ok(self.host.state().files.get(path).copied()) })
     }
 
     fn canonicalize<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, SftpError>> {

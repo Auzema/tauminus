@@ -15,7 +15,7 @@ use tauminus_app::host_install::{
     GuardRead, HostInstalls, InstallEvents, InstallGuard, InstallLease, InstallLeases, PhaseName,
     PlanView, Refused, StatusView,
 };
-use tauminus_app::ports::{BoxFuture, HostExec, QueueFence};
+use tauminus_app::ports::{BoxFuture, HostExec};
 use tauminus_app::{HostBook, SshHosts};
 use tauminus_domain::host_install::{InstallRuntime, Outcome, Refusal};
 use tauminus_domain::{HostId, HostRef, OsFamily};
@@ -88,9 +88,9 @@ impl InstallGuard for Guard {
                     revision: 0,
                 });
             };
-            // One read of the host book: the revision and the name to type
-            // belong to the same saved list.
-            let (policy, name) = self.book.guard_policy_named(id).await.map_err(|_| ())?;
+            let policy = self.book.guard_policy(id).await.map_err(|_| ())?;
+            let inventory = self.book.snapshot().await;
+            let name = inventory.host(id).ok_or(())?.label.as_str().to_owned();
             // The guard on, or the `prod` tag: the typed host name.
             let asks = policy.active || policy.prod;
             Ok(GuardRead {
@@ -99,10 +99,6 @@ impl InstallGuard for Guard {
                 revision: policy.revision.get(),
             })
         })
-    }
-
-    fn fence(&self, host: &HostId, revision: u64) -> Arc<dyn QueueFence> {
-        self.book.policy_fence(host, revision)
     }
 }
 

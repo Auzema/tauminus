@@ -499,52 +499,6 @@ fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
 }
 
 #[test]
-fn a_deleted_host_takes_its_guard_helper_noexec_mark_with_it() {
-    let (app, _dir) = app("guard-noexec-delete");
-    let saved = call(
-        &app,
-        "host_save",
-        json!({"host": {"label": "db", "address": "db.internal"}}),
-    )
-    .unwrap();
-    let id = saved["hosts"][0]["id"].as_str().unwrap().to_owned();
-    let other = call(
-        &app,
-        "host_save",
-        json!({"host": {"label": "web", "address": "web.internal"}}),
-    )
-    .unwrap()["hosts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|host| host["label"] == "web")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let state = tauri::Manager::state::<crate::settings::StateDb>(&app);
-    let store = state.store.as_ref().expect("state.db opens").clone();
-    let mark = r#"{"binding":"a1","account":"1000","version":"0.5.1","path":"/home/a/x"}"#;
-    for host in [&id, &other] {
-        tauri::async_runtime::block_on(
-            store.put_setting(format!("guard-helper.unsupported.{host}"), mark.to_owned()),
-        )
-        .unwrap();
-    }
-    call(&app, "host_delete", json!({"id": id})).unwrap();
-    let row = |host: &str| {
-        tauri::async_runtime::block_on(store.setting(format!("guard-helper.unsupported.{host}")))
-            .unwrap()
-    };
-    assert_eq!(row(&id), None, "the mark outlived its host");
-    assert_eq!(
-        row(&other).as_deref(),
-        Some(mark),
-        "another host's mark went"
-    );
-}
-
-#[test]
 fn fresh_shell_resolves_inherited_and_pinned_startup_against_the_selected_body() {
     use std::io::Write as _;
     fn legacy(body: Option<&str>) -> Vec<u8> {

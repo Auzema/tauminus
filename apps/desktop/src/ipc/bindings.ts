@@ -385,38 +385,6 @@ export const commands = {
 	agentInputChanged: (session: SessionHandle, epoch: number) => __TAURI_INVOKE<void>("agent_input_changed", { session, epoch }),
 	/**  This device showed the session's result to the user. */
 	agentSeen: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_seen", { key })),
-	/**
-	 *  What the host has of the guard helper and of its broker. Reads the host and
-	 *  changes nothing on it.
-	 */
-	guardHelperStatus: (hostId: string) => typedError<GuardHelperStatusView, CommandError>(__TAURI_INVOKE("guard_helper_status", { hostId })),
-	/**
-	 *  The login the host resolves to now, read without connecting and without
-	 *  reading the host: what a view compares the login of a shown status with.
-	 *  `null` when the host does not resolve to a login.
-	 */
-	guardHelperLogin: (hostId: string) => typedError<{
-	binding: string,
-	endpoint: string,
-	via: string[],
-} | null, CommandError>(__TAURI_INVOKE("guard_helper_login", { hostId })),
-	/**
-	 *  Installs the helper on the host, after the user's yes. The dialog's offer
-	 *  comes back as the request: the host and the account are read again and the
-	 *  install runs only if they are what the user saw.
-	 */
-	guardHelperInstall: (request: InstallRequestView) => typedError<GuardInstallResultView, CommandError>(__TAURI_INVOKE("guard_helper_install", { request })),
-	/**
-	 *  Answers a call that waits for the user. The reply is written only if the
-	 *  request names a call of the live run under the revision it was held under.
-	 */
-	guardReply: (reply: GuardReplyView) => typedError<null, CommandError>(__TAURI_INVOKE("guard_reply", { reply })),
-	/**
-	 *  Streams the calls that wait for the user: those waiting now, then each new
-	 *  one once, and the end of each. A subscription that falls behind, or is
-	 *  replaced by a newer one, gets a `closed` event and the view subscribes again.
-	 */
-	guardApprovals: (onEvent: Channel<GuardApprovalEventView>) => typedError<null, CommandError>(__TAURI_INVOKE("guard_approvals", { onEvent })),
 	/**  The current workspace; empty when none was saved. */
 	workspaceLoad: () => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_load")),
 	/**  Named snapshots, including previously imported workspaces, in saved order. */
@@ -1146,26 +1114,6 @@ export type AnswerSpec = { kind: "trustHostKey"; remember: boolean } | { kind: "
 
 export type ApplyModeSpec = "now" | "apply" | "newSessions" | "reconnect" | "restart";
 
-/**  A call that waits for the user, once. */
-export type ApprovalView = {
-	hostId: string,
-	/**
-	 *  The channel run and the broker's request id: a call is named by the two,
-	 *  and a run number is never used twice.
-	 */
-	run: string,
-	id: string,
-	/**  The policy revision the call was held under. */
-	revision: string,
-	/**  An Allow needs the typed host name; the name is not here. */
-	confirmRequired: boolean,
-	agent: string,
-	session: string | null,
-	cwd: string,
-	command: string,
-	findings: FindingView[],
-};
-
 export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
 
 /**
@@ -1190,16 +1138,6 @@ export type BranchSnapshot = {
 	maxPathBytes: number,
 	maxPathsBytes: number,
 };
-
-export type BrokerStateView = 
-/**  No broker runs for the host. */
-{ state: "none" } | { state: "starting" } | { state: "live" } | 
-/**  The channel ended; the next try is after a wait. */
-{ state: "waiting"; reason: string } | 
-/**  A retry cannot cure it. */
-{ state: "needsAttention"; reason: string } | 
-/**  The host cannot run a broker until the user acts. */
-{ state: "blocked"; reason: string };
 
 /**  One opened folder of the folder browser. */
 export type BrowseView = {
@@ -1251,19 +1189,6 @@ export type CheckFor =
 { kind: "host"; host?: string | null } | 
 /**  A new folder for this project, on its own host. Its own folder passes. */
 { kind: "project"; id: string };
-
-/**
- *  A login: the one a status was read under, or the one a host resolves to
- *  now. `binding` is opaque: equal bindings are the same route, effective
- *  user and identity. A view shows a status only while its binding is the
- *  host's current one. `endpoint` is the destination's `user@host:port` after
- *  any identity override, and `via` the jump hosts in order.
- */
-export type CheckedLoginView = {
-	binding: string,
-	endpoint: string,
-	via: string[],
-};
 
 export type ClashView = {
 	record: string,
@@ -1423,9 +1348,7 @@ export type EndpointSpec = {
 	port: number,
 };
 
-export type EntryKindSpec = "file" | "dir" | "link" | "other" | "noAccess" | 
-/**  The server left the type out. */
-"unknown";
+export type EntryKindSpec = "file" | "dir" | "link" | "other" | "noAccess";
 
 /**  One entry of a folder, here or on the server. */
 export type EntryView = {
@@ -1600,11 +1523,6 @@ export type FillOfferView = {
 	identity: string | null,
 	/**  The login it is for: `user@address`. */
 	login: string,
-};
-
-export type FindingView = {
-	rule: string,
-	command: string,
 };
 
 /**
@@ -1925,23 +1843,6 @@ export type GroupView = {
 	settings: SettingsSpec,
 };
 
-export type GuardActionView = "install" | "update" | "retry";
-
-export type GuardApprovalEventView = { kind: "request"; approval: ApprovalView } | 
-/**  A call the view showed is over, with the sentence for the dialog. */
-{ kind: "withdrawn"; hostId: string; run: string; id: string; reason: string } | 
-/**
- *  The subscription ended: the backend dropped it because the view fell
- *  behind, or a newer subscription took its place. Subscribing again gives
- *  the calls that wait, once more.
- */
-{ kind: "closed" } | 
-/**
- *  Nothing happened: sent now and then so a channel whose window is gone is
- *  noticed and its subscription released.
- */
-{ kind: "alive" };
-
 /**
  *  What a verdict asks of the user, from least to most. On a host tagged
  *  `prod`, `highImpact` and `unread` ask for the typed host name; the
@@ -1949,51 +1850,12 @@ export type GuardApprovalEventView = { kind: "request"; approval: ApprovalView }
  */
 export type GuardClass = "clean" | "ask" | "unread" | "highImpact";
 
-export type GuardDecisionView = "allow" | "deny";
-
 export type GuardFinding = {
 	/**  A stable rule name such as `recursive-delete`. */
 	rule: string,
 	reason: string,
 	/**  The command as the shell would run it, at most 200 characters. */
 	command: string,
-};
-
-export type GuardHelperStatusView = {
-	hostId: string,
-	/**  `null` when the host could not be reached: no advice is given then. */
-	login: CheckedLoginView | null,
-	helper: HelperStateView,
-	broker: BrokerStateView,
-};
-
-export type GuardInstallResultView = {
-	installed: boolean,
-	/**
-	 *  A fixed id: `installed`, `rejected`, `left` (the partial file may remain
-	 *  at the path `message` names), `corrupted`, `noExec`, `checkFailed`,
-	 *  `unsafe`, `publishUnsupported` (the host's SFTP server lacks the
-	 *  extension `message` names) or `failed`.
-	 */
-	kind: string,
-	message: string,
-};
-
-/**  The reply of the user to one call that waits. */
-export type GuardReplyView = {
-	hostId: string,
-	/**  The run and request id the approval named, as it gave them. */
-	run: string,
-	id: string,
-	/**  The policy revision the approval named. */
-	revision: string,
-	decision: GuardDecisionView,
-	/**
-	 *  The host name the user typed. An Allow on a host that asks for it
-	 *  (`ApprovalView::confirm_required`) is refused without the right one; a
-	 *  Deny never needs it.
-	 */
-	confirmName: string | null,
 };
 
 /**  The prod guard's settings on a host or group. */
@@ -2020,16 +1882,6 @@ export type GuardVerdict = {
 	 */
 	class: GuardClass,
 };
-
-export type HelperStateView = { state: "installed"; path: string; version: string } | 
-/**
- *  Agents are unavailable on the host: `reason` says why in words and `code`
- *  is a fixed id. `action` is what the user can do, and `offer` is the
- *  install that action confirms. `remove` is the step the user takes by
- *  hand when a file that fails its check is at the helper's path: the app
- *  never replaces it.
- */
-{ state: "unavailable"; code: string; reason: string; action: GuardActionView | null; offer: InstallOfferView | null; remove: RemoveStepView | null };
 
 /**  A Herdr terminal's name, and the space its label names. */
 export type HerdrOriginView = {
@@ -2103,16 +1955,6 @@ export type HookEntryView = {
 	agent: string,
 	file: string,
 	line: string,
-};
-
-/**
- *  One action of an install on the host: how it gets there, the request or the
- *  command with its path, and the case it runs in (`null`: it always runs).
- */
-export type HostActionView = {
-	transport: TransportView,
-	action: string,
-	when: string | null,
 };
 
 export type HostDependenciesView = {
@@ -2375,36 +2217,6 @@ export type InspectorSpec = {
 
 export type InstallEvent = { kind: "step"; index: number; total: number; command: string } | { kind: "log"; line: string };
 
-/**  What the dialog of **Install helper** shows and confirms. */
-export type InstallOfferView = {
-	version: string,
-	sha256: string,
-	size: number,
-	account: string,
-	path: string,
-	/**
-	 *  What the install does on the host, in the order it does it, as the
-	 *  backend builds it from the steps it runs.
-	 */
-	steps: HostActionView[],
-	/**  The read-only lookups, in summary. */
-	lookups: HostActionView[],
-	/**
-	 *  The guard is on for the host: the install asks for its typed name. The
-	 *  name is not here, so a caller has nothing to echo: the backend compares
-	 *  what was typed with the host's own name.
-	 */
-	confirmRequired: boolean,
-	/**
-	 *  The digest of this offer (host, version, bundled digest, size, account,
-	 *  path, folders, the host's policy revision and the steps). The install must carry it
-	 *  back and the backend recomputes it, so an install is bound to the offer
-	 *  the user was shown.
-	 */
-	digest: string,
-	update: boolean,
-};
-
 export type InstallPlanView = {
 	operation: DependencyActionView,
 	sessions: string[],
@@ -2418,16 +2230,6 @@ export type InstallPlanView = {
 	commands: string[],
 	confirmName: string | null,
 	expiresMs: number | null,
-};
-
-/**
- *  What the user confirmed in the dialog: the digest of the offer as it was
- *  shown, and the host name typed when the offer asks for it.
- */
-export type InstallRequestView = {
-	hostId: string,
-	digest: string,
-	confirmName: string | null,
 };
 
 export type InstallStatusView = {
@@ -3011,19 +2813,6 @@ export type RefusalView = {
 	id: string,
 	message: string,
 	manual: string | null,
-};
-
-/**
- *  The manual step that clears the helper's path: the login it applies to
- *  as `user@host:port` with the jump hosts it goes through, the file, and the
- *  command that removes it, quoted for a POSIX shell.
- */
-export type RemoveStepView = {
-	target: string,
-	/**  `user@host:port` of each jump host, in order; empty for a direct login. */
-	via: string[],
-	path: string,
-	command: string,
 };
 
 export type ReportView = {
@@ -3720,13 +3509,6 @@ export type TransferView = {
 };
 
 export type TransportSpec = "ssh" | "plainSsh" | "telnet" | "mosh";
-
-/**  How an install step reaches the host. */
-export type TransportView = 
-/**  A request on the SFTP channel. */
-"sftp" | 
-/**  A command on an SSH exec channel, which the account's login shell reads. */
-"exec";
 
 /**  A branch of the sidebar tree. A host with no id is This computer. */
 export type TreeNodeSpec = { kind: "host"; id: string | null } | { kind: "project"; id: string };

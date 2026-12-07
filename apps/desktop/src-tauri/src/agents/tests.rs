@@ -649,15 +649,10 @@ mod runtime {
         ] {
             let error = on(host, cli).unwrap_err();
             assert_eq!(error["code"], "unsupported", "{host} {cli}");
-            // A guarded host is refused with the guard's own reason (the
-            // broker has no link in this app); a host the book cannot read
-            // with the fixed one.
-            let message = if host == "prod" {
-                "agent sessions cannot be started here: The guard on this host could not start (no link). Start the agent again when the host is connected."
-            } else {
+            assert_eq!(
+                error["message"],
                 "agent sessions cannot be started here: agents wait for the guard on guarded hosts"
-            };
-            assert_eq!(error["message"], message, "{host} {cli}");
+            );
         }
         assert!(tmux.starts.lock().unwrap().is_empty());
         call(&app, "agent_list", json!({ "onEvent": "__CHANNEL__:1" })).unwrap();
@@ -673,46 +668,6 @@ mod runtime {
         let watching = &state.watching;
         assert!(watching.contains(&HostId::parse("web").unwrap()));
         assert!(!watching.contains(&HostId::parse("prod").unwrap()));
-    }
-
-    /// A guarded Windows host, through `agent_start` as the app composes it:
-    /// the host gate, the launch guard, the broker and the helper installer,
-    /// over the production saved hosts on a connection whose SFTP home is a
-    /// drive path. The refusal says the helper has no Windows build, the host
-    /// is sent no command, no session or row is made, and the broker the
-    /// launch asked for is gone again.
-    #[test]
-    fn a_guarded_windows_host_is_refused_for_its_missing_helper_and_sent_nothing() {
-        use tauminus_app::guard_broker::Unavailable;
-        let hosts = tauri::async_runtime::block_on(tauminus_app::helper_host::helper_hosts("prod"));
-        hosts.host.set_home("/C:/Users/dev");
-        let (app, _scratch, tmux, _events) = app_over("agent-guarded-windows", &hosts);
-        let _inside = tauri::async_runtime::handle().inner().enter();
-        let mut request = start_request("claude-code", "web-app");
-        request["request"]["hostId"] = json!("prod");
-        let error = call(&app, "agent_start", request).unwrap_err();
-        assert_eq!(error["code"], "unsupported");
-        assert_eq!(
-            error["message"],
-            format!(
-                "agent sessions cannot be started here: {}",
-                Unavailable::WindowsHost.message()
-            )
-        );
-        assert!(
-            hosts
-                .host
-                .record(|host| host.execs.is_empty() && host.journals.is_empty()),
-            "a command reached the host: {:?}",
-            hosts.host.record(|host| host.execs.clone())
-        );
-        assert!(tmux.starts.lock().unwrap().is_empty());
-        let state = tauri::Manager::state::<AgentsState>(&app);
-        assert_eq!(state.sessions.rows(), []);
-        assert!(!state.watching.contains(&hosts.id));
-        let guard = tauri::Manager::state::<crate::guard::GuardState>(&app);
-        let broker = &guard.0.as_ref().expect("the guard is composed").broker;
-        assert!(broker.state(&hosts.id).is_none());
     }
 
     /// Through the production wrapper: 16 unconfirmed starts on a host fill
@@ -879,92 +834,6 @@ mod runtime {
             }
             assert_eq!(seen, expected, "guarded: {guarded}");
         }
-    }
-
-    /// The launch path of a guarded host, through the use case and the gate
-    /// as production builds them: the broker is asked, the refusal carries its
-    /// reason, nothing is started on the host, and the broker the refused
-    /// launch started is gone again.
-    #[tokio::test]
-    async fn a_guarded_launch_is_refused_with_the_reason_of_the_broker() {
-        use tauminus_app::guard_broker::{
-            BrokerTransport, ExpectedHelper, GuardBroker, GuardDeps, LaunchGuard, LinkIncarnations,
-            OpenError, Opened, PolicyError, PolicySource, Snapshot, Unavailable,
-        };
-        struct Guarded;
-        impl HostGuards for Guarded {
-            fn guarded<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<bool, String>> {
-                Box::pin(async { Ok(true) })
-            }
-        }
-        struct NoHelper;
-        impl ExpectedHelper for NoHelper {
-            fn expected<'a>(
-                &'a self,
-                _: &'a HostId,
-            ) -> BoxFuture<'a, Result<tauminus_app::guard_broker::Expected, Unavailable>>
-            {
-                Box::pin(async { Err(Unavailable::NotInstalled) })
-            }
-        }
-        struct Policy;
-        impl PolicySource for Policy {
-            fn snapshot<'a>(
-                &'a self,
-                _: &'a HostId,
-            ) -> BoxFuture<'a, Result<Snapshot, PolicyError>> {
-                Box::pin(async { Err(PolicyError::Unavailable) })
-            }
-        }
-        struct Transport;
-        impl BrokerTransport for Transport {
-            fn open<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Opened, OpenError>> {
-                Box::pin(async { Err(OpenError::NoLink) })
-            }
-        }
-        struct Links;
-        impl LinkIncarnations for Links {
-            fn incarnation(&self, _: &HostId) -> Option<u64> {
-                Some(1)
-            }
-        }
-        let broker = GuardBroker::new(
-            GuardDeps {
-                transport: Arc::new(Transport),
-                policy: Arc::new(Policy),
-                helper: Arc::new(NoHelper),
-                jitter: Arc::new(|| 0.5),
-                stable: std::time::Duration::from_secs(10),
-            },
-            0,
-        );
-        let launch = LaunchGuard::new(Arc::clone(&broker), Arc::new(Links), true);
-        let tmux = Arc::new(Tmux::default());
-        let inner: Arc<dyn AgentRuntime> = Arc::new(tauminus_agents::TmuxAgentRuntime::new(
-            Arc::new(Inventory),
-            Arc::clone(&tmux) as Arc<dyn AgentTmux>,
-        ));
-        let sessions = AgentSessions::new(
-            Arc::new(GuardedHostGate::new(inner, Arc::new(Guarded)).with_launch(launch)),
-            Arc::new(SessionManager::new(SessionConfig::default())),
-            || HostTime(1_700_000_000_000),
-        );
-        let request = StartRequest {
-            host: HostRef::Saved(HostId::parse("prod").unwrap()),
-            cli: AgentCli::ClaudeCode,
-            args: Vec::new(),
-            project: None,
-            folder: None,
-            executable: None,
-        };
-        let error = sessions.start(request).await.unwrap_err();
-        let AgentError::Runtime(AgentRuntimeError::Unavailable(why)) = error else {
-            panic!("not a refusal: {error:?}");
-        };
-        assert_eq!(why, Unavailable::NotInstalled.message());
-        assert!(tmux.starts.lock().unwrap().is_empty());
-        assert_eq!(sessions.rows(), Vec::new(), "a refused start made a row");
-        assert!(broker.state(&HostId::parse("prod").unwrap()).is_none());
     }
 
     #[tokio::test]

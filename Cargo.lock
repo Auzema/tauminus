@@ -5686,7 +5686,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tauminus-app",
  "tauminus-domain",
 ]
 
