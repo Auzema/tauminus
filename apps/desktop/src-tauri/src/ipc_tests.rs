@@ -364,6 +364,140 @@ fn hosts_commands_run_against_the_managed_state() {
     assert!(revision(&emptied) > revision(&after), "{emptied}");
 }
 
+#[cfg(unix)]
+#[test]
+fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
+    use tauminus_agents::config_entry::{Answer, Change, ConfigEntry, Consent};
+    use tauminus_domain::{HostRef, agent_launch::AgentCli};
+    let (app, dir) = app("settings-hook-receipt");
+    let file = dir.0.join("user-hooks");
+    let user = "keep = original\n";
+    std::fs::write(&file, user).unwrap();
+    let state = app.state::<crate::hook_entries::Hooks>();
+    let service = state.0.as_ref().unwrap();
+    let entry = ConfigEntry {
+        cli: AgentCli::GeminiCli,
+        file: file.to_str().unwrap().into(),
+        line: "on_status = test".into(),
+    };
+    let consent = Consent {
+        host: HostRef::Local,
+        entry: entry.clone(),
+        answer: Answer::Yes,
+        change: Change::Add,
+        at_ms: 1234,
+    };
+    tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))).unwrap();
+    let list = || call(&app, "agent_hook_entries", json!({"hostId":null})).unwrap();
+    let id = list()[0]["id"].clone();
+    assert_eq!(list()[0]["line"], entry.line);
+    assert_eq!(
+        call(&app, "agent_hook_entries", json!({"hostId":"other"})).unwrap(),
+        json!([])
+    );
+    let remove = |confirmed| {
+        call(
+            &app,
+            "agent_hook_remove",
+            json!({"hostId":null,"id":id,"confirmed":confirmed}),
+        )
+    };
+    let original = format!("{user}{}\n", entry.line);
+    assert!(remove(false).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    let ambiguous = format!("{original}{}\n", entry.line);
+    std::fs::write(&file, &ambiguous).unwrap();
+    assert!(remove(true).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), ambiguous);
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    std::fs::write(&file, format!("{original}later = user")).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let held = file.with_extension("held");
+    std::fs::rename(&file, &held).unwrap();
+    std::os::unix::fs::symlink(&held, &file).unwrap();
+    assert!(
+        remove(true).is_err(),
+        "removing through a symlink is refused"
+    );
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&held).unwrap(),
+        format!("{original}later = user")
+    );
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(
+        remove(true).is_err(),
+        "an uninspectable entry keeps the receipt"
+    );
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&held, &file).unwrap();
+    let reader = std::fs::File::open(&file).unwrap();
+    assert!(
+        remove(true).is_err(),
+        "a read-only descriptor can still change permissions"
+    );
+    assert_eq!(list()[0]["id"], id);
+    reader
+        .set_permissions(std::fs::Permissions::from_mode(0o600))
+        .unwrap();
+    drop(reader);
+    let mut writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    assert!(
+        remove(true).is_err(),
+        "an outstanding writable descriptor retains the receipt"
+    );
+    assert_eq!(list()[0]["id"], id);
+    std::io::Write::write_all(&mut writer, b"\ndescriptor = saved").unwrap();
+    drop(writer);
+    remove(true).unwrap();
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{user}later = user\ndescriptor = saved")
+    );
+    assert_eq!(list(), json!([]));
+    assert!(remove(true).is_err());
+    let target = dir.0.join("symlink-target");
+    std::fs::rename(&file, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert_eq!(
+        tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))),
+        Err(tauminus_agents::config_entry::EntryError::Symlink)
+    );
+    assert_eq!(list(), json!([]));
+    assert!(remove(true).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        format!("{user}later = user\ndescriptor = saved")
+    );
+    assert!(file.is_symlink());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::rename(&target, &file).unwrap();
+    let writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    assert_eq!(
+        tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))),
+        Err(tauminus_agents::config_entry::EntryError::InUse)
+    );
+    assert_eq!(list(), json!([]));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{user}later = user\ndescriptor = saved")
+    );
+    drop(writer);
+}
+
 #[test]
 fn fresh_shell_resolves_inherited_and_pinned_startup_against_the_selected_body() {
     use std::io::Write as _;

@@ -75,6 +75,8 @@
     "allow-project-check-path",
     "allow-project-connect",
     "allow-agent-capabilities",
+    "allow-agent-hook-entries",
+    "allow-agent-hook-remove",
     "allow-agent-start",
     "allow-agent-open-plain",
     "allow-agent-list",

@@ -84,6 +84,8 @@ const COMMANDS: &[&str] = &[
     "project_check_path",
     "project_connect",
     "agent_capabilities",
+    "agent_hook_entries",
+    "agent_hook_remove",
     "agent_start",
     "agent_open_plain",
     "agent_list",

@@ -16,6 +16,7 @@ mod forwards;
 mod fs;
 mod git;
 mod history;
+mod hook_entries;
 mod host_links;
 mod host_opens;
 mod hosts;
@@ -161,6 +162,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         projects::project_check_path,
         projects::project_connect,
         agents::agent_capabilities,
+        hook_entries::agent_hook_entries,
+        hook_entries::agent_hook_remove,
         agents::agent_start,
         agents::plain::agent_open_plain,
         agents::agent_list,
@@ -562,6 +565,7 @@ fn manage_projects<R: tauri::Runtime>(
             app.manage(projects::ProjectLogins(None));
             app.manage(preflight::PreflightState(None, None));
             app.manage(runtime_install::InstallState(None));
+            app.manage(hook_entries::Hooks(None));
             app.manage(inventory::InventoryState {
                 inventory: None,
                 assignments: None,
@@ -630,6 +634,15 @@ fn manage_projects<R: tauri::Runtime>(
             Arc::clone(app.state::<Arc<tauminus_app::ProjectFiles>>().inner()),
         ),
     ))));
+    app.manage(hook_entries::Hooks(Some(
+        tauminus_agents::config_entry::ConfigEntries::new(
+            Arc::new(runtime_install::Leases {
+                saved: Arc::clone(&saved),
+                local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
+            }),
+            config_dir.join("agent-hook-receipts"),
+        ),
+    )));
     manage_host_discovery(app, &access, &saved, &store, &hosts);
     let opened = tauri::async_runtime::block_on(tauminus_app::Projects::open(
         store,

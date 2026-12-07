@@ -696,6 +696,7 @@ impl SshHosts {
         let HostRef::Saved(id) = host else {
             return Err(crate::preflight::Reason::NotConnected);
         };
+        let admitted = self.connections.host_epoch(id);
         let login = self
             .logins
             .login(id)
@@ -709,10 +710,10 @@ impl SshHosts {
         );
         *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(binding.clone());
         let connection = if live_only {
-            self.connection_with(host, true)
-                .await
-                .map(|(_, connection)| connection)
+            self.connections
+                .authorized_live(&login, admitted)
                 .map_err(|_| crate::preflight::Reason::NotConnected)?
+                .ok_or(crate::preflight::Reason::NotConnected)?
         } else {
             self.connections
                 .acquire_background(&login)

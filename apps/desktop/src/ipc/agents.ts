@@ -14,6 +14,7 @@ import {
   type AgentStartView,
   type CommandError,
   commands,
+  type HookEntryView,
   type HostFamilyView,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
@@ -35,6 +36,8 @@ export type {
  * Unknown. The launcher, Settings and the Agents list read it.
  */
 export interface AgentsClient {
+  hookEntries(host: string | null): Promise<HookEntryView[]>;
+  removeHook(host: string | null, id: string): Promise<void>;
   /**
    * One row per agent, in the order the launcher lists them, for a host of
    * `family`. Without it (the host's OS is not known yet), a capability that
@@ -128,6 +131,10 @@ function share(): Shared {
 }
 
 export const tauriAgents: AgentsClient = {
+  hookEntries: (host) => unwrap(commands.agentHookEntries(host)),
+  removeHook: async (host, id) => {
+    await unwrap(commands.agentHookRemove(host, id, true));
+  },
   capabilities: (family) => commands.agentCapabilities(family ?? null),
   start: (request) => unwrap(commands.agentStart(request)),
   async list(onEvent) {

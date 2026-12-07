@@ -306,7 +306,7 @@ fn status_view(status: StatusView) -> InstallStatusView {
     }
 }
 
-fn host(id: Option<String>) -> Result<HostRef, CommandError> {
+pub(crate) fn host(id: Option<String>) -> Result<HostRef, CommandError> {
     id.map_or(Ok(HostRef::Local), |id| {
         HostId::parse(&id)
             .map(HostRef::Saved)
