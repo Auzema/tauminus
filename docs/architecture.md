@@ -205,7 +205,7 @@ On disk today, in the app's config directory, all written by the backend:
 | File | Holds |
 |---|---|
 | `hosts.json` | hosts, groups, forwards |
-| `snippets.json`, `triggers.json` | snippets, triggers |
+| `snippets-v2.json`, `triggers.json` | snippets, triggers |
 | `vault.json` | identities, encrypted (see Vault) |
 | `history.db`, `history.pending` | encrypted history and entries recorded while locked (see History) |
 | `recordings/` | session recordings |

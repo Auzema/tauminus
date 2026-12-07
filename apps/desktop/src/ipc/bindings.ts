@@ -206,6 +206,8 @@ export const commands = {
 	hostEditForward: (id: string, edit: ForwardEditSpec) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_edit_forward", { id, edit })),
 	/**  Changes the picker flag without resubmitting connection settings or notes. */
 	hostSetFavourite: (id: string, favourite: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_favourite", { id, favourite })),
+	/**  Changes a single startup choice on the current saved host. */
+	hostSetStartupSnippet: (id: string, snippet: string, enabled: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_startup_snippet", { id, snippet, enabled })),
 	/**
 	 *  Tries `host` before it is saved (spec 4.1-R5): signs in once, as the
 	 *  host would once saved with its group's settings, and closes the
@@ -256,7 +258,7 @@ export const commands = {
 	 *  The text to type to run a snippet: placeholders filled from `values`
 	 *  or their defaults, each line ended by Enter.
 	 */
-	snippetCommand: (id: string, values: { [key in string]: string }) => typedError<string, CommandError>(__TAURI_INVOKE("snippet_command", { id, values })),
+	snippetCommand: (id: string, values: { [key in string]: string }, expectedBody: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("snippet_command", { id, values, expectedBody })),
 	/**  What to type into a new shell on a saved host. */
 	hostStartup: (host: string) => typedError<StartupView, CommandError>(__TAURI_INVOKE("host_startup", { host })),
 	triggerSetsList: () => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_sets_list")),
@@ -3273,13 +3275,16 @@ export type SnippetInput = {
 	id?: string | null,
 	name: string,
 	folder?: string | null,
+	description?: string | null,
 	body: string,
 };
 
 export type SnippetView = {
 	id: string,
+	startup_ref: string,
 	name: string,
 	folder: string | null,
+	description: string,
 	body: string,
 	/**  Its placeholders in first-use order, for the form that fills them. */
 	variables: VariableView[],

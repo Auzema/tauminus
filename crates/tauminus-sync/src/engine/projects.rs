@@ -386,6 +386,7 @@ fn merge(
     carry_cells(&mut flat, stamp_base, staged)?;
     let (doc, clashes, edited) = join_docs(
         JoinInput {
+            ancestor: None,
             base: &state.projects,
             theirs,
             flat: &flat,

@@ -531,8 +531,13 @@ export function registerCommands(shell: AppShell): void {
     () => shell.openHostTools(shell.focusedHost()?.id ?? null, false, "Tunnels"),
     () => missing(shell.forwards, "Port forwarding"),
   );
-  dialog("snippets.open", "Snippets", ["saved commands"], "snippets", () =>
-    missing(shell.snippets, "Snippets"),
+  add(
+    "snippets.open",
+    "Snippets",
+    "Host tools",
+    ["saved commands"],
+    () => shell.openHostTools(shell.focusedHost()?.id ?? null, false, "Terminal tools"),
+    () => missing(shell.snippets, "Snippets"),
   );
   dialog("serial.open", "Open a serial port", ["com", "tty"], "serial", () =>
     missing(shell.serial, "Serial"),

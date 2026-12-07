@@ -130,6 +130,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         hosts::host_save,
         hosts::host_edit_forward,
         hosts::host_set_favourite,
+        hosts::host_set_startup_snippet,
         hosts::host_test,
         hosts::host_login,
         hosts::host_duplicate,
@@ -375,8 +376,10 @@ fn manage_hosts<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::
 /// The snippet and highlight libraries, each kept as it is and reported
 /// when its file cannot be read.
 fn manage_libraries<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Path) {
-    let store = Arc::new(JsonSnippetStore::new(config_dir.join("snippets.json")));
-    let library = tauri::async_runtime::block_on(SnippetBook::open(store));
+    let library = tauri::async_runtime::block_on(async {
+        let store = JsonSnippetStore::for_config(config_dir).await?;
+        SnippetBook::open(Arc::new(store)).await
+    });
     app.manage(match library {
         Ok(book) => snippets::Snippets::Ready(Arc::new(book)),
         Err(e) => {

@@ -830,6 +830,7 @@ pub(crate) async fn host_move(
 #[specta::specta]
 pub(crate) async fn host_save(
     hosts: State<'_, Hosts>,
+    snippets: State<'_, crate::snippets::Snippets>,
     forwards: State<'_, Arc<Forwards>>,
     gate: State<'_, crate::sync::Gate>,
     mut host: HostInput,
@@ -842,7 +843,21 @@ pub(crate) async fn host_save(
         forwards: host.forwards.is_none(),
         startup: host.startup.is_none(),
     };
-    let host = parse_host(book, host)?;
+    let mut host = parse_host(book, host)?;
+    if !host.startup.is_empty() {
+        let shown = book.revised();
+        let existing = shown.inventory.host(&host.id);
+        let current = snippets.book()?.snapshot().await;
+        for choice in &mut host.startup {
+            if existing.is_some_and(|h| h.startup.contains(choice)) {
+                continue;
+            }
+            let selected = current.startup_snippet(choice).ok_or_else(|| {
+                invalid("The startup snippet changed or was deleted; select it again")
+            })?;
+            *choice = selected.startup_ref().clone();
+        }
+    }
     let id = host.id.clone();
     let library = gate.library_before().await;
     let mut before = Inventory::default();
@@ -923,6 +938,56 @@ pub(crate) async fn host_edit_forward(
     let (before, inventory) = book.edit_forward(&id, change).await?;
     gate.hosts_edited(library, &before, &inventory).await;
     reconcile_rules(&forwards, &id, &before, &inventory);
+    Ok(listed(book))
+}
+
+/// Changes a single startup choice on the current saved host.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn host_set_startup_snippet(
+    hosts: State<'_, Hosts>,
+    snippets: State<'_, crate::snippets::Snippets>,
+    gate: State<'_, crate::sync::Gate>,
+    id: String,
+    snippet: String,
+    enabled: bool,
+) -> Result<HostsView, CommandError> {
+    let id = HostId::parse(&id).map_err(invalid)?;
+    let snippet = SnippetId::parse(&snippet).map_err(invalid)?;
+    let library = gate.library_before().await;
+    let book = hosts.book()?;
+    let current = snippets.book()?.snapshot().await;
+    let selected = current.startup_snippet(&snippet);
+    if enabled && selected.is_none() {
+        return Err(invalid(
+            "The startup snippet changed or was deleted; select it again",
+        ));
+    }
+    let (before, after) = book
+        .edit_both(|inventory| {
+            if let Some(s) = selected {
+                let previous = inventory
+                    .host(&id)
+                    .and_then(|h| h.startup.iter().find(|key| s.owns_startup_ref(key)))
+                    .cloned();
+                if let Some(previous) = previous {
+                    if enabled {
+                        let mut host = inventory.host(&id).expect("selected host").clone();
+                        for entry in &mut host.startup {
+                            if entry == &previous {
+                                *entry = s.startup_ref().clone();
+                            }
+                        }
+                        return inventory.put_host(host);
+                    }
+                    return inventory.set_startup_snippet(&id, previous, false);
+                }
+                return inventory.set_startup_snippet(&id, s.startup_ref().clone(), enabled);
+            }
+            inventory.set_startup_snippet(&id, snippet, false)
+        })
+        .await?;
+    gate.hosts_edited(library, &before, &after).await;
     Ok(listed(book))
 }
 

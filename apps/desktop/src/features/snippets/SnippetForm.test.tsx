@@ -13,20 +13,24 @@ describe("SnippetForm", () => {
       <SnippetForm
         snippet={{
           id: "s",
+          startup_ref: "s",
           name: "clean",
           folder: "Ops",
+          description: "",
           body: "rm -rf /srv/{{site}} --keep {{keep:7}}",
           variables: [
             { name: "site", default: null },
             { name: "keep", default: "7" },
           ],
         }}
-        onRun={(values) => runs.push(values)}
-        onClose={() => {}}
+        action="Run"
+        disabled={false}
+        onApply={(values) => runs.push(values)}
+        onCancel={() => {}}
       />,
     );
     await expect.element(screen.getByLabelText("keep")).toHaveValue("7");
-    await screen.getByRole("button", { name: "Run" }).click();
+    await expect.element(screen.getByRole("button", { name: "Run" })).toBeDisabled();
     expect(runs).toEqual([]);
     await screen.getByLabelText("site").fill("blog");
     await screen.getByRole("button", { name: "Run" }).click();

@@ -1753,22 +1753,40 @@ async function withFill(
   },
   early = "",
 ) {
-  const { sessions, controller } = setup({ spec: sshTo("db.example") });
+  const recorded: RecordedCommand[] = [];
+  const { sessions, controller } = setup({
+    spec: sshTo("db.example"),
+    record: (entry) => recorded.push(entry),
+  });
   const fillOffer = vi.fn<NonNullable<TerminalSession["fillOffer"]>>(async () => offer);
   const fillPassword = vi.fn<NonNullable<TerminalSession["fillPassword"]>>(async () => {});
   Object.assign(sessions.session, { fillOffer, fillPassword });
-  await mount(controller);
+  const view = await mount(controller);
   const show = (text: string) => sessions.events.onOutput(new TextEncoder().encode(text));
   // Output may come before `open` returns: the banner, the motd.
   if (early) show(early);
   sessions.resolveOpen();
   await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-  return { sessions, controller, fillOffer, fillPassword, show };
+  return { sessions, controller, fillOffer, fillPassword, show, view, recorded };
 }
 
 const OFFER = { kind: "offer", identity: "deploy", login: "ops@db.example" } as const;
 
 describe("TerminalController filling a password from the vault", () => {
+  it("a matching prompt waits for the password chip click without rendering or echoing secret input", async () => {
+    const { controller, sessions, view, show, fillPassword, recorded } = await withFill();
+    show("$ sudo pwd\r\n[sudo] password for ops: ");
+    const chip = view.getByRole("button", { name: "Type the password of deploy (ops@db.example)" });
+    await expect.element(chip).toBeVisible();
+    expect(fillPassword).not.toHaveBeenCalled();
+    const before = screenText(controller);
+    await chip.click();
+    await vi.waitFor(() => expect(fillPassword).toHaveBeenCalledOnce());
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    expect(screenText(controller)).toBe(before);
+    expect(recorded).toEqual([]);
+  });
+
   it("offers at a password prompt and types it with all the output it saw", async () => {
     const banner = "Welcome to db.example\r\n";
     const { controller, fillPassword, show } = await withFill(undefined, banner);

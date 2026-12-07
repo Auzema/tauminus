@@ -1720,6 +1720,13 @@ pub trait SnippetStore: Send + Sync + 'static {
         &'a self,
         library: &'a tauminus_domain::Library,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
+    /// For split on-disk libraries, read the current legacy file afresh so a
+    /// legacy startup choice never resolves to a different upgraded command.
+    fn legacy_library(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<tauminus_domain::Library>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
     /// A fresh, unguessable id for a new snippet.
     fn new_id(&self) -> String;
 }

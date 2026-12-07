@@ -43,7 +43,7 @@ async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
         trust: Trust::open(Arc::new(JsonTrustStore::new(dir.join("sync-review.json"))))
             .await
             .unwrap(),
-        remote: Remote::new(
+        remote: Remote::at_profile(
             Arc::clone(target) as Arc<dyn Target>,
             key,
             dir.join("sync-state.json"),
@@ -681,6 +681,76 @@ async fn a_snapshot_is_written_at_the_hosts_version_older_peers_read() {
 }
 
 #[tokio::test]
+async fn a_description_raises_the_snippet_wire_version_and_reaches_the_other_device() {
+    let (a, b, root) = pair("snippet-description-wire").await;
+    let target = Folder::new(root.join("target"));
+    let key = join(&target, "correct horse").unwrap();
+    let newest = || {
+        let (published, _) = a.remote.inner.load().unwrap();
+        let name = object_name(&published.device, published.seq);
+        objects(&target, &key)
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .unwrap()
+            .1
+    };
+    a.snippets
+        .edit(|lib| lib.put(snippet("s1", "pwd")))
+        .await
+        .unwrap();
+    a.sync().await;
+    assert_eq!(newest()["snippetsVersion"], 1);
+    a.snippets
+        .edit(|lib| {
+            lib.put(snippet("s1", "pwd").with_description("Show working directory".into())?)
+        })
+        .await
+        .unwrap();
+    a.sync().await;
+    assert_eq!(newest()["snippetsVersion"], 2);
+    b.sync().await;
+    let id = tauminus_domain::SnippetId::parse("s1").unwrap();
+    assert_eq!(
+        b.snippets.snapshot().await.get(&id).unwrap().description(),
+        "Show working directory"
+    );
+    // B retains the described version while A clears it and adds a host.
+    a.snippets
+        .edit(|lib| lib.put(snippet("s1", "pwd")))
+        .await
+        .unwrap();
+    a.hosts
+        .edit(|hosts| hosts.put_host(new_host("extra", "Extra", "extra.example")))
+        .await
+        .unwrap();
+    a.sync().await;
+    let cleared = newest();
+    assert_eq!(cleared["snippetsVersion"], 1);
+    let doc: Doc = serde_json::from_value(cleared["doc"].clone()).unwrap();
+    assert!(
+        doc.records["snippet:s1"].fields["description"]
+            .value
+            .is_null()
+    );
+    b.snippets
+        .edit(|lib| lib.put(snippet("s2", "date")))
+        .await
+        .unwrap();
+    b.sync().await;
+    assert_eq!(
+        b.snippets.snapshot().await.get(&id).unwrap().description(),
+        ""
+    );
+    assert!(b.host("extra").await.is_some());
+    a.sync().await;
+    assert_eq!(
+        a.snippets.snapshot().await.get(&id).unwrap().description(),
+        ""
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn a_schema_one_peer_keeps_shared_certificates_intact_until_it_upgrades() {
     use tauminus_app::ports::{Secret, SyncedIdentity};
 
@@ -1246,7 +1316,7 @@ async fn rotation_retries_cleanup_after_restart_and_keeps_a_later_predecessor_wr
     let target = Arc::new(Flaky::new(root.join("target")));
     let key = join(&target.folder, "correct horse").unwrap();
     let profile = a.remote.inner.state_path.clone();
-    let remote = Remote::new(target.clone(), key, profile.clone());
+    let remote = Remote::at_profile(target.clone(), key, profile.clone());
     let mut data = SyncData {
         identities: vec![SyncedIdentity {
             id: "retired".into(),
@@ -1302,7 +1372,7 @@ async fn rotation_retries_cleanup_after_restart_and_keeps_a_later_predecessor_wr
     drop(remote);
 
     target.fail(None);
-    let retry = Remote::new(target.clone(), key, profile);
+    let retry = Remote::at_profile(target.clone(), key, profile);
     let recovered = sync_projects(&retry, data).await;
     assert_eq!(recovered.data.identities.len(), 1);
     assert_eq!(recovered.data.identities[0].id, "certified");
@@ -1324,7 +1394,7 @@ async fn retirement_retries_an_unlistable_devices_directory() {
     let folder = Arc::new(Folder::new(root.join("target")));
     let key = create(folder.as_ref(), "correct horse", Kdf::LEAST).unwrap();
     let profile = root.join("state");
-    let remote = Remote::new(folder.clone(), key, profile.clone());
+    let remote = Remote::at_profile(folder.clone(), key, profile.clone());
     let mut data = sync_projects(&remote, project_data("listing")).await.data;
     let initial = remote.inner.load().unwrap().0;
     let old = object_name(&initial.device, initial.seq);
@@ -1366,7 +1436,7 @@ async fn retirement_retries_an_unlistable_devices_directory() {
     ));
     std::fs::set_permissions(&devices, original_permissions).unwrap();
     drop(remote);
-    let retry = Remote::new(
+    let retry = Remote::at_profile(
         folder.clone(),
         join(folder.as_ref(), "correct horse").unwrap(),
         profile,
@@ -1391,7 +1461,7 @@ async fn retirement_prioritizes_the_committed_snapshot_and_shares_the_peer_failu
     });
     let key = create(&target.folder, "correct horse", Kdf::LEAST).unwrap();
     let profile = root.join("state");
-    let remote = Remote::new(target.clone(), key, profile.clone());
+    let remote = Remote::at_profile(target.clone(), key, profile.clone());
     let mut data = sync_projects(&remote, project_data("local")).await.data;
     // Keep a genuine older snapshot alongside several incomplete fixture copies.
     let last_partial = u64::try_from(2 * TRIES + 2).unwrap();
@@ -1442,7 +1512,7 @@ async fn retirement_prioritizes_the_committed_snapshot_and_shares_the_peer_failu
             .unwrap();
     }
     drop(remote);
-    let retry = Remote::new(
+    let retry = Remote::at_profile(
         target.clone(),
         join(&target.folder, "correct horse").unwrap(),
         profile,
@@ -1962,7 +2032,7 @@ async fn a_sync_with_nothing_new_anywhere_reads_no_object() {
     )
     .await;
     let c = Device {
-        remote: Remote::new(
+        remote: Remote::at_profile(
             Arc::clone(&counting) as Arc<dyn Target>,
             join(&counting.folder, "correct horse").unwrap(),
             root.join("c").join("sync-state.json"),
@@ -2014,7 +2084,7 @@ fn restarted(device: Device, root: &Path, dir: &str) -> Device {
     let target = Arc::new(Folder::new(root.join("target")));
     let key = join(target.as_ref(), "correct horse").unwrap();
     Device {
-        remote: Remote::new(target, key, root.join(dir).join("sync-state.json")),
+        remote: Remote::at_profile(target, key, root.join(dir).join("sync-state.json")),
         ..device
     }
 }
@@ -2461,7 +2531,7 @@ async fn an_object_the_target_failed_to_send_is_read_on_the_next_sync() {
     let (a, b, root) = shared("flaky").await;
     let flaky = Arc::new(Flaky::new(root.join("target")));
     let a = Device {
-        remote: Remote::new(
+        remote: Remote::at_profile(
             Arc::clone(&flaky) as Arc<dyn Target>,
             join(&flaky.folder, "correct horse").unwrap(),
             root.join("a").join("sync-state.json"),

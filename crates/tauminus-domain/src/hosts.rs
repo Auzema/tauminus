@@ -678,6 +678,30 @@ impl Inventory {
         Ok(())
     }
 
+    /// Enables or disables one startup snippet without replacing other host settings.
+    pub fn set_startup_snippet(
+        &mut self,
+        id: &HostId,
+        snippet: SnippetId,
+        enabled: bool,
+    ) -> Result<(), HostsError> {
+        let host = self
+            .hosts
+            .get_mut(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        let mut startup = host.startup.clone();
+        if enabled {
+            if !startup.contains(&snippet) {
+                startup.push(snippet);
+            }
+        } else {
+            startup.retain(|entry| entry != &snippet);
+        }
+        check_startup(&startup)?;
+        host.startup = startup;
+        Ok(())
+    }
+
     /// Changes only this host's favourite flag. An unknown host stays absent.
     pub fn set_favourite(&mut self, id: &HostId, favourite: bool) -> Result<(), HostsError> {
         self.hosts

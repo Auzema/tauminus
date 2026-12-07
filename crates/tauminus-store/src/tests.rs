@@ -1780,6 +1780,123 @@ mod snippet_file {
     }
 
     #[tokio::test]
+    async fn upgraded_library_survives_a_stale_writers_failed_reload_and_second_save() {
+        let dir = Dir::new();
+        let old_path = dir.0.join("snippets.json");
+        let old = JsonSnippetStore::new(old_path.clone());
+        let original = Library::new(vec![snippet("removed", None, "pwd")]).unwrap();
+        old.save(&original).await.unwrap();
+        let upgraded = JsonSnippetStore::for_config(&dir.0).await.unwrap();
+        assert_eq!(upgraded.load().await.unwrap(), original);
+        let next = Library::new(vec![
+            snippet("new", None, "pwd")
+                .with_description("Working directory".into())
+                .unwrap(),
+        ])
+        .unwrap();
+        upgraded.save(&next).await.unwrap();
+        let current_path = dir.0.join("snippets-v2.json");
+        let current_bytes = std::fs::read(&current_path).unwrap();
+
+        // The old parser rejects a newer file after recording its fingerprint.
+        // A second save succeeds against that fingerprint using the stale library.
+        std::fs::write(&old_path, &current_bytes).unwrap();
+        assert!(matches!(
+            old.save(&original).await,
+            Err(StoreError::Conflict)
+        ));
+        assert!(matches!(
+            old.0
+                .load(Library::default, |_| Err("version 1 required".into()))
+                .await,
+            Err(StoreError::Corrupt(_))
+        ));
+        old.save(&original).await.unwrap();
+        assert_eq!(old.load().await.unwrap(), original);
+        assert_eq!(std::fs::read(current_path).unwrap(), current_bytes);
+        assert_eq!(
+            JsonSnippetStore::for_config(&dir.0)
+                .await
+                .unwrap()
+                .load()
+                .await
+                .unwrap(),
+            next
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_upgrade_and_corrupt_legacy_are_preserved_independently() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let legacy = dir.0.join("snippets.json");
+        let current = dir.0.join("snippets-v2.json");
+        std::fs::write(&legacy, b"broken legacy").unwrap();
+        assert!(matches!(
+            JsonSnippetStore::for_config(&dir.0).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert!(!current.exists());
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"broken legacy");
+        std::fs::write(&legacy, br#"{"version":1,"snippets":[]}"#).unwrap();
+        std::fs::write(&current, b"broken current").unwrap();
+        assert!(matches!(
+            JsonSnippetStore::for_config(&dir.0).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(std::fs::read(&current).unwrap(), b"broken current");
+    }
+
+    #[tokio::test]
+    async fn concurrent_upgrades_share_the_seed_and_independent_writes_conflict() {
+        let dir = Dir::new();
+        let original = Library::new(vec![snippet("original", None, "pwd")]).unwrap();
+        JsonSnippetStore::new(dir.0.join("snippets.json"))
+            .save(&original)
+            .await
+            .unwrap();
+        let (one, two) = tokio::join!(
+            JsonSnippetStore::for_config(&dir.0),
+            JsonSnippetStore::for_config(&dir.0)
+        );
+        let (one, two) = (one.unwrap(), two.unwrap());
+        let updated = Library::new(vec![
+            snippet("next", None, "date")
+                .with_description("Clock".into())
+                .unwrap(),
+        ])
+        .unwrap();
+        one.save(&updated).await.unwrap();
+        assert!(matches!(
+            two.save(&original).await,
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(two.load().await.unwrap(), updated);
+        assert_eq!(
+            JsonSnippetStore::new(dir.0.join("snippets.json"))
+                .load()
+                .await
+                .unwrap(),
+            original
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_library_never_becomes_the_baseline_for_a_previous_snapshot() {
+        let dir = Dir::new();
+        let store = JsonSnippetStore::for_config(&dir.0).await.unwrap();
+        let prior = store.load().await.unwrap();
+        let path = dir.0.join("snippets-v2.json");
+        std::fs::write(&path, b"corrupt current library").unwrap();
+        assert!(matches!(store.load().await, Err(StoreError::Corrupt(_))));
+        assert!(matches!(
+            store.save(&prior).await,
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), b"corrupt current library");
+    }
+
+    #[tokio::test]
     async fn a_library_loads_back_as_saved() {
         let dir = Dir::new();
         let store = JsonSnippetStore::new(dir.0.join("snippets.json"));
@@ -1799,8 +1916,9 @@ mod snippet_file {
         let dir = Dir::new();
         std::fs::create_dir_all(&dir.0).unwrap();
         let path = dir.0.join("snippets.json");
+        let newer = format!(r#"{{"version": {}}}"#, crate::snippets::VERSION + 1);
         for (label, contents) in [
-            ("newer", r#"{"version": 2}"#),
+            ("newer", newer.as_str()),
             (
                 "blank body",
                 r#"{"version": 1, "snippets": [{"id": "a", "name": "a", "body": "  "}]}"#,

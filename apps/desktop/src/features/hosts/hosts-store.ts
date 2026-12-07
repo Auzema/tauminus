@@ -227,6 +227,10 @@ export class HostsStore {
     await this.#write(() => this.#client.editForward(id, edit));
   }
 
+  async setStartupSnippet(id: string, snippet: string, enabled: boolean): Promise<void> {
+    await this.#write(() => this.#client.setStartupSnippet(id, snippet, enabled));
+  }
+
   async setFavourite(id: string, favourite: boolean): Promise<void> {
     await this.#write(() => this.#client.setFavourite(id, favourite));
   }

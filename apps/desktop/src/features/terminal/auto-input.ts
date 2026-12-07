@@ -110,6 +110,7 @@ export class AutomaticInput {
     reason: string,
     retry?: () => Promise<boolean>,
     outcome: "skipped" | "sent" = "skipped",
+    report?: (entry: SendReport) => void,
   ) {
     if (this.#disposed) return false;
     const previous = this.#reports.find(
@@ -127,19 +128,18 @@ export class AutomaticInput {
     const reports = this.#reports.filter((row) => row !== previous);
     if (reports.length >= 64) this.#pending.delete(reports.shift()!.id);
     if (retry) this.#pending.set(id, retry);
-    this.#publish([
-      ...reports,
-      {
-        id,
-        outcome,
-        target,
-        action,
-        session,
-        reason,
-        count: (previous?.count ?? 0) + 1,
-        confirmable: !!retry,
-      },
-    ]);
+    const entry: SendReport = {
+      id,
+      outcome,
+      target,
+      action,
+      session,
+      reason,
+      count: (previous?.count ?? 0) + 1,
+      confirmable: !!retry,
+    };
+    this.#publish([...reports, entry]);
+    report?.(entry);
     return false;
   }
 
@@ -172,12 +172,14 @@ export class AutomaticInput {
     // What `valid` reads that the backend must see too: checked again where
     // the transport takes the write.
     guards: readonly AgentInputGuardView[] = [],
+    report?: (entry: SendReport) => void,
+    beforeWrite?: () => string | undefined,
   ): Promise<boolean> {
     const session = controller.sessionId;
     const target = controller.title || controller.defaultTitle || "Terminal";
     const epoch = this.#epochs.get(controller);
     const skip = (reason: string, retry?: () => Promise<boolean>) =>
-      this.#record(session, target, action, reason, retry);
+      this.#record(session, target, action, reason, retry, "skipped", report);
     // A sign-in prompt is named before the caller's own checks, which also
     // fail there: the report says why the pane took nothing.
     const invalid = () =>
@@ -236,7 +238,7 @@ export class AutomaticInput {
             for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
               // Checked right before each native write, which never waits
               // for its transport: no write goes out on an older check.
-              const changed = invalid();
+              const changed = invalid() ?? beforeWrite?.();
               if (this.#disposed || changed || stream.id !== session || !stream.writeAutomatic) {
                 reported = true;
                 return skip(changed ?? "Session unavailable");
@@ -259,7 +261,8 @@ export class AutomaticInput {
             }
           },
           finish: (sent) => {
-            if (sent && reportSent) this.#record(session, target, action, "", undefined, "sent");
+            if (sent && reportSent)
+              this.#record(session, target, action, "", undefined, "sent", report);
             if (!sent && !reported) skip("Input was cancelled");
             resolve(sent);
           },

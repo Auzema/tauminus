@@ -135,6 +135,7 @@ const COMMANDS: &[&str] = &[
     "serial_open",
     "host_save",
     "host_set_favourite",
+    "host_set_startup_snippet",
     "host_edit_forward",
     "host_test",
     "host_login",

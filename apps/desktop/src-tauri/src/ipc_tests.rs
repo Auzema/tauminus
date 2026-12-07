@@ -365,6 +365,88 @@ fn hosts_commands_run_against_the_managed_state() {
 }
 
 #[test]
+fn fresh_shell_resolves_inherited_and_pinned_startup_against_the_selected_body() {
+    use std::io::Write as _;
+    fn legacy(body: Option<&str>) -> Vec<u8> {
+        let entries: Vec<_> = body
+            .into_iter()
+            .map(|body| json!({"id":"probe","name":"probe","body":body}))
+            .collect();
+        serde_json::to_vec(&json!({"version":1,"snippets":entries})).unwrap()
+    }
+    let original = "echo original";
+    let (app, dir) = app_with_config("startup-body", |config| {
+        std::fs::create_dir_all(config).unwrap();
+        std::fs::write(config.join("snippets.json"), legacy(Some(original))).unwrap();
+        std::fs::write(config.join("hosts.json"), serde_json::to_vec(&json!({"version":3, "groups":[], "hosts":[{"id":"remote","label":"Remote","address":"remote.test","startup":["probe"]}]})).unwrap()).unwrap();
+    });
+    let read = || call(&app, "host_startup", json!({"host":"remote"})).unwrap();
+    #[cfg(unix)]
+    let shell = |text: &str| {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/bin/sh")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.replace('\r', "\n").as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(read()["text"], "echo original\r");
+    #[cfg(unix)]
+    assert_eq!(shell(read()["text"].as_str().unwrap()), "original\n");
+    for body in [Some("echo legacy"), None] {
+        std::fs::write(dir.0.join("config/snippets.json"), legacy(body)).unwrap();
+        let result = read();
+        assert_eq!(result["text"], "");
+        assert_eq!(result["skipped"][0]["id"], "probe");
+        #[cfg(unix)]
+        assert_eq!(shell(result["text"].as_str().unwrap()), "");
+    }
+    let saved = call(&app, "snippets_list", json!({})).unwrap();
+    let reference = &saved[0]["startup_ref"];
+    call(
+        &app,
+        "host_set_startup_snippet",
+        json!({"id":"remote","snippet":reference,"enabled":true}),
+    )
+    .unwrap();
+    assert_eq!(read()["text"], "echo original\r");
+    call(
+        &app,
+        "snippet_save",
+        json!({"snippet":{"id":"probe","name":"probe","body":"echo upgraded"}}),
+    )
+    .unwrap();
+    assert_eq!(read()["text"], "");
+    assert!(
+        call(
+            &app,
+            "host_set_startup_snippet",
+            json!({"id":"remote","snippet":reference,"enabled":true})
+        )
+        .is_err()
+    );
+    let saved = call(&app, "snippets_list", json!({})).unwrap();
+    call(
+        &app,
+        "host_set_startup_snippet",
+        json!({"id":"remote","snippet":saved[0]["startup_ref"],"enabled":true}),
+    )
+    .unwrap();
+    assert_eq!(read()["text"], "echo upgraded\r");
+    #[cfg(unix)]
+    assert_eq!(shell(read()["text"].as_str().unwrap()), "upgraded\n");
+}
+
+#[test]
 fn duplicate_host_copies_saved_configuration_with_a_new_identity() {
     let (app, _dir) = app("duplicate-host");
     let snippets = call(
@@ -1272,7 +1354,10 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     sync_now(&a);
     sync_now(&b);
     let page = call(&b, "sync_reviews", json!({})).unwrap();
-    assert_eq!(page["reviews"][0]["startup"], "echo updated\r");
+    assert_eq!(
+        page["reviews"][0]["startup"], "",
+        "the old selection never approves the edited body"
+    );
     assert_eq!(marks.revision(&id), guard_before);
     assert!(
         publish().is_err(),

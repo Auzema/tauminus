@@ -62,8 +62,10 @@ pub(crate) struct VariableView {
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct SnippetView {
     pub(crate) id: String,
+    pub(crate) startup_ref: String,
     pub(crate) name: String,
     pub(crate) folder: Option<String>,
+    pub(crate) description: String,
     pub(crate) body: String,
     /// Its placeholders in first-use order, for the form that fills them.
     pub(crate) variables: Vec<VariableView>,
@@ -78,6 +80,8 @@ pub(crate) struct SnippetInput {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) folder: Option<String>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
     pub(crate) body: String,
 }
 
@@ -99,9 +103,11 @@ pub(crate) fn view(library: &Library) -> Vec<SnippetView> {
     let mut all: Vec<SnippetView> = library
         .snippets()
         .map(|s| SnippetView {
+            startup_ref: s.startup_ref().to_string(),
             id: s.id.to_string(),
             name: s.name.as_str().to_owned(),
             folder: s.folder.as_ref().map(|f| f.as_str().to_owned()),
+            description: s.description().to_owned(),
             body: s.body().to_owned(),
             variables: s
                 .variables()
@@ -135,6 +141,7 @@ pub(crate) fn parse(book: &SnippetBook, input: SnippetInput) -> Result<Snippet, 
         folder,
         input.body,
     )
+    .and_then(|s| s.with_description(input.description.unwrap_or_default()))
     .map_err(snippet_error)
 }
 
@@ -207,11 +214,12 @@ pub(crate) async fn snippet_command(
     snippets: State<'_, Snippets>,
     id: String,
     values: BTreeMap<String, String>,
+    expected_body: Option<String>,
 ) -> Result<String, CommandError> {
     let id = SnippetId::parse(&id).map_err(invalid)?;
     snippets
         .book()?
-        .command(&id, &values)
+        .command(&id, &values, expected_body.as_deref())
         .await
         .map_err(snippet_error)
 }

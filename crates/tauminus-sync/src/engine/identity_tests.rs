@@ -159,7 +159,7 @@ async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
         trust: Trust::open(Arc::new(JsonTrustStore::new(dir.join("sync-review.json"))))
             .await
             .unwrap(),
-        remote: Remote::new(
+        remote: Remote::at_profile(
             Arc::clone(target) as Arc<dyn Target>,
             key,
             dir.join("sync-state.json"),
@@ -776,7 +776,7 @@ async fn a_read_again_that_fails_stays_owed() {
         down: AtomicBool::new(false),
     });
     let b = Device {
-        remote: Remote::new(
+        remote: Remote::at_profile(
             Arc::clone(&flaky) as Arc<dyn Target>,
             join(&flaky.folder, "correct horse").unwrap(),
             root.join("b").join("sync-state.json"),

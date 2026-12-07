@@ -10,9 +10,6 @@ import { FilesView } from "@/features/files/FilesView.tsx";
 import { HistoryDialog } from "@/features/history/HistoryDialog.tsx";
 import { RecordingsDialog } from "@/features/recording/RecordingsDialog.tsx";
 import { SerialDialog } from "@/features/serial/SerialDialog.tsx";
-import { SnippetForm } from "@/features/snippets/SnippetForm.tsx";
-import { SnippetHosts } from "@/features/snippets/SnippetHosts.tsx";
-import { SnippetsDialog } from "@/features/snippets/SnippetsDialog.tsx";
 import { SyncDialog } from "@/features/sync/SyncDialog.tsx";
 import { CapturesDialog } from "@/features/triggers/CapturesDialog.tsx";
 import { TriggersDialog } from "@/features/triggers/TriggersDialog.tsx";
@@ -22,10 +19,7 @@ import type { AppShell } from "./shell.ts";
 /** The old dialogs, each mounted while the bridge says it is open. */
 export function LegacyDialogs({ shell }: { shell: AppShell }) {
   const { legacy } = shell;
-  const { open, snippetToFill, snippetHosts, files } = useSyncExternalStore(
-    legacy.subscribe,
-    legacy.getState,
-  );
+  const { open, files } = useSyncExternalStore(legacy.subscribe, legacy.getState);
   const savedHosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot).view
     .hosts;
   const close = (dialog: Parameters<typeof legacy.close>[0]) => () => legacy.close(dialog);
@@ -50,14 +44,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
           onClose={() => shell.closeFiles()}
         />
       )}
-      {open.has("snippets") && shell.snippets && (
-        <SnippetsDialog
-          store={shell.snippets}
-          onRun={(id) => shell.chooseSnippet(id)}
-          onRunOnHosts={(id) => shell.chooseSnippetHosts(id)}
-          onClose={close("snippets")}
-        />
-      )}
       {open.has("serial") && shell.serial && (
         <SerialDialog
           client={shell.serial}
@@ -80,23 +66,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
           store={shell.captures}
           onCopy={(text) => shell.copyText(text)}
           onClose={close("captures")}
-        />
-      )}
-      {snippetHosts && (
-        <SnippetHosts
-          snippet={snippetHosts}
-          hosts={savedHosts}
-          onRun={(hosts) => shell.chooseSnippet(snippetHosts.id, hosts)}
-          onClose={() => shell.closeSnippetHosts()}
-        />
-      )}
-      {snippetToFill && (
-        <SnippetForm
-          snippet={snippetToFill.snippet}
-          onRun={(values) =>
-            void shell.runSnippet(snippetToFill.snippet.id, values, snippetToFill.hosts)
-          }
-          onClose={() => shell.closeSnippetForm()}
         />
       )}
       {open.has("sync") && shell.sync && (

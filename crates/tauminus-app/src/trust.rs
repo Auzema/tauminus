@@ -271,7 +271,7 @@ fn hash(
         // What a new shell types for it; one that cannot run types
         // nothing, which differs from any text by its marker.
         match library
-            .get(id)
+            .startup_snippet(id)
             .ok_or_else(|| SnippetError::NoSuch(id.clone()))
             .and_then(|s| s.command(&BTreeMap::new()))
         {
@@ -396,7 +396,7 @@ fn touched(before: (&SyncData, &Prints), after: (&SyncData, &Prints), id: &HostI
     }
     now.startup
         .iter()
-        .any(|s| before.snippets.get(s) != after.snippets.get(s))
+        .any(|s| before.snippets.startup_snippet(s) != after.snippets.startup_snippet(s))
 }
 
 impl Trust {

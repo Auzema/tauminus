@@ -397,6 +397,15 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       );
       return view();
     },
+    setStartupSnippet: async (hostId, snippet, enabled) => {
+      const host = hosts.find((item) => item.id === hostId);
+      if (!host) throw new Error("The saved host was deleted");
+      const startup = host.startup.filter((s) => s !== snippet);
+      if (enabled && !host.startup.includes(snippet)) startup.push(snippet);
+      if (startup.length > 8) throw new Error("At most 8 startup snippets");
+      if (!enabled || !host.startup.includes(snippet)) host.startup = startup;
+      return view();
+    },
     setFavourite: async (hostId, favourite) => {
       const host = hosts.find((item) => item.id === hostId);
       if (!host) throw new Error("the saved host was deleted");

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { AutomaticInput } from "@/features/terminal/auto-input.ts";
+import type { GuardRequest } from "@/features/terminal/command-guard.ts";
+import { AutomaticInput, type SendReport } from "@/features/terminal/auto-input.ts";
 import { filePagerCommand } from "./file-pager.ts";
 import { agentsClient, tauriAgents, type AgentsClient, type AgentStartView } from "@/ipc/index.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
@@ -67,7 +68,7 @@ import { SyncStore } from "@/features/sync/sync-store.ts";
 import { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ForwardsStore } from "@/features/forwards/forwards-store.ts";
 import { FilesStore } from "@/features/files/files-store.ts";
-import { SnippetsStore } from "@/features/snippets/snippets-store.ts";
+import { SnippetsStore, editableInput } from "@/features/snippets/snippets-store.ts";
 import { TriggersStore } from "@/features/triggers/triggers-store.ts";
 import { type Capture, CapturesStore, SendLimiter } from "@/features/triggers/captures-store.ts";
 import type { FiredBatch, TriggerSource } from "@/features/terminal/trigger-watcher.ts";
@@ -195,6 +196,15 @@ export interface ClosePrompt {
 
 export type WorkspaceAction = "save" | "open" | "delete" | "retained";
 
+export interface SnippetTarget {
+  project?: string | undefined;
+  serialPort?: string | undefined;
+  pane: PaneId;
+  host: string | null;
+  label: string;
+  session: number | undefined;
+}
+
 interface ShellState {
   /**
    * Host tools, at `host` or This computer. `edit` opens the host's edit
@@ -205,7 +215,8 @@ interface ShellState {
         host: string | null;
         edit: boolean;
         group?: string | null;
-        section?: "Keys & vaults" | "Tunnels";
+        section?: "Keys & vaults" | "Tunnels" | "Terminal tools";
+        snippet?: { id: string; target: SnippetTarget };
         tunnelProject?: string;
       }
     | undefined;
@@ -644,9 +655,6 @@ export class AppShell {
       this.#afterReview = undefined;
     });
     // Loaded at start and kept current by each change; a failed load retries.
-    this.legacy.whenOpened("snippets", () => {
-      if (!this.snippets?.getSnapshot().loaded) void this.snippets?.load();
-    });
     this.legacy.whenOpened("triggers", () => {
       if (!this.triggers?.getSnapshot().loaded) void this.triggers?.load();
     });
@@ -1597,222 +1605,118 @@ export class AppShell {
     this.workspace.forEachTerminal((controller) => controller.refreshHighlights());
   }
 
-  /**
-   * Runs a snippet in the focused pane, or on `hosts` when given, asking
-   * first for its placeholders.
-   */
-  chooseSnippet(id: string, hosts?: readonly string[]): void {
-    const snippet = this.snippets?.find(id);
-    if (!snippet) return;
-    // The form opened next focuses itself; the pane must not take the keyboard first.
-    const closed = {
-      close: ["snippets"],
-      snippetHosts: undefined,
-      refocus: false,
-    } as const;
-    if (snippet.variables.length > 0) {
-      this.legacy.change({ ...closed, snippetToFill: { snippet, hosts } });
-      return;
+  /** Open sessions, including temporarily unavailable panes, so a run can report each one. */
+  snippetTargets(): SnippetTarget[] {
+    const targets: SnippetTarget[] = [];
+    for (const tab of this.workspace.getSnapshot().tabs) {
+      for (const pane of paneIds(tab.root)) {
+        const controller = this.workspace.terminal(pane);
+        if (!controller) continue;
+        const spec = controller.spec;
+        const host = sessionHost(spec)?.id ?? savedHostId(spec);
+        if (host === undefined && spec?.kind === "unavailable") continue;
+        const title = tab.name || controller.title || controller.defaultTitle;
+        const serialPort = spec?.kind === "serial" ? spec.port.path : undefined;
+        targets.push({
+          pane,
+          host: host ?? null,
+          label: serialPort ? `${title} (serial port ${serialPort})` : title,
+          serialPort,
+          project: paneProjectPath(spec, tab, this.projects.getSnapshot().projects),
+          session: controller.sessionId,
+        });
+      }
     }
-    this.legacy.change(closed);
-    void this.runSnippet(id, {}, hosts);
+    return targets;
   }
 
-  /** Asks which saved hosts to run a snippet on. */
-  chooseSnippetHosts(id: string): void {
-    const snippet = this.snippets?.find(id);
-    if (!snippet) return;
-    this.legacy.change({
-      close: ["snippets"],
-      snippetHosts: snippet,
-      refocus: false,
-    });
+  chooseSnippet(id: string): void {
+    const pane = this.workspace.activeTab?.focused;
+    const target = this.snippetTargets().find((item) => item.pane === pane);
+    if (!target) return;
+    this.openHostTools(target.host, false, "Terminal tools");
+    const tools = this.#state.hostTools;
+    if (tools) this.#set({ ...this.#state, hostTools: { ...tools, snippet: { id, target } } });
   }
 
-  closeSnippetHosts(): void {
-    if (this.legacy.getState().snippetHosts === undefined) return;
-    this.legacy.change({ snippetHosts: undefined });
-  }
-
-  closeSnippetForm(): void {
-    if (this.legacy.getState().snippetToFill === undefined) return;
-    this.legacy.change({ snippetToFill: undefined });
-  }
-
-  /**
-   * Types a snippet into the focused pane as keys, through the prod guard
-   * on a guarded host, which asks before it runs.
-   */
-  async runSnippet(
-    id: string,
-    values: Record<string, string>,
-    hosts?: readonly string[],
+  /** Snapshot the session before rendering variables; a replacement stream cannot inherit a run. */
+  async sendSnippet(
+    target: SnippetTarget,
+    text: string,
+    paste: boolean,
+    ask: (request: GuardRequest) => Promise<boolean>,
+    report: (row: {
+      outcome: "sent" | "skipped" | "declined";
+      reason: string;
+      confirmId?: number;
+    }) => void,
+    current: () => boolean,
   ): Promise<void> {
-    const snippets = this.snippets;
-    const controller = this.activeController();
-    this.closeSnippetForm();
-    if (!snippets) return;
-    if (hosts) {
-      await this.#runOnHosts(snippets, id, values, hosts);
+    const controller = this.workspace.terminal(target.pane);
+    const live = () =>
+      current() &&
+      controller?.sessionId === target.session &&
+      this.workspace.terminal(target.pane) === controller;
+    if (
+      !controller ||
+      !live() ||
+      target.session === undefined ||
+      controller.getStatus().kind !== "running"
+    ) {
+      report({ outcome: "skipped", reason: "Session unavailable" });
       return;
     }
-    if (!controller) {
-      this.hosts.notify("Open a terminal to run a snippet in");
+    if (this.#startupTyped.get(controller) === false) {
+      report({ outcome: "skipped", reason: "Startup snippets are still running" });
       return;
     }
-    try {
-      const session = controller.sessionId;
-      const text = await snippets.client.command(id, values);
-      await this.automaticInput.send(
-        controller,
-        "Snippet",
-        () => controller.type(text),
-        () =>
-          session !== undefined && controller.sessionId === session && this.#takesKeys(controller),
-        true,
-      );
-    } catch (error) {
-      this.hosts.notify(`Snippet: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    this.focusActivePane();
-  }
-
-  /**
-   * Opens `hosts` in a new tab, one pane each, and
-   * types the snippet into each once its session is up and its startup
-   * snippets typed. A host that cannot connect is left out and named.
-   */
-  async #runOnHosts(
-    snippets: SnippetsStore,
-    id: string,
-    values: Record<string, string>,
-    hosts: readonly string[],
-  ): Promise<void> {
-    let text: string;
-    try {
-      text = await snippets.client.command(id, values);
-    } catch (error) {
-      this.hosts.notify(`Snippet: ${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
-    const saved = this.hosts.getSnapshot().view.hosts;
-    const specs: SessionSpec[] = [];
-    const unable: string[] = [];
-    for (const hostId of hosts) {
-      const host = saved.find((h) => h.id === hostId);
-      const spec = host ? specFor(host) : "deleted";
-      if (typeof spec === "string") {
-        this.automaticInput.skipped(host?.label ?? hostId, undefined, "Snippet", spec);
-        unable.push(`${host?.label ?? hostId} (${spec})`);
-        continue;
-      }
-      specs.push(spec);
-    }
-    const { panes, reason } = this.#openGrid(specs);
-    for (const spec of specs.slice(panes.length)) {
-      if (spec.kind === "host" || spec.kind === "telnet" || spec.kind === "mosh") {
-        this.automaticInput.skipped(
-          spec.label,
-          undefined,
-          "Snippet",
-          reason ?? "No room for more panes",
-        );
-        unable.push(`${spec.label} (${reason ?? "no room for more panes"})`);
-      }
-    }
-    // One notice: each would replace the one before.
-    if (unable.length > 0) this.hosts.notify(`Not run on ${unable.join(", ")}`);
-    for (const pane of panes) {
-      const controller = this.workspace.terminal(pane);
-      if (!controller) continue;
-      const ready = this.#ready.get(controller);
-      if (!ready) {
-        this.automaticInput.skipped(
-          controller.defaultTitle,
-          controller.sessionId,
-          "Snippet",
-          controller.spec.kind === "telnet"
-            ? "Sign in on the Telnet session first"
-            : "Session unavailable",
-        );
-        continue;
-      }
-      void ready.promise.then((up) => {
-        if (up !== undefined) {
-          void this.automaticInput.send(
-            controller,
-            "Snippet",
-            () => controller.type(text),
-            () => controller.sessionId === up && this.#takesKeys(controller),
-            true,
-            true,
-          );
-        } else {
-          this.automaticInput.skipped(
-            controller.defaultTitle,
-            undefined,
-            "Snippet",
-            "Did not connect",
-          );
-          this.hosts.notify(`${controller.defaultTitle}: did not connect; the snippet did not run`);
-        }
+    if (paste && !editableInput(text)) {
+      report({
+        outcome: "skipped",
+        reason: "Edit the snippet to a single line without control characters before pasting",
       });
+      return;
     }
-    this.focusActivePane();
-  }
-
-  /**
-   * One new tab with a pane per spec, in a grid of about √n columns.
-   * Stops at the pane limit. Returns the panes opened, and the reason it
-   * stopped when it did.
-   */
-  #openGrid(specs: readonly SessionSpec[]): { panes: PaneId[]; reason?: string } {
-    const [first, ...rest] = specs;
-    if (!first) return { panes: [] };
-    const tab = this.workspace.newTab(HOME_TERMINAL, first);
-    if (!tab.ok) return { panes: [], reason: tab.reason };
-    try {
-      return this.#fillGrid(specs.length, rest);
-    } finally {
-      // A grid opened at once has equal panes; halving each split would not.
-      this.workspace.balance();
+    let declined = false;
+    let confirmedHost: string | undefined;
+    const guard = target.host ? this.hosts.guardFor(target.host) : undefined;
+    const unknownLine = () => !paste && guard?.prod() && controller.snippetLineUnknown;
+    const clearLine = "Clear the current input with Ctrl+C before running a production snippet";
+    if (unknownLine()) {
+      report({ outcome: "skipped", reason: clearLine });
+      return;
     }
-  }
-
-  /** The panes after the first, row then columns; see {@link #openGrid}. */
-  #fillGrid(count: number, rest: readonly SessionSpec[]): { panes: PaneId[]; reason?: string } {
-    const focused = () => this.workspace.activeTab?.focused;
-    const opened: PaneId[] = [];
-    const head = focused();
-    if (head) opened.push(head);
-    const columns = Math.ceil(Math.sqrt(count));
-    const rows = Math.ceil(count / columns);
-    const heads = head ? [head] : [];
-    let next = 0;
-    // The first row, left to right.
-    for (let c = 1; c < columns && next < rest.length; c += 1) {
-      const split = this.workspace.split("row", rest[next]);
-      if (!split.ok) return { panes: opened, reason: split.reason };
-      next += 1;
-      const pane = focused();
-      if (pane) {
-        opened.push(pane);
-        heads.push(pane);
-      }
-    }
-    // Then down each column.
-    for (const top of heads) {
-      this.workspace.focusPane(top);
-      for (let r = 1; r < rows && next < rest.length; r += 1) {
-        const split = this.workspace.split("column", rest[next]);
-        if (!split.ok) return { panes: opened, reason: split.reason };
-        next += 1;
-        const pane = focused();
-        if (pane) opened.push(pane);
-      }
-    }
-    if (head) this.workspace.focusPane(head);
-    return { panes: opened };
+    const confirm = async (request: GuardRequest) => {
+      if (!live()) return false;
+      const accepted = await ask(request);
+      declined = !accepted;
+      if (accepted && request.typed) confirmedHost = request.host;
+      return accepted && live();
+    };
+    const observe = (entry: SendReport) =>
+      report({
+        outcome: declined ? "declined" : entry.outcome,
+        reason: declined ? "Guard declined" : entry.reason,
+        ...(entry.confirmable && { confirmId: entry.id }),
+      });
+    await this.automaticInput.send(
+      controller,
+      paste ? "Paste snippet" : "Snippet",
+      () => controller.type(text, paste ? undefined : { snippetAsk: confirm }),
+      () => live() && this.#takesKeys(controller),
+      true,
+      true,
+      false,
+      undefined,
+      [],
+      observe,
+      () => {
+        if (unknownLine()) return clearLine;
+        return !paste && guard?.prod() && confirmedHost !== guard.name()
+          ? "Production confirmation required"
+          : undefined;
+      },
+    );
   }
 
   /**
@@ -2141,7 +2045,7 @@ export class AppShell {
             await this.automaticInput.send(
               controller,
               "Startup snippet",
-              () => controller.type(text),
+              () => controller.typeStartupSnippet(text),
               () => controller.sessionId === session,
               true,
             );
@@ -3851,7 +3755,7 @@ export class AppShell {
   openHostTools(
     id: string | null,
     edit = false,
-    section?: "Tunnels",
+    section?: "Tunnels" | "Terminal tools",
     tunnelProject?: string,
   ): void {
     if (id !== null && !this.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) return;
