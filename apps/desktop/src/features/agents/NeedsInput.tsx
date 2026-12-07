@@ -237,7 +237,7 @@ function NeedsInputPopover({ shell, opener }: { shell: AppShell; opener: HTMLEle
             client={shell.files}
             onOpen={() => {
               close(false);
-              shell.openHostTools(null, false, "SFTP");
+              shell.openTransferQueue();
             }}
           />
         )}

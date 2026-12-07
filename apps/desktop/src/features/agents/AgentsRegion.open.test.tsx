@@ -470,16 +470,22 @@ describe("Needs input", () => {
     const trigger = page.getByRole("button", { name: "Nothing needs input" });
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
-    await expect
-      .element(dialog.getByRole("region", { name: "Failed transfers" }).getByText(/app.log/))
-      .toBeVisible();
+    const failed = dialog
+      .getByRole("region", { name: "Failed transfers" })
+      .getByRole("button", { name: /app\.log/ });
+    await expect.element(failed).toBeVisible();
     await expect.element(dialog.getByRole("region", { name: "Lost connections" })).toBeVisible();
     await expect.element(trigger).toBeVisible();
-    await dialog.getByRole("button", { name: /app.log/ }).click();
+    await userEvent.keyboard("{End}");
+    await expect.element(failed).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     await expect.element(dialog).not.toBeInTheDocument();
+    const queue = page.getByRole("region", { name: "Transfer queue" });
     await expect
-      .element(page.getByRole("region", { name: "Transfer queue" }).getByText("app.log"))
-      .toBeVisible();
+      .element(queue.getByRole("button", { name: /^Transfers/ }))
+      .toHaveAttribute("aria-expanded", "true");
+    await expect.element(queue.getByText("app.log", { exact: true })).toBeVisible();
+    await expect.element(queue.getByRole("button", { name: "Retry app.log" })).toBeVisible();
   });
 
   it("marks an offscreen agent pane for fresh input and failure, and clears its mark when shown", async () => {
