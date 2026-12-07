@@ -555,10 +555,23 @@ export function registerCommands(shell: AppShell): void {
     () => shell.openTerminalTools("Session logs"),
     () => missing(shell.recordings, "Recordings"),
   );
-  dialog("triggers.open", "Highlight sets and triggers", ["highlight", "rules"], "triggers", () =>
-    missing(shell.triggers, "Highlight sets"),
+  add(
+    "triggers.open",
+    "Highlight sets and triggers",
+    "Settings",
+    ["highlight", "rules"],
+    () => shell.settings.open({ group: "notifications" }),
+    () =>
+      missing(shell.triggers, "Highlight sets") ??
+      (shell.settings.available ? undefined : "Settings are not available in this window"),
   );
-  dialog("captures.open", "Captured lines: what trigger rules kept", ["triggers"], "captures");
+  add(
+    "captures.open",
+    "Captured lines: what trigger rules kept",
+    "Terminal & agents",
+    ["triggers"],
+    () => shell.openCaptures(),
+  );
   add(
     "files.open",
     "Files on this host (SFTP)",

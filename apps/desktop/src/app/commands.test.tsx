@@ -189,18 +189,16 @@ describe("the shell's commands", () => {
         "snippets.open",
         "serial.open",
         "recordings.open",
-        "triggers.open",
-        "captures.open",
       ]),
     );
   });
 
-  it("opens a legacy dialog through the bridge", () => {
+  it("opens captured lines in the inspector through the command", () => {
     const app = bare();
     expect(app.commands.run("captures.open")).toEqual({ status: "ran" });
-    expect(app.legacy.isOpen("captures")).toBe(true);
-    expect(app.legacy.anyOpen()).toBe(true);
-    app.legacy.close("captures");
+    expect(app.getState().capturesOpen).toBe(true);
+    app.closeCaptures();
+    expect(app.getState().capturesOpen).toBe(false);
     expect(app.legacy.anyOpen()).toBe(false);
   });
 

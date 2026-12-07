@@ -7,7 +7,7 @@ import { type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 const screen = (page: Page) => frame(page).focusedScreen;
-const dialog = (page: Page) => dialogs(page).named("Highlight sets");
+const dialog = (page: Page) => dialogs(page).named("Settings");
 
 async function palette(page: Page, command: string) {
   await palettePage(page).run(command, { focused: true });
@@ -79,19 +79,7 @@ test("a pattern that cannot be one says why before it is saved", async ({ page }
   );
 });
 
-test("a group's set colours its hosts' panes and no other", async ({ page }) => {
-  await newSet(page, "Errors", "ERROR");
-  await dialog(page).getByRole("button", { name: "Close" }).click();
-  await frame(page).importSshConfig();
-  await frame(page).hostAction("prompt", "Edit group");
-  const group = dialogs(page).hostTools;
-  await expect(group.getByRole("heading", { name: "Edit group SSH config" })).toBeVisible();
-  await group.getByText("Highlight sets", { exact: true }).click();
-  await group.getByLabel("Add a highlight set").selectOption({ label: "Errors" });
-  await expect(group.getByRole("list", { name: "Highlight sets" })).toContainText("Errors");
-  await group.getByRole("button", { name: "Save" }).click();
-  await frame(page).closeHostTools();
-
+async function checkRemoteOnly(page: Page) {
   // The local pane names no set.
   await frame(page).focusedPane.click();
   await run(page, "echo local ERROR");
@@ -112,4 +100,63 @@ test("a group's set colours its hosts' panes and no other", async ({ page }) => 
   // Give a scan time to run, then check it found nothing to colour.
   await page.waitForTimeout(500);
   await expect(coloured(page)).toHaveCount(0);
+}
+
+test("a group's set colours its hosts' panes and no other", async ({ page }) => {
+  await newSet(page, "Errors", "ERROR");
+  await dialog(page).getByRole("button", { name: "Close" }).click();
+  await frame(page).importSshConfig();
+  await frame(page).hostAction("prompt", "Edit group");
+  const group = dialogs(page).hostTools;
+  await expect(group.getByRole("heading", { name: "Edit group SSH config" })).toBeVisible();
+  await group.getByText("Highlight sets", { exact: true }).click();
+  await group.getByLabel("Add a highlight set").selectOption({ label: "Errors" });
+  await expect(group.getByRole("list", { name: "Highlight sets" })).toContainText("Errors");
+  await group.getByRole("button", { name: "Save" }).click();
+  await frame(page).closeHostTools();
+
+  await checkRemoteOnly(page);
+});
+
+test("assigning a set in Host scope colours only the assigned host's pane", async ({ page }) => {
+  await frame(page).importSshConfig();
+  await frame(page).focusedPane.click();
+  await newSet(page, "Errors", "ERROR");
+  await dialog(page).getByRole("button", { name: "Settings scope" }).click();
+  await page.getByRole("option", { name: "Host: prompt", exact: true }).click();
+  const assignments = dialog(page).getByRole("group", { name: "Sets for prompt" });
+  await assignments.getByText("Highlight sets", { exact: true }).click();
+  await assignments.getByLabel("Add a highlight set").selectOption({ label: "Errors" });
+  await expect(assignments.getByRole("list")).toContainText("Errors");
+  await dialog(page).getByRole("button", { name: "Close" }).click();
+  await checkRemoteOnly(page);
+});
+
+test("unsaved rules survive Settings navigation and Keep editing", async ({ page }) => {
+  await frame(page).importSshConfig();
+  await frame(page).focusedPane.click();
+  await palette(page, "Highlight sets and triggers");
+  const settings = dialog(page);
+  await settings.getByRole("button", { name: "New set" }).click();
+  const name = settings.getByLabel("Name", { exact: true });
+  const pattern = settings.getByLabel("Rule 1 pattern");
+  await name.fill("Draft set");
+  await pattern.fill("WARN|ERROR");
+  await page.keyboard.press("Escape");
+  await settings.getByRole("button", { name: "Keep editing" }).click();
+  await expect(name).toHaveValue("Draft set");
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await settings.getByRole("button", { name: "Keep editing" }).click();
+  await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+  await settings.getByRole("button", { name: "Notifications", exact: true }).click();
+  await settings.getByRole("button", { name: "Settings scope" }).click();
+  await page.getByRole("option", { name: "Host: prompt", exact: true }).click();
+  await settings.getByRole("button", { name: "Settings scope" }).click();
+  await page.getByRole("option", { name: /App: this computer/ }).click();
+  await expect(name).toHaveValue("Draft set");
+  await expect(pattern).toHaveValue("WARN|ERROR");
+  await settings.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(settings.getByRole("list", { name: "Highlight sets" })).toContainText("Draft set");
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(settings).toHaveCount(0);
 });

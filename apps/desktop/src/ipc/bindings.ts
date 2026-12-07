@@ -206,6 +206,8 @@ export const commands = {
 	hostEditForward: (id: string, edit: ForwardEditSpec) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_edit_forward", { id, edit })),
 	/**  Changes the picker flag without resubmitting connection settings or notes. */
 	hostSetFavourite: (id: string, favourite: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_favourite", { id, favourite })),
+	/**  Updates a saved host's highlight assignments if the displayed list is still current. */
+	hostSetHighlightSets: (id: string, expected: string[], sets: string[]) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_highlight_sets", { id, expected, sets })),
 	/**  Changes a single startup choice on the current saved host. */
 	hostSetStartupSnippet: (id: string, snippet: string, enabled: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_startup_snippet", { id, snippet, enabled })),
 	/**

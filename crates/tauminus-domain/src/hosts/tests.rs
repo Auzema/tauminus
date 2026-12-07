@@ -45,6 +45,32 @@ fn displayed_ids(inventory: &Inventory) -> Vec<&str> {
 }
 
 #[test]
+fn assigning_highlight_sets_preserves_host_edits_and_rejects_stale_or_missing_hosts() {
+    let id = hid("db");
+    let set = TriggerSetId::parse("warnings").unwrap();
+    let mut inventory = Inventory::new(vec![], vec![host("db", None)]).unwrap();
+    inventory.set_favourite(&id, true).unwrap();
+    inventory
+        .set_highlight_sets(&id, &[], vec![set.clone()])
+        .unwrap();
+    assert!(inventory.host(&id).unwrap().favourite);
+    assert_eq!(
+        inventory.set_highlight_sets(&id, &[], vec![]),
+        Err(HostsError::HighlightSetsChanged),
+    );
+    assert_eq!(
+        inventory.host(&id).unwrap().settings.triggers,
+        [set.clone()]
+    );
+    inventory.remove_host(&id).unwrap();
+    assert_eq!(
+        inventory.set_highlight_sets(&id, &[set], vec![]),
+        Err(HostsError::NoSuchHost(id.clone())),
+    );
+    assert!(inventory.host(&id).is_none());
+}
+
+#[test]
 fn manually_added_hosts_go_first_but_edits_and_imports_keep_order() {
     let mut inventory =
         Inventory::new(vec![], vec![host("Beta", None), host("alpha", None)]).unwrap();

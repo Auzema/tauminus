@@ -248,6 +248,7 @@ interface ShellState {
   sidebar: SidebarLayout;
   /** The Inspector's width, saved per device in `state.db`. */
   inspectorWidth: number;
+  capturesOpen: boolean;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
   frameMode: FrameMode;
   /** Whether the narrow window's tree sheet is open. Never saved. */
@@ -634,6 +635,7 @@ export class AppShell {
       tabLauncher: undefined,
       sidebar: legacySidebar(options.storage),
       inspectorWidth: INSPECTOR_WIDTH,
+      capturesOpen: false,
       frameMode: "wide",
       navSheet: false,
       addingHost: false,
@@ -697,10 +699,6 @@ export class AppShell {
     this.legacy = new LegacyBridge(() => this.focusActivePane());
     this.legacy.whenClosed("sync", () => {
       this.#afterReview = undefined;
-    });
-    // Loaded at start and kept current by each change; a failed load retries.
-    this.legacy.whenOpened("triggers", () => {
-      if (!this.triggers?.getSnapshot().loaded) void this.triggers?.load();
     });
     // Under "system" the OS can switch light and dark at any time; the
     // terminals re-read their colors then, as they do for a chosen theme.
@@ -1055,6 +1053,16 @@ export class AppShell {
       }
     });
     registerCommands(this);
+  }
+
+  openCaptures(): void {
+    this.closeStart(false);
+    this.#set({ ...this.#state, capturesOpen: true });
+  }
+
+  closeCaptures(): void {
+    this.#set({ ...this.#state, capturesOpen: false });
+    this.focusActivePane();
   }
 
   /**

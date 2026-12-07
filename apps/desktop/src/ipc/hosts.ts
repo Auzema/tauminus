@@ -76,6 +76,7 @@ export interface HostsClient {
   list(): Promise<HostsView>;
   saveHost(host: HostInput): Promise<HostsView>;
   editForward(id: string, edit: ForwardEditSpec): Promise<HostsView>;
+  setHighlightSets(id: string, expected: string[], sets: string[]): Promise<HostsView>;
   setStartupSnippet(id: string, snippet: string, enabled: boolean): Promise<HostsView>;
   setFavourite(id: string, favourite: boolean): Promise<HostsView>;
   /**
@@ -156,6 +157,8 @@ export const tauriHosts: HostsClient = {
   list: () => unwrap(commands.hostsList()),
   saveHost: (host) => unwrap(commands.hostSave(host)),
   editForward: (id, edit) => unwrap(commands.hostEditForward(id, edit)),
+  setHighlightSets: (id, expected, sets) =>
+    unwrap(commands.hostSetHighlightSets(id, expected, sets)),
   setStartupSnippet: (id, snippet, enabled) =>
     unwrap(commands.hostSetStartupSnippet(id, snippet, enabled)),
   setFavourite: (id, favourite) => unwrap(commands.hostSetFavourite(id, favourite)),

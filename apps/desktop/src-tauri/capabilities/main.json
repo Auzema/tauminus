@@ -135,6 +135,7 @@
     "allow-serial-open",
     "allow-host-save",
     "allow-host-set-favourite",
+    "allow-host-set-highlight-sets",
     "allow-host-set-startup-snippet",
     "allow-host-edit-forward",
     "allow-host-test",

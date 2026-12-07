@@ -82,6 +82,9 @@ export function tabActions(
           },
         ]
       : []),
+    ...(tab.kind !== "diff" && tab.kind !== "preview"
+      ? [{ label: "Captured lines", run: showFirst(() => shell.openCaptures()) }]
+      : []),
     { label: "Session info", icon: <Info />, run: () => shell.showSessionInfo(tab.id) },
     ...(agent || shell.workspace.terminal(tab.focused)?.spec.kind === "plain-agent"
       ? [

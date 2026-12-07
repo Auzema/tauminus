@@ -941,6 +941,37 @@ pub(crate) async fn host_edit_forward(
     Ok(listed(book))
 }
 
+/// Updates a saved host's highlight assignments if the displayed list is still current.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn host_set_highlight_sets(
+    hosts: State<'_, Hosts>,
+    gate: State<'_, crate::sync::Gate>,
+    id: String,
+    expected: Vec<String>,
+    sets: Vec<String>,
+) -> Result<HostsView, CommandError> {
+    let id = HostId::parse(&id).map_err(invalid)?;
+    let parse = |ids: Vec<String>| {
+        if ids.len() > tauminus_domain::MAX_LEVEL_SETS {
+            return Err(invalid(HostsError::Triggers));
+        }
+        ids.iter()
+            .map(|id| TriggerSetId::parse(id))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(invalid)
+    };
+    let expected = parse(expected)?;
+    let sets = parse(sets)?;
+    let library = gate.library_before().await;
+    let book = hosts.book()?;
+    let (before, after) = book
+        .edit_both(|inventory| inventory.set_highlight_sets(&id, &expected, sets))
+        .await?;
+    gate.hosts_edited(library, &before, &after).await;
+    Ok(listed(book))
+}
+
 /// Changes a single startup choice on the current saved host.
 #[tauri::command]
 #[specta::specta]

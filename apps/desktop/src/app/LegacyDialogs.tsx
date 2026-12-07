@@ -8,8 +8,6 @@ import { useSyncExternalStore } from "react";
 
 import { SerialDialog } from "@/features/serial/SerialDialog.tsx";
 import { SyncDialog } from "@/features/sync/SyncDialog.tsx";
-import { CapturesDialog } from "@/features/triggers/CapturesDialog.tsx";
-import { TriggersDialog } from "@/features/triggers/TriggersDialog.tsx";
 
 import type { AppShell } from "./shell.ts";
 
@@ -26,16 +24,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
           client={shell.serial}
           onOpen={(port) => shell.openSerial(port)}
           onClose={close("serial")}
-        />
-      )}
-      {open.has("triggers") && shell.triggers && (
-        <TriggersDialog store={shell.triggers} onClose={close("triggers")} />
-      )}
-      {open.has("captures") && (
-        <CapturesDialog
-          store={shell.captures}
-          onCopy={(text) => shell.copyText(text)}
-          onClose={close("captures")}
         />
       )}
       {open.has("sync") && shell.sync && (

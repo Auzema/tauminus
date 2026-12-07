@@ -397,6 +397,17 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       );
       return view();
     },
+    setHighlightSets: async (hostId, expected, sets) => {
+      const host = hosts.find((item) => item.id === hostId);
+      if (!host) throw new Error("The saved host was deleted");
+      const current = host.settings.triggers ?? [];
+      if (current.length !== expected.length || current.some((entry, i) => entry !== expected[i]))
+        throw new Error("The host's highlight sets changed. Check the current list and try again.");
+      if (sets.length > 8 || new Set(sets).size !== sets.length)
+        throw new Error("Invalid highlight assignments");
+      host.settings = { ...host.settings, triggers: [...sets] };
+      return view();
+    },
     setStartupSnippet: async (hostId, snippet, enabled) => {
       const host = hosts.find((item) => item.id === hostId);
       if (!host) throw new Error("The saved host was deleted");
