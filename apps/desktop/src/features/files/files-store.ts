@@ -150,10 +150,10 @@ export class FilesStore {
     if (--session.owners === 0) void this.#client.close(session.id);
   }
 
-  async openLocal(): Promise<void> {
+  async openLocal(folder?: string): Promise<void> {
     const version = ++this.#openVersion;
     this.#set({ ...this.#state, status: "open" });
-    await this.#loadLocalHome(version);
+    await this.#loadLocalHome(version, folder);
     if (version === this.#openVersion) {
       await this.refreshQueue().catch((error: unknown) => {
         if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
@@ -161,9 +161,9 @@ export class FilesStore {
     }
   }
 
-  async #loadLocalHome(version: number): Promise<void> {
+  async #loadLocalHome(version: number, folder?: string): Promise<void> {
     try {
-      const path = await this.#client.localHome();
+      const path = folder || (await this.#client.localHome());
       if (version === this.#openVersion) await this.goLocal(path);
     } catch (error) {
       if (version === this.#openVersion) this.setPaneError("local", messageOf(error));

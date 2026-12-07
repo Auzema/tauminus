@@ -162,3 +162,45 @@ test("the Connections group keeps a connect timeout across a reload and reads 'A
   await settings(page).group("Connections & hosts");
   await expect(dialog.getByRole("textbox", { name: "Connect timeout" })).toHaveValue("60");
 });
+
+test("About shows and copies the same local diagnostics without network requests", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await expect(settings(page).dialog).toBeVisible();
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+  await settings(page).group("About & diagnostics");
+  const dialog = settings(page).dialog;
+  await dialog.getByRole("button", { name: "View diagnostics" }).click();
+  const report = await dialog.getByLabel("Diagnostics", { exact: true }).innerText();
+  expect(report).toContain("User names, addresses, paths and secrets removed.");
+  await dialog.getByRole("button", { name: "Copy diagnostics" }).click();
+  await expect(dialog.getByText("Diagnostics copied.")).toBeVisible();
+  // Windows uses CRLF on the system clipboard. Compare the displayed lines verbatim.
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clipboard.replaceAll("\r\n", "\n")).toBe(report);
+  expect(requests).toEqual([]);
+});
+
+test("Files describes manual saves and Security opens the known-hosts tool", async ({ page }) => {
+  await page.goto("/");
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await settings(page).group("Files & transfers");
+  const dialog = settings(page).dialog;
+  await expect(
+    dialog.getByText(/Production hosts and read-only files always save by hand/),
+  ).toBeVisible();
+  await settings(page).choose("Auto save", "Off");
+  await settings(page).group("Security, vault & sync");
+  await expect(dialog.getByRole("button", { name: "Keys & vaults" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Generate key" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Known hosts" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Known hosts", exact: true })).toBeVisible();
+});

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { execFileSync } from "node:child_process";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
@@ -8,7 +9,19 @@ import { defineConfig } from "vite";
 
 // Port and watch settings follow the Tauri Vite template: the Tauri CLI
 // expects a fixed dev server port and rebuilds Rust on its own.
+function revision(): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--short=12", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "unknown";
+  }
+}
+
 export default defineConfig({
+  define: { TAUMINUS_BUILD_REVISION: JSON.stringify(revision()) },
   plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
   resolve: { tsconfigPaths: true },
   clearScreen: false,

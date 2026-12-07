@@ -277,6 +277,7 @@ function modeReadOnly(mode: number | null): string | undefined {
 
 /** What the store asks the rest of the app, read at the moment it decides. */
 export interface EditorStoreOptions {
+  readonly display?: () => { wrap: boolean; indent: number | undefined };
   /** The `files.autoSave` setting. Off when not given. */
   readonly autoSave?: () => boolean;
   /**
@@ -341,6 +342,7 @@ export function overwriteReady(doc: EditorDoc): boolean {
 export class EditorStore {
   readonly #load: () => Promise<Editor>;
   readonly #autoSave: () => boolean;
+  readonly #display: NonNullable<EditorStoreOptions["display"]>;
   readonly #hostManual: (hostId: string | null) => string | undefined;
   #editor: Promise<Editor> | undefined;
   readonly #listeners = new Set<() => void>();
@@ -369,6 +371,7 @@ export class EditorStore {
   /** The Reload whose read may still land; a write that starts meanwhile drops it. */
   readonly #reloads = new Map<string, symbol>();
   #generation = 0;
+  #lastWrap: boolean;
 
   /** `load` brings in the editor chunk; tests may pass it in directly. */
   constructor(
@@ -377,6 +380,8 @@ export class EditorStore {
   ) {
     this.#load = load;
     this.#autoSave = options.autoSave ?? (() => false);
+    this.#display = options.display ?? (() => ({ wrap: true, indent: undefined }));
+    this.#lastWrap = this.#display().wrap;
     this.#hostManual = options.hostManual ?? (() => undefined);
     options.watch?.(() => this.#refresh());
   }
@@ -412,6 +417,15 @@ export class EditorStore {
    * its wait without another edit.
    */
   #refresh(): void {
+    const wrap = this.#display().wrap;
+    if (wrap !== this.#lastWrap) {
+      this.#lastWrap = wrap;
+      void this.#editor?.then((editor) => {
+        if (wrap !== this.#lastWrap) return;
+        for (const projectId of this.#states.keys())
+          this.#apply(projectId, editor.wrapEffect(wrap));
+      });
+    }
     if (this.#withPolicy(this.#snapshot.docs) !== this.#snapshot.docs) this.#set({});
     for (const projectId of this.#snapshot.docs.keys()) this.#waitIfDue(projectId);
   }
@@ -571,7 +585,7 @@ export class EditorStore {
           rangeVersion: version,
           displayedFrom: range.from,
           displayedTo: range.to,
-          indent: detectIndent(text, language.id),
+          indent: this.#indent(text, language.id),
           bom: file.bom !== "none",
           mixed: false,
         };
@@ -583,7 +597,7 @@ export class EditorStore {
         body = {
           kind: "text",
           ...(readOnly ? { readOnly } : {}),
-          indent: detectIndent(text, language.id),
+          indent: this.#indent(text, language.id),
           encoding: file.encoding,
           bom: file.bom,
           lineEnding: file.lineEnding,
@@ -595,6 +609,7 @@ export class EditorStore {
         label: `Edit ${path}`,
         readOnly: body.readOnly !== undefined,
         indent: body.indent,
+        wrap: this.#display().wrap,
         save: () => {
           // A read-only file saves only to a new path (spec 11-R13).
           if (body.readOnly === undefined) void this.save(projectId);
@@ -792,6 +807,11 @@ export class EditorStore {
     );
   }
 
+  #indent(text: string, language: Language["id"]): Indent {
+    const width = this.#display().indent;
+    return width === undefined ? detectIndent(text, language) : { tabs: false, width };
+  }
+
   #displayWindow(
     doc: EditorDoc,
     window: RangeWindow,
@@ -815,6 +835,7 @@ export class EditorStore {
       label: "Edit " + doc.path,
       readOnly: true,
       indent: doc.body.indent,
+      wrap: this.#display().wrap,
       save: () => {},
     });
     const needle = match?.query.replace(/\r\n?/gu, "\n") ?? "";

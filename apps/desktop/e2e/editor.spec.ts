@@ -70,9 +70,8 @@ test("unsaved text survives Host tools and a switch to another project", async (
   await settings(page).openFromAppMenu();
   await expect(settings(page).dialog).toBeVisible();
   await settings(page).group("Files & transfers");
-  const auto = settings(page).dialog.getByRole("switch", { name: "Auto save" });
-  await auto.click();
-  await expect(auto).toHaveAttribute("aria-checked", "false");
+  await settings(page).choose("Auto save", "Off");
+  await expect(settings(page).dialog.getByRole("button", { name: "Auto save" })).toHaveText("Off");
   await page.keyboard.press("Escape");
   await expect(settings(page).dialog).toHaveCount(0);
   await newFile(page, "draft.txt");

@@ -6,6 +6,8 @@ import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
+import { SettingsHub } from "@/features/settings-dialog/hub.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { SftpPage } from "./SftpPage.tsx";
 
 function deferred<T>() {
@@ -15,6 +17,44 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+it("opens the configured local folder and requires confirmation before queuing a replacement", async () => {
+  const client = fakeFiles();
+  const prefs = fakeSettings();
+  const settings = new SettingsHub(prefs, document.documentElement, () => {});
+  settings.take(await prefs.set("files.destination", "/home/me/photos"));
+  const upload = vi.spyOn(client, "upload");
+  const view = await render(
+    <SftpPage
+      client={client}
+      shell={{ settings, unlockVaultThen: () => {} }}
+      hosts={[{ id: "db", label: "Database", protocol: "ssh" }]}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const src = view.getByRole("region", { name: "Source", exact: true });
+  const dst = view.getByRole("region", { name: "Destination", exact: true });
+  await expect.element(src.getByLabelText("Source path")).toHaveValue("/home/me/photos");
+  await dst.getByRole("button", { name: "Connect to browse" }).click();
+  await src.getByLabelText("Source path").fill("/home/me");
+  await userEvent.keyboard("{Enter}");
+  await src.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await view.getByRole("checkbox", { name: "Replace files of the same name" }).click();
+  await view.getByRole("button", { name: "Copy selected to Destination" }).click();
+  const confirm = view.getByRole("group", { name: "Confirm file replacement" });
+  await expect.element(confirm).toBeVisible();
+  expect(confirm.element().textContent).toContain("Database");
+  expect(confirm.element().textContent).toContain("/home/ops");
+  expect(upload).not.toHaveBeenCalled();
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(upload).not.toHaveBeenCalled();
+  settings.take(await prefs.set("files.confirmDuplicate", false));
+  await view.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await expect.poll(() => upload.mock.calls.length).toBe(1);
+  expect(upload.mock.calls[0]?.at(-1)).toBe(true);
+});
 
 it("shows the destination's original write error at that pane", async () => {
   const client = fakeFiles();

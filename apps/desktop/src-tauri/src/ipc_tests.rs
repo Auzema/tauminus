@@ -68,6 +68,15 @@ pub(crate) fn app_with_builder(
     (app, Scratch(dir))
 }
 
+#[test]
+fn history_storage_returns_the_configured_directory_after_install() {
+    let (app, scratch) = app("about-data-folder");
+    assert_eq!(
+        call(&app, "history_storage", json!({})).unwrap(),
+        json!(scratch.0.join("config"))
+    );
+}
+
 /// Answers the password-manager dialog with `allow`, and keeps what it
 /// was asked.
 #[derive(Default)]

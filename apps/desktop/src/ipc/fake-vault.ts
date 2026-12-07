@@ -27,11 +27,15 @@ type FakeVault = VaultClient & { unlocked(): boolean; installed(): string[] };
 let shared: FakeVault | undefined;
 
 export function sharedFakeVault(): FakeVault {
-  shared ??= fakeVault();
+  shared ??= fakeVault(() => {
+    const raw = globalThis.localStorage?.getItem("tauminus.e2e.settings");
+    const value: unknown = raw && JSON.parse(raw).app?.["vault.idleMinutes"];
+    return typeof value === "number" ? value : 15;
+  });
   return shared;
 }
 
-export function fakeVault(): FakeVault {
+export function fakeVault(idleSetting?: () => number): FakeVault {
   let password: string | undefined;
   let unlocked = false;
   let attempts = 0;
@@ -75,7 +79,7 @@ export function fakeVault(): FakeVault {
         unlocked,
         keychain: keychain ? { kind: "on", presence } : { kind: "off" },
         presence: { name: "Touch ID", unavailable: null },
-        idleMinutes,
+        idleMinutes: idleSetting?.() ?? idleMinutes,
       };
     },
     async create(chosen) {

@@ -41,6 +41,21 @@ export function readShowAvatars(views: readonly SettingView[]): boolean {
   return valueOf(views, "appearance.avatars") !== false;
 }
 
+/** Read the file tree, editor and transfer preferences from the current app scope. */
+export function readFileSettings(views: readonly SettingView[]) {
+  const indent = valueOf(views, "files.tabSize");
+  const destination = valueOf(views, "files.destination");
+  return {
+    hidden: valueOf(views, "files.hidden") === true,
+    doubleClick: valueOf(views, "files.open") === "double",
+    preview: valueOf(views, "files.preview") === "preview",
+    wrap: valueOf(views, "files.wrap") !== false,
+    indent: indent === "2" || indent === "4" ? Number(indent) : undefined,
+    confirmDuplicate: valueOf(views, "files.confirmDuplicate") !== false,
+    destination: typeof destination === "string" ? destination : "",
+  };
+}
+
 /** Whether the editor saves files by itself after a pause in typing (`files.autoSave`). */
 export function readAutoSave(views: readonly SettingView[]): boolean {
   return valueOf(views, "files.autoSave") !== false;

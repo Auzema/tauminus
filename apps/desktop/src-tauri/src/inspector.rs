@@ -663,6 +663,35 @@ pub(crate) async fn inspector_search_range<R: tauri::Runtime>(
         .map_err(fs::fs_error)
 }
 
+/// The setting provides a starting directory. Only the native picker's answer selects a folder.
+async fn pick_download_folder<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    pick: impl FnOnce(Option<std::path::PathBuf>) -> Option<tauri_plugin_dialog::FilePath>
+    + Send
+    + 'static,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let settings = app.state::<crate::settings::Settings>();
+    let initial = settings
+        .book()
+        .ok()
+        .and_then(|book| book.get("files.destination", None).ok())
+        .and_then(|(value, _)| match value {
+            tauminus_domain::settings::Value::Text(path) if !path.is_empty() => Some(path.into()),
+            _ => None,
+        })
+        .or_else(|| app.state::<crate::Paths>().home.clone());
+    let selected = tauri::async_runtime::spawn_blocking(move || pick(initial))
+        .await
+        .map_err(|error| unavailable(error.to_string()))?;
+    selected
+        .map(|folder| {
+            folder
+                .into_path()
+                .map_err(|error| unavailable(error.to_string()))
+        })
+        .transpose()
+}
+
 /// Queue a scoped project file into the selected local folder. The target
 /// is never overwritten, including when two jobs select the same name.
 #[tauri::command]
@@ -674,18 +703,17 @@ pub(crate) async fn inspector_download<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Option<u32>, CommandError> {
     let picker = app.clone();
-    let into = tauri::async_runtime::spawn_blocking(move || {
+    let into = pick_download_folder(&app, move |initial| {
         use tauri_plugin_dialog::DialogExt;
-        picker
-            .dialog()
-            .file()
-            .set_title("Download into folder")
-            .blocking_pick_folder()
+        let dialog = picker.dialog().file().set_title("Download into folder");
+        match initial {
+            Some(directory) => dialog.set_directory(directory),
+            None => dialog,
+        }
+        .blocking_pick_folder()
     })
-    .await
-    .map_err(|e| unavailable(e.to_string()))?;
+    .await?;
     let Some(into) = into else { return Ok(None) };
-    let into = into.into_path().map_err(|e| unavailable(e.to_string()))?;
     let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
     scope.check(&current.scope, &current.context)?;
     let queue = app.state::<Arc<tauminus_app::Files>>();
@@ -1062,6 +1090,41 @@ mod tests {
     }
 
     mod saved_preview;
+
+    #[test]
+    fn editor_download_suggests_the_configured_folder_and_uses_the_picker_answer() {
+        use crate::ipc_tests::{app, call};
+        use serde_json::json;
+        use tauri_plugin_dialog::FilePath;
+
+        let (app, _scratch) = app("editor-download-directory");
+        let home = app.state::<crate::Paths>().home.clone().unwrap();
+        let home_suggestion = home.clone();
+        let cancelled =
+            tauri::async_runtime::block_on(pick_download_folder(app.handle(), move |initial| {
+                assert_eq!(initial.as_ref(), Some(&home_suggestion));
+                None
+            }))
+            .unwrap();
+        assert!(cancelled.is_none());
+
+        let preferred = home.join("preferred downloads");
+        let chosen = home.join("selected elsewhere");
+        call(
+            &app,
+            "settings_set",
+            json!({"id":"files.destination","value":{"text":preferred}}),
+        )
+        .unwrap();
+        let answer = chosen.clone();
+        let selected =
+            tauri::async_runtime::block_on(pick_download_folder(app.handle(), move |initial| {
+                assert_eq!(initial.as_ref(), Some(&preferred));
+                Some(FilePath::Path(answer))
+            }))
+            .unwrap();
+        assert_eq!(selected, Some(chosen));
+    }
 
     struct CountingPreviewFiles(Arc<std::sync::atomic::AtomicUsize>);
     impl tauminus_app::ports::HostFs for CountingPreviewFiles {

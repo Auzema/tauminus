@@ -12,6 +12,7 @@ import {
   effectiveMinimizeBehavior,
   readAgentsRegion,
   readCloseBehavior,
+  readFileSettings,
   readHintShown,
   readLaunchMode,
   readMinimizeBehavior,
@@ -84,9 +85,56 @@ describe("transfer queue settings", () => {
     expect(valueOf(await client.list(), "files.concurrent")).toBe(8);
   });
 
+  it("reads every file preference and enforces the vault idle interval", async () => {
+    const client = fakeSettings();
+    const defaults = readFileSettings(await client.list());
+    expect(defaults).toEqual({
+      hidden: false,
+      doubleClick: false,
+      preview: false,
+      wrap: true,
+      indent: undefined,
+      confirmDuplicate: true,
+      destination: "",
+    });
+    await client.set("files.hidden", true);
+    await client.set("files.open", "double");
+    await client.set("files.preview", "preview");
+    await client.set("files.wrap", false);
+    await client.set("files.tabSize", "4");
+    await client.set("files.confirmDuplicate", false);
+    await client.set("files.destination", "/downloads");
+    expect(readFileSettings(await client.list())).toEqual({
+      hidden: true,
+      doubleClick: true,
+      preview: true,
+      wrap: false,
+      indent: 4,
+      confirmDuplicate: false,
+      destination: "/downloads",
+    });
+    await client.set("vault.idleMinutes", 1);
+    await client.set("vault.idleMinutes", 1440);
+    await expect(client.set("vault.idleMinutes", 0)).rejects.toThrow(/does not accept/);
+    await expect(client.set("vault.idleMinutes", 1441)).rejects.toThrow(/does not accept/);
+    await client.resetGroup("security");
+    expect(valueOf(await client.list(), "vault.idleMinutes")).toBe(15);
+    expect(readFileSettings(await client.list()).destination).toBe("/downloads");
+  });
   it("are catalogued under Files & transfers", () => {
     const ids = CATALOG.filter((e) => e.group === "files").map((e) => e.id);
-    expect(ids).toEqual(["files.concurrent", "files.historyKeep", "files.autoSave"]);
+    expect(ids).toEqual([
+      "files.hidden",
+      "files.open",
+      "files.preview",
+      "files.wrap",
+      "files.tabSize",
+      "files.confirmDuplicate",
+      "files.destination",
+      "files.concurrent",
+      "files.historyKeep",
+      "files.autoSave",
+    ]);
   });
 });
 

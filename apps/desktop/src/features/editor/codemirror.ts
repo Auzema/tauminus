@@ -55,6 +55,11 @@ import { editorTheme, highlightStyle } from "./theme.ts";
 
 /** Holds a document's language, which arrives after the document opens. */
 const language = new Compartment();
+const wrapping = new Compartment();
+
+export function wrapEffect(on: boolean): StateEffect<unknown> {
+  return wrapping.reconfigure(on ? EditorView.lineWrapping : []);
+}
 
 /** Holds the content's accessible name, which Save as changes. */
 const label = new Compartment();
@@ -116,6 +121,7 @@ export interface DocumentSetup {
   readonly label: string;
   readonly readOnly: boolean;
   readonly indent: Indent;
+  readonly wrap?: boolean;
   /** Ctrl+S (Cmd+S on macOS), only while the editor has focus. */
   readonly save: () => void;
 }
@@ -161,6 +167,7 @@ export function createDocument(setup: DocumentSetup): EditorState {
       ]),
       syntaxHighlighting(highlightStyle),
       editorTheme,
+      wrapping.of(setup.wrap === false ? [] : EditorView.lineWrapping),
       indentUnit.of(setup.indent.tabs ? "\t" : " ".repeat(setup.indent.width)),
       EditorState.tabSize.of(setup.indent.width),
       EditorState.readOnly.of(setup.readOnly),

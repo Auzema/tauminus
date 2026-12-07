@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AppShell } from "@/app/shell.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -29,6 +29,7 @@ function useLocation(
   shell: Pick<AppShell, "unlockVaultThen">,
   host: string,
   link: LinkView | undefined,
+  initialFolder?: string,
 ) {
   const store = useMemo(
     () => new FilesStore(client, host, (retry) => shell.unlockVaultThen(retry)),
@@ -37,8 +38,9 @@ function useLocation(
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const connection = connectionOf(link)?.kind;
   const connected = connection === "connected";
+  const openLocal = useEffectEvent(() => store.openLocal(initialFolder));
   useEffect(() => {
-    if (!host) void store.openLocal();
+    if (!host) void openLocal();
     else if (connected) void store.open();
     return () => store.close();
   }, [store, host, connected]);
@@ -66,6 +68,24 @@ function useLocation(
 }
 export type PaneModel = ReturnType<typeof useLocation>;
 
+function useReplaceConfirmation() {
+  const [target, setTarget] = useState<string>();
+  const pending = useRef<((allow: boolean) => void) | undefined>(undefined);
+  useEffect(() => () => pending.current?.(false), []);
+
+  const request = (location: string) =>
+    new Promise<boolean>((resolve) => {
+      pending.current = resolve;
+      setTarget(location);
+    });
+  const answer = (allow: boolean) => {
+    pending.current?.(allow);
+    pending.current = undefined;
+    setTarget(undefined);
+  };
+  return { target, request, answer };
+}
+
 export function SftpPage({
   client,
   shell,
@@ -75,7 +95,7 @@ export function SftpPage({
   compact,
 }: {
   client: FilesClient;
-  shell: Pick<AppShell, "unlockVaultThen">;
+  shell: Pick<AppShell, "unlockVaultThen"> & Partial<Pick<AppShell, "settings">>;
   target: string;
   hosts: readonly Pick<HostView, "id" | "label" | "protocol">[];
   links: ReadonlyMap<string, LinkView>;
@@ -83,9 +103,26 @@ export function SftpPage({
 }) {
   const [sourceHost, setSourceHost] = useState("");
   const [destinationHost, setDestinationHost] = useState(target);
-  const source = useLocation(client, shell, sourceHost, links.get(sourceHost));
-  const destination = useLocation(client, shell, destinationHost, links.get(destinationHost));
+  const source = useLocation(
+    client,
+    shell,
+    sourceHost,
+    links.get(sourceHost),
+    shell.settings?.fileSettings.destination,
+  );
+  const destination = useLocation(
+    client,
+    shell,
+    destinationHost,
+    links.get(destinationHost),
+    shell.settings?.fileSettings.destination,
+  );
   const [step, setStep] = useState<PaneName>("Source");
+  const {
+    target: confirmTarget,
+    request: askReplace,
+    answer: answerReplace,
+  } = useReplaceConfirmation();
   const [replace, setReplace] = useState(false);
   const registry = copyRegistry(client);
   const { groups, errors, working } = useSyncExternalStore(
@@ -116,6 +153,7 @@ export function SftpPage({
     roots: CopyRoot[],
     sourcePanes: readonly PaneModel[] = [],
     groupPath?: string,
+    mayReplace = false,
   ) => {
     const to = name === "Source" ? source : destination;
     if (!to.ready || !registry.begin(name)) return;
@@ -127,6 +165,11 @@ export function SftpPage({
     try {
       for (const pane of new Set([to, ...sourcePanes])) {
         if (pane.host) releases.push(pane.store.retainSession(pane.location.session));
+      }
+      if (mayReplace && replace && shell.settings?.fileSettings.confirmDuplicate !== false) {
+        const label = hosts.find((host) => host.id === to.host)?.label ?? "This computer";
+        const allowed = await askReplace(label + " · " + to.side.path);
+        if (!allowed || !current()) return;
       }
       await run(to.location, ids, () => {
         created = true;
@@ -170,6 +213,8 @@ export function SftpPage({
         kind: entry.kind,
       })),
       [from],
+      undefined,
+      true,
     );
   };
   const upload = (name: PaneName, paths: readonly string[]) => {
@@ -197,6 +242,9 @@ export function SftpPage({
             await copyRoots(client, sources, to, replace, ids, created);
           },
           roots,
+          [],
+          undefined,
+          true,
         );
   };
   const drop = useEffectEvent(
@@ -312,6 +360,17 @@ export function SftpPage({
         />{" "}
         Replace files of the same name
       </label>
+      {confirmTarget && (
+        <fieldset aria-label="Confirm file replacement">
+          <legend>Allow this transfer to replace files of the same name in {confirmTarget}?</legend>
+          <button type="button" className="btn" onClick={() => answerReplace(false)}>
+            Cancel
+          </button>
+          <button type="button" className="btn" onClick={() => answerReplace(true)}>
+            Allow replacement
+          </button>
+        </fieldset>
+      )}
       {groups
         .filter((group) =>
           group.ids.some((id) =>

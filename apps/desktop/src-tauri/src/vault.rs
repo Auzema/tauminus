@@ -319,6 +319,16 @@ pub(crate) async fn known_host_remove(
         .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))
 }
 
+pub(crate) fn idle_duration(book: &tauminus_app::settings::SettingsBook) -> Duration {
+    match book.get("vault.idleMinutes", None) {
+        Ok((tauminus_domain::settings::Value::Int(minutes), _)) => u64::try_from(minutes)
+            .ok()
+            .map(Duration::from_mins)
+            .unwrap_or(tauminus_app::vault::DEFAULT_IDLE),
+        _ => tauminus_app::vault::DEFAULT_IDLE,
+    }
+}
+
 type VaultState<'a> = State<'a, Arc<Vault>>;
 
 #[tauri::command]

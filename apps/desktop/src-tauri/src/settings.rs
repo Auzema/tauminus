@@ -14,9 +14,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta::datatype::DataType;
-use tauminus_app::Files;
 use tauminus_app::settings::{LegacyEntry, SettingEntry, SettingsBook, SettingsBookError};
 use tauminus_app::state::{QuarantineNotice, StateStore};
+use tauminus_app::{Files, vault::Vault};
 use tauminus_domain::HostId;
 use tauminus_domain::settings::{
     ApplyMode, Definition, Kind, Scope, SettingsError, Value, ValueSource,
@@ -336,6 +336,18 @@ pub(crate) async fn settings_overrides(
         .collect())
 }
 
+async fn apply_runtime_settings(
+    book: &SettingsBook,
+    files: &Files,
+    vault: &Vault,
+    history: &tauminus_app::history::History,
+) -> Result<(), CommandError> {
+    crate::files::apply_settings(book, files);
+    history.set_retention(crate::history::retention(book)).await;
+    vault.set_idle(crate::vault::idle_duration(book)).await?;
+    Ok(())
+}
+
 /// Waits up to 30 s for the change that was still being saved when its
 /// command answered Busy, then returns whether one is still pending and the
 /// settings now. The view asks again while `pending` is true.
@@ -344,12 +356,12 @@ pub(crate) async fn settings_overrides(
 pub(crate) async fn settings_settled(
     settings: State<'_, Settings>,
     files: State<'_, Arc<Files>>,
+    vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
 ) -> Result<SettledView, CommandError> {
     let book = settings.book()?;
     let settled = book.settled(SETTLE_WAIT).await;
-    crate::files::apply_settings(book, &files);
-    history.set_retention(crate::history::retention(book)).await;
+    apply_runtime_settings(book, &files, &vault, &history).await?;
     Ok(SettledView {
         pending: !settled,
         settings: list_for(book, None),
@@ -362,14 +374,14 @@ pub(crate) async fn settings_settled(
 pub(crate) async fn settings_set(
     settings: State<'_, Settings>,
     files: State<'_, Arc<Files>>,
+    vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
     id: String,
     value: SettingValueSpec,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     book.write(&Scope::App, &id, from_spec(value)?).await?;
-    crate::files::apply_settings(book, &files);
-    history.set_retention(crate::history::retention(book)).await;
+    apply_runtime_settings(book, &files, &vault, &history).await?;
     Ok(list_for(book, None))
 }
 
@@ -382,6 +394,7 @@ pub(crate) async fn settings_set(
 pub(crate) async fn settings_set_if(
     settings: State<'_, Settings>,
     files: State<'_, Arc<Files>>,
+    vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
     id: String,
     expected: SettingValueSpec,
@@ -390,8 +403,7 @@ pub(crate) async fn settings_set_if(
     let book = settings.book()?;
     let next = value.map(from_spec).transpose()?;
     book.write_if(&id, from_spec(expected)?, next).await?;
-    crate::files::apply_settings(book, &files);
-    history.set_retention(crate::history::retention(book)).await;
+    apply_runtime_settings(book, &files, &vault, &history).await?;
     Ok(list_for(book, None))
 }
 
@@ -402,13 +414,13 @@ pub(crate) async fn settings_set_if(
 pub(crate) async fn settings_reset(
     settings: State<'_, Settings>,
     files: State<'_, Arc<Files>>,
+    vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
     id: String,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     book.reset(&id).await?;
-    crate::files::apply_settings(book, &files);
-    history.set_retention(crate::history::retention(book)).await;
+    apply_runtime_settings(book, &files, &vault, &history).await?;
     Ok(list_for(book, None))
 }
 
@@ -458,6 +470,7 @@ pub(crate) async fn settings_clear_override(
 pub(crate) async fn settings_reset_group(
     settings: State<'_, Settings>,
     files: State<'_, Arc<Files>>,
+    vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
     host: Option<String>,
     group: String,
@@ -466,8 +479,7 @@ pub(crate) async fn settings_reset_group(
     let host = host.as_deref().map(host_id).transpose()?;
     let scope = host.clone().map_or(Scope::App, Scope::Host);
     book.reset_group(&scope, &group).await?;
-    crate::files::apply_settings(book, &files);
-    history.set_retention(crate::history::retention(book)).await;
+    apply_runtime_settings(book, &files, &vault, &history).await?;
     Ok(list_for(book, host.as_ref()))
 }
 
@@ -478,6 +490,7 @@ pub(crate) async fn settings_reset_group(
 pub(crate) async fn settings_import_legacy(
     settings: State<'_, Settings>,
     files: State<'_, Arc<Files>>,
+    vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
     entries: Vec<LegacyEntryInput>,
 ) -> Result<LegacyReportView, CommandError> {
@@ -490,8 +503,7 @@ pub(crate) async fn settings_import_legacy(
         })
         .collect();
     let report = book.import_legacy(&entries).await?;
-    crate::files::apply_settings(book, &files);
-    history.set_retention(crate::history::retention(book)).await;
+    apply_runtime_settings(book, &files, &vault, &history).await?;
     Ok(LegacyReportView {
         delete: report.delete,
         kept: report

@@ -196,6 +196,7 @@ export function HostToolsDialog({
   initialEdit = false,
   initialGroup,
   initialTerminalTab,
+  initialVaultTab,
   initialSnippet,
   tunnelProject,
   onClose,
@@ -205,6 +206,7 @@ export function HostToolsDialog({
   initialSection?: Section | undefined;
   initialEdit?: boolean;
   initialTerminalTab?: "History" | "Session logs" | undefined;
+  initialVaultTab?: "Identities" | "Known hosts" | undefined;
   initialSnippet?: { id: string; target: SnippetTarget } | undefined;
   tunnelProject?: string | undefined;
   /** Opens the group form: a group's id, or `null` for a new group. */
@@ -772,7 +774,9 @@ export function HostToolsDialog({
                   Browse files
                 </button>
               )}
-              {section === "Keys & vaults" && <KeysPage shell={shell} host={host} />}
+              {section === "Keys & vaults" && (
+                <KeysPage shell={shell} host={host} initialTab={initialVaultTab} />
+              )}
               {section === "Tunnels" &&
                 (shell.forwards ? (
                   <TunnelsPage

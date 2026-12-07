@@ -21,6 +21,7 @@ import {
   readAgentsRegion,
   readAutoSave,
   readCloseBehavior,
+  readFileSettings,
   readHintShown,
   readKeymap,
   readLaunchMode,
@@ -104,8 +105,15 @@ export class SettingsHub {
     return this.#read;
   }
 
+  getViews = (): readonly SettingView[] => this.#views;
+  subscribeApp = (changed: () => void): (() => void) => this.onAppChange(changed);
+
   get views(): readonly SettingView[] {
     return this.#views;
+  }
+
+  get fileSettings() {
+    return readFileSettings(this.#views);
   }
 
   open(request?: Parameters<SettingsController["open"]>[0]): void {

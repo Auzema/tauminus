@@ -230,6 +230,7 @@ interface ShellState {
         section?: "SFTP" | "Keys & vaults" | "Tunnels" | "Terminal tools";
         snippet?: { id: string; target: SnippetTarget };
         terminalTab?: "History" | "Session logs";
+        vaultTab?: "Identities" | "Known hosts";
         tunnelProject?: string;
       }
     | undefined;
@@ -582,7 +583,17 @@ export class AppShell {
     });
     this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
     this.localOs = localOsOf(options.userAgent);
-    this.vault = new VaultStore(options.vault, undefined, options.storage);
+    this.vault = new VaultStore(
+      options.vault,
+      undefined,
+      options.settings ? undefined : options.storage,
+      options.settings
+        ? async (minutes) => {
+            const views = await options.settings!.set("vault.idleMinutes", minutes);
+            this.settings.take(views);
+          }
+        : undefined,
+    );
     this.files = options.files;
     this.forwards = options.forwards
       ? new ForwardsStore(options.forwards, (retry) => this.unlockVaultThen(retry))
@@ -3921,7 +3932,7 @@ export class AppShell {
     this.#set({ ...this.#state, hostTools: { host, edit: false, group: id } });
   }
 
-  openVault(): void {
+  openVault(vaultTab: "Identities" | "Known hosts" = "Identities"): void {
     this.settings.controller.close();
     this.#set({
       ...this.#state,
@@ -3929,6 +3940,7 @@ export class AppShell {
         host: this.#state.hostTools?.host ?? null,
         edit: false,
         section: "Keys & vaults",
+        vaultTab,
       },
     });
   }
@@ -4889,6 +4901,11 @@ export class AppShell {
   }
 
   /** Puts `text` on the system clipboard. */
+  async writeClipboardText(text: string): Promise<void> {
+    if (!this.#clipboard) throw new Error("Clipboard unavailable");
+    await this.#clipboard.writeText(text);
+  }
+
   copyText(text: string): void {
     this.#clipboard?.writeText(text).catch((error: unknown) => console.warn("copy failed", error));
   }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { AboutDiagnostics } from "./AboutDiagnostics.tsx";
 import { HistoryStorage } from "./HistoryStorage.tsx";
 import type { AppShell } from "@/app/shell.ts";
 import { HookEntries } from "./HookEntries.tsx";
@@ -723,6 +724,25 @@ export function SettingsDialog({
             )
           ) : null}
         </div>
+        {group === "about" && historyShell && <AboutDiagnostics shell={historyShell} />}
+        {group === "security" && historyShell && (
+          <section aria-label="Vault tools">
+            <h3>Secret sources</h3>
+            <p>
+              Identities can store secrets in the local vault or refer to a password manager. Manage
+              their sources in Keys &amp; vaults.
+            </p>
+            <Button size="sm" onClick={() => leave.current?.(() => historyShell.openVault())}>
+              Keys &amp; vaults
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => leave.current?.(() => historyShell.openVault("Known hosts"))}
+            >
+              Known hosts
+            </Button>
+          </section>
+        )}
         {group === "history" && historyShell && (
           <HistoryStorage key={hostId ?? ""} shell={historyShell} hostId={hostId} />
         )}
@@ -787,6 +807,7 @@ export function SettingsDialog({
         ) : null}
         {all.length === 0 &&
         group !== "agents" &&
+        !(group === "about" && historyShell) &&
         !(group === "terminal" && preflight) &&
         !(group === "updates" && (updates || dependencies)) ? (
           <p className="tm-set-note">

@@ -51,14 +51,22 @@ const FIELD = "field";
 const IDLE_CHOICES = [1, 5, 15, 30, 60, 240, 1440];
 
 /** The local vault and known SSH hosts, within Host tools. */
-export function KeysPage({ shell, host }: { shell: AppShell; host: HostView | undefined }) {
+export function KeysPage({
+  shell,
+  host,
+  initialTab = "Identities",
+}: {
+  shell: AppShell;
+  host: HostView | undefined;
+  initialTab?: "Identities" | "Known hosts" | undefined;
+}) {
   const store = shell.vault;
   const { status, identities } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { view, status: hostStatus } = useSyncExternalStore(
     shell.hosts.subscribe,
     shell.hosts.getSnapshot,
   );
-  const [tab, setTab] = useState("Identities");
+  const [tab, setTab] = useState<string>(initialTab);
   const [error, setError] = useState<string>();
   useEffect(() => {
     void store.refresh().catch((e) => setError(messageOf(e)));
@@ -643,11 +651,13 @@ function Settings({
             }}
             className={FIELD}
           >
-            {IDLE_CHOICES.map((minutes) => (
-              <option key={minutes} value={minutes}>
-                {minutes < 60 ? `${minutes} min` : `${minutes / 60} h`}
-              </option>
-            ))}
+            {Array.from(new Set([...IDLE_CHOICES, status.idleMinutes]))
+              .toSorted((a, b) => a - b)
+              .map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes % 60 !== 0 ? `${minutes} min` : `${minutes / 60} h`}
+                </option>
+              ))}
           </select>
         </Field>
         <label className="mb-1 flex items-center gap-2">
