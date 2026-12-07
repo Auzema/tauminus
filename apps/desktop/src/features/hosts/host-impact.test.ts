@@ -85,6 +85,7 @@ const transfer = (name: string, hosts: string[], kind = "transferring"): Transfe
   speed: null,
   secondsLeft: null,
   leftover: null,
+  publicationPending: false,
   cleaning: false,
   revision: 0,
 });

@@ -235,6 +235,7 @@ interface ShellState {
         terminalTab?: "History" | "Session logs";
         vaultTab?: "Identities" | "Known hosts";
         tunnelProject?: string;
+        queueExpanded?: boolean;
       }
     | undefined;
   /** The saved host whose delete question is open (spec 4.1-R6). */
@@ -3978,6 +3979,14 @@ export class AppShell {
       addingHost: true,
       addHostMode: mode,
       navSheet: this.#state.frameMode === "narrow" || this.#state.navSheet,
+    });
+  }
+
+  openTransferQueue(): void {
+    this.settings.controller.close();
+    this.#set({
+      ...this.#state,
+      hostTools: { host: null, edit: false, section: "SFTP", queueExpanded: true },
     });
   }
 

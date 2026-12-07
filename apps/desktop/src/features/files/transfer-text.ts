@@ -60,6 +60,39 @@ export function actionsFor(view: Pick<TransferView, "status" | "stopping">): Tra
   }
 }
 
+/** Active, queued and paused jobs contribute their actual bytes to the summary. */
+export function queueSummary(rows: readonly TransferView[]) {
+  const pending = rows.filter((row) => isActive(row.status.kind) || row.status.kind === "paused");
+  const failed = rows.filter((row) => row.status.kind === "failed").length;
+  if (!pending.length) return { count: 0, failed, text: "No running transfers" };
+  const active = pending.filter((row) => row.status.kind === "transferring");
+  const total = pending.reduce((n, row) => n + (row.total ?? 0), 0);
+  const done = pending.reduce((n, row) => n + (row.done ?? 0), 0);
+  const percent =
+    total > 0 && pending.every((row) => row.total !== null)
+      ? Math.min(100, Math.round((100 * done) / total)) + "%"
+      : "Progress unknown";
+  const rate = active.length
+    ? active.every((row) => row.speed !== null)
+      ? sizeText(active.reduce((n, row) => n + (row.speed ?? 0), 0)) + "/s"
+      : "Measuring rate"
+    : pending.every((row) => row.status.kind === "paused")
+      ? "paused"
+      : "queued";
+  const count = pending.length;
+  return { count, failed, text: `${count} transfer${count === 1 ? "" : "s"}, ${percent}, ${rate}` };
+}
+
+export function transferDestination(row: TransferView) {
+  const host = row.direction === "download" || row.session === 0 ? "" : (row.hosts[0] ?? "");
+  const prefix = host + ":";
+  const path =
+    host && row.direction === "copy" && row.destination.startsWith(prefix)
+      ? row.destination.slice(prefix.length)
+      : row.destination;
+  return { host, path };
+}
+
 function resumeText(view: Pick<TransferView, "resume">): string {
   const resume = view.resume;
   if (resume === null) return "";
@@ -83,7 +116,7 @@ function stateText(view: TransferView): string {
     case "transferring": {
       if (view.stopping) return "Stopping";
       if (view.note !== null) return view.note;
-      const parts = [`${share}%`];
+      const parts = [view.total && view.done !== null ? `${share}%` : "Transferring"];
       if ((view.resumedFrom ?? 0) > 0) parts.push(`resumed at ${sizeText(view.resumedFrom ?? 0)}`);
       if (view.speed !== null) parts.push(`${sizeText(view.speed)}/s`);
       if (view.secondsLeft !== null) parts.push(`${durationText(view.secondsLeft)} left`);

@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { expect, test } from "@playwright/test";
+import { frame } from "./pages/index.ts";
+
+test("the status bar reopens running SFTP work and reveals the completed destination", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/");
+  const ui = frame(page);
+  await ui.addHost({ name: "db", address: "db.internal" });
+  await ui.hostAction("db", "Files");
+  const tools = page.getByRole("dialog", { name: "Host tools" });
+  const source = tools.getByRole("region", { name: "Source", exact: true });
+  const dest = tools.getByRole("region", { name: "Destination", exact: true });
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await expect(dest.getByText("app.log", { exact: true })).toBeVisible();
+  const destinationHost = await dest.getByRole("combobox").inputValue();
+  expect(destinationHost).toBeTruthy();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  const summary = tools.getByRole("button", { name: /^Transfers / });
+  const copy = tools.getByRole("button", { name: "Copy selected to Destination" });
+  await expect(summary).toHaveText(/No running transfers/u);
+  await source.getByRole("row").filter({ hasText: "notes.txt" }).click();
+  await copy.click();
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await expect(summary).toContainText("1 transfer, 0%");
+  await summary.click();
+  await source.getByRole("row").filter({ hasText: "photos" }).click();
+  await copy.click();
+  await expect(summary).toHaveAttribute("aria-expanded", "true");
+  const list = tools.getByRole("list", { name: "Transfers" });
+  await expect(list.getByText("cat.jpg", { exact: true })).toBeVisible();
+  const pause = list.getByRole("button", { name: "Pause notes.txt", exact: true });
+  await pause.focus();
+  await page.keyboard.press("Enter");
+  await expect(list.getByRole("button", { name: "Resume notes.txt" })).toBeVisible();
+  await summary.click();
+  await tools.getByRole("button", { name: "Close", exact: true }).click();
+  const work = ui.statusBar.getByRole("button", { name: /^\d+ transfers?$/ });
+  await expect(work).toBeVisible();
+  await work.click();
+  await expect(summary).toHaveAttribute("aria-expanded", "true");
+  await list.getByRole("button", { name: "Resume notes.txt" }).click();
+  await page.clock.runFor(2500);
+  await expect(summary).toContainText("No running transfers");
+  await expect(work).toHaveCount(0);
+  await list.getByRole("button", { name: "Reveal notes.txt in destination" }).click();
+  await expect(dest.getByRole("combobox")).toHaveValue(destinationHost);
+  const connect = dest.getByRole("button", { name: "Connect to browse" });
+  if (await connect.isVisible()) await connect.click();
+  await expect(dest.getByRole("row").filter({ hasText: "notes.txt" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});

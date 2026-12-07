@@ -59,6 +59,30 @@ describe("fake queue", () => {
     expect(kinds(await client.transfers())).toEqual(Array(5).fill("completed"));
   });
 
+  it("drops a previously seen staged child after its folder is cancelled", async () => {
+    const { client, id } = await session({ historyKeep: 0, steps: 1 });
+    const directory = await client.change(id, {
+      kind: "transferMkdir",
+      parent: "/home/ops",
+      name: "photos",
+      local_source: true,
+      mode: 0o755,
+      modified: null,
+    });
+    if (!directory || typeof directory !== "object") throw Error("missing staging receipt");
+    const child = await client.upload(id, "/home/me/photos/cat.jpg", directory.workPath, false);
+    await vi.advanceTimersByTimeAsync(500);
+    const staged = (await client.transfers()).find((row) => row.id === child)!;
+    expect(staged).toMatchObject({ publicationPending: true, status: { kind: "completed" } });
+    await client.ackTransfers([{ id: child, revision: staged.revision }]);
+    expect((await client.transfers()).some((row) => row.id === child)).toBe(true);
+    await client.cancelGroup([child, directory.id]);
+    expect((await client.transfers()).some((row) => row.id === child)).toBe(false);
+    expect((await client.list(id, "/home/ops")).entries.some((row) => row.name === "photos")).toBe(
+      false,
+    );
+  });
+
   it("pauses a running transfer, says where it resumes, and continues from there", async () => {
     const { client, id } = await session({ concurrent: 1, steps: 4 });
     const ids = await queue(client, id, 2);

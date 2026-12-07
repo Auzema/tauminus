@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { PendingPrompt } from "@/features/forwards/forwards-store.ts";
+import { transferDestination } from "./transfer-text.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import {
   type AnswerSpec,
@@ -34,6 +35,8 @@ export interface FilesState {
   readonly remote: Side;
   /** Every transfer in the queue, oldest first. It lives in the backend, so it outlives this view. */
   readonly transfers: readonly TransferView[];
+  /** Last successful queue read, or the reason its current state is unknown. */
+  readonly queueRead: "loading" | "ready" | { error: string };
   /** Replace a file of the same name at the destination. */
   readonly overwrite: boolean;
   /** Why files could not be queued, until the next copy or dismissal. */
@@ -99,6 +102,11 @@ export class FilesStore {
   #timer: ReturnType<typeof setInterval> | undefined;
   /** A status read is under way; a tick meanwhile is skipped. */
   #reading = false;
+  #queueObservers = 0;
+  #followsQueue = false;
+  readonly #completions = new Set<(row: TransferView) => void>();
+  readonly #lastProgress = new WeakMap<TransferView, number>();
+  #queueDetails = 0;
   /** A read was asked for while one ran; it runs again after. */
   #readAgain = false;
   /** Counts calls to watch, so a read that began before one never stops the timer. */
@@ -116,6 +124,7 @@ export class FilesStore {
     local: EMPTY_SIDE,
     remote: EMPTY_SIDE,
     transfers: [],
+    queueRead: "loading",
     overwrite: false,
     notice: undefined,
     prompt: undefined,
@@ -168,6 +177,36 @@ export class FilesStore {
     } catch (error) {
       if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
     }
+  }
+
+  /** Refresh a browsing pane from the same snapshot the expanded queue acknowledges. */
+  followQueue(queue: FilesStore, side: "local" | "remote"): () => void {
+    this.#followsQueue = true;
+    const landed = (row: TransferView) => {
+      if (
+        this.#state.status === "open" &&
+        this.#state[side].path &&
+        transferDestination(row).host === this.#host
+      ) {
+        this.#reloadSoon(side);
+      }
+    };
+    queue.#completions.add(landed);
+    return () => {
+      queue.#completions.delete(landed);
+      this.#followsQueue = false;
+    };
+  }
+
+  /** Keep watching across Host tools sessions; the status bar alone never handles history. */
+  watchQueue(details: boolean): () => void {
+    this.#queueObservers++;
+    if (details) this.#queueDetails++;
+    void this.openQueue();
+    return () => {
+      if (details) this.#queueDetails--;
+      if (--this.#queueObservers === 0) this.close();
+    };
   }
 
   async openQueue(): Promise<void> {
@@ -244,15 +283,28 @@ export class FilesStore {
     this.#set({ ...this.#state, status: "failed", error });
   }
 
+  dismissPrompts(): void {
+    while (this.#prompts.length) this.#prompts[0]?.answer(CANCEL);
+  }
+
   close(): void {
     this.#openVersion++;
     this.#loadVersion.local++;
     this.#loadVersion.remote++;
-    while (this.#prompts.length) this.#prompts[0]?.answer(CANCEL);
+    this.dismissPrompts();
     this.#stopWatching();
     if (this.#session) this.#releaseSession(this.#session);
     this.#session = undefined;
     this.#set({ ...this.#state, status: "closed", local: EMPTY_SIDE, remote: EMPTY_SIDE });
+  }
+
+  async reveal(side: "local" | "remote", path: string, name: string): Promise<void> {
+    if (side === "local") await this.#load(side, path, (p) => this.#client.localList(p), name);
+    else {
+      const session = this.session;
+      if (session !== undefined)
+        await this.#load(side, path, (p) => this.#client.list(session, p), name);
+    }
   }
 
   async goLocal(path: string): Promise<void> {
@@ -421,6 +473,7 @@ export class FilesStore {
       parent: string | null;
       entries: EntryView[];
     }>,
+    selectName?: string,
   ): Promise<void> {
     if (this.#state.status === "closed") return;
     const version = ++this.#loadVersion[side];
@@ -437,7 +490,12 @@ export class FilesStore {
           entries: sorted(listing.entries),
           loading: false,
           error: undefined,
-          selected: keep ? this.#state[side].selected : new Set(),
+          selected:
+            selectName !== undefined && listing.entries.some((entry) => entry.name === selectName)
+              ? new Set([selectName])
+              : keep
+                ? this.#state[side].selected
+                : new Set(),
         },
       });
     } catch (error) {
@@ -456,10 +514,14 @@ export class FilesStore {
 
   /** Reads transfers once a second until none is queued or running. */
   #watch(): void {
-    if (this.#state.status === "closed") return;
+    if (this.#followsQueue || this.#state.status === "closed") return;
     this.#watched += 1;
     if (this.#timer !== undefined) return;
-    this.#timer = setInterval(() => void this.#readTransfers(), 1000);
+    this.#timer = setInterval(() => {
+      void this.#readTransfers().catch((error: unknown) => {
+        if (this.#state.status !== "closed") this.#set({ ...this.#state, error: messageOf(error) });
+      });
+    }, 1000);
   }
 
   #stopWatching(): void {
@@ -469,7 +531,7 @@ export class FilesStore {
 
   async #readTransfers(): Promise<void> {
     const session = this.#session;
-    if (this.#state.status === "closed") return;
+    if (this.#followsQueue || this.#state.status === "closed") return;
     if (this.#reading) {
       this.#readAgain = true;
       return;
@@ -488,27 +550,77 @@ export class FilesStore {
 
   async #readTransfersOnce(): Promise<void> {
     const watched = this.#watched;
-    const all = await this.#client.transfers();
+    const generation = this.#openVersion;
+    let all: TransferView[];
+    try {
+      all = await this.#client.transfers();
+    } catch (error) {
+      if (generation !== this.#openVersion) return;
+      if (!this.#queueObservers) throw error;
+      this.#set({ ...this.#state, queueRead: { error: messageOf(error) } });
+      return;
+    }
+    if (generation !== this.#openVersion) return;
     // A store closed while this read was in flight handles nothing and
     // acknowledges nothing, so the outcome stays for the next view.
     if (this.#state.status === "closed") return;
-    const before = new Map(this.#state.transfers.map((t) => [t.id, t.status.kind]));
+    const before = new Map(this.#state.transfers.map((t) => [t.id, t]));
     const landed = new Set<"local" | "remote">();
     for (const t of all) {
       const was = before.get(t.id);
+      if (
+        t.status.kind === "completed" &&
+        !t.publicationPending &&
+        (was?.status.kind !== "completed" || was.publicationPending)
+      ) {
+        for (const listener of this.#completions) listener(t);
+      }
       // A row first seen as completed counts only for this session: older
       // rows of the queue landed before this view existed.
       const mine = was !== undefined || t.session === this.session;
       if (
         t.status.kind === "completed" &&
-        was !== "completed" &&
+        was?.status.kind !== "completed" &&
         mine &&
         (this.#state.local.path || this.#state.remote.path)
       ) {
         landed.add(t.direction === "download" ? "local" : "remote");
       }
     }
-    this.#set({ ...this.#state, transfers: all });
+    const old = this.#state.transfers;
+    const priorRows = new Map(old.map((row) => [row.id, row]));
+    const now = performance.now();
+    const rows = all.map((row) => {
+      const prior = priorRows.get(row.id);
+      if (
+        prior &&
+        prior.revision === row.revision &&
+        prior.done === row.done &&
+        prior.total === row.total &&
+        prior.speed === row.speed &&
+        prior.secondsLeft === row.secondsLeft
+      )
+        return prior;
+      // Progress bursts can accompany a manual refresh. Publish state changes immediately.
+      if (
+        this.#queueObservers &&
+        prior?.status.kind === "transferring" &&
+        row.status.kind === "transferring" &&
+        prior.note === row.note &&
+        prior.stopping === row.stopping &&
+        now - (this.#lastProgress.get(prior) ?? -Infinity) < 100
+      )
+        return prior;
+      this.#lastProgress.set(row, now);
+      return row;
+    });
+    if (
+      this.#state.queueRead !== "ready" ||
+      rows.length !== old.length ||
+      rows.some((row, i) => row !== old[i])
+    ) {
+      this.#set({ ...this.#state, transfers: rows, queueRead: "ready" });
+    }
     const active = all.some((t) => t.status.kind === "queued" || t.status.kind === "transferring");
     // A cancelled row whose part files are still being removed gets its
     // warning later, so reading goes on until none is, for at most
@@ -518,11 +630,12 @@ export class FilesStore {
     else this.#cleaningSince ??= Date.now();
     const cleaningLeft =
       cleaning && Date.now() - (this.#cleaningSince ?? Date.now()) < CLEANING_LIMIT_MS;
-    if (!active && !cleaningLeft && watched === this.#watched) {
+    if (!this.#queueObservers && !active && !cleaningLeft && watched === this.#watched) {
       this.#stopWatching();
     }
     for (const side of landed) this.#reloadSoon(side);
-    this.#acknowledge(all);
+    // Browsing panes and the collapsed summary read outcomes without consuming history.
+    if (this.#queueDetails > 0) this.#acknowledge(all);
   }
 
   /**

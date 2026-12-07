@@ -48,6 +48,9 @@ test("copies a folder and files in one group", async ({ page }) => {
   await row(page, "Source", "app.log").click({ modifiers: ["Control"] });
   await row(page, "Source", "photos").click({ modifiers: ["Control"] });
   await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  const queue = page.getByRole("button", { name: /^Transfers / });
+  await expect(queue).toHaveAttribute("aria-expanded", "false");
+  await queue.click();
   await expect(page.getByRole("list", { name: "Transfers" })).toContainText("cat.jpg");
   await expect(page.getByRole("list", { name: "Transfers" })).toContainText("notes.txt");
   await expect(page.getByRole("button", { name: "Cancel group" })).toBeVisible();

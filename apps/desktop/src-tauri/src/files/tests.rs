@@ -146,6 +146,7 @@ fn state(status: TransferStatus) -> TransferState {
         name: "a.log".into(),
         source: "/home/me/a.log".into(),
         destination: "/srv/a.log".into(),
+        publication_pending: false,
         hosts: vec![tauminus_domain::HostId::parse("web").unwrap()],
         progress: tauminus_app::ports::TransferProgress {
             done: 5,

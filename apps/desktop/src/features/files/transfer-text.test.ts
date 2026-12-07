@@ -12,6 +12,8 @@ import {
   isActive,
   isFinished,
   sizeText,
+  queueSummary,
+  transferDestination,
   statusText,
 } from "./transfer-text.ts";
 
@@ -34,11 +36,38 @@ function view(patch: Partial<TransferView> = {}): TransferView {
     speed: null,
     secondsLeft: null,
     leftover: null,
+    publicationPending: false,
     cleaning: false,
     revision: 0,
     ...patch,
   };
 }
+
+describe("queueSummary", () => {
+  it("weights unfinished bytes, sums measured rates, and counts failures separately", () => {
+    expect(
+      queueSummary([
+        view({ total: 3000, done: 1000, speed: 2000 }),
+        view({ total: 1000, done: 0, speed: 3000 }),
+        view({ status: { kind: "failed", reason: "permission denied" } }),
+      ]),
+    ).toEqual({ count: 2, failed: 1, text: "2 transfers, 25%, 5.0 kB/s" });
+    expect(queueSummary([view({ status: { kind: "completed" } })]).text).toBe(
+      "No running transfers",
+    );
+    expect(queueSummary([view({ total: null })]).text).toContain("Progress unknown");
+  });
+  it("uses the transfer's destination host and preserves colons in paths", () => {
+    expect(
+      transferDestination(
+        view({ direction: "copy", destination: "two:/logs/a:b", hosts: ["two", "one"] }),
+      ),
+    ).toEqual({ host: "two", path: "/logs/a:b" });
+    expect(
+      transferDestination(view({ session: 0, direction: "copy", hosts: ["source"] })).host,
+    ).toBe("");
+  });
+});
 
 describe("statusText", () => {
   it("names each of the six states", () => {
