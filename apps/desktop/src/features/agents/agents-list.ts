@@ -127,7 +127,7 @@ export interface AgentGroupRows extends AgentGroup {
  * Unseen first, then the oldest start: the backend's `startOrder`, which it
  * gives a session once and never changes, so the order holds whatever order
  * a snapshot lists the rows in (9.2-R8). Rows of an equal order (the backend
- * stops counting past 2^32 sessions in one run) fall back to their key. O(1).
+ * can report the same creation order on different hosts) fall back to their key. O(1).
  */
 function compareRows(a: AgentRowView, b: AgentRowView): number {
   if (a.unseen !== b.unseen) return a.unseen ? -1 : 1;

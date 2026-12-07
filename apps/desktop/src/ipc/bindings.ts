@@ -1026,8 +1026,9 @@ export type AgentRowView = {
 	 */
 	pane: number | null,
 	/**
-	 *  The order the session's record was made in: strictly increasing, and
-	 *  never changed for a row. The list sorts by it as the oldest start.
+	 *  The session's creation as an order: the creation time over its place
+	 *  within that second, never changed for a row. The list sorts by it as
+	 *  the oldest start. Exact as a number: below 2^53.
 	 */
 	startOrder: number,
 };

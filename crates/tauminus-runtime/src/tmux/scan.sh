@@ -20,7 +20,7 @@ list_sessions() {
   tmux -u -S "$sock" \
   if-shell -F '#{==:#{S:1},}' \
     "list-commands -F '#{?#{==:#{command_list_name},list-sessions},E 0 #{pid},}'" \
-    "list-sessions -F 'S #{pid} #{start_time} #{session_id} #{session_created} #{session_windows} #{session_attached} #{session_name}' ; \
+    "list-sessions -F '#{?#{==:#{n:#{TAUMINUS_AGENT}},32},A,S} #{pid} #{start_time} #{session_id} #{session_created} #{session_windows} #{session_attached} #{session_name}' ; \
     list-sessions -F 'D #{session_id} #{session_path}' ; \
     display-message -p '=W=' ; \
     list-windows -a -F 'W #{session_id} #{window_id} #{window_index} #{window_panes} #{window_name}' ; \

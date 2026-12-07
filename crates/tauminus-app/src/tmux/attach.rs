@@ -561,22 +561,9 @@ impl TmuxSessions {
             witness: probe.created,
             how,
             session_marked: marks.session,
-            session_key: marks
-                .session_key
-                .as_deref()
-                .and_then(|key| tauminus_domain::agent_launch::LaunchToken::parse(key).ok()),
+            session_key: marks.token(),
             session_cli: marks.session_cli,
-            launches: marks
-                .launches
-                .iter()
-                .filter_map(|(key, pane)| {
-                    Some(PaneLaunch {
-                        server: request.key.clone(),
-                        agent: tauminus_domain::agent_launch::LaunchToken::parse(key).ok()?,
-                        pane: *pane,
-                    })
-                })
-                .collect(),
+            launches: marks.bound_panes(&request.key),
             origin: None,
         };
         // Control mode when the session allows it, an agent's session too: each pane

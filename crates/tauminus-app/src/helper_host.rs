@@ -44,6 +44,7 @@ pub struct HelperState {
     /// a stdout-only channel (the journal stream).
     pub execs: Vec<String>,
     pub journals: Vec<String>,
+    replies: Vec<(String, String)>,
     /// The journal streams the host will give, one per open, in order.
     feeds: VecDeque<mpsc::Receiver<TerminalEvent>>,
     /// How many journal streams were asked to end.
@@ -184,6 +185,13 @@ impl HelperHost {
         read(&self.state())
     }
 
+    /// Answers an exec command containing the given fragment.
+    pub fn reply_to(&self, fragment: &str, stdout: &str) {
+        self.state()
+            .replies
+            .push((fragment.to_owned(), stdout.to_owned()));
+    }
+
     /// The connection drops.
     pub fn drop_link(&self) {
         self.state().open = false;
@@ -196,6 +204,13 @@ pub struct HelperHosts {
     pub hosts: Arc<SshHosts>,
     pub host: Arc<HelperHost>,
     pub id: HostId,
+}
+
+impl HelperHosts {
+    /// Connects another app instance to this same host.
+    pub fn connector(&self) -> Arc<dyn SshConnector> {
+        Arc::new(Connector(Arc::clone(&self.host)))
+    }
 }
 
 struct NoPrompts;
@@ -270,6 +285,7 @@ pub async fn helper_hosts(id: &str) -> HelperHosts {
             version_code: 127,
             execs: Vec::new(),
             journals: Vec::new(),
+            replies: Vec::new(),
             feeds: VecDeque::new(),
             terminated: 0,
             env_reads: 0,
@@ -332,7 +348,13 @@ impl ControlChannel for Channel {
         if command.contains("XDG_STATE_HOME") {
             state.env_reads += 1;
         }
-        let (out, code) = if command.contains("XDG_STATE_HOME") {
+        let (out, code) = if let Some((_, reply)) = state
+            .replies
+            .iter()
+            .find(|(fragment, _)| command.contains(fragment))
+        {
+            (reply.clone(), 0)
+        } else if command.contains("XDG_STATE_HOME") {
             // The state paths of the login: home, no runtime or config or state
             // folder of its own, then the uid.
             (format!("{}\0\0\0\0{}\n", state.home, state.uid), 0)

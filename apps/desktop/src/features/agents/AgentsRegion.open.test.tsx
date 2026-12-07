@@ -15,7 +15,7 @@ import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
 import { Root } from "@/app/Root.tsx";
-import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -26,7 +26,7 @@ import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import type { SessionInventoryClient } from "@/ipc/inventory.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
-import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { HOME_PROJECT, HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
 import { AgentsStore } from "./agents-store.ts";
 
@@ -183,6 +183,46 @@ async function allRunning(app: AppShell, panes: number) {
       tab && paneIds(tab.root).map((p) => app.workspace.terminal(p)?.getStatus().kind),
     ).toEqual(Array.from({ length: panes }, () => "running"));
   });
+}
+
+/** The pane of the tab `tabId` that holds a plain agent's session. */
+function plainPane(app: AppShell, tabId: string): PaneId | undefined {
+  const tab = app.workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
+  return (
+    tab &&
+    paneIds(tab.root).find((pane) => app.workspace.terminal(pane)?.spec.kind === "plain-agent")
+  );
+}
+
+/** Waits until the plain agent of `tabId` runs, its pane knowing its key. */
+async function plainAgentRunning(app: AppShell, tabId: string): Promise<PaneId> {
+  let made: PaneId | undefined;
+  await waitFor(() => {
+    made = plainPane(app, tabId);
+    expect(made).toBeDefined();
+    const spec = app.workspace.terminal(made!)?.spec;
+    expect(spec?.kind === "plain-agent" && spec.key !== undefined).toBe(true);
+    expect(app.workspace.terminal(made!)?.getStatus().kind).toBe("running");
+  });
+  return made!;
+}
+
+/**
+ * Clicks the plain agent's row: its own pane takes the focus in its own tab,
+ * and nothing attaches and no second agent starts.
+ */
+async function clickRowOwnPane(app: AppShell, tabId: string): Promise<void> {
+  const attach = vi.spyOn(app, "attachRuntimeSession");
+  const starts = fakeAgents.starts.length;
+  await rowButton(/^pty/).click();
+  await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
+  const pane = plainPane(app, tabId);
+  expect(pane).toBeDefined();
+  expect(app.workspace.activeTab?.focused).toBe(pane);
+  const view = document.querySelector(`[data-pane-id="${pane}"]`);
+  await waitFor(() => expect(view?.contains(document.activeElement)).toBe(true));
+  expect(attach).not.toHaveBeenCalled();
+  expect(fakeAgents.starts.length).toBe(starts);
 }
 
 /**
@@ -444,6 +484,57 @@ describe("opening an Agents row", () => {
     expect(toasts).toContain(
       "Cannot attach work: dev is not connected. Last known status: Unknown",
     );
+  });
+});
+
+describe("opening a plain agent's row", () => {
+  beforeEach(() => fakeAgents.reset());
+
+  it("focuses a running local plain agent's pane while another tab is active", async () => {
+    const { app } = await setup({ agents: fakeAgents });
+    expect(app.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
+    const agentTab = app.workspace.activeTab!.id;
+    await show(app);
+    await plainAgentRunning(app, agentTab);
+    // The person moves to another tab while the agent keeps running.
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    expect(app.workspace.activeTab?.id).not.toBe(agentTab);
+    await clickRowOwnPane(app, agentTab);
+  });
+
+  it("focuses a running saved host's plain agent's pane while another tab is active", async () => {
+    const links = new DrivenLinks();
+    const { app, host } = await setup({ links, agents: fakeAgents });
+    links.emit({ kind: "connected" });
+    expect(
+      app.openPlainAgent({ ...startRequest, hostId: host.id }, "claude-code", host.label).ok,
+    ).toBe(true);
+    const agentTab = app.workspace.activeTab!.id;
+    await show(app);
+    await plainAgentRunning(app, agentTab);
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    expect(app.workspace.activeTab?.id).not.toBe(agentTab);
+    await clickRowOwnPane(app, agentTab);
+  });
+
+  it("focuses the plain agent's own pane when a sibling pane of its tab had the focus", async () => {
+    const { app } = await setup({ agents: fakeAgents });
+    expect(app.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
+    const agentTab = app.workspace.activeTab!.id;
+    await show(app);
+    const pane = await plainAgentRunning(app, agentTab);
+    // A shell beside the agent holds the focus, then another tab.
+    expect(app.workspace.split("row", { kind: "local", project: HOME_PROJECT }).ok).toBe(true);
+    const tab = app.workspace.getSnapshot().tabs.find((entry) => entry.id === agentTab)!;
+    const shellPane = paneIds(tab.root).find((other) => other !== pane)!;
+    expect(shellPane).toBeDefined();
+    app.workspace.focusPane(shellPane);
+    expect(app.workspace.activeTab?.focused).toBe(shellPane);
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    await clickRowOwnPane(app, agentTab);
   });
 });
 

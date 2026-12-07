@@ -46,6 +46,7 @@ fn record(instance_pid: u32, id: &str, name: &str, dir: &str) -> SessionRecord {
 
 fn facts(sessions: Vec<SessionRecord>) -> ScanFacts {
     ScanFacts {
+        agent_candidates: Vec::new(),
         runtimes: vec![RuntimeFact {
             kind: RuntimeKind::Tmux,
             state: RuntimeState::Running,

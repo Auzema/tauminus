@@ -55,6 +55,16 @@ fn named(name: &str) -> String {
 }
 
 #[test]
+fn only_marked_sessions_offer_their_creation_witness_for_agent_discovery() {
+    let facts = ok(&named("agent").replace("S 10", "A 10"));
+    let candidate = &facts.agent_candidates[0];
+    assert_eq!(facts.agent_candidates.len(), 1);
+    assert_eq!(candidate.key, facts.sessions[0].session.key);
+    assert_eq!(candidate.created_seconds, 30);
+    assert!(ok(&named("ordinary")).agent_candidates.is_empty());
+}
+
+#[test]
 fn a_live_empty_server_requires_an_explicit_zero_count_and_pid() {
     let empty = ok(&listing(&["E 0 321"]));
     assert_eq!(empty.sessions.len(), 0);

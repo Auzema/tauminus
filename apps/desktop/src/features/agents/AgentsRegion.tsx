@@ -208,13 +208,15 @@ function linkWord(link: LinkView | undefined): string {
 }
 
 /**
- * Opens a row's session, in order: a live tab for the key; a host that is not
- * connected (nothing attaches, the row stays); a host of This computer with no
- * tab (attach is saved-host only today); else the session in the inventory for
- * its witness (a scan first when missing), a Herdr session keeping its confirm
- * dialog. A second click while one is opening does nothing. A tmux session
- * lands with the agent's own pane focused. The tree's open state never
- * changes and the row is not highlighted; on success the sheet dismisses.
+ * Opens a row's session, in order: a live tab for the key, or the live pane
+ * of a plain agent that carries the key; a host that is not connected
+ * (nothing attaches, the row stays); a host of This computer with no tab
+ * (attach is saved-host only today); else the session in the inventory for
+ * its witness (a scan first when missing), a Herdr session keeping its
+ * confirm dialog. A second click while one is opening does nothing. A tmux
+ * session lands with the agent's own pane focused. The tree's open state
+ * never changes and the row is not highlighted; on success the sheet
+ * dismisses.
  */
 export function useOpenRow(shell: AppShell, dismiss: () => void) {
   const [opening, setOpening] = useState<string | null>(null);
@@ -234,8 +236,14 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
     const hostId = row.key.hostId;
     const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
     // a. A live tab for the key, even when the row is stale: the agent's own
-    // pane takes the focus, not the pane of the tab that had it.
+    // pane takes the focus, not the pane of the tab that had it. A plain
+    // agent has no runtime tab: its live pane carries the key instead, on
+    // This computer as on a saved host.
     if (hostId !== null && shell.showSessionPane(hostId, key, row.pane)) {
+      dismiss();
+      return;
+    }
+    if (shell.showPlainAgentPane(row.key)) {
       dismiss();
       return;
     }

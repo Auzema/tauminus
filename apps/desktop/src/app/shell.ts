@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { filePagerCommand } from "./file-pager.ts";
-import { agentsClient, type AgentsClient, type AgentStartView } from "@/ipc/index.ts";
+import {
+  agentsClient,
+  type AgentKeyView,
+  type AgentsClient,
+  type AgentStartView,
+} from "@/ipc/index.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
@@ -2927,6 +2932,27 @@ export class AppShell {
       }
     });
     return true;
+  }
+
+  /**
+   * Shows the open tab of a plain agent whose pane carries `key` and focuses
+   * that pane, whichever pane of the tab had focus. False when no live pane
+   * carries the key. O(p).
+   */
+  showPlainAgentPane(key: AgentKeyView): boolean {
+    const id = agentKeyId(key);
+    for (const tab of this.workspace.getSnapshot().tabs) {
+      for (const pane of paneIds(tab.root)) {
+        const terminal = this.workspace.terminal(pane);
+        const spec = terminal?.spec;
+        if (spec?.kind !== "plain-agent" || !spec.key || agentKeyId(spec.key) !== id) continue;
+        if (!isLive(terminal?.getStatus().kind)) continue;
+        this.showTab(tab.id);
+        this.workspace.focusPane(pane);
+        return true;
+      }
+    }
+    return false;
   }
 
   showTabFromPalette(tabId: string): void {

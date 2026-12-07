@@ -60,6 +60,7 @@ fn facts() -> HostSessions {
     let mut sessions = HostSessions::default();
     sessions.apply_success(
         ScanFacts {
+            agent_candidates: Vec::new(),
             runtimes: vec![RuntimeFact {
                 kind: RuntimeKind::Tmux,
                 state: RuntimeState::NotRunning,

@@ -433,6 +433,10 @@ impl AgentsState {
     /// never the row's stream and is no evidence of its screen, so its end changes
     /// nothing about the row. The session's panes are shown by streams of their own
     /// after this, and the one whose tag names the key joins the row.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the host link and the facts from one verified session"
+    )]
     pub(crate) async fn restore(
         &self,
         hosts: &crate::hosts::Hosts,
@@ -441,6 +445,7 @@ impl AgentsState {
         marker: Option<&LaunchToken>,
         launches: &[tauminus_app::PaneLaunch],
         cli: Option<AgentCli>,
+        witness: u64,
     ) {
         if !self.verify(key, marker, launches) {
             return;
@@ -449,7 +454,7 @@ impl AgentsState {
         let lost = status
             .as_ref()
             .is_some_and(|status| status.borrow().is_lost());
-        self.adopt(key, marker, launches, cli, lost);
+        self.adopt(key, marker, launches, cli, lost, witness);
         // The host's helper is looked for, which can take as long as the host
         // takes to answer, after the row and its key exist: the terminal that is
         // being attached does not wait for it.
@@ -507,12 +512,13 @@ impl AgentsState {
         launches: &[tauminus_app::PaneLaunch],
         cli: Option<AgentCli>,
         lost: bool,
+        witness: u64,
     ) {
         // A row made while the link is down is stale at once. The host's own loss
         // is the link watcher's to set (it is the one writer of it, so the order of
         // a read here and a pass of the watcher cannot leave a loss behind a link that
         // is up), and its first pass does it from the link as it is.
-        if self.discover(key, marker, launches, cli) && lost {
+        if self.discover(key, marker, launches, cli, witness) && lost {
             self.sessions.mark_stale(key);
         }
     }
@@ -526,12 +532,13 @@ impl AgentsState {
         marker: Option<&LaunchToken>,
         launches: &[tauminus_app::PaneLaunch],
         cli: Option<AgentCli>,
+        witness: u64,
     ) -> bool {
         let Some((token, pane)) = self.discovery_identity(key, marker, launches) else {
             return false;
         };
         self.sessions
-            .restored(key.clone(), token, pane, cli)
+            .restored(key.clone(), token, pane, cli, witness)
             .is_ok()
     }
 
@@ -1365,9 +1372,10 @@ pub(crate) struct AgentRowView {
     /// The tmux pane the agent runs in (`%N` without the `%`), or `null` when
     /// it is not known: the pane a row focuses among its tab's panes.
     pub(crate) pane: Option<u32>,
-    /// The order the session's record was made in: strictly increasing, and
-    /// never changed for a row. The list sorts by it as the oldest start.
-    pub(crate) start_order: u32,
+    /// The session's creation as an order: the creation time over its place
+    /// within that second, never changed for a row. The list sorts by it as
+    /// the oldest start. Exact as a number: below 2^53.
+    pub(crate) start_order: f64,
 }
 
 impl From<&AgentRow> for AgentRowView {
@@ -1378,6 +1386,10 @@ impl From<&AgentRow> for AgentRowView {
             reason = "Unix milliseconds fit JavaScript Date's numeric representation"
         )]
         let changed_ms = state.changed_at().0 as f64;
+        // Creation seconds over a 20-bit place: below 2^53, so the number
+        // holds the order exactly.
+        #[expect(clippy::cast_precision_loss, reason = "the order is below 2^53")]
+        let start_order = row.order as f64;
         Self {
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1415,9 +1427,7 @@ impl From<&AgentRow> for AgentRowView {
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
             pane: row.pane.map(|pane| pane.0),
-            // Past `u32::MAX` records in one run the order stops rising; it
-            // stays a plain JavaScript number.
-            start_order: u32::try_from(row.order).unwrap_or(u32::MAX),
+            start_order,
         }
     }
 }

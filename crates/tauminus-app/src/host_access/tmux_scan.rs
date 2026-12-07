@@ -565,6 +565,36 @@ impl SshHosts {
         )
     }
 
+    /// Rechecks the marked inventory entry on the very connection that listed it.
+    /// A changed identity or an unreadable marker leaves the inventory usable.
+    pub async fn scanned_agent(
+        &self,
+        lease: &super::PreflightLease,
+        identity: &TmuxSessionIdentity,
+    ) -> Option<(LaunchToken, Vec<crate::PaneLaunch>, Option<AgentCli>)> {
+        let HostRef::Saved(host) = &lease.host else {
+            return None;
+        };
+        if lease.host != identity.key.host {
+            return None;
+        }
+        let marks = self
+            .agent_marks(host, &lease.connection, identity)
+            .await
+            .ok()?;
+        let marker = marks.token()?;
+        if crate::preflight::HostBindings::current(self, &lease.host)
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&lease.binding)
+        {
+            return None;
+        }
+        Some((marker, marks.bound_panes(&identity.key), marks.session_cli))
+    }
+
     /// Runs `action` on the session in one tmux invocation that carries the
     /// server's and the session's identity, so the server that executes it
     /// evaluates them: a restart between the check and this call leaves a
@@ -1977,6 +2007,23 @@ pub(crate) struct AgentMarks {
 }
 
 impl AgentMarks {
+    pub(crate) fn token(&self) -> Option<LaunchToken> {
+        LaunchToken::parse(self.session_key.as_deref()?).ok()
+    }
+
+    pub(crate) fn bound_panes(&self, server: &SessionKey) -> Vec<crate::PaneLaunch> {
+        self.launches
+            .iter()
+            .filter_map(|(token, pane)| {
+                Some(crate::PaneLaunch {
+                    server: server.clone(),
+                    agent: LaunchToken::parse(token).ok()?,
+                    pane: *pane,
+                })
+            })
+            .collect()
+    }
+
     /// The session is an agent's when its marker is there or any pane's tag
     /// is. A pane that carries a tag is refused a password wherever it sits,
     /// and one terminal (tmux's own client) shows every pane of the session, so

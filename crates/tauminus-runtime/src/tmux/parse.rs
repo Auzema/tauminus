@@ -96,6 +96,7 @@ pub(super) fn parse(
                 kind: Kind::Absent, ..
             }),
         ) if scan.records.is_empty() => Ok(ScanFacts {
+            agent_candidates: Vec::new(),
             runtimes: vec![RuntimeFact {
                 kind: RuntimeKind::Tmux,
                 state: RuntimeState::Absent,
@@ -113,7 +114,11 @@ pub(super) fn parse(
                 ..
             }),
         ) if scan.records.is_empty() => Ok(ScanFacts {
-            runtimes: vec![runtime(RuntimeState::NotRunning, scan.session_rows_well_formed)],
+            agent_candidates: Vec::new(),
+            runtimes: vec![runtime(
+                RuntimeState::NotRunning,
+                scan.session_rows_well_formed,
+            )],
             sessions: Vec::new(),
             skipped: scan.skipped,
         }),
@@ -167,7 +172,7 @@ fn sort_lines(stdout: &[u8]) -> Result<Scan<'_>, Reason> {
         } else {
             let tag = line.as_bytes()[0];
             let fits = match section {
-                0 => matches!(tag, b'S' | b'D' | b'E'),
+                0 => matches!(tag, b'S' | b'A' | b'D' | b'E'),
                 1 => tag == b'W',
                 _ => matches!(tag, b'P' | b'Q'),
             };
@@ -188,7 +193,7 @@ fn sort_lines(stdout: &[u8]) -> Result<Scan<'_>, Reason> {
     // Even a complete session row is only a prefix without them.
     if section != 2
         && matches!(scan.trailer, Some(Trailer { kind: Kind::Ok, .. }))
-        && scan.records.iter().any(|r| r.tag == b'S')
+        && scan.records.iter().any(|r| matches!(r.tag, b'S' | b'A'))
     {
         return Err(Reason::BadOutput);
     }
@@ -281,6 +286,7 @@ struct Win<'a> {
 }
 
 struct Sess<'a> {
+    marked: bool,
     id: &'a str,
     /// `#{session_windows}`: how many windows tmux says the session has.
     declared: u32,
@@ -316,6 +322,7 @@ fn listing(
             return Err(Reason::BadOutput);
         }
         return Ok(ScanFacts {
+            agent_candidates: Vec::new(),
             runtimes: vec![runtime(RuntimeState::Running, true)],
             sessions: Vec::new(),
             skipped,
@@ -333,6 +340,7 @@ fn listing(
     }
     // Sessions by id, so the result does not depend on the order of lines.
     sessions.sort_by_key(|s| number::<u64>(&s.id[1..]).unwrap_or(u64::MAX));
+    let mut agent_candidates = Vec::new();
     let records = sessions
         .into_iter()
         .map(|s| {
@@ -341,10 +349,17 @@ fn listing(
                 instance.clone(),
                 RuntimeId::parse(s.id).map_err(|_| Reason::BadOutput)?,
             );
+            if s.marked {
+                agent_candidates.push(tauminus_app::host_links::TmuxSessionIdentity {
+                    key: key.clone(),
+                    created_seconds: s.witness,
+                });
+            }
             Ok(record(key, family, s))
         })
         .collect::<Result<Vec<_>, Reason>>()?;
     Ok(ScanFacts {
+        agent_candidates,
         runtimes: vec![runtime(RuntimeState::Running, session_list_complete)],
         sessions: records,
         skipped,
@@ -360,7 +375,7 @@ fn read_sessions<'a>(
     let mut instance: Option<RuntimeInstance> = None;
     let mut sessions: Vec<Sess<'a>> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
-    for record in scan.records.iter().filter(|r| r.tag == b'S') {
+    for record in scan.records.iter().filter(|r| matches!(r.tag, b'S' | b'A')) {
         let parts: Vec<&str> = record.text.splitn(7, ' ').collect();
         let parsed = (|| {
             let [pid, start, id, created, windows, attached, name] = parts[..] else {
@@ -389,6 +404,7 @@ fn read_sessions<'a>(
         instance = Some(this);
         let name = shown_name(name);
         sessions.push(Sess {
+            marked: record.tag == b'A',
             id,
             declared,
             name: if name.is_empty() { id.to_owned() } else { name },

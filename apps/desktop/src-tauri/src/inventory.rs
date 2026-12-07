@@ -416,6 +416,9 @@ pub(crate) async fn inventory_herdr_spaces(
 #[specta::specta]
 pub(crate) async fn inventory_scan(
     state: State<'_, InventoryState>,
+    agents: State<'_, crate::agents::AgentsState>,
+    hosts: State<'_, crate::hosts::Hosts>,
+    links: State<'_, Arc<crate::host_links::SavedLinks>>,
     host_id: String,
 ) -> Result<SessionInventoryView, CommandError> {
     let (inventory, access) = state.ready()?;
@@ -425,7 +428,7 @@ pub(crate) async fn inventory_scan(
     let flight = inventory.begin(&host).map_err(error)?;
     let outcome = match access.preflight_lease(&host).await {
         Ok(lease) => {
-            flight
+            let outcome = flight
                 .scan(
                     ScanLease {
                         exec: &lease,
@@ -436,6 +439,23 @@ pub(crate) async fn inventory_scan(
                     now(),
                 )
                 .await
+                .map_err(error)?;
+            for candidate in &outcome.agent_candidates {
+                if let Some((marker, panes, cli)) = access.scanned_agent(&lease, candidate).await {
+                    agents
+                        .restore(
+                            &hosts,
+                            &links,
+                            &candidate.key,
+                            Some(&marker),
+                            &panes,
+                            cli,
+                            candidate.created_seconds,
+                        )
+                        .await;
+                }
+            }
+            Ok(outcome)
         }
         Err(failure) => {
             // The binding of the login this very attempt resolved; none when it did not.

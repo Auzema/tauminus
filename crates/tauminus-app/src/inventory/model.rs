@@ -212,6 +212,8 @@ pub struct SessionRecord {
 /// What one scan produced.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ScanFacts {
+    /// Marked tmux sessions to verify on the scan's lease. Never cached.
+    pub agent_candidates: Vec<crate::host_links::TmuxSessionIdentity>,
     pub runtimes: Vec<RuntimeFact>,
     pub sessions: Vec<SessionRecord>,
     /// Lines or fields the parser could not read and left out.

@@ -75,6 +75,7 @@ impl AgentRuntime for FakeRuntime {
                 ),
                 pane: (!self.no_pane.load(Ordering::Relaxed))
                     .then_some(launch_pane(u32::from(n) * 10)),
+                witness: 0,
             })
         })
     }
@@ -119,6 +120,59 @@ impl AgentRuntime for FakeRuntime {
 
     fn host_removed(&self, host: &HostRef) {
         self.removed.lock().unwrap().push(host.clone());
+    }
+}
+
+/// A runtime whose starts answer only when the test releases them: each ask
+/// hands its reply channel to the test, in the order the starts were asked.
+struct HeldRuntime {
+    asks: tokio::sync::Mutex<
+        mpsc::UnboundedSender<tokio::sync::oneshot::Sender<crate::ports::AgentStarted>>,
+    >,
+}
+
+impl AgentRuntime for HeldRuntime {
+    fn start<'a>(
+        &'a self,
+        _start: &'a AgentStart,
+    ) -> BoxFuture<'a, Result<crate::ports::AgentStarted, AgentRuntimeError>> {
+        Box::pin(async move {
+            let (reply, got) = tokio::sync::oneshot::channel();
+            self.asks
+                .lock()
+                .await
+                .send(reply)
+                .map_err(|_| AgentRuntimeError::Failed("the test is gone".into()))?;
+            got.await
+                .map_err(|_| AgentRuntimeError::Failed("the test never answered".into()))
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _key: &'a SessionKey,
+        _cli: Option<AgentCli>,
+        _pane: Option<LaunchPane>,
+        _launch: Option<&'a LaunchToken>,
+    ) -> BoxFuture<'a, Result<(), AgentRuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn reconcile_one<'a>(
+        &'a self,
+        _host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, AgentRuntimeError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn host_removed(&self, _host: &HostRef) {}
+
+    fn locate_pane<'a>(
+        &'a self,
+        _key: &'a SessionKey,
+        _launch: Option<&'a LaunchToken>,
+    ) -> BoxFuture<'a, Result<Option<LaunchPane>, AgentRuntimeError>> {
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -298,6 +352,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
                 agent: token(50),
                 conversation: None,
                 pane: Some(launch_pane(5)),
+                witness: 0,
             },
         });
     let started = world.agents.start(request(&web)).await.unwrap();
@@ -1273,6 +1328,7 @@ fn a_result_seen_on_one_device_stays_unseen_on_another() {
                 token(1),
                 launch_pane(3),
                 Some(AgentCli::ClaudeCode),
+                0,
             )
             .unwrap();
         device
@@ -1350,7 +1406,7 @@ async fn a_start_that_fills_a_found_row_keeps_its_order() {
     let found = key_on(&web, 1);
     world
         .agents
-        .restored(found.clone(), token(1), launch_pane(3), None)
+        .restored(found.clone(), token(1), launch_pane(3), None, 0)
         .unwrap();
     let before = row(&world.agents, &found);
     assert_eq!(
@@ -1372,6 +1428,113 @@ async fn a_start_that_fills_a_found_row_keeps_its_order() {
     assert_eq!(after.order, before.order);
     assert_eq!(after.pane, before.pane);
     assert_eq!(world.agents.rows().len(), 1);
+}
+
+/// Two sessions created in the same second, whose starts complete in the
+/// reverse of the order they were asked: the record made last is the older
+/// session, and the list still sorts it first. The tmux session number gives
+/// each its place, so the order follows creation, not insertion.
+#[tokio::test]
+async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
+    let (asks, mut asked) = mpsc::unbounded_channel();
+    let runtime = Arc::new(HeldRuntime {
+        asks: tokio::sync::Mutex::new(asks),
+    });
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let agents = Arc::new(AgentSessions::new(
+        runtime as Arc<dyn AgentRuntime>,
+        sessions,
+        || HostTime(7),
+    ));
+    let web = host("web");
+    let second = 1_800_000_000u64;
+
+    let first = tokio::spawn({
+        let agents = Arc::clone(&agents);
+        let web = web.clone();
+        async move { agents.start(request(&web)).await }
+    });
+    let reply_older = asked.recv().await.expect("the first start asks");
+    let second_start = tokio::spawn({
+        let agents = Arc::clone(&agents);
+        let web = web.clone();
+        async move { agents.start(request(&web)).await }
+    });
+    let reply_younger = asked.recv().await.expect("the second start asks");
+
+    // The start asked first is the older session (`$1`); it completes after
+    // the one asked after it (`$2`), so its record is made last. Both
+    // sessions were created in the same second.
+    reply_younger
+        .send(crate::ports::AgentStarted {
+            key: key_on(&web, 2),
+            agent: token(2),
+            conversation: None,
+            pane: Some(launch_pane(20)),
+            witness: second,
+        })
+        .expect("the second start waits for its answer");
+    let younger = second_start.await.unwrap().unwrap();
+    reply_older
+        .send(crate::ports::AgentStarted {
+            key: key_on(&web, 1),
+            agent: token(1),
+            conversation: None,
+            pane: Some(launch_pane(10)),
+            witness: second,
+        })
+        .expect("the first start waits for its answer");
+
+    let older = first.await.unwrap().unwrap();
+    assert_eq!(older, key_on(&web, 1));
+    assert_eq!(younger, key_on(&web, 2));
+    let older_order = row(&agents, &older).order;
+    let younger_order = row(&agents, &younger).order;
+    assert_eq!(
+        older_order >> 20,
+        younger_order >> 20,
+        "both created in the same second"
+    );
+    assert!(
+        older_order < younger_order,
+        "the record made last is the older session: {older_order} vs {younger_order}"
+    );
+}
+
+/// Two sessions discovered in the same second, newest first, sort by the tmux
+/// session number the server gave them: the row made first is not the oldest
+/// start.
+#[test]
+fn two_sessions_discovered_in_one_second_sort_by_their_session_number() {
+    let world = world();
+    let web = host("web");
+    let second = 1_800_000_000u64;
+    let newer = key_on(&web, 2);
+    let older = key_on(&web, 1);
+    world
+        .agents
+        .restored(newer.clone(), token(2), launch_pane(20), None, second)
+        .unwrap();
+    world
+        .agents
+        .restored(older.clone(), token(1), launch_pane(10), None, second)
+        .unwrap();
+
+    let newer_order = row(&world.agents, &newer).order;
+    let older_order = row(&world.agents, &older).order;
+    assert_eq!(
+        older_order >> 20,
+        newer_order >> 20,
+        "both created in the same second"
+    );
+    assert!(
+        older_order < newer_order,
+        "the session found second is the older one: {older_order} vs {newer_order}"
+    );
+    let mut rows = world.agents.rows();
+    rows.sort_by_key(|row| row.order);
+    let sorted: Vec<SessionKey> = rows.into_iter().map(|row| row.key).collect();
+    assert_eq!(sorted, vec![older, newer]);
 }
 
 #[tokio::test]
@@ -1565,6 +1728,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
                 agent: token(n),
                 conversation: None,
                 pane: None,
+                witness: 0,
             })
         })
     }
@@ -3031,13 +3195,13 @@ mod restore_and_link {
         let (first, second) = (key_on(&web, 1), key_on(&web, 2));
         world
             .agents
-            .restored(first.clone(), token(1), launch_pane(10), None)
+            .restored(first.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         world.agents.mark_stale(&first);
         assert!(row(&world.agents, &first).state.is_stale());
         world
             .agents
-            .restored(second.clone(), token(2), launch_pane(20), None)
+            .restored(second.clone(), token(2), launch_pane(20), None, 0)
             .unwrap();
         assert!(
             !row(&world.agents, &second).state.is_stale(),
@@ -3061,7 +3225,7 @@ mod restore_and_link {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         world.agents.link_lost(&web);
         assert!(row(&world.agents, &key).state.is_stale());
@@ -3149,7 +3313,7 @@ mod retained_then_live {
         }
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         for item in after_row {
             world.agents.journal(&web, item);
@@ -3330,7 +3494,7 @@ mod follower_identity {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         // The only follower: what it delivers is applied.
         let (old_tx, old_rx) = mpsc::channel(16);
@@ -3397,7 +3561,7 @@ mod follower_identity {
         let key = key_on(&web, 2);
         world
             .agents
-            .restored(key.clone(), token(2), launch_pane(20), None)
+            .restored(key.clone(), token(2), launch_pane(20), None, 0)
             .unwrap();
         let shown = row(&world.agents, &key);
         assert_eq!(shown.state.activity(), Activity::Unknown);
@@ -3413,7 +3577,7 @@ mod follower_identity {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         let (old_tx, old_rx) = mpsc::channel(16);
         let old = world.agents.follow_journal(web.clone(), old_rx);
@@ -3480,7 +3644,7 @@ mod follower_identity {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         let (old_link, old_status) = watch::channel(LinkStatus::Idle);
         let old = world.agents.watch_link(id.clone(), old_status);
@@ -3540,7 +3704,7 @@ mod follower_identity {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         let watcher = world.agents.watch_link(id, status);
         until(&world.agents, &key, |row| row.state.is_stale()).await;
@@ -3595,7 +3759,7 @@ mod follower_identity {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         let (tx, rx) = mpsc::channel(16);
         let follower = world.agents.follow_journal(web.clone(), rx);
@@ -3609,7 +3773,7 @@ mod follower_identity {
         let again = key_on(&web, 2);
         world
             .agents
-            .restored(again.clone(), token(2), launch_pane(20), None)
+            .restored(again.clone(), token(2), launch_pane(20), None, 0)
             .unwrap();
         assert!(!row(&world.agents, &again).tracking.hooks);
         drop(tx);
@@ -3624,7 +3788,7 @@ mod follower_identity {
         let key = key_on(&web, 1);
         world
             .agents
-            .restored(key.clone(), token(1), launch_pane(10), None)
+            .restored(key.clone(), token(1), launch_pane(10), None, 0)
             .unwrap();
         let (_tx, rx) = mpsc::channel(16);
         let never = world.agents.follow_journal(web.clone(), rx);
@@ -3636,7 +3800,7 @@ mod follower_identity {
         let other = key_on(&web, 2);
         world
             .agents
-            .restored(other.clone(), token(2), launch_pane(20), None)
+            .restored(other.clone(), token(2), launch_pane(20), None, 0)
             .unwrap();
         let (_old_tx, old_rx) = mpsc::channel(16);
         let old = world.agents.follow_journal(web.clone(), old_rx);

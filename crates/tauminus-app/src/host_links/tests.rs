@@ -1712,6 +1712,7 @@ impl crate::ports::AgentRuntime for Sessions {
                 ),
                 conversation: None,
                 pane: None,
+                witness: 0,
             })
         })
     }
