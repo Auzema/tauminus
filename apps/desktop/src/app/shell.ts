@@ -1737,6 +1737,7 @@ export class AppShell {
     }
     let declined = false;
     let confirmedHost: string | undefined;
+    let confirmedPrompt: object | undefined;
     const guard = target.host ? this.hosts.guardFor(target.host) : undefined;
     const unknownLine = () => !paste && guard?.prod() && controller.snippetLineUnknown;
     const clearLine = "Clear the current input with Ctrl+C before running a production snippet";
@@ -1746,6 +1747,7 @@ export class AppShell {
     }
     const confirm = async (request: GuardRequest) => {
       if (!live()) return false;
+      confirmedPrompt = controller.snippetPrompt;
       const accepted = await ask(request);
       declined = !accepted;
       if (accepted && request.typed) confirmedHost = request.host;
@@ -1770,6 +1772,8 @@ export class AppShell {
       observe,
       () => {
         if (unknownLine()) return clearLine;
+        if (!paste && guard?.prod() && confirmedPrompt !== controller.snippetPrompt)
+          return "The shell prompt changed. Run the snippet again to confirm.";
         return !paste && guard?.prod() && confirmedHost !== guard.name()
           ? "Production confirmation required"
           : undefined;

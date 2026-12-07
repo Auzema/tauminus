@@ -639,6 +639,220 @@ it("a clean production run asks for its host name, and declining writes no bytes
   expect(chunks).toEqual(["pwd\r"]);
 });
 
+const osc633 = (mark: string) => "\x1b]633;" + mark + "\x07";
+
+it.each([false, true])(
+  "uses only the replacement connection's prompt after retry (marked replacement: %s)",
+  async (marked) => {
+    const hosts = fakeHosts();
+    const {
+      hosts: [host],
+    } = await hosts.saveHost({
+      label: "db-prod",
+      address: "retry.test",
+      protocol: "telnet",
+      tags: ["prod"],
+    });
+    const writes: string[] = [];
+    let connection: Parameters<SessionClient["open"]>[2];
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    const prompt = osc633("A") + "$ " + osc633("B");
+    let finishOpen!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      finishOpen = resolve;
+    });
+    const shell = make(
+      () => allowed,
+      hosts,
+      fakeSnippets(() => []),
+      {
+        async open(spec, size, events) {
+          const retry = Boolean(connection);
+          connection = events;
+          const stream = await fakeSessions.open(spec, size, { ...events, onOutput: () => {} });
+          stream.writeAutomatic = async (text) => {
+            writes.push(text);
+            return allowed;
+          };
+          if (retry) {
+            events.onOutput(bytes("\r\nready" + (marked ? prompt : "$ ")));
+            await ready;
+          }
+          return stream;
+        },
+      },
+    );
+    await shell.hosts.load();
+    const spec = specFor(host!);
+    if (typeof spec === "string") throw Error(spec);
+    shell.workspace.newTab(HOME_TERMINAL, spec);
+    const [pane] = await mount(shell);
+    // Queue both protocols on the old connection. xterm will parse them
+    // after retry, while the replacement's open reply is still pending.
+    connection!.onOutput(bytes(prompt + "\x1b]133;A\x07$ \x1b]133;B\x07"));
+    connection!.onExit(null, true);
+    pane!.retry();
+    const buffer = pane!.terminal.buffer.active;
+    const line = () => buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true);
+    await vi.waitFor(() => expect(line()).toContain("ready$"));
+    expect(pane!.snippetPrompt).toBeUndefined();
+    finishOpen();
+    await vi.waitFor(() => expect(pane!.status.kind).toBe("running"));
+    const confirm = vi.fn<Parameters<AppShell["sendSnippet"]>[3]>(async () => true);
+    const report = vi.fn<Parameters<AppShell["sendSnippet"]>[4]>();
+    const run = (text: string) =>
+      shell.sendSnippet(shell.snippetTargets()[0]!, text, false, confirm, report, () => true);
+    await run("pwd\r");
+    connection!.onOutput(bytes(osc633("C") + osc633("D;0") + "\r\nnext" + prompt));
+    await vi.waitFor(() => expect(line()).toContain("next$"));
+    await run("date\r");
+    if (marked) {
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenLastCalledWith(
+        expect.objectContaining({ host: "db-prod", typed: true, text: "date\n" }),
+      );
+      expect(writes).toEqual(["pwd\r", "date\r"]);
+    } else {
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "skipped" }));
+      expect(writes).toEqual(["pwd\r"]);
+    }
+  },
+);
+
+it.each([
+  ["Bash", "", true],
+  ["zsh", osc633("D"), true],
+  ["Bash", "", false],
+  ["zsh", osc633("D"), false],
+] as const)(
+  "requires completion at the original prompt after a nested %s shell (startup %j, marked origin %s)",
+  async (_shell, startupMark, markedOrigin) => {
+    const hosts = fakeHosts();
+    const {
+      hosts: [host],
+    } = await hosts.saveHost({
+      label: "db-prod",
+      address: "reconnect.test",
+      tags: ["prod"],
+    });
+    const writes: string[] = [];
+    let replyBeforeAck: (() => Promise<void>) | undefined;
+    const shell = make(
+      () => allowed,
+      hosts,
+      fakeSnippets(() => []),
+      {
+        async open(spec, size, events) {
+          const stream = await fakeSessions.open(spec, size, events);
+          if (markedOrigin) {
+            // SSH can deliver and parse its first prompt before open resolves.
+            const tab = shell.workspace.activeTab!;
+            const terminal = shell.workspace.terminal(paneIds(tab.root)[0]!)!.terminal;
+            await new Promise<void>((resolve) => {
+              const parsed = terminal.onWriteParsed(() => {
+                parsed.dispose();
+                resolve();
+              });
+              events.onOutput(new TextEncoder().encode("\r\n" + osc633("A") + "$ " + osc633("B")));
+            });
+          }
+          stream.writeAutomatic = async (data) => {
+            writes.push(data);
+            await replyBeforeAck?.();
+            return allowed;
+          };
+          return stream;
+        },
+      },
+    );
+    await shell.hosts.load();
+    const spec = specFor(host!);
+    if (typeof spec === "string") throw Error(spec);
+    shell.workspace.newTab(HOME_TERMINAL, spec);
+    const [pane] = await mount(shell);
+    const target = shell.snippetTargets()[0]!;
+    const show = (text: string) => new Promise<void>((done) => pane!.terminal.write(text, done));
+    const confirm = vi.fn<Parameters<AppShell["sendSnippet"]>[3]>(async () => true);
+    const report = vi.fn<Parameters<AppShell["sendSnippet"]>[4]>();
+    const run = (cmd: string) =>
+      shell.sendSnippet(target, cmd + "\r", false, confirm, report, () => true);
+    const refused = async () => {
+      await run("hostname");
+      expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "skipped" }));
+      expect(writes).toEqual(["pwd\r"]);
+    };
+    const primary = osc633("C") + osc633("D;0") + "\r\n" + osc633("A") + "$ " + osc633("B");
+    if (!markedOrigin) {
+      await show("\r\n$ ");
+      replyBeforeAck = () => show(startupMark + "\r\n" + osc633("A") + "$ " + osc633("B"));
+      await run("pwd");
+      replyBeforeAck = undefined;
+      await refused();
+      await show(primary);
+      await refused();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      return;
+    }
+    replyBeforeAck = () => show(primary);
+    await run("pwd");
+    replyBeforeAck = undefined;
+    expect(pane!.snippetLineUnknown).toBe(false);
+    confirm.mockImplementationOnce(async () => {
+      await show(primary);
+      return true;
+    });
+    await refused();
+    await show("pwd\r\n" + osc633("C") + "/srv\r\n$ ");
+    await refused();
+    await show(osc633("F") + "> " + osc633("G"));
+    await refused();
+    await show(osc633("C") + osc633("D;0"));
+    await refused();
+    await show("\r\n" + osc633("A") + "$ " + osc633("B") + "pending");
+    await refused();
+    await show("\x1b[7D\x1b[K");
+    expect(pane!.snippetLineUnknown).toBe(false);
+    // While confirmation is open the shell moves off the empty primary prompt.
+    confirm.mockImplementationOnce(async () => {
+      await show("\r\n" + osc633("F") + "> " + osc633("G"));
+      return true;
+    });
+    await refused();
+    expect(confirm).toHaveBeenCalledTimes(3);
+    await show(primary);
+    await run("hostname");
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ typed: true, host: "db-prod", text: "hostname\n" }),
+    );
+    expect(confirm).toHaveBeenCalledTimes(4);
+    expect(writes).toEqual(["pwd\r", "hostname\r"]);
+    // A nested shell can finish its own commands. Its later primary prompt
+    // cannot identify the shell against which the user confirmed this run.
+    await show(osc633("C") + "\x1b]133;C\x07");
+    // A foreground program can ask for input before the next shell starts.
+    pane!.type("yes");
+    pane!.type("\r");
+    await show(startupMark + "\r\n" + osc633("A") + "$ " + osc633("B"));
+    await run("date");
+    await show(primary);
+    await run("date");
+    expect(confirm).toHaveBeenCalledTimes(4);
+    expect(writes).toEqual(["pwd\r", "hostname\r"]);
+
+    pane!.interrupt();
+    await show("\r\n" + osc633("A") + "$ " + osc633("B"));
+    await run("date");
+    await show(primary);
+    expect(pane!.snippetLineUnknown).toBe(false);
+    // Keep the key echo off screen while trying a recovered production run.
+    pane!.type("x");
+    await run("whoami");
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "skipped" }));
+    expect(writes).toEqual(["pwd\r", "hostname\r", "date\r"]);
+  },
+);
+
 it("pastes printable text with no Enter and rejects multiline or control bytes at the send boundary", async () => {
   const chunks: string[] = [];
   const shell = make(
