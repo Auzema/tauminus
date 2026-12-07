@@ -77,6 +77,8 @@ pub enum HostsError {
     Forward(#[from] ForwardError),
     #[error("at most {MAX_STARTUP} startup snippets per host, each once")]
     Startup,
+    #[error("The host's highlight sets changed. Check the current list and try again.")]
+    HighlightSetsChanged,
     #[error("at most {MAX_LEVEL_SETS} highlight sets per host or group, each once")]
     Triggers,
     #[error("the guard policy of host {0} has used every revision")]
@@ -699,6 +701,25 @@ impl Inventory {
         }
         check_startup(&startup)?;
         host.startup = startup;
+        Ok(())
+    }
+
+    /// Changes only the ordered highlight assignments shown to the editor.
+    pub fn set_highlight_sets(
+        &mut self,
+        id: &HostId,
+        expected: &[TriggerSetId],
+        sets: Vec<TriggerSetId>,
+    ) -> Result<(), HostsError> {
+        check_triggers(&sets)?;
+        let host = self
+            .hosts
+            .get_mut(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        if host.settings.triggers != expected {
+            return Err(HostsError::HighlightSetsChanged);
+        }
+        host.settings.triggers = sets;
         Ok(())
     }
 

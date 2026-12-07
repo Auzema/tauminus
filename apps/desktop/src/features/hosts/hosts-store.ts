@@ -227,6 +227,14 @@ export class HostsStore {
     await this.#write(() => this.#client.editForward(id, edit));
   }
 
+  async setHighlightSets(
+    id: string,
+    expected: readonly string[],
+    sets: readonly string[],
+  ): Promise<void> {
+    await this.#write(() => this.#client.setHighlightSets(id, [...expected], [...sets]));
+  }
+
   async setStartupSnippet(id: string, snippet: string, enabled: boolean): Promise<void> {
     await this.#write(() => this.#client.setStartupSnippet(id, snippet, enabled));
   }

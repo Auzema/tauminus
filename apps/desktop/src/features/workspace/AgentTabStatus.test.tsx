@@ -83,6 +83,14 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
     const more = page.getByRole("tablist").getByRole("button", { name: /^More actions/ });
     const cancel = page.getByRole("menuitem", { name: "Cancel agent task" });
     await more.click();
+    await expect.element(cancel).not.toHaveAttribute("aria-disabled", "true");
+    fakeAgents.report(key, { activity: "idle", inputKind: null, result: "failed" });
+    await checkMarks("Failed");
+    await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel.element().textContent).toContain("Nothing to cancel: Failed");
+    fakeAgents.report(key, { activity: "needsInput", inputKind: "permission", result: null });
+    await checkMarks("Needs input: permission");
+    await expect.element(cancel).not.toHaveAttribute("aria-disabled", "true");
     await cancel.click();
     expect(fakeAgents.cancels).toEqual([key]);
     expect(count()).toBe(1);

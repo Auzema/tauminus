@@ -20,6 +20,7 @@
 
 import { SessionCommandError } from "@/ipc/index.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
+import type { ConversationSpec } from "@/ipc/workspaces.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { shownWindows, windowLayout } from "@/features/workspace/runtime-layout.ts";
@@ -81,6 +82,8 @@ interface Record {
   readonly label: string;
   key: SessionKeyView;
   witness: number;
+  /** The agent of this witnessed session, retained while only another window is shown. */
+  conversation?: ConversationSpec | undefined;
   /** The pane that opened the session. */
   primary: PaneId;
   control: number | undefined;
@@ -431,6 +434,7 @@ export class RuntimeTabs {
       label: spec.label,
       key: spec.key,
       witness: spec.witness,
+      conversation: spec.conversation,
       primary: paneId,
       control: undefined,
       path: undefined,
@@ -443,6 +447,31 @@ export class RuntimeTabs {
       ...(spec.detached === true ? { detached: true } : {}),
     });
     this.#publish();
+  }
+
+  /** A pane moved from another session keeps its own agent identity in the Agents list. */
+  rememberConversation(pane: PaneId, key: SessionKeyView, conversation: ConversationSpec): void {
+    const record = this.#recordOf(pane);
+    const spec = this.#host.workspace.terminal(pane)?.spec;
+    if (
+      !record ||
+      spec?.kind !== "runtime" ||
+      record.hostId !== conversation.hostId ||
+      record.key.instance !== key.instance ||
+      record.key.runtimeId !== key.runtimeId ||
+      spec.hostId !== record.hostId ||
+      spec.key.instance !== key.instance ||
+      spec.key.runtimeId !== key.runtimeId ||
+      spec.witness !== record.witness
+    )
+      return;
+    if (record.conversation?.cli === conversation.cli && record.conversation.id === conversation.id)
+      return;
+    record.conversation = conversation;
+    // The workspace coalesces windows into one saved session. Any visible window may be first.
+    for (const shown of new Set([record.primary, ...record.shown.values()])) {
+      this.#host.workspace.terminal(shown)?.rememberConversation(conversation);
+    }
   }
 
   /** Whether the person detached the session this pane belongs to. O(K). */
@@ -529,6 +558,7 @@ export class RuntimeTabs {
     record.shown = new Map();
     for (const pane of stale) this.#host.workspace.closePane(pane);
     record.reattaching = undefined;
+    if (record.witness !== info.witness) record.conversation = undefined;
     record.key = info.key;
     record.witness = info.witness;
     record.primary = paneId;
@@ -651,6 +681,7 @@ export class RuntimeTabs {
       label: record.label,
       key: record.key,
       witness: record.witness,
+      ...(record.conversation ? { conversation: record.conversation } : {}),
       ...(record.control === undefined ? {} : { control: record.control }),
       window: window.window,
       pane: window.pane,
@@ -816,7 +847,6 @@ export class RuntimeTabs {
     for (const [window, pane] of record.shown) if (pane === paneId) record.shown.delete(window);
     this.#adopting = record;
     let fresh: PaneId | undefined;
-    const old = workspace.terminal(paneId)?.spec;
     try {
       fresh = workspace.replacePane(
         paneId,
@@ -826,9 +856,7 @@ export class RuntimeTabs {
           label: record.label,
           key: record.key,
           witness: record.witness,
-          ...(old?.kind === "runtime" && old.conversation
-            ? { conversation: old.conversation }
-            : {}),
+          ...(record.conversation ? { conversation: record.conversation } : {}),
         },
         (terminal) => settled(terminal),
       );

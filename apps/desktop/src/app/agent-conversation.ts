@@ -70,7 +70,10 @@ export function rememberPaneConversation(
     terminal.agentReady = true;
   }
   if (row?.cli && row.conversation) {
-    terminal.rememberConversation({ cli: row.cli, id: row.conversation, hostId: row.key.hostId });
+    const conversation = { cli: row.cli, id: row.conversation, hostId: row.key.hostId };
+    if (terminal.spec.kind === "runtime")
+      shell.runtimeTabs.rememberConversation(pane, row.key, conversation);
+    else terminal.rememberConversation(conversation);
   }
 }
 

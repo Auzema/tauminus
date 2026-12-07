@@ -3,6 +3,7 @@
 
 import { createPortal } from "react-dom";
 import {
+  Activity,
   type CSSProperties,
   type ReactNode,
   createContext,
@@ -67,6 +68,9 @@ export interface FrameProps {
   /** The Inspector's content. Absent until the Inspector exists; its toggle then says why it is off. */
   inspector?: ReactNode;
   inspectorReason?: string;
+  /** Temporarily covers the project Inspector, preserving its controls and drafts. */
+  inspectorOverlay?: ReactNode;
+  onCloseInspectorOverlay?: () => void;
   /** The docked Inspector's width, saved per device. The window may show it narrower. */
   inspectorWidth?: number;
   /** The user moved the Inspector's edge, by drag or key. */
@@ -117,6 +121,8 @@ export function Frame({
   rail,
   inspector,
   inspectorReason,
+  inspectorOverlay,
+  onCloseInspectorOverlay,
   inspectorWidth = INSPECTOR_WIDTH,
   onInspectorWidthChange,
   onInspectorVisibilityChange,
@@ -178,14 +184,16 @@ export function Frame({
     onModeChange?.(mode);
   }, [mode, onModeChange]);
   const [inspectorSheet, setInspectorSheet] = useState(false);
+  const overlayOpen = inspectorOverlay !== undefined;
+  const hasInspector = inspector !== undefined || overlayOpen;
   // A sheet that no longer applies is closed, so growing the window never
   // leaves a scrim behind or brings the sheet back later.
   const navSheetOpen = navSheet && mode === "narrow" && !cover;
-  const inspectorSheetOpen = inspectorSheet && mode !== "wide";
+  const inspectorSheetOpen = (inspectorSheet || overlayOpen) && mode !== "wide";
   // The Inspector docks in wide, which ends its sheet for good: shrinking
   // again must not bring the modal back without a click.
   if (mode === "wide" && inspectorSheet) setInspectorSheet(false);
-  const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
+  const inspectorDocked = mode === "wide" && (inspectorOpen || overlayOpen) && hasInspector;
   // A drag shows its sidebar live and saves it once, on release.
   const [drag, setDrag] = useState<SidebarLayout>();
   // A narrow window takes the edge away mid-drag, with no release to end
@@ -225,8 +233,9 @@ export function Frame({
   }, [onDismiss, onNavSheetChange]);
   const closeInspectorSheet = useCallback(() => {
     setInspectorSheet(false);
+    if (overlayOpen) onCloseInspectorOverlay?.();
     onDismiss?.();
-  }, [onDismiss]);
+  }, [overlayOpen, onCloseInspectorOverlay, onDismiss]);
 
   const navShown = mode === "narrow" ? navSheetOpen : navDocked;
   const toggleLabel =
@@ -237,8 +246,7 @@ export function Frame({
       : navDocked
         ? "Collapse sidebar"
         : "Expand sidebar";
-  const inspectorShown =
-    width > 0 && inspector !== undefined && (mode === "wide" ? inspectorOpen : inspectorSheetOpen);
+  const inspectorShown = width > 0 && (inspectorDocked || inspectorSheetOpen) && hasInspector;
 
   useEffect(
     () => onInspectorVisibilityChange?.(inspectorShown && !cover),
@@ -290,13 +298,13 @@ export function Frame({
             label={inspectorShown ? "Hide Inspector" : "Show Inspector"}
             icon={<PanelRight />}
             pressed={inspectorShown}
-            disabled={inspector === undefined}
+            disabled={!hasInspector}
             {...(inspectorReason ? { reason: inspectorReason } : {})}
-            onClick={() =>
-              mode === "wide"
-                ? setInspectorOpen(!inspectorOpen)
-                : setInspectorSheet(!inspectorSheet)
-            }
+            onClick={() => {
+              if (overlayOpen) onCloseInspectorOverlay?.();
+              if (mode === "wide") setInspectorOpen(!inspectorShown);
+              else setInspectorSheet(!inspectorShown);
+            }}
           />
           {windowControls}
         </header>
@@ -362,13 +370,20 @@ export function Frame({
             <Mount host={navHost} className="flex h-full min-h-0 flex-col pt-10" />
           </Sheet>
         )}
-        {inspectorSheetOpen && inspector !== undefined && (
+        {inspectorSheetOpen && hasInspector && (
           <Sheet side="right" label="Inspector" onClose={closeInspectorSheet}>
             <Mount host={inspectorHost} className="flex h-full min-h-0 flex-col pt-10" />
           </Sheet>
         )}
         {createPortal(sidebar, navHost)}
-        {inspector !== undefined && createPortal(inspector, inspectorHost)}
+        {hasInspector &&
+          createPortal(
+            <>
+              <Activity mode={overlayOpen ? "hidden" : "visible"}>{inspector}</Activity>
+              {inspectorOverlay}
+            </>,
+            inspectorHost,
+          )}
       </div>
     </FrameContext>
   );

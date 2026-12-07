@@ -5,13 +5,7 @@
 // bridge until each moves into the new design. M9-12 deletes this file.
 
 /** The old dialogs that open by a flag. */
-export type LegacyDialog =
-  | "history"
-  | "forwards"
-  | "serial"
-  | "recordings"
-  | "triggers"
-  | "captures";
+export type LegacyDialog = "history" | "forwards" | "serial" | "recordings";
 
 export interface LegacyState {
   readonly open: ReadonlySet<LegacyDialog>;

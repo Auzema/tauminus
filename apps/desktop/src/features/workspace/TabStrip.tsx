@@ -40,13 +40,13 @@ import { type Activity, mostUrgent } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
 import { Launcher } from "./Launcher.tsx";
-import { tabAgentStatus } from "./AgentTabStatus.tsx";
+import { paneAgent, tabAgentStatus } from "./AgentTabStatus.tsx";
 import { AgentStatusIcon } from "@/features/agents/AgentStatusIcon.tsx";
 import { paneIds } from "./layout.ts";
 import { LIFECYCLE_LABEL, type OriginKind, tabLifecycleOf, tabOriginOf } from "./origin.ts";
 import { useKeymap } from "@/app/use-keymap.ts";
 
-import { TabRenameField, tabActions } from "./TabActions.tsx";
+import { TabRenameField, tabActions, tabCancelReason } from "./TabActions.tsx";
 import type { Tab } from "./workspace.ts";
 
 /** Each mark has its own shape and name, so none is told apart by color alone (D29). */
@@ -99,6 +99,8 @@ function named(id: string, label: string) {
 interface TabStripProps {
   shell: AppShell;
 }
+
+const noSubscribe = () => () => {};
 
 export function TabStrip({ shell }: TabStripProps) {
   const { workspace } = shell;
@@ -352,6 +354,24 @@ function TabItem({
   const agentStatus = useSyncExternalStore(subscribeAgent, () =>
     tabAgentStatus(shell, tab, maximized),
   );
+  // Evidence, pane attachment and host reachability can change while the menu stays open.
+  const subscribeMenu = useCallback(
+    (listener: () => void) => {
+      const stopAgent = subscribeAgent(listener);
+      const stopShell = shell.subscribe(listener);
+      return () => {
+        stopAgent();
+        stopShell();
+      };
+    },
+    [shell, subscribeAgent],
+  );
+  const menuAgent = useSyncExternalStore(menu.at ? subscribeAgent : noSubscribe, () =>
+    menu.at ? paneAgent(shell, tab.focused, true) : undefined,
+  );
+  const cancelUnavailable = useSyncExternalStore(menu.at ? subscribeMenu : noSubscribe, () =>
+    menu.at ? tabCancelReason(shell, tab, menuAgent) : undefined,
+  );
   const agentStatusId = `tab-agent-status-${tab.id}`;
   const origin =
     originKind === undefined || originLabel === undefined
@@ -531,7 +551,7 @@ function TabItem({
           x={menu.at.x}
           y={menu.at.y}
           label={`Actions for ${name}`}
-          items={tabActions(shell, keymap, tab, maximized, onRename)}
+          items={tabActions(shell, keymap, tab, maximized, onRename, menuAgent, cancelUnavailable)}
           onClose={menu.close}
           opener={menu.at.opener}
         />
