@@ -3549,7 +3549,7 @@ pub struct AgentTmuxStart {
 pub struct AgentTmuxCreated {
     pub key: tauminus_domain::SessionKey,
     pub witness: u64,
-    /// Milliseconds within the witnessed creation second, observed at the create reply.
+    /// Milliseconds observed on the creating host before returning the tmux reply.
     /// Zero when only the server's creation second is known.
     pub created_millis: u32,
     /// The pane the new session's program runs in, with the pid of its

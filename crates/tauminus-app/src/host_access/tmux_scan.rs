@@ -2839,19 +2839,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn an_agent_create_carries_the_hosts_clock_across_a_delayed_reply() {
+    #[tokio::test]
+    async fn an_agent_create_carries_the_hosts_clock_across_a_delayed_reply() {
         let request = tmux_request(Wire::AgentStarting, ["new-session"]);
         let script = &request.argv[2];
-        let reply = std::process::Command::new("sh")
+        let reply = tokio::process::Command::new("sh")
             .args(["-c", &format!(
                 "tmux() {{ printf 'P 14 2 $5 1700000000 %s 40\\n' '%7'; }}; date() {{ echo 1700000000100; }}; {script}"
             )])
-            .output().unwrap();
+            .output().await.unwrap();
         assert!(reply.status.success());
         // The desktop can receive this at .900. A plain agent opened at .500 is newer.
         let (_, millis) = agent_create_stamp(std::str::from_utf8(&reply.stdout).unwrap());
-        assert!(millis == 1_700_000_000_100 && millis < 1_700_000_000_500);
+        assert_eq!(millis, 1_700_000_000_100);
     }
 
     fn reply(text: &str, code: Option<i32>) -> ExecOutput {

@@ -571,7 +571,7 @@ fn manage_projects<R: tauri::Runtime>(
             app.manage(runtime_install::InstallState(None));
             app.manage(hook_entries::Hooks(None));
             app.manage(inventory::InventoryState {
-                discoveries: Default::default(),
+                discoveries: std::sync::Mutex::default(),
                 inventory: None,
                 assignments: None,
                 access: None,
@@ -759,7 +759,7 @@ fn manage_host_discovery<R: tauri::Runtime>(
             ))
         });
     app.manage(inventory::InventoryState {
-        discoveries: Default::default(),
+        discoveries: std::sync::Mutex::default(),
         inventory,
         assignments,
         access: Some(Arc::clone(saved)),
