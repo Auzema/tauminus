@@ -5,7 +5,7 @@
 // status icon carries, and the order inside a group. Pure, with no UI, so
 // the sidebar, the rail flyout and the mobile view share it.
 
-import { type AgentListEventView, type AgentRowView, agentKeyId } from "@/ipc/agents.ts";
+import { type AgentRowView, agentKeyId } from "@/ipc/agents.ts";
 
 /** The groups of the Agents list, in the order they show (spec 9.2-R2). */
 export type AgentGroupId = "attention" | "progress" | "completed" | "idle" | "unknown";
@@ -118,59 +118,31 @@ export function cliName(cli: string | null): string {
   return CLI_NAME[cli] ?? cli;
 }
 
-/**
- * The order rows were first seen in. This stands in for the start time
- * until the backend reports one: sequence numbers rise as rows appear, a
- * row seen again keeps its number, and a row that is removed and comes
- * back counts as new. O(1) per event, O(r) for the r rows of a snapshot.
- */
-export class AgentOrder {
-  readonly #seen = new Map<string, number>();
-  #next = 0;
-
-  /** Takes `event` into account, forgetting rows a snapshot no longer holds. */
-  observe(event: AgentListEventView): void {
-    if (event.kind === "rows") {
-      const present = new Set(event.rows.map((row) => agentKeyId(row.key)));
-      for (const key of this.#seen.keys()) {
-        if (!present.has(key)) this.#seen.delete(key);
-      }
-      for (const row of event.rows) this.#sequence(agentKeyId(row.key));
-    } else if (event.kind === "removed") {
-      this.#seen.delete(agentKeyId(event.key));
-    } else {
-      this.#sequence(agentKeyId(event.row.key));
-    }
-  }
-
-  /**
-   * `row`'s first-seen number, which stands in for its start time. A row
-   * no event has mentioned yet counts as first seen now. O(1).
-   */
-  sequenceOf(row: Pick<AgentRowView, "key">): number {
-    return this.#sequence(agentKeyId(row.key));
-  }
-
-  #sequence(id: string): number {
-    const known = this.#seen.get(id);
-    if (known !== undefined) return known;
-    this.#next += 1;
-    this.#seen.set(id, this.#next);
-    return this.#next;
-  }
-}
-
 /** One non-empty group with its rows, sorted by {@link groupRows}. */
 export interface AgentGroupRows extends AgentGroup {
   readonly rows: AgentRowView[];
 }
 
 /**
- * The non-empty groups in fixed order, each row sorted unseen first and
- * then by first-seen order (9.2-R8). Stable: a row reported again without
- * a status change keeps its place. O(n log n) for n rows.
+ * Unseen first, then the oldest start: the backend's `startOrder`, which it
+ * gives a session once and never changes, so the order holds whatever order
+ * a snapshot lists the rows in (9.2-R8). Rows of an equal order (the backend
+ * stops counting past 2^32 sessions in one run) fall back to their key. O(1).
  */
-export function groupRows(rows: readonly AgentRowView[], order: AgentOrder): AgentGroupRows[] {
+function compareRows(a: AgentRowView, b: AgentRowView): number {
+  if (a.unseen !== b.unseen) return a.unseen ? -1 : 1;
+  if (a.startOrder !== b.startOrder) return a.startOrder - b.startOrder;
+  const keyA = agentKeyId(a.key);
+  const keyB = agentKeyId(b.key);
+  return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+}
+
+/**
+ * The non-empty groups in fixed order, each row sorted unseen first and
+ * then by oldest start (9.2-R8). A row reported again without a change of
+ * group or unseen mark keeps its place. O(n log n) for n rows.
+ */
+export function groupRows(rows: readonly AgentRowView[]): AgentGroupRows[] {
   const byGroup: Record<AgentGroupId, AgentRowView[]> = {
     attention: [],
     progress: [],
@@ -178,9 +150,7 @@ export function groupRows(rows: readonly AgentRowView[], order: AgentOrder): Age
     idle: [],
     unknown: [],
   };
-  const keyed = rows.map((row) => ({ row, sequence: order.sequenceOf(row) }));
-  keyed.sort((a, b) => Number(b.row.unseen) - Number(a.row.unseen) || a.sequence - b.sequence);
-  for (const { row } of keyed) byGroup[groupOf(row)].push(row);
+  for (const row of rows.toSorted(compareRows)) byGroup[groupOf(row)].push(row);
   return AGENT_GROUPS.flatMap((group) => {
     const members = byGroup[group.id];
     return members.length === 0 ? [] : [{ ...group, rows: members }];

@@ -990,6 +990,11 @@ export type AgentRowView = {
 	conversation: string | null,
 	/**  What reports status on the session's host. */
 	tracked: string,
+	/**
+	 *  The order the session's record was made in: strictly increasing, and
+	 *  never changed for a row. The list sorts by it as the oldest start.
+	 */
+	startOrder: number,
 };
 
 /**  What to start. */

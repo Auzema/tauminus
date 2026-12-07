@@ -20,13 +20,7 @@ import {
 } from "@/ipc/agents.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
-import {
-  type AgentGroupRows,
-  AgentOrder,
-  groupOf,
-  groupRows,
-  needsInputCount,
-} from "./agents-list.ts";
+import { type AgentGroupRows, groupOf, groupRows, needsInputCount } from "./agents-list.ts";
 
 /** The Agents share on a device that saved none. */
 export const AGENTS_DEFAULT = 35;
@@ -99,7 +93,6 @@ export class AgentsStore {
   readonly #client: AgentsClient;
   readonly #listeners = new Set<() => void>();
   readonly #chromeListeners = new Set<() => void>();
-  readonly #order = new AgentOrder();
   #rows = new Map<string, AgentRowView>();
   /** The rows with the backend's own unseen mark, ignoring the memory-only override. O(1) to read. */
   #rawRows: AgentRowView[] = [];
@@ -212,11 +205,10 @@ export class AgentsStore {
         this.#unread.delete(id);
       }
     }
-    this.#order.observe(event);
     this.#rawRows = [...this.#rows.values()];
     const rows = this.#withUnread(this.#rawRows);
     const groups = needsRegroup(before, rows)
-      ? groupRows(rows, this.#order)
+      ? groupRows(rows)
       : reuseGroups(this.#snapshot.groups, rows);
     this.#set({
       rows,
@@ -282,7 +274,7 @@ export class AgentsStore {
     this.#set({
       ...this.#snapshot,
       rows,
-      groups: groupRows(rows, this.#order),
+      groups: groupRows(rows),
       needsInput: needsInputCount(rows),
     });
   }

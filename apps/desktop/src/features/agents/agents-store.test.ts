@@ -45,6 +45,26 @@ async function settle(): Promise<void> {
 const ids = (store: AgentsStore): string[] =>
   store.getSnapshot().groups.flatMap((group) => group.rows.map((row) => agentKeyId(row.key)));
 
+/** A working session on `web`, made `startOrder`-th by the backend. */
+function session(runtimeId: string, startOrder: number): AgentRowView {
+  return {
+    key: { hostId: "web", instance: "tmux:1:1", runtimeId },
+    cli: "claude-code",
+    projectId: null,
+    activity: "working",
+    inputKind: null,
+    result: null,
+    source: "hook",
+    stale: false,
+    changedMs: 1,
+    attached: false,
+    unseen: false,
+    conversation: null,
+    tracked: "hook",
+    startOrder,
+  };
+}
+
 describe("AgentsStore", () => {
   it("takes every row the fake streams and groups them", async () => {
     const fake = new FakeAgents();
@@ -207,6 +227,7 @@ describe("AgentsStore", () => {
       unseen: false,
       conversation: null,
       tracked: "hook",
+      startOrder: 1,
     };
     client.emit({ kind: "row", row });
     await settle();
@@ -216,6 +237,25 @@ describe("AgentsStore", () => {
     client.emit({ kind: "row", row: { ...row, activity: "needsInput", inputKind: "permission" } });
     await settle();
     expect(store.getSnapshot().rows[0]?.activity).toBe("working");
+  });
+
+  it("lists the oldest start first when the snapshot sends the newer session first", async () => {
+    const client = new EmittingAgents();
+    const store = new AgentsStore(client);
+    store.start();
+    await settle();
+    const older = session("$1", 1);
+    const newer = session("$2", 2);
+    // The native snapshot iterates a map: here it hands out the newer one first.
+    client.emit({ kind: "rows", rows: [newer, older] });
+    await settle();
+    expect(ids(store)).toEqual([agentKeyId(older.key), agentKeyId(newer.key)]);
+    // A view that fell behind gets every row again, in another order: the
+    // list keeps the oldest start first.
+    client.emit({ kind: "rows", rows: [older, newer] });
+    client.emit({ kind: "rows", rows: [newer, older] });
+    await settle();
+    expect(ids(store)).toEqual([agentKeyId(older.key), agentKeyId(newer.key)]);
   });
 
   it("puts a list rejection in the snapshot instead of throwing", async () => {

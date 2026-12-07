@@ -1256,6 +1256,74 @@ async fn a_finished_turn_is_unseen_until_this_device_shows_it() {
     assert!(!row(&world.agents, &key).unseen);
 }
 
+/// The start order is given once, when a record is made: it rises with each
+/// record, a snapshot of the rows (a map, in no set order) carries it, and
+/// nothing that changes a row moves it. A record made after one went takes a
+/// number past every earlier one.
+#[tokio::test]
+async fn the_start_order_rises_with_each_record_and_never_changes() {
+    let world = world();
+    let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
+    let mut keys = Vec::new();
+    for _ in 0..5 {
+        keys.push(world.agents.start(request(&web)).await.unwrap());
+    }
+    let order_of = |key: &SessionKey| row(&world.agents, key).order;
+    let made: Vec<u64> = keys.iter().map(order_of).collect();
+    assert!(made.windows(2).all(|pair| pair[0] < pair[1]), "{made:?}");
+    // Sorting a snapshot by it gives the order the sessions started in,
+    // whatever order the map hands the rows out in.
+    let mut rows = world.agents.rows();
+    rows.sort_by_key(|row| row.order);
+    let sorted: Vec<SessionKey> = rows.into_iter().map(|row| row.key).collect();
+    assert_eq!(sorted, keys);
+
+    // Evidence, an attach, a seen and a stale mark change the row, not its order.
+    world.agents.journal(&web, hook(2, 1, HookReport::Working));
+    attach(&world.agents, &keys[1], 7);
+    world.agents.seen(&keys[1]).unwrap();
+    world.agents.mark_stale(&keys[3]);
+    let after: Vec<u64> = keys.iter().map(order_of).collect();
+    assert_eq!(after, made);
+
+    // A record that goes leaves a gap; the next one is newer than every other.
+    world.agents.remove(&keys[0]).unwrap();
+    let next = world.agents.start(request(&web)).await.unwrap();
+    assert!(order_of(&next) > made[4]);
+    assert_eq!(
+        keys[1..].iter().map(order_of).collect::<Vec<_>>(),
+        made[1..]
+    );
+}
+
+/// A start that adopts the bare row a restart found fills that row and keeps the
+/// order the row was given when it was found.
+#[tokio::test]
+async fn a_start_that_fills_a_found_row_keeps_its_order() {
+    let world = world();
+    let web = host("web");
+    let found = key_on(&web, 1);
+    world
+        .agents
+        .restored(found.clone(), token(1), launch_pane(3), None)
+        .unwrap();
+    let before = row(&world.agents, &found);
+    // The runtime answers the start with the session and launch key the
+    // restart found.
+    *world.runtime.same_agent.lock().unwrap() = Some(token(1));
+    let started = world.agents.start(request(&web)).await.unwrap();
+    assert_eq!(started, found);
+    let after = row(&world.agents, &found);
+    assert_eq!(
+        after.cli,
+        Some(AgentCli::ClaudeCode),
+        "the start filled the row"
+    );
+    assert_eq!(after.order, before.order);
+    assert_eq!(world.agents.rows().len(), 1);
+}
+
 #[tokio::test]
 async fn journal_items_reach_only_the_launch_they_name_on_its_own_host() {
     let world = world();

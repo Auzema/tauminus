@@ -109,7 +109,7 @@ use tauminus_domain::agent_status::{
     AgentState, Evidence, ExitCause, HostTime, ProcessReport, Source, Stamp,
 };
 use tauminus_domain::{
-    AgentRef, HostId, HostRef, LaunchPane, ProjectId, SessionId, SessionKey, TerminalSize,
+    AgentRef, HostId, HostRef, LaunchPane, PaneId, ProjectId, SessionId, SessionKey, TerminalSize,
 };
 use thiserror::Error;
 use tokio::sync::{broadcast, watch};
@@ -267,6 +267,12 @@ pub struct AgentRow {
     /// Stored beside the record to resume it, never its identity (1-R15).
     pub conversation: Option<AgentRef>,
     pub tracking: Tracking,
+    /// When the record was made, as an order: strictly increasing across the
+    /// records of this process, and never changed for a record. A session Tauminus
+    /// starts takes it at its start; one a restart finds takes it when found.
+    /// The list sorts by it as the oldest start, whatever order a snapshot of
+    /// the rows comes in.
+    pub order: u64,
 }
 
 /// A change to the list.
@@ -484,6 +490,10 @@ struct Record {
     state: AgentState,
     attached: Option<SessionId>,
     seen_serial: u64,
+    /// The record's place in the order records were made, set once when it is
+    /// inserted (see `Book::made`) and never changed: what the list sorts by as
+    /// the oldest start. `0` until it is inserted.
+    order: u64,
     /// The highest restart of the journal that a line applied to this row was
     /// decoded after, or that was applied to it: the row is past every restart up to
     /// it, and a delivery of one of those marks nothing.
@@ -574,6 +584,9 @@ struct Book {
     lost: HashSet<HostRef>,
     /// Sessions the user confirmed for one send.
     confirmed: HashSet<SessionKey>,
+    /// How many records were made: the next one takes the number after it as
+    /// its `order`. Never decreases, also when records go.
+    made: u64,
     /// Streams attached, and attaches under way.
     attached: usize,
     reserved: usize,
@@ -722,6 +735,7 @@ impl Book {
             unseen: record.state.is_unseen(record.seen_serial),
             conversation: record.conversation.clone(),
             tracking: self.tracking_of(key, record),
+            order: record.order,
         }
     }
 
@@ -848,6 +862,7 @@ impl AgentSessions {
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                order: 0,
                 applied_restart: 0,
                 conversation: started.conversation,
             },
@@ -880,6 +895,7 @@ impl AgentSessions {
                             state: AgentState::launched(HostTime::default()),
                             attached: None,
                             seen_serial: 0,
+                            order: 0,
                             applied_restart: 0,
                             conversation: found.started.conversation,
                         },
@@ -949,6 +965,7 @@ impl AgentSessions {
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                order: 0,
                 applied_restart: 0,
                 conversation: started.conversation.or(start.resume),
             },
@@ -980,6 +997,7 @@ impl AgentSessions {
                 state: AgentState::discovered(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                order: 0,
                 applied_restart: 0,
                 conversation: None,
             },
@@ -1018,6 +1036,7 @@ impl AgentSessions {
                 state: AgentState::discovered(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                order: 0,
                 applied_restart: 0,
                 conversation: None,
             },
@@ -1152,6 +1171,10 @@ impl AgentSessions {
         if let Some(agent) = &record.agent {
             book.by_agent.insert(agent.clone(), key.clone());
         }
+        // The one place a record is made: it takes the next number, once. The
+        // paths above that fill a record that is there keep its number.
+        book.made += 1;
+        record.order = book.made;
         book.records.insert(key.clone(), record);
         // The lines a hook wrote before this record was made, in order, in
         // the same step as the insert.
@@ -2090,7 +2113,7 @@ impl AgentSessions {
         screens: &dyn ScreenModel,
         control: crate::tmux::ControlId,
         window: tauminus_domain::WindowId,
-        pane: tauminus_domain::PaneId,
+        pane: PaneId,
         size: TerminalSize,
         sink: impl OutputSink,
     ) -> Result<SessionId, crate::tmux::TmuxError> {

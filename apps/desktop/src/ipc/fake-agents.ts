@@ -179,6 +179,8 @@ export class FakeAgents implements AgentsClient {
       unseen: false,
       conversation,
       tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,
+      // As the backend: each session made takes the next number, once.
+      startOrder: this.#next,
     };
     this.#rows.set(agentKeyId(key), row);
     this.#emit({ kind: "row", row });

@@ -8,7 +8,6 @@ import type { AgentRowView } from "@/ipc/agents.ts";
 import {
   AGENT_GROUPS,
   type AgentGroupId,
-  AgentOrder,
   groupOf,
   groupRows,
   inputKindText,
@@ -33,6 +32,7 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     unseen: false,
     conversation: null,
     tracked: "test",
+    startOrder: 0,
     ...patch,
   };
 }
@@ -134,50 +134,47 @@ describe("inputKindText", () => {
   });
 });
 
-describe("AgentOrder and groupRows", () => {
+describe("groupRows", () => {
   it("keeps the order inside a group when a row is reported without a status change", () => {
-    const order = new AgentOrder();
-    const a = row("a", { activity: "working" });
-    const b = row("b", { activity: "working" });
-    const c = row("c", { activity: "working" });
-    order.observe({ kind: "rows", rows: [a, b, c] });
-    expect(groupRows([a, b, c], order).map((group) => ids(group.rows))).toEqual([["a", "b", "c"]]);
+    const a = row("a", { activity: "working", startOrder: 1 });
+    const b = row("b", { activity: "working", startOrder: 2 });
+    const c = row("c", { activity: "working", startOrder: 3 });
+    expect(groupRows([a, b, c]).map((group) => ids(group.rows))).toEqual([["a", "b", "c"]]);
 
     const changed = { ...b, changedMs: 99, stale: true };
-    order.observe({ kind: "row", row: changed });
-    expect(groupRows([a, changed, c], order).map((group) => ids(group.rows))).toEqual([
-      ["a", "b", "c"],
-    ]);
+    expect(groupRows([changed, c, a]).map((group) => ids(group.rows))).toEqual([["a", "b", "c"]]);
   });
 
-  it("hides empty groups and puts unseen rows first, then by first-seen order", () => {
-    const order = new AgentOrder();
-    const a = row("a");
-    const b = row("b", { result: "completed", unseen: true });
-    const c = row("c", { result: "completed" });
-    const d = row("d", { activity: "unknown" });
-    order.observe({ kind: "rows", rows: [a, b, c, d] });
+  it("hides empty groups and puts unseen rows first, then the oldest start", () => {
+    const a = row("a", { startOrder: 1 });
+    const b = row("b", { result: "completed", unseen: true, startOrder: 4 });
+    const c = row("c", { result: "completed", startOrder: 2 });
+    const d = row("d", { activity: "unknown", startOrder: 3 });
 
-    const groups = groupRows([d, c, b, a], order);
+    const groups = groupRows([d, c, b, a]);
     expect(groups.map((group) => group.id)).toEqual(["completed", "idle", "unknown"]);
     expect(ids(groups[0]!.rows)).toEqual(["b", "c"]);
     expect(ids(groups[1]!.rows)).toEqual(["a"]);
     expect(ids(groups[2]!.rows)).toEqual(["d"]);
   });
 
-  it("counts a row that is removed and comes back as new", () => {
-    const order = new AgentOrder();
-    const a = row("a");
-    const b = row("b");
-    order.observe({ kind: "rows", rows: [a, b] });
-    order.observe({ kind: "removed", key: a.key });
-    order.observe({ kind: "row", row: a });
+  it("sorts by the backend's start order, whatever order the rows arrive in", () => {
+    // The newer session first, as a snapshot read from a map may list them.
+    const newer = row("$9", { activity: "working", startOrder: 7 });
+    const older = row("$2", { activity: "working", startOrder: 3 });
+    expect(groupRows([newer, older]).map((group) => ids(group.rows))).toEqual([["$2", "$9"]]);
+    expect(groupRows([older, newer]).map((group) => ids(group.rows))).toEqual([["$2", "$9"]]);
+  });
 
-    expect(groupRows([a, b], order).map((group) => ids(group.rows))).toEqual([["b", "a"]]);
+  it("orders rows of an equal start order by their key, the same way every time", () => {
+    const b = row("b", { startOrder: 5 });
+    const a = row("a", { startOrder: 5 });
+    expect(groupRows([b, a]).map((group) => ids(group.rows))).toEqual([["a", "b"]]);
+    expect(groupRows([a, b]).map((group) => ids(group.rows))).toEqual([["a", "b"]]);
   });
 
   it("shows no group when there are no rows", () => {
-    expect(groupRows([], new AgentOrder())).toEqual([]);
+    expect(groupRows([])).toEqual([]);
   });
 });
 

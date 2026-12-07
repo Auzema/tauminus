@@ -229,7 +229,7 @@ describe("Rail", () => {
     app.newTerminalIn(api);
     const apiTab = app.workspace.activeTab?.id;
     expect(apiTab).not.toBe(home);
-    app.showTab(home);
+    app.showTab(home!);
     await show(app);
     await userEvent.click(hostButton("web"));
     await expect.element(flyout("web")).toBeVisible();
