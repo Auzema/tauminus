@@ -635,8 +635,11 @@ async fn recorded_end(
     let conn = Conn::new(Socket::Replies(vec![HELLO_REPLY, LIST_REPLY, last_reply]));
     let connection = Arc::clone(&conn) as Arc<dyn SshConnection>;
     let slots = super::super::ExecChannels::new(watch::channel(0).1);
-    let (mut stream, hello) = connect_core(&connection, &slots.opens, SOCKET.into())
+    let mut files = tree();
+    files.insert(SOCKET.into(), socket(1000));
+    let (mut stream, hello) = open_core(&connection, &slots.opens, &Tree(files), &env())
         .await
+        .unwrap()
         .unwrap();
     let host = HostId::parse("work").unwrap();
     let key = SessionKey::new(

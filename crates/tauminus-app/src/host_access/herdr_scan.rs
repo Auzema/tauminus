@@ -16,7 +16,7 @@ use crate::ports::{
 };
 use crate::tmux::{Change, EndOutcome, TmuxError};
 
-use super::{ExecStream, OpenClass, OpenSlots, SnapshotEnv, SshHosts, open_owned};
+use super::{ExecStream, OpenClass, OpenSlots, SnapshotEnv, SshHosts, open_owned, snapshot_env};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONFIG: u64 = 64 * 1024;
@@ -128,14 +128,6 @@ async fn open_core(
         }
     }
 
-    connect_core(connection, slots, socket).await.map(Some)
-}
-
-async fn connect_core(
-    connection: &Arc<dyn SshConnection>,
-    slots: &OpenSlots,
-    socket: String,
-) -> Result<(ExecStream, Hello), ExecError> {
     let mut stream = open_owned(
         slots,
         OpenClass::Regular,
@@ -156,7 +148,7 @@ async fn connect_core(
         }
         reply => reply?,
     };
-    Ok((stream, hello))
+    Ok(Some((stream, hello)))
 }
 
 impl SshHosts {
@@ -171,19 +163,17 @@ impl SshHosts {
         sent: &AtomicBool,
     ) -> Result<EndOutcome, TmuxError> {
         let end = async {
-            let (socket, listening, _) = self
-                .herdr_socket(host, connection)
-                .await
-                .map_err(|error| TmuxError::CheckFailed(error.to_string()))?;
-            if !listening {
-                return Err(TmuxError::CheckFailed(
-                    "The Herdr core is not listening.".into(),
-                ));
-            }
+            // Host removal may inspect the socket through SFTP, but must
+            // never fall back to running file commands on the host.
             let channels = self.exec_channels(host, connection);
-            let (mut stream, hello) = connect_core(connection, &channels.opens, socket)
+            let check_failed = |error: ExecError| TmuxError::CheckFailed(error.to_string());
+            let (sftp, env) = snapshot_env(&channels, connection)
                 .await
-                .map_err(|error| TmuxError::CheckFailed(error.to_string()))?;
+                .map_err(check_failed)?;
+            let (mut stream, hello) = open_core(connection, &channels.opens, sftp.as_ref(), &env)
+                .await
+                .map_err(check_failed)?
+                .ok_or_else(|| TmuxError::CheckFailed("The Herdr core is not listening.".into()))?;
             end_on_core(&mut stream.stream, &hello, host, key, witness, sent).await
         };
         tokio::time::timeout(SCAN_TIMEOUT, end)
