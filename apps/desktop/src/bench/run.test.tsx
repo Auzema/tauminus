@@ -3,7 +3,8 @@
 
 import { Terminal } from "@xterm/xterm";
 import { expect, it } from "vitest";
-import { probe, scenario } from "./run.ts";
+import { probe, scenario, withAnimatedSpinner } from "./run.ts";
+import "@/design/primitives.css";
 
 it.each([
   ["x", true],
@@ -61,3 +62,28 @@ it.each(["start", "end"])(
     expect(result.droppedShare).toBeGreaterThan(0.05);
   },
 );
+
+it("measures a turning Inspector arc while normal reduced-motion indicators stay static", async () => {
+  document.documentElement.setAttribute("data-motion", "reduced");
+  const inspector = document.createElement("section");
+  document.body.append(inspector);
+  inspector.innerHTML =
+    '<span class="tm-spinner"><svg class="tm-spinner-arc"></svg><svg class="tm-spinner-mark"></svg></span>';
+  try {
+    await withAnimatedSpinner(inspector, async () => {
+      const normal = inspector.querySelector(":scope > .tm-spinner .tm-spinner-arc")!;
+      expect(getComputedStyle(normal).display).toBe("none");
+      const mark = inspector.querySelector(".tm-bench-spinner .tm-spinner-mark")!;
+      expect(getComputedStyle(mark).display).toBe("none");
+      const arc = inspector.querySelector(".tm-bench-spinner .tm-spinner-arc")!;
+      expect(arc.getBoundingClientRect().width).toBeGreaterThan(0);
+      const initial = getComputedStyle(arc).transform;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(getComputedStyle(arc).transform).not.toBe(initial);
+    });
+    expect(inspector.querySelector(".tm-bench-spinner")).toBeNull();
+  } finally {
+    inspector.remove();
+    document.documentElement.removeAttribute("data-motion");
+  }
+});

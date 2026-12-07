@@ -68,7 +68,7 @@
   @media (prefers-reduced-motion: reduce) {
     .tm-spinner .tm-spinner-arc {
       display: none;
-      animation: none;
+      animation-name: none;
     }
     .tm-spinner .tm-spinner-mark {
       display: block;
@@ -76,7 +76,7 @@
   }
   :root[data-motion="reduced"] .tm-spinner .tm-spinner-arc {
     display: none;
-    animation: none;
+    animation-name: none;
   }
   :root[data-motion="reduced"] .tm-spinner .tm-spinner-mark {
     display: block;

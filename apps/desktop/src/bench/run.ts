@@ -31,6 +31,7 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 
 import { FrameCounter, type Summary, summarize, toHex } from "./stats.ts";
+import "./spinner.css";
 
 interface ScenarioResult {
   name: string;
@@ -189,6 +190,30 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
   }
 }
 
+export async function withAnimatedSpinner(inspector: Element, workload: () => Promise<void>) {
+  const host = document.createElement("div");
+  host.className = "tm-bench-spinner";
+  inspector.prepend(host);
+  const spinner = createRoot(host);
+  try {
+    spinner.render(createElement(Spinner));
+    let firstTransform: string | undefined;
+    const turning = await waitFor(() => {
+      const arc = host.querySelector(".tm-spinner-arc");
+      if (!arc || !isVisible(arc)) return false;
+      const style = getComputedStyle(arc);
+      if (style.animationName !== "tm-spin" || style.animationPlayState !== "running") return false;
+      firstTransform ??= style.transform;
+      return style.transform !== firstTransform;
+    }, 3000);
+    if (!turning) throw new Error("The busy spinner did not turn in the Inspector");
+    await workload();
+  } finally {
+    spinner.unmount();
+    host.remove();
+  }
+}
+
 async function measure(shell: AppShell): Promise<void> {
   shell.closeStart(false);
   shell.setSidebarForm("tree");
@@ -328,25 +353,16 @@ async function measure(shell: AppShell): Promise<void> {
   const textSeconds = /flood-done plain ([\d.]+)/.exec(tail(floods[0]!))?.[1];
   note(quiet, `text done: ${JSON.stringify(results.at(-1))}`);
   await sleep(30_000);
-  const host = document.createElement("div");
-  document.querySelector('section[aria-label="Project Inspector"]')!.prepend(host);
-  const spinner = createRoot(host);
-  const reducedMotion =
+  const reducedMotionRequested =
     window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
     document.documentElement.getAttribute("data-motion") === "reduced";
-  const spinnerMode = reducedMotion ? "static (reduced motion)" : "animated";
-  note(quiet, `showing the busy spinner: ${spinnerMode}`);
-  spinner.render(createElement(Spinner));
-  try {
-    const symbol = reducedMotion ? ".tm-spinner-mark" : ".tm-spinner-arc";
-    if (
-      !(await waitFor(
-        () => isVisible(host.querySelector(".tm-spinner")) && isVisible(host.querySelector(symbol)),
-        3000,
-      ))
-    ) {
-      throw new Error(`The ${spinnerMode} busy spinner did not appear in the Inspector`);
-    }
+  const inspector = document.querySelector('section[aria-label="Project Inspector"]');
+  if (!inspector) throw new Error("The benchmark needs the Project Inspector for the spinner");
+  await withAnimatedSpinner(inspector, async () => {
+    note(
+      quiet,
+      `showing the busy spinner: animated; reduced motion requested: ${reducedMotionRequested}`,
+    );
     results.push(
       await scenario(
         "text 500 MiB with busy spinner",
@@ -357,10 +373,7 @@ async function measure(shell: AppShell): Promise<void> {
         900_000,
       ),
     );
-  } finally {
-    spinner.unmount();
-    host.remove();
-  }
+  });
   await sleep(30_000);
   for (const round of [1, 2, 3]) {
     const marker = `round${round}`;
@@ -388,7 +401,8 @@ async function measure(shell: AppShell): Promise<void> {
     idleUntil,
     textSeconds: textSeconds ? Number(textSeconds) : null,
     grid: { cols: quiet.terminal.cols, rows: quiet.terminal.rows },
-    spinnerMode,
+    spinnerMode: "animated",
+    reducedMotionRequested,
     scenarios: results,
     finishedAt: epoch(),
   };

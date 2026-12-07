@@ -293,3 +293,14 @@ last written measurement was the plain 500 MiB flood. Each runner then reached
 its deadline without a final report. Dashes indicate measurements the artifacts
 did not publish. The macOS auto renderer's recorded p99 exceeded the 50 ms
 limit on the plain flood.
+
+The fork next ran the #425 head, which recorded the host's spinner presentation.
+Linux measured the animated arc. Windows requested reduced motion and measured
+the static mark. The animated-spinner criterion was still open on Windows.
+GitHub could not allocate either macOS runner on the first attempt.
+[Run 47918569846](https://github.com/hofang42/tauminus/actions/runs/47918569846/attempts/1) ? [Commit 193bcce5](https://github.com/hofang42/tauminus/commit/193bcce5464e9c1f14da6c24d339d9cdb312b073)
+
+| Platform and renderer | Idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three flood rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Gate |
+|---|---:|---:|---:|---:|---:|---|
+| Linux, auto | 0% | 0.1% / 22 ms | Animated, 0.1% / 24 ms | 0.6% / 30 ms | 392, 369, 376 | Passed |
+| Windows, auto | 0% | 0% / 16.5 ms | Static (reduced motion), 0% / 16.1 ms | 0% / 54.7 ms | 365, 337, 320 | Round 3 latency exceeded 50 ms |

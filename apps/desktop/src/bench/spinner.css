@@ -1,0 +1,12 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* The acceptance workload measures the design-system animation even on a
+ * reduced-motion CI desktop. Only the benchmark mounts this container. */
+.tm-bench-spinner .tm-spinner .tm-spinner-arc {
+  display: block;
+  animation-name: tm-spin;
+}
+.tm-bench-spinner .tm-spinner .tm-spinner-mark {
+  display: none;
+}
