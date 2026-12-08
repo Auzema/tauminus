@@ -152,6 +152,9 @@ async fn no_secret_reaches_a_file_or_a_log() {
         history.record(entry.clone()).await.unwrap(),
         Recorded::Stored
     );
+    // Check the ordinary write while the database and its live journal are on disk.
+    assert!(dir.join("history.db").metadata().unwrap().len() > 0);
+    scan(&dir, &logs, shown.clone(), &[]);
     vault.lock().await;
     assert_eq!(history.record(entry).await.unwrap(), Recorded::Sealed);
     // Unlock imports and consumes the pending log.
@@ -194,7 +197,10 @@ async fn no_secret_reaches_a_file_or_a_log() {
     vault.lock().await;
     drop(history);
 
-    assert!(dir.join("history.db").metadata().unwrap().len() > 0);
+    assert!(
+        !logs.0.lock().unwrap().is_empty(),
+        "the run logged something to scan"
+    );
     scan(&dir, &logs, shown, &key_texts);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -202,7 +208,6 @@ async fn no_secret_reaches_a_file_or_a_log() {
 /// Fails on any secret in the logs, in `shown`, or in a file in `dir`.
 fn scan(dir: &std::path::Path, logs: &Captured, shown: String, keys: &[String]) {
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(!logs.is_empty(), "the run logged something to scan");
     let mut places = vec![
         ("the logs".to_owned(), logs.into_bytes()),
         ("Debug of credentials".to_owned(), shown.into_bytes()),

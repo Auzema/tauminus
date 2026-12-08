@@ -134,7 +134,11 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
     prefs["automatic"] = false.into();
     call(&app, "sync_preferences", json!({"preferences": prefs})).unwrap();
 
-    // Seed the saved setup that sync_status reads, without using a remote.
+    // An unfinished private checkout makes Git print the marker before it can fetch.
+    let checkout = dir.0.join("config/sync/git-snippets-v2");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::write(checkout.join(".git"), format!("gitdir: {TOKEN}\n")).unwrap();
+
     let vault = app.state::<Arc<Vault>>();
     let setup = SyncSetup {
         target: SyncTarget::Git(Secret::new(format!(
@@ -151,6 +155,35 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
     assert!(!status.to_string().contains(TOKEN));
     let file = std::fs::read_to_string(dir.0.join("config/vault.json")).unwrap();
     assert!(!file.contains(TOKEN));
+
+    let raw = tauri::async_runtime::block_on(async {
+        tokio::process::Command::new("git")
+            .current_dir(&checkout)
+            .args(["--git-dir=.git", "--work-tree=.", "init", "--quiet"])
+            .output()
+            .await
+    });
+    let raw = match raw {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            assert!(std::env::var_os("CI").is_none(), "CI needs git");
+            return;
+        }
+        result => result.unwrap(),
+    };
+    assert!(!raw.status.success());
+    assert!(String::from_utf8_lossy(&raw.stderr).contains(TOKEN));
+
+    let error = call(&app, "sync_now", json!({})).unwrap_err();
+    assert_eq!(error["code"], "connect_failed");
+    let after = call(&app, "sync_status", json!({})).unwrap();
+    let shown = status["setup"]["shown"].as_str().unwrap();
+    for message in [&error["message"], &after["last"]["error"]] {
+        let message = message.as_str().unwrap();
+        assert!(message.contains("git init"));
+        assert!(message.contains(shown));
+    }
+    assert!(!error.to_string().contains(TOKEN));
+    assert!(!after.to_string().contains(TOKEN));
 }
 
 #[test]
