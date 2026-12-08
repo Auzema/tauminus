@@ -79,6 +79,22 @@ and split diffs in 65.2 and 151.8 ms. Key latency was 18.2 ms at p95 across
 64.04 fps while typing and 64.00 fps during the local PTY flood, with 0%
 dropped in both windows. [Windows measurements](https://github.com/hofang42/tauminus/actions/runs/48050246435/job/147421855182)
 
+### Windows key-to-render timing
+
+A WebView2 release build at `9223e73d` measured **18.5 ms p95** over 100 text
+insertions in the 50,000-line editor. The Windows budget is **under 16 ms**.
+All 100 edits matched in the CodeMirror document and the visible line's DOM text
+by the first microtask after insertion. For the edit at p95, insertion returned
+at 0.4 ms, both texts matched at 1.3 ms, the first animation-frame callback
+ran at 16.2 ms, and the post-frame timer ran at 18.5 ms. All four times start
+at the same insertion. [Windows job](https://github.com/hofang42/tauminus/actions/runs/48077726565/job/147517065293)
+
+Changing a visible span outside CodeMirror 100 times at the same cadence took
+18.2 ms p95 with the same post-frame check. A `MessageChannel` task posted from
+the first frame of each editor input measured 18.4 ms p95. These observations
+time JavaScript callbacks. The time at which the display presented the glyph
+remains unmeasured. [Native report and samples](https://github.com/hofang42/tauminus/actions/runs/48077726565/artifacts/16178567751)
+
 ### Release measurements on the hosted runners
 
 All four jobs at `b131262d` built the release application and published seven terminal scenarios plus editor measurements. Each job used the standard hosted runner selected by the Bench workflow. [Native matrix 47991569395](https://github.com/hofang42/tauminus/actions/runs/47991569395)
