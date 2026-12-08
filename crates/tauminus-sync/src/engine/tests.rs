@@ -17,8 +17,10 @@ use super::*;
 use crate::seal::Kdf;
 use crate::target::Folder;
 
+mod demo_m9;
+
 struct Device {
-    hosts: HostBook,
+    hosts: Arc<HostBook>,
     snippets: SnippetBook,
     trust: Trust,
     remote: Remote,
@@ -34,9 +36,11 @@ fn scratch(name: &str) -> PathBuf {
 async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
     std::fs::create_dir_all(dir).unwrap();
     Device {
-        hosts: HostBook::open(Arc::new(JsonHostStore::new(dir.join("hosts.json"))))
-            .await
-            .unwrap(),
+        hosts: Arc::new(
+            HostBook::open(Arc::new(JsonHostStore::new(dir.join("hosts.json"))))
+                .await
+                .unwrap(),
+        ),
         snippets: SnippetBook::open(Arc::new(JsonSnippetStore::new(dir.join("snippets.json"))))
             .await
             .unwrap(),
@@ -53,11 +57,15 @@ async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
 
 impl Device {
     async fn sync(&self) -> Merged {
+        self.sync_with_projects(None).await
+    }
+
+    async fn sync_with_projects(&self, projects: Option<&tauminus_app::Projects>) -> Merged {
         Syncer::default()
             .run(
                 &self.hosts,
                 &self.snippets,
-                None,
+                projects,
                 None,
                 &self.trust,
                 &self.remote,

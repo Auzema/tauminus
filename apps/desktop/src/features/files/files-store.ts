@@ -87,6 +87,8 @@ export function modeText(mode: number | null | undefined): string {
 
 /** Longest the store reads on for a cleanup alone. The backend ends one in seconds. */
 const CLEANING_LIMIT_MS = 120_000;
+/** Discover work started outside Host tools without listing idle history every second. */
+const IDLE_POLL_MS = 10_000;
 
 /**
  * One file session with a host, outside React: both folders, what is
@@ -99,7 +101,7 @@ export class FilesStore {
   readonly #unlock: (retry: () => void) => void;
   readonly #listeners = new Set<() => void>();
   #session: { id: number; owners: number } | undefined;
-  #timer: ReturnType<typeof setInterval> | undefined;
+  #timer: { id: ReturnType<typeof setInterval>; interval: number } | undefined;
   /** A status read is under way; a tick meanwhile is skipped. */
   #reading = false;
   #queueObservers = 0;
@@ -516,16 +518,22 @@ export class FilesStore {
   #watch(): void {
     if (this.#followsQueue || this.#state.status === "closed") return;
     this.#watched += 1;
-    if (this.#timer !== undefined) return;
-    this.#timer = setInterval(() => {
+    this.#pollEvery(1000);
+  }
+
+  #pollEvery(interval: number): void {
+    if (this.#timer?.interval === interval) return;
+    this.#stopWatching();
+    const id = setInterval(() => {
       void this.#readTransfers().catch((error: unknown) => {
         if (this.#state.status !== "closed") this.#set({ ...this.#state, error: messageOf(error) });
       });
-    }, 1000);
+    }, interval);
+    this.#timer = { id, interval };
   }
 
   #stopWatching(): void {
-    if (this.#timer !== undefined) clearInterval(this.#timer);
+    if (this.#timer) clearInterval(this.#timer.id);
     this.#timer = undefined;
   }
 
@@ -630,8 +638,11 @@ export class FilesStore {
     else this.#cleaningSince ??= Date.now();
     const cleaningLeft =
       cleaning && Date.now() - (this.#cleaningSince ?? Date.now()) < CLEANING_LIMIT_MS;
-    if (!this.#queueObservers && !active && !cleaningLeft && watched === this.#watched) {
-      this.#stopWatching();
+    if (watched === this.#watched) {
+      if (active || cleaningLeft || this.#queueDetails || this.#queueObservers > 1)
+        this.#pollEvery(1000);
+      else if (this.#queueObservers) this.#pollEvery(IDLE_POLL_MS);
+      else this.#stopWatching();
     }
     for (const side of landed) this.#reloadSoon(side);
     // Browsing panes and the collapsed summary read outcomes without consuming history.

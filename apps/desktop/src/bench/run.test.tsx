@@ -3,8 +3,41 @@
 
 import { Terminal } from "@xterm/xterm";
 import { expect, it } from "vitest";
-import { probe, scenario, withAnimatedSpinner } from "./run.ts";
+import { AppShell } from "@/app/shell.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
+import { toHex } from "./stats.ts";
 import "@/design/primitives.css";
+
+it("publishes a fatal note and report when the full desktop shell is missing", async () => {
+  const shell = new AppShell({
+    sessions: fakeSessions,
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    expect(await shell.newLocalTerminal()).toEqual({ ok: true });
+    const pane = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
+    await new Promise<void>((done) => pane.terminal.write("ready> ", done));
+    const commands: string[] = [];
+    pane.terminal.onData((data) => commands.push(data));
+    await runBenchmark(shell);
+    const error =
+      "Full shell unavailable: Hosts, expanded Agents and docked Inspector must be visible";
+    const fatalNote = commands.at(-2);
+    expect(fatalNote).toMatch(/^xtask flood note /);
+    expect(fatalNote).toContain(toHex(`Benchmark stopped: ${error}`));
+    expect(commands.at(-1)).toBe(`xtask flood report ${toHex(JSON.stringify({ error }))}\r`);
+  } finally {
+    shell.dispose();
+  }
+}, 15_000);
 
 it.each([
   ["x", true],
