@@ -310,6 +310,41 @@ mod tests {
     }
 
     #[test]
+    fn a_guard_panic_keeps_its_payload_out_of_the_process_output() {
+        const CHILD: &str = "TAUMINUS_TEST_PANIC_RECEIVER";
+        const MARKER: &str = "fixture-228-guard-panic";
+        if std::env::var_os(CHILD).is_some() {
+            // The test arguments select usage. main_entry still installs the real hook.
+            assert_eq!(main_entry(), ExitCode::from(USAGE));
+            assert!(std::panic::catch_unwind(|| panic!("{MARKER}")).is_err());
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::a_guard_panic_keeps_its_payload_out_of_the_process_output",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        let stderr = std::str::from_utf8(&child.stderr).unwrap();
+        assert!(
+            stderr
+                .lines()
+                .any(|l| l == "check-failed: the guard helper stopped on an internal error")
+        );
+        for output in [&child.stdout, &child.stderr] {
+            assert!(
+                !output
+                    .windows(MARKER.len())
+                    .any(|part| part == MARKER.as_bytes())
+            );
+        }
+    }
+
+    #[test]
     fn modes_parse_with_their_flags_only() {
         assert_eq!(args(&["version"]), Some(Mode::Version));
         assert_eq!(

@@ -8,7 +8,9 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::SessionConfig;
-use crate::ports::{OutputSink, SinkClosed, TerminalEvent, TerminalStream, Terminator};
+use crate::ports::{
+    OutputSink, SinkClosed, TerminalEvent, TerminalInput, TerminalStream, Terminator,
+};
 use crate::vault::tests::{secret, vault};
 
 /// Keeps recordings in memory, as written; a gate can hold the writer.
@@ -156,9 +158,20 @@ impl Terminator for Nothing {
 
 /// A session whose output the test sends.
 fn session(sessions: &SessionManager) -> (SessionId, mpsc::Sender<TerminalEvent>) {
+    let (id, events, mut input) = session_with_input(sessions);
+    tokio::spawn(async move { while input.recv().await.is_some() {} });
+    (id, events)
+}
+
+fn session_with_input(
+    sessions: &SessionManager,
+) -> (
+    SessionId,
+    mpsc::Sender<TerminalEvent>,
+    mpsc::Receiver<TerminalInput>,
+) {
     let (events_tx, events) = mpsc::channel(64);
-    let (input, mut input_rx) = mpsc::channel(64);
-    tokio::spawn(async move { while input_rx.recv().await.is_some() {} });
+    let (input, input_rx) = mpsc::channel(64);
     let id = sessions.attach(
         sessions.reserve().unwrap(),
         TerminalStream {
@@ -169,7 +182,7 @@ fn session(sessions: &SessionManager) -> (SessionId, mpsc::Sender<TerminalEvent>
         Quiet,
         SessionMeta::local(),
     );
-    (id, events_tx)
+    (id, events_tx, input_rx)
 }
 
 fn size() -> TerminalSize {
@@ -197,7 +210,7 @@ async fn a_recording_is_the_output_as_asciicast_until_stopped() {
         Arc::clone(&vault),
         Arc::clone(&sessions),
     );
-    let (id, events) = session(&sessions);
+    let (id, events, mut input_rx) = session_with_input(&sessions);
     let meta = recordings
         .start(
             id,
@@ -208,6 +221,11 @@ async fn a_recording_is_the_output_as_asciicast_until_stopped() {
         )
         .await
         .unwrap();
+    // The real fill path sends this input to the writer while the output tap is active.
+    const LOGIN: &str = "fixture-228-recording-input";
+    sessions.write_secret(id, secret(LOGIN)).await.unwrap();
+    let (input, _delivered) = input_rx.recv().await.unwrap().at_writer().unwrap();
+    assert!(matches!(input, TerminalInput::Secret(value) if value.as_str() == LOGIN));
     // A character cut between two reads is recorded whole.
     events
         .send(TerminalEvent::Output("ol\u{e9}".as_bytes()[..3].to_vec()))
@@ -226,6 +244,7 @@ async fn a_recording_is_the_output_as_asciicast_until_stopped() {
     assert_eq!(stopped.bytes, 5);
     wait_for(|| lock(&store.finished).contains_key(&meta.id)).await;
     let text = store.text(&meta.id);
+    assert!(!text.contains(LOGIN));
     let lines: Vec<&str> = text.lines().collect();
     assert!(
         lines[0].starts_with(r#"{"version":2,"width":100,"height":30,"#),
