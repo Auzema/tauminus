@@ -10,9 +10,22 @@ inserts 100 characters into CodeMirror, and opens 5,000 changed Git lines in
 each layout. Timers start when the file or diff reply arrives, or when text
 input is sent. A task posted from the first frame containing the expected
 text samples the time after that rendering update. The editor occupies one
-terminal pane's rectangle. The other pane receives `xtask flood text 100`
+terminal pane's rectangle. The other pane receives `xtask flood text 100 editor`
 through its local shell. Each platform
 writes its measurements and budget verdicts to `bench-out/editor.md`.
+
+### Release measurements on the hosted runners
+
+Linux and Windows ran commit `7352b919`. GitHub could not allocate either hosted macOS arm64 runner. The macOS 26 Intel build used the same application code at `23c9657d`, with a change to the runner matrix. [Linux and Windows run](https://github.com/hofang42/tauminus/actions/runs/47955106713) ? [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/47958169429)
+
+| Runner | Open 50k lines (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | 100 MiB fps / dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux, WebKitGTK | 163.0 | 9.0 | 170.0 / 188.0 | 107.21 / 0.00% | 61.82 / 0.65% |
+| Windows, WebView2 | 68.6 | 18.0 | 72.5 / 84.1 | 64.01 / 0.00% | 64.00 / 0.00% |
+| macOS Intel, auto | 1437.0 | 32.0 | 508.0 / 474.0 | 29.98 / 50.37% | 29.58 / 50.70% |
+| macOS Intel, DOM | 476.0 | 29.0 | 188.0 / 439.0 | 29.60 / 50.86% | 30.00 / 50.00% |
+
+Linux met every editor budget. Windows missed only the key p95 target of under 16 ms. The Intel auto renderer missed every editor budget. The Intel DOM renderer met the unified diff budget and missed the others. Linux, Windows and macOS DOM published downloadable artifacts. The Intel auto job printed the measurements before its artifact upload failed with `ENOTFOUND`. These runs establish the missed budgets. The native cause of the latency remains open. [macOS auto job log](https://github.com/hofang42/tauminus/actions/runs/47958169429/job/147113354782)
 
 Linux WebKitGTK in the native release run opened the file in 110 ms, rendered
 100 edits with a 5 ms p95, and opened unified and side-by-side diffs in 133
