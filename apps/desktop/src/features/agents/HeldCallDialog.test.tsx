@@ -182,39 +182,53 @@ it.each([
   expect(app.agentSessions?.getSnapshot().needsInput).toBe(0);
 });
 
-it("occupies the full phone viewport and keeps Deny reachable", async () => {
-  const browser = cdp();
-  await page.viewport(390, 844);
-  try {
-    await browser.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    expect(window.matchMedia("(hover: none)").matches).toBe(true);
-    const { guard, hold } = await setup(true, "phone");
-    const call = hold("printf 'phone'");
-    const footer = page.getByRole("contentinfo", { name: "Status bar" });
-    const held = footer.getByRole("button", { name: "1 held tool call" });
-    await expect.element(held).toBeVisible();
-    await tapPhoneTouchTarget(held.element());
-    await page
-      .getByRole("dialog", { name: "Needs input" })
-      .getByRole("button", { name: /Codex.*Permission/ })
-      .first()
-      .click();
-    await expect.element(dialog()).toBeVisible();
-    await expect.element(dialog().getByText(call.command, { exact: true })).toBeVisible();
-    await expect
-      .poll(() => dialog().element().getBoundingClientRect().width)
-      .toBe(window.innerWidth);
-    await expect
-      .poll(() => dialog().element().getBoundingClientRect().height)
-      .toBe(window.innerHeight);
-    await dialog().getByRole("button", { name: "Deny" }).click();
-    await expect.element(dialog()).not.toBeInTheDocument();
-    expect(guard.answers.map(({ id, decision }) => [id, decision])).toEqual([[call.id, "deny"]]);
-  } finally {
-    await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await page.viewport(1280, 720);
-  }
-});
+it.each(["1 need input", "1 held tool call"])(
+  "opens the exact held call by touch from %s on the phone",
+  async (opener) => {
+    const browser = cdp();
+    await page.viewport(390, 844);
+    try {
+      await browser.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      expect(window.matchMedia("(hover: none)").matches).toBe(true);
+      const { guard, hold } = await setup(true, "phone");
+      const call = hold("printf 'phone'");
+      const footer = page.getByRole("contentinfo", { name: "Status bar" });
+      const trigger = footer.getByRole("button", { name: opener, exact: true });
+      await expect.element(trigger).toBeVisible();
+      await tapPhoneTouchTarget(trigger.element());
+      const flyout = page.getByRole("dialog", { name: "Needs input" });
+      const row = flyout.getByRole("button", { name: /Codex.*Permission/i });
+      await expect.element(row).toBeVisible();
+      await expect
+        .element(page.getByText("An agent needs permission to run a tool call.", { exact: true }))
+        .toBeVisible();
+      await Promise.all(
+        flyout
+          .element()
+          .getAnimations()
+          .map((animation) => animation.finished),
+      );
+      await tapPhoneTouchTarget(row.element());
+      await expect.element(dialog()).toBeVisible();
+      await expect.element(dialog().getByText(call.command, { exact: true })).toBeVisible();
+      await expect
+        .poll(() => dialog().element().getBoundingClientRect().width)
+        .toBe(window.innerWidth);
+      await expect
+        .poll(() => dialog().element().getBoundingClientRect().height)
+        .toBe(window.innerHeight);
+      await dialog().getByRole("button", { name: "Deny" }).click();
+      await expect.element(dialog()).not.toBeInTheDocument();
+      expect(guard.answers.map(({ id, decision }) => [id, decision])).toEqual([[call.id, "deny"]]);
+    } finally {
+      await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await page.viewport(1280, 720);
+    }
+  },
+);
 
 it.each(["row first", "call first"])(
   "preserves an unconfirmed cancellation when the permission arrives %s",

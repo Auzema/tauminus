@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-/* Sheets render under document.body, outside the phone frame. */
+/* Sheets and status flyouts render under document.body, outside the phone frame. */
 :root:has(.tm-phone-frame) {
   --tm-touch-target: 44px;
 }
 
-:where(.tm-phone-frame, :root:has(.tm-phone-frame) .tm-sheet)
+:where(.tm-phone-frame, :root:has(.tm-phone-frame) :is(.tm-sheet, .tm-status-flyout))
   :where(button:not(.tm-switch), [role="button"], [role="tab"]) {
   min-width: var(--tm-touch-target);
   min-height: var(--tm-touch-target);
@@ -122,6 +122,16 @@
   .tm-phone-count {
     position: static;
   }
+}
+
+/* Keep the opened permission list above the toast announcing the same call. */
+:root:has(.tm-phone-frame) .tm-status-flyout {
+  z-index: 81;
+}
+
+/* Keep the inset corners of each touch target inside its clickable shape. */
+:root:has(.tm-phone-frame) .tm-status-flyout .tm-flyout-row {
+  border-radius: 2px;
 }
 
 :root:has(.tm-phone-frame) .tm-toasts {

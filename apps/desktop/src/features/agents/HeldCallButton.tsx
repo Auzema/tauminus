@@ -69,7 +69,7 @@ function HeldCallsPopover({
       ref={ref}
       open
       aria-label="Needs input"
-      className="tm-flyout"
+      className="tm-flyout tm-status-flyout"
       tabIndex={-1}
       style={{ left: 0, top: 0, width: "min(320px, calc(100vw - 16px))", visibility: "hidden" }}
     >

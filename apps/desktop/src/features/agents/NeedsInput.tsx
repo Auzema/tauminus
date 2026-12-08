@@ -348,7 +348,7 @@ function AttentionPanel({
       open
       tabIndex={-1}
       aria-label="Needs input"
-      className="tm-flyout"
+      className="tm-flyout tm-status-flyout"
       style={{ width: 360, visibility: "hidden" }}
     >
       {children}
