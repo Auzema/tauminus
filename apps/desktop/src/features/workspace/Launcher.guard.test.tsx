@@ -48,6 +48,12 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
         ? { state: "available" }
         : { state: "unavailable", reason: "No verified tool-call hook." },
   }));
+  agents.capabilityRows.push({
+    ...agents.capabilityRows[0]!,
+    id: "claude-code",
+    name: "Claude Code",
+    guardedLaunch: { state: "unavailable", reason: "Claude cannot enforce the guard hook." },
+  });
   await hosts.saveHost({ label: "web", address: "web.lan", tags });
   const shell = new Workbench({
     settings,
@@ -68,7 +74,17 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
   const hostId = shell.hosts.getSnapshot().view.hosts[0]!.id;
   if (custom) await settings.override(hostId, "agents.customExecutable", custom);
   // The host's agents are found, so only the guard can make them unavailable.
-  await preflight.run(hostId);
+  const inventory = await preflight.run(hostId);
+  const claude = inventory.probes.find((p) => p.group === "claude")!;
+  claude.status = "found";
+  claude.data = [
+    {
+      ...inventory.probes.find((p) => p.group === "codex")!.data[0]!,
+      name: "claude",
+      path: "/usr/bin/claude",
+    },
+  ];
+  vi.spyOn(preflight, "get").mockResolvedValue(inventory);
   await prepare(guard, hostId);
   vi.spyOn(shell.tabs, "launchPlace").mockReturnValue({
     host: "web",
@@ -98,11 +114,17 @@ async function install(guard: FakeGuard, hostId: string) {
   return guard.installHelper({ hostId, digest: status.offer.digest, confirmName: null });
 }
 
+const claude = (view: Awaited<ReturnType<typeof launcherOn>>["view"]) =>
+  view.getByRole("menuitem", { name: "Claude Code", exact: true });
+
 const codex = (view: Awaited<ReturnType<typeof launcherOn>>["view"]) =>
   view.getByRole("menuitem", { name: "Codex", exact: true });
 
 it("offers Install helper beside agents the missing helper makes unavailable, and opens it", async () => {
   const { shell, hostId, view } = await launcherOn();
+  await expect
+    .element(claude(view))
+    .toHaveAttribute("data-reason", expect.stringContaining("not installed"));
   await expect
     .element(codex(view))
     .toHaveAttribute("data-reason", expect.stringContaining("not installed"));
@@ -141,6 +163,10 @@ it("gives agents the reason only on a Windows host and a noexec home", async () 
 
 it("explains each guarded refusal after helper installation and permits ordinary launches", async () => {
   const installed = await launcherOn(install);
+  await expect
+    .element(claude(installed.view))
+    .toHaveAttribute("data-reason", "Claude cannot enforce the guard hook.");
+  await expect.element(claude(installed.view)).toHaveAttribute("aria-disabled", "true");
   await expect.element(codex(installed.view)).toBeInTheDocument();
   await expect
     .element(codex(installed.view))
@@ -153,6 +179,7 @@ it("explains each guarded refusal after helper installation and permits ordinary
   const plain = await launcherOn(() => {}, []);
   const firstStart = fakeAgents.starts.length;
   await render(<Root shell={plain.shell} />);
+  await expect.element(claude(plain.view)).not.toHaveAttribute("data-reason");
   await expect.element(codex(plain.view)).toBeInTheDocument();
   await expect.element(codex(plain.view)).not.toHaveAttribute("data-reason");
   expect(plain.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);

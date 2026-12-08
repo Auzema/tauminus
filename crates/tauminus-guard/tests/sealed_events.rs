@@ -538,7 +538,12 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
             created_millis: 0,
         };
         launch
-            .start_guarded(&host, Some(&project), "fixture", async { Ok(started) })
+            .start_guarded(
+                &host,
+                Some(&project),
+                tauminus_domain::agent_launch::AgentCli::Codex,
+                || async { Ok(started) },
+            )
             .await
             .unwrap();
         let Availability::Live(live) = broker.availability(&host) else {

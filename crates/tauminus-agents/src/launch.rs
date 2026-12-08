@@ -28,6 +28,10 @@
 //! these flags is refused even where it is the value of another flag.
 //! Checking stops at `--`, after which every word is an operand.
 //!
+//! [`plan_guarded_claude`] composes the shell checks of ADR 0045 with these
+//! flags and any status hooks. The capability matrix reports whether the CLI
+//! can enforce those checks on a guarded host.
+//!
 //! # Environment
 //!
 //! `TAUMINUS_AGENT` with the launch's key, and `TAUMINUS_SESSION` with the
@@ -39,6 +43,7 @@
 //! At most [`MAX_ARGS`] user arguments and [`MAX_ARG_BYTES`] bytes in all.
 //! A hook command is at most [`MAX_HOOK_BYTES`] bytes.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tauminus_app::ports::{AgentInventory, FoundAgent, InventoryError};
@@ -52,6 +57,10 @@ use crate::capability::capabilities;
 pub use tauminus_domain::agent_launch::{MAX_ARG_BYTES, MAX_ARGS};
 /// Bytes in a hook command, program and arguments together.
 pub const MAX_HOOK_BYTES: usize = 1024;
+
+mod guarded_claude;
+use guarded_claude::GuardCheck;
+pub use guarded_claude::plan_guarded_claude;
 
 /// The hook events a Claude Code launch reports to the journal (ADR 0037,
 /// spike `M5-01`).
@@ -85,6 +94,12 @@ pub enum LaunchError {
     Reserved { cli: AgentCli, flag: String },
     #[error("the hook command is not an absolute plain path, or is too long or holds a NUL")]
     BadHook,
+    #[error("the guard needs an absolute helper, socket and spool path on a POSIX host")]
+    BadGuardPaths,
+    #[error("guarded Claude settings can only be built for Claude Code on a POSIX host")]
+    NotPosixClaude,
+    #[error("guarded shell hooks require Claude Code 2.1.332 or later on this host")]
+    UnsupportedClaudeVersion,
     #[error("the conversation id is not one this agent takes at launch")]
     BadConversation,
     #[error(transparent)]
@@ -206,6 +221,14 @@ pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
 /// flag Tauminus passes, and for an empty executable or one with a control
 /// character.
 pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+    build_plan(executable, request, None)
+}
+
+fn build_plan(
+    executable: &str,
+    request: &LaunchRequest,
+    guard: Option<GuardCheck<'_>>,
+) -> Result<LaunchPlan, LaunchError> {
     check_args(request.cli, &request.args)?;
     if let Some(id) = &request.conversation
         && (request.cli != AgentCli::ClaudeCode || !is_conversation_uuid(id))
@@ -227,13 +250,15 @@ pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, Lau
         if let Some(id) = &request.conversation {
             argv.extend(["--session-id".into(), id.clone()]);
         }
-        match (&request.hook, request.family) {
-            (Some(hook), OsFamily::Posix) => {
-                argv.extend(["--settings".into(), claude_settings(hook)]);
-            }
-            // Hooks on a Windows host are not measured: OSC 7501 and
-            // the screen rules remain.
-            _ => status = Source::Osc7501,
+        let journal = request
+            .hook
+            .as_ref()
+            .filter(|_| request.family == OsFamily::Posix);
+        if journal.is_none() {
+            status = Source::Osc7501;
+        }
+        if journal.is_some() || guard.is_some() {
+            argv.extend(["--settings".into(), claude_settings(journal, guard)]);
         }
     }
     argv.extend(request.args.iter().cloned());
@@ -249,16 +274,33 @@ pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, Lau
     })
 }
 
-/// Inline settings with one command hook per event. The hooks add to the
-/// user's own (ADR 0037); no user file is written.
-fn claude_settings(hook: &HookCommand) -> String {
-    let command = hook.posix_line();
-    let entry = serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
-    let hooks: serde_json::Map<String, serde_json::Value> = CLAUDE_HOOK_EVENTS
-        .iter()
-        .map(|&event| (event.to_owned(), entry.clone()))
-        .collect();
-    serde_json::json!({ "hooks": hooks }).to_string()
+/// Compose journal and guard hooks into the same inline settings argument.
+fn claude_settings(journal: Option<&HookCommand>, guard: Option<GuardCheck<'_>>) -> String {
+    let mut hooks = BTreeMap::<_, Vec<_>>::new();
+    if let Some(hook) = journal {
+        let entry =
+            serde_json::json!({ "hooks": [{ "type": "command", "command": hook.posix_line() }] });
+        for event in CLAUDE_HOOK_EVENTS {
+            hooks.entry(event).or_default().push(entry.clone());
+        }
+    }
+    let mut settings = serde_json::json!({});
+    if let Some(guard) = guard {
+        for (event, entry) in guard.entries() {
+            hooks.entry(event).or_default().push(entry);
+        }
+        settings["disableAllHooks"] = false.into();
+        settings["disableAutoMode"] = "disable".into();
+        // An ask rule still prompts when a user-level rule allows the edit.
+        // Shell tools have their own blocking check (ADR 0045).
+        settings["permissions"] = serde_json::json!({
+            "defaultMode": "default",
+            "disableBypassPermissionsMode": "disable",
+            "ask": ["Edit", "Write", "NotebookEdit", "mcp__*"]
+        });
+    }
+    settings["hooks"] = serde_json::json!(hooks);
+    settings.to_string()
 }
 
 fn check_args(cli: AgentCli, args: &[String]) -> Result<(), LaunchError> {

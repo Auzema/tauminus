@@ -405,6 +405,7 @@ impl Run {
                 journal_retry: JOURNAL_RETRY,
                 watched: watched.clone(),
             },
+            None,
         );
         let follower = sessions.install_follower(&web());
         let mut decoder = Decoder::new(web(), watched, None);

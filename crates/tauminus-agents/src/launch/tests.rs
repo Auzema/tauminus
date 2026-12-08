@@ -13,6 +13,8 @@ use tauminus_domain::agent_status::{
 use super::*;
 use crate::capability::{Support, matrix};
 
+mod guarded_claude;
+
 const AGENT: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
 
@@ -375,6 +377,10 @@ fn the_matrix_marks_what_each_agent_lacks_with_a_reason() {
 
 #[test]
 fn the_matrix_follows_the_host_os_for_claude_code_hooks() {
+    assert_eq!(
+        crate::capability::guarded_launch(AgentCli::ClaudeCode),
+        Support::Unavailable(tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE)
+    );
     let posix = capabilities(AgentCli::ClaudeCode, Some(OsFamily::Posix));
     assert_eq!(posix.status, Source::Hook);
     assert_eq!(posix.pre_tool_hook, Support::Available);

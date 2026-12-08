@@ -95,8 +95,8 @@ impl PolicySource for BookPolicy {
     }
 }
 
-/// Whether the launch plan writes the pre-tool hook. It does not until `M6-06`,
-/// so a live broker alone starts no agent on a guarded host.
+/// The other CLIs have no guarded launch plan. Claude Code has its own
+/// refusal even when a plan carries a hook (ADR 0045).
 pub(crate) const HOOK_IN_PLAN: bool = false;
 
 /// The folder of the resource directory the helper binaries are read from.

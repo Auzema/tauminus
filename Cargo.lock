@@ -5528,6 +5528,7 @@ version = "0.0.0"
 dependencies = [
  "rand",
  "regex-automata",
+ "semver",
  "serde",
  "serde_json",
  "tauminus-app",

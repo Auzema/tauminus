@@ -94,8 +94,8 @@
 //! [`LaunchGuard`] is what the launch path calls: it asks for the broker
 //! ([`LaunchGuard::admit`]), registers the agent after the start
 //! ([`LaunchGuard::launched`]) and stops the broker with the last session
-//! ([`LaunchGuard::session_ended`]). It admits nothing until the launch plan
-//! carries the hook (`M6-06`), so agents stay refused on a guarded host.
+//! ([`LaunchGuard::session_ended`]). A guarded Claude Code launch is refused
+//! even with a live broker and a pre-tool hook under ADR 0045.
 
 pub mod audit;
 pub mod core;
