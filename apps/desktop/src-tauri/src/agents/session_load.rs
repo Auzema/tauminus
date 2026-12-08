@@ -234,11 +234,58 @@ struct Pane {
     rows: u16,
 }
 
+async fn idle_window(dir: &Path, phase: &str) -> Result<()> {
+    std::fs::write(dir.join(phase), b"ready")?;
+    sleep(Duration::from_secs(60)).await;
+    let sampled = dir.join(format!("{phase}-sampled"));
+    timeout(Duration::from_secs(15), async {
+        while !sampled.exists() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("CPU sampler did not finish {phase}"))?;
+    Ok(())
+}
+
+fn rss_kib() -> Result<u64> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let rss = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .context("missing VmRSS")?;
+    Ok(rss
+        .trim()
+        .strip_suffix(" kB")
+        .context("invalid VmRSS unit")?
+        .trim()
+        .parse()?)
+}
+
 async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
     ensure!(
         app.state::<crate::Paths>().home.as_deref() == Some(dir.join("home").as_path()),
         "session load requires its scratch HOME"
     );
+    let first = until(view, "window.__sessionLoad?.error || window.__sessionLoad?.baseline != null && window.__sessionLoad.baseline",
+        Duration::from_secs(60)).await?;
+    let first = first
+        .as_u64()
+        .with_context(|| format!("one-tab setup: {first}"))?;
+    let manager = app.state::<Arc<SessionManager>>();
+    ensure!(
+        manager.open_count() == 1,
+        "baseline needs exactly one local PTY"
+    );
+    sleep(Duration::from_secs(3)).await;
+    let first = SessionId::new(first);
+    let received = manager.received(first)?;
+    idle_window(dir, "baseline").await?;
+    ensure!(
+        manager.received(first)? == received,
+        "output during the single-tab baseline"
+    );
+    view.eval("window.dispatchEvent(new Event('session-load-baseline'))")?;
     let ready = until(
         view,
         "window.__sessionLoad?.error || window.__sessionLoad?.panes || false",
@@ -255,7 +302,7 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
         "expected 64 distinct terminal tabs"
     );
     let state = app.state::<AgentsState>();
-    let manager = app.state::<Arc<SessionManager>>();
+    let terminals_rss = rss_kib()?;
     let connections = app.state::<Arc<Connections>>();
     let endpoint = Endpoint::new(
         UserName::parse(std::env::var("USER")?.as_str())?,
@@ -282,6 +329,7 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
     for n in 0..HOSTS {
         hosts.push(connect(&connections, &links, &source, &state, &watched, n).await?);
     }
+    let links_rss = rss_kib()?;
     let mut keys = Vec::new();
     for n in 0..ATTACHED + DETACHED {
         let number = u32::try_from(n)?;
@@ -376,17 +424,9 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
         matches!(terminal_cap, SessionError::LimitReached { max: ATTACHED }),
         "{terminal_cap}"
     );
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(3)).await;
     let quiet = original()?;
-    std::fs::write(dir.join("idle"), b"ready")?;
-    sleep(Duration::from_secs(60)).await;
-    timeout(Duration::from_secs(15), async {
-        while !dir.join("sampled").exists() {
-            sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .context("CPU sampler did not finish")?;
+    idle_window(dir, "idle").await?;
     ensure!(
         original()? == quiet,
         "terminal output during the idle CPU sample"
@@ -418,6 +458,6 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
     Ok(
         json!({"attached": ids.len(), "detached": keys.len() - ids.len(), "hosts": hosts.len(),
         "journal_readers": hosts.len(), "cap_reason": cap.to_string(), "terminal_cap_reason": terminal_cap.to_string(),
-        "status_ms": latency}),
+        "after_tabs_rss_kib": terminals_rss, "after_links_rss_kib": links_rss, "status_ms": latency}),
     )
 }

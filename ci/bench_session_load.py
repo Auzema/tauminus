@@ -111,6 +111,29 @@ def rss_kib(group):
     return sum(rss for _, rss in group.values())
 
 
+def idle_window(pid):
+    start = process_sample(pid)
+    peak = [rss_kib(group) for group in start]
+    began = time.monotonic()
+    while (remaining := 60 - (time.monotonic() - began)) > 0:
+        time.sleep(min(1, remaining))
+        end = process_sample(pid)
+        for i, group in enumerate(end):
+            if start[i].keys() != group.keys():
+                raise RuntimeError("backend or WebKit process restarted during idle")
+            peak[i] = max(peak[i], rss_kib(group))
+    elapsed = time.monotonic() - began
+    hz = os.sysconf("SC_CLK_TCK")
+    backend_cpu, web_cpu = [cpu_percent(a, b, elapsed, hz) for a, b in zip(start, end)]
+    status = Path(f"/proc/{pid}/status").read_text().splitlines()
+    parts = {line.split(":")[0]: int(line.split()[1]) for line in status
+             if line.startswith(("RssAnon:", "RssFile:", "RssShmem:"))}
+    return {"idle_seconds": elapsed, "backend_idle_peak_rss_kib": peak[0],
+            "webview_idle_peak_rss_kib": peak[1], "backend_cpu_pct": backend_cpu,
+            "webview_cpu_pct": web_cpu, "idle_cpu_pct": backend_cpu + web_cpu,
+            "backend_end_rss_kib": parts}
+
+
 def measure(binary, out, scratch):
     import pwd  # Linux runner; the budget checks also run on Windows.
 
@@ -127,36 +150,19 @@ def measure(binary, out, scratch):
         if int((scratch / "sshd.pid").read_text()) != server.pid:
             raise RuntimeError("wrong fixture sshd pid")
         with running([binary], out / "session-load.log", env=env, cwd=home) as app:
+            wait_for(scratch / "baseline", app, 120)
+            baseline = idle_window(app.pid)
+            (scratch / "baseline-sampled").touch()
             wait_for(scratch / "idle", app, 300)
-            start = process_sample(app.pid)
-            began = time.monotonic()
-            peak = [rss_kib(group) for group in start]
-
-            def sample():
-                groups = process_sample(app.pid)
-                for i, group in enumerate(groups):
-                    peak[i] = max(peak[i], rss_kib(group))
-                return groups
-
-            while (remaining := 60 - (time.monotonic() - began)) > 0:
-                time.sleep(min(1, remaining))
-                if any(a.keys() != b.keys() for a, b in zip(start, sample())):
-                    raise RuntimeError("backend or WebKit process restarted during idle")
-            end = sample()
-            elapsed = time.monotonic() - began
-            hz = os.sysconf("SC_CLK_TCK")
-            backend_cpu, web_cpu = [cpu_percent(a, b, elapsed, hz) for a, b in zip(start, end)]
-            (scratch / "sampled").touch()
-            # The 60-second idle window is complete. Let the app drive the latency probes.
+            loaded = idle_window(app.pid)
+            (scratch / "idle-sampled").touch()
             app.wait(timeout=120)
     native = json.loads((scratch / "native.json").read_text())
     if "error" in native:
         raise RuntimeError(native["error"])
     if app.returncode != 0:
         raise RuntimeError(f"desktop exited {app.returncode}")
-    return {**native, "idle_seconds": elapsed, "backend_idle_peak_rss_kib": peak[0],
-            "webview_idle_peak_rss_kib": peak[1], "backend_cpu_pct": backend_cpu,
-            "webview_cpu_pct": web_cpu, "idle_cpu_pct": backend_cpu + web_cpu}
+    return {**native, "one_tab_baseline": baseline, **loaded}
 
 
 def check(report):

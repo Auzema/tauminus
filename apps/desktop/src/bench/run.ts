@@ -308,6 +308,7 @@ export async function runBenchmark(shell: Workbench): Promise<void> {
 }
 
 interface SessionLoad {
+  baseline?: number;
   panes?: { id: number; cols: number; rows: number }[];
   error?: string;
 }
@@ -337,6 +338,15 @@ async function openLoadTerminals(shell: Workbench, load: SessionLoad) {
       cols: terminal.terminal.cols,
       rows: terminal.terminal.rows,
     });
+    if (n === 0) {
+      // No polling in the webview while the runner samples one quiet terminal.
+      const sampled = new Promise<void>((done) =>
+        window.addEventListener("session-load-baseline", () => done(), { once: true }),
+      );
+      load.baseline = terminal.sessionId!;
+      // oxlint-disable-next-line no-await-in-loop -- compare the first tab with the full load
+      await sampled;
+    }
   }
   load.panes = panes;
 }
