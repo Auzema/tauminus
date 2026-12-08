@@ -108,6 +108,8 @@ use crate::{Paths, install, specta_builder};
 mod main_csp;
 #[cfg(not(dev))]
 mod phone_guard;
+#[cfg(not(dev))]
+mod session_mode;
 
 include!("../command_names.rs");
 

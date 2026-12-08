@@ -120,7 +120,7 @@ pub(crate) struct AgentCapabilitiesView {
 }
 
 impl AgentCapabilitiesView {
-    fn from_capabilities(caps: Capabilities, family: Option<tauminus_domain::OsFamily>) -> Self {
+    fn from_capabilities(caps: Capabilities, family: Option<OsFamily>) -> Self {
         Self {
             id: caps.cli.id().to_owned(),
             name: caps.cli.name().to_owned(),
