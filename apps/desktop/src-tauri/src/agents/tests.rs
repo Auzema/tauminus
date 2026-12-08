@@ -5772,17 +5772,27 @@ mod runtime {
     fn saved_hosts_refuse_unrevocable_mode_and_a_running_process_keeps_its_launch_flags() {
         let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-revocation");
         consent.allow.store(true, Ordering::SeqCst);
-        for host in ["web", "prod", "missing"] {
+        for (host, code, message) in [
+            (
+                "web",
+                "not_allowed",
+                "Full access is unavailable because this adapter cannot enforce later host guard changes.",
+            ),
+            (
+                "prod",
+                "invalid_argument",
+                "Full access is not allowed on guarded hosts.",
+            ),
+            ("missing", "invalid_argument", "Unknown host."),
+        ] {
             let failed = call(
                 &app,
                 "agent_set_host_mode",
                 json!({"hostId":host,"mode":"fullAccess"}),
             )
             .unwrap_err();
-            assert!(matches!(
-                failed["code"].as_str(),
-                Some("not_allowed" | "invalid_argument")
-            ));
+            assert_eq!(failed["code"], code, "{host}");
+            assert_eq!(failed["message"], message, "{host}");
             assert_eq!(
                 call(&app, "agent_host_mode", json!({"hostId":host})).unwrap(),
                 json!("supervised")
