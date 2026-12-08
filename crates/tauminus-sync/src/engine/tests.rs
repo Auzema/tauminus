@@ -545,7 +545,7 @@ async fn a_bad_peer_cell_and_reported_held_clashes_leave_valid_settings_availabl
             merged
                 .clashes
                 .iter()
-                .any(|clash| { clash.record == record && clash.field == "terminal.clipboard" })
+                .any(|clash| clash.record == record && clash.field == "terminal.clipboard")
         );
     }
     let app = &merged.data.settings.as_ref().unwrap().app;
