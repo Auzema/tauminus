@@ -326,7 +326,7 @@ function TreePane({
                 shell.toast("Download queued.");
                 if (shell.files)
                   void sharedQueue(shell.files, (retry) =>
-                    shell.unlockVaultThen(retry),
+                    shell.hostActions.unlockVaultThen(retry),
                   ).refreshQueue();
               }
             },

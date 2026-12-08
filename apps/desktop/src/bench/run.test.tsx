@@ -3,7 +3,7 @@
 
 import { Terminal } from "@xterm/xterm";
 import { expect, it } from "vitest";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -12,7 +12,7 @@ import { toHex } from "./stats.ts";
 import "@/design/primitives.css";
 
 it("publishes a fatal note and report when the full desktop shell is missing", async () => {
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),
@@ -22,7 +22,7 @@ it("publishes a fatal note and report when the full desktop shell is missing", a
     clipboard: undefined,
   });
   try {
-    expect(await shell.newLocalTerminal()).toEqual({ ok: true });
+    expect(await shell.tabs.newLocalTerminal()).toEqual({ ok: true });
     const pane = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
     await new Promise<void>((done) => pane.terminal.write("ready> ", done));
     const commands: string[] = [];

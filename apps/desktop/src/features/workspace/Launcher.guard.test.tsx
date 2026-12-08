@@ -146,7 +146,7 @@ it("explains each guarded refusal after helper installation and permits ordinary
   expect(installed.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
   await installed.view.unmount();
   const plain = await launcherOn(() => {}, []);
-  const opened = vi.spyOn(plain.shell, "openPlainAgent");
+  const opened = vi.spyOn(plain.shell.tabs, "openPlainAgent");
   await expect.element(codex(plain.view)).toBeInTheDocument();
   await expect.element(codex(plain.view)).not.toHaveAttribute("data-reason");
   expect(plain.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
