@@ -1,0 +1,366 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `tauminus-guard`: the helper that guards agent tool calls on a host
+//! (ADR 0045), and writes and streams the hook journal of agent status
+//! (ADR 0037). One binary with five modes:
+//!
+//! - `broker --socket <path>`: started by the desktop over SSH, holds the
+//!   policy snapshot and answers checks on a Unix socket.
+//! - `check --socket <path> --spool <path> [--probe]`: what a pre-tool hook
+//!   runs. Exit 0 allows and prints nothing; exit 2 denies and prints
+//!   `<code>: <sentence>` on stderr.
+//! - `status`: what the status hook runs on each agent event. It appends one
+//!   line to the journal, always exits 0 and prints nothing.
+//! - `journal [--generation <n> --offset <n>]`: started by the desktop over
+//!   SSH, streams the journal from the stored position and follows it.
+//! - `version`: prints the helper version and the protocol number.
+//!
+//! No mode prints a command, a working directory or a frame.
+
+#[cfg(unix)]
+mod broker;
+#[cfg(unix)]
+mod check;
+#[cfg(all(unix, feature = "fuzzing"))]
+pub mod fuzz;
+#[cfg(unix)]
+mod journal;
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "off Unix the helper only denies; the rest of the reasons are unused"
+    )
+)]
+mod reason;
+#[cfg(unix)]
+mod spool;
+#[cfg(unix)]
+mod status;
+#[cfg(unix)]
+mod sys;
+#[cfg(unix)]
+mod tail;
+#[cfg(all(test, unix))]
+mod testdir;
+#[cfg(unix)]
+mod wire;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use tauminus_domain::agent_journal::Position;
+
+/// Exit code of a denied check, which hooks read as "block".
+const DENY: u8 = 2;
+/// Exit code of a usage error.
+const USAGE: u8 = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Broker {
+        socket: PathBuf,
+    },
+    Check {
+        socket: PathBuf,
+        spool: PathBuf,
+        probe: bool,
+    },
+    Status,
+    /// `from` is the reader's stored position, `None` to read from the start.
+    Journal {
+        from: Option<Position>,
+    },
+    Version,
+}
+
+/// Parses the arguments after the program name. Every flag is required at
+/// most once; anything unknown is an error.
+fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
+    let mut args = args.into_iter();
+    let mode = args.next()?;
+    let mut socket = None;
+    let mut spool = None;
+    let mut probe = false;
+    let mut generation = None;
+    let mut offset = None;
+    while let Some(flag) = args.next() {
+        match flag.to_str()? {
+            "--socket" if socket.is_none() => socket = Some(PathBuf::from(args.next()?)),
+            "--spool" if spool.is_none() => spool = Some(PathBuf::from(args.next()?)),
+            "--probe" if !probe => probe = true,
+            "--generation" if generation.is_none() => generation = Some(number(&args.next()?)?),
+            "--offset" if offset.is_none() => offset = Some(number(&args.next()?)?),
+            _ => return None,
+        }
+    }
+    let position = generation.is_some() || offset.is_some();
+    let guard_flags = socket.is_some() || spool.is_some() || probe;
+    match mode.to_str()? {
+        "broker" if spool.is_none() && !probe && !position => {
+            Some(Mode::Broker { socket: socket? })
+        }
+        "check" if !position => Some(Mode::Check {
+            socket: socket?,
+            spool: spool?,
+            probe,
+        }),
+        "status" if !guard_flags && !position => Some(Mode::Status),
+        "journal" if !guard_flags => Some(Mode::Journal {
+            from: match (generation, offset) {
+                (Some(generation), Some(offset)) => Some(Position { generation, offset }),
+                (None, None) => None,
+                _ => return None,
+            },
+        }),
+        "version" if !guard_flags && !position => Some(Mode::Version),
+        _ => None,
+    }
+}
+
+/// A decimal `u64` with no sign or space.
+fn number(text: &std::ffi::OsStr) -> Option<u64> {
+    let text = text.to_str()?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Writes one line and ignores a failed write. A hook runner that closed
+/// stderr or stdout must not turn a deny into a panic: `eprintln!` panics
+/// on a failed write, and a second panic in the hook aborts.
+fn say(mut out: impl Write, line: fmt::Arguments<'_>) {
+    let _ = writeln!(out, "{line}");
+}
+
+/// Binary entry point for `tauminus-guard`.
+pub fn main_entry() -> ExitCode {
+    // A panic message may quote a value; print a fixed line instead. In
+    // `check` a panic exits non-zero, which the hook reads as a deny.
+    std::panic::set_hook(Box::new(|_| {
+        say(
+            io::stderr(),
+            format_args!("check-failed: the guard helper stopped on an internal error"),
+        );
+    }));
+    let Some(mode) = parse(std::env::args_os().skip(1)) else {
+        say(
+            io::stderr(),
+            format_args!(
+                "usage: tauminus-guard <broker --socket P | check --socket P --spool P [--probe] | status | journal [--generation N --offset N] | version>"
+            ),
+        );
+        return ExitCode::from(USAGE);
+    };
+    #[cfg(not(unix))]
+    if matches!(mode, Mode::Broker { .. } | Mode::Journal { .. }) {
+        say(
+            io::stderr(),
+            format_args!("platform-unsupported: tauminus-guard runs on Linux and macOS"),
+        );
+    }
+    run(mode)
+}
+
+#[cfg(unix)]
+fn run(mode: Mode) -> ExitCode {
+    match mode {
+        Mode::Version => {
+            say(
+                io::stdout(),
+                format_args!(
+                    "tauminus-guard {} protocol {}",
+                    env!("CARGO_PKG_VERSION"),
+                    wire::PROTOCOL
+                ),
+            );
+            ExitCode::SUCCESS
+        }
+        Mode::Broker { socket } => {
+            let code = broker::run(&socket);
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
+        Mode::Check {
+            socket,
+            spool,
+            probe,
+        } => {
+            let env = check::Env {
+                agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
+                session: match std::env::var_os("TAUMINUS_SESSION").map(OsString::into_string) {
+                    None => check::Session::Unset,
+                    Some(Ok(text)) => check::Session::Set(text),
+                    Some(Err(_)) => check::Session::NotText,
+                },
+            };
+            let args = check::Args {
+                socket,
+                spool,
+                probe,
+            };
+            match check::run(&args, io::stdin(), &env) {
+                check::Outcome::Allow => ExitCode::SUCCESS,
+                check::Outcome::Deny(reason) => {
+                    say(
+                        io::stderr(),
+                        format_args!("{}: {}", reason.id(), reason.sentence()),
+                    );
+                    ExitCode::from(DENY)
+                }
+            }
+        }
+        Mode::Status => {
+            let env = status::Env {
+                agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
+                session: std::env::var_os("TAUMINUS_SESSION").and_then(|v| v.into_string().ok()),
+                home: std::env::var_os("HOME").map(PathBuf::from),
+            };
+            // The hook never blocks or decides anything: exit 0, silent.
+            let _ = status::run(&env, io::stdin().lock(), sys::euid(), journal::now_ms);
+            ExitCode::SUCCESS
+        }
+        Mode::Journal { from } => run_journal(from),
+    }
+}
+
+/// Streams the journal until the desktop closes the channel: stdin reaches
+/// its end, or stdout fails.
+#[cfg(unix)]
+fn run_journal(from: Option<Position>) -> ExitCode {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        say(
+            io::stderr(),
+            format_args!("journal-refused: HOME is not set"),
+        );
+        return ExitCode::from(1);
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        // The desktop sends nothing; the end of stdin is the channel closing.
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        watcher.store(true, Ordering::Relaxed);
+    });
+    let journal = journal::Journal::new(&home, sys::euid());
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    match tail::run(&journal, from, &mut out, &stop) {
+        Ok(()) | Err(tail::Ended::Closed) => ExitCode::SUCCESS,
+        Err(tail::Ended::Busy) => {
+            say(
+                io::stderr(),
+                format_args!("journal-busy: the journal lock stayed held; try again"),
+            );
+            ExitCode::from(1)
+        }
+        Err(tail::Ended::Refused(refused)) => {
+            say(io::stderr(), format_args!("journal-refused: {refused}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The helper runs on Linux and macOS hosts only. Elsewhere every check
+/// denies.
+#[cfg(not(unix))]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the same signature as the Unix version"
+)]
+fn run(mode: Mode) -> ExitCode {
+    match mode {
+        Mode::Version => {
+            say(
+                io::stdout(),
+                format_args!(
+                    "tauminus-guard {} protocol {}",
+                    env!("CARGO_PKG_VERSION"),
+                    tauminus_domain::agent_journal::HELPER_PROTOCOL
+                ),
+            );
+            ExitCode::SUCCESS
+        }
+        Mode::Broker { .. } | Mode::Journal { .. } => ExitCode::from(1),
+        // The status hook never fails a CLI, also where it cannot write.
+        Mode::Status => ExitCode::SUCCESS,
+        Mode::Check { .. } => {
+            let reason = reason::Reason::CheckFailed;
+            say(
+                io::stderr(),
+                format_args!("{}: {}", reason.id(), reason.sentence()),
+            );
+            ExitCode::from(DENY)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Option<Mode> {
+        parse(list.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn modes_parse_with_their_flags_only() {
+        assert_eq!(args(&["version"]), Some(Mode::Version));
+        assert_eq!(
+            args(&["broker", "--socket", "/s"]),
+            Some(Mode::Broker {
+                socket: "/s".into()
+            })
+        );
+        assert_eq!(
+            args(&["check", "--spool", "/p", "--socket", "/s", "--probe"]),
+            Some(Mode::Check {
+                socket: "/s".into(),
+                spool: "/p".into(),
+                probe: true
+            })
+        );
+        assert_eq!(args(&["status"]), Some(Mode::Status));
+        assert_eq!(args(&["journal"]), Some(Mode::Journal { from: None }));
+        assert_eq!(
+            args(&["journal", "--offset", "120", "--generation", "3"]),
+            Some(Mode::Journal {
+                from: Some(Position {
+                    generation: 3,
+                    offset: 120
+                })
+            })
+        );
+        for bad in [
+            &[][..],
+            &["status", "--socket", "/s"],
+            &["status", "--generation", "1", "--offset", "0"],
+            &["journal", "--generation", "1"],
+            &["journal", "--offset", "1"],
+            &["journal", "--generation", "-1", "--offset", "0"],
+            &["journal", "--generation", "+1", "--offset", "0"],
+            &["journal", "--generation", "1", "--offset", "x"],
+            &["journal", "--socket", "/s"],
+            &["check", "--socket", "/s", "--spool", "/p", "--offset", "1"],
+            &["broker"],
+            &["broker", "--socket"],
+            &["broker", "--socket", "/s", "--socket", "/t"],
+            &["broker", "--socket", "/s", "--probe"],
+            &["check", "--socket", "/s"],
+            &[
+                "check", "--socket", "/s", "--spool", "/p", "--probe", "--probe",
+            ],
+            &["check", "--socket", "/s", "--spool", "/p", "-x"],
+            &["version", "--socket", "/s"],
+            &["other"],
+        ] {
+            assert_eq!(args(bad), None, "{bad:?}");
+        }
+    }
+}

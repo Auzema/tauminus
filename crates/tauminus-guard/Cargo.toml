@@ -36,5 +36,8 @@ tauminus-ssh.workspace = true
 tauminus-store.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 
+[features]
+fuzzing = []
+
 [lints]
 workspace = true

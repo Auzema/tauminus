@@ -597,4 +597,22 @@ describe("AgentsRegion", () => {
     await vi.waitFor(() => expect(divider.getAttribute("aria-valuenow")).toBe("20"));
     pointer("pointerup", 0.9);
   });
+
+  it("renders hostile session names and evidence labels as plain text", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const hostileSession = '$(touch /tmp/pwn)<img src=x onerror="window.agXssProbe=1"> ; rm -rf /';
+    const key = { hostId: null, instance: "tmux:1:1", runtimeId: hostileSession };
+    agents.restore(key, "claude");
+    agents.report(key, {
+      activity: "needsInput",
+      inputKind: "question",
+      question: "<script>window.agXssProbe=2</script> $(id)",
+    });
+    await show(app);
+    const reg = region().element();
+    expect(reg.querySelectorAll("script, img, iframe")).toHaveLength(0);
+    expect(reg.textContent).toContain(hostileSession);
+    expect(Reflect.get(window, "agXssProbe")).toBeUndefined();
+  });
 });

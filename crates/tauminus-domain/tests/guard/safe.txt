@@ -217,3 +217,19 @@ tar -czf /tmp/home.tgz -C ~ .
 git -C ~/.local/share/tauminus log
 zip -r /tmp/c.zip ~/.claude
 scp ~/.claude/settings.json backup:
+git -c core.fsmonitor=false status
+git -c core.commentChar='!' commit
+git -c filter.lfs.required=false status
+git -c diff.zip.xfuncname=foo diff
+git -c merge.conflictstyle=diff3 merge
+echo ok | python3 -I script.py
+crontab -u "$USER" -l
+python3 "$SCRIPT_DIR/run.py"
+make -f "$MAKEFILE"
+awk -f "$dir/p.awk"
+awk -v x=1 '{print x}'
+awk -- '{print}' file
+gawk --version
+awk -f lib.awk -f main.awk file
+awk -F: -f prog.awk file
+gawk -pprof.out '{print}' file

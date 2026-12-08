@@ -1466,3 +1466,176 @@ fn a_guard_tamper_finding_asks_and_is_high_impact_on_prod() {
         Decision::Ask(VerdictClass::HighImpact)
     );
 }
+
+#[test]
+fn stdin_interpreters_git_config_editor_escapes_and_crontab_ask() {
+    let flagged = [
+        ("python3 - <<X", Rule::PipeToShell),
+        (
+            "python3 - <<X\nimport os; os.system('rm -rf /data')\nX",
+            Rule::RecursiveDelete,
+        ),
+        ("echo 'import os' | python3 -", Rule::PipeToShell),
+        ("python3 /dev/stdin", Rule::PipeToShell),
+        ("awk -f /dev/stdin", Rule::PipeToShell),
+        ("awk -f -", Rule::PipeToShell),
+        ("awk -f prog.awk -f /dev/stdin", Rule::PipeToShell),
+        (
+            "gawk -f lib.awk -e 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "awk 'BEGIN { system(\"rm -rf /data\") }' -fx",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "awk 'BEGIN { system(\"rm -rf /data\") }' --file=x",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "awk -F -f 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "mawk -F -fx 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "nawk -F -f 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "awk -Fxf 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -e 'BEGIN{}' -e 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -pprof.out 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -Lfatal 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -Lno-ext 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -dvars.txt 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -p 'BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -Wsource='BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        (
+            "gawk -W source='BEGIN { system(\"rm -rf /data\") }'",
+            Rule::RecursiveDelete,
+        ),
+        ("mawk -W exec /dev/stdin", Rule::PipeToShell),
+        ("mawk -Wexec /dev/stdin", Rule::PipeToShell),
+        ("python3 /dev//stdin <<X", Rule::PipeToShell),
+        ("python3 /dev/./stdin <<X", Rule::PipeToShell),
+        ("awk -f /proc/self/fd/0", Rule::PipeToShell),
+        ("make -f /proc/self/fd/0", Rule::PipeToShell),
+        ("make -f /dev/stdin", Rule::PipeToShell),
+        ("make -f Makefile -f /dev/stdin", Rule::PipeToShell),
+        ("make --makefile=-", Rule::PipeToShell),
+        (
+            "git -c core.pager='sh -c \"rm -rf /data\"' log",
+            Rule::RecursiveDelete,
+        ),
+        ("git -c core.pager='sh -c id' log", Rule::PipeToShell),
+        ("git -c alias.x='!rm -rf /data' x", Rule::RecursiveDelete),
+        ("git -c alias.x='!id' x", Rule::PipeToShell),
+        ("git -c core.hooksPath=/tmp/hooks status", Rule::PipeToShell),
+        ("git -c include.path=/tmp/inc status", Rule::PipeToShell),
+        ("git -c gpg.program=sh commit", Rule::PipeToShell),
+        (
+            "git -c filter.smudge.clean='sh -c id' status",
+            Rule::PipeToShell,
+        ),
+        (
+            "git -c diff.zip.textconv='sh -c id' diff",
+            Rule::PipeToShell,
+        ),
+        ("git -c diff.external='sh -c id' diff", Rule::PipeToShell),
+        (
+            "git -c merge.custom.driver='sh -c id' merge",
+            Rule::PipeToShell,
+        ),
+        ("git -c core.sshCommand='sh -c id' pull", Rule::PipeToShell),
+        ("git -c core.fsmonitor=/tmp/fsmon status", Rule::PipeToShell),
+        (
+            "git --config-env=core.pager=MY_PAGER log",
+            Rule::PipeToShell,
+        ),
+        (
+            "git -cuploadpack.packObjectsHook=sh status",
+            Rule::PipeToShell,
+        ),
+        ("git --exec-path=/tmp/evil status", Rule::PipeToShell),
+        ("vim -c '!rm -rf /data'", Rule::RecursiveDelete),
+        ("vim -c '!id'", Rule::PipeToShell),
+        ("vim --cmd '!id' file.txt", Rule::PipeToShell),
+        ("vim -S -", Rule::PipeToShell),
+        ("ex -c '!id'", Rule::PipeToShell),
+        ("vim -es -c 'silent !rm -rf /data'", Rule::RecursiveDelete),
+        ("vim -c 'r !id'", Rule::PipeToShell),
+        ("vim -c 'w !sh'", Rule::PipeToShell),
+        ("vim -c 'call system(\"id\")'", Rule::PipeToShell),
+        ("nvim +'term rm -rf /data'", Rule::RecursiveDelete),
+        ("echo '* * * * * id' | crontab -", Rule::PipeToShell),
+        ("crontab -", Rule::PipeToShell),
+        (
+            "crontab <<X\n* * * * * rm -rf /data\nX",
+            Rule::RecursiveDelete,
+        ),
+    ];
+    for (line, rule) in flagged {
+        let verdict = on().check(line);
+        assert_ne!(verdict.class, VerdictClass::Clean, "{line:?}");
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == rule),
+            "{line:?}: got {:?}",
+            verdict.findings
+        );
+    }
+
+    let safe = [
+        "python3 script.py",
+        "python3 -c 'print(1 + 1)'",
+        "awk '{print $1}' access.log",
+        "awk -f check.awk data.txt",
+        "make -j8",
+        "make -f Makefile.prod test",
+        "git -c pull.rebase=true pull",
+        "git -c core.pager=less log",
+        "git -c core.fsmonitor=false status",
+        "git -c core.commentChar='!' commit",
+        "git -c filter.lfs.required=false status",
+        "git -c diff.zip.xfuncname=foo diff",
+        "git -c merge.conflictstyle=diff3 merge",
+        "echo ok | python3 -I script.py",
+        "crontab -u \"$USER\" -l",
+        "python3 \"$SCRIPT_DIR/run.py\"",
+        "make -f \"$MAKEFILE\"",
+        "awk -f \"$dir/p.awk\"",
+        "git commit -m 'drop the rm -rf / workaround'",
+        "vim /etc/nginx/nginx.conf",
+        "vim +42 file.txt",
+        "crontab -l",
+    ];
+    for line in safe {
+        let verdict = on().check(line);
+        assert_eq!(verdict.class, VerdictClass::Clean, "{line:?}: {verdict:?}");
+    }
+}

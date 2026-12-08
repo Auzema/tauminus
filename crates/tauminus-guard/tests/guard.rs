@@ -1385,3 +1385,232 @@ fn the_helper_never_writes_the_command_outside_the_desktop_link() {
     assert!(!text.contains("tg-canary-5d1e"), "{text}");
     assert!(!text.contains("secret-token"));
 }
+
+#[test]
+fn second_broker_on_same_socket_is_refused_with_broker_busy_while_first_keeps_serving() {
+    let first = Broker::start(1);
+    first.beat();
+    let mut second = Command::new(HELPER)
+        .args(["broker", "--socket"])
+        .arg(&first.socket)
+        .env_clear()
+        .env("HOME", &first.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let second_stdin = Arc::new(Mutex::new(second.stdin.take()));
+    let mut second_stdout = second.stdout.take().unwrap();
+    let beat_stop = Arc::new(AtomicBool::new(false));
+    let beat_done = Arc::clone(&beat_stop);
+    let beat_stdin = Arc::clone(&second_stdin);
+    let beater = thread::spawn(move || {
+        let mut seq = 0_u64;
+        while !beat_done.load(Ordering::Acquire) {
+            seq += 1;
+            let beat = json!({"type": "heartbeat", "seq": seq, "revision": 0});
+            if let Some(input) = beat_stdin.lock().unwrap().as_mut() {
+                if input.write_all(&frame(&beat)).is_err() {
+                    break;
+                }
+                let _ = input.flush();
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+    if let Some(input) = second_stdin.lock().unwrap().as_mut() {
+        input
+            .write_all(&frame(&json!({
+                "type": "hello",
+                "protocol": tauminus_domain::agent_journal::HELPER_PROTOCOL
+            })))
+            .unwrap();
+        input.flush().unwrap();
+    }
+    let hello = read_frame(&mut second_stdout).expect("second broker hello");
+    assert_eq!(hello["type"], "hello");
+    let err_frame = loop {
+        let value = read_frame(&mut second_stdout).expect("second broker frame before error");
+        if value["type"] == "error" {
+            break value;
+        }
+        assert_eq!(
+            value["type"], "heartbeat",
+            "unexpected frame from second broker: {value}"
+        );
+    };
+    assert_eq!(err_frame["code"], "broker-busy", "{err_frame}");
+    beat_stop.store(true, Ordering::Release);
+    drop(second_stdin.lock().unwrap().take());
+    let _ = beater.join();
+    let second_out = second.wait_with_output().unwrap();
+    assert_eq!(second_out.status.code(), Some(1), "{}", stderr(&second_out));
+    let child = first.check(1, CLEAN);
+    let call = first.expect("call");
+    assert_eq!(call["outcome"], "allowed");
+    let check_out = child.wait_with_output().unwrap();
+    assert_eq!(check_out.status.code(), Some(0), "{}", stderr(&check_out));
+    let (first_out, _dir) = first.finish();
+    assert_eq!(first_out.status.code(), Some(0));
+}
+
+#[test]
+fn every_dangerous_corpus_line_holds_or_denies_with_zero_unconfirmed_allows() {
+    let broker = Broker::start(8);
+    broker.beat();
+    let corpus = include_str!("../../tauminus-domain/tests/guard/dangerous.txt");
+    let entries: Vec<(String, String)> = corpus
+        .lines()
+        .map(|raw| raw.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (rule, command) = line.split_once('\t').expect("rule<TAB>command");
+            (rule.to_owned(), command.replace("<NL>", "\n"))
+        })
+        .collect();
+    assert!(!entries.is_empty(), "expected dangerous corpus entries");
+    let total_entries = entries.len();
+
+    let mut expected_rules: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (rule, cmd) in &entries {
+        expected_rules
+            .entry(cmd.clone())
+            .or_default()
+            .push(rule.clone());
+    }
+    let expected_rules = Arc::new(expected_rules);
+    let queue = Arc::new(Mutex::new(entries.into_iter()));
+    let unconfirmed_allows = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+
+    let workers: Vec<_> = (0..8)
+        .map(|worker_idx| {
+            let agent = worker_idx + 1;
+            let queue = Arc::clone(&queue);
+            let socket = broker.socket.clone();
+            let spool = broker.spool.clone();
+            let allows = Arc::clone(&unconfirmed_allows);
+            let done_tx = done_tx.clone();
+            thread::spawn(move || {
+                loop {
+                    let next = queue.lock().unwrap().next();
+                    let Some((rule, command)) = next else {
+                        break;
+                    };
+                    let out = check(&socket, &spool, agent, &command)
+                        .wait_with_output()
+                        .unwrap();
+                    if out.status.code() != Some(2) {
+                        allows.lock().unwrap().push(format!(
+                            "exit {:?} for {rule}: {command:?} ({})",
+                            out.status.code(),
+                            stderr(&out)
+                        ));
+                    }
+                }
+                let _ = done_tx.send(());
+            })
+        })
+        .collect();
+    drop(done_tx);
+
+    let mut held_ids = std::collections::HashSet::new();
+    let mut call_count = 0_usize;
+    let mut finished_workers = 0_usize;
+    while finished_workers < workers.len() || call_count < total_entries {
+        while let Ok(()) = done_rx.try_recv() {
+            finished_workers += 1;
+        }
+        match broker.frames.recv_timeout(Duration::from_millis(50)) {
+            Ok(value) => match value["type"].as_str() {
+                Some("held") => {
+                    if let Some(id) = value["id"].as_u64() {
+                        held_ids.insert(id);
+                    }
+                    if let Some(cmd) = value["command"].as_str()
+                        && let Some(wants) = expected_rules.get(cmd)
+                    {
+                        let has_rule = value["findings"].as_array().is_some_and(|list| {
+                            list.iter().any(|f| {
+                                f["rule"]
+                                    .as_str()
+                                    .is_some_and(|r| wants.iter().any(|w| w == r))
+                            })
+                        });
+                        if !has_rule {
+                            unconfirmed_allows.lock().unwrap().push(format!(
+                                "missing expected rule {wants:?} for {cmd:?}: {}",
+                                value["findings"]
+                            ));
+                        }
+                    } else {
+                        unconfirmed_allows
+                            .lock()
+                            .unwrap()
+                            .push(format!("unexpected held command frame: {value}"));
+                    }
+                    broker.send(&json!({
+                        "type": "answer",
+                        "id": value["id"],
+                        "revision": 1,
+                        "decision": "deny"
+                    }));
+                }
+                Some("call") if value["outcome"] == "allowed" => {
+                    call_count += 1;
+                    unconfirmed_allows
+                        .lock()
+                        .unwrap()
+                        .push(format!("broker allow: {}", value["command"]));
+                }
+                Some("call") => {
+                    call_count += 1;
+                    if value["reason"] == "too-many-held-calls" {
+                        unconfirmed_allows
+                            .lock()
+                            .unwrap()
+                            .push(format!("queue limit hit: {value}"));
+                    }
+                    if let Some(cmd) = value["command"].as_str()
+                        && let Some(wants) = expected_rules.get(cmd)
+                    {
+                        let has_rule = value["findings"].as_array().is_some_and(|list| {
+                            list.iter().any(|f| {
+                                f["rule"]
+                                    .as_str()
+                                    .is_some_and(|r| wants.iter().any(|w| w == r))
+                            })
+                        });
+                        if !has_rule {
+                            unconfirmed_allows.lock().unwrap().push(format!(
+                                "missing expected rule {wants:?} in call for {cmd:?}: {}",
+                                value["findings"]
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if finished_workers >= workers.len() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    for worker in workers {
+        worker.join().unwrap();
+    }
+
+    let allows = unconfirmed_allows.lock().unwrap();
+    assert!(allows.is_empty(), "unconfirmed commands: {allows:?}");
+    assert_eq!(call_count, total_entries, "every corpus entry must finish");
+    assert!(!held_ids.is_empty(), "expected held corpus entries");
+    drop(allows);
+    let (out, _dir) = broker.finish();
+    assert_eq!(out.status.code(), Some(0));
+}

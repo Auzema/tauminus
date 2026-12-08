@@ -235,3 +235,22 @@ it.each(["row first", "call first"])(
     expect(store.getSnapshot().rows[0]?.cancelling).toBeFalsy();
   },
 );
+
+it("renders hostile evidence command text as plain text without HTML injection", async () => {
+  const { hold } = await setup(false, true);
+  const hostile =
+    '$(touch /tmp/pwn); <img src=x onerror="window.xssProbe=1"> <script>window.xssProbe=2</script> \u202eecho hi';
+  hold(hostile);
+  await page.getByRole("button", { name: "1 held tool call" }).click();
+  await page
+    .getByRole("dialog", { name: "Needs input" })
+    .getByRole("button", { name: /Codex.*Permission/ })
+    .first()
+    .click();
+  await expect.element(dialog()).toBeVisible();
+  const dlg = dialog().element();
+  expect(dlg.querySelectorAll("script, img, iframe")).toHaveLength(0);
+  const pre = dlg.querySelector("pre");
+  expect(pre?.textContent).toBe(hostile);
+  expect(Reflect.get(window, "xssProbe")).toBeUndefined();
+});

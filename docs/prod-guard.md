@@ -63,7 +63,7 @@ settings.
 | `format-disk` | `mkfs*`, `mke2fs`, `mkswap`, `wipefs` |
 | `disk-write` | `dd of=/dev/...`, `> /dev/sd*` and other block devices, `tee`, `cp`, or `shred` onto one |
 | `open-permissions` | `chmod`, `chown`, or `chgrp` with `-R` on `/` or a top-level directory |
-| `pipe-to-shell` | `curl ... \| sh`, `bash <(curl ...)`, `source <(...)`, `xargs sh -c`, `... \| at now` |
+| `pipe-to-shell` | `curl ... \| sh`, `bash <(curl ...)`, `source <(...)`, `xargs sh -c`, `... \| at now`, `python3 -` / `awk -f /dev/stdin` / `make -f /dev/stdin`, `git -c` execution keys / `--exec-path`, `vim -c '!...'` / `call system(...)`, `crontab -` |
 | `guard-tamper` | a command that names the guard helper's folders (`~/.local/share/tauminus`, `~/.local/state/tauminus`, `$XDG_RUNTIME_DIR/tauminus`) or an agent's settings (`.claude/settings.json`, `.claude/settings.local.json`, the `.claude` folder), by any path, glob or assignment that resolves to them in any letter case, unless the command only reads (`cat`, `ls`, `cd`, `grep`, `less` and the like, `git log` or `git diff`, `find -exec` with a reader, a file `zip` packs or `scp` sends). A reader with an option that writes (`tree -o`, `less -o`, `rg --pre`) or a variable set on its line (`GIT_PAGER=... git log`) counts as a writer. A command that changes files (`rm`, `mv`, `cp`, `rsync`, `chmod`, `tar -x` and the like) also asks for a folder above them, such as `~/.local`, and for a home folder it would replace, as in `cp -r /tmp/x/. ~ -v` or `tar -xC ~ -f x.tar`. No allow pattern silences it. It does not follow `cd`. |
 | `agent-launch` | a command that starts a coding agent's CLI (`claude`, `codex`, `gemini`, `aider`, `opencode`, `cursor-agent`, `amp`, `goose`), also through `env`, `sudo`, `nohup`, `xargs`, `unshare`, `xvfb-run` and similar wrappers, a package runner such as `npx @anthropic-ai/claude-code`, `pnpm --silent dlx @openai/codex` or `yarn codex`, or `python -m aider`, and an assignment, `export`, `read`, `printf -v` or `tmux setenv` of `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. It applies on both paths: typed in a pane it asks, and an agent's tool call that starts another agent is held. No allow pattern silences it. A migration tool also named `goose` asks too. |
 | `opaque` | a command name only the shell can resolve: `$CMD`, `$(echo rm)`, `/bin/r?`, `!!`, `^old^new` |
@@ -81,7 +81,7 @@ Rules apply after quotes, escapes, `$'...'`, and braces are resolved, through
 `PROMPT_COMMAND`, here-documents and here-strings (also fed to `ssh`), and the code of `python -c`, `perl -e`,
 `node -e`, and `awk`. A quoted argument with spaces is read as a possible
 script too, for runners the guard does not know, except for commands whose
-arguments are text, such as `grep`, `git`, and `echo`. SQL rules read the whole
+arguments are text, such as `grep` and `echo` (while `git` still reads `-c`, `--config-env`, and `--exec-path`). SQL rules read the whole
 line, so they apply at a `psql` or `mysql` prompt.
 
 ## Which line is checked
@@ -173,9 +173,9 @@ arguments only. The guard never logs a line it checks.
 
 `crates/tauminus-domain/tests/guard/` holds the corpus that CI runs:
 
-- 389 dangerous lines, each with the rule it must trigger. None may be
+- 434 dangerous lines, each with the rule it must trigger. None may be
   missed, and none may get a Clean verdict.
-- 215 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
+- 231 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
   positive rate of 0.5%. The test fails above 3%.
 
 Unit tests cover the lexer, every rule, patterns, incomplete input, random

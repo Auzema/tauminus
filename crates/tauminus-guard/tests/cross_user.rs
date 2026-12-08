@@ -279,3 +279,67 @@ fn the_broker_closes_a_peer_of_another_user_unread() {
     drop(stdin);
     broker.wait().unwrap();
 }
+
+#[test]
+#[ignore = "needs passwordless sudo"]
+fn broker_refuses_to_start_with_runtime_dir_owned_by_another_user() {
+    let dir = Dir::new();
+    let foreign_dir = dir.0.join("foreign-guard");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&foreign_dir)
+        .unwrap();
+    let status = Command::new("sudo")
+        .args(["-n", "chown", "0:0"])
+        .arg(&foreign_dir)
+        .status()
+        .expect("sudo chown");
+    assert!(status.success(), "sudo chown failed: {status:?}");
+    let socket = foreign_dir.join(format!("{STEM}.sock"));
+    let mut broker = Command::new(HELPER)
+        .args(["broker", "--socket"])
+        .arg(&socket)
+        .env_clear()
+        .env("HOME", &dir.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = broker.stdin.take().unwrap();
+    let mut stdout = broker.stdout.take().unwrap();
+    let body = serde_json::to_vec(&json!({
+        "type": "hello",
+        "protocol": tauminus_domain::agent_journal::HELPER_PROTOCOL
+    }))
+    .unwrap();
+    stdin
+        .write_all(&u32::try_from(body.len()).unwrap().to_be_bytes())
+        .unwrap();
+    stdin.write_all(&body).unwrap();
+    let mut frames = Vec::new();
+    for _ in 0..2 {
+        let mut prefix = [0_u8; 4];
+        if stdout.read_exact(&mut prefix).is_err() {
+            break;
+        }
+        let mut msg = vec![0_u8; u32::from_be_bytes(prefix) as usize];
+        if stdout.read_exact(&mut msg).is_err() {
+            break;
+        }
+        frames.push(serde_json::from_slice::<Value>(&msg).unwrap());
+    }
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "error" && f["code"] == "folder-unsafe"),
+        "expected folder-unsafe error frame, got {frames:?}"
+    );
+    drop(stdin);
+    let out = broker.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let _ = Command::new("sudo")
+        .args(["-n", "rmdir"])
+        .arg(&foreign_dir)
+        .status();
+}
