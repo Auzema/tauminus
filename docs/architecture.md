@@ -171,7 +171,7 @@ Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pn
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (107)</summary>
+<summary>Rust packages (120)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
 | --- | --- | --- | --- | ---: |
@@ -276,6 +276,19 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `web_atoms@0.3.0` | Atoms for xml5ever and html5ever | MIT OR Apache-2.0 | Active · 2026-11-17 | 27,901 |
 | `webkit2gtk@3.0.0` | Rust bindings for webkit-gtk library | MIT | Active · 2026-12-02 | 79,584 |
 | `webkit2gtk-sys@3.0.0` | Rust binding for webkit-gtk library | MIT | Active · 2026-12-02 | 29,167 |
+| `windows@0.101.0` | Rust for Windows | MIT OR Apache-2.0 | Active · 2026-12-08 | 9,484,221 |
+| `windows-collections@0.101.0` | Windows collection types | MIT OR Apache-2.0 | Active · 2026-12-08 | 27,536 |
+| `windows-core@0.101.0` | Core type support for COM and Windows | MIT OR Apache-2.0 | Active · 2026-12-08 | 51,610 |
+| `windows-future@0.101.0` | Windows async types | MIT OR Apache-2.0 | Active · 2026-12-08 | 18,983 |
+| `windows-implement@0.101.0` | The implement macro for the Windows crates | MIT OR Apache-2.0 | Active · 2026-12-08 | 15,420 |
+| `windows-interface@0.101.0` | The interface macro for the Windows crates | MIT OR Apache-2.0 | Active · 2026-12-08 | 14,488 |
+| `windows-link@0.101.0` | Linking for Windows | MIT OR Apache-2.0 | Active · 2026-12-08 | 7,084 |
+| `windows-numerics@0.101.0` | Windows numeric types | MIT OR Apache-2.0 | Active · 2026-12-08 | 10,978 |
+| `windows-reference@0.101.0` | Windows reference type | MIT OR Apache-2.0 | Active · 2026-12-08 | 12,088 |
+| `windows-result@0.101.0` | Windows error handling | MIT OR Apache-2.0 | Active · 2026-12-08 | 14,276 |
+| `windows-strings@0.101.0` | Windows string types | MIT OR Apache-2.0 | Active · 2026-12-08 | 15,157 |
+| `windows-threading@0.101.0` | Windows threading | MIT OR Apache-2.0 | Active · 2026-12-08 | 11,284 |
+| `windows-time@0.101.0` | Windows time types | MIT OR Apache-2.0 | Active · 2026-12-08 | 12,681 |
 | `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active · 2026-12-06 | 235,667 |
 | `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active · 2026-11-11 | 220,549 |
 | `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active · 2026-12-01 | 15,952 |

@@ -101,3 +101,35 @@ fn verdict(result: UserConsentVerificationResult) -> Result<(), PresenceError> {
         ))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_verified_hello_result_confirms_presence() {
+        use UserConsentVerificationResult as Hello;
+
+        assert!(verdict(Hello::Verified).is_ok());
+        assert!(matches!(
+            verdict(Hello::Canceled),
+            Err(PresenceError::Cancelled)
+        ));
+        assert!(matches!(
+            verdict(Hello::RetriesExhausted),
+            Err(PresenceError::Denied)
+        ));
+        for result in [
+            Hello::DeviceNotPresent,
+            Hello::NotConfiguredForUser,
+            Hello::DisabledByPolicy,
+            Hello::DeviceBusy,
+            Hello(i32::MAX),
+        ] {
+            assert!(matches!(
+                verdict(result),
+                Err(PresenceError::Unavailable(_))
+            ));
+        }
+    }
+}
