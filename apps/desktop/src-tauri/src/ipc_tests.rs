@@ -18,6 +18,7 @@ use crate::{Paths, install, invoke_handler};
 mod identity_delete;
 mod oversized_inputs;
 mod path_confinement;
+mod recording_playback;
 mod status_subscriptions;
 mod transfer_recovery;
 
