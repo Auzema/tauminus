@@ -92,6 +92,8 @@ use crate::{Paths, install, specta_builder};
 // Tauri only serves the packaged document when custom-protocol is enabled.
 #[cfg(not(dev))]
 mod main_csp;
+#[cfg(not(dev))]
+mod phone_guard;
 
 include!("../command_names.rs");
 
@@ -695,6 +697,14 @@ fn profile_files(dir: &Path) -> Vec<String> {
 }
 
 fn native_app(dir: &Path) -> App<Wry> {
+    native_app_with(dir, tauri::generate_context!(test = true), |_| {})
+}
+
+fn native_app_with(
+    dir: &Path,
+    context: tauri::Context<Wry>,
+    setup: impl FnOnce(&App<Wry>) + Send + 'static,
+) -> App<Wry> {
     let paths = Paths {
         config_dir: dir.join("config"),
         local_data_dir: dir.join("local"),
@@ -706,10 +716,11 @@ fn native_app(dir: &Path) -> App<Wry> {
         .any_thread()
         .invoke_handler(specta_builder().invoke_handler())
         .setup(move |app| {
+            setup(app);
             install(app, paths);
             Ok(())
         })
-        .build(tauri::generate_context!(test = true))
+        .build(context)
         .expect("the app builds with the shipped context");
     pump(&mut app, 500);
     app

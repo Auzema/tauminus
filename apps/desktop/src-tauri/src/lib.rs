@@ -787,6 +787,10 @@ fn manage_guard<R: tauri::Runtime>(
             },
             guard::run_seed(),
         );
+        #[cfg(test)]
+        let broker = app
+            .try_state::<Arc<tauminus_app::guard_broker::GuardBroker>>()
+            .map_or(broker, |fixture| Arc::clone(fixture.inner()));
         // A policy edit, from any source, reaches every broker that runs: each
         // reads its host's policy again and writes the snapshot when the
         // revision is higher, which ends the calls it holds.
