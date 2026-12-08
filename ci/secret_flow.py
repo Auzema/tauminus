@@ -15,6 +15,7 @@ NATIVE = (
     "tests::a_guard_panic_keeps_its_payload_out_of_the_process_output",
     "the_helper_never_writes_the_command_outside_the_desktop_link",
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
+    "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
     "ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc",
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
     "ipc_tests::sync_status_hides_the_token_of_a_saved_git_remote",
