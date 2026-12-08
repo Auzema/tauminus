@@ -13,6 +13,20 @@ fn login() -> CheckedLogin {
     }
 }
 
+#[test]
+fn launcher_and_native_admission_agree_for_every_cli() {
+    use tauminus_agents::capability::{Support, guarded_launch};
+    use tauminus_domain::agent_launch::AgentCli;
+
+    for cli in AgentCli::ALL {
+        assert_eq!(
+            guarded_launch(cli) == Support::Available,
+            HOOK_IN_PLAN,
+            "{cli}"
+        );
+    }
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tauminus-guard-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
