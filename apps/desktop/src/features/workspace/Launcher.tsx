@@ -226,7 +226,8 @@ export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabL
     shell.hosts.getSnapshot().view.hosts.some((host) => host.id === hostId && host.guarded);
   const [helper, setHelper] = useState<{
     host: string;
-    helper: HelperState;
+    helper?: HelperState;
+    readFailed?: boolean;
     capabilities?: AgentCapabilitiesView[];
   }>();
   useEffect(() => {
@@ -239,10 +240,12 @@ export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabL
         if (!active) return;
         setHelper({ host: hostId, helper: status });
         if (status.state !== "installed") return;
-        const capabilities = await (await shell.agents()).capabilities("posix");
+        const capabilities = await (await shell.agents()).capabilities();
         if (active) setHelper({ host: hostId, helper: status, capabilities });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setHelper({ host: hostId, readFailed: true });
+      });
     return () => {
       active = false;
     };
@@ -387,6 +390,8 @@ export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabL
   const reasonForAgent = (group: string) => {
     if (place.unavailable || !guarded) return place.unavailable;
     if (guard.reason) return guard.reason;
+    if (helper?.host === hostId && helper.readFailed)
+      return "Could not read guarded launch availability. Reopen New tab to retry.";
     const row =
       helper?.host === hostId
         ? helper.capabilities?.find((entry) => entry.id === cliId(group))

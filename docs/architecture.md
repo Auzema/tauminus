@@ -176,7 +176,7 @@ The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind
 
 Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
-Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks.
+Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
 <details>
 <summary>Rust packages (106)</summary>
@@ -224,9 +224,9 @@ Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pn
 | `gtk3-macros@0.19.0` | proc-macro crate for the GTK 3 library Rust bindings | MIT | Active · 2026-12-01 | 6,829 |
 | `html5ever@0.40.1` | High-performance browser-grade HTML5 parser | MIT OR Apache-2.0 | Active · 2026-11-17 | 86,221 |
 | `image-webp@0.2.5` | WebP encoding and decoding in pure Rust | MIT OR Apache-2.0 | Active · 2026-12-02 | 82,670 |
-| `javascriptcore-rs@2.0.0` | Rust bindings for the javacriptcore library | MIT | Active · 2026-12-02 | 18,948 |
-| `javascriptcore-rs-sys@2.0.0` | Sys functions for the Rust bindings of the javacriptcore library | MIT | Active · 2026-12-02 | 12,620 |
-| `json-patch@5.0.0` | RFC 6902, JavaScript Object Notation (JSON) Patch | MIT/Apache-2.0 | Active · 2026-12-07 | 18,210 |
+| `javascriptcore-rs@2.0.0` | Rust bindings for the JavaScriptCore library | MIT | Active · 2026-12-02 | 18,948 |
+| `javascriptcore-rs-sys@2.0.0` | Sys functions for the Rust bindings of the JavaScriptCore library | MIT | Active · 2026-12-02 | 12,620 |
+| `json-patch@5.0.0` | RFC 6902, JavaScript Object Notation (JSON) Patch | MIT OR Apache-2.0 | Active · 2026-12-07 | 18,210 |
 | `jsonptr@0.8.2` | Data structures and logic for resolving, assigning, and deleting by JSON Pointers (RFC 6901) | MIT OR Apache-2.0 | Active · 2026-08-20 | 62,981 |
 | `keyring-core@1.1.0` | Cross-platform library for managing passwords/secrets | MIT OR Apache-2.0 | Active · 2026-11-20 | 37,026 |
 | `libappindicator@0.10.0` | Rust safe bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 51,736 |
@@ -245,7 +245,7 @@ Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pn
 | `phf_shared@0.14.0` | Support code shared by PHF libraries | MIT | Active · 2026-12-07 | 20,291 |
 | `pin-project-lite@0.2.19` | A lightweight version of pin-project written with declarative macros | Apache-2.0 OR MIT | Active · 2026-12-02 | 33,860 |
 | `png@0.18.1` | PNG decoding and encoding library in pure Rust | MIT OR Apache-2.0 | Active · 2026-09-23 | 125,800 |
-| `quick-error@2.0.1` | A macro which makes error types pleasant to write | MIT/Apache-2.0 | Quiet · 2024-04-21 | 14,265 |
+| `quick-error@2.0.1` | A macro which makes error types pleasant to write | MIT OR Apache-2.0 | Quiet · 2024-04-21 | 14,265 |
 | `rand@0.10.4` | Random number generators and other randomness functionality | MIT OR Apache-2.0 | Active · 2026-12-06 | 107,579 |
 | `regex@1.13.2` | An implementation of regular expressions for Rust. This implementation uses finite automata and guarantees linear time matching on all inputs | MIT OR Apache-2.0 | Active · 2026-11-18 | 162,594 |
 | `regex-automata@0.4.19` | Automata construction and matching using regular expressions | MIT OR Apache-2.0 | Active · 2026-11-18 | 630,798 |

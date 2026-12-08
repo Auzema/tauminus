@@ -4,10 +4,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
+import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { FakeGuard, NOEXEC_REASON, WINDOWS_REASON } from "@/ipc/fake-guard.ts";
-import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -42,7 +43,10 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
     statusNote: null,
     structured: { state: "available" },
     resume: { state: "available" },
-    preToolHook: { state: "available" },
+    preToolHook:
+      id === "codex"
+        ? { state: "available" }
+        : { state: "unavailable", reason: "No verified tool-call hook." },
   }));
   await hosts.saveHost({ label: "web", address: "web.lan", tags });
   const shell = new Workbench({
@@ -72,18 +76,19 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
     path: "/work",
     unavailable: undefined,
   });
-  const view = await render(
-    <Launcher
-      shell={shell}
-      launcher={{
-        at: { x: 0, y: 0, opener: document.body },
-        target: { kind: "host", hostId, hostLabel: "web" },
-        menuId: undefined,
-        fromStrip: true,
-      }}
-    />,
-  );
-  return { shell, hostId, view };
+  const open = () =>
+    render(
+      <Launcher
+        shell={shell}
+        launcher={{
+          at: { x: 0, y: 0, opener: document.body },
+          target: { kind: "host", hostId, hostLabel: "web" },
+          menuId: undefined,
+          fromStrip: true,
+        }}
+      />,
+    );
+  return { shell, hostId, view: await open(), open };
 }
 
 /** Runs the install the fake offers, as a confirmed click would. */
@@ -146,24 +151,49 @@ it("explains each guarded refusal after helper installation and permits ordinary
   expect(installed.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
   await installed.view.unmount();
   const plain = await launcherOn(() => {}, []);
-  const opened = vi.spyOn(plain.shell.tabs, "openPlainAgent");
+  const firstStart = fakeAgents.starts.length;
+  await render(<Root shell={plain.shell} />);
   await expect.element(codex(plain.view)).toBeInTheDocument();
   await expect.element(codex(plain.view)).not.toHaveAttribute("data-reason");
   expect(plain.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
   await plain.view.getByRole("menuitem", { name: "OpenCode", exact: true }).click();
-  await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
-  expect(opened.mock.calls[0]?.[0]).toMatchObject({
-    cli: "opencode",
-    hostId: plain.hostId,
-    args: [],
+  await vi.waitFor(() => {
+    expect(fakeAgents.starts.slice(firstStart)).toEqual([
+      expect.objectContaining({ cli: "opencode", hostId: plain.hostId, args: [] }),
+    ]);
+    const active = plain.shell.workspace.activeTab;
+    expect(active && plain.shell.workspace.terminal(active.focused)?.getStatus().kind).toBe(
+      "running",
+    );
   });
 });
 
+it("keeps agents unavailable after a failed capability read and retries on reopening", async () => {
+  const read = vi.spyOn(FakeAgents.prototype, "capabilities").mockRejectedValueOnce(new Error());
+  try {
+    const first = await launcherOn(install);
+    await expect
+      .element(codex(first.view))
+      .toHaveAttribute(
+        "data-reason",
+        "Could not read guarded launch availability. Reopen New tab to retry.",
+      );
+    await expect.element(codex(first.view)).toHaveAttribute("aria-disabled", "true");
+    await first.view.unmount();
+    const reopened = await first.open();
+    await expect
+      .element(codex(reopened))
+      .toHaveAttribute("data-reason", "codex has no verified guard integration.");
+  } finally {
+    read.mockRestore();
+  }
+});
+
 it.each([
-  ["missing", undefined],
+  ["missing", () => {}],
   ["installed", install],
 ] as const)(
-  "omits the configured custom command on a guarded host with a %s helper",
+  "omits configured custom commands on guarded hosts with a %s helper",
   async (_state, prepare) => {
     const { view } = await launcherOn(prepare, ["prod"], "/tools/test agent");
     await expect.element(codex(view)).toBeInTheDocument();
