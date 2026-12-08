@@ -136,7 +136,6 @@ export {
   type AgentStartView,
   type AgentsClient,
   agentKeyId,
-  applyAgentEvent,
   tauriAgents,
 } from "./agents.ts";
 export {
