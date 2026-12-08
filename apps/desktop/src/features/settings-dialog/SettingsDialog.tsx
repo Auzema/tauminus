@@ -58,6 +58,7 @@ export interface HostChoice {
 }
 
 interface SettingsDialogProps {
+  backToMore?: boolean | undefined;
   client: SettingsClient;
   /** The hosts the Scope picker offers. */
   hosts: readonly HostChoice[];
@@ -159,6 +160,7 @@ function message(error: unknown): string {
  * is written when it changes; every other one waits in the footer.
  */
 export function SettingsDialog({
+  backToMore,
   client,
   hosts,
   group: initialGroup,
@@ -902,6 +904,7 @@ export function SettingsDialog({
     <Dialog
       size="lg"
       title="Settings"
+      backLabel={backToMore && !showGroup && !searching ? "Back to More" : "Back"}
       className="tm-settings"
       dirty={dirty || highlightDirty}
       leaveRef={leave}

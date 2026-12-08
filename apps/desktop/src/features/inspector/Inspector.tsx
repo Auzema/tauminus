@@ -40,6 +40,13 @@ import "./inspector.css";
 
 import { gitRoot } from "./git-root.ts";
 
+export type InspectorPanel = "files" | "changes" | "ports";
+interface PhonePanel {
+  panel: InspectorPanel;
+  showFiles: () => void;
+  showDiff: () => void;
+}
+
 export function Inspector({
   store,
   project,
@@ -47,9 +54,11 @@ export function Inspector({
   visible,
   editor,
   onOpenFile,
+  phone,
   screenTab,
 }: {
-  screenTab?: "files" | "changes";
+  phone?: PhonePanel | undefined;
+  screenTab?: "files" | "changes" | undefined;
   onOpenFile?: () => void;
   store: InspectorStore;
   project: ProjectView | undefined;
@@ -125,7 +134,8 @@ export function Inspector({
       ) : (
         <TreePane
           key={JSON.stringify([project.id, project.host, project.path, context])}
-          {...(screenTab && { screenTab })}
+          phone={phone}
+          screenTab={screenTab}
           gitClient={store.git}
           tree={tree}
           portsSelected={portsProject === project.id}
@@ -151,7 +161,6 @@ export function Inspector({
 
 function TreePane({
   portScan,
-  screenTab,
   portsSelected,
   selectPorts,
   gitClient,
@@ -161,10 +170,13 @@ function TreePane({
   refreshContext,
   editor,
   onOpenFile,
+  phone,
+  screenTab,
 }: {
+  phone?: PhonePanel | undefined;
+  screenTab?: "files" | "changes" | undefined;
   onOpenFile?: () => void;
   gitClient: GitClient | undefined;
-  screenTab?: "files" | "changes";
   portsSelected: boolean;
   portScan: ReturnType<typeof usePortScan>;
   selectPorts: (selected: boolean) => void;
@@ -176,7 +188,7 @@ function TreePane({
 }) {
   const frame = useFrame();
   const [fileTab, setFileTab] = useState<"files" | "changes">("files");
-  const tab = screenTab ?? (portsSelected ? "ports" : fileTab);
+  const tab = phone?.panel ?? screenTab ?? (portsSelected ? "ports" : fileTab);
   const setTab = (next: "files" | "changes" | "ports") => {
     selectPorts(next === "ports");
     if (next !== "ports") setFileTab(next);
@@ -285,7 +297,7 @@ function TreePane({
   // A file opens over the work area in the editor; a narrow window's sheet
   // goes away so it shows. Without an editor it opens in the preview.
   const openFile = (file: string, edit = false) => {
-    if (!editor || (preferences.preview && !edit)) {
+    if (!editor || (!phone && preferences.preview && !edit)) {
       setPreview({ path: file, diff: false });
       return;
     }
@@ -338,7 +350,7 @@ function TreePane({
           }
         : {}),
     });
-    frame.dismiss();
+    if (!phone) frame.dismiss();
   };
   const metadata = rows.find((row) => row.path === selected)?.entry;
   // Filtering/collapse may remove the focused row. Keep roving focus on a visible ancestor.
@@ -470,6 +482,7 @@ function TreePane({
     const needsHidden = value.split("/").some((part) => part.startsWith("."));
     const showHidden = hidden || needsHidden;
     setTab("files");
+    phone?.showFiles();
     setQuery("");
     if (needsHidden) setHidden(true);
     setSelected(value);
@@ -527,7 +540,7 @@ function TreePane({
       return;
     }
     const repoPath = full.slice(prefix.length);
-    shell.workspace.openDiff(tree.project, repoPath, "head", file);
+    if (shell.workspace.openDiff(tree.project, repoPath, "head", file)) phone?.showDiff();
   };
   const navigate = useRef({ reveal: revealTree, diff: (_file: string) => {} });
   useEffect(() => {
@@ -599,49 +612,50 @@ function TreePane({
   }, [rows, state.folders]);
   return (
     <>
-      <div
-        hidden={screenTab !== undefined}
-        className="inspector-tabs"
-        role="tablist"
-        tabIndex={-1}
-        aria-label="Inspector"
-        onKeyDown={(e) => {
-          if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-            e.preventDefault();
-            const buttons = Array.from(
-              e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-            );
-            const i = e.target instanceof HTMLButtonElement ? buttons.indexOf(e.target) : -1;
-            buttons[
-              (i + (e.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length
-            ]?.click();
-            buttons[
-              (i + (e.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length
-            ]?.focus();
-          }
-        }}
-      >
-        {(["files", "changes", "ports"] as const).map((t) => (
-          <button
-            key={t}
-            role="tab"
-            tabIndex={tabbableTab === t ? 0 : -1}
-            aria-selected={tab === t}
-            aria-controls={panelId}
-            aria-describedby={
-              t === "changes" && !!changesError ? `${panelId}-git-reason` : undefined
+      {!phone && !screenTab && (
+        <div
+          className="inspector-tabs"
+          role="tablist"
+          tabIndex={-1}
+          aria-label="Inspector"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+              e.preventDefault();
+              const buttons = Array.from(
+                e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+              );
+              const i = e.target instanceof HTMLButtonElement ? buttons.indexOf(e.target) : -1;
+              buttons[
+                (i + (e.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length
+              ]?.click();
+              buttons[
+                (i + (e.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length
+              ]?.focus();
             }
-            disabled={t === "changes" && !!changesError}
-            aria-disabled={t === "changes" && !!changesError ? true : undefined}
-            title={t === "changes" && !!changesError ? changesError : undefined}
-            onClick={() => setTab(t)}
-          >
-            {t.charAt(0).toUpperCase() + t.slice(1)}
-          </button>
-        ))}
-      </div>
+          }}
+        >
+          {(["files", "changes", "ports"] as const).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              tabIndex={tabbableTab === t ? 0 : -1}
+              aria-selected={tab === t}
+              aria-controls={panelId}
+              aria-describedby={
+                t === "changes" && !!changesError ? `${panelId}-git-reason` : undefined
+              }
+              disabled={t === "changes" && !!changesError}
+              aria-disabled={t === "changes" && !!changesError ? true : undefined}
+              title={t === "changes" && !!changesError ? changesError : undefined}
+              onClick={() => setTab(t)}
+            >
+              {t.charAt(0).toUpperCase() + t.slice(1)}
+            </button>
+          ))}
+        </div>
+      )}
       <div
-        role="tabpanel"
+        role={phone ? "region" : "tabpanel"}
         id={panelId}
         aria-label={tab.charAt(0).toUpperCase() + tab.slice(1)}
         className="inspector-panel"
@@ -681,9 +695,10 @@ function TreePane({
               git={gitClient}
               project={tree.project.id}
               toast={(message) => shell.toast(message)}
-              open={(file, scope, editorPath) =>
-                shell.workspace.openDiff(tree.project, file, scope, editorPath)
-              }
+              open={(file, scope, editorPath) => {
+                if (shell.workspace.openDiff(tree.project, file, scope, editorPath))
+                  phone?.showDiff();
+              }}
             />
           )
         ) : tab === "changes" ? (

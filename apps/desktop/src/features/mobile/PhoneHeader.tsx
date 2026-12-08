@@ -39,6 +39,7 @@ type HeaderProps =
   | {
       screen: SubScreen;
       onBack: (parent: MainScreen) => void;
+      backLabel?: string;
       title?: string;
       trailing?: ReactNode;
     };
@@ -69,18 +70,19 @@ export function PhoneHeader(props: HeaderProps) {
   }
   if ("onBack" in props) {
     const parent = parentOf[props.screen];
+    const label = props.backLabel ?? parent;
     return (
       <div className="tm-screen-head compact">
         <button
           type="button"
           className="tm-screen-back"
-          aria-label={`Back to ${parent}`}
+          aria-label={`Back to ${label}`}
           onClick={() => props.onBack(parent)}
         >
           <ArrowLeft />
-          {parent}
+          {label}
         </button>
-        <h1>{props.title ?? props.screen}</h1>
+        <h1 tabIndex={-1}>{props.title ?? props.screen}</h1>
         <div className="tm-screen-trailing">{props.trailing}</div>
       </div>
     );

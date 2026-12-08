@@ -55,6 +55,7 @@ export class SettingsController {
 }
 
 interface SettingsMountProps {
+  backToMore?: boolean;
   controller: SettingsController;
   client: SettingsClient;
   hosts: readonly HostChoice[];
@@ -84,6 +85,7 @@ interface SettingsMountProps {
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
 export function SettingsMount({
+  backToMore,
   controller,
   client,
   hosts,
@@ -105,6 +107,7 @@ export function SettingsMount({
   if (!request) return null;
   return (
     <SettingsDialog
+      backToMore={backToMore}
       client={client}
       hosts={hosts}
       group={request.group}
