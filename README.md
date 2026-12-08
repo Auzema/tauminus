@@ -45,7 +45,8 @@ v0.1 to v0.5 shipped the terminal and SSH client described above.
 
 The rebuild spans eleven milestones. The roadmap records how many plan issues
 have closed. Each milestone also has exit criteria and a demo, including
-platform and performance checks. [Roadmap](docs/roadmap.md) · [EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91)
+platform and performance checks. See the [roadmap](docs/roadmap.md) and
+[EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91).
 
 | Milestone | After it, you can |
 |---|---|

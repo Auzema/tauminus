@@ -9,6 +9,7 @@
     "build": "pnpm typecheck && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "check:exports": "node scripts/check-exports.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "oxlint --type-aware --deny-warnings",
     "format": "oxfmt",

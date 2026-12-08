@@ -28,7 +28,7 @@ crates/
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
   tauminus-presence/       adapter: Touch ID, Windows Hello, polkit before the keychain unlocks
   tauminus-pty/            adapter: local shells over portable-pty
-  tauminus-runtime/        adapter: tmux and Herdr session discovery and operations
+  tauminus-runtime/        adapter: the tmux inventory scan and its listing parser
   tauminus-secrets/        adapter: secrets from 1Password, Bitwarden and HashiCorp Vault CLIs
   tauminus-serial/         adapter: serial ports over serialport
   tauminus-ssh/            adapter: SSH over russh, known_hosts, auth, proxies, SFTP, forwards, ssh_config import
@@ -141,7 +141,8 @@ direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
 `store`. SSH downloads use the PTY adapter for native local publication. The
 `ssh` to `mosh` edge is allowed and unused today. Any other edge between adapters needs the ADR 0003 list changed first.
 
-`tauminus-desktop` composes the adapters and registers the Tauri commands.
+`tauminus-desktop` composes the adapters and registers the Tauri commands. It is the only workspace crate that depends on
+Tauri or Specta.
 The host runs `tauminus-guard` as a separate executable. Its broker handles
 approval requests from agent hooks. [ADR 0045](adr/0045-guard-helper.md)
 

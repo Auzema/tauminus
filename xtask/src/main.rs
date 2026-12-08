@@ -162,7 +162,8 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // data-encoding, flate2 (Rust backend) and md5: base64, zlib and the
     // MD5 check with no I/O, for trzsz's lines (ADR 0031). png, zune-jpeg
     // and image-webp: decoders over a byte slice with no I/O, so an avatar
-    // is kept only when it decodes (issue #121).
+    // is kept only when it decodes (issue #121). sha2 hashes snippet references
+    // in memory so changes to their saved content can be detected.
     (
         "tauminus-domain",
         &[
@@ -174,6 +175,7 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "png",
             "regex",
             "regex-syntax",
+            "sha2",
             "thiserror",
             "zmodem2",
             "zune-jpeg",
@@ -183,13 +185,19 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // sha2: SHA-256 with no I/O, for the fingerprint another device must
     // not be able to match with a different host (ADR 0030). serde,
     // serde_json and toml parse bounded read-only host snapshot data.
+    // base64 encodes PowerShell listener queries; rand generates workspace IDs
+    // and staging names. sha1 calculates Git object IDs. tempfile stages downloads.
     (
         "tauminus-app",
         &[
+            "base64",
+            "rand",
             "serde",
             "serde_json",
+            "sha1",
             "sha2",
             "tauminus-domain",
+            "tempfile",
             "thiserror",
             "tokio",
             "toml",
