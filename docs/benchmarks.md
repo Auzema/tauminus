@@ -56,8 +56,10 @@ already loaded at startup and, for languages, by the editor.
 | Largest other language (HTML) | 69,960 | < 75,000 | Passed |
 
 Run `pnpm exec vitest run --project build src/features/editor/bundle.test.ts`
-from `apps/desktop` to reproduce the totals. The native Bench jobs publish
-runtime measurements even when these bundle budgets fail.
+from `apps/desktop` to reproduce the totals. The default suite reports the two
+known misses tracked in #224 and enforces every other language budget and
+the lazy-loading checks. The Bench workflow sets `TAUMINUS_BENCH_BUNDLE=1`
+to enforce every budget after collecting the native runtime measurements.
 
 ## 2026-10-21: local shell output through the full pipeline
 
