@@ -8,7 +8,14 @@ import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import { note, probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
+import {
+  finishBenchmark,
+  note,
+  probe,
+  runBenchmark,
+  scenario,
+  withAnimatedSpinner,
+} from "./run.ts";
 import { toHex } from "./stats.ts";
 import "@/design/primitives.css";
 
@@ -39,6 +46,55 @@ it("publishes a fatal note and report when the full desktop shell is missing", a
     shell.dispose();
   }
 }, 15_000);
+
+it("publishes all completed terminal scenarios and the reason an editor pane could not open", async () => {
+  const shell = new AppShell({
+    sessions: fakeSessions,
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    expect(await shell.newLocalTerminal()).toEqual({ ok: true });
+    const quiet = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
+    const commands: string[] = [];
+    quiet.terminal.onData((data) => commands.push(data));
+    const scenarios = Array.from({ length: 7 }, (_, i) => ({
+      name: `scenario ${i + 1}`,
+      startedAt: 100 + i,
+      endedAt: 101 + i,
+      frames: 1,
+      droppedShare: 0,
+      maxGapMs: 16,
+      latencyMs: { n: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      completed: true,
+    }));
+    const terminal = {
+      scenarios,
+      firstOutputAt: 1,
+      idleUntil: 2,
+      textSeconds: 3,
+      reducedMotionRequested: false,
+    };
+    await finishBenchmark(shell, quiet, quiet, terminal);
+    expect(commands).toHaveLength(1);
+    const hex = /^xtask flood report ([\da-f]+)\r$/u.exec(commands[0]!)![1]!;
+    const json = new TextDecoder().decode(
+      Uint8Array.from(hex.match(/../gu)!, (byte) => Number.parseInt(byte, 16)),
+    );
+    expect(JSON.parse(json)).toMatchObject({
+      ...terminal,
+      editor: { error: "The editor benchmark needs a visible terminal" },
+      spinnerMode: "animated",
+      finishedAt: expect.any(Number),
+    });
+  } finally {
+    shell.dispose();
+  }
+});
 
 type ProbePane = Pick<TerminalController, "terminal" | "benchmarkOutput">;
 const probePanes: ProbePane[] = [];

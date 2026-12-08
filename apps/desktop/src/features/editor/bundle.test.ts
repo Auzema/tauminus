@@ -9,6 +9,7 @@
 // merge view that Compare shows loads with `import()` on the first Compare.
 
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 import { type Rolldown, build } from "vite";
 import { expect, test } from "vitest";
@@ -51,12 +52,51 @@ function staticClosure(roots: readonly Chunk[], byFile: ReadonlyMap<string, Chun
   return seen;
 }
 
+/** Each emitted file is compressed separately and fetched at most once. */
+function uncachedBytes(
+  closure: ReadonlySet<Pick<Chunk, "code">>,
+  cached: ReadonlySet<Pick<Chunk, "code">>,
+) {
+  let bytes = 0;
+  for (const chunk of closure) {
+    if (!cached.has(chunk)) bytes += gzipSync(chunk.code, { level: 9 }).byteLength;
+  }
+  return bytes;
+}
+
+// Keep unrelated changes buildable while #224 tracks these two known misses.
+function enforceBudget(label: string, bench: boolean): boolean {
+  return bench || (label !== "Editor" && label !== "Markdown");
+}
+
+test("Bench enforces every budget and the default suite enforces other languages", () => {
+  for (const label of ["Editor", "Markdown", "HTML"]) {
+    expect(enforceBudget(label, true)).toBe(true);
+  }
+  expect(enforceBudget("Editor", false)).toBe(false);
+  expect(enforceBudget("Markdown", false)).toBe(false);
+  expect(enforceBudget("HTML", false)).toBe(true);
+});
+
+test("a cold open can exceed the budget even when both assets fit individually", () => {
+  const facade = { code: "export { editor } from './editor.js';" };
+  const shared = { code: "export const editor = 'document';" };
+  const limit = 75;
+  const empty = new Set<Chunk>();
+  for (const asset of [facade, shared]) {
+    expect(uncachedBytes(new Set([asset]), empty)).toBeLessThan(limit);
+  }
+  const closure = new Set([facade, shared]);
+  expect(uncachedBytes(closure, empty)).toBeGreaterThan(limit);
+  expect(uncachedBytes(closure, new Set([shared]))).toBe(uncachedBytes(new Set([facade]), empty));
+});
+
 test("the editor chunk and each language chunk load only on first use", async () => {
   const result = await build({
     root: desktop,
     configFile: join(desktop, "vite.config.ts"),
     logLevel: "silent",
-    build: { write: false, sourcemap: false },
+    build: { write: false },
   });
   const outputs = Array.isArray(result) ? result : [result];
   const chunks = outputs
@@ -80,27 +120,45 @@ test("the editor chunk and each language chunk load only on first use", async ()
   );
   expect(atStart).toEqual([]);
 
-  const editor = owner(EDITOR_CHUNK);
-  expect(startup.has(editor)).toBe(false);
-  expect(chunks.some((chunk) => chunk.dynamicImports.includes(editor.fileName))).toBe(true);
+  // Follow the actual import target, including a generated facade when its
+  // implementation was extracted into a shared chunk.
+  function importedRoot(from: Set<Chunk>, module: RegExp) {
+    const targets = new Set([...from].flatMap((chunk) => chunk.dynamicImports));
+    const found = chunks.filter(
+      (chunk) => targets.has(chunk.fileName) && module.test(chunk.facadeModuleId ?? ""),
+    );
+    expect(found).toHaveLength(1);
+    return found[0]!;
+  }
+
+  function checkBudget(label: string, closure: Set<Chunk>, cached: Set<Chunk>, limit: number) {
+    const bytes = uncachedBytes(closure, cached);
+    const passed = bytes < limit;
+    const status = passed ? "passed" : "missed";
+    process.stdout.write(`${label}: ${bytes} uncached gzip bytes, budget < ${limit} (${status})\n`);
+    const required = enforceBudget(label, process.env["TAUMINUS_BENCH_BUNDLE"] === "1");
+    expect.soft(passed || !required, `${label}: ${bytes} gzip bytes, budget < ${limit}`).toBe(true);
+  }
+
+  const store = owner(/\/src\/features\/editor\/editor-store\.ts$/u);
+  const editor = importedRoot(new Set([store]), EDITOR_CHUNK);
   const withEditor = staticClosure([editor], byFile);
+  expect(withEditor.has(owner(EDITOR_CHUNK))).toBe(true);
+  checkBudget("Editor", withEditor, startup, 110_000);
   expect(
     [...withEditor].some((c) => c.moduleIds.some((id) => id.includes("@codemirror/view/"))),
   ).toBe(true);
 
-  // What the editor chunk's `import()` calls load. A call may land on a small
-  // facade chunk that imports the shared chunk holding the package.
-  const onDemand = staticClosure(
-    editor.dynamicImports.flatMap((file) => byFile.get(file) ?? []),
-    byFile,
-  );
   const languageChunks = new Set<Chunk>();
+  const cached = new Set([...startup, ...withEditor]);
   for (const [name, module] of LANGUAGES) {
     const language = owner(module);
     languageChunks.add(language);
-    expect(startup.has(language), `${name} at start`).toBe(false);
-    expect(withEditor.has(language), `${name} with the editor chunk`).toBe(false);
-    expect(onDemand.has(language), `${name} loaded by the editor`).toBe(true);
+    expect(cached.has(language), `${name} before first use`).toBe(false);
+    const target = importedRoot(withEditor, module);
+    const closure = staticClosure([target], byFile);
+    expect(closure.has(language), `${name} loaded by the editor`).toBe(true);
+    checkBudget(name, closure, cached, 75_000);
   }
   expect(languageChunks.size, "one chunk per language").toBe(LANGUAGES.length);
 
@@ -113,4 +171,4 @@ test("the editor chunk and each language chunk load only on first use", async ()
   }
   expect(chunks.some((chunk) => chunk.dynamicImports.includes(compare.fileName))).toBe(true);
   expect(staticClosure([compare], byFile).has(merge)).toBe(true);
-}, 120_000);
+}, 600_000);

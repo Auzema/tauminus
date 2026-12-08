@@ -48,6 +48,13 @@ class BudgetGate(unittest.TestCase):
         self.assertIn("four ready terminals", (self.out / "summary.md").read_text())
         self.assertIn("failures", json.loads((self.out / "summary.json").read_text()))
 
+    def test_editor_failure_preserves_all_terminal_scenarios(self):
+        code, _ = self.run_gate(editor={"error": "Editor pane hidden"})
+        self.assertEqual(code, 0)
+        scenarios = json.loads((self.out / "summary.json").read_text())["scenarios"]
+        self.assertEqual([scenario["name"] for scenario in scenarios], list(SCENARIOS))
+        self.assertTrue(all(scenario["completed"] for scenario in scenarios))
+
     def test_thresholds_use_unrounded_values(self):
         self.scenarios[2]["droppedShare"] = 0.04999
         self.scenarios[3]["latencyMs"]["p99"] = 49.999

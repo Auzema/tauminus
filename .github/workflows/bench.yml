@@ -23,6 +23,8 @@ on:
       - ci/bench*
       - ci/idle.sh
       - apps/desktop/src/bench/**
+      - apps/desktop/src/features/editor/**
+      - apps/desktop/src/features/inspector/*iff*
       - xtask/src/flood.rs
 
 permissions: {}
@@ -81,6 +83,9 @@ jobs:
           VITE_TAUMINUS_RENDERER: ${{ matrix.renderer }}
         run: cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build
 
+      - name: Test the editor budget boundaries
+        run: python -B -m unittest discover -s ci -p bench_editor_test.py
+
       # The default shell: on Windows that is pwsh, whose Strawberry Perl
       # has the modules OpenSSL's Configure needs when SQLCipher's OpenSSL
       # builds from source; Git Bash's perl lacks them. `&&`: pwsh checks only
@@ -119,6 +124,19 @@ jobs:
         shell: bash
         run: |
           if test -f bench-out/summary.md; then cat bench-out/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Check editor latency, diff and neighbouring terminal budgets
+        if: ${{ !cancelled() }}
+        env:
+          PYTHONUTF8: "1"
+        run: python ci/bench_editor.py bench-out
+
+      - name: Check cold editor and language bundle costs
+        if: ${{ !cancelled() }}
+        env:
+          TAUMINUS_BENCH_BUNDLE: "1"
+        working-directory: apps/desktop
+        run: pnpm exec vitest run --project build src/features/editor/bundle.test.ts
 
       - name: Keep the results
         if: always()

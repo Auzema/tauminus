@@ -3,6 +3,77 @@
 Measurements that back performance claims. Each entry records the build, the
 machine, and the exact command, so it can be repeated.
 
+## Editor and diff budgets
+
+The native Bench workflow opens 50,000 generated lines through the editor store,
+inserts 100 characters into CodeMirror, and opens 5,000 changed Git lines in
+each layout. Timers start when the file or diff reply arrives, or when text
+input is sent. A task posted from the first frame containing the expected
+text samples the time after that rendering update. The editor occupies one
+terminal pane's rectangle. The other pane receives `xtask flood text 100 editor`
+through its local shell. Each platform
+writes its measurements and budget verdicts to `bench-out/editor.md`.
+
+### Release measurements on the hosted runners
+
+All four jobs at `b131262d` built the release application and published seven terminal scenarios plus editor measurements. Each job used the standard hosted runner selected by the Bench workflow. [Native matrix 47991569395](https://github.com/hofang42/tauminus/actions/runs/47991569395)
+
+| Runner | Open 50k lines (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | 100 MiB fps / dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux, WebKitGTK | 98.0 | 5.0 | 117.0 / 182.0 | 111.75 / 0.00% | 65.81 / 0.00% |
+| Windows, WebView2 | 55.8 | 17.5 | 50.3 / 80.9 | 64.00 / 0.00% | 63.95 / 0.08% |
+| macOS, auto | 231.0 | 25.0 | 187.0 / 159.0 | 59.91 / 1.38% | 60.01 / 1.09% |
+| macOS, DOM | 305.0 | 25.0 | 211.0 / 252.0 | 59.88 / 1.06% | 58.64 / 7.14% |
+
+Linux passed every editor and terminal runtime gate. Windows missed the editor key p95 budget of under 16 ms. Both macOS renderers missed the editor open and key p95 budgets. The DOM renderer also dropped 7.14% of frames during the neighbouring 100 MiB flood, above the 5% limit, and missed separate terminal frame and latency budgets in the 500 MiB flood and simultaneous flood rounds. All four jobs failed the cold JavaScript gate. The previous run at `bf0a891c` also produced all four native reports. [Previous run 47988392655](https://github.com/hofang42/tauminus/actions/runs/47988392655)
+
+### Earlier release measurements on Linux, Windows and Intel macOS
+
+Linux and Windows ran commit `7352b919`. GitHub could not allocate either hosted macOS arm64 runner. The macOS 26 Intel build used the same application code at `23c9657d`, with a change to the runner matrix. [Linux and Windows run](https://github.com/hofang42/tauminus/actions/runs/47955106713) / [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/47958169429)
+
+| Runner | Open 50k lines (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | 100 MiB fps / dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux, WebKitGTK | 163.0 | 9.0 | 170.0 / 188.0 | 107.21 / 0.00% | 61.82 / 0.65% |
+| Windows, WebView2 | 68.6 | 18.0 | 72.5 / 84.1 | 64.01 / 0.00% | 64.00 / 0.00% |
+| macOS Intel, auto | 1437.0 | 32.0 | 508.0 / 474.0 | 29.98 / 50.37% | 29.58 / 50.70% |
+| macOS Intel, DOM | 476.0 | 29.0 | 188.0 / 439.0 | 29.60 / 50.86% | 30.00 / 50.00% |
+
+Linux met every editor runtime budget. Windows missed only the key p95 target of under 16 ms. The Intel auto renderer missed every editor runtime budget. The Intel DOM renderer met the unified diff budget and missed the others. Linux, Windows and macOS DOM published downloadable artifacts. The Intel auto job printed the measurements before its artifact upload failed with `ENOTFOUND`. These runs establish the missed budgets. The native cause of the latency remains open. [macOS auto job log](https://github.com/hofang42/tauminus/actions/runs/47958169429/job/147113354782)
+
+Local comparison on Windows build 26300, Ryzen 5 6600H, Playwright 1.65.1
+headless Chromium, using the development frontend and a 32 × 12 xterm.
+The browser fixture sent the 100 MiB directly to xterm in 54,272-byte writes.
+
+| Measurement | Windows Chromium | Budget |
+| --- | ---: | ---: |
+| First text in a 50,000-line file | 118.2 ms | < 200 ms |
+| Input to rendered text, p95 of 100 | 19.3 ms | < 16 ms |
+| Frames while typing | 60.0 fps, 0.0% dropped | ≥ 57 fps, ≤ 5% dropped |
+| Frames during 100 MiB of output | 60.0 fps, 0.0% dropped | ≥ 57 fps, ≤ 5% dropped |
+| First changed line, unified / side by side | 216.5 / 125.8 ms | < 300 ms each |
+
+The local p95 exceeded the budget by 3.3 ms. WebView2, WKWebView and
+WebKitGTK measurements use the release build and the native terminal path.
+
+### Cold JavaScript downloads
+
+The production bundle test starts at the dynamic import used to open the editor
+or select a language. It sums the gzip level 9 sizes of the files reached by
+static imports, including any facade. It counts each file once, excluding files
+already loaded at startup and, for languages, by the editor.
+
+| First use | Uncached gzip bytes | Budget | Result |
+| --- | ---: | ---: | --- |
+| Editor | 114,218 | < 110,000 | Missed |
+| Markdown after editor startup | 85,254 | < 75,000 | Missed |
+| Largest other language (HTML) | 69,960 | < 75,000 | Passed |
+
+Run `pnpm exec vitest run --project build src/features/editor/bundle.test.ts`
+from `apps/desktop` to reproduce the totals. The default suite reports the two
+known misses tracked in #224 and enforces every other language budget and
+the lazy-loading checks. The Bench workflow sets `TAUMINUS_BENCH_BUNDLE=1`
+to enforce every budget after collecting the native runtime measurements.
+
 ## 2026-10-21: local shell output through the full pipeline
 
 - Build: debug (`tauri build --debug --no-bundle`), commit of the skeleton.
