@@ -17,9 +17,31 @@ function isNode(value: unknown): value is ESTree.Node {
   );
 }
 
+function* nodes(value: unknown): Generator<ESTree.Node> {
+  if (Array.isArray(value)) {
+    for (const child of value) yield* nodes(child);
+  } else if (isNode(value)) {
+    yield value;
+    for (const child of Object.values(value)) yield* nodes(child);
+  }
+}
+
 function credentialFields(source: string): string[] {
   const parsed = parseSync("bindings.ts", source);
   expect(parsed.errors).toEqual([]);
+  const channelNames = new Set<string>();
+  for (const statement of parsed.program.body) {
+    if (statement.type !== "ImportDeclaration" || statement.source.value !== "@tauri-apps/api/core")
+      continue;
+    for (const specifier of statement.specifiers) {
+      if (
+        specifier.type === "ImportSpecifier" &&
+        specifier.imported.type === "Identifier" &&
+        specifier.imported.name === "Channel"
+      )
+        channelNames.add(specifier.local.name);
+    }
+  }
   const aliases = new Map<string, ESTree.TSType>();
   const results = new Map<string, ESTree.TSType[]>();
   for (const statement of parsed.program.body) {
@@ -46,7 +68,19 @@ function credentialFields(source: string): string[] {
         ) {
           throw new Error(`Unknown return type for ${method.key.name}`);
         }
-        results.set(method.key.name, call.typeArguments.params);
+        const responses = [...call.typeArguments.params];
+        for (const node of nodes(method.value.params)) {
+          if (
+            node.type !== "TSTypeReference" ||
+            node.typeName.type !== "Identifier" ||
+            !channelNames.has(node.typeName.name)
+          )
+            continue;
+          if (node.typeArguments?.params.length !== 1)
+            throw new Error(`Unknown channel payload in ${method.key.name}`);
+          responses.push(...node.typeArguments.params);
+        }
+        results.set(method.key.name, responses);
       }
     }
   }
@@ -54,35 +88,33 @@ function credentialFields(source: string): string[] {
 
   const visited = new Set<string>();
   const findings = new Set<string>();
-  function inspect(node: unknown, owner: string) {
-    if (Array.isArray(node)) {
-      for (const child of node) inspect(child, owner);
-      return;
-    }
-    if (!isNode(node)) return;
-    if (node.type === "TSTypeReference") {
-      if (node.typeName.type !== "Identifier") throw new Error(`Unknown reference in ${owner}`);
-      const name = node.typeName.name;
-      const declaration = aliases.get(name);
-      if (!declaration) throw new Error(`Unresolved response type ${name} in ${owner}`);
-      if (!visited.has(name)) {
-        visited.add(name);
-        inspect(declaration, name);
+  function inspect(root: unknown, owner: string) {
+    for (const node of nodes(root)) {
+      if (node.type === "TSTypeReference") {
+        if (node.typeName.type !== "Identifier") throw new Error(`Unknown reference in ${owner}`);
+        const name = node.typeName.name;
+        const declaration = aliases.get(name);
+        // Tauri delivers binary channel data as raw bytes.
+        if (!declaration && name === "ArrayBuffer" && !node.typeArguments) continue;
+        if (!declaration) throw new Error(`Unresolved response type ${name} in ${owner}`);
+        if (!visited.has(name)) {
+          visited.add(name);
+          inspect(declaration, name);
+        }
+      }
+      if (node.type === "TSPropertySignature") {
+        const key = node.key;
+        const name =
+          key.type === "Identifier"
+            ? key.name
+            : key.type === "Literal"
+              ? String(key.value)
+              : undefined;
+        if (name === undefined || node.computed) throw new Error(`Unknown property in ${owner}`);
+        if (/^(?:password|passphrase|token|private[ _-]?key)$/iu.test(name))
+          findings.add(`${owner}.${name}`);
       }
     }
-    if (node.type === "TSPropertySignature") {
-      const key = node.key;
-      const name =
-        key.type === "Identifier"
-          ? key.name
-          : key.type === "Literal"
-            ? String(key.value)
-            : undefined;
-      if (name === undefined || node.computed) throw new Error(`Unknown property in ${owner}`);
-      if (/^(?:password|passphrase|token|private[ _-]?key)$/iu.test(name))
-        findings.add(`${owner}.${name}`);
-    }
-    for (const child of Object.values(node)) inspect(child, owner);
   }
   for (const [command, types] of results) inspect(types, command);
   return [...findings].toSorted();
@@ -107,4 +139,27 @@ test("follows recursive aliases, optional union variants and typed errors, exclu
     "Row.token",
     "direct.passphrase",
   ]);
+});
+
+test("scans channel payloads and leaves ordinary request fields out of responses", () => {
+  const source = `
+    import { Channel as EventChannel } from "@tauri-apps/api/core";
+    export type Event = { child: Event } | { token?: string };
+    export type Request = { password: string };
+    export const commands = {
+      open: (request: Request, bytes: EventChannel<ArrayBuffer>, onEvent: EventChannel<Event> | null,
+             onExit: EventChannel<{ passphrase: string }>) => __TAURI_INVOKE<void>("open")
+    };
+  `;
+  expect(credentialFields(source)).toEqual(["Event.token", "open.passphrase"]);
+});
+
+test("rejects a channel whose payload type cannot be resolved", () => {
+  const source = `
+    import { Channel } from "@tauri-apps/api/core";
+    export const commands = {
+      watch: (onEvent: Channel<UnknownEvent>) => __TAURI_INVOKE<void>("watch")
+    };
+  `;
+  expect(() => credentialFields(source)).toThrow("Unresolved response type UnknownEvent in watch");
 });
