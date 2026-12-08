@@ -380,6 +380,73 @@ async fn a_shared_identity_reaches_the_other_device_and_only_as_ciphertext() {
 }
 
 #[tokio::test]
+async fn an_unshared_identity_stays_out_of_every_published_document() {
+    let (a, b, root) = pair("local-identity-documents").await;
+    let private_name = "fixture-228-local-identity";
+    let private_password = "fixture-228-local-password";
+    let private_key = "fixture-228-local-private-key";
+    let passphrase = "fixture-228-local-passphrase";
+    let id = a
+        .vault
+        .save_identity(IdentityInput {
+            name: private_name.into(),
+            password: Some(Secret::new(private_password.into())),
+            private_key: Some(Secret::new(private_key.into())),
+            passphrase: Some(Secret::new(passphrase.into())),
+            sync: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let saved = a.vault.credentials(&id).await.unwrap();
+    for (value, expected) in [
+        (saved.password, private_password),
+        (saved.private_key, private_key),
+        (saved.passphrase, passphrase),
+    ] {
+        assert_eq!(value.as_deref().map(String::as_str), Some(expected));
+    }
+    let shared_name = "fixture-228-shared-identity";
+    a.vault
+        .save_identity(identity(shared_name, "fixture-228-shared-password", true))
+        .await
+        .unwrap();
+    a.sync().await;
+    b.sync().await;
+    let received = b.vault.identities().await.unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].name, shared_name);
+
+    let target = Folder::new(root.join("target"));
+    let mut found_shared = false;
+    for name in target.list().unwrap() {
+        if name == KEY {
+            continue;
+        }
+        assert!(
+            parse_object(&name).is_some(),
+            "unexpected sync object {name}"
+        );
+        let encrypted = target.get(&name, MAX_OBJECT).unwrap();
+        let opened = a.remote.inner.key.open(&name, &encrypted).unwrap();
+        let plain = unpack(&opened, MAX_PLAIN).unwrap();
+        let document = std::str::from_utf8(&plain).unwrap();
+        found_shared |= document.contains(shared_name);
+        for local in [private_name, private_password, private_key, passphrase, &id] {
+            assert!(
+                !document.contains(local),
+                "{name} contains local identity data"
+            );
+        }
+    }
+    assert!(
+        found_shared,
+        "the decrypted target must contain the shared identity"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn a_password_both_devices_changed_clashes_without_its_values() {
     let (a, b, root) = pair("clash").await;
     let id = a

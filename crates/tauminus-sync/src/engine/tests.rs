@@ -761,9 +761,9 @@ async fn settings_saved_offline_are_sent_on_the_next_sync() {
 }
 
 #[tokio::test]
-async fn device_layout_seen_marks_and_agent_mode_stay_out_of_both_documents() {
+async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
     use tauminus_app::settings::SettingsBook;
-    use tauminus_app::state::{DeviceClass, StateStore};
+    use tauminus_app::state::{DeviceClass, SessionRecord, StateStore};
     use tauminus_domain::settings::{Registry, Scope, Value as Setting};
     use tauminus_store::{JsonSettingsStore, state::SqliteStateStore};
 
@@ -789,6 +789,19 @@ async fn device_layout_seen_marks_and_agent_mode_stay_out_of_both_documents() {
         .put_mapping("mapping-session-canary".into(), "alpha".into())
         .await
         .unwrap();
+    let session = SessionRecord {
+        id: "fixture-228-local-session".into(),
+        host_id: "h1".into(),
+        kind: "tmux".into(),
+        status: Some("fixture-228-device-status".into()),
+        created_ms: 1,
+        updated_ms: 2,
+    };
+    state.put_session(session.clone()).await.unwrap();
+    assert_eq!(
+        state.session(session.id.clone()).await.unwrap(),
+        Some(session)
+    );
     let shared = Arc::new(JsonSettingsStore::new(directory.join("settings.json")));
     let book = SettingsBook::open(Registry::builtin(), shared, state)
         .await
@@ -812,6 +825,8 @@ async fn device_layout_seen_marks_and_agent_mode_stay_out_of_both_documents() {
         "agent-mode-canary",
         "mapping-session-canary",
         "device-project-canary",
+        "fixture-228-local-session",
+        "fixture-228-device-status",
     ] {
         assert!(!wire.contains(id), "{id} escaped this device");
     }
