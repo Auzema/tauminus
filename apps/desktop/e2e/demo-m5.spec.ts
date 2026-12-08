@@ -3,15 +3,8 @@
 
 import { expect, test } from "@playwright/test";
 import { frame } from "./pages/index.ts";
-import type { AgentKeyView, AgentRowView, AgentStartView } from "../src/ipc/agents.ts";
-
-interface FixtureAgents {
-  readonly starts: readonly AgentStartView[];
-  rows(): AgentRowView[];
-  restore(key: AgentKeyView, cli: AgentRowView["cli"]): void;
-  trackHooks(host: string): void;
-  report(key: AgentKeyView, update: Partial<AgentRowView>): void;
-}
+import type { AgentRowView } from "../src/ipc/agents.ts";
+import type { FakeAgents } from "../src/ipc/fake-agents.ts";
 
 test("M5 keeps the agent across detach, answers its question and opens its completed turn", async ({
   page,
@@ -38,7 +31,7 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
       const { fakeInventory }: { fakeInventory: { run(host: string): Promise<unknown> } } =
         await import(paths.inventory);
       await fakeInventory.run("demo");
-      const { fakeAgents }: { fakeAgents: FixtureAgents } = await import(paths.agents);
+      const { fakeAgents }: { fakeAgents: FakeAgents } = await import(paths.agents);
       fakeAgents.trackHooks("demo");
     },
     { agents: fixturePath, inventory: "/src/ipc/fake-preflight.ts" },
@@ -49,13 +42,13 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   await expect
     .poll(() =>
       page.evaluate(async (path) => {
-        const { fakeAgents }: { fakeAgents: FixtureAgents } = await import(path);
+        const { fakeAgents }: { fakeAgents: FakeAgents } = await import(path);
         return fakeAgents.starts;
       }, fixturePath),
     )
     .toMatchObject([{ hostId: "demo", cli: "codex", folder: "/srv/sample" }]);
   const key = await page.evaluate(async (path) => {
-    const { fakeAgents }: { fakeAgents: FixtureAgents } = await import(path);
+    const { fakeAgents }: { fakeAgents: FakeAgents } = await import(path);
     const [row] = fakeAgents.rows();
     if (!row) throw new Error("launcher did not create an agent");
     return row.key;
@@ -63,7 +56,7 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   const report = (update: Partial<AgentRowView>) =>
     page.evaluate(
       async ({ path, key: target, update: patch }) => {
-        const { fakeAgents }: { fakeAgents: FixtureAgents } = await import(path);
+        const { fakeAgents }: { fakeAgents: FakeAgents } = await import(path);
         fakeAgents.report(target, patch);
       },
       { path: fixturePath, key, update },
@@ -74,7 +67,7 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   await report({ activity: "needsInput", inputKind: "permission", source: "hook" });
   await page.evaluate(
     async ({ path, key: launched }) => {
-      const { fakeAgents }: { fakeAgents: FixtureAgents } = await import(path);
+      const { fakeAgents }: { fakeAgents: FakeAgents } = await import(path);
       const waiting = { ...launched, runtimeId: "$201" };
       const working = { ...launched, runtimeId: "$202" };
       fakeAgents.restore(waiting, "claude-code");
@@ -136,6 +129,17 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
     result: "completed",
     unseen: true,
     source: "hook",
+    explanation: {
+      confirmed: {
+        source: "hook",
+        text: "Codex finished reading sample.",
+        observedMs: 1_700_000_000_000,
+        rule: null,
+        version: null,
+      },
+      cause: null,
+      disagreement: null,
+    },
   });
   await expect(region.getByRole("heading", { name: /^Agents 1 needs? input$/u })).toBeVisible();
   const completed = region.getByRole("button", { name: /Codex.*Completed/u });
@@ -145,8 +149,20 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   await expect(ui.tabs).toHaveAttribute("data-tab-id", reopenedTab);
   await expect(ui.tabs).toHaveAttribute("aria-selected", "true");
   await expect(completed).not.toHaveAccessibleName(/Not opened yet/u);
+  await ui.tabList.getByRole("button", { name: /^More actions/u }).click();
+  await page.getByRole("menuitem", { name: "Session info", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const status = dialog.getByRole("region", { name: "Agent status", exact: true });
+  await expect(status.getByRole("heading", { name: "Explain status", exact: true })).toBeVisible();
+  await expect(status.getByText("Completed", { exact: true })).toBeVisible();
+  await expect(status.getByLabel("Evidence", { exact: true })).toHaveText(
+    "Codex finished reading sample.",
+  );
+  await expect(status.getByText("Agent hook", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
   const starts = await page.evaluate(async (path) => {
-    const { fakeAgents }: { fakeAgents: FixtureAgents } = await import(path);
+    const { fakeAgents }: { fakeAgents: FakeAgents } = await import(path);
     return fakeAgents.starts.length;
   }, fixturePath);
   expect(starts).toBe(1);
