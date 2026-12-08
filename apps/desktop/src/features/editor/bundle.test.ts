@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import type { Language } from "@codemirror/language";
+import type { LRLanguage } from "@codemirror/language";
 import { type Rolldown, build, normalizePath } from "vite";
 import { expect, test } from "vitest";
 import { grammarTables } from "../../../scripts/grammar-tables.ts";
@@ -131,7 +131,7 @@ test("other production consumers retain the public language completion exports",
   expect(exported.toSorted()).toEqual(Object.values(exportsByLanguage).flat().toSorted());
 });
 
-type Grammar = { parser: Pick<Language["parser"], "parse"> };
+type Grammar = { parser: Pick<LRLanguage["parser"], "parse" | "configure"> };
 
 function assertGrammar(module: unknown): asserts module is Grammar {
   if (
@@ -141,24 +141,29 @@ function assertGrammar(module: unknown): asserts module is Grammar {
     typeof module.parser !== "object" ||
     module.parser === null ||
     !("parse" in module.parser) ||
-    typeof module.parser.parse !== "function"
+    typeof module.parser.parse !== "function" ||
+    !("configure" in module.parser) ||
+    typeof module.parser.configure !== "function"
   )
     throw new Error("Expected a Lezer module exporting a parser");
 }
 
 // Enter/leave order retains the hierarchy. Ranges distinguish trees whose node
 // names agree but whose tokens cover different text in the editor.
-function syntaxNodes(grammar: Grammar, source: string) {
+function syntaxNodes(grammar: Grammar, source: string, dialect: string) {
   const nodes: (string | [string, number, number])[] = [];
-  grammar.parser.parse(source).iterate({
+  let hasError = false;
+  const parser = dialect ? grammar.parser.configure({ dialect }) : grammar.parser;
+  parser.parse(source).iterate({
     enter(node) {
+      hasError ||= node.type.isError;
       nodes.push([node.name, node.from, node.to]);
     },
     leave() {
       nodes.push("/");
     },
   });
-  return nodes;
+  return { nodes, hasError };
 }
 
 test.each([
@@ -209,8 +214,22 @@ test.each([
     const url = "data:text/javascript;base64," + Buffer.from(chunk.code).toString("base64");
     const production: unknown = await import(/* @vite-ignore */ url);
     assertGrammar(production);
-    for (const source of [valid, incomplete]) {
-      expect(syntaxNodes(production, source)).toEqual(syntaxNodes(original, source));
+    const fixtures: [string, string][] = [
+      ["", valid],
+      ["", incomplete],
+    ];
+    if (language === "javascript") {
+      // @codemirror/lang-javascript selects these dialects for .ts, .jsx and .tsx.
+      fixtures.push(
+        ["ts", "type Pair<T> = { first: T }; const box: Pair<number> = { first: 1 };"],
+        ["jsx", 'const view = <Panel mode="wide">{items.map(render)}</Panel>;'],
+        ["jsx ts", "type Props<T> = { value: T }; const view = <Box value={1} />;"],
+      );
+    }
+    for (const [dialect, source] of fixtures) {
+      const reference = syntaxNodes(original, source, dialect);
+      expect(reference.hasError).toBe(source === incomplete);
+      expect(syntaxNodes(production, source, dialect)).toEqual(reference);
     }
   },
 );
