@@ -5061,3 +5061,57 @@ fn keys_page_ipc_exposes_only_public_metadata() {
     assert_eq!(row["hasKey"], true);
     assert!(!rows.to_string().contains("private-password"));
 }
+
+#[test]
+fn imported_identity_exposes_only_public_metadata_over_ipc() {
+    // A synthetic Ed25519 key encrypted with the fixture passphrase.
+    const PRIVATE: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBC+IzncHmKjSu3yHFxY
+qKoAAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQKWJX+wHJS6WFJ0qr
+URLGmgRARkp9p966fJk84JHDqDXzNaIB+b7e+WEwm5GYGbLYB9RQw6A8VUiFifnO
+JBsteC4ctdUiiHHujHHraMdiSrWNKA==
+-----END ENCRYPTED PRIVATE KEY-----";
+    const PUBLIC: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDTxw/dPXDs9FLA1tJRe1h9U9nE2bND4rytNwO50DyHQ";
+    const PASSPHRASE: &str = "fixture-228-import-passphrase";
+    let (app, _dir) = app("imported-identity-metadata");
+    call(
+        &app,
+        "vault_create",
+        json!({"password":"fixture-228-master"}),
+    )
+    .unwrap();
+    let save = |phrase: &str| {
+        call(
+            &app,
+            "identity_save",
+            json!({"identity":{
+                "name":"imported", "user":"fixture-user", "password":"fixture-228-password",
+                "privateKey":PRIVATE, "passphrase":phrase
+            }}),
+        )
+    };
+    assert_eq!(
+        save("wrong-fixture-phrase").unwrap_err()["code"],
+        "invalid_argument"
+    );
+    let id = save(PASSPHRASE).unwrap();
+    assert!(id.is_string());
+    let rows = call(&app, "identities_list", json!({})).unwrap();
+    assert_eq!(
+        rows,
+        json!([{
+            "id":id, "name":"imported", "user":"fixture-user", "hasPassword":true,
+            "hasKey":true, "publicKey":PUBLIC, "certificateValidity":null, "sync":false,
+            "references":{"passwordRef":null,"privateKeyRef":null,"passphraseRef":null}
+        }])
+    );
+    let wire = rows.to_string();
+    for secret in [
+        "fixture-228-password",
+        PASSPHRASE,
+        "BEGIN ENCRYPTED PRIVATE KEY",
+    ] {
+        assert!(!wire.contains(secret));
+    }
+}

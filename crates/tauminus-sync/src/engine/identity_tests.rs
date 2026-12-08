@@ -39,7 +39,7 @@ impl KeyStore for NoKeychain {
 }
 
 /// Every key's public half is `ssh-ed25519 <key>`.
-struct Derive;
+pub(super) struct Derive;
 
 impl KeyDeriver for Derive {
     fn public_key(&self, private_key: &str, _: Option<&str>) -> Result<String, String> {
@@ -132,7 +132,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
+pub(super) async fn open_vault(dir: &Path) -> Arc<Vault> {
     std::fs::create_dir_all(dir).unwrap();
     let backend =
         FileVaultBackend::new(VaultFile::new(dir.join("vault.json")), Arc::new(NoKeychain))
@@ -148,6 +148,11 @@ async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
     } else {
         vault.create(password).await.unwrap();
     }
+    vault
+}
+
+async fn device(dir: &Path, target: &Arc<Folder>, key: SyncKey) -> Device {
+    let vault = open_vault(dir).await;
     Device {
         hosts: HostBook::open(Arc::new(JsonHostStore::new(dir.join("hosts.json"))))
             .await
@@ -383,6 +388,8 @@ async fn a_shared_identity_reaches_the_other_device_and_only_as_ciphertext() {
 async fn an_unshared_identity_stays_out_of_every_published_document() {
     let (a, b, root) = pair("local-identity-documents").await;
     let private_name = "fixture-228-local-identity";
+    let local_user = "fixture-228-local-user";
+    let certificate = "fixture-228-local-certificate";
     let private_password = "fixture-228-local-password";
     let private_key = "fixture-228-local-private-key";
     let passphrase = "fixture-228-local-passphrase";
@@ -390,6 +397,9 @@ async fn an_unshared_identity_stays_out_of_every_published_document() {
         .vault
         .save_identity(IdentityInput {
             name: private_name.into(),
+            user: Some(local_user.into()),
+            public_key: Some("ssh-ed25519 fixture-local-public".into()),
+            certificate: Some(certificate.into()),
             password: Some(Secret::new(private_password.into())),
             private_key: Some(Secret::new(private_key.into())),
             passphrase: Some(Secret::new(passphrase.into())),
@@ -399,6 +409,8 @@ async fn an_unshared_identity_stays_out_of_every_published_document() {
         .await
         .unwrap();
     let saved = a.vault.credentials(&id).await.unwrap();
+    assert_eq!(saved.user.as_deref(), Some(local_user));
+    assert_eq!(saved.certificate.as_deref(), Some(certificate));
     for (value, expected) in [
         (saved.password, private_password),
         (saved.private_key, private_key),
@@ -432,7 +444,15 @@ async fn an_unshared_identity_stays_out_of_every_published_document() {
         let plain = unpack(&opened, MAX_PLAIN).unwrap();
         let document = std::str::from_utf8(&plain).unwrap();
         found_shared |= document.contains(shared_name);
-        for local in [private_name, private_password, private_key, passphrase, &id] {
+        for local in [
+            private_name,
+            local_user,
+            private_password,
+            private_key,
+            passphrase,
+            certificate,
+            &id,
+        ] {
             assert!(
                 !document.contains(local),
                 "{name} contains local identity data"

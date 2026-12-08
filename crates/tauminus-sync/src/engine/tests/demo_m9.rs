@@ -55,7 +55,7 @@ impl HostExec for DemoHost {
     }
 }
 
-async fn projects(config: &Path, device: &Device) -> Projects {
+pub(super) async fn projects(config: &Path, device: &Device) -> Projects {
     Projects::open(
         Arc::new(JsonProjectStore::new(config.join("projects.json"))),
         Arc::new(DemoHost),

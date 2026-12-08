@@ -36,6 +36,7 @@ struct Fixture {
     allow_open: Notify,
     started: Notify,
     subsystems: AtomicUsize,
+    agent_requests: AtomicUsize,
     closed: Notify,
     delayed_slot: Option<DelayedSlot>,
     connection_open: watch::Sender<bool>,
@@ -53,6 +54,7 @@ impl Default for Fixture {
             allow_open: Notify::new(),
             started: Notify::new(),
             subsystems: AtomicUsize::new(0),
+            agent_requests: AtomicUsize::new(0),
             closed: Notify::new(),
             delayed_slot: None,
             connection_open: watch::channel(false).0,
@@ -118,6 +120,15 @@ impl server::Handler for TestServer {
         }
         reply.accept().await;
         Ok(())
+    }
+
+    async fn agent_request(
+        &mut self,
+        _: ChannelId,
+        _: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        self.0.agent_requests.fetch_add(1, Ordering::Relaxed);
+        Ok(false)
     }
 
     fn channel_close(
@@ -268,6 +279,13 @@ impl Prompter for TrustTestHost {
 }
 
 async fn connected_fixture(fixture: Arc<Fixture>) -> Arc<Connection> {
+    connected_fixture_with_forwarding(fixture, false).await
+}
+
+async fn connected_fixture_with_forwarding(
+    fixture: Arc<Fixture>,
+    forward: bool,
+) -> Arc<Connection> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = server_config();
@@ -286,13 +304,20 @@ async fn connected_fixture(fixture: Arc<Fixture>) -> Arc<Connection> {
             std::process::id()
         )),
     );
-    let connector = RusshConnector::new(keys, None, AgentSource::None);
+    let agent = if forward {
+        AgentSource::Path(
+            std::env::temp_dir().join(format!("tauminus-test-agent-{}-{port}", std::process::id())),
+        )
+    } else {
+        AgentSource::None
+    };
+    let connector = RusshConnector::new(keys, None, agent);
     connector
         .connect(
             &target,
             Arc::new(TrustTestHost),
             Arc::default(),
-            false,
+            forward,
             None,
         )
         .await
@@ -312,6 +337,32 @@ fn fixture_target(port: u16) -> SshTarget {
         AuthOptions::default(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_pty_never_requests_forwarding_on_a_capable_connection() {
+    let fixture = Arc::new(Fixture::default());
+    let connection = connected_fixture_with_forwarding(Arc::clone(&fixture), true).await;
+    let size = TerminalSize::new(80, 24).unwrap();
+    let options = SessionOptions {
+        command: Some("ok".into()),
+        forward_agent: true,
+        ..Default::default()
+    };
+    let (_policy, revision) = watch::channel(0);
+    let fence = tauminus_app::ports::AdmissionFence::new(revision, Arc::default());
+
+    timeout(Duration::from_secs(5), async {
+        let _shell = connection.open_shell(size, &options).await.unwrap();
+        fixture.started.notified().await;
+        assert_eq!(fixture.agent_requests.load(Ordering::Relaxed), 1);
+
+        let _agent = connection.open_agent_pty(size, "ok", &fence).await.unwrap();
+        fixture.started.notified().await;
+        assert_eq!(fixture.agent_requests.load(Ordering::Relaxed), 1);
+    })
+    .await
+    .expect("the server received both exec requests");
 }
 
 #[tokio::test]

@@ -972,10 +972,14 @@ async fn settings_saved_offline_are_sent_on_the_next_sync() {
 
 #[tokio::test]
 async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
+    use super::identity_tests::{Derive, open_vault};
+    use crate::connector::Connector;
+    use tauminus_app::SyncService;
+    use tauminus_app::ports::{ProjectStore, Secret, SyncTarget};
     use tauminus_app::settings::SettingsBook;
     use tauminus_app::state::{DeviceClass, SessionRecord, StateStore};
     use tauminus_domain::settings::{Registry, Scope, Value as Setting};
-    use tauminus_store::{JsonSettingsStore, state::SqliteStateStore};
+    use tauminus_store::{JsonProjectStore, JsonSettingsStore, state::SqliteStateStore};
 
     let (a, _, root) = pair("device-state-exclusion").await;
     let directory = root.join("a");
@@ -992,7 +996,7 @@ async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
         .await
         .unwrap();
     state
-        .put_setting("agents.mode".into(), "agent-mode-canary".into())
+        .put_setting("agents.mode.local".into(), "full-access".into())
         .await
         .unwrap();
     state
@@ -1012,6 +1016,26 @@ async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
         state.session(session.id.clone()).await.unwrap(),
         Some(session)
     );
+    assert_eq!(
+        state.seen("seen-session-canary".into()).await.unwrap(),
+        Some(42)
+    );
+    assert_eq!(
+        state
+            .setting("agents.mode.local".into())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("full-access")
+    );
+    assert!(
+        state
+            .layout(DeviceClass::Desktop)
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("layout-canary")
+    );
     let shared = Arc::new(JsonSettingsStore::new(directory.join("settings.json")));
     let book = SettingsBook::open(Registry::builtin(), shared, state)
         .await
@@ -1023,23 +1047,75 @@ async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
     )
     .await
     .unwrap();
-    let mut local = project_data("device-project-canary");
-    local.settings = Some(book.saved_snapshot().await.unwrap());
-    sync_projects(&a.remote, local).await;
-    let snapshots = objects(&Folder::new(root.join("target")), &a.remote.inner.key);
-    let wire = snapshots[0].1.to_string();
-    assert!(wire.contains("appearance.theme") && wire.contains("project:alpha"));
-    for id in [
-        "seen-session-canary",
-        "layout-canary",
-        "agent-mode-canary",
-        "mapping-session-canary",
-        "device-project-canary",
-        "fixture-228-local-session",
-        "fixture-228-device-status",
-    ] {
-        assert!(!wire.contains(id), "{id} escaped this device");
+    let local = project_data("device-project-canary");
+    a.hosts
+        .edit(|hosts| {
+            *hosts = local.hosts;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let store = JsonProjectStore::new(directory.join("projects.json"));
+    store.load().await.unwrap();
+    store.save(&local.projects).await.unwrap();
+    let projects = demo_m9::projects(&directory, &a).await;
+    let service = SyncService::new(
+        open_vault(&directory).await,
+        a.hosts,
+        Arc::new(a.snippets),
+        Ok(Arc::new(projects)),
+        Arc::new(a.trust),
+        Arc::new(Connector::new(directory.join("sync"))),
+        Arc::new(Derive),
+    )
+    .with_settings(Ok(Arc::new(book)));
+    let target_dir = root.join("target");
+    service
+        .join(
+            SyncTarget::Folder(target_dir.to_str().unwrap().into()),
+            Secret::new("correct horse".into()),
+        )
+        .await
+        .unwrap();
+    service.run().await.unwrap();
+
+    let target = Folder::new(target_dir);
+    let mut saw_shared = false;
+    for name in target.list().unwrap() {
+        if name == KEY {
+            continue;
+        }
+        assert!(
+            parse_object(&name).is_some(),
+            "unexpected sync object {name}"
+        );
+        let encrypted = target.get(&name, MAX_OBJECT).unwrap();
+        let opened = a.remote.inner.key.open(&name, &encrypted).unwrap();
+        let plain = unpack(&opened, MAX_PLAIN).unwrap();
+        let wire = std::str::from_utf8(&plain).unwrap();
+        saw_shared |= wire.contains("appearance.theme") && wire.contains("project:alpha");
+        for marker in [
+            "seen-session-canary",
+            "layout-canary",
+            "agents.mode.local",
+            "full-access",
+            "mapping-session-canary",
+            "device-project-canary",
+            "fixture-228-local-session",
+            "fixture-228-device-status",
+        ] {
+            assert!(
+                !wire.contains(marker),
+                "{marker} escaped this device in {name}"
+            );
+        }
     }
+    assert!(
+        saw_shared,
+        "expected both the shared preference and project on the target"
+    );
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
