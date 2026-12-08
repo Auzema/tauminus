@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+// These unstable APIs match the desktop TypeScript 7.0.2 pin. Recheck them on upgrades.
 import { SyntaxKind as K } from "typescript/unstable/ast";
 import { API } from "typescript/unstable/sync";
 
@@ -206,6 +207,7 @@ function scan(project, desktop) {
 }
 
 const desktop = process.cwd();
+// Tests count as consumers so exports used only by the desktop suite stay live.
 const files = execFileSync(
   "git",
   ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
