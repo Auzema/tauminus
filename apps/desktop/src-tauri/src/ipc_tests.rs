@@ -16,6 +16,7 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 use crate::{Paths, install, specta_builder};
 
 mod identity_delete;
+mod status_subscriptions;
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
