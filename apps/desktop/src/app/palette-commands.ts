@@ -11,10 +11,12 @@ import type { Tab } from "@/features/workspace/workspace.ts";
 import type { HostView, ProjectView, SnippetView } from "@/ipc/index.ts";
 
 import type { Command } from "./commands.ts";
-import { type AppShell, type PaletteScope, specFor } from "./shell.ts";
+import { type Workbench } from "@/app/workbench.ts";
+import { type PaletteScope } from "@/app/window-state.ts";
+import { specFor } from "@/features/workspace/session-place.ts";
 
 export function paletteCommands(
-  shell: AppShell,
+  shell: Workbench,
   scope: PaletteScope,
   tabs: readonly Tab[],
   hosts: readonly HostView[],
@@ -28,7 +30,7 @@ export function paletteCommands(
   const projectsById = new Map(projects.map((project) => [project.id, project]));
   const openTabs = tabs.map((tab): Command => {
     const label = names.get(tab.id) ?? "Terminal";
-    const place = shell.tabPlace(tab);
+    const place = shell.tabs.tabPlace(tab);
     const host =
       place.host === null
         ? "This computer"
@@ -41,7 +43,7 @@ export function paletteCommands(
       label,
       target: folder ? `${folder} on ${host}` : host,
       keywords: ["tab", "session", `go to ${label}`, ...(tab.kind === "agent" ? ["agent"] : [])],
-      run: () => shell.showTabFromPalette(tab.id),
+      run: () => shell.tabs.showTabFromPalette(tab.id),
     };
   });
   const savedProjects = projects.map((project): Command => {
@@ -54,7 +56,7 @@ export function paletteCommands(
       target: project.path ? `${project.path} on ${host}` : host,
       keywords: ["project", "folder"],
       available: () => (project.hostKnown ? undefined : "This project's saved host was removed"),
-      run: () => shell.selectProject(project),
+      run: () => shell.tabs.selectProject(project),
     };
   });
   if (scope === "projects") return [...openTabs, ...savedProjects];
@@ -70,7 +72,7 @@ export function paletteCommands(
         const id = agentKeyId(row.key);
         listedAgents.add(id);
         const listed = labels.session(row);
-        const plain = shell.plainAgentPane(row.key);
+        const plain = shell.agentActivity.plainAgentPane(row.key);
         const session = listed?.name ?? (plain && names.get(plain.tab.id)) ?? row.key.runtimeId;
         const project = labels.project(row, listed);
         const host = labels.host(row.key.hostId);
@@ -93,7 +95,7 @@ export function paletteCommands(
       label: "Needs input",
       keywords: ["attention", "waiting", "agents"],
       target: reportedInputLabel(agentList),
-      run: () => shell.setNeedsInputOpen(true),
+      run: () => shell.agentActivity.setNeedsInputOpen(true),
     },
     ...openTabs,
     ...savedProjects,
@@ -109,7 +111,7 @@ export function paletteCommands(
           group: "Host tools",
           label: `Check environment on ${label}`,
           keywords: ["preflight", "shells", "agents", "runtimes"],
-          run: () => shell.checkEnvironment(host, label),
+          run: () => shell.hostActions.checkEnvironment(host, label),
         }))
       : []),
     ...hosts.map((host): Command => ({
@@ -123,7 +125,7 @@ export function paletteCommands(
         return typeof spec === "string" ? spec : undefined;
       },
       run: () => {
-        shell.connectHost(host);
+        shell.tabs.connectHost(host);
       },
     })),
     // Attach the scanned runtime identity in its project when one was confirmed.
@@ -158,7 +160,7 @@ export function paletteCommands(
                     .getSnapshot()
                     .projects.find((p) => p.host === host.id && p.id === placement.projectId)
                 : undefined;
-            shell.attachRuntimeSession(
+            shell.tabs.attachRuntimeSession(
               host.id,
               { instance: session.instance, runtimeId: session.id },
               session.witness ?? 0,
@@ -175,7 +177,7 @@ export function paletteCommands(
       keywords: ["snippet", `run snippet: ${snippetTitle(snippet)}`],
       available: () =>
         shell.activeController() ? undefined : "Open a terminal to run a snippet in",
-      run: () => shell.chooseSnippet(snippet.id),
+      run: () => shell.terminalTools.chooseSnippet(snippet.id),
     })),
     ...hosts.flatMap((host) =>
       host.forwards.flatMap((rule): Command[] => {
@@ -191,7 +193,7 @@ export function paletteCommands(
             label: `${verb} forward: ${rule.label}`,
             target: host.label,
             keywords: ["forward", "tunnel", rule.label],
-            run: () => shell.toggleForward(host.id, id),
+            run: () => shell.hostActions.toggleForward(host.id, id),
           },
         ];
       }),

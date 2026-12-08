@@ -26,8 +26,8 @@ import { inheritedHighlightSets } from "@/features/hosts/host-edit.ts";
 import { type HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import type { TriggersStore } from "./triggers-store.ts";
 
-const BUTTON = "btn btn-ghost btn-xs";
-const FIELD = "field";
+const BUTTON = "tm-btn tm-btn-ghost tm-btn-sm";
+const FIELD = "tm-input";
 
 /** The terminal palette's colours, by the index rules store. */
 const PALETTE_NAMES = [
@@ -449,7 +449,7 @@ function RuleEditor({
                 action: actionOf(kind, action),
               });
           }}
-          className="field w-auto min-h-7 py-0.5 text-xs"
+          className="tm-input w-auto min-h-7 py-0.5 text-xs"
         >
           {ACTIONS.map((a) => (
             <option key={a.kind} value={a.kind}>
@@ -489,7 +489,7 @@ function RuleEditor({
               aria-label={`${label} text to send`}
               value={action.text}
               onChange={(e) => onChange({ ...rule, action: { ...action, text: e.target.value } })}
-              className="field min-h-7 min-w-0 flex-1 py-0.5 font-mono text-xs"
+              className="tm-input min-h-7 min-w-0 flex-1 py-0.5 font-mono text-xs"
               placeholder="yes (never a password: keep those in the vault)"
               spellCheck={false}
             />
@@ -542,7 +542,7 @@ function ColourPicker({
           const chosen = e.target.value;
           onChange(chosen === "" ? null : chosen === "custom" ? "#ff8800" : chosen);
         }}
-        className="field w-auto min-h-7 py-0.5 text-xs"
+        className="tm-input w-auto min-h-7 py-0.5 text-xs"
       >
         <option value="">None</option>
         {PALETTE_NAMES.map((name, index) => (

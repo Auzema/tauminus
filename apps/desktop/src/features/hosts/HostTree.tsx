@@ -64,7 +64,7 @@ import { type MenuProps, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
 import { TabRenameField } from "@/features/workspace/TabActions.tsx";
 import type { HostMoveTarget, ProjectView } from "@/ipc/index.ts";
-import type { LocalOs } from "@/app/shell.ts";
+import type { LocalOs } from "@/app/window-state.ts";
 
 import {
   type HostNode,

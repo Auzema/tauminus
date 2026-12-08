@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+
+import { Button } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
+import { Field, TextInput } from "@/design/Field.tsx";
 
 import type {
   EncodingSpec,
@@ -12,13 +16,11 @@ import type {
   SerialSpec,
 } from "@/ipc/index.ts";
 
-const FIELD = "field";
-const BUTTON = "btn btn-ghost btn-xs";
 /** What most consoles use: 115200 8N1, no flow control. */
 const CONSOLE_BAUD = 115_200;
 
 /** Picks a serial port and its line settings, then opens it in a tab. */
-export function SerialDialog({
+export function SerialPortDialog({
   client,
   onOpen,
   onClose,
@@ -27,7 +29,7 @@ export function SerialDialog({
   onOpen: (port: SerialSpec) => void;
   onClose: () => void;
 }) {
-  const titleId = useId();
+  const formId = useId();
   const [view, setView] = useState<SerialPortsView | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [path, setPath] = useState("");
@@ -37,64 +39,42 @@ export function SerialDialog({
   const [stopBits, setStopBits] = useState(1);
   const [flow, setFlow] = useState<FlowSpec>("none");
   const [encoding, setEncoding] = useState<EncodingSpec>("UTF-8");
+  const revision = useRef(0);
   const list = useCallback(() => {
+    const request = ++revision.current;
     client.ports().then(
       (listed) => {
+        if (request !== revision.current) return;
         setView(listed);
         setError(undefined);
         setPath((current) => current || (listed.ports[0]?.path ?? ""));
       },
-      (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)),
+      (failure: unknown) => { if (request === revision.current) setError(failure instanceof Error ? failure.message : String(failure)); },
     );
   }, [client]);
-  useEffect(list, [list]);
+  useEffect(() => {
+    list();
+    return () => { revision.current += 1; };
+  }, [list]);
+  const rates = (view?.baudRates ?? [CONSOLE_BAUD]).filter((rate) => Number.isInteger(rate) && rate >= 300 && rate <= 2_000_000);
+  const validBaud = rates.includes(baud);
+  const ready = Boolean(path.trim()) && validBaud;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!path.trim()) return;
+    if (!ready) return;
     onOpen({ path: path.trim(), baud, dataBits, parity, stopBits, flow, encoding });
   };
   const listId = useId();
   return (
-    <div className="overlay">
-      <dialog
-        open
-        aria-labelledby={titleId}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            onClose();
-          }
-        }}
-        className="panel static m-0 w-[min(480px,92vw)] p-4"
-      >
-        <h2 id={titleId} className="mb-3 text-base font-medium">
-          Open a serial port
-        </h2>
-        <form onSubmit={submit} className="flex flex-col gap-2">
-          <label className="flex flex-col gap-1">
-            Port
-            <div className="flex gap-2">
-              <input
-                className={`${FIELD} font-mono`}
-                value={path}
-                list={listId}
-                required
-                spellCheck={false}
-                placeholder={view?.ports.length === 0 ? "None found; type a path" : "/dev/ttyUSB0"}
-                onChange={(e) => setPath(e.target.value)}
-              />
-              <button type="button" className={BUTTON} onClick={list}>
-                Refresh
-              </button>
-            </div>
+    <Dialog title="Open a serial port" size="sm" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form={formId} variant="primary" disabled={!ready} {...(!ready && {reason: !path.trim() ? "Enter a port path" : "Choose a supported speed"})}>Open</Button></>}>
+        <form id={formId} onSubmit={submit} className="flex flex-col gap-3">
+          <Field label="Port">{(control) => <div className="flex gap-2">
+              <TextInput {...control} data-autofocus className="font-mono" value={path} list={listId} required spellCheck={false} placeholder={view?.ports.length === 0 ? "None found; type a path" : "/dev/ttyUSB0"} onChange={(e) => setPath(e.target.value)} />
+              <Button size="sm" onClick={list}>Refresh</Button>
+            </div>}</Field>
             <datalist id={listId}>
-              {view?.ports.map((port) => (
-                <option key={port.path} value={port.path}>
-                  {port.description || port.path}
-                </option>
-              ))}
+              {view?.ports.map((port) => (<option key={port.path} value={port.path}>{port.description || port.path}</option>))}
             </datalist>
-          </label>
           {error && (
             <p role="alert" className="text-xs text-error">
               {error}
@@ -114,11 +94,11 @@ export function SerialDialog({
             <label className="flex flex-col gap-1">
               Speed (baud)
               <select
-                className={FIELD}
+                className="tm-input"
                 value={baud}
                 onChange={(e) => setBaud(Number(e.target.value))}
               >
-                {(view?.baudRates ?? [CONSOLE_BAUD]).map((rate) => (
+                {rates.map((rate) => (
                   <option key={rate} value={rate}>
                     {rate}
                   </option>
@@ -128,7 +108,7 @@ export function SerialDialog({
             <label className="flex flex-col gap-1">
               Data bits
               <select
-                className={FIELD}
+                className="tm-input"
                 value={dataBits}
                 onChange={(e) => setDataBits(Number(e.target.value))}
               >
@@ -142,7 +122,7 @@ export function SerialDialog({
             <label className="flex flex-col gap-1">
               Parity
               <select
-                className={FIELD}
+                className="tm-input"
                 value={parity}
                 onChange={(e) => setParity(parityChoice(e.target.value))}
               >
@@ -154,7 +134,7 @@ export function SerialDialog({
             <label className="flex flex-col gap-1">
               Stop bits
               <select
-                className={FIELD}
+                className="tm-input"
                 value={stopBits}
                 onChange={(e) => setStopBits(Number(e.target.value))}
               >
@@ -165,7 +145,7 @@ export function SerialDialog({
             <label className="flex flex-col gap-1">
               Flow control
               <select
-                className={FIELD}
+                className="tm-input"
                 value={flow}
                 onChange={(e) => setFlow(flowChoice(e.target.value))}
               >
@@ -177,7 +157,7 @@ export function SerialDialog({
             <label className="flex flex-col gap-1">
               Character set
               <select
-                className={FIELD}
+                className="tm-input"
                 value={encoding}
                 onChange={(e) => setEncoding(encodingChoice(e.target.value))}
               >
@@ -189,17 +169,8 @@ export function SerialDialog({
               </select>
             </label>
           </div>
-          <div className="mt-2 flex justify-end gap-2">
-            <button type="button" className={BUTTON} onClick={onClose}>
-              Cancel
-            </button>
-            <button type="submit" className={BUTTON} disabled={!path.trim()}>
-              Open
-            </button>
-          </div>
         </form>
-      </dialog>
-    </div>
+    </Dialog>
   );
 }
 

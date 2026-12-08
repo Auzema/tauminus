@@ -11,15 +11,15 @@ import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 
 import { Root } from "./Root.tsx";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
-function shell(): AppShell {
-  const made = new AppShell({
+function shell(): Workbench {
+  const made = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),

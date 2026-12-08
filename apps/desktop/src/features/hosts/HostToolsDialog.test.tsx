@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
 import { FakeGuard, VERSION, WINDOWS_REASON, loginAt } from "@/ipc/fake-guard.ts";
 import { fakeHostLinks, setFakeLink } from "@/ipc/fake-host-links.ts";
@@ -31,7 +31,7 @@ import { inheritedConnection } from "./host-edit.ts";
 import { CHECKING_LOGIN, NO_LINK_REASON, RETARGETED_REASON } from "./GuardHelper.tsx";
 import { HostToolsDialog } from "./HostToolsDialog.tsx";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -99,7 +99,7 @@ async function open(
 ) {
   const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
   const sessions = fakeSessionsOver(projects);
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: {
       ...sessions,
       open: (spec, size, events) => {
@@ -989,14 +989,14 @@ describe("Host tools edit form", () => {
       await screen.getByRole("button", { name: "Cancel" }).click();
       const field = screen.getByText("Connection", { exact: true }).first();
       const value = () => field.element().nextElementSibling?.textContent;
-      expect(app.connectHost(hosts()[0]!).ok).toBe(true);
+      expect(app.tabs.connectHost(hosts()[0]!).ok).toBe(true);
       const terminal = app.activeController()!;
       const container = document.createElement("div");
       document.body.append(container);
       try {
         terminal.attach(container);
         await expect.poll(() => terminal.getStatus().kind).toBe("running");
-        await app.newLocalTerminal();
+        await app.tabs.newLocalTerminal();
         expect(app.activeController()).not.toBe(terminal);
         await expect
           .poll(value)
@@ -1027,7 +1027,7 @@ describe("Host tools edit form", () => {
           .toBe(protocol === "mosh");
         if (protocol === "mosh") return;
         // A second pane of the host runs on, untouched by the reconnect.
-        expect(app.connectHost(hosts()[0]!).ok).toBe(true);
+        expect(app.tabs.connectHost(hosts()[0]!).ok).toBe(true);
         const live = app.activeController()!;
         const beside = document.createElement("div");
         container.append(beside);
@@ -1607,7 +1607,7 @@ async function guardedTools(settings: { user?: string } = {}) {
   const client = fakeHosts();
   await client.saveHost({ label: "prod-web", address: "10.0.0.5", tags: ["prod"], settings });
   const guard = new FakeGuard();
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     hosts: client,
     hostLinks: fakeHostLinks,
@@ -1631,7 +1631,7 @@ describe("Host tools guard helper", () => {
     await client.saveHost({ label: "prod-web", address: "p.lan", tags: ["prod"] });
     await client.saveHost({ label: "dev", address: "d.lan", tags: [] });
     const guard = new FakeGuard();
-    const app = new AppShell({
+    const app = new Workbench({
       sessions: fakeSessions,
       hosts: client,
       hostLinks: fakeHostLinks,

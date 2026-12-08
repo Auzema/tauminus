@@ -110,10 +110,10 @@
     padding: 0 10px;
     font-size: var(--tm-fs-xs);
   }
-  .tm-btn:hover:not([aria-disabled="true"]) {
+  .tm-btn:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--tm-hover);
   }
-  .tm-btn:active:not([aria-disabled="true"]) {
+  .tm-btn:active:not(:disabled, [aria-disabled="true"]) {
     background: var(--tm-pressed);
   }
   .tm-btn-primary {
@@ -139,6 +139,7 @@
     color: var(--tm-muted);
   }
   /* Unavailable reads as off, never as a faded color. A busy button keeps its look. */
+  .tm-btn:disabled,
   .tm-btn[aria-disabled="true"]:not([aria-busy="true"]) {
     background: var(--tm-hover);
     border-color: var(--tm-line);

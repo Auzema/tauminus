@@ -15,7 +15,7 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 
 import { filePagerCommand } from "./file-pager.ts";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
 /** This computer's home folder, declared to exist. */
 const HOME_FOLDER = { host: null, path: "/home/me" };
@@ -23,14 +23,14 @@ const HOME_FOLDER = { host: null, path: "/home/me" };
 /** Where the fake workspace keeps its copy in storage. */
 const KEPT = "tauminus.e2e.workspace";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
   localStorage.removeItem(KEPT);
 });
 
-function shell(hosts = fakeHosts(), projects?: FakeProjects): AppShell {
-  const made = new AppShell({
+function shell(hosts = fakeHosts(), projects?: FakeProjects): Workbench {
+  const made = new Workbench({
     // With projects, a local shell opens only where the backend would open it.
     sessions: projects ? fakeSessionsOver(projects) : fakeSessions,
     ...(projects ? { projects } : {}),
@@ -47,7 +47,7 @@ function shell(hosts = fakeHosts(), projects?: FakeProjects): AppShell {
 }
 
 /** Ctrl+Shift+T, the new-local-terminal shortcut off macOS. */
-function newLocalTerminalKey(app: AppShell): void {
+function newLocalTerminalKey(app: Workbench): void {
   const key = new KeyboardEvent("keydown", {
     key: "T",
     code: "KeyT",
@@ -60,17 +60,17 @@ function newLocalTerminalKey(app: AppShell): void {
 }
 
 /** Shows the active tab, so its panes open their sessions. */
-async function show(app: AppShell) {
+async function show(app: Workbench) {
   const tab = app.workspace.activeTab;
   if (!tab) throw new Error("no tab");
   return render(
     <div style={{ width: 1200, height: 800 }}>
-      <PaneTree workspace={app.workspace} tab={tab} broadcast={app.broadcast} />
+      <PaneTree workspace={app.workspace} tab={tab} broadcast={app.terminalInput.broadcast} />
     </div>,
   );
 }
 
-const focusedSpec = (app: AppShell) => app.workspace.focusedSpec();
+const focusedSpec = (app: Workbench) => app.workspace.focusedSpec();
 
 /** A promise and the function that fulfils it. */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -90,7 +90,7 @@ describe("This computer and the Home project", () => {
   it("a workspace without any saved host has This computer, Home and one terminal tab", async () => {
     const projects = fakeProjects({ home: "/home/me", folders: [HOME_FOLDER] });
     const app = shell(fakeHosts(), projects);
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     expect(app.hosts.getSnapshot().view.hosts).toEqual([]);
     const [home, ...others] = await projects.list();
     expect(others).toEqual([]);
@@ -117,7 +117,7 @@ describe("This computer and the Home project", () => {
       const { added } = await projects.add({ path: "/work/api", name: "api" });
       const app = shell(fakeHosts(), projects);
       await app.projects?.load();
-      expect(app.openFileInTerminal(added, "odd ' name.log").ok).toBe(true);
+      expect(app.terminalTools.openFileInTerminal(added, "odd ' name.log").ok).toBe(true);
       const pane = app.activeController()!;
       expect(pane.spec).toMatchObject({ kind: "local", project: added.id });
       const typed = vi.spyOn(pane, "type");
@@ -125,7 +125,7 @@ describe("This computer and the Home project", () => {
       if (switched) app.workspace.newTab(HOME_TERMINAL);
       await render(
         <div style={{ width: 1000, height: 600 }}>
-          <PaneTree workspace={app.workspace} tab={tab} broadcast={app.broadcast} />
+          <PaneTree workspace={app.workspace} tab={tab} broadcast={app.terminalInput.broadcast} />
         </div>,
       );
       await vi.waitFor(() => expect(pane.status.kind).toBe("running"));
@@ -195,7 +195,7 @@ describe("This computer and the Home project", () => {
     const listed = await projects.list();
     const late = deferred<typeof listed>();
     vi.spyOn(projects, "list").mockReturnValueOnce(late.promise);
-    const opening = app.newLocalTerminal();
+    const opening = app.tabs.newLocalTerminal();
     app.workspace.activateTab(webTab);
     late.resolve(listed);
     await expect(opening).resolves.toEqual({ ok: true });
@@ -252,7 +252,7 @@ describe("This computer and the Home project", () => {
     );
     const store = fakeWorkspace({ storage: localStorage });
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const { tabs } = app.workspace.getSnapshot();
     expect(tabs).toHaveLength(1);
     expect(tabs[0]).toMatchObject({ host: null, project: "api", kind: "terminal" });
@@ -274,7 +274,7 @@ describe("This computer and the Home project", () => {
 
     // The next launch reports them again and restores the new tab.
     const later = shell();
-    await later.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
+    await later.savedWorkspaces.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
     expect(later.workspace.getSnapshot().tabs.map((t) => t.project)).toEqual(["api", "api"]);
     expect(later.hosts.getSnapshot().notice).toBe(
       "Restored tabs: 2 tabs did not load and are kept as saved",
@@ -284,7 +284,7 @@ describe("This computer and the Home project", () => {
     localStorage.removeItem(KEPT);
     const fresh = fakeWorkspace();
     const next = shell();
-    await next.restoreWorkspace(fresh);
+    await next.savedWorkspaces.restoreWorkspace(fresh);
     newLocalTerminalKey(next);
     await settle();
     expect(
@@ -326,7 +326,7 @@ describe("This computer and the Home project", () => {
     ]);
     const before = structuredClone(store.saved);
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     expect(app.hosts.getSnapshot().notice).toBe(
       "Restored tabs: 1 tab did not load and is kept as saved; " +
         "2 tabs could not be kept by the store and stay as saved. " +
@@ -372,7 +372,7 @@ describe("This computer and the Home project", () => {
     expect(loaded.unreadableTabs).toEqual([]);
     expect(loaded.failedTabs.map(({ id, kept }) => [id, kept])).toEqual([["home-on-web", true]]);
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     expect(app.hosts.getSnapshot().notice).toBe(
       "Restored tabs: 1 tab did not load and is kept as saved",
     );
@@ -403,7 +403,7 @@ describe("This computer and the Home project", () => {
     );
     const store = fakeWorkspace({ storage: localStorage });
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     // Nothing usable opened: the placeholder gives way to a terminal, and
     // Start says the workspace was not opened, with Restore to try again.
     expect(focusedSpec(app)).toEqual({ kind: "local", project: "home" });
@@ -421,21 +421,21 @@ describe("This computer and the Home project", () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "router", address: "10.0.0.1", protocol: "telnet" });
     const app = shell(hosts);
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     // Delete and disable act on a row of the hosts list. Only the saved host
     // has one; This computer is no record.
     const rows = app.hosts.getSnapshot().view.hosts;
     expect(rows.map((h) => h.label)).toEqual(["router"]);
 
     // A lost Telnet link offers a retry; This computer's shell ends.
-    app.connectHost(rows[0]!);
+    app.tabs.connectHost(rows[0]!);
     const remote = app.workspace.terminal(app.workspace.activeTab!.focused)!;
     await show(app);
     await vi.waitFor(() => expect(remote.getStatus().kind).toBe("running"));
     remote.type("drop\r");
     await vi.waitFor(() => expect(remote.getStatus().kind).toBe("failed"));
 
-    await app.newLocalTerminal();
+    await app.tabs.newLocalTerminal();
     const local = app.workspace.terminal(app.workspace.activeTab!.focused)!;
     expect(local.spec).toEqual({ kind: "local", project: "home" });
     const view = await show(app);
@@ -454,10 +454,10 @@ describe("This computer and the Home project", () => {
     const app = shell();
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
-    const opens = Array.from({ length: 64 }, () => app.newLocalTerminal());
+    const opens = Array.from({ length: 64 }, () => app.tabs.newLocalTerminal());
     expect(await Promise.all(opens)).toEqual(opens.map(() => ({ ok: true })));
     const reason = "At most 64 terminals can be open at once";
-    await expect(app.newLocalTerminal()).resolves.toEqual({ ok: false, reason });
+    await expect(app.tabs.newLocalTerminal()).resolves.toEqual({ ok: false, reason });
     expect(toasts).toEqual([reason]);
     expect(app.workspace.paneCount).toBe(64);
 
@@ -470,7 +470,7 @@ describe("This computer and the Home project", () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL, { kind: "local", project: "home" });
     for (let i = 1; i < 16; i += 1)
-      expect(app.splitPane(i % 2 ? "row" : "column")).toEqual({ ok: true });
+      expect(app.tabs.splitPane(i % 2 ? "row" : "column")).toEqual({ ok: true });
     app.commands.run("pane.splitDown");
     // No view listens yet: the toast keeps the message for the first one.
     const toasts: string[] = [];

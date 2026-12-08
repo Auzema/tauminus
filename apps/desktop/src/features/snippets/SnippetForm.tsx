@@ -39,7 +39,7 @@ export function SnippetForm({
         <label className="grid gap-1" key={v.name}>
           {v.name}
           <input
-            className="field"
+            className="tm-input"
             value={values[v.name] ?? ""}
             required
             disabled={pending}
@@ -48,10 +48,10 @@ export function SnippetForm({
         </label>
       ))}
       <div className="flex gap-2">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="tm-btn" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="btn" disabled={!ready}>
+        <button type="submit" className="tm-btn" disabled={!ready}>
           {action}
         </button>
       </div>

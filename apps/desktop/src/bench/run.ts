@@ -26,7 +26,7 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { Spinner } from "@/design/Button.tsx";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 
@@ -178,7 +178,7 @@ export async function scenario(
   };
 }
 
-export async function runBenchmark(shell: AppShell): Promise<void> {
+export async function runBenchmark(shell: Workbench): Promise<void> {
   try {
     await measure(shell);
   } catch (error) {
@@ -228,13 +228,13 @@ export async function withAnimatedSpinner(inspector: Element, workload: () => Pr
   }
 }
 
-async function measure(shell: AppShell): Promise<void> {
-  shell.closeStart(false);
-  shell.setSidebarForm("tree");
+async function measure(shell: Workbench): Promise<void> {
+  shell.savedWorkspaces.closeStart(false);
+  shell.windowLayout.setSidebarForm("tree");
   shell.agentSessions?.setCollapsed(false);
   const workspace = shell.workspace;
   if (!workspace.activeTab) {
-    const opened = await shell.newLocalTerminal();
+    const opened = await shell.tabs.newLocalTerminal();
     if (!opened.ok) throw new Error(opened.reason);
   }
   const first = (): TerminalController | undefined => {

@@ -66,7 +66,7 @@ export function KnownHosts({ store }: { store: VaultStore }) {
                 <div>
                   <p>Remove the stored key for {row.host}?</p>
                   <button
-                    className="btn"
+                    className="tm-btn"
                     type="button"
                     disabled={busy}
                     onClick={() => setSelected(undefined)}
@@ -74,7 +74,7 @@ export function KnownHosts({ store }: { store: VaultStore }) {
                     Cancel
                   </button>
                   <button
-                    className="btn btn-danger"
+                    className="tm-btn tm-btn-danger"
                     type="button"
                     disabled={busy}
                     onClick={() => void remove(row)}
@@ -85,7 +85,7 @@ export function KnownHosts({ store }: { store: VaultStore }) {
               ) : (
                 <button
                   type="button"
-                  className="btn"
+                  className="tm-btn"
                   disabled={!row.token || busy}
                   title={!row.token ? "Managed by OpenSSH" : undefined}
                   onClick={() => setSelected(row)}

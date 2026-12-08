@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { FAKE_PASSWORD, fakeSessionsOver } from "@/ipc/fake.ts";
 import { FakeInstalls } from "@/ipc/fake-install.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -27,7 +27,7 @@ import {
 import type { Fact, Probe } from "./add-host-environment.ts";
 import { AddHostDialog } from "./AddHostDialog.tsx";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -123,7 +123,7 @@ class ScriptedPreflight implements PreflightClient {
 }
 
 interface Setup {
-  app: AppShell;
+  app: Workbench;
   toasts: string[];
   closed: string[];
 }
@@ -153,7 +153,7 @@ async function setup(
       { host: HOST_ID, path: "/srv/app" },
     ],
   });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessionsOver(projects),
     defaultRuntime: () => options.defaultRuntime ?? "plain",
     projects,

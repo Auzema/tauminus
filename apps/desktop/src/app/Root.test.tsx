@@ -19,7 +19,7 @@ import type { SessionClient, TerminalSession } from "@/ipc/index.ts";
 import type { LayoutClient } from "@/ipc/layout.ts";
 
 import { Root } from "./Root.tsx";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
 const bar = () => document.querySelector('footer[aria-label="Status bar"]')?.textContent;
 
@@ -38,7 +38,7 @@ const openFlyout = () => document.querySelector("dialog.tm-flyout");
 const query = () =>
   document.querySelector<HTMLInputElement>('input[aria-label="Search hosts"]')?.value;
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
   resetTheme();
@@ -48,8 +48,8 @@ function shell(
   sessions: SessionClient = fakeSessions,
   hosts = fakeHosts(),
   layout?: LayoutClient,
-): AppShell {
-  const made = new AppShell({
+): Workbench {
+  const made = new Workbench({
     sessions,
     hosts,
     ...(layout ? { layout } : {}),
@@ -129,7 +129,7 @@ describe("Root", () => {
     });
     const app = shell(fakeSessions, hosts);
     await app.hosts.load();
-    app.connectHost(app.hosts.getSnapshot().view.hosts[0]!);
+    app.tabs.connectHost(app.hosts.getSnapshot().view.hosts[0]!);
     const view = await render(<Root shell={app} />);
     await expect
       .element(view.getByRole("contentinfo", { name: "Status bar" }))
@@ -279,8 +279,8 @@ describe("Root", () => {
     const app = shell(fakeSessions, fakeHosts(), layout);
     app.workspace.newTab(HOME_TERMINAL);
     app.workspace.newTab(HOME_TERMINAL);
-    app.setSidebar({ form: "tree", width: 380 });
-    app.setInspectorWidth(420);
+    app.windowLayout.setSidebar({ form: "tree", width: 380 });
+    app.windowLayout.setInspectorWidth(420);
     const view = await render(
       <div style={{ width: 1400, height: 700 }}>
         <Root shell={app} />
@@ -358,7 +358,7 @@ describe("Root", () => {
       await view.rerender(box(width));
       // oxlint-disable-next-line no-await-in-loop -- see above
       await vi.waitFor(() => expect(app.getState().frameMode).toBe(mode));
-      if (mode === "narrow") app.setNavSheet(true);
+      if (mode === "narrow") app.windowLayout.setNavSheet(true);
       // oxlint-disable-next-line no-await-in-loop -- see above
       await vi.waitFor(() => expect(query()).toBe("web"));
     }
@@ -366,7 +366,7 @@ describe("Root", () => {
 
   it("keeps a rail flyout open and inside the window as the window turns narrow and back", async () => {
     const app = shell();
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
       <div style={{ width, height: 700 }}>
@@ -408,7 +408,7 @@ describe("Root", () => {
 
   it("gives the tree's search the keyboard when Pin on a flyout is pressed by key", async () => {
     const app = shell();
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
     const view = await render(
       <div style={{ width: 1200, height: 700 }}>
@@ -434,7 +434,7 @@ describe("Root", () => {
 
   it("runs hosts.toggle from a key pressed inside a flyout, and the flyout gives way", async () => {
     const app = shell();
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
       <div style={{ width, height: 700 }}>
@@ -456,7 +456,7 @@ describe("Root", () => {
     expect(app.getState().sidebar.form).toBe("tree");
 
     // In a narrow window the toggle opens the tree's sheet in the flyout's place.
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     await view.rerender(box(700));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
     await userEvent.click(local());
@@ -468,7 +468,7 @@ describe("Root", () => {
 
   it("closes the sheet when the window widens past narrow, and the rail's form holds", async () => {
     const app = shell();
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
       <div style={{ width, height: 700 }}>
@@ -489,7 +489,7 @@ describe("Root", () => {
 
   it("keeps an editor opened from the rail of a narrow window when the window widens, then shows the rail again", async () => {
     const app = shell();
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
       <div style={{ width, height: 700 }}>

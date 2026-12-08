@@ -42,7 +42,7 @@ export function PromptDialog({ prompt, onAnswer }: PromptDialogProps) {
             onAnswer(CANCEL);
           }
         }}
-        className="panel static m-0 max-h-full w-[min(520px,100%)] overflow-y-auto p-3 @xs:p-4"
+        className="rounded-xl border border-line-strong bg-surface-3 text-sm text-foreground shadow-elev-3 static m-0 max-h-full w-[min(520px,100%)] overflow-y-auto p-3 @xs:p-4"
       >
         <PromptBody prompt={prompt} titleId={titleId} onAnswer={onAnswer} />
       </dialog>
@@ -154,7 +154,7 @@ function TouchPrompt({
         <code className="break-all">{prompt.keyPath}</code>.
       </p>
       <div className={`mt-4 ${ACTIONS}`}>
-        <button ref={cancel} type="button" className="btn" onClick={onCancel}>
+        <button ref={cancel} type="button" className="tm-btn" onClick={onCancel}>
           Cancel
         </button>
       </div>
@@ -274,7 +274,7 @@ function SecretsForm({
               next[index] = event.target.value;
               setValues(next);
             }}
-            className="field"
+            className="tm-input"
           />
         </label>
       ))}
@@ -306,7 +306,7 @@ function Button({
       ref={buttonRef}
       type={type}
       onClick={onClick}
-      className={primary ? "btn btn-primary" : "btn"}
+      className={primary ? "tm-btn tm-btn-primary" : "tm-btn"}
     >
       {children}
     </button>

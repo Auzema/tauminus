@@ -15,9 +15,9 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { type RuntimeClient, type SessionKeyView, SessionCommandError } from "@/ipc/index.ts";
 
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -52,7 +52,7 @@ async function start() {
   const { panes, client } = hostOf();
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "work", address: "cache.test" });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     runtime: client,
     hosts,
@@ -65,7 +65,7 @@ async function start() {
   shells.push(app);
   await app.hosts.load();
   const host = app.hosts.getSnapshot().view.hosts[0]!;
-  app.attachRuntimeSession(host.id, KEY, 1_700_000_100);
+  app.tabs.attachRuntimeSession(host.id, KEY, 1_700_000_100);
   const tab = app.workspace.activeTab!;
   const spec = app.workspace.terminal(tab.focused)!.spec;
   if (spec.kind !== "runtime") throw new Error("a runtime pane");
@@ -84,7 +84,7 @@ type Step = "replace" | "lookup" | "selectBar" | "selectSearch" | "selectOther";
 const STEPS: Step[] = ["replace", "lookup", "selectBar", "selectSearch", "selectOther"];
 
 /** The pane the focused terminal of the tab was made to attach. */
-function attached(app: AppShell): { window: number | undefined; pane: number | undefined } {
+function attached(app: Workbench): { window: number | undefined; pane: number | undefined } {
   const spec = app.workspace.terminal(app.workspace.activeTab!.focused)?.spec;
   return spec?.kind === "runtime"
     ? { window: spec.window, pane: spec.pane }

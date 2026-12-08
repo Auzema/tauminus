@@ -87,7 +87,7 @@ export function TunnelForm({
       <label>
         Name
         <input
-          className="field"
+          className="tm-input"
           disabled={busy}
           value={row.label}
           {...aria("label")}
@@ -98,7 +98,7 @@ export function TunnelForm({
       <label>
         Type
         <select
-          className="field"
+          className="tm-input"
           disabled={busy}
           value={row.kind}
           onChange={(e) => {
@@ -113,7 +113,7 @@ export function TunnelForm({
       <label>
         Bind address
         <input
-          className="field"
+          className="tm-input"
           disabled={busy}
           value={row.bind}
           {...aria("bind")}
@@ -124,7 +124,7 @@ export function TunnelForm({
       <label>
         Listen port
         <input
-          className="field"
+          className="tm-input"
           disabled={busy}
           inputMode="numeric"
           value={row.port}
@@ -137,7 +137,7 @@ export function TunnelForm({
         <label>
           Target
           <input
-            className="field"
+            className="tm-input"
             disabled={busy}
             value={target}
             {...aria("target")}
@@ -150,7 +150,7 @@ export function TunnelForm({
       <label>
         Project
         <select
-          className="field"
+          className="tm-input"
           disabled={busy}
           value={project}
           onChange={(e) => setProject(e.target.value)}
@@ -180,10 +180,10 @@ export function TunnelForm({
       {opensToNetwork(row.bind) && <p>Other machines on the network can use this tunnel.</p>}
       {problem("save")}
       <div className="flex gap-2">
-        <button className="btn" type="button" disabled={busy} onClick={cancel}>
+        <button className="tm-btn" type="button" disabled={busy} onClick={cancel}>
           Cancel
         </button>
-        <button className="btn btn-primary" disabled={busy}>
+        <button className="tm-btn tm-btn-primary" disabled={busy}>
           {busy ? "Saving tunnel…" : "Save"}
         </button>
       </div>

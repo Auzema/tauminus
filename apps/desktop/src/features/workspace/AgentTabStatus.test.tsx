@@ -8,7 +8,7 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -27,7 +27,7 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
     });
     return session;
   };
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: { ...fakeSessions, open },
     hosts: fakeHosts(),
     vault: fakeVault(),
@@ -46,8 +46,8 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
       executable: null,
       args: [],
     };
-    expect(shell.openPlainAgent(request, "Codex", "This computer").ok).toBe(true);
-    shell.setSidebar({ form: "tree", width: 300 });
+    expect(shell.tabs.openPlainAgent(request, "Codex", "This computer").ok).toBe(true);
+    shell.windowLayout.setSidebar({ form: "tree", width: 300 });
     await render(
       <div style={{ width: 1400, height: 700 }}>
         <Root shell={shell} />

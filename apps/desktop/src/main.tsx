@@ -12,7 +12,7 @@ import { inspectorClient, gitClient } from "@/ipc/index.ts";
 import { Root } from "@/app/Root.tsx";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import {
   type ForwardSpec,
   agentsClient,
@@ -72,7 +72,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const inspector = new InspectorStore(await inspectorClient(), await gitClient());
-const shell = new AppShell({
+const shell = new Workbench({
   sessions: await sessionClient(),
   gateInput: (await agentsClient()).gateInput,
   preflight: await preflightClient(),
@@ -129,13 +129,13 @@ const workspaces = await workspacesClient();
 void importLegacyWorkspaces(safeLocalStorage(), workspaces).then((notice) => {
   if (notice) shell.hosts.notify(notice);
 });
-await shell.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
+await shell.savedWorkspaces.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
 // The sidebar, its tree and the Inspector open as they were left, with the projects in.
 await Promise.all([
   shell.projects.load(),
   shell.tree.load(),
-  shell.loadSidebar(),
-  shell.loadInspector(),
+  shell.windowLayout.loadSidebar(),
+  shell.windowLayout.loadInspector(),
 ]);
 void shell.snippets?.load();
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));

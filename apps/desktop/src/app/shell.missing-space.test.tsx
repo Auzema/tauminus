@@ -4,7 +4,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { Root } from "./Root.tsx";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import type { HostLinkClient, LinkView, ProjectView, SessionInventoryView } from "@/ipc/index.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { connectionOf } from "@/features/hosts/host-status.ts";
@@ -17,7 +17,7 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 
-let app: AppShell;
+let app: Workbench;
 afterEach(() => app?.dispose());
 
 function expectNoHerdrStart() {
@@ -83,7 +83,7 @@ async function restored(
   const herdrSpaceIds = vi.fn<(host: string) => Promise<string[] | null>>(async () =>
     desktopListsSpace === null ? null : desktopListsSpace ? ["s1"] : [],
   );
-  app = new AppShell({
+  app = new Workbench({
     ...(links ? { hostLinks: links } : {}),
     hosts,
     projects,
@@ -122,7 +122,7 @@ async function restored(
       },
     ],
   });
-  await app.restoreWorkspace(store);
+  await app.savedWorkspaces.restoreWorkspace(store);
   await app.hosts.load();
   await app.inventory!.read(host);
   const screen = await render(<Root shell={app} />);
@@ -133,7 +133,7 @@ it("checks only the restored project on a cold idle link and leaves an unreadabl
   const { project, herdrSpaceIds, screen } = await restored(null);
   await vi.waitFor(() => expect(herdrSpaceIds).toHaveBeenCalledWith(project.host));
   expect(connectionOf(app.getState().hostLinks.get(project.host!))?.kind).toBe("connecting");
-  expect(app.missingSpaceSessions(project)).toBeUndefined();
+  expect(app.savedWorkspaces.missingSpaceSessions(project)).toBeUndefined();
   await expect
     .element(screen.getByRole("region", { name: "Restore Reports" }))
     .not.toBeInTheDocument();
@@ -171,7 +171,7 @@ it("checks a cold restored project when no link client was supplied", async () =
 it("keeps a mod-only space when it exists in the desktop but has no labelled terminals", async () => {
   const { project, herdrSpaceIds, screen } = await restored(true);
   await vi.waitFor(() => expect(herdrSpaceIds).toHaveBeenCalledWith(project.host));
-  expect(app.missingSpaceSessions(project)).toBeUndefined();
+  expect(app.savedWorkspaces.missingSpaceSessions(project)).toBeUndefined();
   await expect
     .element(screen.getByRole("region", { name: "Restore Reports" }))
     .not.toBeInTheDocument();
@@ -181,15 +181,15 @@ it("keeps recovery out of another project's work area and restores it on return"
   const { project, other, screen } = await restored();
   const banner = screen.getByRole("region", { name: "Restore Reports" });
   await expect.element(banner).toBeVisible();
-  app.selectProject(other);
+  app.tabs.selectProject(other);
   await expect.element(banner).not.toBeInTheDocument();
-  app.selectProject(project);
+  app.tabs.selectProject(project);
   await expect.element(banner).toBeVisible();
 });
 
 it("offers only saved tmux sessions whose host, instance, id and witness still match", async () => {
   const { project, session, scan, screen } = await restored();
-  const open = vi.spyOn(app, "attachRuntimeSession");
+  const open = vi.spyOn(app.tabs, "attachRuntimeSession");
   const button = screen.getByRole("button", { name: "Reopen tmux tabs (1)" });
   await expect.element(button).toBeEnabled();
   await scan({
@@ -199,7 +199,7 @@ it("offers only saved tmux sessions whose host, instance, id and witness still m
       { ...session, id: "$7" },
     ],
   });
-  await vi.waitFor(() => expect(app.missingSpaceSessions(project)).toEqual([]));
+  await vi.waitFor(() => expect(app.savedWorkspaces.missingSpaceSessions(project)).toEqual([]));
   await expect.element(button).not.toBeInTheDocument();
   await scan({ sessions: [session] });
   await button.click();
@@ -219,12 +219,12 @@ it("does not announce a missing space from a partial listing or when its session
   await scan({ sessions: [{ ...session, runtime: "herdr", space: "s1" }] });
   await expect.element(banner).not.toBeInTheDocument();
   await scan({ sessions: [], skipped: 1 });
-  expect(app.missingSpaceSessions(project)).toBeUndefined();
+  expect(app.savedWorkspaces.missingSpaceSessions(project)).toBeUndefined();
   await scan({
     skipped: 0,
     failure: { message: "unavailable", atMs: 12 },
   });
-  expect(app.missingSpaceSessions(project)).toBeUndefined();
+  expect(app.savedWorkspaces.missingSpaceSessions(project)).toBeUndefined();
 });
 
 it("can remove the project from recent without removing its saved tabs or project", async () => {

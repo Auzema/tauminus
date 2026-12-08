@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useSyncExternalStore } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { approvalId } from "@/ipc/guard.ts";
 import { cliName } from "./agents-list.ts";
 import { HeldCallButton } from "./HeldCallButton.tsx";
 import { HeldCallDialog } from "./HeldCallDialog.tsx";
 
 const noSubscribe = () => () => {};
-export function HeldCallNotice({ shell }: { shell: AppShell }) {
+export function HeldCallNotice({ shell }: { shell: Workbench }) {
   const calls = useSyncExternalStore(shell.heldCalls.subscribe, shell.heldCalls.getSnapshot);
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);

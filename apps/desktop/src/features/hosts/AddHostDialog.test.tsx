@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { FAKE_FINGERPRINT, FAKE_PASSWORD, fakeSessionsOver } from "@/ipc/fake.ts";
 import { FAKE_NEW_FINGERPRINT } from "@/ipc/fake-host-test.ts";
 import { DEFAULT_LOGIN_METHODS, fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -28,7 +28,7 @@ import {
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -46,7 +46,7 @@ const WORK: IdentityView = {
 };
 
 interface Setup {
-  app: AppShell;
+  app: Workbench;
   settings: SettingsClient;
   /** Each host_test call's host, in order. */
   tried: HostInput[];
@@ -72,7 +72,7 @@ async function setup(
   };
   const settings = fakeSettings();
   const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessionsOver(projects),
     projects,
     hosts: options.wrap ? options.wrap(counted) : counted,

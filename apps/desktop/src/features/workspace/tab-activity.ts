@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { mostUrgent } from "@/features/terminal/activity.ts";
 import { paneIds } from "./layout.ts";
 import type { Tab } from "./workspace.ts";
@@ -14,7 +14,7 @@ export const TAB_ACTIVITY_LABEL = {
 } as const;
 
 /** The same mark for an offscreen session in the strip and the activity popover. */
-export function useTabActivity(shell: AppShell, tab: Tab) {
+export function useTabActivity(shell: Workbench, tab: Tab) {
   const { workspace } = shell;
   const subscribePanes = useCallback(
     (listener: () => void) => {

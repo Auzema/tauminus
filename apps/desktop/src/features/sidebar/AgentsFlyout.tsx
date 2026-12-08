@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 
 import { IconButton } from "@/design/Button.tsx";
 import { PanelLeft } from "@/design/icons.tsx";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { AgentsList, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
 import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
@@ -20,7 +20,7 @@ import { FLYOUT_WIDTH, useFlyout } from "./HostFlyout.tsx";
 
 export interface AgentsFlyoutProps {
   store: AgentsStore;
-  shell: AppShell;
+  shell: Workbench;
   /** The rail button that opened it: the flyout sits beside it and gives it focus back. */
   opener: HTMLElement;
   /** Opens a row; a successful open closes the flyout through the owner's dismiss. */

@@ -9,7 +9,7 @@ import type { SecretRefSpec } from "@/ipc/index.ts";
 
 import { blankReference, MANAGERS, managersFor, type Slot } from "./references.ts";
 
-const FIELD = "field";
+const FIELD = "tm-input";
 
 /**
  * One slot's source. With "This vault" chosen it shows `children`, the

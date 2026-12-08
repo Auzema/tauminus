@@ -12,17 +12,17 @@ import { hostKey } from "@/features/hosts/tree-state.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { type LayoutNode, paneIds } from "@/features/workspace/layout.ts";
 
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
 const LEGACY = "tauminus.sidebar";
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
   localStorage.removeItem(LEGACY);
 });
 
-function shell(layout: LayoutClient | undefined, storage: Storage = localStorage): AppShell {
-  const made = new AppShell({
+function shell(layout: LayoutClient | undefined, storage: Storage = localStorage): Workbench {
+  const made = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     ...(layout ? { layout } : {}),
@@ -71,13 +71,13 @@ function heldLayout() {
   };
 }
 
-describe("AppShell sidebar", () => {
+describe("Workbench sidebar", () => {
   it("loads this device's sidebar from state.db, clamped", async () => {
     const layout = fakeLayout();
     await layout.saveSidebar({ form: "rail", width: 300 });
     const app = shell(layout);
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
-    await app.loadSidebar();
+    await app.windowLayout.loadSidebar();
     expect(app.getState().sidebar).toEqual({ form: "rail", width: 300 });
   });
 
@@ -87,7 +87,7 @@ describe("AppShell sidebar", () => {
       sidebar: async () => ({ form: "tree", width: 9000 }),
     };
     const app = shell(corrupt);
-    await app.loadSidebar();
+    await app.windowLayout.loadSidebar();
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 420 });
     const unknown: LayoutClient = {
       ...fakeLayout(),
@@ -95,7 +95,7 @@ describe("AppShell sidebar", () => {
       sidebar: async () => JSON.parse('{"form":"hidden","width":10}'),
     };
     const other = shell(unknown);
-    await other.loadSidebar();
+    await other.windowLayout.loadSidebar();
     expect(other.getState().sidebar).toEqual({ form: "tree", width: 232 });
   });
 
@@ -104,15 +104,15 @@ describe("AppShell sidebar", () => {
     const layout = fakeLayout();
     const app = shell(layout);
     expect(app.getState().sidebar).toEqual({ form: "rail", width: 232 });
-    await app.loadSidebar();
+    await app.windowLayout.loadSidebar();
     await expect.poll(() => layout.sidebar()).toEqual({ form: "rail", width: 232 });
     // The old key is read, never written.
-    app.setSidebarForm("tree");
+    app.windowLayout.setSidebarForm("tree");
     expect(localStorage.getItem(LEGACY)).toBe("0");
     // Once state.db holds a sidebar, the old key no longer counts.
     await expect.poll(() => layout.sidebar()).toEqual({ form: "tree", width: 232 });
     const again = shell(layout);
-    await again.loadSidebar();
+    await again.windowLayout.loadSidebar();
     expect(again.getState().sidebar.form).toBe("tree");
   });
 
@@ -120,7 +120,7 @@ describe("AppShell sidebar", () => {
     localStorage.setItem(LEGACY, "1");
     const layout = fakeLayout();
     const app = shell(layout);
-    await app.loadSidebar();
+    await app.windowLayout.loadSidebar();
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
     await expect.poll(() => layout.sidebar()).toEqual({ form: "tree", width: 232 });
   });
@@ -128,8 +128,8 @@ describe("AppShell sidebar", () => {
   it("keeps a change made while the sidebar loads", async () => {
     const held = heldLayout();
     const app = shell(held.client);
-    const loading = app.loadSidebar();
-    app.setSidebar({ form: "tree", width: 320 });
+    const loading = app.windowLayout.loadSidebar();
+    app.windowLayout.setSidebar({ form: "tree", width: 320 });
     held.answer({ form: "rail", width: 200 });
     await loading;
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 320 });
@@ -139,10 +139,10 @@ describe("AppShell sidebar", () => {
     const layout = fakeLayout();
     layout.fail(true);
     const app = shell(layout);
-    await app.loadSidebar();
+    await app.windowLayout.loadSidebar();
     expect(app.hosts.getSnapshot().notice).toMatch(/^The sidebar layout could not be read: /u);
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
-    app.setSidebarForm("rail");
+    app.windowLayout.setSidebarForm("rail");
     expect(app.getState().sidebar.form).toBe("rail");
     await expect
       .poll(() => app.hosts.getSnapshot().notice)
@@ -153,16 +153,16 @@ describe("AppShell sidebar", () => {
     const layout = fakeLayout();
     const app = shell(layout);
     layout.fail(true);
-    app.setSidebar({ form: "tree", width: 300 });
+    app.windowLayout.setSidebar({ form: "tree", width: 300 });
     await expect
       .poll(() => app.hosts.getSnapshot().notice)
       .toMatch(/^The sidebar layout could not be saved: /u);
     layout.fail(false);
-    app.setSidebar({ form: "tree", width: 300 });
+    app.windowLayout.setSidebar({ form: "tree", width: 300 });
     await expect.poll(() => layout.saves).toBe(1);
     expect(await layout.sidebar()).toEqual({ form: "tree", width: 300 });
     // Saved now, so the same layout again writes nothing.
-    app.setSidebar({ form: "tree", width: 300 });
+    app.windowLayout.setSidebar({ form: "tree", width: 300 });
     await new Promise((r) => setTimeout(r, 0));
     expect(layout.saves).toBe(1);
   });
@@ -170,11 +170,11 @@ describe("AppShell sidebar", () => {
   it("clamps a width it sets, and writes saves one at a time, keeping only the latest waiting one", async () => {
     const held = heldLayout();
     const app = shell(held.client);
-    app.setSidebar({ form: "tree", width: 9000 });
+    app.windowLayout.setSidebar({ form: "tree", width: 9000 });
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 420 });
-    app.setSidebar({ form: "tree", width: 300 });
-    app.setSidebar({ form: "rail", width: 300 });
-    app.setSidebar({ form: "tree", width: 250 });
+    app.windowLayout.setSidebar({ form: "tree", width: 300 });
+    app.windowLayout.setSidebar({ form: "rail", width: 300 });
+    app.windowLayout.setSidebar({ form: "tree", width: 250 });
     // One save runs; the rest wait as one.
     expect(held.pending).toBe(1);
     await held.release();
@@ -186,59 +186,59 @@ describe("AppShell sidebar", () => {
     ]);
     expect(held.pending).toBe(0);
     // The same layout again saves nothing.
-    app.setSidebar({ form: "tree", width: 250 });
+    app.windowLayout.setSidebar({ form: "tree", width: 250 });
     expect(held.pending).toBe(0);
   });
 
   it("toggles between the tree and the rail, or the sheet of a narrow window", () => {
     const layout = fakeLayout();
     const app = shell(layout);
-    app.setFrameMode("wide");
-    app.toggleSidebar();
+    app.windowLayout.setFrameMode("wide");
+    app.windowLayout.toggleSidebar();
     expect(app.getState().sidebar.form).toBe("rail");
-    app.toggleSidebar();
+    app.windowLayout.toggleSidebar();
     expect(app.getState().sidebar.form).toBe("tree");
-    app.setFrameMode("narrow");
-    app.toggleSidebar();
+    app.windowLayout.setFrameMode("narrow");
+    app.windowLayout.toggleSidebar();
     expect(app.getState().navSheet).toBe(true);
     expect(app.getState().sidebar.form).toBe("tree");
-    app.toggleSidebar();
+    app.windowLayout.toggleSidebar();
     expect(app.getState().navSheet).toBe(false);
     // showTree opens the sheet in a narrow window and docks the tree elsewhere.
-    app.setSidebarForm("rail");
-    app.showTree();
+    app.windowLayout.setSidebarForm("rail");
+    app.windowLayout.showTree();
     expect(app.getState().navSheet).toBe(true);
     expect(app.getState().sidebar.form).toBe("rail");
-    app.setFrameMode("medium");
+    app.windowLayout.setFrameMode("medium");
     expect(app.getState().navSheet).toBe(false);
-    app.showTree();
+    app.windowLayout.showTree();
     expect(app.getState().sidebar.form).toBe("tree");
   });
 
   it("holds the tree for Add host until its editor closes, in the sheet of a narrow window", () => {
     const app = shell(fakeLayout());
-    app.setFrameMode("wide");
-    app.setSidebarForm("rail");
-    app.addHost();
+    app.windowLayout.setFrameMode("wide");
+    app.windowLayout.setSidebarForm("rail");
+    app.hostActions.addHost();
     expect(app.getState()).toMatchObject({ addingHost: true, navSheet: false });
     // The user's form is kept for when the editor closes.
     expect(app.getState().sidebar.form).toBe("rail");
-    app.addHostDone();
+    app.hostActions.addHostDone();
     expect(app.getState().addingHost).toBe(false);
-    app.setFrameMode("narrow");
-    app.addHost();
+    app.windowLayout.setFrameMode("narrow");
+    app.hostActions.addHost();
     expect(app.getState()).toMatchObject({ addingHost: true, navSheet: true });
   });
 
   it("opens Add host on the list of ~/.ssh/config from the palette's import", () => {
     const app = shell(fakeLayout());
-    app.setFrameMode("wide");
+    app.windowLayout.setFrameMode("wide");
     expect(app.getState().addHostMode).toBe("create");
     app.commands.run("hosts.import");
     expect(app.getState()).toMatchObject({ addingHost: true, addHostMode: "sshConfig" });
-    app.addHostDone();
+    app.hostActions.addHostDone();
     // An Add host asked while one is open changes nothing; the next opens as asked.
-    app.addHost();
+    app.hostActions.addHost();
     expect(app.getState().addHostMode).toBe("create");
   });
 });
@@ -277,17 +277,17 @@ function heldInspector() {
   };
 }
 
-describe("AppShell Inspector width", () => {
+describe("Workbench Inspector width", () => {
   it("loads this device's width from state.db, and keeps the default when none was saved", async () => {
     const layout = fakeLayout();
     const fresh = shell(layout);
-    await fresh.loadInspector();
+    await fresh.windowLayout.loadInspector();
     expect(fresh.getState().inspectorWidth).toBe(248);
     // Nothing is written for a width nobody chose.
     expect(layout.saves).toBe(0);
     await layout.saveInspector({ width: 400 });
     const app = shell(layout);
-    await app.loadInspector();
+    await app.windowLayout.loadInspector();
     expect(app.getState().inspectorWidth).toBe(400);
   });
 
@@ -298,20 +298,20 @@ describe("AppShell Inspector width", () => {
       inspector: async () => JSON.parse('{"width":"wide"}'),
     };
     const app = shell(corrupt);
-    await app.loadInspector();
+    await app.windowLayout.loadInspector();
     expect(app.getState().inspectorWidth).toBe(248);
     expect(app.hosts.getSnapshot().notice).toBeUndefined();
     const wide: LayoutClient = { ...fakeLayout(), inspector: async () => ({ width: 9000 }) };
     const clamped = shell(wide);
-    await clamped.loadInspector();
+    await clamped.windowLayout.loadInspector();
     expect(clamped.getState().inspectorWidth).toBe(460);
   });
 
   it("keeps a change made while the width loads", async () => {
     const held = heldInspector();
     const app = shell(held.client);
-    const loading = app.loadInspector();
-    app.setInspectorWidth(380);
+    const loading = app.windowLayout.loadInspector();
+    app.windowLayout.setInspectorWidth(380);
     held.answer({ width: 240 });
     await loading;
     expect(app.getState().inspectorWidth).toBe(380);
@@ -321,15 +321,15 @@ describe("AppShell Inspector width", () => {
     const layout = fakeLayout();
     const app = shell(layout);
     layout.fail(true);
-    app.setInspectorWidth(400);
+    app.windowLayout.setInspectorWidth(400);
     await expect
       .poll(() => app.hosts.getSnapshot().notice)
       .toMatch(/^The Inspector layout could not be saved: /u);
     layout.fail(false);
-    app.setInspectorWidth(400);
+    app.windowLayout.setInspectorWidth(400);
     await expect.poll(() => layout.saves).toBe(1);
     expect(await layout.inspector()).toEqual({ width: 400 });
-    app.setInspectorWidth(400);
+    app.windowLayout.setInspectorWidth(400);
     await new Promise((r) => setTimeout(r, 0));
     expect(layout.saves).toBe(1);
   });
@@ -337,16 +337,16 @@ describe("AppShell Inspector width", () => {
   it("clamps a width it sets to 200 to 460, and writes saves one at a time, keeping only the latest waiting one", async () => {
     const held = heldInspector();
     const app = shell(held.client);
-    app.setInspectorWidth(9000);
+    app.windowLayout.setInspectorWidth(9000);
     expect(app.getState().inspectorWidth).toBe(460);
-    app.setInspectorWidth(10);
+    app.windowLayout.setInspectorWidth(10);
     expect(app.getState().inspectorWidth).toBe(200);
-    app.setInspectorWidth(300);
+    app.windowLayout.setInspectorWidth(300);
     expect(held.pending).toBe(1);
     await held.release();
     await held.release();
     expect(held.written).toEqual([{ width: 460 }, { width: 300 }]);
-    app.setInspectorWidth(300);
+    app.windowLayout.setInspectorWidth(300);
     expect(held.pending).toBe(0);
   });
 
@@ -354,10 +354,10 @@ describe("AppShell Inspector width", () => {
     const layout = fakeLayout();
     layout.fail(true);
     const app = shell(layout);
-    await app.loadInspector();
+    await app.windowLayout.loadInspector();
     expect(app.hosts.getSnapshot().notice).toMatch(/^The Inspector layout could not be read: /u);
     expect(app.getState().inspectorWidth).toBe(248);
-    app.setInspectorWidth(400);
+    app.windowLayout.setInspectorWidth(400);
     expect(app.getState().inspectorWidth).toBe(400);
     await expect
       .poll(() => app.hosts.getSnapshot().notice)
@@ -370,7 +370,7 @@ function splitSizes(node: LayoutNode): number[][] {
   return node.kind === "pane" ? [] : [[...node.sizes], ...node.children.flatMap(splitSizes)];
 }
 
-function createSplitTab(target: AppShell, savedId: string) {
+function createSplitTab(target: Workbench, savedId: string) {
   target.workspace.openTemplate(
     {
       kind: "split",
@@ -412,17 +412,17 @@ it("isolates both tabs' split sizes by device class through a pending save and r
     if (root.kind !== "split") throw new Error("expected split");
     app.workspace.resize(id, root.id, [size, 100 - size]);
   };
-  const sizes = (target: AppShell) =>
+  const sizes = (target: Workbench) =>
     target.workspace.getSnapshot().tabs.map((tab) => splitSizes(tab.root));
   const panes = app.workspace.getSnapshot().tabs.flatMap((tab) => paneIds(tab.root));
   expect(sizes(app)).toEqual([[[40, 60]], [[40, 60]]]);
   resize(a.id, 25);
   resize(b.id, 35);
-  app.setFrameMode("narrow");
+  app.windowLayout.setFrameMode("narrow");
   expect(sizes(app)).toEqual([[[40, 60]], [[40, 60]]]);
   resize(a.id, 65);
   resize(b.id, 75);
-  app.setFrameMode("wide");
+  app.windowLayout.setFrameMode("wide");
   expect(sizes(app)).toEqual([[[25, 75]], [[35, 65]]]);
   release();
   await app.workspace.drainPaneRatios();
@@ -434,11 +434,11 @@ it("isolates both tabs' split sizes by device class through a pending save and r
   createSplitTab(reloaded, a.id);
   createSplitTab(reloaded, b.id);
   await expect.poll(() => sizes(reloaded)).toEqual([[[25, 75]], [[35, 65]]]);
-  reloaded.setFrameMode("narrow");
+  reloaded.windowLayout.setFrameMode("narrow");
   await expect.poll(() => sizes(reloaded)).toEqual([[[65, 35]], [[75, 25]]]);
-  await reloaded.resetLayout();
+  await reloaded.windowLayout.resetLayout();
   expect(sizes(reloaded)).toEqual([[[50, 50]], [[50, 50]]]);
-  reloaded.setFrameMode("wide");
+  reloaded.windowLayout.setFrameMode("wide");
   expect(sizes(reloaded)).toEqual([[[25, 75]], [[35, 65]]]);
   app.workspace.split("column");
   expect(app.workspace.getSnapshot().tabs.flatMap((t) => paneIds(t.root))).toEqual(
@@ -448,7 +448,7 @@ it("isolates both tabs' split sizes by device class through a pending save and r
     [35, 65],
     [50, 50],
   ]);
-  app.setFrameMode("narrow");
+  app.windowLayout.setFrameMode("narrow");
   expect(splitSizes(app.workspace.tab(b.id)!.root)).toEqual([
     [75, 25],
     [50, 50],
@@ -488,7 +488,7 @@ it("merges pending resizes after a failed ratio read and suppresses a superseded
   app.workspace.resize(other.id, other.root.id, [20, 80]);
   await expect.poll(() => writes.length).toBe(1);
   expect(splitSizes(app.workspace.tab("saved")!.root)).toEqual([[30, 70]]);
-  const reset = app.resetLayout();
+  const reset = app.windowLayout.resetLayout();
   app.workspace.resize(other.id, other.root.id, [45, 55]);
   release();
   await reset;
@@ -516,20 +516,20 @@ it("keeps a live launch pane when a restored tab claims its legacy ID", async ()
   await expect.poll(() => splitSizes(app.workspace.tab("tab-2")!.root)).toEqual([[35, 65]]);
 });
 
-describe("AppShell Reset layout", () => {
+describe("Workbench Reset layout", () => {
   it("puts sizes back to their defaults, says what it reset, and keeps every tab and the open branches", async () => {
     const layout = fakeLayout();
     const app = shell(layout);
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
-    app.setSidebar({ form: "rail", width: 400 });
-    app.setInspectorWidth(440);
+    app.windowLayout.setSidebar({ form: "rail", width: 400 });
+    app.windowLayout.setInspectorWidth(440);
     app.workspace.newTab(HOME_TERMINAL);
     app.commands.run("pane.splitRight");
     const split = app.workspace.activeTab!;
     if (split.root.kind !== "split") throw new Error("no split");
     app.workspace.resize(split.id, split.root.id, [75, 25]);
-    app.toggleMaximize(split.id);
+    app.tabs.toggleMaximize(split.id);
     app.workspace.newTab(HOME_TERMINAL);
     const panes = app.workspace.getSnapshot().tabs.map((tab) => paneIds(tab.root));
     app.tree.toggle(hostKey(null));
@@ -559,10 +559,10 @@ describe("AppShell Reset layout", () => {
     const app = shell(held.client);
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
-    app.setInspectorWidth(400);
+    app.windowLayout.setInspectorWidth(400);
     // Reset's default waits behind the running save, and a resize replaces it.
-    const resetting = app.resetLayout();
-    app.setInspectorWidth(380);
+    const resetting = app.windowLayout.resetLayout();
+    app.windowLayout.setInspectorWidth(380);
     await held.release();
     await held.release();
     await resetting;
@@ -578,9 +578,9 @@ describe("AppShell Reset layout", () => {
     const app = shell(held.client);
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
-    app.setSidebar({ form: "tree", width: 300 });
-    const resetting = app.resetLayout();
-    app.setSidebarForm("rail");
+    app.windowLayout.setSidebar({ form: "tree", width: 300 });
+    const resetting = app.windowLayout.resetLayout();
+    app.windowLayout.setSidebarForm("rail");
     await held.release();
     await held.release();
     await resetting;
@@ -596,12 +596,12 @@ describe("AppShell Reset layout", () => {
     await layout.saveSidebar({ form: "rail", width: 400 });
     await layout.saveInspector({ width: 440 });
     const app = shell(layout);
-    await Promise.all([app.loadSidebar(), app.loadInspector()]);
+    await Promise.all([app.windowLayout.loadSidebar(), app.windowLayout.loadInspector()]);
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
 
     layout.fail(true);
-    await app.resetLayout();
+    await app.windowLayout.resetLayout();
     // The panels show the defaults, and the toast does not claim they are saved.
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
     expect(app.getState().inspectorWidth).toBe(248);
@@ -614,7 +614,7 @@ describe("AppShell Reset layout", () => {
     // writes them all the same.
     layout.fail(false);
     expect(await layout.sidebar()).toEqual({ form: "rail", width: 400 });
-    await app.resetLayout();
+    await app.windowLayout.resetLayout();
     expect(toasts.at(-1)).toBe(
       "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
     );

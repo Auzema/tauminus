@@ -61,7 +61,7 @@ export function HerdrWaiting({ host, onRescan, onStartCore }: HerdrWaitingProps)
             Could not start the Herdr core: {start.message}
           </p>
         )}
-        <button type="button" onClick={onRescan} className="btn btn-primary mr-2">
+        <button type="button" onClick={onRescan} className="tm-btn tm-btn-primary mr-2">
           Rescan
         </button>
         {onStartCore && (
@@ -69,7 +69,7 @@ export function HerdrWaiting({ host, onRescan, onStartCore }: HerdrWaitingProps)
             type="button"
             onClick={startCore}
             disabled={start.kind === "starting"}
-            className="btn"
+            className="tm-btn"
           >
             {start.kind === "starting" ? "Starting core…" : "Start core"}
           </button>

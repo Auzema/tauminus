@@ -3,7 +3,8 @@
 
 import { startupChoice } from "@/ipc/snippets.ts";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { AppShell, SnippetTarget } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
+import type { SnippetTarget } from "@/app/window-state.ts";
 import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
 import type { GuardRequest } from "@/features/terminal/command-guard.ts";
 import type { HostView, SnippetView } from "@/ipc/index.ts";
@@ -25,7 +26,7 @@ type Question = {
   resolve: (answer: boolean) => void;
 };
 const keyOf = (target: SnippetTarget) => JSON.stringify([target.pane, target.session]);
-const button = "btn btn-ghost btn-xs";
+const button = "tm-btn tm-btn-ghost tm-btn-sm";
 
 export function SnippetsPage({
   shell,
@@ -38,7 +39,7 @@ export function SnippetsPage({
   leave,
   initial,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   store: SnippetsStore;
   host: HostView | undefined;
   onOpen: () => Promise<void>;
@@ -52,7 +53,7 @@ export function SnippetsPage({
   useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const { hostLinks } = useSyncExternalStore(shell.subscribe, shell.getState);
-  const targets = shell.snippetTargets();
+  const targets = shell.terminalTools.snippetTargets();
   const own = targets.filter((t) => t.host === (host?.id ?? null));
   const implicit = own.filter((target) => target.serialPort === undefined);
   const defaultTarget =
@@ -116,7 +117,7 @@ export function SnippetsPage({
     setResults(selected.map((target) => ({ target })));
     await Promise.all(
       selected.map((target) =>
-        shell.sendSnippet(
+        shell.terminalTools.sendSnippet(
           target,
           text,
           paste,
@@ -213,7 +214,7 @@ export function SnippetsPage({
       )}
       <div className="flex flex-wrap gap-2">
         <input
-          className="field"
+          className="tm-input"
           type="search"
           aria-label="Search snippets"
           placeholder="Search snippets"
@@ -322,7 +323,7 @@ export function SnippetsPage({
           <label>
             Edit to one line before pasting
             <textarea
-              className="field"
+              className="tm-input"
               value={draft.text}
               onChange={(e) => setDraft({ ...draft, text: e.target.value })}
             />
@@ -445,7 +446,7 @@ export function SnippetsPage({
                   <button
                     type="button"
                     className={button}
-                    onClick={() => void shell.automaticInput.confirm(result.confirmId!)}
+                    onClick={() => void shell.terminalInput.automaticInput.confirm(result.confirmId!)}
                   >
                     Confirm and send
                   </button>

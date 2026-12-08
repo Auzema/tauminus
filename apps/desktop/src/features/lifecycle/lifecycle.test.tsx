@@ -8,7 +8,8 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell, specFor } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
+import { specFor } from "@/features/workspace/session-place.ts";
 import { tooltipText } from "@/design/Tooltip.tsx";
 import { resetTheme } from "@/design/test-support.tsx";
 import { connectedLink, connectingLink, unreachableLink } from "@/features/hosts/test-support.ts";
@@ -35,7 +36,7 @@ import type {
 import { QuitDialog } from "./QuitDialog.tsx";
 import { computeQuitImpact } from "./quit-impact.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
   resetTheme();
@@ -119,7 +120,7 @@ function makeShell(
     });
   }
 
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions,
     hosts: hostsClient,
     ...(options.hostLinks ? { hostLinks: options.hostLinks } : {}),
@@ -151,7 +152,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
   it("Close with the default setting hides the window, keeps sessions and shows the tray icon", async () => {
     const { shell, lifecycle, closed } = makeShell();
     await shell.settings.load();
-    await shell.newLocalTerminal();
+    await shell.tabs.newLocalTerminal();
 
     await render(<Root shell={shell} />);
     await userEvent.click(page.getByRole("button", { name: "Close to tray" }));
@@ -165,8 +166,8 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
   it("restoring from the tray shows the same tabs and panes", async () => {
     const { shell, lifecycle } = makeShell();
     await shell.settings.load();
-    await shell.newLocalTerminal();
-    await shell.newLocalTerminal();
+    await shell.tabs.newLocalTerminal();
+    await shell.tabs.newLocalTerminal();
     const beforeTabs = shell.workspace.getSnapshot().tabs.map((t) => ({
       id: t.id,
       focused: t.focused,
@@ -498,7 +499,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await render(<Root shell={shell} />);
 
     // Delayed lookup: shows loading state and disables Quit until transfers are known.
-    shell.openQuitDialog();
+    shell.windowLifecycle.openQuitDialog();
     await expect.element(page.getByText("Checking active SFTP transfers…")).toBeVisible();
     const quitWhileLoading = page.getByRole("button", { name: "Quit tauminus" });
     await expect.element(quitWhileLoading).toHaveAttribute("aria-disabled", "true");
@@ -509,11 +510,11 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
 
     // Live refresh while dialog remains open: completed transfer drops the count.
     await expect.poll(() => call, { timeout: 2500 }).toBeGreaterThanOrEqual(2);
-    await expect.poll(() => shell.quitImpact().activeTransfers).toBe(0);
+    await expect.poll(() => shell.windowLifecycle.quitImpact().activeTransfers).toBe(0);
 
     // Re-opening resets state, reports lookup errors with warning, and allows deliberate Quit.
-    shell.closeQuitDialog();
-    shell.openQuitDialog();
+    shell.windowLifecycle.closeQuitDialog();
+    shell.windowLifecycle.openQuitDialog();
     await expect
       .element(
         page.getByText(
@@ -696,7 +697,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
 
     const { shell } = makeShell({ forwards });
     await shell.forwards?.refresh();
-    expect(shell.quitImpact().activeForwards).toBe(1);
+    expect(shell.windowLifecycle.quitImpact().activeForwards).toBe(1);
   });
 
   it("updates Close tooltip and Settings live when a Linux tray host disappears", async () => {
@@ -767,7 +768,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await shell.settings.load();
     await render(<Root shell={shell} />);
 
-    shell.openQuitDialog();
+    shell.windowLifecycle.openQuitDialog();
     await expect.element(page.getByText("Checking active SFTP transfers…")).toBeVisible();
 
     // Wait past the 1s poll tick while the first lookup is still in flight.
@@ -781,7 +782,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     // Next poll starts a second lookup; when it finishes with 0 active transfers, count updates.
     await expect.poll(() => calls, { timeout: 2000 }).toBe(2);
     resolveSecond?.([{ ...activeTransfer, status: { kind: "completed" }, revision: 2 }]);
-    await expect.poll(() => shell.quitImpact().activeTransfers).toBe(0);
+    await expect.poll(() => shell.windowLifecycle.quitImpact().activeTransfers).toBe(0);
   });
 
   it("counts specFor(host) as plain SSH, rejects stale rescanning inventory, and lists Herdr-only hosts", async () => {
@@ -956,7 +957,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     listeners.get("h-herdr-early")?.(connectedLink(["herdr"], 1_700_000_000_000));
     listeners.get("h-herdr-early")?.(unreachableLink(1_700_000_060_000, "lost link"));
 
-    const earlyImpact = shell.quitImpact(() => "17:01");
+    const earlyImpact = shell.windowLifecycle.quitImpact(() => "17:01");
     expect(earlyImpact.unknown).toEqual([
       {
         hostId: "h-herdr-early",
@@ -1048,7 +1049,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
 
   it("routes menu and palette Quit through native cancellation so a pending Close probe cannot hide the Quit dialog", async () => {
     const { shell, lifecycle } = makeShell({ trayAvailable: true });
-    await shell.newLocalTerminal();
+    await shell.tabs.newLocalTerminal();
     await render(<Root shell={shell} />);
 
     // Native Close starts an async tray probe.

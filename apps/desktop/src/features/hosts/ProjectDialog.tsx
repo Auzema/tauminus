@@ -22,7 +22,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { cx, uniqueKeys } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -90,7 +90,7 @@ export function ProjectDialog({
   mode,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   mode: ProjectDialogMode;
   onClose: () => void;
 }) {
@@ -106,7 +106,7 @@ function RenameDialog({
   project,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   project: ProjectView;
   onClose: () => void;
 }) {
@@ -206,7 +206,7 @@ function FolderDialog({
   mode,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   mode: Exclude<ProjectDialogMode, { kind: "rename" }>;
   onClose: () => void;
 }) {
@@ -370,7 +370,7 @@ function FolderDialog({
   const openProject = (id: string) => {
     const project = store.getSnapshot().projects.find((p) => p.id === id);
     if (!project) return;
-    shell.selectProject(project);
+    shell.tabs.selectProject(project);
     shell.tree.setOpen(hostKey(project.host), true);
     onClose();
   };
@@ -389,7 +389,7 @@ function FolderDialog({
       } else {
         const trimmed = name.trim();
         const { added } = await store.add({ host, path: okPath, name: trimmed || null });
-        shell.selectProject(added);
+        shell.tabs.selectProject(added);
         shell.tree.setOpen(hostKey(host), true);
       }
       onClose();

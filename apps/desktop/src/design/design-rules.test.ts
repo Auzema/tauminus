@@ -4,7 +4,7 @@
 // Two rules of docs/design.md that a stylesheet can break without any test
 // noticing: colors are written only in tokens.css, and no font is fetched.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "vitest";
@@ -243,5 +243,18 @@ test("every reference role has a Tailwind color", () => {
   ] as const;
   for (const [utility, token] of roles) {
     expect(styles).toContain(`--color-${utility}: var(--${token});`);
+  }
+});
+
+test("the desktop uses feature controllers and current component classes", () => {
+  for (const retired of ["shell.ts", "LegacyDialogs.tsx", "legacy-bridge.ts"]) expect(existsSync(join(src, "app", retired)), retired).toBe(false);
+  const modules = files(src, /\.tsx?$/u).filter((file) => !/\.test\.tsx?$/u.test(file));
+  for (const file of modules) {
+    const text = readFileSync(file, "utf8");
+    expect(text, file).not.toMatch(/(?:from\s*|import\s*\()\s*["\x27][^"\x27]*(?:LegacyDialogs|legacy-bridge|app\/shell)\.[tj]sx?["\x27]/u);
+    if (file.endsWith(".tsx")) {
+      const classes = text.matchAll(/(?:className=|const\s+(?:button|BUTTON|FIELD)\s*=\s*)["\x60]([^"\x60]*)["\x60]/gu);
+      for (const [, value] of classes) expect(value, file).not.toMatch(/(?:^|\s)(?:btn|modal|panel|chip)(?:\s|$)/u);
+    }
   }
 });

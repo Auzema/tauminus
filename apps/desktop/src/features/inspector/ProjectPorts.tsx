@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { ruleKey } from "@/features/forwards/forwards-store.ts";
 import { missingRemoteScope } from "@/features/forwards/rules.ts";
@@ -52,7 +52,7 @@ export function ProjectPorts({
   tree,
   scan,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   tree: ProjectTree;
   scan: ReturnType<typeof usePortScan>;
 }) {
@@ -115,7 +115,7 @@ export function ProjectPorts({
       <Button
         size="sm"
         disabled={!canForward}
-        onClick={() => shell.openHostTools(project.host, false, "Tunnels", project.id)}
+        onClick={() => shell.hostActions.openHostTools(project.host, false, "Tunnels", project.id)}
       >
         Add forward
       </Button>
@@ -178,7 +178,7 @@ export function ProjectPorts({
                 {running || starting ? "Stop" : "Start"}
               </Button>
               {conflict && (
-                <Button size="sm" onClick={() => shell.openHostTools(host!.id, false, "Tunnels")}>
+                <Button size="sm" onClick={() => shell.hostActions.openHostTools(host!.id, false, "Tunnels")}>
                   Choose another port
                 </Button>
               )}

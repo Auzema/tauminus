@@ -9,7 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
 import { act } from "react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -43,7 +43,7 @@ const project: ProjectView = {
   order: 0,
   home: false,
 };
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const shell of shells.splice(0)) shell.dispose();
 });
@@ -78,7 +78,7 @@ async function fixture() {
     linkTarget: async (_project, path) => ({ path, directory: false }),
     reveal: vi.fn<InspectorClient["reveal"]>(async () => {}),
   };
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),
@@ -497,7 +497,7 @@ it("refreshes only the owning project's Changes list when a pane command ends", 
     <>
       {[first, second].map((tab) => (
         <section key={tab.id} aria-label={tab.project}>
-          <PaneTree workspace={workspace} tab={tab} broadcast={f.shell.broadcast} />
+          <PaneTree workspace={workspace} tab={tab} broadcast={f.shell.terminalInput.broadcast} />
           <Inspector {...f} project={{ ...project, id: tab.project }} visible />
         </section>
       ))}

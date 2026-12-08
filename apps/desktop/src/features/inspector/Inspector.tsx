@@ -19,7 +19,7 @@ import { ChevronRight, File, Folder, FolderOpen, Locked } from "@/design/icons.t
 import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { PromptKind, AnswerSpec } from "@/ipc/index.ts";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
 import type { InspectorStore, ProjectTree } from "./inspector-store.ts";
@@ -50,7 +50,7 @@ export function Inspector({
   onOpenFile?: () => void;
   store: InspectorStore;
   project: ProjectView | undefined;
-  shell: AppShell;
+  shell: Workbench;
   visible: boolean;
   /** Where a file opens. Without one, a file opens in the read-only preview. */
   editor?: EditorStore;
@@ -164,7 +164,7 @@ function TreePane({
   selectPorts: (selected: boolean) => void;
   refreshContext: () => void;
   tree: ProjectTree;
-  shell: AppShell;
+  shell: Workbench;
   visible: boolean;
   editor?: EditorStore;
 }) {
@@ -310,7 +310,7 @@ function TreePane({
           shell.workspace.activeTab?.focused !== pane?.focused
         )
           return;
-        const opened = shell.openFileInTerminal(project, file, reader ?? null);
+        const opened = shell.terminalTools.openFileInTerminal(project, file, reader ?? null);
         if (opened.ok) await editor.close(project.id);
       },
       ...(tree.client.download
@@ -549,11 +549,11 @@ function TreePane({
     "sep",
     ...fileActions.actions(row.entry.kind === "dir" ? row.path : parentOf(row.path), row),
     "sep",
-    { label: "Copy relative path", run: () => shell.copyText(row.path) },
+    { label: "Copy relative path", run: () => shell.terminalTools.copyText(row.path) },
     {
       label: "Copy absolute path",
       run: () =>
-        shell.copyText(
+        shell.terminalTools.copyText(
           tree.project.path.includes("\\")
             ? `${tree.project.path.replace(/[\\/]$/u, "")}\\${row.path.replaceAll("/", "\\")}`
             : `${tree.project.path.replace(/[\\/]$/u, "")}/${row.path}`,

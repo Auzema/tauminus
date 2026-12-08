@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { ListedAgent } from "@/features/agents/agents-list.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import { paneIds, type PaneId } from "./layout.ts";
@@ -9,7 +9,7 @@ import type { Tab } from "./workspace.ts";
 
 /** A control-mode window can change owners. Match the pane the attach actually opened. */
 export function paneAgent(
-  shell: AppShell,
+  shell: Workbench,
   paneId: PaneId,
   includeLastKnown = false,
 ): ListedAgent | undefined {
@@ -44,7 +44,7 @@ export function paneAgent(
 
 /** Display the focused agent first, then any agent visible beside it. */
 export function tabAgentStatus(
-  shell: AppShell,
+  shell: Workbench,
   tab: Tab,
   maximized: boolean,
 ): ListedAgent | "Starting" | "Unknown" | undefined {

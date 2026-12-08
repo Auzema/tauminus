@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import type { AppShell, WorkspaceAction } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
+import type { WorkspaceAction } from "@/app/window-state.ts";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
@@ -14,18 +15,18 @@ export function NamedWorkspaceDialog({
   shell,
 }: {
   action: WorkspaceAction;
-  shell: AppShell;
+  shell: Workbench;
 }) {
   if (action === "retained") return <RetainedTerminals shell={shell} />;
   return <SavedWorkspaceDialog action={action} shell={shell} />;
 }
 
-function RetainedTerminals({ shell }: { shell: AppShell }) {
+function RetainedTerminals({ shell }: { shell: Workbench }) {
   const terminals = useSyncExternalStore(
     shell.workspace.subscribe,
     shell.workspace.getRetainedTerminals,
   );
-  const close = () => shell.setWorkspaceAction(undefined);
+  const close = () => shell.savedWorkspaces.setWorkspaceAction(undefined);
   return (
     <Dialog size="sm" title="Return to running terminal" onClose={close}>
       {terminals.length === 0 && <p>No terminals from previous workspaces are running.</p>}
@@ -35,7 +36,7 @@ function RetainedTerminals({ shell }: { shell: AppShell }) {
           onClick={() => {
             shell.workspace.returnRetained(paneId);
             close();
-            shell.closeStart();
+            shell.savedWorkspaces.closeStart();
             shell.focusActivePane();
           }}
         >
@@ -53,9 +54,9 @@ function SavedWorkspaceDialog({
   shell,
 }: {
   action: Exclude<WorkspaceAction, "retained">;
-  shell: AppShell;
+  shell: Workbench;
 }) {
-  const client = shell.namedWorkspaces;
+  const client = shell.savedWorkspaces.namedWorkspaces;
   const [names, setNames] = useState<{ id: string; name: string }[]>();
   const [selected, setSelected] = useState<string>();
   const [name, setName] = useState("");
@@ -81,7 +82,7 @@ function SavedWorkspaceDialog({
       live = false;
     };
   }, [action, client]);
-  const close = () => shell.setWorkspaceAction(undefined);
+  const close = () => shell.savedWorkspaces.setWorkspaceAction(undefined);
   const submit = async () => {
     if (!client || submitting.current) return;
     if (action === "save" && (!name.trim() || Array.from(name).length > 64)) {
@@ -92,8 +93,8 @@ function SavedWorkspaceDialog({
     submitting.current = true;
     setBusy(true);
     try {
-      if (action === "save") await shell.saveNamedWorkspace(name);
-      else if (action === "open") await shell.openNamedWorkspace(selected!);
+      if (action === "save") await shell.savedWorkspaces.saveNamedWorkspace(name);
+      else if (action === "open") await shell.savedWorkspaces.openNamedWorkspace(selected!);
       else await client.deleteNamed(selected!);
       close();
     } catch (error) {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { HostView, ForwardSpec, ForwardState, ProjectView } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { sshConnectionText } from "@/features/hosts/host-axes.ts";
@@ -44,7 +44,7 @@ function TunnelCard({
   project,
   previews,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   store: ForwardsStore;
   host: HostView;
   rule: Saved;
@@ -139,7 +139,7 @@ function TunnelCard({
           <p>
             Saved changes are waiting for Apply.{" "}
             <button
-              className="btn"
+              className="tm-btn"
               disabled={pending || telnet}
               onClick={() => void run(() => store.apply(host.id, rule.id))}
             >
@@ -153,7 +153,7 @@ function TunnelCard({
             <span>{conflict.owner ? "Port held by " + conflict.owner : "Port owner unknown"}</span>
             {conflict.suggestion !== null && (
               <button
-                className="btn"
+                className="tm-btn"
                 disabled={pending || telnet}
                 onClick={() => void run(() => changePort(conflict.suggestion!))}
               >
@@ -161,7 +161,7 @@ function TunnelCard({
               </button>
             )}
             <input
-              className="field"
+              className="tm-input"
               value={chosen}
               inputMode="numeric"
               placeholder="Port"
@@ -169,7 +169,7 @@ function TunnelCard({
               onChange={(e) => setChosen(e.target.value)}
             />
             <button
-              className="btn"
+              className="tm-btn"
               disabled={pending || telnet || !validPort(chosen)}
               onClick={() => void run(() => changePort(Number(chosen)))}
             >
@@ -182,7 +182,7 @@ function TunnelCard({
       <div className="tm-tunnel-actions">
         {shape.kind === "local" && (
           <button
-            className="btn"
+            className="tm-btn"
             disabled={!active || previews.length === 0}
             title={
               !active ? "Start the tunnel first" : previews.length === 0 ? NO_PREVIEW : undefined
@@ -191,7 +191,7 @@ function TunnelCard({
               const tab = previews[0];
               if (tab) {
                 shell.workspace.activateTab(tab);
-                shell.closeHostTools();
+                shell.hostActions.closeHostTools();
               }
             }}
           >
@@ -200,7 +200,7 @@ function TunnelCard({
         )}
         {shape.kind !== "dynamic" && (
           <button
-            className="btn"
+            className="tm-btn"
             disabled={!url}
             title={
               shape.kind === "remote" && !url
@@ -208,20 +208,20 @@ function TunnelCard({
                 : undefined
             }
             onClick={() => {
-              if (url) shell.copyText(url);
+              if (url) shell.terminalTools.copyText(url);
             }}
           >
             Copy URL
           </button>
         )}
         {active || state?.starting ? (
-          <button className="btn" disabled={busy} onClick={() => void run(stop)}>
+          <button className="tm-btn" disabled={busy} onClick={() => void run(stop)}>
             Stop
           </button>
         ) : (
           !conflict && (
             <button
-              className="btn"
+              className="tm-btn"
               disabled={pending || telnet}
               onClick={() => void run(() => store.start(host.id, rule.id))}
             >
@@ -230,7 +230,7 @@ function TunnelCard({
           )
         )}
         <details ref={menu} className="tm-tunnel-menu" name="tunnel-actions">
-          <summary className="btn" aria-label={"More actions for " + rule.label}>
+          <summary className="tm-btn" aria-label={"More actions for " + rule.label}>
             More
           </summary>
           <div>
@@ -278,11 +278,11 @@ function TunnelCard({
       {confirmDelete && (
         <div>
           Delete {rule.label}?{" "}
-          <button className="btn" onClick={() => setConfirmDelete(false)}>
+          <button className="tm-btn" onClick={() => setConfirmDelete(false)}>
             Cancel
           </button>
           <button
-            className="btn"
+            className="tm-btn"
             disabled={pending || active}
             onClick={() =>
               void run(() => shell.hosts.editForward(host.id, { kind: "delete", id: rule.id }))
@@ -311,7 +311,7 @@ export function TunnelsPage({
   onDirty,
   leave,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   store: ForwardsStore;
   initialProject?: string | undefined;
   host: HostView | undefined;
@@ -396,7 +396,7 @@ export function TunnelsPage({
           {host ? "Tunnels on " + host.label : "Tunnels"} <span>{cards.length}</span>
         </h3>
         <button
-          className="btn btn-primary"
+          className="tm-btn tm-btn-primary"
           disabled={!!reason}
           title={reason}
           onClick={() => {

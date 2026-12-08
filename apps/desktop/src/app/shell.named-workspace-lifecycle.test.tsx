@@ -13,10 +13,11 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { SessionClient } from "@/ipc/index.ts";
 import { Root } from "./Root.tsx";
-import { AppShell, specFor } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
+import { specFor } from "@/features/workspace/session-place.ts";
 import "./styles.css";
 
-let app: AppShell;
+let app: Workbench;
 afterEach(() => app?.dispose());
 
 function makeShell(
@@ -24,7 +25,7 @@ function makeShell(
   sessions: SessionClient,
   snippets = fakeSnippets(() => []),
 ) {
-  app = new AppShell({
+  app = new Workbench({
     hosts,
     sessions,
     snippets,
@@ -78,9 +79,9 @@ it.each(["ssh", "mosh"] as const)(
       activeTab: "work",
     });
     makeShell(hosts, fakeSessions, snippets);
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={app} />);
-    app.setWorkspaceAction("open");
+    app.savedWorkspaces.setWorkspaceAction("open");
     await view.getByRole("button", { name: "Open", exact: true }).click();
     await vi.waitFor(() => {
       expect(app.activeController()?.spec.kind).toBe(protocol === "ssh" ? "host" : "mosh");
@@ -90,7 +91,7 @@ it.each(["ssh", "mosh"] as const)(
     // The same host and snippet execute on an intentional new connection.
     const spec = specFor(host!);
     if (typeof spec === "string") throw new Error(spec);
-    app.connect(spec);
+    app.tabs.connect(spec);
     await vi.waitFor(() => expect(startup).toHaveBeenCalledWith(hostId));
   },
 );
@@ -111,14 +112,14 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
       return fakeSessions.open(spec, size, events);
     },
   });
-  await app.restoreWorkspace(store);
+  await app.savedWorkspaces.restoreWorkspace(store);
   const view = await render(<Root shell={app} />);
   await vi.waitFor(() => expect(app.activeController()?.getStatus().kind).toBe("running"));
   const spec = specFor(host!);
   if (typeof spec === "string") throw new Error(spec);
-  app.connect(spec);
+  app.tabs.connect(spec);
   await vi.waitFor(() => expect(app.activeController()?.getStatus().kind).toBe("running"));
-  app.connect({
+  app.tabs.connect({
     kind: "serial",
     port: {
       path: "COM4",
@@ -153,10 +154,10 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
       },
     ],
   });
-  app.setWorkspaceAction("open");
+  app.savedWorkspaces.setWorkspaceAction("open");
   await view.getByRole("button", { name: "Open", exact: true }).click();
   await vi.waitFor(() => expect(app.activeController()?.spec.kind).toBe("runtime"));
-  app.openQuitDialog();
+  app.windowLifecycle.openQuitDialog();
   const quit = view.getByRole("dialog", { name: "Quit tauminus?" });
   await expect
     .element(quit.getByText("2 local terminal and agent tabs", { exact: true }))
@@ -175,13 +176,13 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
     .element(restart.getByText(/2 local terminal and agent tabs stop/u))
     .not.toBeInTheDocument();
   await expect.element(restart.getByText(/1 local terminal and agent tab stop/u)).toBeVisible();
-  expect(app.quitImpact().localTabs).toBe(1);
+  expect(app.windowLifecycle.quitImpact().localTabs).toBe(1);
 });
 
 it("counts each opening of the same saved local tab once, including its split panes", async () => {
   const store = fakeWorkspace();
   makeShell(fakeHosts(), fakeSessions);
-  await app.restoreWorkspace(store);
+  await app.savedWorkspaces.restoreWorkspace(store);
   const view = await render(<Root shell={app} />);
   await vi.waitFor(() => expect(app.activeController()?.getStatus().kind).toBe("running"));
   const pane = { kind: "pane", launch: { kind: "local" } } as const;
@@ -199,7 +200,7 @@ it("counts each opening of the same saved local tab once, including its split pa
     ],
   });
   const openPair = async () => {
-    app.setWorkspaceAction("open");
+    app.savedWorkspaces.setWorkspaceAction("open");
     await view.getByRole("button", { name: "Open", exact: true }).click();
     await vi.waitFor(() => {
       expect(app.getState().workspaceAction).toBeUndefined();
@@ -211,7 +212,7 @@ it("counts each opening of the same saved local tab once, including its split pa
   await openPair();
   await openPair();
   expect(app.workspace.getRetainedTerminals()).toHaveLength(3);
-  app.openQuitDialog();
+  app.windowLifecycle.openQuitDialog();
   const quit = view.getByRole("dialog", { name: "Quit tauminus?" });
   await expect
     .element(quit.getByText("3 local terminal and agent tabs", { exact: true }))

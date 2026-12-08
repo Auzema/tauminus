@@ -1,20 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Power } from "@/design/icons.tsx";
 import type { MenuEntry } from "@/design/Menu.tsx";
 import { linkIsUp } from "@/features/hosts/inventory-store.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import { statusWord, type ListedAgent } from "./agents-list.ts";
 
-export function cancelReason(shell: AppShell, row: ListedAgent | undefined): string | undefined {
+export function cancelReason(shell: Workbench, row: ListedAgent | undefined): string | undefined {
   if (!row || row.activity === "unknown") return "Agent status is unknown";
   if (row.cancelling) return "Waiting for confirmation from the agent";
   if (row.activity === "idle") return `Nothing to cancel: ${statusWord(row)}`;
   if (row.cli === "custom" || row.cli === null) return "This agent has no known cancel key";
   if (row.key.runtimeId === "pty") {
-    const pane = shell.plainAgentPane(row.key)?.pane;
+    const pane = shell.agentActivity.plainAgentPane(row.key)?.pane;
     if (
       !row.attached ||
       row.stale ||
@@ -37,7 +37,7 @@ export function cancelReason(shell: AppShell, row: ListedAgent | undefined): str
 
 /** Both menus send the same request against the selected agent record. */
 export function cancelAgentAction(
-  shell: AppShell,
+  shell: Workbench,
   row: ListedAgent | undefined,
   label: string,
   session: string,

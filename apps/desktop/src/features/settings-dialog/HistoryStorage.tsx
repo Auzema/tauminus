@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
 type Scope = "tab" | "host" | "all";
@@ -12,18 +12,18 @@ export function HistoryStorage({
   shell,
   hostId,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   hostId?: string | undefined;
 }) {
-  const history = shell.history;
+  const history = shell.terminalTools.history;
   const recordings = shell.recordings;
   const [origin] = useState(() => {
     const tab = shell.workspace.activeTab;
-    const host = hostId ?? shell.focusedHost()?.id ?? null;
+    const host = hostId ?? shell.hostActions.focusedHost()?.id ?? null;
     const label =
       shell.hosts.getSnapshot().view.hosts.find((item) => item.id === host)?.label ??
       "This computer";
-    const sessions = tab ? shell.historySessionsForTab(tab) : Promise.resolve([]);
+    const sessions = tab ? shell.terminalTools.historySessionsForTab(tab) : Promise.resolve([]);
     return {
       host,
       label,
@@ -126,8 +126,8 @@ export function HistoryStorage({
       )}
       {recordings && (
         <button
-          className="btn"
-          onClick={() => shell.openTerminalTools("Session logs", origin.host)}
+          className="tm-btn"
+          onClick={() => shell.hostActions.openTerminalTools("Session logs", origin.host)}
         >
           Export one log...
         </button>
@@ -135,7 +135,7 @@ export function HistoryStorage({
       <label>
         Delete scope{" "}
         <select
-          className="field"
+          className="tm-input"
           value={scope}
           disabled={busy || !!confirmation}
           onChange={(event) => {
@@ -156,16 +156,16 @@ export function HistoryStorage({
             Delete command history and saved recordings for {target}? Active recordings will be
             kept.
           </p>
-          <button className="btn btn-danger" disabled={busy} onClick={() => void remove()}>
+          <button className="tm-btn tm-btn-danger" disabled={busy} onClick={() => void remove()}>
             Delete for {target}
           </button>
-          <button className="btn" disabled={busy} onClick={() => setConfirmation(undefined)}>
+          <button className="tm-btn" disabled={busy} onClick={() => setConfirmation(undefined)}>
             Cancel
           </button>
         </fieldset>
       ) : (
         <button
-          className="btn btn-danger"
+          className="tm-btn tm-btn-danger"
           disabled={busy || !history || (scope === "tab" && !sessionIds.length)}
           onClick={prepare}
         >

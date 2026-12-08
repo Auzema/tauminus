@@ -12,7 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { KnownHosts } from "./KnownHosts.tsx";
 import { IdentityDetails, keyType, Fingerprint } from "./IdentityDetails.tsx";
 import { indexAssignments } from "./assignments.ts";
@@ -45,7 +45,7 @@ function useInitialFocus(ref: React.RefObject<HTMLElement | null>) {
   }, [ref]);
 }
 
-const FIELD = "field";
+const FIELD = "tm-input";
 
 /** Auto-lock choices, in minutes. */
 const IDLE_CHOICES = [1, 5, 15, 30, 60, 240, 1440];
@@ -56,7 +56,7 @@ export function KeysPage({
   host,
   initialTab = "Identities",
 }: {
-  shell: AppShell;
+  shell: Workbench;
   host: HostView | undefined;
   initialTab?: "Identities" | "Known hosts" | undefined;
 }) {
@@ -76,7 +76,7 @@ export function KeysPage({
     groups: view.groups,
     host,
     shell,
-    copy: (text) => shell.copyText(text),
+    copy: (text) => shell.terminalTools.copyText(text),
   };
   return (
     <div className="tm-keys">
@@ -86,7 +86,7 @@ export function KeysPage({
           <button
             key={item}
             type="button"
-            className="btn btn-sm"
+            className="tm-btn tm-btn-sm"
             aria-pressed={tab === item}
             onClick={() => setTab(item)}
           >
@@ -113,7 +113,7 @@ export function KeysPage({
             {status?.unlocked && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="tm-btn tm-btn-sm"
                 onClick={() => void store.lock().catch((e) => setError(messageOf(e)))}
               >
                 Lock
@@ -123,7 +123,7 @@ export function KeysPage({
           {!status ? (
             <p>Reading the vault...</p>
           ) : !status.exists ? (
-            <SetUp store={store} onDone={() => shell.vaultUnlocked()} />
+            <SetUp store={store} onDone={() => shell.hostActions.vaultUnlocked()} />
           ) : !status.unlocked ? (
             <Unlock
               store={store}
@@ -135,7 +135,7 @@ export function KeysPage({
                     ? "Unlock with " + status.presence.name
                     : "Unlock with the system keychain"
               }
-              onDone={() => shell.vaultUnlocked()}
+              onDone={() => shell.hostActions.vaultUnlocked()}
             />
           ) : (
             <Unlocked
@@ -265,7 +265,7 @@ function Unlock({
                 .catch((failure: unknown) => setError(messageOf(failure)))
                 .finally(() => setAsking(false));
             }}
-            className="btn"
+            className="tm-btn"
           >
             {keychain}
           </button>
@@ -327,10 +327,10 @@ function Unlocked({
     <div>
       <h4>Identities</h4>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn" onClick={() => setEdit("generate")}>
+        <button type="button" className="tm-btn" onClick={() => setEdit("generate")}>
           Generate key
         </button>
-        <button type="button" className="btn" onClick={() => setEdit("import")}>
+        <button type="button" className="tm-btn" onClick={() => setEdit("import")}>
           Import key
         </button>
       </div>
@@ -606,7 +606,7 @@ function IdentityForm({
         <Problem text={error} />
         <div className="flex gap-2">
           <span className="flex-1" />
-          <button type="button" onClick={onDone} className="btn">
+          <button type="button" onClick={onDone} className="tm-btn">
             Cancel
           </button>
           <Submit disabled={saving}>{saving && generate ? "Generating…" : "Save"}</Submit>
@@ -711,7 +711,7 @@ function Settings({
                     report(failure);
                   });
               }}
-              className="btn"
+              className="tm-btn"
             >
               Turn on
             </button>
@@ -830,7 +830,7 @@ function Problem({ text }: { text: string | undefined }) {
 
 function Submit({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
   return (
-    <button type="submit" disabled={disabled} className="btn btn-primary">
+    <button type="submit" disabled={disabled} className="tm-btn tm-btn-primary">
       {children}
     </button>
   );

@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { Close } from "@/design/icons.tsx";
 
@@ -15,7 +15,7 @@ import { Close } from "@/design/icons.tsx";
  * the device, so no later launch shows it, whether or not it was
  * dismissed. Each button only opens something; none connects by itself.
  */
-export function FirstLaunchHint({ shell }: { shell: AppShell }) {
+export function FirstLaunchHint({ shell }: { shell: Workbench }) {
   const { firstLaunch, hintHidden } = useSyncExternalStore(
     shell.start.subscribe,
     shell.start.getSnapshot,
@@ -58,7 +58,7 @@ export function FirstLaunchHint({ shell }: { shell: AppShell }) {
         label="Dismiss hint"
         icon={<Close />}
         onClick={() => {
-          void shell.dismissHint();
+          void shell.savedWorkspaces.dismissHint();
           shell.focusActivePane();
         }}
       />

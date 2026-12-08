@@ -8,7 +8,7 @@ import { type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -22,7 +22,7 @@ import { PaneTree, SEPARATOR_LABEL, fallbackMinimum, hiddenLabel } from "./PaneT
 /** Where the fake workspace keeps its copy in storage. */
 const KEPT = "tauminus.e2e.workspace";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
   localStorage.removeItem(KEPT);
@@ -61,7 +61,7 @@ function setup(hosts = fakeHosts(), folders: string[] = []) {
     folders: [{ host: null, path: "/home/me" }, ...folders.map((path) => ({ host: null, path }))],
   });
   const sessions = recording(fakeSessionsOver(projects));
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: sessions.client,
     projects,
     hosts,
@@ -81,7 +81,7 @@ async function opened() {
   await made.app.projects.load();
   const home = made.app.projects.getSnapshot().projects.find((p) => p.id === "home");
   if (!home) throw new Error("no Home");
-  expect(made.app.newTerminalIn(home).ok).toBe(true);
+  expect(made.app.tabs.newTerminalIn(home).ok).toBe(true);
   const view = await render(
     <div data-window style={{ width: 1400, height: 700 }}>
       <Root shell={made.app} />
@@ -91,7 +91,7 @@ async function opened() {
   return { ...made, view };
 }
 
-const tab = (app: AppShell) => {
+const tab = (app: Workbench) => {
   const active = app.workspace.activeTab;
   if (!active) throw new Error("no tab");
   return active;
@@ -102,7 +102,7 @@ const container = () => document.querySelector<HTMLElement>("[data-split-root]")
 const sizesOf = (root: LayoutNode) => (root.kind === "split" ? root.sizes : []);
 
 /** Every pane of the active tab has its session running. */
-const running = (app: AppShell) =>
+const running = (app: Workbench) =>
   vi.waitFor(() => {
     for (const id of paneIds(tab(app).root)) {
       expect(app.workspace.terminal(id)?.getStatus().kind).toBe("running");
@@ -110,19 +110,19 @@ const running = (app: AppShell) =>
   });
 
 /** The size the session of `paneId` was last given. */
-function sessionSize(app: AppShell, sizes: Map<number, GridSize[]>, paneId: string) {
+function sessionSize(app: Workbench, sizes: Map<number, GridSize[]>, paneId: string) {
   const id = app.workspace.terminal(paneId)?.sessionId;
   return id === undefined ? undefined : sizes.get(id)?.at(-1);
 }
 
 /** The grid the terminal of `paneId` shows. */
-function gridOf(app: AppShell, paneId: string) {
+function gridOf(app: Workbench, paneId: string) {
   const { cols, rows } = app.workspace.terminal(paneId)!.terminal;
   return { cols, rows };
 }
 
 /** Every line the terminal of `paneId` holds. */
-function screenOf(app: AppShell, paneId: string) {
+function screenOf(app: Workbench, paneId: string) {
   const buffer = app.workspace.terminal(paneId)!.terminal.buffer.active;
   const lines: string[] = [];
   for (let y = 0; y < buffer.length; y += 1)
@@ -143,8 +143,8 @@ function focusOn(locator: Locator) {
   element.focus();
 }
 
-async function split(app: AppShell, direction: "row" | "column") {
-  expect(app.splitPane(direction).ok).toBe(true);
+async function split(app: Workbench, direction: "row" | "column") {
+  expect(app.tabs.splitPane(direction).ok).toBe(true);
   await running(app);
 }
 
@@ -162,7 +162,7 @@ async function guardedSplit() {
   await made.app.hosts.load();
   await made.app.projects.load();
   const host = made.app.hosts.getSnapshot().view.hosts.find((h) => h.label === "live")!;
-  made.app.connectHost(host);
+  made.app.tabs.connectHost(host);
   await render(
     <div style={{ width: 1400, height: 700 }}>
       <Root shell={made.app} />
@@ -365,9 +365,9 @@ describe("separators", () => {
     const { app } = setup();
     await app.projects.load();
     const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
-    app.newTerminalIn(home);
-    app.splitPane("row");
-    app.splitPane("row");
+    app.tabs.newTerminalIn(home);
+    app.tabs.splitPane("row");
+    app.tabs.splitPane("row");
     const before = sizesOf(tab(app).root);
     await render(
       <div style={{ width: 400, height: 200 }}>
@@ -388,9 +388,9 @@ describe("separators", () => {
       const { app } = setup();
       await app.projects.load();
       const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
-      app.newTerminalIn(home);
-      app.splitPane("row");
-      app.splitPane("row");
+      app.tabs.newTerminalIn(home);
+      app.tabs.splitPane("row");
+      app.tabs.splitPane("row");
       const view = await render(
         <div data-testid="window" style={{ width: 1400, height: 400 }}>
           <PaneTree workspace={app.workspace} tab={tab(app)} />
@@ -427,7 +427,7 @@ describe("separators", () => {
   it("refuse a split the panes cannot fit, and say why in a toast over the rail", async () => {
     const { app, view } = await opened();
     // The tree is folded into the rail, where the hosts panel shows no notice.
-    app.setSidebarForm("rail");
+    app.windowLayout.setSidebarForm("rail");
     await expect.poll(() => document.querySelector('[data-form="tree"]')).toBeNull();
     // The window narrows until the work area holds two panes side by side, not three.
     const chrome = 1400 - container().clientWidth;
@@ -436,16 +436,16 @@ describe("separators", () => {
     await expect.poll(() => container().clientWidth).toBe(600);
     await new Promise(requestAnimationFrame);
     await split(app, "row");
-    expect(app.splitPane("row")).toEqual({
+    expect(app.tabs.splitPane("row")).toEqual({
       ok: false,
       reason: "No room for another pane side by side",
     });
     await expect.element(toast("No room for another pane side by side")).toBeVisible();
     expect(paneIds(tab(app).root)).toHaveLength(2);
     // Room for two stacked panes, not three.
-    app.setWorkArea({ width: 542, height: 300 });
+    app.tabs.setWorkArea({ width: 542, height: 300 });
     await split(app, "column");
-    expect(app.splitPane("column").ok).toBe(false);
+    expect(app.tabs.splitPane("column").ok).toBe(false);
     await expect.element(toast("No room for another pane top and bottom")).toBeVisible();
     expect(paneIds(tab(app).root)).toHaveLength(3);
   });
@@ -503,7 +503,7 @@ describe("maximise and restore", () => {
     const small = gridOf(app, right);
     const leftSizes = sessions.sizes.get(app.workspace.terminal(left)!.sessionId!)!.length;
 
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBe(tabId);
     // The pane fills the tab; the other stays mounted, inert and hidden.
     await expect.poll(() => section(right).dataset["maximized"]).toBe("true");
@@ -523,7 +523,7 @@ describe("maximise and restore", () => {
     expect(separator.hasAttribute("inert")).toBe(true);
     expect(separator.getAttribute("aria-disabled")).toBe("true");
 
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBeUndefined();
     await expect.poll(() => section(left).hasAttribute("inert")).toBe(false);
     expect(tab(app).root).toBe(root);
@@ -538,14 +538,14 @@ describe("maximise and restore", () => {
 
   it("does nothing on a tab of one pane", async () => {
     const { app } = await opened();
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBeUndefined();
     expect(container().dataset["maximized"]).toBe("false");
   });
 
   it("restores the panes when focus moves to a pane it hides", async () => {
     const { app, left, right } = await maximisedSplit();
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     expect(app.commands.run("pane.focusLeft")).not.toBe(false);
     expect(app.getState().maximized).toBeUndefined();
     expect(tab(app).focused).toBe(left);
@@ -556,7 +556,7 @@ describe("maximise and restore", () => {
 
   it("restores the panes for a split, which shows the new pane", async () => {
     const { app } = await maximisedSplit();
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     await split(app, "column");
     expect(app.getState().maximized).toBeUndefined();
     expect(paneIds(tab(app).root)).toHaveLength(3);
@@ -567,7 +567,7 @@ describe("maximise and restore", () => {
     const { app, left, right } = await maximisedSplit();
     await split(app, "row");
     const third = tab(app).focused;
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     // A hidden pane whose shell exits cleanly closes; the shown one stays maximised.
     app.workspace.closePane(left);
     expect(app.getState().maximized).toBe(tab(app).id);
@@ -580,9 +580,9 @@ describe("maximise and restore", () => {
   it("stays with its tab across a tab switch and ends when the tab closes", async () => {
     const { app } = await maximisedSplit();
     const first = tab(app).id;
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
-    app.newTerminalIn(home);
+    app.tabs.newTerminalIn(home);
     expect(container().dataset["maximized"]).not.toBe("true");
     app.workspace.activateTab(first);
     await expect.poll(() => container().dataset["maximized"]).toBe("true");
@@ -592,9 +592,9 @@ describe("maximise and restore", () => {
 
   it("types into the shown pane only while broadcasting", async () => {
     const { app, sessions, left, right } = await maximisedSplit();
-    app.setSidebarForm("rail");
-    app.broadcast.set([left, right]);
-    app.toggleMaximize();
+    app.windowLayout.setSidebarForm("rail");
+    app.terminalInput.broadcast.set([left, right]);
+    app.tabs.toggleMaximize();
     await expect
       .poll(() => section(right).querySelector('[data-testid="broadcast-badge"]')?.textContent)
       .toBe("Broadcast paused");
@@ -607,7 +607,7 @@ describe("maximise and restore", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(hidden.slice(before).join("")).not.toContain("l");
 
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     await expect
       .poll(() => section(right).querySelector('[data-testid="broadcast-badge"]')?.textContent)
       .toBe("Broadcast");
@@ -619,16 +619,16 @@ describe("maximise and restore", () => {
 
   it("says nothing on restore when nothing was typed while broadcast paused", async () => {
     const { app, left, right } = await maximisedSplit();
-    app.broadcast.set([left, right]);
-    app.toggleMaximize();
-    app.toggleMaximize();
+    app.terminalInput.broadcast.set([left, right]);
+    app.tabs.toggleMaximize();
+    app.tabs.toggleMaximize();
     await new Promise(requestAnimationFrame);
     expect(page.getByRole("status").elements()).toHaveLength(0);
   });
 
   it("stops watching the hidden panes, so a bell there shows on the shown pane", async () => {
     const { app, left } = await maximisedSplit();
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     const hidden = app.workspace.terminal(left)!;
     hidden.terminal.write("\u0007");
     await expect.poll(() => hidden.getActivity()).toBe("waiting");
@@ -649,7 +649,7 @@ describe("maximise and restore", () => {
 
   it("shows every pane when a hidden one asks a production question", async () => {
     const { app, live } = await guardedSplit();
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBe(tab(app).id);
     await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
     // The hidden pane is on the production host: a broadcast or a trigger types a delete.
@@ -671,14 +671,14 @@ describe("maximise and restore", () => {
     await expect.poll(() => app.workspace.terminal(live)!.getGuardRequest()).toBeDefined();
     // The question took focus; the user goes back to the local pane and maximises it.
     app.workspace.focusPane(local!);
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBeUndefined();
     await expect.element(toast("Another pane in this tab is waiting for an answer")).toBeVisible();
   });
 
   it("keeps the tab marked as production while the guarded pane is hidden", async () => {
     const { app, live } = await guardedSplit();
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
     const wrap = document.querySelector<HTMLElement>(`[data-tab-wrap="${tab(app).id}"]`)!;
     expect(wrap.dataset["guarded"]).toBe("true");
@@ -694,7 +694,7 @@ const question = () =>
  * Sends a delete to `paneId`, as a broadcast or a trigger would, reads the
  * sentence that names where it lands, and cancels it.
  */
-async function asked(app: AppShell, paneId: string) {
+async function asked(app: Workbench, paneId: string) {
   app.workspace.terminal(paneId)!.type("rm -rf /srv\r");
   await expect.poll(question).toContain("This can stop or remove live data");
   const text = question()!;
@@ -725,7 +725,7 @@ describe("the production question in a split", () => {
     });
     await projects.add({ host: live.id, path: "/srv/app", name: "app" });
     await projects.add({ host: edge.id, path: "/srv/edge", name: "edge-app" });
-    const app = new AppShell({
+    const app = new Workbench({
       sessions: fakeSessionsOver(projects),
       projects,
       hosts,
@@ -742,7 +742,7 @@ describe("the production question in a split", () => {
     const edgeHost = app.hosts.getSnapshot().view.hosts.find((h) => h.id === edge.id)!;
     // A tab in live's project "app", split with a session on edge, which
     // has its own project "edge-app" but no tab placed there.
-    expect(app.newTerminalIn(project).ok).toBe(true);
+    expect(app.tabs.newTerminalIn(project).ok).toBe(true);
     await render(
       <div style={{ width: 1400, height: 700 }}>
         <Root shell={app} />
@@ -780,7 +780,7 @@ describe("the split ratios in state.db", () => {
     const store = fakeWorkspace({ storage: localStorage });
     const { app } = setup();
     await app.projects.load();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await render(
       <div style={{ width: 1400, height: 700 }}>
         <Root shell={app} />
@@ -798,7 +798,7 @@ describe("the split ratios in state.db", () => {
 
     const later = setup().app;
     await later.projects.load();
-    await later.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
+    await later.savedWorkspaces.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
     expect(sizesOf(later.workspace.getSnapshot().tabs[0]!.root)).toEqual([50, 50]);
   });
 
@@ -806,8 +806,8 @@ describe("the split ratios in state.db", () => {
     const store = fakeWorkspace({ storage: localStorage });
     const { app } = setup();
     await app.projects.load();
-    await app.restoreWorkspace(store);
-    expect(app.splitPane("row").ok).toBe(true);
+    await app.savedWorkspaces.restoreWorkspace(store);
+    expect(app.tabs.splitPane("row").ok).toBe(true);
     await render(
       <div style={{ width: 1400, height: 700 }}>
         <Root shell={app} />
@@ -816,7 +816,7 @@ describe("the split ratios in state.db", () => {
     await running(app);
     focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.row }));
     await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}");
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     await expect
       .poll(() => {
         const tree = store.saved?.tabs[0]?.tree;
@@ -825,12 +825,12 @@ describe("the split ratios in state.db", () => {
       .toEqual([35, 65]);
     // The second tab keeps its own layout.
     const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
-    app.newTerminalIn(home);
+    app.tabs.newTerminalIn(home);
     await expect.poll(() => store.saved?.tabs.map((t) => t.tree.kind)).toEqual(["split", "pane"]);
 
     const later = setup().app;
     await later.projects.load();
-    await later.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
+    await later.savedWorkspaces.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
     const [first, second] = later.workspace.getSnapshot().tabs;
     expect(sizesOf(first!.root)).toEqual([35, 65]);
     expect(second!.root.kind).toBe("pane");
@@ -847,7 +847,7 @@ async function empty() {
   const { added } = await made.projects.add({ path: "/work/api", name: "api" });
   await made.app.projects.load();
   const api = made.app.projects.getSnapshot().projects.find((p) => p.id === added.id)!;
-  made.app.newTerminalIn(api);
+  made.app.tabs.newTerminalIn(api);
   await render(
     <div style={{ width: 1400, height: 700 }}>
       <Root shell={made.app} />

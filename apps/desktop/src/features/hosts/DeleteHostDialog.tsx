@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import type { HostView } from "@/ipc/index.ts";
@@ -53,7 +53,7 @@ function notes(impact: HostImpact, host: string): readonly string[] {
  * on the host's machine is deleted. Cancel has the focus and End them is the
  * danger button.
  */
-export function DeleteHostDialog({ shell, host }: { shell: AppShell; host: HostView }) {
+export function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView }) {
   // Re-read as tabs, tunnels and transfers come and go while it is open.
   useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
@@ -61,19 +61,19 @@ export function DeleteHostDialog({ shell, host }: { shell: AppShell; host: HostV
     shell.forwards?.getSnapshot(),
   );
   const { quitTransfers } = useSyncExternalStore(shell.subscribe, shell.getState);
-  useEffect(() => shell.watchQuitImpact(), [shell]);
+  useEffect(() => shell.windowLifecycle.watchQuitImpact(), [shell]);
 
-  const impact = shell.hostImpact(host.id, quitTransfers);
+  const impact = shell.hostActions.hostImpact(host.id, quitTransfers);
   const [pending, setPending] = useState<"detach" | "end">();
   const [error, setError] = useState<string>();
   const cancel = () => {
-    if (!pending) shell.cancelDeleteHost();
+    if (!pending) shell.hostActions.cancelDeleteHost();
   };
   const run = async (how: "detach" | "end") => {
     setPending(how);
     setError(undefined);
     try {
-      await shell.deleteHost(host.id, how);
+      await shell.hostActions.deleteHost(host.id, how);
     } catch (failure) {
       setError(messageOf(failure));
       setPending(undefined);
@@ -164,7 +164,7 @@ export function DeleteHostDialog({ shell, host }: { shell: AppShell; host: HostV
  * The delete question, for as long as one is open and its host is saved. It
  * closes by itself when the host leaves the list, deleted here or elsewhere.
  */
-export function DeleteHostQuestion({ shell }: { shell: AppShell }) {
+export function DeleteHostQuestion({ shell }: { shell: Workbench }) {
   const { view } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const { deletingHost } = useSyncExternalStore(shell.subscribe, shell.getState);
   const host = view.hosts.find((item) => item.id === deletingHost);
