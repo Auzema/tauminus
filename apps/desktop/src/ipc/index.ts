@@ -84,13 +84,11 @@ export {
   type DiffNoteVersionSpec,
   type DiffNoteView,
   type PreparedDiffNotesView,
-  type SaveDiffNoteSpec,
   MAX_DIFF_NOTE_BYTES,
   MAX_DIFF_NOTES_PER_PROJECT,
   diffNoteByteLength,
   isBlankDiffNoteBody,
   isValidDiffNotePath,
-  tauriDiffNotes,
 } from "./diff-notes.ts";
 export {
   type ChangeSpec,

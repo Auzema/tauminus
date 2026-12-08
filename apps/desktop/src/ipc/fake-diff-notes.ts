@@ -35,7 +35,7 @@ function sideRank(side: DiffNoteSideSpec): number {
   return side === "old" ? 0 : 1;
 }
 
-export function compareDiffNotes(a: DiffNoteView, b: DiffNoteView): number {
+function compareDiffNotes(a: DiffNoteView, b: DiffNoteView): number {
   return (
     compareText(a.path, b.path) ||
     a.startLine - b.startLine ||
@@ -60,7 +60,7 @@ function splitRustLines(text: string): string[] {
   return trimmed.split("\n");
 }
 
-export function formatDiffNotes(notes: readonly DiffNoteView[]): string | null {
+function formatDiffNotes(notes: readonly DiffNoteView[]): string | null {
   if (notes.length === 0) return null;
   const ordered = [...notes].toSorted(compareDiffNotes);
   const sections: string[] = [];
