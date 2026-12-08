@@ -7,6 +7,7 @@ use crate::agent_status::HostTime;
 fn status(state: StatusState) -> OscSignal {
     OscSignal::Status(StatusReport {
         state,
+        question: None,
         app: None,
         id: None,
     })
@@ -94,6 +95,7 @@ fn pairs_follow_the_protocol() {
         report("state=working:app=claude-code:id=main/sub_1"),
         Some(OscSignal::Status(StatusReport {
             state: StatusState::Working,
+            question: None,
             app: Some("claude-code".to_owned()),
             id: Some("main/sub_1".to_owned()),
         }))
@@ -471,4 +473,23 @@ fn a_child_done_or_clear_leaves_the_agent_turn_alone() {
     let cleared = feed(done, 3, "\x1b]7501;state=clear:id=worker\x1b\\");
     assert_eq!(cleared.activity(), Activity::Working);
     assert_eq!(cleared, working);
+}
+
+#[test]
+fn only_a_blocked_named_root_report_carries_its_question() {
+    for (fields, expected) in [
+        ("app=codex:state=blocked", Some("Continue?")),
+        ("app=codex:state=working", None),
+        ("app=codex:state=blocked:id=child", None),
+        ("state=blocked", None),
+    ] {
+        let Some(OscSignal::Status(report)) = report(&format!("{fields}:msg=Q29udGludWU/")) else {
+            panic!("expected a status report");
+        };
+        assert_eq!(report.question.as_deref(), expected);
+    }
+    let Some(OscSignal::Status(root)) = report("app=codex:state=blocked:title=Q29udGludWU/") else {
+        panic!("expected a root report with a title");
+    };
+    assert_eq!(root.question.as_deref(), Some("Continue?"));
 }

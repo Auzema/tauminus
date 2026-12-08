@@ -339,6 +339,11 @@ impl Machine {
         self.items.get(&id).map(|entry| entry.status)
     }
 
+    /// The revision a view must acknowledge for the current transfer state.
+    pub fn revision(&self, id: u64) -> Option<u64> {
+        self.items.get(&id).map(|entry| entry.revision)
+    }
+
     /// Drops stale ids from the FIFO and stale records from the history
     /// once either has grown past a few times what can be live, so
     /// cancelling items behind a long transfer cannot grow them without
@@ -436,9 +441,10 @@ impl Machine {
     /// # Errors
     /// [`TransitionError::Illegal`] for a finished item.
     pub fn cancel(&mut self, id: u64) -> Result<Effect, TransitionError> {
-        let entry = self.entry(id)?;
+        let entry = self.items.get_mut(&id).ok_or(TransitionError::Unknown)?;
         match entry.status {
             TransferStatus::Queued | TransferStatus::Paused | TransferStatus::Failed => {
+                entry.revision += 1;
                 let was_failed = entry.status == TransferStatus::Failed;
                 entry.status = TransferStatus::Cancelled;
                 entry.cause = None;
@@ -449,6 +455,9 @@ impl Machine {
                 Ok(Effect::Discard)
             }
             TransferStatus::Transferring => {
+                if entry.stop != Some(StopKind::Cancel) {
+                    entry.revision += 1;
+                }
                 let signal = entry.stop.is_none();
                 entry.stop = Some(StopKind::Cancel);
                 Ok(if signal { Effect::Signal } else { Effect::None })

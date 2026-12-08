@@ -91,6 +91,17 @@ pub fn projects_from_json(bytes: &[u8]) -> Result<ProjectList, String> {
     crate::projects::synced_from_json(bytes)
 }
 
+/// The version of the independent shared settings document (ADR 0030).
+pub const SETTINGS_VERSION: u32 = crate::settings::VERSION;
+
+/// Encode a shared settings snapshot, enforcing the same limits as the file.
+///
+/// # Errors
+/// An invalid value or a document larger than the settings file limit.
+pub fn settings_to_json(doc: &tauminus_domain::settings::SettingsDoc) -> Result<Vec<u8>, String> {
+    crate::settings::to_json(doc).map_err(|error| error.to_string())
+}
+
 /// The newest `hosts.json` version this build reads and writes on disk.
 pub const HOSTS_VERSION: u32 = crate::format::VERSION;
 /// The hosts version written to other devices: the last one a build from

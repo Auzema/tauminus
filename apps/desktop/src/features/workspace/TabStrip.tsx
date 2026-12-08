@@ -36,7 +36,8 @@ import {
 import { Menu, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
-import { type Activity, mostUrgent } from "@/features/terminal/controller.ts";
+import { TAB_ACTIVITY_LABEL, useTabActivity } from "./tab-activity.ts";
+import { type Activity } from "@/features/terminal/activity.ts";
 import type { AppShell } from "@/app/shell.ts";
 
 import { Launcher } from "./Launcher.tsx";
@@ -55,16 +56,21 @@ const MARKS: Record<
   { label: string; icon: (id: string) => React.ReactNode }
 > = {
   unread: {
-    label: "New output",
+    label: TAB_ACTIVITY_LABEL.unread,
     icon: (id) => (
-      <Dot {...named(id, "New output")} weight="fill" size={8} className="text-accent" />
+      <Dot
+        {...named(id, TAB_ACTIVITY_LABEL.unread)}
+        weight="fill"
+        size={8}
+        className="text-accent"
+      />
     ),
   },
   waiting: {
-    label: "Asks for input",
+    label: TAB_ACTIVITY_LABEL.waiting,
     icon: (id) => (
       <AsksInput
-        {...named(id, "Asks for input")}
+        {...named(id, TAB_ACTIVITY_LABEL.waiting)}
         weight="fill"
         size={12}
         className="text-status-attention"
@@ -72,9 +78,14 @@ const MARKS: Record<
     ),
   },
   error: {
-    label: "Error",
+    label: TAB_ACTIVITY_LABEL.error,
     icon: (id) => (
-      <Warning {...named(id, "Error")} weight="fill" size={12} className="text-danger" />
+      <Warning
+        {...named(id, TAB_ACTIVITY_LABEL.error)}
+        weight="fill"
+        size={12}
+        className="text-danger"
+      />
     ),
   },
 };
@@ -290,9 +301,7 @@ function TabItem({
     paneIds(tab.root).some((pane) => !!workspace.terminal(pane)?.getRecording()),
   );
   const recordingId = `tab-recording-${tab.id}`;
-  const activity = useSyncExternalStore(subscribePanes, () =>
-    mostUrgent(paneIds(tab.root).map((id) => workspace.terminal(id)?.getActivity() ?? "idle")),
-  );
+  const activity = useTabActivity(shell, tab);
   const mark = selected || activity === "idle" ? undefined : MARKS[activity];
   const markId = `tab-mark-${tab.id}`;
   // Marked when any of its panes is on a production host, not just the focused one.

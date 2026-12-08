@@ -240,6 +240,9 @@ pub struct Clash {
     pub kept: Value,
     pub lost: Value,
     pub loser: String,
+    /// Pins an actionable choice to the winning cell. Older peers only report the clash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<Stamp>,
 }
 
 /// The field a delete clashes on.
@@ -391,6 +394,7 @@ pub fn clashes(
         kept: Value::from("deleted"),
         lost: Value::from("edited"),
         loser: loser.to_owned(),
+        winner: None,
     };
     for (key, field) in changed {
         let since = base.records.get(key);
@@ -442,6 +446,7 @@ pub fn clashes(
         found.push(Clash {
             record: key.clone(),
             field: field.clone(),
+            winner: Some(kept.at),
             kept: kept.value,
             lost,
             loser,

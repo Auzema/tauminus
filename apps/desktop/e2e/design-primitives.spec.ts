@@ -67,6 +67,45 @@ test("under prefers-reduced-motion the spinner stops, a static mark shows and th
   await expect(pill).toContainText("Saving");
 });
 
+test("the benchmark measures a turning arc on a reduced-motion desktop", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(GALLERY);
+  const saving = page.getByRole("button", { name: "Saving" });
+  await expect(saving.locator(".tm-spinner-mark")).toBeVisible();
+  const sampled = await page.evaluate(async () => {
+    const path = "/src/bench/run.ts";
+    const bench: unknown = await import(path);
+    if (
+      !bench ||
+      typeof bench !== "object" ||
+      !("withAnimatedSpinner" in bench) ||
+      typeof bench.withAnimatedSpinner !== "function"
+    )
+      throw new Error("Missing benchmark workload");
+    const withAnimatedSpinner: (
+      inspector: Element,
+      workload: () => Promise<void>,
+    ) => Promise<void> = bench.withAnimatedSpinner.bind(bench);
+    let turning = false;
+    const inspector = document.createElement("section");
+    document.body.append(inspector);
+    try {
+      await withAnimatedSpinner(inspector, async () => {
+        const arc = inspector.querySelector(".tm-spinner-arc")!;
+        const initial = getComputedStyle(arc).transform;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        turning =
+          getComputedStyle(arc).transform !== initial && arc.getBoundingClientRect().width > 0;
+      });
+      return { turning, requested: matchMedia("(prefers-reduced-motion: reduce)").matches };
+    } finally {
+      inspector.remove();
+    }
+  });
+  expect(sampled).toEqual({ turning: true, requested: true });
+  await expect(saving.locator(".tm-spinner-arc")).toBeHidden();
+});
+
 test("data-motion=reduced does the same without the media query", async ({ page }) => {
   await page.goto(GALLERY);
   await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));

@@ -13,6 +13,8 @@ Writes summary.json and summary.md next to them and prints the Markdown.
 
 import csv
 import json
+import math
+import platform
 import sys
 from pathlib import Path
 
@@ -25,10 +27,25 @@ def ms(value):
     return "n/a" if value is None else round(value)
 
 
-def main(directory):
+BLANK = "blank page for 10 s"
+IDLE = "full shell idle for 10 s"
+TEXT = "text 500 MiB in one pane"
+SPINNER = "text 500 MiB with busy spinner"
+ROUNDS = [f"yes for 60 s in three panes, round {i}" for i in (1, 2, 3)]
+SCENARIOS = [BLANK, IDLE, TEXT, SPINNER, *ROUNDS]
+
+
+def main(directory, system=None):
     out = Path(directory)
     report = json.loads((out / "report.json").read_text())
+    if "error" in report:
+        failure = f"Benchmark stopped: {report['error']}"
+        (out / "summary.json").write_text(json.dumps({"failures": [failure]}), encoding="utf-8")
+        (out / "summary.md").write_text(failure + "\n", encoding="utf-8")
+        print(failure)
+        return 1
     launched = int((out / "launched_ms").read_text().strip())
+    system = system or platform.system()
     samples = []
     with open(out / "samples.csv", newline="") as file:
         for row in csv.reader(file):
@@ -49,11 +66,22 @@ def main(directory):
         "userAgent": report["userAgent"],
         "coldStartMs": round(report["firstOutputAt"] - launched),
         "grid": report["grid"],
+        "platform": system,
+        "spinnerMode": report.get("spinnerMode"),
+        "reducedMotionRequested": report.get("reducedMotionRequested"),
         "scenarios": [],
+        "failures": [],
     }
     idle = last_before(report["idleUntil"])
     if idle:
         summary["idle"] = {"appMiB": mib(idle[1]), "webMiB": mib(idle[2]), "totalMiB": mib(total(idle))}
+    failures = summary["failures"]
+    if "spinnerMode" in report and report["spinnerMode"] != "animated":
+        failures.append(f"{SPINNER}: measured {report['spinnerMode']}, requires an animated spinner")
+    names = [s["name"] for s in report["scenarios"]]
+    if names != SCENARIOS:
+        failures.append(f"Scenario order or coverage: expected {SCENARIOS}, measured {names}")
+    previous_round = None
     for scenario in report["scenarios"]:
         before = last_before(scenario["startedAt"])
         during = between(scenario["startedAt"], scenario["endedAt"])
@@ -78,6 +106,32 @@ def main(directory):
         if settle:
             # How far the webview's memory moved once the run was over.
             entry["webSettleBandMiB"] = mib(max(s[2] for s in settle) - min(s[2] for s in settle))
+        name = scenario["name"]
+        if not scenario["completed"]:
+            failures.append(f"{name}: workload did not complete")
+        dropped = scenario["droppedShare"]
+        if scenario["frames"] <= 0 or not math.isfinite(dropped) or not 0 <= dropped < 0.05:
+            failures.append(f"{name}: {dropped * 100:.4f}% dropped over {scenario['frames']} frames, budget <5%")
+        if name == IDLE and system in ("Linux", "Windows") and dropped != 0:
+            failures.append(f"{name}: {dropped * 100:.4f}% dropped, idle budget 0% on {system}")
+        if name not in (BLANK, IDLE):
+            p99 = scenario["latencyMs"].get("p99")
+            if not scenario["latencyMs"]["n"] or p99 is None or not math.isfinite(p99) or not 0 <= p99 < 50:
+                failures.append(f"{name}: input latency p99 {p99} ms, budget <50 ms")
+        if name in ROUNDS:
+            # A post-round sample must land in this round's own settling period.
+            # Compare the two measured working sets before rounding for the table.
+            if not settle or settle[-1][2] <= 0:
+                failures.append(f"{name}: missing post-round webview RSS")
+                previous_round = None
+            else:
+                current = settle[-1][2]
+                if previous_round is not None:
+                    delta = (current - previous_round) / 1024
+                    entry["webDeltaMiB"] = round(delta, 2)
+                    if abs(delta) > 50:
+                        failures.append(f"{name}: webview RSS changed by {delta:+.4f} MiB from the prior round, budget <=50 MiB")
+                previous_round = current
         summary["scenarios"].append(entry)
     if report.get("textSeconds") is not None:
         summary["textMiBPerSecond"] = round(500 / report["textSeconds"], 1)
@@ -103,15 +157,25 @@ def main(directory):
         latency = entry["latencyMs"]
         web = entry.get("webMiB")
         memory = f"{web['before']} / {web['peak']} / {web['after']} MiB" if web else "n/a"
+        name = entry["name"]
+        if name == SPINNER:
+            mode = summary["spinnerMode"] or "presentation unrecorded"
+            requested = summary["reducedMotionRequested"]
+            if requested is not None:
+                mode += ", reduced motion requested" if requested else ", reduced motion not requested"
+            name = f"{name} ({mode})"
         lines.append(
-            f"| {entry['name']} | {'yes' if entry['completed'] else 'no'} | {entry['seconds']} s | {entry['fps']} "
+            f"| {name} | {'yes' if entry['completed'] else 'no'} | {entry['seconds']} s | {entry['fps']} "
             f"| {entry['droppedPercent']}% | {ms(latency['p50'])} / {ms(latency['p95'])} / {ms(latency.get('p99'))} / {ms(latency['max'])} ms (n={latency['n']}) "
             f"| {memory} | {entry.get('webSettleBandMiB', 'n/a')} MiB |"
         )
+    if failures:
+        lines += ["", "### Missed budgets", "", *[f"- {failure}" for failure in failures]]
     text = "\n".join(lines) + "\n"
     (out / "summary.md").write_text(text)
     print(text)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    sys.exit(main(sys.argv[1]))

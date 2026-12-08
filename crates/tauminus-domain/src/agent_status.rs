@@ -620,6 +620,14 @@ impl AgentState {
         self.prompt_revision
     }
 
+    /// A newer request has different display text although its source and kind
+    /// stayed the same. A confirmation for the old question no longer applies.
+    #[must_use]
+    pub const fn question_changed(mut self) -> Self {
+        self.prompt_revision = self.prompt_revision.wrapping_add(1);
+        self
+    }
+
     /// When a report last changed or repeated the current status.
     pub const fn confirmed_at(&self) -> HostTime {
         self.confirmed_at

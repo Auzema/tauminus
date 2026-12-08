@@ -29,7 +29,7 @@ use crate::ipc::{CommandError, ErrorCode};
 impl From<SyncError> for CommandError {
     fn from(error: SyncError) -> Self {
         let code = match &error {
-            SyncError::Target(_) => ErrorCode::ConnectFailed,
+            SyncError::Target(_) | SyncError::Offline(_) => ErrorCode::ConnectFailed,
             SyncError::Sealed(_) => ErrorCode::WrongPassword,
             SyncError::Newer(_) => ErrorCode::Unsupported,
             SyncError::Invalid(_) => ErrorCode::StoreFailed,
@@ -494,9 +494,62 @@ impl From<Report> for ReportView {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncPreferencesView {
+    hosts: bool,
+    snippets: bool,
+    projects: bool,
+    settings: bool,
+    credentials: bool,
+    automatic: bool,
+}
+
+impl From<tauminus_app::ports::SyncPreferences> for SyncPreferencesView {
+    fn from(p: tauminus_app::ports::SyncPreferences) -> Self {
+        Self {
+            hosts: p.hosts,
+            snippets: p.snippets,
+            projects: p.projects,
+            settings: p.settings,
+            credentials: p.credentials,
+            automatic: p.automatic,
+        }
+    }
+}
+
+impl From<SyncPreferencesView> for tauminus_app::ports::SyncPreferences {
+    fn from(p: SyncPreferencesView) -> Self {
+        Self {
+            hosts: p.hosts,
+            snippets: p.snippets,
+            projects: p.projects,
+            settings: p.settings,
+            credentials: p.credentials,
+            automatic: p.automatic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncChoiceView {
+    id: String,
+    record: String,
+    field: String,
+    local: String,
+    remote: String,
+    device: String,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncStatusView {
+    preferences: SyncPreferencesView,
+    conflicts: Vec<SyncChoiceView>,
+    last_success: Option<f64>,
+    device: Option<String>,
+    offline: bool,
     pub(crate) setup: SetupSpec,
     pub(crate) running: bool,
     pub(crate) last: Option<ReportView>,
@@ -505,6 +558,27 @@ pub(crate) struct SyncStatusView {
 impl From<Status> for SyncStatusView {
     fn from(status: Status) -> Self {
         Self {
+            preferences: status.preferences.into(),
+            conflicts: status
+                .history
+                .conflicts
+                .into_iter()
+                .map(|c| SyncChoiceView {
+                    id: c.id,
+                    record: c.record,
+                    field: c.field,
+                    local: c.local,
+                    remote: c.remote,
+                    device: c.device,
+                })
+                .collect(),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "wall-clock milliseconds fit exactly until year 287396"
+            )]
+            last_success: status.history.last_success.map(|ms| ms as f64),
+            device: status.history.device,
+            offline: status.offline,
             setup: match status.setup {
                 Setup::Locked => SetupSpec::Locked,
                 Setup::Off => SetupSpec::Off,
@@ -687,6 +761,30 @@ pub(crate) async fn sync_status(
     sync: State<'_, SyncState>,
 ) -> Result<SyncStatusView, CommandError> {
     Ok(sync.service()?.status().await.into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn sync_preferences(
+    sync: State<'_, SyncState>,
+    preferences: SyncPreferencesView,
+) -> Result<SyncStatusView, CommandError> {
+    let service = sync.service()?;
+    service.preferences(preferences.into()).await?;
+    sync.kick.notify_one();
+    Ok(service.status().await.into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn sync_resolve(
+    sync: State<'_, SyncState>,
+    id: String,
+    use_remote: bool,
+) -> Result<SyncStatusView, CommandError> {
+    let service = sync.service()?;
+    service.resolve(id, use_remote).await?;
+    Ok(service.status().await.into())
 }
 
 /// Where each scheduled run's status goes; called once.

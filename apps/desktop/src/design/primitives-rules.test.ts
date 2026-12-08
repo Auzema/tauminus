@@ -160,10 +160,10 @@ describe("motion", () => {
     expect(size(".tm-spinner svg", "width")).toEqual(["16px"]);
     const css = read(join(design, "primitives.css"));
     expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\) \{\s*\.tm-spinner \.tm-spinner-arc \{\s*display: none;\s*animation: none;/u,
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.tm-spinner \.tm-spinner-arc \{\s*display: none;\s*animation-name: none;/u,
     );
     expect(css).toMatch(
-      /:root\[data-motion="reduced"\] \.tm-spinner \.tm-spinner-arc \{\s*display: none;\s*animation: none;/u,
+      /:root\[data-motion="reduced"\] \.tm-spinner \.tm-spinner-arc \{\s*display: none;\s*animation-name: none;/u,
     );
     // Never positioned over its surroundings.
     expect(

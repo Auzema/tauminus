@@ -22,11 +22,16 @@ impl SyncService {
     /// at once, as after setup. `report` hears each run's status. A sync
     /// already running is not run again. The vault locking drops the
     /// target kept open.
-    pub async fn keep_in_sync(self: Arc<Self>, kick: Arc<Notify>, report: impl Fn(Status) + Send) {
+    pub async fn keep_in_sync(
+        self: Arc<Self>,
+        kick: Arc<Notify>,
+        report: impl Fn(Status) + Send + Sync,
+    ) {
         let mut open = self.vault.watch().await;
         let mut hosts = self.hosts.changes();
         let mut snippets = self.snippets.changes();
         let mut projects = self.projects.as_ref().ok().map(|book| book.changes());
+        let mut settings = self.settings_changes();
         let mut every = tokio::time::interval_at(Instant::now() + EVERY, EVERY);
         every.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut due: Option<Instant> = None;
@@ -77,6 +82,18 @@ impl SyncService {
                     continue;
                 }
                 changed = async {
+                    match &mut settings {
+                        Some(revision) => revision.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if changed.is_err() { return; }
+                    if self.revisions() != *self.settled.lock().unwrap_or_else(PoisonError::into_inner) {
+                        due = Some(Instant::now() + SETTLE);
+                    }
+                    continue;
+                }
+                changed = async {
                     match &mut projects {
                         Some(revision) => revision.changed().await,
                         None => std::future::pending().await,
@@ -92,7 +109,15 @@ impl SyncService {
                 }
             }
             due = None;
-            let result = self.run().await;
+            if !self
+                .vault
+                .sync_preferences()
+                .await
+                .is_ok_and(|prefs| prefs.automatic)
+            {
+                continue;
+            }
+            let result = self.run_notifying(Some(&report)).await;
             // Nothing to do, or nothing new to tell.
             if matches!(
                 result,

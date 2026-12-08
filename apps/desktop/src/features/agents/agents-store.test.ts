@@ -53,6 +53,8 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     projectId: null,
     activity: "working",
     inputKind: null,
+    question: null,
+    askedMs: null,
     result: null,
     source: "hook",
     stale: false,
@@ -60,6 +62,7 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     confirmedMs: 1,
     attached: false,
     unseen: false,
+    resultSerial: "0",
     cancelReport: 0,
     conversation: null,
     tracked: "hook",
@@ -176,7 +179,7 @@ describe("AgentsStore", () => {
       client.publishHeldPermission(key);
       vi.advanceTimersByTime(1_000);
       expect(reason).toHaveBeenCalledExactlyOnceWith(
-        "No confirmation from the agent within 10 seconds",
+        "Cancel not confirmed: no response from the agent within 10 seconds",
       );
       expect(store.getSnapshot().needsInput).toBe(1);
     } finally {
@@ -338,6 +341,8 @@ describe("AgentsStore", () => {
       projectId: null,
       activity: "working",
       inputKind: null,
+      question: null,
+      askedMs: null,
       result: null,
       source: null,
       stale: false,
@@ -345,6 +350,7 @@ describe("AgentsStore", () => {
       confirmedMs: 1,
       attached: false,
       unseen: false,
+      resultSerial: "0",
       cancelReport: 0,
       conversation: null,
       tracked: "hook",

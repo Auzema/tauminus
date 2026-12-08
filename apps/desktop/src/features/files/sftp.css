@@ -67,6 +67,39 @@
   content: "›";
   margin-right: 0.35rem;
 }
+.transfer-queue {
+  border-top: 1px solid var(--tm-line);
+  padding: 0.4rem 0.65rem;
+  font-size: 0.8rem;
+}
+.transfer-summary,
+.transfer-queue li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.transfer-summary {
+  width: 100%;
+  text-align: left;
+}
+.transfer-queue ul {
+  max-height: 11rem;
+  overflow: auto;
+}
+.transfer-queue li {
+  padding: 0.3rem 0;
+}
+.transfer-route {
+  overflow-wrap: anywhere;
+}
+.transfer-queue progress {
+  width: 5rem;
+  height: 0.4rem;
+}
+.transfer-failed {
+  color: var(--tm-danger);
+}
 .sftp-pane p[role="alert"] {
   color: var(--tm-danger);
 }

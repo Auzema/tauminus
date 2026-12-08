@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { type Activity, ACTIVITY_RANK } from "./activity.ts";
 import type { ConversationSpec } from "@/ipc/workspaces.ts";
 import { MAX_PATH_BYTES } from "@/ipc/projects.ts";
 import { FitAddon } from "@xterm/addon-fit";
@@ -171,24 +172,6 @@ const MARK_WAIT_MS = 2000;
  */
 const CHECK_RETRY_MS = 1500;
 const CHECK_MAX_MS = 12_000;
-/**
- * What happened in a pane while no one looked at it, most urgent last:
- * output arrived, the shell asked for input (a new prompt or a bell), or
- * a command or the session failed.
- */
-export type Activity = "idle" | "unread" | "waiting" | "error";
-
-const ACTIVITY_RANK: Record<Activity, number> = { idle: 0, unread: 1, waiting: 2, error: 3 };
-
-/** The most urgent of `activities`. */
-export function mostUrgent(activities: Iterable<Activity>): Activity {
-  let most: Activity = "idle";
-  for (const activity of activities) {
-    if (ACTIVITY_RANK[activity] > ACTIVITY_RANK[most]) most = activity;
-  }
-  return most;
-}
-
 export type TerminalStatus =
   | { kind: "starting" }
   | { kind: "running" }
@@ -965,6 +948,11 @@ export class TerminalController {
     if (!watched) this.#clearGhost();
     if (watched) this.#activity = "idle";
     this.#notify();
+  }
+
+  /** A status report from the agent can arrive independently of terminal output. */
+  markAgentActivity(activity: "waiting" | "error"): void {
+    this.#mark(activity);
   }
 
   /** Raises the activity while off screen; O(1) per call, notifies on change only. */

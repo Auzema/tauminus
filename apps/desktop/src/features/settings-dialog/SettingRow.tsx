@@ -143,7 +143,7 @@ export function SettingRow({
         <p className="tm-set-desc">{entry.description}</p>
         <p id={noteId} className="tm-set-meta">
           <span>{sourceNote(view, host?.name)}</span>
-          <span>{view.device ? "This device only" : "Synced"}</span>
+          <span>{view.device || view.localOnly ? "This device only" : "Syncs"}</span>
           <span>{EFFECT[view.apply]}</span>
           {pending !== undefined ? <span className="tm-set-pending">Not applied yet</span> : null}
           {missing ? (

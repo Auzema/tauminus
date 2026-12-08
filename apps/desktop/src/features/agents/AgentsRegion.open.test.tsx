@@ -15,6 +15,9 @@ import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
 import { Root } from "@/app/Root.tsx";
+import { fakeFiles } from "@/ipc/fake-files.ts";
+import { type FilesClient } from "@/ipc/files.ts";
+import { hostKey, projectKey } from "@/features/hosts/tree-state.ts";
 import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -65,6 +68,7 @@ class DrivenLinks implements HostLinkClient {
 }
 
 interface SetupOptions {
+  readonly files?: FilesClient;
   readonly links?: HostLinkClient;
   readonly agents?: FakeAgents;
   readonly inventory?: SessionInventoryClient;
@@ -94,6 +98,7 @@ async function setup(options: SetupOptions = {}) {
     storage: localStorage,
     root: document.documentElement,
     clipboard: undefined,
+    ...(options.files ? { files: options.files } : {}),
     ...(options.links ? { hostLinks: options.links } : {}),
   });
   shells.push(app);
@@ -105,9 +110,9 @@ async function setup(options: SetupOptions = {}) {
   return { app, agents, inventory, host, projects };
 }
 
-async function show(app: AppShell) {
+async function show(app: AppShell, width = 1400) {
   return render(
-    <div style={{ width: 1400, height: 700 }}>
+    <div style={{ width, height: 700 }}>
       <Root shell={app} />
     </div>,
   );
@@ -256,6 +261,352 @@ function deferredInventory() {
   };
   return { client, scans: inner.scans, release };
 }
+
+describe("Needs input", () => {
+  it.each(["pending", "rejected"] as const)(
+    "keeps the count unknown while the initial list is %s",
+    async (state) => {
+      const agents = new FakeAgents();
+      const original = agents.list.bind(agents);
+      let deliver!: () => void;
+      let fail!: () => void;
+      vi.spyOn(agents, "list").mockImplementation(
+        (onEvent) =>
+          new Promise((resolve, reject) => {
+            deliver = () => resolve(original(onEvent));
+            fail = () => reject(new Error("Agent list unavailable"));
+          }),
+      );
+      const { app } = await setup({ agents });
+      await show(app);
+      if (state === "rejected") fail();
+      const label = state === "pending" ? "Checking for input…" : "Input status unavailable";
+      const trigger = page.getByRole("button", { name: label });
+      await expect.element(trigger).toBeVisible();
+      await trigger.click();
+      const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
+      await expect
+        .element(dialog.getByRole("heading", { name: "Needs input", exact: true }))
+        .toBeVisible();
+      await expect
+        .element(
+          dialog.getByText(
+            state === "pending" ? "Loading agent sessions…" : /Agent list unavailable/,
+          ),
+        )
+        .toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      app.setPaletteOpen(true);
+      await page.getByRole("combobox").fill("Needs input");
+      await expect.element(page.getByRole("option", { name: new RegExp(label) })).toBeVisible();
+      if (state === "pending") deliver();
+      await expect
+        .element(
+          page.getByRole("option", {
+            name: state === "pending" ? /Nothing needs input/ : /Input status unavailable/,
+          }),
+        )
+        .toBeVisible();
+    },
+  );
+
+  it("returns Escape to the trigger after the focused request disappears", async () => {
+    const { app, agents } = await setup();
+    const key = await agents.start(startRequest);
+    const other = await agents.start({ ...startRequest, cli: "codex" });
+    agents.report(key, { activity: "needsInput", inputKind: "permission", changedMs: 100 });
+    agents.report(other, { activity: "needsInput", inputKind: "question", changedMs: 200 });
+    await show(app);
+    const trigger = page.getByRole("button", { name: "2 need input", exact: true });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
+    await expect.element(dialog.getByRole("button", { name: /permission/ })).toHaveFocus();
+    agents.report(key, { activity: "idle", inputKind: null });
+    await expect.element(dialog.getByRole("button", { name: /Codex/ })).toHaveFocus();
+    agents.report(other, { activity: "idle", inputKind: null });
+    await expect.element(dialog).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Nothing needs input", exact: true }))
+      .toHaveFocus();
+  });
+
+  it("opens running agent and marked tab events and reveals a lost host without reconnecting", async () => {
+    const { app, agents, host, key, links } = await hostRow();
+    await app.inventory!.scan(host.id);
+    agents.report(key, { activity: "working" });
+    await show(app);
+    const trigger = page.getByRole("button", { name: "Nothing needs input", exact: true });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
+    await dialog
+      .getByRole("region", { name: "Running sessions" })
+      .getByRole("button", { name: /work/ })
+      .click();
+    await allRunning(app, 1);
+    const running = app.workspace.activeTab!;
+    expect(app.runtimeTabs.openTab(host.id, key)?.id).toBe(running.id);
+    app.workspace.newTab(HOME_TERMINAL);
+    const terminalTab = app.workspace.activeTab!;
+    app.workspace.renameTab(terminalTab.id, "Build log");
+    const terminal = app.workspace.terminal(terminalTab.focused)!;
+    await allRunning(app, 1);
+    app.showTab(running.id);
+    app.setSidebarForm("rail");
+    await expect.element(page.getByRole("tree")).not.toBeInTheDocument();
+    await trigger.click();
+    terminal.type("echo done\r");
+    const marked = dialog.getByRole("region", { name: "Tab activity" });
+    await expect
+      .element(marked.getByRole("button", { name: /Build log.*New output/ }))
+      .toBeVisible();
+    terminal.type("fail build\r");
+    await marked.getByRole("button", { name: /Build log.*Error/ }).click();
+    expect(app.workspace.activeTab?.id).toBe(terminalTab.id);
+    await expect.poll(terminal.getActivity).toBe("idle");
+    await expect
+      .poll(() => document.querySelector(`[role="treeitem"][data-key="t:${terminalTab.id}"]`))
+      .toBeVisible();
+    const reconnect = vi.spyOn(links, "reconnect");
+    links.emit(reconnectingLink(1, null));
+    app.setSidebarForm("rail");
+    app.tree.collapseAll();
+    expect(app.commands.run("app.startScreen")).toEqual({ status: "ran" });
+    expect(app.start.getSnapshot().open).toBe(true);
+    await trigger.click();
+    await dialog
+      .getByRole("region", { name: "Lost connections" })
+      .getByRole("button", { name: /dev/ })
+      .click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(
+        page
+          .getByRole("treeitem")
+          .filter({ has: page.getByRole("button", { name: "Add project on dev" }) })
+          .first(),
+      )
+      .toHaveFocus();
+    expect(app.tree.isOpen(hostKey(host.id))).toBe(true);
+    expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  it("shares its count with the Agents region, rail and palette, and sorts questions by their time", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    const a = await agents.start(startRequest);
+    const b = await agents.start({ ...startRequest, cli: "codex" });
+    const c = await agents.start({ ...startRequest, cli: "opencode" });
+    agents.report(a, { activity: "needsInput", changedMs: null });
+    agents.report(b, { activity: "needsInput", inputKind: "permission", changedMs: 200 });
+    agents.report(c, {
+      activity: "needsInput",
+      inputKind: "question",
+      question: "Which branch?",
+      askedMs: 100,
+      changedMs: 300,
+    });
+    const failed = await agents.start({ ...startRequest, cli: "custom" });
+    agents.report(failed, { activity: "idle", result: "failed" });
+    await show(app);
+    await expect
+      .element(region().getByRole("heading", { name: "Agents 3 need input" }))
+      .toBeVisible();
+    await expect
+      .element(region().getByRole("heading", { name: "Need attention (4)" }))
+      .toBeVisible();
+    await expect
+      .poll(() =>
+        region()
+          .getByRole("img", { name: /^Needs input/ })
+          .elements(),
+      )
+      .toHaveLength(3);
+    const trigger = page.getByRole("button", { name: "3 need input", exact: true });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
+    const rows = dialog.getByRole("button");
+    expect(rows.elements().map((row) => row.textContent?.split(" · ")[0])).toEqual([
+      "Which branch?",
+      "Codex",
+      "Claude Code",
+    ]);
+    expect(rows.elements()[0]).toBe(document.activeElement);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(rows.elements()[1]).toBe(document.activeElement);
+    links.emit(reconnectingLink(1, null));
+    await expect
+      .element(
+        dialog
+          .getByRole("region", { name: "Lost connections" })
+          .getByText(host.label, { exact: false }),
+      )
+      .toBeVisible();
+    await expect.element(trigger).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger.element());
+    app.setSidebarForm("rail");
+    await expect.element(page.getByRole("button", { name: "Agents, 3 need input" })).toBeVisible();
+    app.setPaletteOpen(true);
+    await page.getByRole("combobox").fill("Needs input");
+    const command = page.getByRole("option", { name: /Needs input 3 need input/i });
+    await expect.element(command).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(dialog).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger.element());
+  });
+
+  it("shows a failed transfer and a lost host with nothing waiting for input", async () => {
+    const files = fakeFiles({ failAlways: ["app.log"], tickMs: 5, steps: 2 });
+    const links = new DrivenLinks();
+    const { app, host } = await setup({ links, files });
+    links.emit(reconnectingLink(1, null));
+    const session = await files.open(host.id, async () => ({ kind: "cancel" }));
+    await files.download(session.id, "/home/ops/app.log", "/home/me", true);
+    await show(app);
+    const trigger = page.getByRole("button", { name: "Nothing needs input" });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
+    const failed = dialog
+      .getByRole("region", { name: "Failed transfers" })
+      .getByRole("button", { name: /app\.log/ });
+    await expect.element(failed).toBeVisible();
+    await expect.element(dialog.getByRole("region", { name: "Lost connections" })).toBeVisible();
+    await expect.element(trigger).toBeVisible();
+    await userEvent.keyboard("{End}");
+    await expect.element(failed).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    const queue = page.getByRole("region", { name: "Transfer queue" });
+    await expect
+      .element(queue.getByRole("button", { name: /^Transfers/ }))
+      .toHaveAttribute("aria-expanded", "true");
+    await expect.element(queue.getByText("app.log", { exact: true })).toBeVisible();
+    await expect.element(queue.getByRole("button", { name: "Retry app.log" })).toBeVisible();
+  });
+
+  it("marks an offscreen agent pane for fresh input and failure, and clears its mark when shown", async () => {
+    const { app, agents, host, key, agentWindow } = await agentWithShells(2);
+    await show(app);
+    await rowButton(/^work/).click();
+    await allRunning(app, 2);
+    const tab = app.workspace.activeTab!;
+    const pane = paneOfWindow(app, agentWindow)!;
+    const terminal = app.workspace.terminal(pane)!;
+    expect(app.connectHost(host).ok).toBe(true);
+    const other = app.workspace.activeTab!;
+    agents.report(key, { activity: "needsInput", inputKind: "question" });
+    await expect.poll(terminal.getActivity).toBe("waiting");
+    await expect.element(page.getByRole("img", { name: "Asks for input" })).toBeVisible();
+    app.showTab(tab.id);
+    await expect.poll(terminal.getActivity).toBe("idle");
+    app.showTab(other.id);
+    agents.report(key, { activity: "needsInput", inputKind: "question" });
+    expect(terminal.getActivity()).toBe("idle");
+    agents.report(key, { activity: "idle", result: "failed" });
+    await expect.element(page.getByRole("img", { name: "Error", exact: true })).toBeVisible();
+    app.showTab(tab.id);
+    await expect.poll(terminal.getActivity).toBe("idle");
+    app.showTab(other.id);
+    agents.report(key, { activity: "working" });
+    expect(agents.rows().find((row) => row.key.runtimeId === key.runtimeId)?.result).toBe("failed");
+    expect(terminal.getActivity()).toBe("idle");
+    agents.report(key, { activity: "idle", result: "failed" });
+    await expect.element(page.getByRole("img", { name: "Error", exact: true })).toBeVisible();
+    app.showTab(tab.id);
+    await expect.poll(terminal.getActivity).toBe("idle");
+  });
+
+  it("marks an offscreen session tab while the agent's tmux window is outside the pane tree", async () => {
+    const { app, agents, host, key, agentWindow } = await agentWithShells(5);
+    await show(app);
+    await rowButton(/^work/).click();
+    await allRunning(app, 1);
+    const tab = app.workspace.activeTab!;
+    await app.runtimeTabs.switchWindow(tab.id, 0);
+    await waitFor(() => expect(paneOfWindow(app, 0)).toBeDefined());
+    expect(paneOfWindow(app, agentWindow)).toBeUndefined();
+    const shell = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    expect(app.connectHost(host).ok).toBe(true);
+    agents.report(key, { activity: "needsInput", inputKind: "permission", source: "hook" });
+    const mark = page.getByRole("img", { name: "Asks for input" });
+    await expect.element(mark).toBeVisible();
+    expect(shell.getActivity()).not.toBe("waiting");
+    app.showTab(tab.id);
+    await expect.element(mark).not.toBeInTheDocument();
+    expect(paneOfWindow(app, 0)).toBeDefined();
+  });
+
+  it.each(["tree", "rail", "closed sheet"] as const)(
+    "Enter attaches the selected agent and reveals its tab from the %s",
+    async (from) => {
+      const links = new DrivenLinks();
+      const { app, agents, host, projects } = await setup({ links });
+      projects.setFolder({ host: host.id, path: "/srv/ops" });
+      const { added } = await app.projects.add({ host: host.id, path: "/srv/ops", name: "Ops" });
+      links.emit(connectedLink());
+      const key = {
+        hostId: host.id,
+        instance: fakeRuntimeControls.instance(host.id),
+        runtimeId: "$7",
+      };
+      fakeRuntimeControls.setSessions(host.id, [
+        {
+          id: key.runtimeId,
+          name: "work",
+          witness: 30,
+          windows: [
+            { index: 0, name: "shell", panes: 1 },
+            { index: 1, name: "agent", panes: 1, pane: AGENT_PANE },
+          ],
+        },
+      ]);
+      await app.inventory!.scan(host.id);
+      await app.inventory!.setMapping(host.id, key, added.id);
+      agents.restore(key, "codex", AGENT_PANE);
+      agents.report(key, { activity: "needsInput", inputKind: "permission" });
+      app.setSidebarForm(from === "rail" ? "rail" : "tree");
+      await show(app, from === "closed sheet" ? 540 : 1400);
+      await expect.poll(() => page.getByRole("tree").elements().length > 0).toBe(from === "tree");
+      app.tree.collapseAll();
+      const revealed: string[] = [];
+      const off = app.tree.onReveal((id) => revealed.push(id));
+      await page.getByRole("button", { name: "1 need input", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
+      const row = dialog.getByRole("button", { name: /Codex.*Ops on dev/ });
+      await expect.element(row).toBeVisible();
+      expect(document.activeElement).toBe(row.element());
+      await userEvent.keyboard("{Enter}");
+      await expect.element(dialog).not.toBeInTheDocument();
+      await allRunning(app, 2);
+      await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, 1)));
+      const tab = app.workspace.activeTab!;
+      expect(tab.project).toBe(added.id);
+      expect(app.tabPlace(tab).host).toBe(host.id);
+      expect(app.tree.isOpen(hostKey(host.id))).toBe(true);
+      expect(app.tree.isOpen(projectKey(added.id))).toBe(true);
+      expect(revealed).toEqual([tab.id]);
+      await expect
+        .poll(() => document.querySelector(`[role="treeitem"][data-key="t:${tab.id}"]`))
+        .toBeVisible();
+      // Start covers an already active destination, so selecting the tab again cannot dismiss it.
+      expect(app.commands.run("app.startScreen")).toEqual({ status: "ran" });
+      await expect.element(page.getByRole("tree")).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "1 need input", exact: true }).click();
+      await expect.element(row).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(app.workspace.activeTab?.id).toBe(tab.id);
+      await expect
+        .poll(() => document.querySelector(`[role="treeitem"][data-key="t:${tab.id}"]`))
+        .toBeVisible();
+      off();
+    },
+  );
+});
 
 describe("opening an Agents row", () => {
   it("labels and attaches a rediscovered agent under its inventory project", async () => {
@@ -806,7 +1157,7 @@ describe("the seen watcher", () => {
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
     // A second result arrives while the first seen is pending: it is skipped.
-    agents.now = 1_700_000_000_100;
+    agents.report(key, { activity: "working" });
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     await settle();
     expect(seen).toHaveBeenCalledTimes(1);

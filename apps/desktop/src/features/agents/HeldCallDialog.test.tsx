@@ -83,6 +83,32 @@ async function setup(prod: boolean, rail = false) {
 }
 const dialog = () => page.getByRole("dialog", { name: "Review held tool call" });
 
+it("opens a held permission from the status bar without showing the previous question or revealing an unrelated tab", async () => {
+  const { hold, agents, key, guard } = await setup(false, true);
+  agents.report(key, {
+    activity: "needsInput",
+    inputKind: "question",
+    question: "Choose folder?",
+    askedMs: 100,
+  });
+  hold("pwd");
+  const trigger = page.getByRole("button", { name: "1 need input", exact: true });
+  await trigger.click();
+  const attention = page.getByRole("dialog", { name: "Needs input", exact: true });
+  await expect.element(attention.getByText(/Choose folder/)).not.toBeInTheDocument();
+  expect(app.agentSessions!.getSnapshot().rows[0]).toMatchObject({
+    askedMs: null,
+    changedMs: null,
+  });
+  await attention.getByRole("button", { name: /Codex.*permission/i }).click();
+  await expect.element(dialog().getByText("pwd", { exact: true })).toBeVisible();
+  expect(app.getState().sidebar.form).toBe("rail");
+  expect(guard.answers).toHaveLength(0);
+  await dialog().getByRole("button", { name: "Deny" }).click();
+  await trigger.click();
+  await expect.element(attention.getByRole("button", { name: /Choose folder/ })).toBeVisible();
+});
+
 it("adds one permission session, opens its exact command, and denies two calls in arrival order", async () => {
   const { guard, hold, alerts } = await setup(false);
   const a = hold("printf 'one  two'");

@@ -353,7 +353,7 @@ export const commands = {
 	 *  Streams the Agents list of every host: every row, then each change.
 	 *  A lost link marks rows stale and never removes one.
 	 */
-	agentList: (onEvent: Channel<AgentListEventView>) => typedError<null, CommandError>(__TAURI_INVOKE("agent_list", { onEvent })),
+	agentList: (onEvent: Channel<AgentListEventView_Deserialize>) => typedError<null, CommandError>(__TAURI_INVOKE("agent_list", { onEvent })),
 	/**
 	 *  Sends the agent CLI's cancel key to the session: the user asked to stop
 	 *  the turn.
@@ -420,20 +420,20 @@ export const commands = {
 	 */
 	guardApprovals: (onEvent: Channel<GuardApprovalEventView>) => typedError<null, CommandError>(__TAURI_INVOKE("guard_approvals", { onEvent })),
 	/**  The current workspace; empty when none was saved. */
-	workspaceLoad: () => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_load")),
+	workspaceLoad: () => typedError<LoadedWorkspaceView_Serialize, CommandError>(__TAURI_INVOKE("workspace_load")),
 	/**  Named snapshots, including previously imported workspaces, in saved order. */
 	workspaceNamedList: () => typedError<NamedWorkspaceView[], CommandError>(__TAURI_INVOKE("workspace_named_list")),
 	/**  Saves this layout as a new named snapshot. */
-	workspaceNamedSave: (name: string, workspace: WorkspaceSpec) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_named_save", { name, workspace })),
+	workspaceNamedSave: (name: string, workspace: WorkspaceSpec_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_named_save", { name, workspace })),
 	/**  Reads a snapshot with fresh tab IDs for the active workspace. */
-	workspaceNamedLoad: (id: string) => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_named_load", { id })),
+	workspaceNamedLoad: (id: string) => typedError<LoadedWorkspaceView_Serialize, CommandError>(__TAURI_INVOKE("workspace_named_load", { id })),
 	/**  Deletes a named snapshot by ID. */
 	workspaceNamedDelete: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_named_delete", { id })),
 	/**
 	 *  Keeps `workspace` as the current one. It is checked now and written
 	 *  within half a second; a newer save replaces one not written yet.
 	 */
-	workspaceSave: (workspace: WorkspaceSpec) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_save", { workspace })),
+	workspaceSave: (workspace: WorkspaceSpec_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_save", { workspace })),
 	/**
 	 *  Imports the old saved workspaces, `raw` being the exact text of the
 	 *  webview's old saved-workspaces key. Delete the key only when `deleteKey` is true.
@@ -816,7 +816,7 @@ export const commands = {
 	/**  Allows OSC 52 clipboard access for this session in memory only. */
 	clipboardAllowSession: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<null, CommandError>(__TAURI_INVOKE("clipboard_allow_session", { sessionId, access })),
 	/**  Persists OSC 52 clipboard access for this session's saved host in settings. */
-	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
+	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView_Serialize, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
 	vaultStatus: () => typedError<VaultStatusSpec, CommandError>(__TAURI_INVOKE("vault_status")),
 	/**  Creates the vault with a master password of at least 8 characters. */
 	vaultCreate: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_create", { password })),
@@ -882,6 +882,8 @@ export const commands = {
 	/**  Joins the sync a folder or remote holds, with its passphrase. */
 	syncJoin: (target: TargetInput, passphrase: string) => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_join", { target, passphrase })),
 	syncNow: () => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_now")),
+	syncPreferences: (preferences: SyncPreferencesView) => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_preferences", { preferences })),
+	syncResolve: (id: string, useRemote: boolean) => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_resolve", { id, useRemote })),
 	/**
 	 *  Stops syncing on this device. The target and the other devices keep
 	 *  everything.
@@ -900,7 +902,7 @@ export const commands = {
 	 *  Every setting with its value for the App scope, or for the host `host`
 	 *  names (its override, else the App value, else the default).
 	 */
-	settingsList: (host: string | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_list", { host })),
+	settingsList: (host: string | null) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_list", { host })),
 	/**
 	 *  Every override that hosts hold, in one call: what a terminal needs to
 	 *  resolve a setting for its own host (spec 22.2-R1). A host with no override
@@ -908,31 +910,31 @@ export const commands = {
 	 */
 	settingsOverrides: () => typedError<HostOverridesView[], CommandError>(__TAURI_INVOKE("settings_overrides")),
 	/**  Sets a value in the App scope. A device setting is kept on this device. */
-	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
+	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
 	/**
 	 *  Sets a value in the App scope, or removes it when `value` is absent, only
 	 *  when the App value is `expected` now: a compare-and-set, so a view that
 	 *  builds the new value from the one it read never overwrites a change saved
 	 *  in between. Answers `Stale` and saves nothing when the value differs.
 	 */
-	settingsSetIf: (id: string, expected: SettingValueSpec, value: ({ bool: boolean }) & { int?: never; text?: never } | ({ int: number }) & { bool?: never; text?: never } | ({ text: string }) & { bool?: never; int?: never } | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set_if", { id, expected, value })),
+	settingsSetIf: (id: string, expected: SettingValueSpec, value: ({ bool: boolean }) & { int?: never; text?: never } | ({ int: number }) & { bool?: never; text?: never } | ({ text: string }) & { bool?: never; int?: never } | null) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_set_if", { id, expected, value })),
 	/**
 	 *  Removes the App value of one setting, so it reads its default again.
 	 *  Host overrides stay.
 	 */
-	settingsReset: (id: string) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_reset", { id })),
+	settingsReset: (id: string) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_reset", { id })),
 	/**
 	 *  Overrides a setting for one host. Refused for a setting that is not
 	 *  overridable per host. The App value does not change.
 	 */
-	settingsOverride: (host: string, id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_override", { host, id, value })),
+	settingsOverride: (host: string, id: string, value: SettingValueSpec) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_override", { host, id, value })),
 	/**  Removes a host's override, so the host inherits the App value again. */
-	settingsClearOverride: (host: string, id: string) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_clear_override", { host, id })),
+	settingsClearOverride: (host: string, id: string) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_clear_override", { host, id })),
 	/**
 	 *  Resets one group in one scope: the App scope when `host` is absent, else
 	 *  that host's overrides. Other groups and the other scopes stay.
 	 */
-	settingsResetGroup: (host: string | null, group: string) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_reset_group", { host, group })),
+	settingsResetGroup: (host: string | null, group: string) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_reset_group", { host, group })),
 	/**
 	 *  Imports the old webview keys once. The webview deletes exactly the keys
 	 *  in `delete`, after this returns.
@@ -943,7 +945,7 @@ export const commands = {
 	 *  command answered Busy, then returns whether one is still pending and the
 	 *  settings now. The view asks again while `pending` is true.
 	 */
-	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
+	settingsSettled: () => typedError<SettledView_Serialize, CommandError>(__TAURI_INVOKE("settings_settled")),
 	/**  Resolves only effective connection metadata; never reads credentials or opens a link. */
 	inspectorContext: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_context", { projectId })),
 	/**  Lists TCP listeners owned by the current account after the user requests a scan. */
@@ -1124,10 +1126,25 @@ export type AgentKeyView = {
  *  What the list stream sends: every row first, and again after the view
  *  fell behind; then one change per update.
  */
-export type AgentListEventView = { kind: "rows"; rows: AgentRowView[] } | { kind: "row"; row: AgentRowView } | { kind: "removed"; key: AgentKeyView };
+export type AgentListEventView = AgentListEventView_Serialize | AgentListEventView_Deserialize;
+
+/**
+ *  What the list stream sends: every row first, and again after the view
+ *  fell behind; then one change per update.
+ */
+export type AgentListEventView_Deserialize = ({ kind: "rows"; rows: AgentRowView_Deserialize[] }) & { key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Deserialize }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { row?: never; rows?: never };
+
+/**
+ *  What the list stream sends: every row first, and again after the view
+ *  fell behind; then one change per update.
+ */
+export type AgentListEventView_Serialize = ({ kind: "rows"; rows: AgentRowView_Serialize[] }) & { key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Serialize }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { row?: never; rows?: never };
 
 /**  One agent session of the Agents list. */
-export type AgentRowView = {
+export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
+
+/**  One agent session of the Agents list. */
+export type AgentRowView_Deserialize = {
 	agent?: string | null,
 	guardHeld?: boolean | null,
 	key: AgentKeyView,
@@ -1136,7 +1153,61 @@ export type AgentRowView = {
 	projectId: string | null,
 	activity: ActivityView,
 	inputKind: InputKindView | null,
+	/**  Display text supplied by the current request, when available. */
+	question: string | null,
+	/**  When this question text first appeared, on the host's clock. */
+	askedMs: number | null,
 	result: TurnResultView | null,
+	/**  The exact turn-end serial, encoded as decimal for JavaScript. */
+	resultSerial: string,
+	source: EvidenceSourceView | null,
+	/**
+	 *  Evidence may have been missed: a lost link, a detach or a journal
+	 *  gap. The status may be cached.
+	 */
+	stale: boolean,
+	/**  When the status last changed, on the host's clock. */
+	changedMs: number | null,
+	/**  When the host last confirmed the status, including a repeated report. */
+	confirmedMs: number | null,
+	attached: boolean,
+	/**  A Completed or Failed result this device has not shown. */
+	unseen: boolean,
+	/**  Changes on fresh status evidence after a local cancel request. */
+	cancelReport: number,
+	/**  The agent CLI's conversation id, to resume it; never the identity. */
+	conversation: string | null,
+	/**  What reports status on the session's host. */
+	tracked: string,
+	/**
+	 *  The tmux pane the agent runs in (`%N` without the `%`), or `null` when
+	 *  it is not known: the pane a row focuses among its tab's panes.
+	 */
+	pane: number | null,
+	/**
+	 *  Stable chronological sort key, compared lexically. A tmux session number
+	 *  breaks ties only within its host and server.
+	 */
+	startOrder: string,
+};
+
+/**  One agent session of the Agents list. */
+export type AgentRowView_Serialize = {
+	agent?: string | null,
+	guardHeld?: boolean | null,
+	key: AgentKeyView,
+	/**  The agent CLI's id; `null` for a session found without a launch. */
+	cli: string | null,
+	projectId: string | null,
+	activity: ActivityView,
+	inputKind: InputKindView | null,
+	/**  Display text supplied by the current request, when available. */
+	question: string | null,
+	/**  When this question text first appeared, on the host's clock. */
+	askedMs: number | null,
+	result: TurnResultView | null,
+	/**  The exact turn-end serial, encoded as decimal for JavaScript. */
+	resultSerial: string,
 	source: EvidenceSourceView | null,
 	/**
 	 *  Evidence may have been missed: a lost link, a detach or a journal
@@ -1316,9 +1387,18 @@ export type ClashView = {
 export type ClipboardAccessSpec = "write" | "read";
 
 /**  Updated host settings after allowing clipboard access for a saved host. */
-export type ClipboardHostAllowView = {
+export type ClipboardHostAllowView = ClipboardHostAllowView_Serialize | ClipboardHostAllowView_Deserialize;
+
+/**  Updated host settings after allowing clipboard access for a saved host. */
+export type ClipboardHostAllowView_Deserialize = {
 	hostId: string,
-	settings: SettingView[],
+	settings: SettingView_Deserialize[],
+};
+
+/**  Updated host settings after allowing clipboard access for a saved host. */
+export type ClipboardHostAllowView_Serialize = {
+	hostId: string,
+	settings: SettingView_Serialize[],
 };
 
 /**  Which address a new host takes. */
@@ -1399,7 +1479,16 @@ export type ConnectionView = { kind: "connecting";
 /**  The link is up and the host's current state is being read. */
 syncing: boolean } | { kind: "connected" } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null; reason: string; class: ErrorClassView } | { kind: "needsAttention"; reason: string; retryAtMs: number | null; class: ErrorClassView } | { kind: "unreachable"; sinceMs: number | null; reason: string; class: ErrorClassView } | { kind: "disabled" };
 
-export type ConversationSpec = {
+export type ConversationSpec = ConversationSpec_Serialize | ConversationSpec_Deserialize;
+
+export type ConversationSpec_Deserialize = {
+	cli: string,
+	id: string,
+	/**  Null explicitly identifies This computer. */
+	hostId: string | null,
+};
+
+export type ConversationSpec_Serialize = {
 	cli: string,
 	id: string,
 	/**  Null explicitly identifies This computer. */
@@ -2693,8 +2782,28 @@ export type Listing = {
 	entries: EntryView[],
 };
 
-export type LoadedWorkspaceView = {
-	workspace: WorkspaceSpec,
+export type LoadedWorkspaceView = LoadedWorkspaceView_Serialize | LoadedWorkspaceView_Deserialize;
+
+export type LoadedWorkspaceView_Deserialize = {
+	workspace: WorkspaceSpec_Deserialize,
+	/**
+	 *  Saved hosts that panes name but that are gone. Show those panes in
+	 *  an error state; never open a local shell in their place.
+	 */
+	missingHosts: string[],
+	/**  Tabs whose saved panes did not read; each holds one unavailable pane. */
+	unreadableTabs: string[],
+	/**
+	 *  Saved tabs that did not load, left out of `workspace`, each with the
+	 *  reason: a tab without a project or a kind, or with one that is not
+	 *  valid. Every save after the load writes the kept ones back as they
+	 *  are and drops the others.
+	 */
+	failedTabs: FailedTabView[],
+};
+
+export type LoadedWorkspaceView_Serialize = {
+	workspace: WorkspaceSpec_Serialize,
 	/**
 	 *  Saved hosts that panes name but that are gone. Show those panes in
 	 *  an error state; never open a local shell in their place.
@@ -2805,16 +2914,37 @@ export type PaneDirectoryView = {
  *  What a pane opens when the workspace is restored. Never a command line,
  *  an endpoint, a jump host, or a proxy command.
  */
-export type PaneLaunchSpec = { kind: "diff"; path: string; root: string; scope?: string | null; opener?: string | null; editorPath?: string | null } | { kind: "local"; folder?: string | null } | { kind: "host"; hostId: string; transport: TransportSpec; folder?: string | null } | 
+export type PaneLaunchSpec = PaneLaunchSpec_Serialize | PaneLaunchSpec_Deserialize;
+
+/**
+ *  What a pane opens when the workspace is restored. Never a command line,
+ *  an endpoint, a jump host, or a proxy command.
+ */
+export type PaneLaunchSpec_Deserialize = ({ kind: "diff"; path: string; root: string; scope?: string | null; opener?: string | null; editorPath?: string | null }) & { conversation?: never; detached?: never; folder?: never; hostId?: never; instance?: never; label?: never; port?: never; reason?: never; runtimeId?: never; transport?: never; witness?: never } | ({ kind: "local"; folder?: string | null }) & { conversation?: never; detached?: never; editorPath?: never; hostId?: never; instance?: never; label?: never; opener?: never; path?: never; port?: never; reason?: never; root?: never; runtimeId?: never; scope?: never; transport?: never; witness?: never } | ({ kind: "host"; hostId: string; transport: TransportSpec; folder?: string | null }) & { conversation?: never; detached?: never; editorPath?: never; instance?: never; label?: never; opener?: never; path?: never; port?: never; reason?: never; root?: never; runtimeId?: never; scope?: never; witness?: never } | 
 /**
  *  A persistent session by its key (ADR 0044). The witness is the
  *  creation second, below 2^53.
  */
-{ kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null; 
+({ kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null; 
 /**  The person detached the tab: a restore shows it detached. */
-detached?: boolean; conversation?: ConversationSpec | null } | { kind: "serial"; port: SerialSpec } | 
+detached?: boolean; conversation?: ConversationSpec_Deserialize | null }) & { editorPath?: never; folder?: never; label?: never; opener?: never; path?: never; port?: never; reason?: never; root?: never; scope?: never; transport?: never } | ({ kind: "serial"; port: SerialSpec }) & { conversation?: never; detached?: never; editorPath?: never; folder?: never; hostId?: never; instance?: never; label?: never; opener?: never; path?: never; reason?: never; root?: never; runtimeId?: never; scope?: never; transport?: never; witness?: never } | 
 /**  Shown in an error state; opens nothing. */
-{ kind: "unavailable"; label: string; reason: UnavailableReasonSpec; conversation?: ConversationSpec | null };
+({ kind: "unavailable"; label: string; reason: UnavailableReasonSpec; conversation?: ConversationSpec_Deserialize | null }) & { detached?: never; editorPath?: never; folder?: never; hostId?: never; instance?: never; opener?: never; path?: never; port?: never; root?: never; runtimeId?: never; scope?: never; transport?: never; witness?: never };
+
+/**
+ *  What a pane opens when the workspace is restored. Never a command line,
+ *  an endpoint, a jump host, or a proxy command.
+ */
+export type PaneLaunchSpec_Serialize = ({ kind: "diff"; path: string; root: string; scope: string | null; opener: string | null; editorPath: string | null }) & { conversation?: never; detached?: never; folder?: never; hostId?: never; instance?: never; label?: never; port?: never; reason?: never; runtimeId?: never; transport?: never; witness?: never } | ({ kind: "local"; folder: string | null }) & { conversation?: never; detached?: never; editorPath?: never; hostId?: never; instance?: never; label?: never; opener?: never; path?: never; port?: never; reason?: never; root?: never; runtimeId?: never; scope?: never; transport?: never; witness?: never } | ({ kind: "host"; hostId: string; transport: TransportSpec; folder: string | null }) & { conversation?: never; detached?: never; editorPath?: never; instance?: never; label?: never; opener?: never; path?: never; port?: never; reason?: never; root?: never; runtimeId?: never; scope?: never; witness?: never } | 
+/**
+ *  A persistent session by its key (ADR 0044). The witness is the
+ *  creation second, below 2^53.
+ */
+({ kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null; 
+/**  The person detached the tab: a restore shows it detached. */
+detached: boolean; conversation: ConversationSpec_Serialize | null }) & { editorPath?: never; folder?: never; label?: never; opener?: never; path?: never; port?: never; reason?: never; root?: never; scope?: never; transport?: never } | ({ kind: "serial"; port: SerialSpec }) & { conversation?: never; detached?: never; editorPath?: never; folder?: never; hostId?: never; instance?: never; label?: never; opener?: never; path?: never; reason?: never; root?: never; runtimeId?: never; scope?: never; transport?: never; witness?: never } | 
+/**  Shown in an error state; opens nothing. */
+({ kind: "unavailable"; label: string; reason: UnavailableReasonSpec; conversation: ConversationSpec_Serialize | null }) & { detached?: never; editorPath?: never; folder?: never; hostId?: never; instance?: never; opener?: never; path?: never; port?: never; root?: never; runtimeId?: never; scope?: never; transport?: never; witness?: never };
 
 export type PaneLayoutClass = "desktop" | "phone";
 
@@ -2822,7 +2952,19 @@ export type PaneLayoutClass = "desktop" | "phone";
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec = { kind: "pane"; launch: PaneLaunchSpec } | { kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec[] };
+export type PaneTreeSpec = PaneTreeSpec_Serialize | PaneTreeSpec_Deserialize;
+
+/**
+ *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
+ *  split, one per child.
+ */
+export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never };
+
+/**
+ *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
+ *  split, one per child.
+ */
+export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never };
 
 export type ParitySpec = "none" | "odd" | "even";
 
@@ -3278,7 +3420,9 @@ export type S3Input = {
 	secret: string,
 };
 
-export type SavedTabSpec = {
+export type SavedTabSpec = SavedTabSpec_Serialize | SavedTabSpec_Deserialize;
+
+export type SavedTabSpec_Deserialize = {
 	id: string,
 	/**
 	 *  The name the user gave the tab; empty while it is named by what
@@ -3291,7 +3435,23 @@ export type SavedTabSpec = {
 	projectId: string,
 	kind: TabKindSpec,
 	folder?: string | null,
-	tree: PaneTreeSpec,
+	tree: PaneTreeSpec_Deserialize,
+};
+
+export type SavedTabSpec_Serialize = {
+	id: string,
+	/**
+	 *  The name the user gave the tab; empty while it is named by what
+	 *  runs in it.
+	 */
+	title: string,
+	/**  The saved host the tab belongs to; `null` for This computer. */
+	hostId: string | null,
+	/**  The project the tab belongs to; `home` is This computer's Home. */
+	projectId: string,
+	kind: TabKindSpec,
+	folder: string | null,
+	tree: PaneTreeSpec_Serialize,
 };
 
 export type SearchPageView = {
@@ -3483,7 +3643,13 @@ export type SettingValueSpec = ({ bool: boolean }) & { int?: never; text?: never
  *  One setting as Settings shows it: its definition, its value in the
  *  scope asked for, and where that value comes from.
  */
-export type SettingView = {
+export type SettingView = SettingView_Serialize | SettingView_Deserialize;
+
+/**
+ *  One setting as Settings shows it: its definition, its value in the
+ *  scope asked for, and where that value comes from.
+ */
+export type SettingView_Deserialize = {
 	id: string,
 	group: string,
 	kind: SettingKindSpec,
@@ -3492,6 +3658,28 @@ export type SettingView = {
 	host: boolean,
 	/**  Kept on this device and never synced. */
 	device: boolean,
+	/**  A device-specific value may also live in the per-host settings file. */
+	localOnly: boolean,
+	default: SettingValueSpec,
+	value: SettingValueSpec,
+	source: SettingSourceSpec,
+};
+
+/**
+ *  One setting as Settings shows it: its definition, its value in the
+ *  scope asked for, and where that value comes from.
+ */
+export type SettingView_Serialize = {
+	id: string,
+	group: string,
+	kind: SettingKindSpec,
+	apply: ApplyModeSpec,
+	/**  A host may override it. */
+	host: boolean,
+	/**  Kept on this device and never synced. */
+	device: boolean,
+	/**  A device-specific value may also live in the per-host settings file. */
+	localOnly?: boolean,
 	default: SettingValueSpec,
 	value: SettingValueSpec,
 	source: SettingSourceSpec,
@@ -3537,11 +3725,22 @@ export type SettingsSpec = {
 };
 
 /**  The answer to waiting for a change that was still being saved. */
-export type SettledView = {
+export type SettledView = SettledView_Serialize | SettledView_Deserialize;
+
+/**  The answer to waiting for a change that was still being saved. */
+export type SettledView_Deserialize = {
 	/**  A change is still being saved: ask again. */
 	pending: boolean,
 	/**  The settings for the App scope as they are now. */
-	settings: SettingView[],
+	settings: SettingView_Deserialize[],
+};
+
+/**  The answer to waiting for a change that was still being saved. */
+export type SettledView_Serialize = {
+	/**  A change is still being saved: ask again. */
+	pending: boolean,
+	/**  The settings for the App scope as they are now. */
+	settings: SettingView_Serialize[],
 };
 
 export type SetupSpec = { kind: "locked" } | { kind: "off" } | { kind: "on"; through: TargetKind; shown: string };
@@ -3715,7 +3914,30 @@ export type SupportView = { state: "available" } |
 /**  Needs the user's yes first. */
 { state: "needsConsent"; reason: string } | { state: "unavailable"; reason: string };
 
+export type SyncChoiceView = {
+	id: string,
+	record: string,
+	field: string,
+	local: string,
+	remote: string,
+	device: string,
+};
+
+export type SyncPreferencesView = {
+	hosts: boolean,
+	snippets: boolean,
+	projects: boolean,
+	settings: boolean,
+	credentials: boolean,
+	automatic: boolean,
+};
+
 export type SyncStatusView = {
+	preferences: SyncPreferencesView,
+	conflicts: SyncChoiceView[],
+	lastSuccess: number | null,
+	device: string | null,
+	offline: boolean,
 	setup: SetupSpec,
 	running: boolean,
 	last: ReportView | null,
@@ -3781,6 +4003,7 @@ export type TransferView = {
 	/**  Where the bytes come from, and where they go. */
 	source: string,
 	destination: string,
+	publicationPending: boolean,
 	/**
 	 *  The ids of the saved hosts it reaches: its own and, for a host-to-host
 	 *  copy, the source's.
@@ -3928,10 +4151,26 @@ export type WindowView = {
  *  The current workspace: its tabs in order, the selected tab, and the tab
  *  selected in each project. At most 64 panes in all, 16 per tab.
  */
-export type WorkspaceSpec = {
-	tabs: SavedTabSpec[],
+export type WorkspaceSpec = WorkspaceSpec_Serialize | WorkspaceSpec_Deserialize;
+
+/**
+ *  The current workspace: its tabs in order, the selected tab, and the tab
+ *  selected in each project. At most 64 panes in all, 16 per tab.
+ */
+export type WorkspaceSpec_Deserialize = {
+	tabs: SavedTabSpec_Deserialize[],
 	activeTab?: string | null,
 	selections?: ProjectSelectionSpec[],
+};
+
+/**
+ *  The current workspace: its tabs in order, the selected tab, and the tab
+ *  selected in each project. At most 64 panes in all, 16 per tab.
+ */
+export type WorkspaceSpec_Serialize = {
+	tabs: SavedTabSpec_Serialize[],
+	activeTab: string | null,
+	selections: ProjectSelectionSpec[],
 };
 
 /**  What a session's transfer tells the view. */

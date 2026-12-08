@@ -7,7 +7,6 @@
 import { useSyncExternalStore } from "react";
 
 import { SerialDialog } from "@/features/serial/SerialDialog.tsx";
-import { SyncDialog } from "@/features/sync/SyncDialog.tsx";
 
 import type { AppShell } from "./shell.ts";
 
@@ -24,17 +23,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
           client={shell.serial}
           onOpen={(port) => shell.openSerial(port)}
           onClose={close("serial")}
-        />
-      )}
-      {open.has("sync") && shell.sync && (
-        <SyncDialog
-          store={shell.sync}
-          onClose={close("sync")}
-          onOpenVault={() => {
-            legacy.change({ close: ["sync"], refocus: false });
-            shell.openVault();
-          }}
-          onReviewed={(hosts) => shell.syncReviewed(hosts)}
         />
       )}
     </>

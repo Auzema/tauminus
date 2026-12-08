@@ -19,6 +19,8 @@ export interface PendingPrompt {
 export interface ForwardsState {
   /** By `host` and `rule`; see {@link ruleKey}. */
   readonly running: ReadonlyMap<string, ForwardState>;
+  /** Why the most recent status read failed. The last observed rules remain cached. */
+  readonly statusError: string | undefined;
   /** Rules this window is starting. */
   readonly busy: ReadonlySet<string>;
   /** The last start or stop that failed, by rule. */
@@ -43,6 +45,7 @@ export class ForwardsStore {
   readonly #listeners = new Set<() => void>();
   #state: ForwardsState = {
     running: new Map(),
+    statusError: undefined,
     busy: new Set(),
     errors: new Map(),
     prompt: undefined,
@@ -105,9 +108,14 @@ export class ForwardsStore {
         if (!same) changed = true;
         running.set(key, same ? old : state);
       }
-      if (changed) this.#set({ ...this.#state, running });
+      if (changed || this.#state.statusError !== undefined) {
+        this.#set({ ...this.#state, running: changed ? running : before, statusError: undefined });
+      }
     } catch (error) {
-      console.warn("forwarding status failed", error);
+      if (read < this.#published) return;
+      this.#published = read;
+      const statusError = messageOf(error);
+      if (statusError !== this.#state.statusError) this.#set({ ...this.#state, statusError });
     }
   }
 

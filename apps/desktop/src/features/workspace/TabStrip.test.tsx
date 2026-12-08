@@ -535,6 +535,8 @@ describe("TabStrip", () => {
     const menu = page.getByRole("menu", { name: "Actions for Terminal" });
     await expect.element(menu).toBeVisible();
     const infoItem = menu.getByRole("menuitem", { name: /Session info/u });
+    await expect.element(menu.getByRole("menuitem", { name: "Captured lines" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
     await expect.element(infoItem).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.element(dialog).toBeVisible();

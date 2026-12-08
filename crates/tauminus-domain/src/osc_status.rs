@@ -27,7 +27,7 @@
 //! `OSC 7501 ; key=value : key=value ... ST`. [`parse_osc`] keeps only what
 //! the status machine and Explain status use: the state, the kind of
 //! `blocked`, `app` and `id`. The free text in `title` and `msg` is checked
-//! and dropped.
+//! and discarded, except the display text of a blocked, named root record for the input list.
 
 use data_encoding::{BASE64, BASE64_NOPAD};
 use memchr::{memchr, memchr2};
@@ -75,6 +75,8 @@ pub enum StatusState {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StatusReport {
     pub state: StatusState,
+    /// Display text explicitly supplied by a blocked, named root record.
+    pub question: Option<String>,
     /// The program's name, 1 to 32 letters, digits or `_ . + -`; `None` when
     /// absent or outside that set.
     pub app: Option<String>,
@@ -325,6 +327,8 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
     let mut kind: Option<&[u8]> = None;
     let mut app: Option<&[u8]> = None;
     let mut id: Option<&[u8]> = None;
+    let mut title = None;
+    let mut message = None;
     for pair in rest.split(|&byte| byte == b':') {
         let Some(eq) = memchr(b'=', pair) else {
             continue;
@@ -347,8 +351,12 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
             }
             b"msg" | b"title" => {
                 let bounds = if key == b"msg" { MAX_MSG } else { MAX_TITLE };
-                if !is_text(value, bounds) {
-                    return None;
+                let text = decode_text(value, bounds)?;
+                let text = (!text.trim().is_empty()).then_some(text);
+                if key == b"msg" {
+                    message = text;
+                } else {
+                    title = text;
                 }
             }
             _ if !legal || value.is_empty() => {}
@@ -368,10 +376,18 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
         _ => return None,
     };
     let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
+    let app = app.filter(|app| is_app(app)).map(text);
+    let id = id.filter(|id| !id.is_empty()).map(text);
+    let question = if app.is_some() && id.is_none() && matches!(state, StatusState::Blocked(_)) {
+        message.or(title)
+    } else {
+        None
+    };
     Some(StatusReport {
         state,
-        app: app.filter(|app| is_app(app)).map(text),
-        id: id.filter(|id| !id.is_empty()).map(text),
+        app,
+        id,
+        question,
     })
 }
 
@@ -406,20 +422,21 @@ fn is_id(value: &[u8]) -> bool {
 
 /// A `title` or `msg`: base64 with optional padding, within `(encoded,
 /// decoded)` bytes, decoding to UTF-8 with no control character.
-fn is_text(value: &[u8], (encoded, decoded): (usize, usize)) -> bool {
+fn decode_text(value: &[u8], (encoded, decoded): (usize, usize)) -> Option<String> {
     if value.len() > encoded {
-        return false;
+        return None;
     }
     let engine = if value.ends_with(b"=") {
         &BASE64
     } else {
         &BASE64_NOPAD
     };
-    let Ok(bytes) = engine.decode(value) else {
-        return false;
-    };
-    bytes.len() <= decoded
-        && std::str::from_utf8(&bytes).is_ok_and(|text| !text.chars().any(char::is_control))
+    let bytes = engine.decode(value).ok()?;
+    if bytes.len() > decoded {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.chars().any(char::is_control)).then_some(text)
 }
 
 #[cfg(test)]

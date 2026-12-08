@@ -1,0 +1,374 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Independently versioned parts, outside the records older clients stamp.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use super::{
+    Clash, Clock, Doc, Inner, Read, State, SyncData, SyncError, interchange, projects, settings,
+    short,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Projects,
+    Settings,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Projects => "projects",
+            Self::Settings => "settings",
+        }
+    }
+
+    fn version(self) -> u32 {
+        match self {
+            Self::Projects => interchange::PROJECTS_VERSION,
+            Self::Settings => interchange::SETTINGS_VERSION,
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Projects => 24 << 20,
+            Self::Settings => 2 << 20,
+        }
+    }
+
+    pub(super) fn check_size(self, doc: &Doc) -> Result<(), String> {
+        let part = Document {
+            version: self.version(),
+            doc,
+        };
+        let bytes = serde_json::to_vec(&part).map_err(|e| e.to_string())?;
+        if bytes.len() > self.limit() {
+            return Err(format!(
+                "the {} part exceeds {} MiB",
+                self.name(),
+                self.limit() >> 20
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn record(self, key: &str) -> bool {
+        match self {
+            Self::Projects => key.starts_with("project:"),
+            Self::Settings => key.starts_with("setting:"),
+        }
+    }
+
+    pub(super) fn path(self, inner: &Inner, ext: &str) -> PathBuf {
+        inner
+            .state_path
+            .with_extension(format!("{}.{ext}", self.name()))
+    }
+
+    pub(super) fn base(self, state: &State) -> &Doc {
+        match self {
+            Self::Projects => &state.projects,
+            Self::Settings => &state.settings,
+        }
+    }
+
+    fn base_mut(self, state: &mut State) -> &mut Doc {
+        match self {
+            Self::Projects => &mut state.projects,
+            Self::Settings => &mut state.settings,
+        }
+    }
+
+    fn metadata(self, state: &State) -> &Metadata {
+        match self {
+            Self::Projects => &state.project_sync,
+            Self::Settings => &state.settings_sync,
+        }
+    }
+
+    pub(super) fn available(self, data: &SyncData) -> bool {
+        match self {
+            Self::Projects => data.preferences.projects && !data.projects_unavailable,
+            Self::Settings => data.preferences.settings && data.settings.is_some(),
+        }
+    }
+
+    pub(super) fn load(
+        self,
+        inner: &Inner,
+        state: &mut State,
+        on_disk: bool,
+        local: &SyncData,
+    ) -> Result<Files, SyncError> {
+        let load = |ext| -> Result<Option<Doc>, SyncError> {
+            let mut doc =
+                inner.load_doc(&self.path(inner, ext), &format!("{}.{ext}", self.name()))?;
+            if let Some(doc) = &mut doc {
+                self.retain_records(doc);
+            }
+            Ok(doc)
+        };
+        let base = if on_disk { load("doc")? } else { None };
+        let first = base.is_none();
+        *self.base_mut(state) = base.unwrap_or_default();
+        let staged = if on_disk && self.available(local) {
+            load("staged")?
+        } else {
+            None
+        };
+        Ok(Files { first, staged })
+    }
+
+    fn retain_records(self, doc: &mut Doc) {
+        // Settings scopes are permanent. A removal must name the individual field.
+        doc.records.retain(|key, record| {
+            self.record(key) && (matches!(self, Self::Projects) || record.alive())
+        });
+    }
+
+    pub(super) fn adopt(
+        self,
+        inner: &Inner,
+        accepted: Option<&Doc>,
+        state: &mut State,
+    ) -> Result<(), SyncError> {
+        if let Some(doc) = accepted
+            && (doc != self.base(state) || !self.path(inner, "doc").is_file())
+        {
+            inner.save_local(
+                &self.path(inner, "doc"),
+                &format!("{}.doc", self.name()),
+                doc,
+            )?;
+            self.base_mut(state).clone_from(doc);
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare(
+        self,
+        inner: &Inner,
+        state: &mut State,
+        read: &mut Read,
+        files: Files,
+        encoded: &[u8],
+        local: &mut SyncData,
+        now: u64,
+    ) -> Result<Prepared, SyncError> {
+        let ext = match self {
+            Self::Projects => &mut read.projects,
+            Self::Settings => &mut read.settings,
+        };
+        let mut metadata = Metadata {
+            enabled: self.available(local),
+            newer: std::mem::take(&mut ext.newer),
+            retry: BTreeSet::new(),
+        };
+        let mut result = Prepared::default();
+        if self.available(local) {
+            let old = self.metadata(state);
+            result.edited = !old.enabled && !self.base(state).records.is_empty();
+            metadata.retry.extend(
+                old.retry
+                    .iter()
+                    .filter(|d| read.seen.contains_key(*d) && !read.from.contains(*d))
+                    .cloned(),
+            );
+            let merged = match self {
+                Self::Projects => projects::merge(
+                    state,
+                    &ext.doc,
+                    encoded,
+                    files.staged.as_ref(),
+                    files.first,
+                    &mut local.projects,
+                    now,
+                ),
+                Self::Settings => settings::merge(
+                    state,
+                    &ext.doc,
+                    files.staged.as_ref(),
+                    files.first,
+                    local.settings.as_mut().expect("available settings"),
+                    now,
+                )
+                .map(|(merged, resolved)| {
+                    result.resolved = resolved;
+                    merged
+                }),
+            };
+            match merged {
+                Ok(merged) => {
+                    let staged = self.path(inner, "staged");
+                    if merged.doc != *self.base(state) || staged.is_file() {
+                        inner.save_local(
+                            &staged,
+                            &format!("{}.staged", self.name()),
+                            &merged.doc,
+                        )?;
+                    }
+                    state.clock = merged.clock;
+                    result.held = merged.held;
+                    result.doc = Some(merged.doc);
+                    result.edited |= merged.edited;
+                    result.clashes = merged.clashes;
+                    result.notices = merged.notices;
+                }
+                Err(reason) => {
+                    result
+                        .notices
+                        .push(format!("{} could not be synced: {reason}", self.name()));
+                    metadata.retry.append(&mut ext.sources);
+                }
+            }
+        }
+        result.metadata = metadata;
+        Ok(result)
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Metadata {
+    pub(super) enabled: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) newer: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) retry: BTreeSet<String>,
+}
+
+pub(super) struct Files {
+    pub(super) first: bool,
+    staged: Option<Doc>,
+}
+
+#[derive(Default)]
+pub(super) struct Prepared {
+    pub(super) held: Vec<super::choices::Choice>,
+    pub(super) resolved: Vec<String>,
+    pub(super) doc: Option<Doc>,
+    pub(super) edited: bool,
+    pub(super) clashes: Vec<Clash>,
+    pub(super) notices: Vec<String>,
+    pub(super) metadata: Metadata,
+}
+
+pub(super) struct MergedDocument {
+    pub(super) held: Vec<super::choices::Choice>,
+    pub(super) doc: Doc,
+    pub(super) clashes: Vec<Clash>,
+    pub(super) edited: bool,
+    pub(super) clock: Clock,
+    pub(super) notices: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct DocumentsOut<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projects: Option<Document<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<Document<'a>>,
+}
+
+#[derive(Serialize)]
+struct Document<'a> {
+    version: u32,
+    doc: &'a Doc,
+}
+
+impl<'a> DocumentsOut<'a> {
+    pub(super) fn of(state: &'a State) -> Option<Self> {
+        let part = |kind: Kind| {
+            let doc = kind.base(state);
+            let enabled = match kind {
+                Kind::Projects => state.preferences.projects,
+                Kind::Settings => state.preferences.settings,
+            };
+            (enabled && !doc.records.is_empty()).then_some(Document {
+                version: kind.version(),
+                doc,
+            })
+        };
+        let projects = part(Kind::Projects);
+        let settings = part(Kind::Settings);
+        (projects.is_some() || settings.is_some()).then_some(Self { projects, settings })
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct DocumentsIn {
+    projects: Option<Box<RawValue>>,
+    settings: Option<Box<RawValue>>,
+}
+
+#[derive(Default)]
+pub(super) struct Incoming {
+    pub(super) doc: Doc,
+    pub(super) newer: BTreeSet<String>,
+    pub(super) sources: BTreeSet<String>,
+}
+
+impl Read {
+    pub(super) fn merge_documents(&mut self, device: &str, documents: DocumentsIn) {
+        #[derive(Deserialize)]
+        struct Header {
+            version: u32,
+        }
+        #[derive(Deserialize)]
+        struct Part {
+            doc: Doc,
+        }
+
+        for (kind, raw, incoming) in [
+            (Kind::Projects, documents.projects, &mut self.projects),
+            (Kind::Settings, documents.settings, &mut self.settings),
+        ] {
+            let Some(raw) = raw else { continue };
+            let name = kind.name();
+            if raw.get().len() > kind.limit() {
+                self.notices.push(format!(
+                    "device {} sent {name} over the {} MiB limit",
+                    short(device),
+                    kind.limit() >> 20
+                ));
+                continue;
+            }
+            let version = serde_json::from_str::<Header>(raw.get())
+                .ok()
+                .map(|h| h.version);
+            if version.is_some_and(|v| v > kind.version()) {
+                if incoming.newer.insert(device.to_owned()) {
+                    let singular = name.trim_end_matches('s');
+                    self.notices.push(format!("device {} uses a newer {singular} format; update Tauminus to sync its {name}", short(device)));
+                }
+                continue;
+            }
+            if version.is_some_and(|v| v > 0)
+                && let Ok(mut part) = serde_json::from_str::<Part>(raw.get())
+            {
+                kind.retain_records(&mut part.doc);
+                if matches!(kind, Kind::Settings) {
+                    let registry = tauminus_domain::settings::Registry::builtin();
+                    for record in part.doc.records.values_mut() {
+                        record.fields.retain(|id, _| {
+                            settings::policy(&registry, id)
+                                != tauminus_domain::settings::SyncPolicy::Local
+                        });
+                    }
+                }
+                incoming.doc.merge(&part.doc);
+                incoming.sources.insert(device.to_owned());
+            } else {
+                self.notices.push(format!(
+                    "device {} sent an unreadable {name} document",
+                    short(device)
+                ));
+            }
+        }
+    }
+}

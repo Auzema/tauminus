@@ -16,7 +16,9 @@ describe("copySelection", () => {
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(2)
       .mockResolvedValueOnce(3);
-    const mkdir = vi.spyOn(client, "change");
+    const mkdir = vi
+      .spyOn(client, "change")
+      .mockResolvedValue({ id: 4, workPath: "/staged/photos" });
     const session = (await client.open("db", () => Promise.resolve({ kind: "cancel" }))).id;
     const ids: number[] = [];
     await copySelection(
@@ -31,11 +33,11 @@ describe("copySelection", () => {
       false,
       ids,
     );
-    expect(ids).toEqual([1, 2, 3]);
+    expect(ids).toEqual([1, 2, 4, 3]);
     expect(upload.mock.calls.map((args) => args.slice(1, 3))).toEqual([
       ["/home/me/one", "/home/ops"],
       ["/home/me/two", "/home/ops"],
-      ["/home/me/photos/cat.jpg", "/home/ops/photos"],
+      ["/home/me/photos/cat.jpg", "/staged/photos"],
     ]);
     expect(mkdir).toHaveBeenCalledWith(session, {
       kind: "transferMkdir",
@@ -209,7 +211,7 @@ it("seals inner and empty folders before their parent and preserves file retries
     ),
   );
   const listing = () => client.list(session, "/home/ops");
-  expect((await listing()).entries.find((row) => row.name === "photos")?.mode).toBe(0o700);
+  expect((await listing()).entries.some((row) => row.name === "photos")).toBe(false);
   const file = (await client.transfers()).find((row) => row.name === "cat.jpg")!;
   await client.clearHistory();
   expect((await client.transfers()).find((row) => row.id === file.id)?.status.kind).toBe("failed");

@@ -5,26 +5,31 @@
 // other device behind every target.
 
 import { type Page, expect, test } from "@playwright/test";
-import { dialogs, frame } from "./pages/index.ts";
+import { dialogs, frame, settings } from "./pages/index.ts";
 
 const vault = (page: Page) => dialogs(page).vault;
-const sync = (page: Page) => dialogs(page).named("Sync");
+const sync = (page: Page) => settings(page).dialog;
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).screens.first()).toContainText("$");
 });
 
-test("asks for the vault, joins another device, and reviews its host", async ({ page }) => {
-  await frame(page).sidebarAction("Sync");
+test("sets up sync and reviews another device's host in Security, vault & sync", async ({
+  page,
+}) => {
+  await settings(page).openWithShortcut();
+  await settings(page).group("Security, vault & sync");
   await sync(page).getByRole("button", { name: "Open the vault" }).click();
   await vault(page).getByLabel("Master password").fill("correct horse");
   await vault(page).getByLabel("Repeat it").fill("correct horse");
   await vault(page).getByRole("button", { name: "Create vault" }).click();
   await vault(page).getByRole("button", { name: "Close" }).click();
 
-  await frame(page).sidebarAction("Sync");
+  await settings(page).openWithShortcut();
+  await settings(page).group("Security, vault & sync");
   await sync(page).getByRole("button", { name: "Choose…" }).click();
+  await sync(page).getByRole("checkbox", { name: "Individually shared credentials" }).check();
   await sync(page)
     .getByRole("radio", { name: /Joins one/ })
     .check();
@@ -37,6 +42,9 @@ test("asks for the vault, joins another device, and reviews its host", async ({ 
 
   await sync(page).getByRole("button", { name: "Sync now" }).click();
   await expect(sync(page)).toContainText("Last synced");
+  await expect(sync(page).getByRole("status", { exact: true })).toContainText("Conflict");
+  await sync(page).getByRole("button", { name: "Keep this device" }).click();
+  await expect(sync(page).getByRole("status", { exact: true })).toContainText("Up to date");
   const staging = sync(page).getByRole("article", { name: "staging" });
   await expect(staging).toContainText('ProxyCommand("nc %h %p")');
   await staging.getByRole("button", { name: "Accept staging" }).click();
@@ -52,9 +60,14 @@ test("asks for the vault, joins another device, and reviews its host", async ({ 
   await expect(sync(page).getByRole("button", { name: "Start syncing" })).toBeVisible();
 });
 
-test("opens from the command palette", async ({ page }) => {
+test("the sync command opens the security group in Settings", async ({ page }) => {
   await page.keyboard.press("Control+Shift+P");
   await page.getByRole("combobox").fill("sync hosts");
   await page.keyboard.press("Enter");
   await expect(sync(page)).toBeVisible();
+  await expect(sync(page).getByRole("button", { name: "Security, vault & sync" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(sync(page).getByRole("button", { name: "Open the vault" })).toBeVisible();
 });

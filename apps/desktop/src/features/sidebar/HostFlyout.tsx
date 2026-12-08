@@ -47,6 +47,7 @@ export function useFlyout(
   opener: HTMLElement,
   onClose: (refocus: boolean) => void,
   onFocusLost?: () => void,
+  placement: "beside" | "above-end" = "beside",
 ): string {
   const menuId = useId();
 
@@ -59,11 +60,15 @@ export function useFlyout(
     const place = () => {
       const anchor = opener.getBoundingClientRect();
       const view = { w: window.innerWidth, h: window.innerHeight };
-      el.style.maxHeight = `${Math.max(0, Math.min(FLYOUT_MAX_HEIGHT, view.h - 2 * EDGE))}px`;
+      const above = placement === "above-end";
+      const height = above
+        ? Math.min(420, anchor.top - GAP - EDGE)
+        : Math.min(FLYOUT_MAX_HEIGHT, view.h - 2 * EDGE);
+      el.style.maxHeight = `${Math.max(0, height)}px`;
       const used = getComputedStyle(el);
       const at = clampToWindow(
-        anchor.right + GAP,
-        anchor.top,
+        above ? anchor.right - parseFloat(used.width) : anchor.right + GAP,
+        above ? anchor.top - GAP - parseFloat(used.height) : anchor.top,
         { w: parseFloat(used.width), h: parseFloat(used.height) },
         view,
       );
@@ -77,11 +82,12 @@ export function useFlyout(
     // with the window, so the observer settles after one placement.
     const grown = new ResizeObserver(place);
     grown.observe(el);
+    grown.observe(opener);
     return () => {
       window.removeEventListener("resize", place);
       grown.disconnect();
     };
-  }, [opener, ref]);
+  }, [opener, placement, ref]);
 
   // Focus moves in once, to the row of what shows, else the first row.
   useLayoutEffect(() => {

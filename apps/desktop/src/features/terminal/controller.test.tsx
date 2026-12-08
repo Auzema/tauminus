@@ -30,7 +30,8 @@ import { loadKeymap } from "@/features/keymap/editing.ts";
 import { ENTER_GUARD_MS } from "@/design/focus.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
-import { TerminalController, mostUrgent } from "./controller.ts";
+import { TerminalController } from "./controller.ts";
+import { mostUrgent } from "./activity.ts";
 import { OutputScheduler } from "./output-scheduler.ts";
 import type { RecordedCommand } from "./recorder.ts";
 import { ZmodemHub, SETTLE } from "./zmodem.ts";

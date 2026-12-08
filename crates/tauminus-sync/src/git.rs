@@ -224,17 +224,38 @@ impl Git {
         text.replace(&self.url, &format!("{scheme}://…@{host}"))
     }
 
+    fn failure(&self, operation: &str, stderr: &[u8]) -> io::Error {
+        // Git and its transports report network failures on stderr in the C locale.
+        let stderr = String::from_utf8_lossy(stderr);
+        let reason = stderr.to_ascii_lowercase();
+        let offline = [
+            "could not resolve host",
+            "could not resolve hostname",
+            "connection refused",
+            "couldn't connect to server",
+            "network is unreachable",
+            "connection timed out",
+        ]
+        .iter()
+        .any(|message| reason.contains(message));
+        let kind = if offline {
+            io::ErrorKind::NotConnected
+        } else {
+            io::ErrorKind::Other
+        };
+        io::Error::new(
+            kind,
+            self.redact(&format!("git {operation}: {}", stderr.trim())),
+        )
+    }
+
     fn run(&self, args: &[&str]) -> io::Result<String> {
         let out = self.git(args)?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
         // The arguments hold no address: that is in the environment.
-        Err(io::Error::other(self.redact(&format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))))
+        Err(self.failure(&args.join(" "), &out.stderr))
     }
 
     /// The clone, made if missing, with its guards in place each time: a
@@ -339,10 +360,7 @@ impl Git {
             self.run(&["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", "."])?;
             None
         } else {
-            return Err(io::Error::other(self.redact(&format!(
-                "git fetch: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))));
+            return Err(self.failure("fetch", &out.stderr));
         };
         // Files the branch does not track (one a cut-short sync left) go.
         self.run(&["clean", "-q", "-d", "-x", "--force", "--", "."])?;

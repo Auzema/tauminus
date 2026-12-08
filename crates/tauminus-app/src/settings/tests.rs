@@ -20,6 +20,7 @@ const DEFS: &[Definition] = &[
         apply: ApplyMode::Now,
         host: true,
         device: false,
+        sync: tauminus_domain::settings::SyncPolicy::Shared,
     },
     Definition {
         id: "term.font",
@@ -29,6 +30,7 @@ const DEFS: &[Definition] = &[
         apply: ApplyMode::NewSessions,
         host: true,
         device: false,
+        sync: tauminus_domain::settings::SyncPolicy::Shared,
     },
     Definition {
         id: "files.depth",
@@ -38,6 +40,7 @@ const DEFS: &[Definition] = &[
         apply: ApplyMode::Apply,
         host: false,
         device: false,
+        sync: tauminus_domain::settings::SyncPolicy::Shared,
     },
     Definition {
         id: "files.cache",
@@ -47,6 +50,7 @@ const DEFS: &[Definition] = &[
         apply: ApplyMode::Restart,
         host: false,
         device: true,
+        sync: tauminus_domain::settings::SyncPolicy::Local,
     },
 ];
 const READERS: &[&str] = &["term.bell", "term.font", "files.depth", "files.cache"];

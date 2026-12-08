@@ -211,6 +211,7 @@ impl SyncRemote for PausedPublish {
                 ))
                 .unwrap();
             Ok(Merged {
+                resolved: Vec::new(),
                 data,
                 repairs: vec![],
                 clashes: vec![],

@@ -16,6 +16,7 @@
 // and its tests live in the backend.
 
 import { SessionCommandError } from "./sessions.ts";
+import type { WorkspaceSpec_Deserialize } from "./bindings.ts";
 import type {
   FailedTabView,
   LegacyImportView,
@@ -143,7 +144,8 @@ const UNREADABLE: PaneTreeSpec = {
 };
 
 export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace {
-  let saved: WorkspaceSpec | undefined;
+  // Legacy input may omit fields that a fully serialized workspace always contains.
+  let saved: WorkspaceSpec_Deserialize | undefined;
   try {
     const kept = options.storage?.getItem(KEY);
     // A test fake: what it wrote itself is taken as it is.
@@ -251,6 +253,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
       if (held) await held;
       saves += 1;
       saved = structuredClone(workspace);
+      const savedTabs: SavedTabSpec[] = saved.tabs;
       const views = new Set(workspace.tabs.map((t) => t.id));
       const used = new Set([...views, ...kept.map((t) => t.id)]);
       let next = 0;
@@ -263,7 +266,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
           } while (used.has(id));
           used.add(id);
         }
-        saved.tabs.push({ ...structuredClone(tab), id });
+        savedTabs.push({ ...structuredClone(tab), id });
       }
       try {
         options.storage?.setItem(KEY, JSON.stringify(saved));

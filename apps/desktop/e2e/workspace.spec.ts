@@ -205,9 +205,14 @@ test("opens the launcher under New tab and starts the shell picked there", async
   const box = await launcher.boundingBox();
   expect(box!.y).toBeGreaterThanOrEqual(below!.y + below!.height);
   await expect(launcher.getByRole("group", { name: "Terminal" })).toBeVisible();
-  await expect(launcher.getByRole("menuitem", { name: "Coding agent" })).toHaveAttribute(
-    "aria-disabled",
-    "true",
+  const agents = launcher.getByRole("group", { name: "Coding agents" });
+  await expect(agents.getByRole("menuitem")).toHaveCount(4);
+  await Promise.all(
+    ["Claude Code", "Codex", "OpenCode", "Gemini CLI"].map((name) =>
+      expect(
+        agents.getByRole("menuitem", { name, exact: true, disabled: true }),
+      ).toHaveAccessibleDescription("Agent inventory has not been checked"),
+    ),
   );
   await page.keyboard.press("Escape");
   await expect(launcher).toBeHidden();
@@ -281,6 +286,7 @@ test("opens the tab menu from the keyboard, with Share session disabled and why"
     /Close pane/u,
     /Share session…/u,
     /Start recording/u,
+    /Captured lines/u,
     /Session info/u,
     /Rename tab/u,
     /Close tab…/u,
@@ -293,6 +299,11 @@ test("opens the tab menu from the keyboard, with Share session disabled and why"
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(tabs(page).first()).toBeFocused();
+
+  await page.keyboard.press("Shift+F10");
+  await menu.getByRole("menuitem", { name: "Captured lines", exact: true }).press("Enter");
+  const captures = page.getByRole("region", { name: "Captured lines" });
+  await expect(captures.getByRole("button", { name: "Close" })).toBeFocused();
 });
 
 test("maximises a pane from the tab menu and restores the panes", async ({ page }) => {

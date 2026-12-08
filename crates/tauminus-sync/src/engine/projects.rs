@@ -1,207 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The saved-host project document has its own version and sealed files, so
-//! a legacy device can keep syncing without replacing any project records.
+//! Reconcile project ranks and opaque fields with the normalized local list.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauminus_domain::ProjectList;
 
-use super::{
-    Clash, Clock, Doc, Flat, Inner, JoinInput, Read, State, SyncData, SyncError, interchange,
-    join_docs, json_flat, short,
-};
+use super::documents::MergedDocument;
+use super::{Doc, Flat, JoinInput, State, interchange, join_docs, json_flat};
 use crate::flat::{PROJECT_KINDS, unflatten};
 
 const FIELDS: [&str; 5] = ["host", "path", "name", "origin", "order"];
-
-#[derive(Default, Serialize, Deserialize)]
-pub(super) struct Metadata {
-    /// Legacy builds forget this flag when rewriting the state, so our next
-    /// sync rereads projects and republishes any projects they left locally.
-    pub(super) enabled: bool,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(super) newer: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(super) retry: BTreeSet<String>,
-}
-
-#[derive(Default)]
-pub(super) struct Files {
-    pub(super) base: Option<Doc>,
-    staged: Option<Doc>,
-}
-
-pub(super) fn is_record(key: &str) -> bool {
-    key.starts_with("project:")
-}
-
-#[derive(Serialize)]
-pub(super) struct DocumentsOut<'a> {
-    projects: ProjectDocument<'a>,
-}
-
-#[derive(Serialize)]
-struct ProjectDocument<'a> {
-    version: u32,
-    doc: &'a Doc,
-}
-
-impl<'a> DocumentsOut<'a> {
-    pub(super) fn of(doc: &'a Doc) -> Option<Self> {
-        (!doc.records.is_empty()).then_some(Self {
-            projects: ProjectDocument {
-                version: interchange::PROJECTS_VERSION,
-                doc,
-            },
-        })
-    }
-}
-
-#[derive(Default, Deserialize)]
-pub(super) struct DocumentsIn {
-    // The version must be checked before interpreting a possibly newer doc.
-    projects: Option<Value>,
-}
-
-impl Read {
-    pub(super) fn merge_projects(&mut self, device: &str, documents: DocumentsIn) {
-        let Some(Value::Object(mut projects)) = documents.projects else {
-            return;
-        };
-        if projects.get("version").and_then(Value::as_u64)
-            > Some(u64::from(interchange::PROJECTS_VERSION))
-        {
-            if self.newer_projects.insert(device.to_owned()) {
-                self.notices.push(format!(
-                    "device {} uses a newer project format; update Tauminus to sync its projects",
-                    short(device)
-                ));
-            }
-            return;
-        }
-        match projects
-            .remove("doc")
-            .and_then(|doc| serde_json::from_value::<Doc>(doc).ok())
-        {
-            Some(mut doc)
-                if projects
-                    .get("version")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|v| v > 0) =>
-            {
-                doc.records.retain(|key, _| is_record(key));
-                self.projects.merge(&doc);
-                self.project_sources.insert(device.to_owned());
-            }
-            _ => self.notices.push(format!(
-                "device {} sent an unreadable project document",
-                short(device)
-            )),
-        }
-    }
-}
-
-impl Inner {
-    pub(super) fn projects_path(&self, kind: &str) -> PathBuf {
-        self.state_path.with_extension(format!("projects.{kind}"))
-    }
-
-    pub(super) fn load_project_docs(
-        &self,
-        on_disk: bool,
-        available: bool,
-    ) -> Result<Files, SyncError> {
-        if !on_disk {
-            return Ok(Files::default());
-        }
-        Ok(Files {
-            base: self.load_doc(&self.projects_path("doc"), "projects.doc")?,
-            staged: if available {
-                self.load_doc(&self.projects_path("staged"), "projects.staged")?
-            } else {
-                None
-            },
-        })
-    }
-
-    pub(super) fn prepare_projects(
-        &self,
-        state: &mut State,
-        read: &mut Read,
-        encoded: &[u8],
-        files: Files,
-        local: &mut SyncData,
-        now: u64,
-    ) -> Result<Prepared, SyncError> {
-        let first = files.base.is_none();
-        state.projects = files.base.unwrap_or_default();
-        let mut prepared = Prepared {
-            doc: None,
-            edited: !local.projects_unavailable
-                && !state.project_sync.enabled
-                && !state.projects.records.is_empty(),
-            clashes: Vec::new(),
-            notices: Vec::new(),
-            metadata: Metadata {
-                enabled: !local.projects_unavailable,
-                newer: std::mem::take(&mut read.newer_projects),
-                retry: BTreeSet::new(),
-            },
-        };
-        if local.projects_unavailable {
-            return Ok(prepared);
-        }
-        prepared.metadata.retry.extend(
-            state
-                .project_sync
-                .retry
-                .iter()
-                .filter(|device| read.seen.contains_key(*device) && !read.from.contains(*device))
-                .cloned(),
-        );
-        match merge(
-            state,
-            &read.projects,
-            encoded,
-            files.staged.as_ref(),
-            first,
-            &mut local.projects,
-            now,
-        ) {
-            Ok(merged) => {
-                prepared.edited |= merged.edited;
-                let path = self.projects_path("staged");
-                if merged.doc != state.projects || path.is_file() {
-                    self.save_local(&path, "projects.staged", &merged.doc)?;
-                }
-                state.clock = merged.clock;
-                prepared.doc = Some(merged.doc);
-                prepared.notices = merged.notices;
-                prepared.clashes = merged.clashes;
-            }
-            Err(reason) => {
-                prepared
-                    .notices
-                    .push(format!("projects could not be synced: {reason}"));
-                prepared.metadata.retry.append(&mut read.project_sources);
-            }
-        }
-        Ok(prepared)
-    }
-}
-
-pub(super) struct Prepared {
-    pub(super) doc: Option<Doc>,
-    pub(super) edited: bool,
-    pub(super) clashes: Vec<Clash>,
-    pub(super) notices: Vec<String>,
-    pub(super) metadata: Metadata,
-}
 
 fn list(doc: &Doc) -> Result<ProjectList, String> {
     let flat = doc
@@ -362,15 +173,7 @@ fn carry_cells(flat: &mut Flat, base: &Doc, staged: Option<&Doc>) -> Result<(), 
     Ok(())
 }
 
-struct MergedProjects {
-    doc: Doc,
-    clashes: Vec<Clash>,
-    edited: bool,
-    clock: Clock,
-    notices: Vec<String>,
-}
-
-fn merge(
+pub(super) fn merge(
     state: &State,
     theirs: &Doc,
     encoded: &[u8],
@@ -378,13 +181,13 @@ fn merge(
     first: bool,
     local: &mut ProjectList,
     now: u64,
-) -> Result<MergedProjects, String> {
+) -> Result<MergedDocument, String> {
     let mut clock = state.clock.clone();
     let mut notices = Vec::new();
     let mut flat = project_flat(encoded)?;
     let stamp_base = if first { theirs } else { &state.projects };
     carry_cells(&mut flat, stamp_base, staged)?;
-    let (doc, clashes, edited) = join_docs(
+    let (mut doc, clashes, mut edited) = join_docs(
         JoinInput {
             ancestor: None,
             base: &state.projects,
@@ -398,14 +201,17 @@ fn merge(
         now,
         &mut notices,
     );
+    edited |= super::choices::apply(&state.choices, &mut doc, &mut clock, now);
+    super::Kind::Projects.check_size(&doc)?;
     local
         .replace_synced(list(&doc)?.synced().cloned().collect())
         .map_err(|e| e.to_string())?;
-    Ok(MergedProjects {
+    Ok(MergedDocument {
         doc,
         clashes,
         edited,
         clock,
         notices,
+        held: Vec::new(),
     })
 }

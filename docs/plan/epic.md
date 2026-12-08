@@ -445,7 +445,7 @@ Line counts come from `wc -l` on `0ac58f0`.
 | Standalone vault dialog, replaced by `features/vault/KeysPage.tsx` in Host tools | 889 | `M9-02` |
 | `features/snippets/SnippetsDialog.tsx`, `SnippetHosts` grid run | 274 + part | `M9-03` |
 | `features/history/HistoryDialog.tsx`, `features/recording/RecordingsDialog.tsx` | 436 + 161 | `M9-04` |
-| `features/sync/SyncDialog.tsx`, `SyncDialog.test.tsx` | 541 + 147 | `M9-07` |
+| Standalone sync dialog and its component tests, moved into Settings | 541 + 147 | `M9-07` |
 | `features/triggers/TriggersDialog.tsx`, `CapturesDialog.tsx` | 497 + 112 | `M9-11` |
 | `features/serial/SerialDialog.tsx` (rebuilt on `Dialog`) | 229 | `M9-12` |
 | Legacy dialog bridge in `app/` | new, temporary | `M9-12` |

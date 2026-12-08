@@ -414,7 +414,14 @@ impl S3 {
             } else {
                 "the request failed"
             };
-            io::Error::other(format!("S3: {what}: {}", e.without_url()))
+            let kind = if e.is_timeout() {
+                io::ErrorKind::TimedOut
+            } else if e.is_connect() {
+                io::ErrorKind::NotConnected
+            } else {
+                io::ErrorKind::Other
+            };
+            io::Error::new(kind, format!("S3: {what}: {}", e.without_url()))
         };
         let stalled =
             || io::Error::new(io::ErrorKind::TimedOut, "S3: the service stopped answering");

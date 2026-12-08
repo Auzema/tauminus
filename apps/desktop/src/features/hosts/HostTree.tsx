@@ -88,7 +88,7 @@ import {
   sessionAttachReason,
   sessionDetail,
 } from "./session-rows.ts";
-import type { TreeState } from "./tree-state.ts";
+import { hostKey, type TreeState } from "./tree-state.ts";
 import { useTreeReorder } from "./use-tree-reorder.ts";
 
 /** Above this many visible rows only the rows in view are in the DOM. */
@@ -403,6 +403,13 @@ export function HostTree({
       if (!bringIntoView(`t:${tabId}`, false, onRevealStart)) onRevealMissed(tabId);
     };
   });
+  const onRevealHost = useRef((_host: string) => {});
+  useLayoutEffect(() => {
+    onRevealHost.current = (host) => {
+      bringIntoView(hostKey(host), true, onRevealStart);
+    };
+  });
+  useEffect(() => tree.onRevealHost((host) => onRevealHost.current(host)), [tree]);
   useEffect(() => tree.onReveal((tabId) => onReveal.current(tabId)), [tree]);
 
   // After a keyboard reorder commits, keep focus on the moved row (even across virtual slices)

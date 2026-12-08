@@ -207,6 +207,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
       speed: 10,
       secondsLeft: 5,
       leftover: null,
+      publicationPending: false,
       cleaning: false,
       revision: 1,
     };
@@ -465,6 +466,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
       speed: 10,
       secondsLeft: 5,
       leftover: null,
+      publicationPending: false,
       cleaning: false,
       revision: 1,
     };
@@ -738,6 +740,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
       speed: 10,
       secondsLeft: 9,
       leftover: null,
+      publicationPending: false,
       cleaning: false,
       revision: 1,
     };

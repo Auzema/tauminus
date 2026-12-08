@@ -5,10 +5,11 @@ import { describe, expect, it } from "vitest";
 import { render } from "vitest-browser-react";
 
 import { fakeSync } from "@/ipc/fake-sync.ts";
+import type { SyncStatusView } from "@/ipc/sync.ts";
 import { sharedFakeVault } from "@/ipc/fake-vault.ts";
 import { PaneFailure } from "@/features/terminal/PaneFailure.tsx";
 
-import { SyncDialog, visible } from "./SyncDialog.tsx";
+import { SyncSettings, visible } from "./SyncSettings.tsx";
 import { SyncStore } from "./sync-store.ts";
 
 async function unlocked(): Promise<void> {
@@ -17,15 +18,67 @@ async function unlocked(): Promise<void> {
   else await vault.unlock("vault password");
 }
 
-describe("SyncDialog", () => {
+describe("Sync settings", () => {
+  it.each([
+    ["Syncing", { running: true }, "Syncing…"],
+    ["Up to date", { lastSuccess: 1000 }, "Sync now"],
+    ["Offline", { offline: true }, "Retry"],
+    [
+      "Error",
+      {
+        last: {
+          at: 1000,
+          changed: false,
+          error: "Target unavailable",
+          repairs: [],
+          clashes: [],
+          notices: [],
+        },
+      },
+      "Retry",
+    ],
+    [
+      "Conflict",
+      {
+        conflicts: [
+          {
+            id: "one",
+            record: "settings",
+            field: "terminal.font",
+            local: "A",
+            remote: "B",
+            device: "laptop",
+          },
+        ],
+      },
+      "Use laptop",
+    ],
+  ] satisfies [string, Partial<SyncStatusView>, string][])(
+    "shows %s with its action",
+    async (label, fields, action) => {
+      await unlocked();
+      const backend = fakeSync();
+      const initial: SyncStatusView = {
+        ...(await backend.status()),
+        setup: { kind: "on", through: "folder", shown: "/sync" },
+      };
+      const store = new SyncStore({
+        ...backend,
+        status: async () => ({ ...initial, ...fields }),
+      });
+      const screen = await render(<SyncSettings store={store} onOpenVault={() => {}} />);
+      await expect.element(screen.getByRole("status")).toHaveTextContent(label);
+      await expect.element(screen.getByRole("button", { name: action, exact: true })).toBeVisible();
+    },
+  );
+
   it("joins, syncs, and lets a reviewed host through once accepted", async () => {
     await unlocked();
     const store = new SyncStore(fakeSync());
     let reviewed = 0;
     const screen = await render(
-      <SyncDialog
+      <SyncSettings
         store={store}
-        onClose={() => {}}
         onOpenVault={() => {}}
         onReviewed={(hosts) => (reviewed += hosts.length)}
       />,
@@ -60,9 +113,7 @@ describe("SyncDialog", () => {
   it("starts a sync only with matching passphrases, and stops it on request", async () => {
     await unlocked();
     const store = new SyncStore(fakeSync());
-    const screen = await render(
-      <SyncDialog store={store} onClose={() => {}} onOpenVault={() => {}} />,
-    );
+    const screen = await render(<SyncSettings store={store} onOpenVault={() => {}} />);
     await screen.getByRole("radio", { name: "A git remote" }).click();
     await screen.getByLabelText("Remote").fill("https://me:tok@example.com/s.git");
     await screen.getByLabelText("Sync passphrase").fill("a long sync passphrase");
@@ -78,10 +129,30 @@ describe("SyncDialog", () => {
     await expect.element(screen.getByRole("button", { name: "Start syncing" })).toBeVisible();
   });
 
+  it("can leave credentials out before joining and disable scheduled sync", async () => {
+    await unlocked();
+    const client = fakeSync();
+    const screen = await render(
+      <SyncSettings store={new SyncStore(client)} onOpenVault={() => {}} />,
+    );
+    await screen.getByRole("checkbox", { name: "Individually shared credentials" }).click();
+    await screen.getByRole("checkbox", { name: "Sync automatically" }).click();
+    await screen.getByRole("button", { name: "Choose…" }).click();
+    await screen.getByRole("radio", { name: /Joins one/ }).click();
+    await screen.getByLabelText("Sync passphrase").fill("correct horse battery");
+    await screen.getByRole("button", { name: "Join" }).click();
+    await expect.element(screen.getByRole("article", { name: "staging" })).toBeVisible();
+    await expect.element(screen.getByRole("article", { name: "deploy" })).not.toBeInTheDocument();
+    expect((await client.status()).preferences).toMatchObject({
+      credentials: false,
+      automatic: false,
+    });
+  });
+
   it("starts a sync on a bucket and shows it without its key", async () => {
     await unlocked();
     const screen = await render(
-      <SyncDialog store={new SyncStore(fakeSync())} onClose={() => {}} onOpenVault={() => {}} />,
+      <SyncSettings store={new SyncStore(fakeSync())} onOpenVault={() => {}} />,
     );
     await screen.getByRole("radio", { name: "An S3 bucket" }).click();
     const start = screen.getByRole("button", { name: "Start syncing" });
@@ -104,11 +175,7 @@ describe("SyncDialog", () => {
     await sharedFakeVault().lock();
     let opened = 0;
     const screen = await render(
-      <SyncDialog
-        store={new SyncStore(fakeSync())}
-        onClose={() => {}}
-        onOpenVault={() => (opened += 1)}
-      />,
+      <SyncSettings store={new SyncStore(fakeSync())} onOpenVault={() => (opened += 1)} />,
     );
     await screen.getByRole("button", { name: "Open the vault" }).click();
     expect(opened).toBe(1);

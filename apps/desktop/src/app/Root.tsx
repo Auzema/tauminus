@@ -19,6 +19,7 @@ import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { DeleteHostQuestion } from "@/features/hosts/DeleteHostDialog.tsx";
 import { HostGuardHelperDialog, loginWatch } from "@/features/hosts/GuardHelper.tsx";
+import { WorkStatus } from "@/features/files/WorkStatus.tsx";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
 import {
@@ -57,6 +58,7 @@ import { statusHostOf } from "./frame.ts";
 import { Icon } from "./icons.tsx";
 import { LegacyDialogs } from "./LegacyDialogs.tsx";
 import { type AppShell, paneProjectPath, sessionHost } from "./shell.ts";
+import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
 import { ConnectionCounts } from "@/features/hosts/ConnectionCounts.tsx";
 
 /**
@@ -244,8 +246,10 @@ export function Root({
                 onOpenUpdates={() => shell.settings.open({ group: "updates" })}
               />
             )}
+            <WorkStatus shell={shell} />
             <HeldCallNotice shell={shell} />
             <ConnectionCounts client={shell.hostLinks} hosts={sshHosts} />
+            <NeedsInputButton shell={shell} />
             {clipboardSkipped && (
               <output>
                 Skipped {clipboardSkipped.count} older clipboard
@@ -537,6 +541,7 @@ export function Root({
           key={hostTools.section ?? "Hosts"}
           initialHost={hostTools.host}
           initialSection={hostTools.section}
+          initialQueueOpen={hostTools.queueExpanded}
           initialEdit={hostTools.edit}
           initialGroup={hostTools.group}
           initialTerminalTab={hostTools.terminalTab}
@@ -659,7 +664,7 @@ function HostSidebar({ shell }: { shell: AppShell }) {
       }}
       onDone={dismiss}
       onOpenVault={() => shell.openVault()}
-      {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
+      {...(shell.sync ? { onOpenSync: () => shell.settings.open({ group: "security" }) } : {})}
       {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
       identities={vault.identities}
       footer={

@@ -233,6 +233,8 @@
     "allow-sync-create",
     "allow-sync-join",
     "allow-sync-now",
+    "allow-sync-preferences",
+    "allow-sync-resolve",
     "allow-sync-leave",
     "allow-sync-reviews",
     "allow-sync-review-accept",
