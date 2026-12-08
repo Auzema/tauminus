@@ -17,6 +17,8 @@ NATIVE = (
     "ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc",
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
     "ipc_tests::sync_status_hides_the_token_of_a_saved_git_remote",
+    "ipc_tests::a_startup_snippet_synced_from_another_device_waits_for_review",
+    "ipc_tests::host_login_says_who_a_host_signs_in_as_before_it_is_saved",
     "git::tests::a_token_in_the_address_is_hidden_in_errors",
     "state::tests::plaintext_state_schema_has_only_reviewed_fields",
     "settings::tests::plaintext_settings_shape_has_only_reviewed_fields",
@@ -28,6 +30,7 @@ NATIVE = (
     "connection::exec_capture_tests::an_agent_pty_never_requests_forwarding_on_a_capable_connection",
     "vault::tests::a_locked_vault_gives_nothing_out",
     "guard_events::tests::locked_writes_reopen_with_the_vault_in_session_order",
+    "recording::tests::a_recording_is_the_output_as_asciicast_until_stopped",
     "recording::tests::a_locked_vault_records_once_its_key_exists_but_plays_back_only_open",
     "recordings::tests::a_recording_is_listed_while_written_and_reads_back_sealed",
 )
