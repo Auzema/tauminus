@@ -46,6 +46,6 @@ how much one call can carry. Tests: `try_data_bytes_*` in the same file.
 
 ### Update README links for the vendored contributor and adopter lists
 
-The contributor table links six moved or unreachable homepages to the credited
+The contributor table links nine moved or unreachable homepages to the credited
 accounts or their current sites. The Medusa adopter entry links to the original
 author's repository at its current address.
