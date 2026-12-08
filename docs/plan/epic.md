@@ -703,14 +703,14 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 d
 | 12-R7 | Merge, push and conflict resolution need the review flow. Conflicted files show in Changes with an alert (`M7-09`, `M7-10`). | Worktrees and the task loop |
 | 14.3-R3, 14.3-R4 | Design Mode and the emulator view. | Chat view and browser |
 | 14.3-R5 (PDF part) | Images and Markdown ship in `M7-07`. PDF needs a renderer decision. | Chat view and browser |
-| 15-R4 (paths part) | ADR 0023 runs nothing on a host to complete a word. Commands, arguments, history and snippets ship. | Roadmap, Later |
+| 15-R4 (paths part) | The shell's Tab completes paths. [ADR 0023](../adr/0023-command-completion.md#paths-stay-out-of-completion) removed file and directory paths from Tauminus autocomplete. | Roadmap, Later |
 | 16-R4 (import and notes part) | Search, bookmarks and export ship (`M9-04`). | Hub, teams and automations |
 | 16-R5 | The sealed events exist after `M6-09`. The timeline view is part of agent-run replay. | Worktrees and the task loop |
 | 16-R6 | No team log exists before the Hub. | Hub, teams and automations |
 | 18.1-R2 (private key part), 18.2-R7, 18.2-R1 (lock by policy) | Not in the UI reference and without a roadmap version. | Hub, teams and automations |
 | 19-R1 to 19-R12 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations |
 | 20-R2 (field mapping for file imports), 20-R4 | SSH config import has a preview (`M3-08`). Other imports keep their report. Export is unscheduled before the Hub. | Hub, teams and automations |
-| 22.1-R3 (language) | No translation exists. A setting without a reader does not ship. | Daemon, relay and phone apps |
+| 22.1-R3 (language) | The interface is English only. The language setting in Appearance waits for translations (D25). | Daemon, relay and phone apps |
 | 22.2-R2 | Needs a process on the host. Default runtime and rule overrides are host-scope settings on the device here. | Daemon, relay and phone apps |
 | 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps |
 | 27-R9 | Tauminus stores and copies no agent token in this EPIC, so the rule holds by absence. | Worktrees and the task loop |
