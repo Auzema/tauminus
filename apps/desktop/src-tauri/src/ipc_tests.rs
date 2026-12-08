@@ -2530,22 +2530,31 @@ fn project_in_repo(
     setup: &[&[&str]],
 ) -> String {
     let work = dir.0.join("home").join(name);
-    std::fs::create_dir_all(&work).unwrap();
+    let added = add_project_in_repo(app, &work, name, setup);
+    added["added"]["id"].as_str().unwrap().to_owned()
+}
+
+fn add_project_in_repo(
+    app: &App<tauri::test::MockRuntime>,
+    work: &std::path::Path,
+    name: &str,
+    setup: &[&[&str]],
+) -> Value {
+    std::fs::create_dir_all(work).unwrap();
     for args in std::iter::once(&["init", "-q"][..]).chain(setup.iter().copied()) {
         let status = std::process::Command::new("git")
             .args(args)
-            .current_dir(&work)
+            .current_dir(work)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
     }
-    let added = call(
+    call(
         app,
         "project_add",
         json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": name}}),
     )
-    .unwrap();
-    added["added"]["id"].as_str().unwrap().to_owned()
+    .unwrap()
 }
 
 #[test]
@@ -5268,19 +5277,22 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     let sidebar = json!({"form":"rail","width":333});
     call(&app, "layout_save_sidebar", json!({"sidebar":sidebar})).unwrap();
     assert_eq!(call(&app, "layout_sidebar", json!({})).unwrap(), sidebar);
-    let project = project_with_remote(
+    let folder = dir.0.join("home").join("repo");
+    let origin = format!("https://{GIT_TOKEN}@gitlab.com/acme/api.git");
+    let added = add_project_in_repo(
         &app,
-        &dir,
-        &format!("https://{GIT_TOKEN}@gitlab.com/acme/api.git"),
+        &folder,
+        "repo",
+        &[&["remote", "add", "origin", &origin]],
     );
+    let project = added["added"]["id"].as_str().unwrap();
     let listed = call(&app, "projects_list", json!({})).unwrap();
-    assert!(
-        listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["id"] == project && p["name"] == "repo")
-    );
+    let listed_project = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == project)
+        .expect("saved project in list reply");
     let forge = call(&app, "project_forge", json!({"id":project})).unwrap();
     assert_eq!(
         forge,
@@ -5321,8 +5333,12 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     let document: Value = serde_json::from_slice(&files[&config.join("settings.json")]).unwrap();
     assert_eq!(document["app"]["connections.identity"], id);
     let projects: Value = serde_json::from_slice(&files[&config.join("projects.json")]).unwrap();
-    assert_eq!(projects["local"][0]["id"], project);
-    assert_eq!(projects["local"][0]["name"], "repo");
+    let submitted_path = folder.to_str().unwrap();
+    for row in [&added["added"], listed_project, &projects["local"][0]] {
+        assert_eq!(row["id"], project);
+        assert_eq!(row["name"], "repo");
+        assert_eq!(row["path"].as_str(), Some(submitted_path));
+    }
     assert!(!files[&config.join("vault.json")].is_empty());
     assert!(files[&config.join("state.db")].starts_with(b"SQLite format 3\0"));
     let contains =

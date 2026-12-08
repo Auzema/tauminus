@@ -285,6 +285,7 @@ pub(crate) struct FakeSftp {
     /// Makes every discard fail: `"closed"` for a lost connection, else a
     /// server error with this text. The part file stays.
     pub(crate) discard_error: Mutex<Option<String>>,
+    pub(crate) upload_error: Mutex<Option<crate::ports::SftpError>>,
     pub(crate) discard_calls: AtomicUsize,
     /// Panics inside the next discard, once, as a bug in an adapter would.
     pub(crate) discard_panics: AtomicBool,
@@ -1003,6 +1004,9 @@ impl crate::ports::SftpPort for FakeSftp {
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
         self.uploads.lock().unwrap().push(job.clone());
+        if let Some(error) = self.upload_error.lock().unwrap().take() {
+            return Box::pin(async { Err(error) });
+        }
         let owner = format!("{}\n{}", job.remote, job.local.display());
         Box::pin(self.transfer(owner, job.resume, progress, cancel))
     }

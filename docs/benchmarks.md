@@ -184,18 +184,36 @@ or select a language. It sums the gzip level 9 sizes of the files reached by
 static imports, including any facade. It counts each file once, excluding files
 already loaded at startup and, for languages, by the editor.
 
-The Windows production build at `cc2eed1d` produced these totals from the
-emitted import graph. [Measured source](https://github.com/KKloudTarus/tauminus/tree/cc2eed1d92179aadd0e5c61dc0afc285b9075faf)
+The same commit, `a0a4ff0b`, produced these uncached gzip sizes in bytes
+on Ubuntu 22.04, Windows and macOS 26 (Intel). Each build passed the strict
+110,000 B editor limit and 75,000 B language limit. [Measured source](https://github.com/KKloudTarus/tauminus/tree/a0a4ff0b3aca6e50e41cf68be5d4b766348a5041)
 
-| First use | Uncached gzip bytes | Budget | Result |
-| --- | ---: | ---: | --- |
-| Editor | 109,889 | < 110,000 | Passed |
-| Plain Markdown with its automatic preview | 47,951 | < 75,000 | Passed |
-| Markdown with its automatic preview and embedded JavaScript | 74,337 | < 75,000 | Passed |
-| HTML without embedded JavaScript | 28,582 | < 75,000 | Passed |
-| HTML with embedded JavaScript | 54,968 | < 75,000 | Passed |
+| First use | Ubuntu | Windows | macOS (Intel) |
+| --- | ---: | ---: | ---: |
+| Editor | 109,847 | 109,846 | 109,847 |
+| JavaScript and TypeScript | 35,822 | 35,822 | 35,822 |
+| Python | 31,509 | 31,509 | 31,509 |
+| Rust | 39,068 | 39,068 | 39,068 |
+| Go | 24,958 | 24,958 | 24,958 |
+| JSON | 10,038 | 10,038 | 10,038 |
+| YAML | 13,922 | 13,922 | 13,922 |
+| Markdown with automatic preview | 47,928 | 47,930 | 47,928 |
+| Markdown with automatic preview and embedded JavaScript | 74,312 | 74,314 | 74,312 |
+| CSS | 21,305 | 21,306 | 21,305 |
+| HTML | 28,575 | 28,577 | 28,575 |
+| HTML with embedded JavaScript | 54,959 | 54,961 | 54,959 |
+| SQL | 18,289 | 18,289 | 18,289 |
+| Shell | 1,237 | 1,237 | 1,237 |
+| TOML | 571 | 571 | 571 |
 
-Mixed Markdown was 663 B below its budget. A separate Chromium run at
+The largest editor build had 153 B of headroom. Markdown with automatic
+preview and embedded JavaScript came closest to the language limit, with 686 B
+of headroom. Sign in to GitHub to download `editor-bundles-ubuntu-22.04`,
+`editor-bundles-windows-latest` or `editor-bundles-macos-26-intel` from the
+run pages. Each artifact includes the production import graph, per-file gzip
+sizes and bundle test output. [Ubuntu and Windows run](https://github.com/hofang42/tauminus/actions/runs/48154539528) · [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/48158031788)
+
+A separate Chromium run at
 `682e6234` fetched 74,350 uncached gzip bytes for a document containing
 both a script and a style. [Chromium measurement on the PR head](https://github.com/KKloudTarus/tauminus/pull/573)
 

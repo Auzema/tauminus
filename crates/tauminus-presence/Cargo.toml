@@ -23,11 +23,10 @@ objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LABiometryType", "LAContext", "LAError"] }
 
-# UserConsentVerifier (Windows Hello); windows 0.62 is already in the tree
-# through tauri.
+# Windows Hello returns the operation type from the matching windows-future release.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62.2", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
-windows-future = "0.3.2"
+windows = { version = "0.101.0", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
+windows-future = "0.101.0"
 
 # polkit over the system bus; zbus is already in the tree through the
 # Secret Service store, with its own executor.

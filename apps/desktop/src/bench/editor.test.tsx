@@ -31,6 +31,40 @@ test("includes later callbacks in the frame that first shows the text", async ()
   }
 });
 
+test("reports unmatched refresh deadlines even when later callbacks make up the average", async () => {
+  let next: FrameRequestCallback | undefined;
+  const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    next = callback;
+    return 1;
+  });
+  const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  const start = performance.now();
+  function deliver(offset: number) {
+    const callback = next;
+    next = undefined;
+    if (!callback) throw new Error("No frame requested");
+    callback(start + offset);
+  }
+  try {
+    let finish: (() => void) | undefined;
+    const work = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const result = frameWindow(() => work);
+    deliver(0);
+    await Promise.resolve();
+    for (let i = 1; i <= 1000; i++) deliver(i * 20);
+    for (let i = 1; i < 2600; i++) deliver(20_000 + (i * 40_000) / 2600);
+    finish?.();
+    await Promise.resolve();
+    deliver(60_000);
+    expect(await result).toMatchObject({ frames: 3600, droppedShare: 0, emptyRefreshSlots: 200 });
+  } finally {
+    frames.mockRestore();
+    cancel.mockRestore();
+  }
+});
+
 test("counts a blocked final frame after ordinary display frames", async () => {
   let workMs = 0;
   const measured = await frameWindow(async () => {

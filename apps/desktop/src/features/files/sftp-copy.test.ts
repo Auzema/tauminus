@@ -404,6 +404,64 @@ describe("copySelection", () => {
   });
 });
 
+it("stops planning before queueing a folder if its listing reports a different source", async () => {
+  const client = fakeFiles();
+  const folder = { name: "notes", kind: "dir" as const };
+  const read = vi.spyOn(client, "list").mockResolvedValue({
+    path: "/archive/notes",
+    parent: "/archive",
+    entries: [{ name: "readme.txt", kind: "file", size: 1, mode: null, modified: null }],
+  });
+  const make = vi.spyOn(client, "localChange");
+  const download = vi.spyOn(client, "download");
+  const ids: number[] = [];
+
+  await expect(
+    copySelection(
+      client,
+      { host: "db", session: 1, path: "/work" },
+      { host: "", path: "/home/me" },
+      [folder],
+      false,
+      ids,
+    ),
+  ).rejects.toThrow("The source folder changed");
+  expect(read).toHaveBeenCalledWith(1, "/work/notes");
+  expect(ids).toEqual([]);
+  expect(make).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+});
+
+it("keeps the destination untouched when restarting from a changed remote parent", async () => {
+  const client = fakeFiles();
+  const source = { host: "db", path: "/work", session: 1 };
+  const dest = { host: "", path: "/home/me" };
+  const file = { name: "notes.txt", kind: "file" as const, size: 5, mode: null, modified: null };
+  const group: CopyGroup = {
+    host: dest.host,
+    path: dest.path,
+    ids: [41],
+    name: "Destination",
+    roots: [{ host: source.host, parent: source.path, name: file.name, kind: file.kind }],
+  };
+  const read = vi.spyOn(client, "list").mockResolvedValue({
+    path: "/archive",
+    parent: "/",
+    entries: [file],
+  });
+  const make = vi.spyOn(client, "localChange");
+  const copy = vi.spyOn(client, "copyFile");
+  const ids: number[] = [];
+
+  await expect(
+    restartGroup(client, group, "fresh", dest, () => source, ids, vi.fn()),
+  ).rejects.toThrow("The source folder changed");
+  expect(read).toHaveBeenCalledWith(source.session, source.path);
+  expect(ids).toEqual([]);
+  expect(make).not.toHaveBeenCalled();
+  expect(copy).not.toHaveBeenCalled();
+});
+
 it("does not create an incomplete folder when its listing exceeded the host cap", async () => {
   const client = fakeFiles();
   vi.spyOn(client, "localList").mockRejectedValue(

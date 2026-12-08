@@ -3,7 +3,7 @@
 
 //! Universal pre-dispatch IPC payload bounds.
 //!
-//! Every IPC invocation passes through [`check_invoke_body`] before Tauri or
+//! Every IPC invocation passes through [`check_invoke_body`] after Tauri reads the body and before
 //! Specta deserializes command arguments, so oversized strings, raw binary
 //! bodies, and deeply nested JSON payloads are rejected uniformly at the
 //! boundary without echoing attacker-controlled input.
@@ -121,81 +121,80 @@ fn check_json_value(
     max_string: usize,
     max_total_string: usize,
 ) -> Result<(), CommandError> {
-    // Iterative traversal avoids blowing the call stack on pathological input.
-    let mut stack: Vec<(&Value, usize)> = vec![(root, 0)];
-    let mut total_string_bytes: usize = 0;
-    let mut total_array_items: usize = 0;
-    while let Some((value, depth)) = stack.pop() {
+    let mut budget = JsonBudget {
+        max_string,
+        remaining_string_bytes: max_total_string,
+        max_total_string,
+        remaining_items: MAX_ARRAY_ITEMS,
+    };
+    budget.check(root, 0)
+}
+
+struct JsonBudget {
+    max_string: usize,
+    remaining_string_bytes: usize,
+    max_total_string: usize,
+    remaining_items: usize,
+}
+
+impl JsonBudget {
+    fn string(&mut self, value: &str, kind: &str) -> Result<(), CommandError> {
+        if value.len() > self.max_string {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!("IPC payload {kind} exceeds {} bytes", self.max_string),
+            ));
+        }
+        self.remaining_string_bytes = self
+            .remaining_string_bytes
+            .checked_sub(value.len())
+            .ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "IPC payload total string size exceeds {} bytes",
+                        self.max_total_string
+                    ),
+                )
+            })?;
+        Ok(())
+    }
+
+    // Visit siblings one at a time. Only the bounded nesting depth occupies the
+    // call stack, regardless of the number of entries in the parsed request.
+    fn check(&mut self, value: &Value, depth: usize) -> Result<(), CommandError> {
+        if depth == MAX_JSON_DEPTH && (value.is_array() || value.is_object()) {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!("IPC JSON payload exceeds maximum nesting depth of {MAX_JSON_DEPTH}"),
+            ));
+        }
         match value {
-            Value::String(text) => {
-                if text.len() > max_string {
-                    return Err(CommandError::new(
-                        ErrorCode::InvalidArgument,
-                        format!("IPC payload string exceeds {max_string} bytes"),
-                    ));
-                }
-                total_string_bytes = total_string_bytes.saturating_add(text.len());
-                if total_string_bytes > max_total_string {
-                    return Err(CommandError::new(
-                        ErrorCode::InvalidArgument,
-                        format!("IPC payload total string size exceeds {max_total_string} bytes"),
-                    ));
-                }
-            }
+            Value::String(text) => self.string(text, "string")?,
             Value::Array(items) => {
-                let next_depth = depth + 1;
-                if next_depth > MAX_JSON_DEPTH {
-                    return Err(CommandError::new(
-                        ErrorCode::InvalidArgument,
-                        format!(
-                            "IPC JSON payload exceeds maximum nesting depth of {MAX_JSON_DEPTH}"
-                        ),
-                    ));
-                }
-                total_array_items = total_array_items.saturating_add(items.len());
-                if total_array_items > MAX_ARRAY_ITEMS {
-                    return Err(CommandError::new(
-                        ErrorCode::InvalidArgument,
-                        format!("IPC payload array item count exceeds {MAX_ARRAY_ITEMS}"),
-                    ));
-                }
+                self.remaining_items =
+                    self.remaining_items
+                        .checked_sub(items.len())
+                        .ok_or_else(|| {
+                            CommandError::new(
+                                ErrorCode::InvalidArgument,
+                                format!("IPC payload array item count exceeds {MAX_ARRAY_ITEMS}"),
+                            )
+                        })?;
                 for item in items {
-                    stack.push((item, next_depth));
+                    self.check(item, depth + 1)?;
                 }
             }
-            Value::Object(map) => {
-                let next_depth = depth + 1;
-                if next_depth > MAX_JSON_DEPTH {
-                    return Err(CommandError::new(
-                        ErrorCode::InvalidArgument,
-                        format!(
-                            "IPC JSON payload exceeds maximum nesting depth of {MAX_JSON_DEPTH}"
-                        ),
-                    ));
-                }
-                for (key, item) in map {
-                    if key.len() > max_string {
-                        return Err(CommandError::new(
-                            ErrorCode::InvalidArgument,
-                            format!("IPC payload key exceeds {max_string} bytes"),
-                        ));
-                    }
-                    total_string_bytes = total_string_bytes.saturating_add(key.len());
-                    if total_string_bytes > max_total_string {
-                        return Err(CommandError::new(
-                            ErrorCode::InvalidArgument,
-                            format!(
-                                "IPC payload total string size exceeds {max_total_string} bytes"
-                            ),
-                        ));
-                    }
-                    stack.push((item, next_depth));
+            Value::Object(entries) => {
+                for (key, item) in entries {
+                    self.string(key, "key")?;
+                    self.check(item, depth + 1)?;
                 }
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -220,6 +219,13 @@ mod tests {
             value = Value::Object(map);
         }
         value
+    }
+
+    #[test]
+    fn counts_keys_and_values_across_siblings_with_a_small_byte_budget() {
+        let value = json!({ "a": ["bc", {"d": "é"}], "z": true });
+        assert!(check_json_value(&value, 2, 7).is_ok());
+        assert!(check_json_value(&value, 2, 6).is_err());
     }
 
     #[test]
