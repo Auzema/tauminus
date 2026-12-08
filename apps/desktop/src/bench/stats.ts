@@ -13,9 +13,24 @@ export class FrameCounter {
   frames = 0;
   dropped = 0;
   maxGapMs = 0;
+  emptyRefreshSlots = 0;
+  #origin: number | undefined;
+  #lastSlot = 0;
   #last: number | undefined;
 
   tick(at: number): void {
+    this.#origin ??= at;
+    // The origin and callback can each be rounded by half a millisecond.
+    // Near a half-period boundary either neighboring refresh can therefore
+    // match. Use the earliest still available, leaving the later one free.
+    const elapsed = at - this.#origin;
+    const earliest = Math.ceil(((elapsed - 1) * 60 - 500) / 1000);
+    const latest = Math.floor(((elapsed + 1) * 60 + 500) / 1000);
+    const slot = Math.max(this.#lastSlot + 1, earliest);
+    if (slot <= latest) {
+      this.emptyRefreshSlots += slot - this.#lastSlot - 1;
+      this.#lastSlot = slot;
+    }
     if (this.#last !== undefined) {
       const gap = at - this.#last;
       this.frames += 1;
@@ -23,6 +38,16 @@ export class FrameCounter {
       this.maxGapMs = Math.max(this.maxGapMs, gap);
     }
     this.#last = at;
+  }
+
+  /** Count refresh deadlines missed before work stopped, without inventing a paint. */
+  finish(at: number): void {
+    if (this.#last === undefined || this.#origin === undefined) return;
+    const gap = at - this.#last;
+    const fullSlots = Math.floor(((at - this.#origin) * 60) / 1000);
+    this.emptyRefreshSlots += Math.max(0, fullSlots - this.#lastSlot);
+    this.dropped += Math.floor((gap * 60) / 1000);
+    this.maxGapMs = Math.max(this.maxGapMs, gap);
   }
 
   /** Dropped frames as a share of the frames the display showed or should have. */

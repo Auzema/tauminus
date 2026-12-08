@@ -71,6 +71,10 @@ if (!root) {
 // The old `tauminus.*` keys move into the backend's settings store before the
 // shell reads them; the shell then reads and writes them through `storage`.
 const settingsStore = await settingsClient(safeLocalStorage());
+if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && import.meta.env.MODE === "bench-mixed") {
+  const { prepareMixedProfile } = await import("@/bench/mixed.ts");
+  await prepareMixedProfile(await filesClient(), settingsStore);
+}
 const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.

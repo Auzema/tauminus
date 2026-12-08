@@ -709,7 +709,8 @@ pub(crate) fn local_home(home: State<'_, Home>) -> Result<String, CommandError> 
 }
 
 /// Copies a remote file into a local folder under its checked name.
-#[tauri::command]
+// Enqueuing starts a Tokio transfer worker. Dispatch this command on Tauri's runtime.
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
@@ -827,7 +828,7 @@ impl FileVersionSpec {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,

@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Mixed-load bench
+on:
+  workflow_dispatch:
+  push:
+    branches: ["measure/mixed-load/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test coverage and budget boundaries
+        run: python3 -B ci/bench_mixed_test.py
+      - name: Install the native desktop and loopback fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
+            libayatana-appindicator3-dev librsvg2-dev xvfb dbus openssh-server pv
+          sudo install -d -m 0755 /run/sshd
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the release benchmark
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+        run: |
+          cd apps/desktop
+          pnpm install --frozen-lockfile
+          pnpm exec vite build --mode bench-mixed
+          cd ../..
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol -p xtask
+      - name: Measure the desktop with only loopback networking
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          sudo --preserve-env=WEBKIT_DISABLE_DMABUF_RENDERER unshare --net bash -eu -c '
+            ip link set lo up
+            exec runuser -u "$1" -- xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+              python3 -B ci/bench_mixed.py target/release/tauminus-desktop target/release/xtask mixed-out
+          ' bash "$(id -un)"
+      - name: Keep timestamps, measurements and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mixed-load-linux
+          path: mixed-out
+          if-no-files-found: ignore
