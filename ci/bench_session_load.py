@@ -97,9 +97,9 @@ def process_sample(root):
         todo.extend(children[pid])
         name, start, ticks, rss = stats[pid]
         if pid == root:
-            backend[(pid, start)] = (ticks, rss * page_kib)
+            backend[(pid, start)] = (ticks, rss * page_kib, name)
         elif name.startswith("WebKit"):
-            webview[(pid, start)] = (ticks, rss * page_kib)
+            webview[(pid, start)] = (ticks, rss * page_kib, name)
             web_content |= name.startswith("WebKitWeb")
     if not web_content:
         raise RuntimeError("no live WebKit web-content process under the desktop")
@@ -114,7 +114,7 @@ def cpu_percent(start, end, seconds, hz):
 
 
 def rss_kib(group):
-    return sum(rss for _, rss in group.values())
+    return sum(rss for _, rss, _ in group.values())
 
 
 def idle_window(pid):
@@ -131,12 +131,16 @@ def idle_window(pid):
     elapsed = time.monotonic() - began
     hz = os.sysconf("SC_CLK_TCK")
     backend_cpu, web_cpu = [cpu_percent(a, b, elapsed, hz) for a, b in zip(start, end)]
+    ticks_by_comm = defaultdict(int)
+    for identity, (ticks, _, comm) in end[1].items():
+        ticks_by_comm[comm] += ticks - start[1][identity][0]
     status = Path(f"/proc/{pid}/status").read_text().splitlines()
     parts = {line.split(":")[0]: int(line.split()[1]) for line in status
              if line.startswith(("RssAnon:", "RssFile:", "RssShmem:"))}
     return {"idle_seconds": elapsed, "backend_idle_peak_rss_kib": peak[0],
             "webview_idle_peak_rss_kib": peak[1], "backend_cpu_pct": backend_cpu,
             "webview_cpu_pct": web_cpu, "idle_cpu_pct": backend_cpu + web_cpu,
+            "webview_cpu_pct_by_comm": {comm: 100 * ticks / hz / elapsed for comm, ticks in ticks_by_comm.items()},
             "backend_end_rss_kib": parts}
 
 
