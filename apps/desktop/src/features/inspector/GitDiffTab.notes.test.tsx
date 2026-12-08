@@ -616,6 +616,21 @@ describe("GitDiffTab diff line notes", () => {
       .toHaveTextContent("the agent's status is unknown");
     expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
     expect(await harness.diffNotes.list(projectId)).toHaveLength(1);
+
+    await new Promise<void>((done) => controller.terminal.write("\r\nPassword: ", done));
+    expect(controller.atSecretPrompt).toBe(true);
+    await dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect
+      .element(view.getByTestId("send-notes-error"))
+      .toHaveTextContent("Authentication prompt");
+    expect(harness.shell.terminalInput.automaticInput.getSnapshot().at(-1)).toMatchObject({
+      session: controller.sessionId,
+      action: "Paste",
+      reason: "Authentication prompt",
+      confirmable: false,
+    });
+    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
+    expect(await harness.diffNotes.list(projectId)).toHaveLength(1);
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
   });
 
@@ -773,6 +788,14 @@ describe("GitDiffTab diff line notes", () => {
     await expect
       .element(view.getByTestId("send-notes-error"))
       .toHaveTextContent("Paste was cancelled");
+    expect(harness.shell.terminalInput.automaticInput.getSnapshot()).toMatchObject([
+      {
+        action: "Paste",
+        reason: "Paste was cancelled",
+        session: controller.sessionId,
+        confirmable: false,
+      },
+    ]);
     expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
     expect(await harness.diffNotes.list(remoteProject.id)).toHaveLength(1);
 

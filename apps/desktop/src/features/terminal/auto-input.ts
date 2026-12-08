@@ -46,6 +46,22 @@ type Check<Key> = (
   confirmed: Key | null,
 ) => InputDecision<Key> | Promise<InputDecision<Key>>;
 
+type SendCheck = (session: number) => ReturnType<Check<AgentInputConfirmationView>>;
+
+type SendMode =
+  | { kind: "paste"; check: SendCheck }
+  | {
+      kind: "automatic";
+      confirmable: boolean;
+      reportSent: boolean;
+      priority: boolean;
+      afterSource: Promise<boolean> | undefined;
+      report: ((entry: SendReport) => void) | undefined;
+      beforeWrite: (() => string | undefined) | undefined;
+    };
+
+export const AUTHENTICATION_PROMPT = "Authentication prompt";
+
 /**
  * A write its transport could not take at once was refused and sent nothing.
  * It is tried again after this wait, doubled each time up to
@@ -116,7 +132,7 @@ export class AutomaticInput {
     outcome: "skipped" | "sent" = "skipped",
     report?: (entry: SendReport) => void,
   ) {
-    if (this.#disposed) return false;
+    if (this.#disposed) return;
     const previous = this.#reports.find(
       (row) =>
         !retry &&
@@ -144,7 +160,6 @@ export class AutomaticInput {
     };
     this.#publish([...reports, entry]);
     report?.(entry);
-    return false;
   }
 
   interrupt(
@@ -179,43 +194,76 @@ export class AutomaticInput {
     report?: (entry: SendReport) => void,
     beforeWrite?: () => string | undefined,
   ): Promise<boolean> {
+    return this.#send(
+      controller,
+      action,
+      deliver,
+      () => (valid() ? undefined : "Session unavailable"),
+      guards,
+      { kind: "automatic", confirmable, reportSent, priority, afterSource, report, beforeWrite },
+    ).then((outcome) => outcome.ok);
+  }
+
+  /** An explicit paste uses its own gate and waits for complete transport delivery. */
+  sendUser(
+    controller: Target,
+    check: SendCheck,
+    deliver: () => void,
+    valid: () => string | undefined = () => undefined,
+    guards: readonly AgentInputGuardView[] = [],
+  ): Promise<UserSendOutcome> {
+    return this.#send(controller, "Paste", deliver, valid, guards, { kind: "paste", check });
+  }
+
+  #send(
+    controller: Target,
+    action: string,
+    deliver: () => void,
+    valid: () => string | undefined,
+    guards: readonly AgentInputGuardView[],
+    mode: SendMode,
+  ): Promise<UserSendOutcome> {
     const session = controller.sessionId;
     const target = controller.title || controller.defaultTitle || "Terminal";
     const epoch = this.#epochs.get(controller);
-    const skip = (reason: string, retry?: () => Promise<boolean>) =>
-      this.#record(session, target, action, reason, retry, "skipped", report);
-    // A sign-in prompt is named before the caller's own checks, which also
-    // fail there: the report says why the pane took nothing.
+    const automatic = mode.kind === "automatic" ? mode : undefined;
+    const skip = (reason: string, retry?: () => Promise<boolean>) => {
+      this.#record(session, target, action, reason, retry, "skipped", automatic?.report);
+      return { ok: false, reason } as const;
+    };
     const invalid = () =>
+      this.#disposed ||
       this.#epochs.get(controller) !== epoch ||
       controller.sessionId !== session ||
       controller.getStatus().kind !== "running"
         ? "Session unavailable"
         : controller.atSecretPrompt
-          ? "Authentication prompt"
-          : valid()
-            ? undefined
-            : "Session unavailable";
+          ? AUTHENTICATION_PROMPT
+          : valid();
     if (session === undefined) return Promise.resolve(skip("Session unavailable"));
-    const run = async (confirmed: AgentInputConfirmationView | null): Promise<boolean> => {
-      // Reserve this position at acceptance. Later peer input stays behind the
-      // suffix, and a refusal on its source cancels this copy.
-      if (afterSource && !(await afterSource)) return false;
+    const run = async (confirmed: AgentInputConfirmationView | null): Promise<UserSendOutcome> => {
+      // A peer reserves its position before its source finishes. A source refusal
+      // already has a report and cancels the peer's copy.
+      if (automatic?.afterSource && !(await automatic.afterSource)) {
+        return { ok: false, reason: "Source input was refused" };
+      }
       const before = invalid();
-      if (this.#disposed || before) return skip(before ?? "Session unavailable");
+      if (before) return skip(before);
       const refuse = (
         decision: Extract<InputDecision<AgentInputConfirmationView>, { kind: "skipped" }>,
       ) => {
         const token = decision.confirmation;
-        return skip(decision.reason, confirmable && token ? () => enqueue(token) : undefined);
+        const retry =
+          automatic?.confirmable && token
+            ? () => enqueue(token).then((outcome) => outcome.ok)
+            : undefined;
+        return skip(decision.reason, retry);
       };
-      // Confirmation is checked and consumed only by the native write. Probing with it
-      // here could spend it while a paste or production guard still awaits a decision.
-      // An interrupt waits for no probe: the native write decides at once.
-      if (confirmed === null && !priority) {
+      // Only the native write may consume a confirmation. An interrupt never waits for a probe.
+      if (confirmed === null && !automatic?.priority) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          const probe = this.#check(session, null);
+          const probe = mode.kind === "paste" ? mode.check(session) : this.#check(session, null);
           const verdict =
             "kind" in probe
               ? probe
@@ -233,52 +281,68 @@ export class AutomaticInput {
         }
       }
       const after = invalid();
-      if (this.#disposed || after) return skip(after ?? "Session unavailable");
-      return new Promise<boolean>((resolve) => {
-        let reported = false;
+      if (after) return skip(after);
+      return new Promise<UserSendOutcome>((resolve) => {
+        let refusal: { readonly ok: false; readonly reason: string } | undefined;
         const admission: AutomaticAdmission = {
           write: async (stream, data) => {
             const until = Date.now() + RETRY_FOR_MS;
             for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
-              // Checked right before each native write, which never waits
-              // for its transport: no write goes out on an older check.
-              const changed = invalid() ?? beforeWrite?.();
-              if (this.#disposed || changed || stream.id !== session || !stream.writeAutomatic) {
-                reported = true;
-                return skip(changed ?? "Session unavailable");
+              const changed = invalid() ?? automatic?.beforeWrite?.();
+              if (changed || stream.id !== session) {
+                refusal = skip(changed ?? "Session unavailable");
+                return false;
               }
               let verdict: AgentInputGateView;
               try {
-                // oxlint-disable-next-line no-await-in-loop -- a retry follows a busy answer
-                verdict = await stream.writeAutomatic(data, confirmed, guards);
-              } catch {
-                reported = true;
-                return skip("Automatic write could not be verified");
+                const write =
+                  mode.kind === "paste"
+                    ? stream.writeUserSend?.(data, guards)
+                    : stream.writeAutomatic?.(data, confirmed, guards);
+                if (!write) {
+                  refusal = skip("Session unavailable");
+                  return false;
+                }
+                // oxlint-disable-next-line no-await-in-loop -- each retry follows a busy answer
+                verdict = await write;
+              } catch (error) {
+                refusal = skip(
+                  mode.kind === "paste" && error instanceof Error
+                    ? error.message
+                    : "Automatic write could not be verified",
+                );
+                return false;
               }
               if (verdict.kind === "allowed") return true;
-              if (!verdict.busy || priority || Date.now() + wait > until) {
-                reported = true;
-                return refuse(verdict);
+              if (!verdict.busy || automatic?.priority || Date.now() + wait > until) {
+                refusal = refuse(verdict);
+                return false;
               }
               // oxlint-disable-next-line no-await-in-loop -- each try waits on the one before
               await new Promise((wake) => setTimeout(wake, wait));
             }
           },
           finish: (sent) => {
-            if (sent && reportSent)
-              this.#record(session, target, action, "", undefined, "sent", report);
-            if (!sent && !reported) skip("Input was cancelled");
-            resolve(sent);
+            if (!sent) {
+              resolve(
+                refusal ??
+                  skip(mode.kind === "paste" ? "Paste was cancelled" : "Input was cancelled"),
+              );
+              return;
+            }
+            if (automatic?.reportSent)
+              this.#record(session, target, action, "", undefined, "sent", automatic.report);
+            resolve({ ok: true });
           },
         };
         controller.withAutomaticInput(admission, deliver);
       });
     };
-    const enqueue = (key: AgentInputConfirmationView | null): Promise<boolean> => {
+    const enqueue = (key: AgentInputConfirmationView | null): Promise<UserSendOutcome> => {
       const blocked = invalid();
-      if (this.#disposed || blocked) return Promise.resolve(skip(blocked ?? "Session unavailable"));
+      if (blocked) return Promise.resolve(skip(blocked));
       const queue = this.#queues.get(session) ?? { depth: 0 };
-      if (!priority && queue.depth >= 64) return Promise.resolve(skip("Input busy"));
+      if (!automatic?.priority && queue.depth >= 64) return Promise.resolve(skip("Input busy"));
       this.#queues.set(session, queue);
       queue.depth++;
       const tail = queue.tail;
@@ -297,119 +361,5 @@ export class AutomaticInput {
       return next;
     };
     return enqueue(null);
-  }
-
-  /**
-   * Sends an explicit user paste (such as diff line notes) into an identified
-   * agent session through the user-send gate and transport-level admission.
-   */
-  sendUser(
-    controller: Target,
-    check: (
-      session: number,
-    ) =>
-      | InputDecision<AgentInputConfirmationView>
-      | Promise<InputDecision<AgentInputConfirmationView>>,
-    deliver: () => void,
-    valid: () => string | undefined = () => undefined,
-    guards: readonly AgentInputGuardView[] = [],
-  ): Promise<UserSendOutcome> {
-    const session = controller.sessionId;
-    const epoch = this.#epochs.get(controller);
-    const invalid = (): string | undefined =>
-      this.#disposed ||
-      this.#epochs.get(controller) !== epoch ||
-      controller.sessionId !== session ||
-      controller.getStatus().kind !== "running"
-        ? "Session unavailable"
-        : controller.atSecretPrompt
-          ? "the terminal is asking for a password or another secret"
-          : valid();
-    if (session === undefined) {
-      return Promise.resolve({ ok: false, reason: "Session unavailable" });
-    }
-    const run = async (): Promise<UserSendOutcome> => {
-      const before = invalid();
-      if (before) return { ok: false, reason: before };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const probe = check(session);
-        const verdict =
-          "kind" in probe
-            ? probe
-            : await Promise.race([
-                probe,
-                new Promise<never>((_, reject) => {
-                  timer = setTimeout(() => reject(new Error("Status unreadable")), 1500);
-                }),
-              ]);
-        if (verdict.kind === "skipped") {
-          return { ok: false, reason: verdict.reason };
-        }
-      } catch {
-        return { ok: false, reason: "Status unreadable" };
-      } finally {
-        clearTimeout(timer);
-      }
-      const after = invalid();
-      if (after) return { ok: false, reason: after };
-      return new Promise<UserSendOutcome>((resolve) => {
-        let failureReason: string | undefined;
-        const admission: AutomaticAdmission = {
-          write: async (stream, data) => {
-            const until = Date.now() + RETRY_FOR_MS;
-            for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
-              const changed = invalid();
-              if (changed || stream.id !== session || !stream.writeUserSend) {
-                failureReason = changed ?? "Session unavailable";
-                return false;
-              }
-              let verdict: AgentInputGateView;
-              try {
-                // oxlint-disable-next-line no-await-in-loop -- a retry follows a busy answer
-                verdict = await stream.writeUserSend(data, guards);
-              } catch (error) {
-                failureReason =
-                  error instanceof Error ? error.message : "Automatic write could not be verified";
-                return false;
-              }
-              if (verdict.kind === "allowed") return true;
-              if (!verdict.busy || Date.now() + wait > until) {
-                failureReason = verdict.reason;
-                return false;
-              }
-              // oxlint-disable-next-line no-await-in-loop -- each try waits on the one before
-              await new Promise((wake) => setTimeout(wake, wait));
-            }
-          },
-          finish: (sent) => {
-            resolve(
-              sent ? { ok: true } : { ok: false, reason: failureReason ?? "Paste was cancelled" },
-            );
-          },
-        };
-        controller.withAutomaticInput(admission, deliver);
-      });
-    };
-    const blocked = invalid();
-    if (blocked) return Promise.resolve({ ok: false, reason: blocked });
-    const queue = this.#queues.get(session) ?? { depth: 0 };
-    if (queue.depth >= 64) return Promise.resolve({ ok: false, reason: "Input busy" });
-    this.#queues.set(session, queue);
-    queue.depth++;
-    const tail = queue.tail;
-    const next = tail
-      ? tail.then(
-          () => run(),
-          () => run(),
-        )
-      : run();
-    queue.tail = next;
-    const release = () => {
-      queue.depth--;
-      if (queue.depth === 0 && this.#queues.get(session) === queue) this.#queues.delete(session);
-    };
-    void next.then(release, release);
-    return next;
   }
 }

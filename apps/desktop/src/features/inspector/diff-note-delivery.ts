@@ -4,7 +4,7 @@
 import type { Workbench } from "@/app/workbench.ts";
 import type { WorkbenchOptions } from "@/app/window-state.ts";
 import { statusWord, type ListedAgent } from "@/features/agents/agents-list.ts";
-import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
+import { AUTHENTICATION_PROMPT, type UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { asPaste, defusePaste } from "@/features/terminal/paste.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
@@ -153,19 +153,15 @@ export class DiffNoteDelivery {
       if (!this.#app.terminalInput.takesKeys(paneController)) {
         return "Session unavailable";
       }
-      if (this.#app.terminalInput.secretLatched(targetPaneId) || paneController.atSecretPrompt) {
-        return "the terminal is asking for a password or another secret";
+      if (this.#app.terminalInput.secretLatched(targetPaneId)) {
+        return AUTHENTICATION_PROMPT;
       }
       return paneController.diffNotePasteProblem;
     };
-    const initialProblem = verifyTarget();
-    if (initialProblem) {
-      return { ok: false, reason: initialProblem };
-    }
     const controller = this.#app.workspace.terminal(targetPaneId);
     const session = controller?.sessionId;
     if (!controller || session === undefined) {
-      return { ok: false, reason: "Session unavailable" };
+      return { ok: false, reason: verifyTarget() ?? "Session unavailable" };
     }
     const guards: AgentInputGuardView[] = [{ session, epoch: controller.inputEpoch, seen: null }];
     const outcome = await this.#app.terminalInput.automaticInput.sendUser(

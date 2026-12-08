@@ -31,7 +31,10 @@ const busy = {
   confirmation: null,
   busy: true,
 } as const;
-const target = (write: NonNullable<TerminalSession["writeAutomatic"]> = async () => allowed) => ({
+const target = (
+  write: NonNullable<TerminalSession["writeAutomatic"]> = async () => allowed,
+  writeUserSend?: TerminalSession["writeUserSend"],
+) => ({
   title: "build",
   sessionId: 42,
   atSecretPrompt: false,
@@ -40,6 +43,7 @@ const target = (write: NonNullable<TerminalSession["writeAutomatic"]> = async ()
     const stream: TerminalSession = {
       id: this.sessionId,
       writeAutomatic: write,
+      ...(writeUserSend && { writeUserSend }),
       write: async () => {},
       writeBytes: async () => {},
       acknowledge: async () => {},
@@ -53,6 +57,46 @@ const target = (write: NonNullable<TerminalSession["writeAutomatic"]> = async ()
   },
 });
 describe("Automatic input", () => {
+  it("orders explicit and automatic sends by acceptance and uses each transport's gate", async () => {
+    const first = deferred<InputDecision<AgentInputConfirmationView>>();
+    const probe = vi.fn<(session: number) => typeof first.promise>(() => first.promise);
+    const sequence: string[] = [];
+    const guards = [{ session: 42, epoch: 1, seen: null }];
+    const automatic = vi.fn<NonNullable<TerminalSession["writeAutomatic"]>>(async () => allowed);
+    const user = vi.fn<NonNullable<TerminalSession["writeUserSend"]>>(async () => allowed);
+    const pane = target(automatic, user);
+    const store = new AutomaticInput(() => allowed);
+    const paste = store.sendUser(pane, probe, () => sequence.push("notes"), undefined, guards);
+    const broadcast = store.send(pane, "Broadcast keys", () => sequence.push("keys"));
+    expect(automatic).not.toHaveBeenCalled();
+    first.resolve(allowed);
+    expect(await paste).toEqual({ ok: true });
+    expect(await broadcast).toBe(true);
+    expect(sequence).toEqual(["notes", "keys"]);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(42);
+    expect(user).toHaveBeenCalledExactlyOnceWith("text", guards);
+    expect(automatic).toHaveBeenCalledExactlyOnceWith("text", null, []);
+  });
+
+  it("reports the same authentication refusal when either send reaches a secret prompt", async () => {
+    const pane = target();
+    pane.atSecretPrompt = true;
+    const check = vi.fn<(session: number) => typeof allowed>(() => allowed);
+    const store = new AutomaticInput(check);
+    const deliver = vi.fn<() => void>();
+    expect(await store.send(pane, "Broadcast keys", deliver)).toBe(false);
+    expect(await store.sendUser(pane, check, deliver)).toEqual({
+      ok: false,
+      reason: "Authentication prompt",
+    });
+    expect(store.getSnapshot()).toMatchObject([
+      { action: "Broadcast keys", reason: "Authentication prompt", confirmable: false },
+      { action: "Paste", reason: "Authentication prompt", confirmable: false },
+    ]);
+    expect(check).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it("rechecks one confirmation for exactly one target and input", async () => {
     const check = vi.fn<() => Promise<InputDecision<AgentInputConfirmationView>>>(
       async () => needsInput,
