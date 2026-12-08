@@ -5198,25 +5198,43 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     call(&app, "layout_save_sidebar", json!({"sidebar":sidebar})).unwrap();
     assert_eq!(call(&app, "layout_sidebar", json!({})).unwrap(), sidebar);
     let config = dir.0.join("config");
-    let settings = std::fs::read(config.join("settings.json")).unwrap();
-    let document: Value = serde_json::from_slice(&settings).unwrap();
-    assert_eq!(document["app"]["connections.identity"], id);
-    let db = std::fs::read(config.join("state.db")).unwrap();
-    assert!(db.starts_with(b"SQLite format 3\0"));
-    let mut places = vec![
-        ("settings.json", settings),
-        ("state.db", db),
-        ("identities_list", rows.to_string().into_bytes()),
-        ("identity_save error", rejected.to_string().into_bytes()),
-    ];
-    for name in ["state.db-wal", "state.db-shm", "state.db-journal"] {
-        match std::fs::read(config.join(name)) {
-            Ok(bytes) => places.push((name, bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => panic!("reading {name}: {e}"),
+    let mut files = std::collections::BTreeMap::new();
+    let mut directories = vec![config.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                directories.push(entry.path());
+            } else if kind.is_file() {
+                files.insert(entry.path(), std::fs::read(entry.path()).unwrap());
+            }
         }
     }
-    for (place, bytes) in places {
+
+    let document: Value = serde_json::from_slice(&files[&config.join("settings.json")]).unwrap();
+    assert_eq!(document["app"]["connections.identity"], id);
+    assert!(!files[&config.join("vault.json")].is_empty());
+    assert!(files[&config.join("state.db")].starts_with(b"SQLite format 3\0"));
+    let contains =
+        |bytes: &[u8], marker: &str| bytes.windows(marker.len()).any(|w| w == marker.as_bytes());
+    // A committed layout can still live in the WAL.
+    let stored_sidebar = format!(r#""sidebar":{sidebar}"#);
+    assert!(
+        ["state.db", "state.db-wal"]
+            .iter()
+            .filter_map(|name| files.get(&config.join(name)))
+            .any(|bytes| contains(bytes, &stored_sidebar)),
+        "saved sidebar missing from SQLite bytes"
+    );
+    let replies = [
+        ("identities_list".into(), rows.to_string().into_bytes()),
+        (
+            "identity_save error".into(),
+            rejected.to_string().into_bytes(),
+        ),
+    ];
+    for (place, bytes) in files.into_iter().chain(replies) {
         for marker in [
             "fixture-228-master",
             "fixture-228-password",
@@ -5225,10 +5243,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
             "BEGIN ENCRYPTED PRIVATE KEY",
             PRIVATE.lines().nth(1).unwrap(),
         ] {
-            assert!(
-                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
-                "secret in {place}"
-            );
+            assert!(!contains(&bytes, marker), "secret in {}", place.display());
         }
     }
 }
