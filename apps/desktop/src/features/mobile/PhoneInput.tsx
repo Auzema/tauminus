@@ -79,8 +79,8 @@ export function PhoneInput({
   const agents = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.getSnapshot());
   const row = questionFor(agents?.error ? undefined : agents?.rows, session);
   const answers = row?.answers;
-  const answered = useSyncExternalStore(terminal.subscribe, () =>
-    Boolean(row && answers && terminal.hasAnsweredQuestion(row.key, answers.revision)),
+  const answerStatus = useSyncExternalStore(terminal.subscribe, () =>
+    row && answers ? terminal.questionAnswerStatus(row.key, answers.revision) : undefined,
   );
   const status = useSyncExternalStore(terminal.subscribe, terminal.getStatus);
   const fresh = useSyncExternalStore(terminal.subscribe, () => !terminal.awaitingFreshScreen);
@@ -165,7 +165,7 @@ export function PhoneInput({
         </button>
       </form>
     );
-  if (!secret && row && answers) {
+  if (!secret && row && answers && answerStatus !== "accepted") {
     const current = () => {
       const snapshot = store?.getSnapshot();
       const now = questionFor(snapshot?.error ? undefined : snapshot?.rows, terminal.sessionId);
@@ -183,10 +183,10 @@ export function PhoneInput({
             <button
               type="button"
               key={hotkey}
-              disabled={disabled || answered}
+              disabled={disabled || answerStatus === "pending"}
               aria-label={`${hotkey} ${label}, answer`}
               onClick={() => {
-                if (!current() || terminal.hasAnsweredQuestion(row.key, answers.revision)) return;
+                if (!current() || terminal.questionAnswerStatus(row.key, answers.revision)) return;
                 void terminal.answerQuestion(row.key, answers.revision, hotkey).then((sent) => {
                   if (!sent) {
                     shell.toast("The question changed or its terminal is unavailable");

@@ -209,7 +209,7 @@ it("submits the composer as a paste to the named pane after confirmation", async
 });
 
 it("takes smart keys only from the live pane's current reported question", async () => {
-  const { view, agents, received, terminal } = await phone();
+  const { view, agents, command, received, terminal } = await phone();
   const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
   agents.restore(key, "codex");
   const session = String(terminal.sessionId);
@@ -242,15 +242,27 @@ it("takes smart keys only from the live pane's current reported question", async
   expect(smart.getByRole("button").all()).toHaveLength(4);
   const no = smart.getByRole("button", { name: "n No, answer" });
   await no.click();
-  await expect.element(no).toBeDisabled();
+  await expect.element(smart).not.toBeInTheDocument();
   await expect.poll(() => received.join("")).toBe("n");
+  await expect.element(command).toBeEnabled();
+  await expect.element(normal).toBeVisible();
+  agents.report(key, { answers });
+  await expect(terminal.answerQuestion(key, answers.revision, "y")).resolves.toBe(false);
   await view.getByRole("button", { name: "More", exact: true }).click();
   await view.getByRole("button", { name: "Terminal", exact: true }).click();
-  await expect.element(no).toBeDisabled();
-  agents.report(key, { answers: { ...answers, revision: "2" } });
-  await expect.element(no).toBeEnabled();
-  await smart.getByRole("button", { name: "Stop" }).click();
-  await expect.poll(() => agents.cancels).toEqual([key]);
+  await expect.element(smart).not.toBeInTheDocument();
+  await command.fill("pwd");
+  await userEvent.keyboard("{Enter}");
+  await normal.getByRole("button", { name: "Esc" }).click();
+  await expect.poll(() => received).toEqual(["n", "pwd", "\r", "\u001b"]);
+  expect(agents.cancels).toEqual([]);
+  agents.report(key, {
+    question: "Try again?",
+    answers: { session, revision: "2", keys: [["r", "Retry"]] },
+  });
+  await expect.element(no).not.toBeInTheDocument();
+  await smart.getByRole("button", { name: "r Retry, answer" }).click();
+  await expect.poll(() => received).toEqual(["n", "pwd", "\r", "\u001b", "r"]);
   await expect.element(normal).toBeVisible();
 });
 
@@ -318,7 +330,7 @@ it("reenables a refused answer on the current screen after returning from More",
   expect(received).toEqual([]);
   await yes.click();
   await expect.poll(() => received).toEqual(["y"]);
-  await expect.element(yes).toBeDisabled();
+  await expect.element(view.getByRole("textbox", { name: "Command" })).toBeEnabled();
 });
 
 it("keeps Send above a shortened visual viewport and hides inputs on document tabs", async () => {
