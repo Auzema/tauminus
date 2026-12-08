@@ -30,15 +30,13 @@ const STATUS_ICON: Record<StatusWord, (props: { className?: string }) => React.J
   Unknown: Unknown,
 };
 
-export function AgentStatusIcon({
-  status,
-  id,
-}: {
-  status: ListedAgent | "Starting" | "Unknown";
-  id?: string | undefined;
-}) {
-  const row = typeof status === "string" ? undefined : status;
-  const word = typeof status === "string" ? status : statusWord(status);
+export type AgentStatus =
+  | { readonly kind: "row"; readonly row: ListedAgent }
+  | { readonly kind: "placeholder"; readonly word: "Starting" | "Unknown" };
+
+export function AgentStatusIcon({ status, id }: { status: AgentStatus; id?: string | undefined }) {
+  const row = status.kind === "row" ? status.row : undefined;
+  const word = status.kind === "row" ? statusWord(status.row) : status.word;
   const description = row ? statusLabel(row) : word;
   const label = row?.stale ? `${description} (last known)` : description;
   const Icon = STATUS_ICON[word];

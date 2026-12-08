@@ -13,6 +13,7 @@ import { agentKeyId, type AgentRowView } from "@/ipc/agents.ts";
 import type { WindowState } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import { waitingForInput } from "./agents-list.ts";
+import { controlPaneAgent, paneAgent } from "./pane-agent.ts";
 
 /** Follows live agent sessions and marks the results shown in this window. */
 export class AgentActivityController {
@@ -93,12 +94,11 @@ export class AgentActivityController {
     if (!tab) return;
     const pane =
       row.pane === null || this.#app.runtimeTabs.runtimeInfo(tab.focused)?.path === "pty"
-        ? this.#app.workspace.terminal(tab.focused)
-        : paneIds(tab.root)
-            .map((id) => this.#app.workspace.terminal(id))
-            .find((terminal) => terminal?.tmuxPane === row.pane);
-    if (pane) {
-      pane.markAgentActivity(activity);
+        ? tab.focused
+        : paneIds(tab.root).find((id) => paneAgent(this.#app, id, "live", [row]));
+    const terminal = pane === undefined ? undefined : this.#app.workspace.terminal(pane);
+    if (terminal) {
+      terminal.markAgentActivity(activity);
       return;
     }
     if (this.#app.workspace.activeTab?.id === tab.id) return;
@@ -152,17 +152,7 @@ export class AgentActivityController {
         if (runtime?.attachState !== "Attached") return undefined;
         if (runtime.path !== "control") return { hostId: runtime.hostId, ...runtime.key };
         const tmuxPane = this.#app.workspace.terminal(pane)?.tmuxPane;
-        if (tmuxPane === undefined) return undefined;
-        // A pane can move between sessions on the same tmux server.
-        let sessionKey: AgentKeyView | undefined;
-        for (const row of agents.backendRows()) {
-          if (row.key.hostId !== runtime.hostId || row.key.instance !== runtime.key.instance)
-            continue;
-          if (row.pane === tmuxPane) return row.key;
-          if (row.pane === null && row.key.runtimeId === runtime.key.runtimeId)
-            sessionKey = row.key;
-        }
-        return sessionKey;
+        return controlPaneAgent(agents.backendRows(), runtime, tmuxPane)?.key;
       };
       // The focused pane first; a tab that shows several panes falls back to
       // the others when the focused one holds no session.

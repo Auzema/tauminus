@@ -42,7 +42,8 @@ import { type Activity } from "@/features/terminal/activity.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
 import { Launcher } from "./Launcher.tsx";
-import { paneAgent, tabAgentStatus } from "./AgentTabStatus.tsx";
+import { paneAgent } from "@/features/agents/pane-agent.ts";
+import { tabAgentStatus } from "./AgentTabStatus.tsx";
 import { AgentStatusIcon } from "@/features/agents/AgentStatusIcon.tsx";
 import { paneIds } from "./layout.ts";
 import { LIFECYCLE_LABEL, type OriginKind, tabLifecycleOf, tabOriginOf } from "./origin.ts";
@@ -377,7 +378,7 @@ function TabItem({
     [shell, subscribeAgent],
   );
   const menuAgent = useSyncExternalStore(menu.at ? subscribeAgent : noSubscribe, () =>
-    menu.at ? paneAgent(shell, tab.focused, true) : undefined,
+    menu.at ? paneAgent(shell, tab.focused, "last-known") : undefined,
   );
   const cancelUnavailable = useSyncExternalStore(menu.at ? subscribeMenu : noSubscribe, () =>
     menu.at ? tabCancelReason(shell, tab, menuAgent) : undefined,

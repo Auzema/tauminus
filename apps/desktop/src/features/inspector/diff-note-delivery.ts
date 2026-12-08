@@ -4,13 +4,13 @@
 import type { Workbench } from "@/app/workbench.ts";
 import type { WorkbenchOptions } from "@/app/window-state.ts";
 import { statusWord, type ListedAgent } from "@/features/agents/agents-list.ts";
+import { paneAgent } from "@/features/agents/pane-agent.ts";
 import { AUTHENTICATION_PROMPT, type UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { asPaste, defusePaste } from "@/features/terminal/paste.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, type Tab } from "@/features/workspace/workspace.ts";
 import {
-  agentKeyId,
   type AgentInputGuardView,
   type AgentsClient,
   type DiffNotesClient,
@@ -49,7 +49,6 @@ export class DiffNoteDelivery {
     projectId: string,
     snapshot = this.#app.agentSessions?.getSnapshot(),
   ): ProjectAgentTarget[] {
-    const rows = new Map(snapshot?.rows.map((row) => [agentKeyId(row.key), row]));
     const targetProject = this.#resolveTargetProject(projectId);
     if (!targetProject) return [];
     const hosts = this.#app.hosts.getSnapshot().view.hosts;
@@ -65,6 +64,7 @@ export class DiffNoteDelivery {
       const baseTitle = names.get(tab.id) ?? tab.name;
       for (const paneId of panes) {
         const controller = this.#app.workspace.terminal(paneId);
+        const row = paneAgent(this.#app, paneId, "target", snapshot?.rows);
         if (
           !controller ||
           !this.#isProjectAgentPane(
@@ -73,7 +73,7 @@ export class DiffNoteDelivery {
             controller,
             projectId,
             targetProject,
-            rows,
+            row,
             snapshot?.loaded === true,
           )
         ) {
@@ -95,7 +95,7 @@ export class DiffNoteDelivery {
           title,
           hostLabel,
           projectName: targetProject.name,
-          statusLabel: this.#agentStatusLabel(controller, rows),
+          statusLabel: this.#agentStatusLabel(controller, row),
         });
       }
     }
@@ -130,7 +130,6 @@ export class DiffNoteDelivery {
         return "Target session is not an agent in this project";
       }
       const snapshot = this.#app.agentSessions?.getSnapshot();
-      const rows = new Map(snapshot?.rows.map((row) => [agentKeyId(row.key), row]));
       const owner = this.#app.workspace
         .getSnapshot()
         .tabs.find((tab) => paneIds(tab.root).includes(targetPaneId));
@@ -144,7 +143,7 @@ export class DiffNoteDelivery {
           paneController,
           projectId,
           targetProject,
-          rows,
+          paneAgent(this.#app, targetPaneId, "target", snapshot?.rows),
           snapshot?.loaded === true,
         )
       ) {
@@ -220,7 +219,7 @@ export class DiffNoteDelivery {
     controller: TerminalController,
     projectId: string,
     targetProject: { readonly host: string | null; readonly path: string | undefined },
-    rows: ReadonlyMap<string, ListedAgent>,
+    row: ListedAgent | undefined,
     loaded: boolean,
   ): boolean {
     if (tab.kind === "diff" || tab.kind === "preview") return false;
@@ -250,7 +249,6 @@ export class DiffNoteDelivery {
       if (spec.key === undefined && !startingOwnLaunch) return false;
       if (spec.key !== undefined) {
         if (spec.key.hostId !== targetProject.host) return false;
-        const row = rows.get(agentKeyId(spec.key));
         if (
           row &&
           (row.key.hostId !== targetProject.host || (row.projectId ?? HOME_PROJECT) !== projectId)
@@ -263,14 +261,12 @@ export class DiffNoteDelivery {
     if (spec.kind === "runtime") {
       if (spec.hostId !== targetProject.host) return false;
       if (spec.project !== undefined && spec.project !== projectId) return false;
-      if (this.#app.runtimeTabs.isSecondaryControlPane(paneId)) return false;
-      const row = rows.get(
-        agentKeyId({
-          hostId: spec.hostId,
-          instance: spec.key.instance,
-          runtimeId: spec.key.runtimeId,
-        }),
-      );
+      // An extra tmux window belongs to the agent only when the row identifies its live pane.
+      if (
+        this.#app.runtimeTabs.isSecondaryControlPane(paneId) &&
+        (row?.pane == null || row.pane !== controller.tmuxPane)
+      )
+        return false;
       if (row) {
         return (
           row.key.hostId === targetProject.host && (row.projectId ?? HOME_PROJECT) === projectId
@@ -282,18 +278,7 @@ export class DiffNoteDelivery {
     return false;
   }
 
-  #agentStatusLabel(
-    controller: TerminalController,
-    rows: ReadonlyMap<string, ListedAgent>,
-  ): string {
-    const spec = controller.spec;
-    const key =
-      spec.kind === "plain-agent"
-        ? spec.key
-        : spec.kind === "runtime"
-          ? { hostId: spec.hostId, instance: spec.key.instance, runtimeId: spec.key.runtimeId }
-          : undefined;
-    const row = key ? rows.get(agentKeyId(key)) : undefined;
+  #agentStatusLabel(controller: TerminalController, row: ListedAgent | undefined): string {
     if (row) {
       const base = statusWord(row);
       return row.stale ? `${base} (cached)` : base;
