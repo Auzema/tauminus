@@ -4,6 +4,7 @@
 /* oxlint-disable no-await-in-loop -- each step of these tests settles before the next */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import type {
@@ -202,6 +203,62 @@ describe("the terminal follows its settings", () => {
     await write(next.controller, "\u001b]133;A\u0007$ ");
     await write(next.controller, "\u001b]133;D;2\u0007");
     expect(next.controller.getActivity()).toBe("idle");
+  });
+
+  it.each([
+    { active: true, blink: true },
+    { active: false, blink: true },
+    { active: true, blink: false },
+  ])("retires the WebGL cursor with active=$active and blink=$blink", async ({ active, blink }) => {
+    const intervals = vi.spyOn(window, "setInterval");
+    const cleared = vi.spyOn(window, "clearInterval");
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      const feed = new Feed({ cursorBlink: blink });
+      const { controller, sessions } = await start(feed);
+      const { terminal } = controller;
+      await expect.poll(() => controller.rendererKind).toBe("webgl");
+      controller.focus();
+      await write(controller, "\x1b[?1004hX\r");
+      // The WebGL cursor starts its 600 ms interval after the first blink.
+      const cursorTimer = () => {
+        const i = intervals.mock.calls.findLastIndex(([, delay]) => delay === 600);
+        return intervals.mock.results[i]?.value;
+      };
+      await expect.poll(() => cursorTimer() !== undefined, { timeout: 3000 }).toBe(blink);
+      const timer = cursorTimer();
+      const timerCleared = () =>
+        timer !== undefined && cleared.mock.calls.some(([handle]) => handle === timer);
+      sessions.session.write.mockClear();
+      if (!active) outside.focus();
+      await expect
+        .poll(() => sessions.session.write.mock.calls.flat().includes("\x1b[O"))
+        .toBe(!active);
+      sessions.session.write.mockClear();
+      expect(timerCleared()).toBe(blink && !active);
+      feed.set({ ligatures: true });
+      expect(controller.rendererKind).toBe("dom");
+      expect(document.activeElement).toBe(active ? terminal.textarea : outside);
+      expect(terminal.options.cursorBlink).toBe(blink);
+      expect(timerCleared()).toBe(blink);
+      const cursorBlinks = () =>
+        terminal.element
+          ?.getAnimations({ subtree: true })
+          .some(
+            (animation) =>
+              animation instanceof CSSAnimation &&
+              animation.animationName.startsWith("blink_block_"),
+          );
+      await expect.poll(cursorBlinks).toBe(active && blink);
+      expect(sessions.session.write).not.toHaveBeenCalled();
+      if (!active) controller.focus();
+      await userEvent.keyboard("k");
+      await expect.poll(() => sessions.session.write.mock.calls.flat()).toContain("k");
+    } finally {
+      outside.remove();
+      intervals.mockRestore();
+      cleared.mockRestore();
+    }
   });
 
   it("marks the terminal for the stylesheet when ligatures change", async () => {
