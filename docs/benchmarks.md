@@ -576,8 +576,11 @@ rate. The blank-page frame count measures WebKit's actual callback cadence.
 
 Each flood logs the last probe and the actual nearest-rank p99 sample, with
 zero-based input indices. Equal durations retain input order. Stage times use
-the page's `performance.timeOrigin + performance.now()` clock. Frame times
-use the same origin and the animation frame's timestamp.
+the page's `performance.timeOrigin + performance.now()` clock. In ordinary
+floods, `startedAt`, `lastFrameAt` and `endedAt` record when frame callbacks
+ran. Frame gaps and dropped frames use the display timestamp supplied to
+each animation frame callback. If the pending frame's timestamp predates observed
+completion, the benchmark counts one more refresh.
 
 `firstOutputAt` is the first nonempty IPC message on the quiet pane after
 input. It can belong to an earlier key or its backspace. `echoOutputAt` is the
