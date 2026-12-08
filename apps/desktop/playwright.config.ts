@@ -7,16 +7,18 @@ import { defineConfig, devices } from "@playwright/test";
 // (`vite --mode e2e`). The Tauri backend has its own Rust tests.
 // TAUMINUS_E2E_PORT lets two checkouts run their suites side by side.
 const port = Number(process.env["TAUMINUS_E2E_PORT"] ?? 1421);
+const listBench = process.env["TAUMINUS_LIST_BENCH"] === "1";
 
 export default defineConfig({
   testDir: "e2e",
+  ...(listBench && { testMatch: "lists.perf.ts", workers: 1 }),
   fullyParallel: true,
   forbidOnly: !!process.env["CI"],
   retries: 0,
   reporter: process.env["CI"] ? [["github"], ["list"]] : "list",
   use: {
     baseURL: `http://localhost:${port}`,
-    trace: "retain-on-failure",
+    trace: listBench ? "off" : "retain-on-failure",
   },
   projects: [
     {
@@ -25,7 +27,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `pnpm exec vite --mode e2e --port ${port} --strictPort`,
+    command: listBench
+      ? `pnpm exec vite preview --outDir ../../target/list-bench/dist --port ${port} --strictPort`
+      : `pnpm exec vite --mode e2e --port ${port} --strictPort`,
     url: `http://localhost:${port}`,
     reuseExistingServer: !process.env["CI"],
     timeout: 60_000,

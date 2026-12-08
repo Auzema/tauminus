@@ -3,6 +3,32 @@
 Measurements that back performance claims. Each entry records the build, the
 machine, and the exact command, so it can be repeated.
 
+## Large-list budgets
+
+The List performance job runs one Chromium worker against a production build of the desktop
+shell with the in-memory E2E adapters. Each case gets a fresh browser context.
+
+| Interaction | Fixture and measurement | Budget |
+| --- | --- | --- |
+| Host search | 10,000 hosts and 2,000 projects, p95 of 24 searches from input to layout of the matching row | < 60 ms |
+| Host tree scroll | The same tree, 180 animation-frame intervals while scrolling, dropped share at 60 Hz | < 5% |
+| Palette keystroke | Exactly 2,000 commands, p95 of 24 one-character edits alternating broad and narrow matches, through layout of the active option | < 16 ms |
+| Agents regroup | 500 sessions, p95 from delivery of each of 50 status changes scheduled 20 ms apart to the updated group in the DOM | < 16 ms |
+| File tree open | 5,000 entries, from delivery of the directory listing to layout of the first file | < 100 ms |
+| Changes open | 5,000 modified files, from delivery of Git status to layout of the first change | < 100 ms |
+
+The Changes panel uses the file tree's open budget. The checks also exercise the last host,
+file and change, wrap keyboard selection in the palette, and check session identity and order
+during the burst. The Playwright log prints each measured value.
+
+The commands run from `apps/desktop` with the pinned dependencies and Playwright Chromium installed.
+
+```sh
+export TAUMINUS_LIST_BENCH=1
+pnpm exec vite build --mode e2e --config e2e/list-bench.config.ts
+pnpm exec playwright test --workers=1
+```
+
 ## Editor and diff budgets
 
 The native Bench workflow opens 50,000 generated lines through the editor store,
