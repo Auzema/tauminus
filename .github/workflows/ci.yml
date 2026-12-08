@@ -23,6 +23,8 @@ env:
 jobs:
   rust:
     name: Rust (${{ matrix.os }})
+    outputs:
+      native-receivers: ${{ steps.receivers.outputs.verified }}
     strategy:
       fail-fast: false
       matrix:
@@ -113,7 +115,17 @@ jobs:
         run: cargo clippy -p tauminus-desktop --all-targets --features bench-session-load --locked -- -D warnings
 
       - name: Test
+        if: runner.os != 'Linux'
         run: cargo test --workspace --locked
+
+      - name: Test Rust and verify the Linux secret-flow receivers
+        id: receivers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo test --workspace --locked -- --color never | tee "$RUNNER_TEMP/rust-tests.log"
+          python3 ci/secret_flow.py native "$RUNNER_TEMP/rust-tests.log"
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
 
       # v0.2 exit criterion: a search over a million recorded lines answers
       # in under 100 ms. Release build, Linux only; it fails over budget.
@@ -223,6 +235,8 @@ jobs:
 
   web:
     name: Frontend
+    outputs:
+      diagnostics: ${{ steps.receivers.outputs.verified }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -250,7 +264,12 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm --filter @tauminus/desktop test:exports
-      - run: pnpm test
+      - name: Test the frontend and verify the diagnostics receiver
+        id: receivers
+        run: |
+          pnpm test --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/component-results.xml"
+          python3 ../../ci/secret_flow.py browser "$RUNNER_TEMP/component-results.xml"
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
       - name: Test the benchmark build
         env:
           VITE_TAUMINUS_BENCH: "1"
@@ -276,6 +295,18 @@ jobs:
             apps/desktop/test-results/demo-epic-*/trace.zip
           retention-days: 7
 
+
+  secret-flow:
+    name: Secret-flow receivers
+    needs: [rust, web]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both sets of receiver observations
+        env:
+          NATIVE_VERIFIED: ${{ needs.rust.outputs.native-receivers }}
+          DIAGNOSTICS_VERIFIED: ${{ needs.web.outputs.diagnostics }}
+        run: test "$NATIVE_VERIFIED" = true && test "$DIAGNOSTICS_VERIFIED" = true
 
   # Run the exit gate independently of the full frontend suite and its lint checks.
   m9-demo:
@@ -347,6 +378,10 @@ jobs:
         run: |
           python ci/check_retired_test.py
           python ci/check_retired.py
+
+      - name: Test receiver result accounting
+        if: success() || failure()
+        run: python ci/secret_flow_test.py
 
   workflows:
     name: Workflow security

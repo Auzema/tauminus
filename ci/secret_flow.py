@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Verify the named secret-flow receivers actually passed in the Linux CI run."""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+
+# Full libtest names, including the integration tests with no module prefix.
+NATIVE = (
+    "no_secret_reaches_a_file_or_a_log",
+    "tests::a_guard_panic_keeps_its_payload_out_of_the_process_output",
+    "the_helper_never_writes_the_command_outside_the_desktop_link",
+    "ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc",
+    "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
+    "ipc_tests::sync_status_hides_the_token_of_a_saved_git_remote",
+    "git::tests::a_token_in_the_address_is_hidden_in_errors",
+    "state::tests::plaintext_state_schema_has_only_reviewed_fields",
+    "settings::tests::plaintext_settings_shape_has_only_reviewed_fields",
+    "engine::identity_tests::an_unshared_identity_stays_out_of_every_published_document",
+    "engine::tests::device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync",
+    "engine::tests::agent_mode_host_keys_never_enter_any_sync_document_and_are_stripped_on_receive",
+    "agent_fill::an_agent_pane_receives_only_user_input_after_launch_and_reattach",
+    "host_access::tmux_scan::tests::a_real_tmux_server_with_a_forwarded_socket_gives_an_agent_none",
+    "connection::exec_capture_tests::an_agent_pty_never_requests_forwarding_on_a_capable_connection",
+    "vault::tests::a_locked_vault_gives_nothing_out",
+    "guard_events::tests::locked_writes_reopen_with_the_vault_in_session_order",
+    "recording::tests::a_locked_vault_records_once_its_key_exists_but_plays_back_only_open",
+    "recordings::tests::a_recording_is_listed_while_written_and_reads_back_sealed",
+)
+DIAGNOSTICS = "keeps saved identity and host details out of displayed and copied diagnostics"
+DIAGNOSTICS_FILE = "src/features/settings-dialog/AboutDiagnostics.test.tsx"
+
+
+def missing_native(lines):
+    expected = {f"test {case} ... ok": case for case in NATIVE}
+    counts = Counter()
+    for line in lines:
+        case = expected.get(line.rstrip("\r\n"))
+        if case is not None:
+            counts[case] += 1
+    return [case for case in NATIVE if counts[case] != 1]
+
+
+def missing_browser(browser):
+    cases = [
+        case for case in browser.iter("testcase")
+        if case.get("name") == DIAGNOSTICS and case.get("classname") == DIAGNOSTICS_FILE
+    ]
+    if len(cases) != 1 or any(
+        cases[0].find(status) is not None for status in ("failure", "error", "skipped")
+    ):
+        return [DIAGNOSTICS]
+    return []
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("receiver", choices=("native", "browser"))
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    if args.receiver == "native":
+        with args.report.open(encoding="utf-8") as stream:
+            missing = missing_native(stream)
+    else:
+        missing = missing_browser(ET.parse(args.report))
+    if missing:
+        raise SystemExit("Missing passing receiver checks:\n" + "\n".join(missing))
+    print(f"Verified the {args.receiver} secret-flow receiver checks.")
