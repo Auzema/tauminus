@@ -23,6 +23,10 @@ pub(super) struct Choice {
     pub(super) device: String,
     pub(super) held: bool,
     pub(super) use_remote: Option<bool>,
+    /// An interrupted adoption still needs this older choice to replay a
+    /// decision or recognize the prior effective value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) recovery_only: bool,
 }
 
 impl Choice {
@@ -113,6 +117,7 @@ impl Choice {
             device: device.clone(),
             held: false,
             use_remote: None,
+            recovery_only: false,
         })
     }
 }

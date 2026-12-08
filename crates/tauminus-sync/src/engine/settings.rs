@@ -4,7 +4,7 @@
 //! Each setting id is one independently stamped field. A reset is a null cell;
 //! empty app/host records stay reusable, including after resetting their last override.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use tauminus_domain::{
@@ -13,7 +13,10 @@ use tauminus_domain::{
 };
 
 use super::{
-    Doc, Flat, JoinInput, State, choices::Choice, documents::MergedDocument, interchange, join_docs,
+    Doc, Flat, JoinInput, State,
+    choices::Choice,
+    documents::{LocalDocument, MergedDocument},
+    interchange, join_docs,
 };
 use crate::doc::Cell;
 
@@ -120,23 +123,18 @@ pub(super) fn filter_incoming(doc: &mut Doc) -> bool {
     invalid
 }
 
-fn saved_value(doc: &SettingsDoc, choice: &Choice) -> Option<Value> {
-    let values = match scope_host(&choice.record).ok()? {
+fn saved_value(doc: &SettingsDoc, record: &str, field: &str) -> Option<Value> {
+    let values = match scope_host(record).ok()? {
         Some(host) => doc.hosts.get(&host),
         None => Some(&doc.app),
     };
-    Some(
-        values
-            .and_then(|r| r.get(&choice.field))
-            .map_or(Value::Null, wire),
-    )
+    Some(values.and_then(|r| r.get(field)).map_or(Value::Null, wire))
 }
 
 pub(super) fn held_values_match(doc: &SettingsDoc, choices: &[Choice]) -> bool {
-    choices
-        .iter()
-        .filter(|c| c.held)
-        .all(|choice| saved_value(doc, choice).as_ref() == Some(&choice.local))
+    choices.iter().filter(|c| c.held).all(|choice| {
+        saved_value(doc, &choice.record, &choice.field).as_ref() == Some(&choice.local)
+    })
 }
 
 fn field_value<'a>(flat: &'a Flat, key: &str, field: &str) -> &'a Value {
@@ -164,39 +162,63 @@ fn held_choice(
         device: candidate.at.device.clone(),
         held: true,
         use_remote: None,
+        recovery_only: false,
     })
 }
 
 pub(super) fn merge(
     state: &State,
     theirs: &Doc,
-    staged: Option<&Doc>,
+    staged: Option<&LocalDocument>,
     first: bool,
     local: &mut SettingsDoc,
     now: u64,
 ) -> Result<(MergedDocument, Vec<String>), String> {
     let registry = Registry::builtin();
     let mut effective = flat(local, &registry);
-    let mut pending = Vec::new();
-    for choice in state.choices.iter().filter(|c| c.held) {
-        let current =
-            choice.current(&state.settings) || staged.is_some_and(|doc| choice.current(doc));
-        if current {
-            pending.push(choice);
-        }
-        // A saved copy of a pending candidate still needs its local review.
-        if (current || choice.use_remote != Some(true))
-            && saved_value(local, choice).as_ref() == Some(&choice.remote)
-        {
+    let mut pending = BTreeMap::new();
+    // A stale, unapproved row may also have been copied into the local file.
+    for choice in state
+        .choices
+        .iter()
+        .filter(|c| c.held && c.use_remote != Some(true))
+    {
+        if saved_value(local, &choice.record, &choice.field).as_ref() == Some(&choice.remote) {
             effective
                 .entry(choice.record.clone())
                 .or_default()
                 .insert(choice.field.clone(), choice.local.clone());
         }
     }
+    // Rebuild the effective/candidate pairs for both listed and deferred
+    // fields. The staged candidate wins when a newer merge was interrupted.
+    for saved in std::iter::once(&state.settings).chain(staged) {
+        let listed = state
+            .choices
+            .iter()
+            .filter(|c| c.held && c.current(&saved.doc))
+            .map(|c| (&c.record, &c.field, &c.local, &c.remote));
+        let deferred = saved.deferred.iter().flat_map(|(key, fields)| {
+            fields.iter().filter_map(move |(field, old)| {
+                let cell = saved.doc.records.get(key)?.fields.get(field)?;
+                Some((key, field, old, &cell.value))
+            })
+        });
+        for (key, field, old, candidate) in listed.chain(deferred) {
+            if saved_value(local, key, field).as_ref() == Some(candidate) {
+                effective
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(field.clone(), old.clone());
+            }
+            pending.insert((key, field), (old, candidate));
+        }
+    }
+    let staged = staged.map(|s| &s.doc);
     let mut current = effective.clone();
     for key in state
         .settings
+        .doc
         .records
         .keys()
         .chain(staged.into_iter().flat_map(|s| s.records.keys()))
@@ -216,12 +238,12 @@ pub(super) fn merge(
         }
     }
     // Keeping the earlier value during review is not an edit to publish.
-    for choice in pending {
-        if field_value(&effective, &choice.record, &choice.field) == &choice.local {
+    for ((key, field), (old, candidate)) in pending {
+        if field_value(&effective, key, field) == old {
             current
-                .entry(choice.record.clone())
+                .entry(key.clone())
                 .or_default()
-                .insert(choice.field.clone(), choice.remote.clone());
+                .insert(field.clone(), candidate.clone());
         }
     }
     let mut clock = state.clock.clone();
@@ -229,7 +251,7 @@ pub(super) fn merge(
     let (mut doc, clashes, mut edited) = join_docs(
         JoinInput {
             ancestor: None,
-            base: &state.settings,
+            base: &state.settings.doc,
             theirs,
             flat: &current,
             staged,
@@ -254,8 +276,19 @@ pub(super) fn merge(
             edited = true;
         }
     }
-    // Older headers can hold more reviews. Allow them to drain without adding to the backlog.
-    let review_limit = super::MAX_CLASHES.max(state.choices.iter().filter(|c| c.held).count());
+    // Give outstanding reviews their slots first, including legacy queues over
+    // the limit. Those queues drain before any new rows are admitted.
+    let reserved: BTreeSet<_> = state
+        .choices
+        .iter()
+        .filter(|c| {
+            c.held && c.current(&doc) && field_value(&effective, &c.record, &c.field) != &c.remote
+        })
+        .map(|c| (c.record.as_str(), c.field.as_str()))
+        .collect();
+    let mut slots = super::MAX_CLASHES.saturating_sub(reserved.len());
+    let mut deferred = Flat::new();
+    let mut deferred_count = 0;
     let mut next = SettingsDoc::default();
     let mut held = Vec::new();
     let mut previous = Vec::new();
@@ -285,15 +318,26 @@ pub(super) fn merge(
             }
             let old = field_value(&effective, key, field);
             if let Some(choice) = held_choice(policy(&registry, field), key, field, old, cell) {
-                if held.len() == review_limit {
-                    return Err(format!(
-                        "more than {review_limit} held settings need review; reduce the outstanding changes and sync again"
-                    ));
+                if reserved.contains(&(key.as_str(), field.as_str())) {
+                    held.push(choice);
+                } else if slots > 0 {
+                    slots -= 1;
+                    held.push(choice);
+                } else {
+                    deferred
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(field.clone(), old.clone());
+                    deferred_count += 1;
                 }
-                held.push(choice);
                 previous.push((host.clone(), field.clone(), old));
             }
         }
+    }
+    if deferred_count > 0 {
+        notices.push(format!(
+            "Held settings deferred: {deferred_count}. Resolve a listed review and sync again."
+        ));
     }
     super::Kind::Settings.check_size(&doc)?;
     interchange::settings_to_json(&next)?;
@@ -328,7 +372,7 @@ pub(super) fn merge(
     *local = next;
     Ok((
         MergedDocument {
-            doc,
+            saved: LocalDocument { doc, deferred },
             edited,
             clock,
             clashes,
@@ -343,6 +387,61 @@ pub(super) fn merge(
 mod tests {
     use super::*;
     use crate::stamp::Clock;
+
+    #[test]
+    fn a_legacy_held_queue_drains_before_new_reviews_are_listed() {
+        let mut state = State::new().unwrap();
+        let mut clock = Clock::new("peer".into());
+        let field = "terminal.clipboard";
+        for n in 0..=super::super::MAX_CLASHES {
+            let record = format!("setting:host/host-{n:03}");
+            let cell = Cell {
+                at: clock.tick(1),
+                value: json!("both"),
+            };
+            state
+                .choices
+                .push(held_choice(SyncPolicy::Held, &record, field, &Value::Null, &cell).unwrap());
+            state
+                .settings
+                .doc
+                .records
+                .entry(record)
+                .or_default()
+                .fields
+                .insert(field.into(), cell);
+        }
+        let mut theirs = Doc::default();
+        theirs
+            .records
+            .entry("setting:app".into())
+            .or_default()
+            .fields
+            .insert(
+                field.into(),
+                Cell {
+                    at: clock.tick(1),
+                    value: json!("write"),
+                },
+            );
+        let mut local = SettingsDoc::default();
+        let (initial, _) = merge(&state, &theirs, None, false, &mut local, 2).unwrap();
+        assert_eq!(initial.held.len(), state.choices.len());
+        assert!(initial.saved.deferred["setting:app"][field].is_null());
+        state.settings = initial.saved;
+        state.choices[0].use_remote = Some(true);
+        let (one, _) = merge(&state, &theirs, None, false, &mut local, 3).unwrap();
+        assert_eq!(one.held.len(), super::super::MAX_CLASHES);
+        assert!(one.saved.deferred["setting:app"][field].is_null());
+        state.settings = one.saved;
+        state.choices = one.held;
+        state.choices[0].use_remote = Some(true);
+        let (two, _) = merge(&state, &theirs, None, false, &mut local, 4).unwrap();
+        assert_eq!(two.held.len(), super::super::MAX_CLASHES);
+        assert!(two.saved.deferred.is_empty());
+        assert!(two.held.iter().any(|c| c.record == "setting:app"));
+        assert!(!local.app.contains_key(field));
+    }
 
     #[test]
     fn held_changes_compare_the_candidate_with_the_local_effective_value() {

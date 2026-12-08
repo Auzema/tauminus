@@ -10,9 +10,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::{
-    Clash, Clock, Doc, Inner, Read, State, SyncData, SyncError, interchange, projects, settings,
-    short,
+    Clash, Clock, Doc, Flat, Inner, Read, State, SyncData, SyncError, interchange, projects,
+    settings, short,
 };
+
+/// Surplus held fields keep their effective values beside the exact cells they
+/// refer to, in the same sealed write. The ordinary document is a JSON object.
+/// Older readers reject the tuple while a backlog exists.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct LocalDocument {
+    pub(super) doc: Doc,
+    pub(super) deferred: Flat,
+}
+
+impl LocalDocument {
+    fn save(&self, inner: &Inner, path: &std::path::Path, name: &str) -> Result<(), SyncError> {
+        if self.deferred.is_empty() {
+            inner.save_local(path, name, &self.doc)
+        } else {
+            inner.save_local(path, name, &(&self.doc, &self.deferred))
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -71,14 +90,14 @@ impl Kind {
             .with_extension(format!("{}.{ext}", self.name()))
     }
 
-    pub(super) fn base(self, state: &State) -> &Doc {
+    pub(super) fn base(self, state: &State) -> &LocalDocument {
         match self {
             Self::Projects => &state.projects,
             Self::Settings => &state.settings,
         }
     }
 
-    fn base_mut(self, state: &mut State) -> &mut Doc {
+    fn base_mut(self, state: &mut State) -> &mut LocalDocument {
         match self {
             Self::Projects => &mut state.projects,
             Self::Settings => &mut state.settings,
@@ -106,13 +125,26 @@ impl Kind {
         on_disk: bool,
         local: &SyncData,
     ) -> Result<Files, SyncError> {
-        let load = |ext| -> Result<Option<Doc>, SyncError> {
-            let mut doc =
-                inner.load_doc(&self.path(inner, ext), &format!("{}.{ext}", self.name()))?;
-            if let Some(doc) = &mut doc {
-                self.retain_records(doc);
+        let load = |ext| -> Result<Option<LocalDocument>, SyncError> {
+            let path = self.path(inner, ext);
+            let name = format!("{}.{ext}", self.name());
+            let Some(bytes) = inner.read_local(&path, &name)? else {
+                return Ok(None);
+            };
+            let mut stored = if matches!(self, Self::Settings)
+                && bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[')
+            {
+                serde_json::from_slice(&bytes)
+                    .map(|(doc, deferred)| LocalDocument { doc, deferred })
+            } else {
+                serde_json::from_slice(&bytes).map(|doc| LocalDocument {
+                    doc,
+                    ..Default::default()
+                })
             }
-            Ok(doc)
+            .map_err(|e| SyncError::Invalid(format!("the sync state: {e}")))?;
+            self.retain_records(&mut stored.doc);
+            Ok(Some(stored))
         };
         let base = if on_disk { load("doc")? } else { None };
         let first = base.is_none();
@@ -135,18 +167,18 @@ impl Kind {
     pub(super) fn adopt(
         self,
         inner: &Inner,
-        accepted: Option<&Doc>,
+        accepted: Option<&LocalDocument>,
         state: &mut State,
     ) -> Result<(), SyncError> {
-        if let Some(doc) = accepted
-            && (doc != self.base(state) || !self.path(inner, "doc").is_file())
+        if let Some(saved) = accepted
+            && (saved != self.base(state) || !self.path(inner, "doc").is_file())
         {
-            inner.save_local(
+            saved.save(
+                inner,
                 &self.path(inner, "doc"),
                 &format!("{}.doc", self.name()),
-                doc,
             )?;
-            self.base_mut(state).clone_from(doc);
+            self.base_mut(state).clone_from(saved);
         }
         Ok(())
     }
@@ -173,7 +205,7 @@ impl Kind {
         let mut result = Prepared::default();
         if self.available(local) {
             let old = self.metadata(state);
-            result.edited = !old.enabled && !self.base(state).records.is_empty();
+            result.edited = !old.enabled && !self.base(state).doc.records.is_empty();
             metadata.retry.extend(
                 old.retry
                     .iter()
@@ -185,7 +217,7 @@ impl Kind {
                     state,
                     &ext.doc,
                     encoded,
-                    files.staged.as_ref(),
+                    files.staged.as_ref().map(|s| &s.doc),
                     files.first,
                     &mut local.projects,
                     now,
@@ -206,16 +238,14 @@ impl Kind {
             match merged {
                 Ok(merged) => {
                     let staged = self.path(inner, "staged");
-                    if merged.doc != *self.base(state) || staged.is_file() {
-                        inner.save_local(
-                            &staged,
-                            &format!("{}.staged", self.name()),
-                            &merged.doc,
-                        )?;
+                    if merged.saved != *self.base(state) || staged.is_file() {
+                        merged
+                            .saved
+                            .save(inner, &staged, &format!("{}.staged", self.name()))?;
                     }
                     state.clock = merged.clock;
                     result.held = merged.held;
-                    result.doc = Some(merged.doc);
+                    result.saved = Some(merged.saved);
                     result.edited |= merged.edited;
                     result.clashes = merged.clashes;
                     result.notices = merged.notices;
@@ -244,14 +274,14 @@ pub(super) struct Metadata {
 
 pub(super) struct Files {
     pub(super) first: bool,
-    staged: Option<Doc>,
+    staged: Option<LocalDocument>,
 }
 
 #[derive(Default)]
 pub(super) struct Prepared {
     pub(super) held: Vec<super::choices::Choice>,
     pub(super) resolved: Vec<String>,
-    pub(super) doc: Option<Doc>,
+    pub(super) saved: Option<LocalDocument>,
     pub(super) edited: bool,
     pub(super) clashes: Vec<Clash>,
     pub(super) notices: Vec<String>,
@@ -260,7 +290,7 @@ pub(super) struct Prepared {
 
 pub(super) struct MergedDocument {
     pub(super) held: Vec<super::choices::Choice>,
-    pub(super) doc: Doc,
+    pub(super) saved: LocalDocument,
     pub(super) clashes: Vec<Clash>,
     pub(super) edited: bool,
     pub(super) clock: Clock,
@@ -284,7 +314,7 @@ struct Document<'a> {
 impl<'a> DocumentsOut<'a> {
     pub(super) fn of(state: &'a State) -> Option<Self> {
         let part = |kind: Kind| {
-            let doc = kind.base(state);
+            let doc = &kind.base(state).doc;
             let enabled = match kind {
                 Kind::Projects => state.preferences.projects,
                 Kind::Settings => state.preferences.settings,

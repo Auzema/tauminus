@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use tauminus_domain::ProjectList;
 
-use super::documents::MergedDocument;
+use super::documents::{LocalDocument, MergedDocument};
 use super::{Doc, Flat, JoinInput, State, interchange, join_docs, json_flat};
 use crate::flat::{PROJECT_KINDS, unflatten};
 
@@ -185,12 +185,12 @@ pub(super) fn merge(
     let mut clock = state.clock.clone();
     let mut notices = Vec::new();
     let mut flat = project_flat(encoded)?;
-    let stamp_base = if first { theirs } else { &state.projects };
+    let stamp_base = if first { theirs } else { &state.projects.doc };
     carry_cells(&mut flat, stamp_base, staged)?;
     let (mut doc, clashes, mut edited) = join_docs(
         JoinInput {
             ancestor: None,
-            base: &state.projects,
+            base: &state.projects.doc,
             theirs,
             flat: &flat,
             staged,
@@ -207,7 +207,10 @@ pub(super) fn merge(
         .replace_synced(list(&doc)?.synced().cloned().collect())
         .map_err(|e| e.to_string())?;
     Ok(MergedDocument {
-        doc,
+        saved: LocalDocument {
+            doc,
+            ..Default::default()
+        },
         clashes,
         edited,
         clock,

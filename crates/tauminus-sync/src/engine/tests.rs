@@ -563,39 +563,248 @@ async fn a_bad_peer_cell_and_reported_held_clashes_leave_valid_settings_availabl
     assert!(b.remote.history().await.unwrap().conflicts.is_empty());
 }
 
-#[tokio::test]
-async fn an_oversized_held_batch_preserves_local_values_and_other_documents() {
+fn clipboard_hosts(count: usize) -> tauminus_domain::settings::SettingsDoc {
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};
-    let (a, b, _) = pair("held-review-limit").await;
     let mut settings = SettingsDoc::default();
-    for n in 0..=MAX_CLASHES {
-        let host = HostId::parse(&format!("host-{n}")).unwrap();
+    for n in 0..count {
+        let host = HostId::parse(&format!("host-{n:03}")).unwrap();
         settings
             .hosts
             .entry(host)
             .or_default()
             .insert("terminal.clipboard".into(), Setting::Text("both".into()));
     }
+    settings
+}
+
+fn published_settings(remote: &Remote, target: &Folder) -> Doc {
+    let (state, _) = remote.inner.load().unwrap();
+    let name = object_name(&state.device, state.seq);
+    let (_, mut payload) = objects(target, &remote.inner.key)
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .unwrap();
+    serde_json::from_value(payload["documents"]["settings"]["doc"].take()).unwrap()
+}
+
+async fn stage_oversized_clipboard_batch(
+    a: &Remote,
+    b: &Remote,
+    host: &HostId,
+) -> (SyncData, SyncData, tauminus_domain::settings::SettingsDoc) {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let field = "terminal.clipboard";
     let mut from = project_data("source");
+    let mut settings = clipboard_hosts(MAX_CLASHES + 1);
+    settings
+        .app
+        .insert("files.wrap".into(), Setting::Bool(true));
     from.settings = Some(settings);
-    sync_projects(&a.remote, from).await;
-    let incoming = sync_projects(
+    let from = sync_projects(a, from).await.data;
+
+    let mut local = SettingsDoc::default();
+    local
+        .hosts
+        .entry(host.clone())
+        .or_default()
+        .insert(field.into(), Setting::Text("write".into()));
+    let merged = b
+        .merge(SyncData {
+            settings: Some(local.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    local.app.insert("files.wrap".into(), Setting::Bool(true));
+    assert_eq!(merged.data.settings.as_ref(), Some(&local));
+    assert_eq!(merged.data.projects.synced().count(), 3);
+    assert!(
+        merged
+            .notices
+            .iter()
+            .any(|n| n.contains("Held settings deferred: 1."))
+    );
+    // The settings file was saved and adopted, but the final header was interrupted.
+    b.adopt(SyncPart::Settings).await.unwrap();
+    let sealed = b
+        .inner
+        .read_local(&Kind::Settings.path(&b.inner, "doc"), "settings.doc")
+        .unwrap()
+        .unwrap();
+    assert!(
+        serde_json::from_slice::<Doc>(&sealed).is_err(),
+        "an older reader must stop before stamping held local values"
+    );
+    (from, merged.data, local)
+}
+
+#[tokio::test]
+async fn an_oversized_held_batch_keeps_peer_stamps_and_refills_after_review() {
+    use tauminus_domain::settings::Value as Setting;
+    let (a, b, root) = pair("held-review-limit").await;
+    let target = Folder::new(root.join("target"));
+    let host = HostId::parse("host-256").unwrap();
+    let record = "setting:host/host-256";
+    let field = "terminal.clipboard";
+    let (from, mut disk, local) =
+        stage_oversized_clipboard_batch(&a.remote, &b.remote, &host).await;
+    let source = published_settings(&a.remote, &target).records[record].fields[field].clone();
+    let b = restarted(b, &root, "b");
+    // A copy containing the remote value cannot approve it, including after a restart.
+    disk.settings
+        .as_mut()
+        .unwrap()
+        .hosts
+        .get_mut(&host)
+        .unwrap()
+        .insert(field.into(), Setting::Text("both".into()));
+    disk.settings
+        .as_mut()
+        .unwrap()
+        .app
+        .insert("appearance.theme".into(), Setting::Text("light".into()));
+    let right = sync_projects(&b.remote, disk).await.data;
+    assert_eq!(
+        right.settings.as_ref().unwrap().hosts[&host],
+        local.hosts[&host]
+    );
+    let rows = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(rows.len(), MAX_CLASHES);
+    assert!(rows.iter().all(|r| r.held && r.record.as_str() < record));
+    let wire = published_settings(&b.remote, &target);
+    assert_eq!(wire.records[record].fields[field], source);
+    let mut left = sync_projects(&a.remote, from).await.data;
+    assert_eq!(
+        left.settings.as_ref().unwrap().app["appearance.theme"],
+        Setting::Text("light".into())
+    );
+    assert_eq!(
+        left.settings.as_ref().unwrap().hosts[&host][field],
+        Setting::Text("both".into())
+    );
+    assert_eq!(a.remote.history().await.unwrap().conflicts.as_slice(), &[]);
+
+    let b = restarted(b, &root, "b");
+    b.remote.resolve(rows[0].id.clone(), false).await.unwrap();
+    let staged = b.remote.merge(right.clone()).await.unwrap();
+    assert!(staged.resolved.contains(&rows[0].id));
+    let b = restarted(b, &root, "b");
+    // The first decision still needs to replay, but only the replacement
+    // review is actionable in the header already visible to the UI.
+    let staged_rows = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(staged_rows.len(), MAX_CLASHES);
+    assert!(staged_rows.iter().any(|r| r.record == record));
+    assert!(b.remote.resolve(rows[0].id.clone(), true).await.is_err());
+    let right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(
+        right.settings.as_ref().unwrap().hosts[&host],
+        local.hosts[&host]
+    );
+    let rows = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(rows.len(), MAX_CLASHES);
+    let deferred = rows.iter().find(|r| r.record == record).unwrap();
+    b.remote.resolve(deferred.id.clone(), true).await.unwrap();
+    // The sender changes the value after the user chooses. That approval was
+    // for the old stamp even though the key only recently gained a review.
+    left.settings
+        .as_mut()
+        .unwrap()
+        .hosts
+        .get_mut(&host)
+        .unwrap()
+        .insert(field.into(), Setting::Text("deny".into()));
+    sync_projects(&a.remote, left).await;
+    let changed = sync_projects(&b.remote, right).await;
+    assert!(!changed.resolved.contains(&deferred.id));
+    assert_eq!(
+        changed.data.settings.as_ref().unwrap().hosts[&host],
+        local.hosts[&host]
+    );
+    let rows = b.remote.history().await.unwrap().conflicts;
+    let replacement = rows.iter().find(|r| r.record == record).unwrap();
+    assert_ne!(replacement.id, deferred.id);
+    b.remote
+        .resolve(replacement.id.clone(), true)
+        .await
+        .unwrap();
+    let right = sync_projects(&b.remote, changed.data).await.data;
+    assert_eq!(
+        right.settings.as_ref().unwrap().hosts[&host][field],
+        Setting::Text("deny".into())
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_local_edit_is_published_and_existing_reviews_keep_their_slots() {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let (a, b, root) = pair("held-review-slots").await;
+    let target = Folder::new(root.join("target"));
+    let field = "terminal.clipboard";
+    let host = HostId::parse("host-256").unwrap();
+    let mut left = sync_projects(
+        &a.remote,
+        SyncData {
+            settings: Some(clipboard_hosts(MAX_CLASHES + 1)),
+            ..Default::default()
+        },
+    )
+    .await
+    .data;
+    let mut right = sync_projects(
         &b.remote,
         SyncData {
             settings: Some(SettingsDoc::default()),
             ..Default::default()
         },
     )
-    .await;
+    .await
+    .data;
+    let ids = |rows: Vec<tauminus_app::ports::SyncChoice>| {
+        rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    let original = ids(b.remote.history().await.unwrap().conflicts);
+    assert_eq!(original.len(), MAX_CLASHES);
+    left.settings
+        .as_mut()
+        .unwrap()
+        .app
+        .insert(field.into(), Setting::Text("write".into()));
+    sync_projects(&a.remote, left).await;
+    let b = restarted(b, &root, "b");
+    right
+        .settings
+        .as_mut()
+        .unwrap()
+        .hosts
+        .entry(host)
+        .or_default()
+        .insert(field.into(), Setting::Text("deny".into()));
+    let merged = sync_projects(&b.remote, right).await;
     assert!(
-        incoming
+        !merged
+            .data
+            .settings
+            .as_ref()
+            .unwrap()
+            .app
+            .contains_key(field)
+    );
+    assert!(
+        merged
             .notices
             .iter()
-            .any(|n| n.contains("held settings need review"))
+            .any(|n| n.contains("Held settings deferred: 1."))
     );
-    assert_eq!(incoming.data.settings, Some(SettingsDoc::default()));
-    assert_eq!(incoming.data.projects.synced().count(), 3);
-    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+    assert_eq!(ids(b.remote.history().await.unwrap().conflicts), original);
+    let wire = published_settings(&b.remote, &target);
+    let edited = &wire.records["setting:host/host-256"].fields[field];
+    assert_eq!(edited.value, serde_json::json!("deny"));
+    assert_eq!(edited.at.device, b.remote.inner.load().unwrap().0.device);
+    b.remote.resolve(original[0].clone(), false).await.unwrap();
+    sync_projects(&b.remote, merged.data).await;
+    let rows = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(rows.len(), MAX_CLASHES);
+    assert!(rows.iter().any(|r| r.record == "setting:app"));
 }
 
 #[tokio::test]
@@ -665,6 +874,7 @@ async fn a_saved_ordinary_conflict_cannot_resolve_a_held_setting() {
             device: "previous".into(),
             held: false,
             use_remote: None,
+            recovery_only: false,
         };
         ids.push(choice.id());
         state.choices.push(choice);

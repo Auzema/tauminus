@@ -310,7 +310,7 @@ struct State {
     #[serde(skip)]
     doc: Doc,
     #[serde(skip)]
-    projects: Doc,
+    projects: documents::LocalDocument,
     #[serde(default)]
     project_sync: documents::Metadata,
     #[serde(default)]
@@ -320,7 +320,7 @@ struct State {
     #[serde(default)]
     last_success: Option<u64>,
     #[serde(skip)]
-    settings: Doc,
+    settings: documents::LocalDocument,
     #[serde(default)]
     settings_sync: documents::Metadata,
     /// Whether the target has this device's part of `doc`: false between
@@ -426,12 +426,12 @@ impl State {
             seq: 0,
             seen: BTreeMap::new(),
             doc: Doc::default(),
-            projects: Doc::default(),
+            projects: documents::LocalDocument::default(),
             project_sync: documents::Metadata::default(),
             preferences: Default::default(),
             choices: Vec::new(),
             last_success: None,
-            settings: Doc::default(),
+            settings: documents::LocalDocument::default(),
             settings_sync: documents::Metadata::default(),
             published: true,
             fingerprint: String::new(),
@@ -458,9 +458,9 @@ struct Pending {
     state: State,
     /// The merged state, as this device saves it.
     base: Doc,
-    projects: Option<Doc>,
+    projects: Option<documents::LocalDocument>,
     project_sync: documents::Metadata,
-    settings: Option<Doc>,
+    settings: Option<documents::LocalDocument>,
     settings_sync: documents::Metadata,
     /// The clashes this sync settled, for the object it writes.
     clashes: Vec<Clash>,
@@ -617,7 +617,7 @@ impl Remote {
             conflicts: state
                 .choices
                 .iter()
-                .filter(|c| scope_has(state.preferences, &c.record))
+                .filter(|c| !c.recovery_only && scope_has(state.preferences, &c.record))
                 .map(choices::Choice::view)
                 .collect(),
         })
@@ -720,7 +720,9 @@ impl SyncRemote for Remote {
                 let choice = state
                     .choices
                     .iter_mut()
-                    .find(|c| c.id() == id && scope_has(state.preferences, &c.record))
+                    .find(|c| {
+                        !c.recovery_only && c.id() == id && scope_has(state.preferences, &c.record)
+                    })
                     .ok_or_else(|| {
                         SyncError::Invalid("this conflict has changed; review it again".into())
                     })?;
@@ -1397,9 +1399,9 @@ impl Inner {
         read.told.retain(|c| scope_has(preferences, &c.record));
         let show = |clash: &Clash| {
             let doc = if Kind::Projects.record(&clash.record) {
-                projects.doc.as_ref().unwrap_or(&state.projects)
+                &projects.saved.as_ref().unwrap_or(&state.projects).doc
             } else if Kind::Settings.record(&clash.record) {
-                settings.doc.as_ref().unwrap_or(&state.settings)
+                &settings.saved.as_ref().unwrap_or(&state.settings).doc
             } else {
                 &base
             };
@@ -1408,9 +1410,9 @@ impl Inner {
         let shown_clashes = told.iter().chain(&read.told).map(show).collect();
         let doc_for = |key: &str| {
             if Kind::Settings.record(key) {
-                settings.doc.as_ref().unwrap_or(&state.settings)
+                &settings.saved.as_ref().unwrap_or(&state.settings).doc
             } else if Kind::Projects.record(key) {
-                projects.doc.as_ref().unwrap_or(&state.projects)
+                &projects.saved.as_ref().unwrap_or(&state.projects).doc
             } else {
                 &base
             }
@@ -1455,9 +1457,9 @@ impl Inner {
             preferences,
             state,
             base,
-            projects: projects.doc,
+            projects: projects.saved,
             project_sync: projects.metadata,
-            settings: settings.doc,
+            settings: settings.saved,
             settings_sync: settings.metadata,
             clashes: told,
             own_seq,
@@ -1488,11 +1490,11 @@ impl Inner {
         let project_changed = pending
             .projects
             .as_ref()
-            .is_some_and(|doc| *doc != pending.state.projects);
+            .is_some_and(|doc| doc.doc != pending.state.projects.doc);
         let settings_changed = pending
             .settings
             .as_ref()
-            .is_some_and(|doc| *doc != pending.state.settings);
+            .is_some_and(|doc| doc.doc != pending.state.settings.doc);
         // A base changed only by the other devices goes out after edits settle.
         pending.echo_set = !pending.own
             && (legacy_changed || project_changed || settings_changed)
@@ -1502,13 +1504,18 @@ impl Inner {
         }
         // A crash between saving a held settings base and its header must
         // still recognize the earlier effective value on disk as intentional.
-        let held: BTreeSet<_> = pending
-            .state
-            .choices
+        let visible: BTreeSet<_> = pending
+            .next_choices
             .iter()
-            .filter(|c| c.held)
+            .filter(|c| c.held && !c.recovery_only)
             .map(choices::Choice::id)
             .collect();
+        let mut held = BTreeSet::new();
+        for choice in pending.state.choices.iter_mut().filter(|c| c.held) {
+            let id = choice.id();
+            choice.recovery_only = !visible.contains(&id);
+            held.insert(id);
+        }
         let new: Vec<_> = pending
             .next_choices
             .iter()
@@ -1761,11 +1768,11 @@ impl Inner {
             && pending
                 .projects
                 .as_ref()
-                .is_none_or(|doc| *doc == pending.state.projects)
+                .is_none_or(|doc| doc.doc == pending.state.projects.doc)
             && pending
                 .settings
                 .as_ref()
-                .is_none_or(|doc| *doc == pending.state.settings)
+                .is_none_or(|doc| doc.doc == pending.state.settings.doc)
         {
             pending.state.echo_due = None;
         }
@@ -2119,8 +2126,8 @@ impl Payload {
             return false;
         }
         [
-            (read.projects.doc, &state.projects),
-            (read.settings.doc, &state.settings),
+            (read.projects.doc, &state.projects.doc),
+            (read.settings.doc, &state.settings.doc),
         ]
         .into_iter()
         .all(|(mut doc, base)| {
