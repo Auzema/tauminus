@@ -909,8 +909,11 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   supervised startup. Codex removed this policy in its 0.149.0 release.
   The official Windows 0.174.0 executable exits with code 2 on that argument,
   before it opens a session. Tauminus reports the incompatibility when the
-  host check identifies an affected stable release through 0.174.0. Choosing
-  a replacement policy for supervised launches and testing its precedence
+  host check identifies an affected stable release through 0.174.0. For each
+  new stable release, check the official executable with the supervised launch
+  arguments followed by `--help`. If the parser rejects `untrusted`, add that
+  exact version to `CODEX_WITHOUT_UNTRUSTED` and its launch recheck test.
+  Choosing a replacement policy for supervised launches and testing its precedence
   over the settings file (27-R7) remain open in #168.
   [Upstream policy removal](https://github.com/openai/codex/pull/39630)
 - [ADR 0043](0043-host-installs.md#versions-and-sessions-that-are-running)
