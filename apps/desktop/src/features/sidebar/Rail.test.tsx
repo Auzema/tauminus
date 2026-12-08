@@ -225,9 +225,9 @@ describe("Rail", () => {
 
   it("shows the picked tab and closes, as the tree does", async () => {
     const { app, api } = await setup();
-    const home = app.workspace.activeTab?.id;
+    const home = app.workspace.activeTab!.id;
     app.tabs.newTerminalIn(api);
-    const apiTab = app.workspace.activeTab?.id;
+    const apiTab = app.workspace.activeTab!.id;
     expect(apiTab).not.toBe(home);
     app.tabs.showTab(home);
     await show(app);
