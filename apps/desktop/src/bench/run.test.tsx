@@ -437,6 +437,44 @@ it.each(["pause", "outstanding probe"])(
   },
 );
 
+it("ends an ordinary flood on callback delivery and retains the nominal frame gaps", async () => {
+  const nativeFrame = window.requestAnimationFrame.bind(window);
+  let displayAt = performance.now() - 2000;
+  let finished = false;
+  let framesAfterCompletion = 0;
+  const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+    nativeFrame(() => {
+      if (finished) framesAfterCompletion += 1;
+      displayAt += 1000 / 30;
+      callback(displayAt);
+    }),
+  );
+  try {
+    const before = performance.timeOrigin + performance.now();
+    let polls = 0;
+    const measured = await scenario(
+      "ordinary flood with lagging display timestamps",
+      undefined,
+      undefined,
+      () => {},
+      () => {
+        finished = ++polls === 2;
+        return finished;
+      },
+      3000,
+    );
+    expect(measured.completed).toBe(true);
+    expect(framesAfterCompletion).toBeGreaterThanOrEqual(1);
+    expect(framesAfterCompletion).toBeLessThanOrEqual(2);
+    expect(measured.startedAt).toBeGreaterThanOrEqual(before);
+    expect(measured.endedAt - before).toBeGreaterThanOrEqual(250);
+    expect(measured.frames).toBeGreaterThan(0);
+    expect(measured.droppedShare).toBe(0.5);
+  } finally {
+    frames.mockRestore();
+  }
+});
+
 it("bounds the mixed frame window by delivered callbacks when the display clock lags", async () => {
   const nativeFrame = window.requestAnimationFrame.bind(window);
   const frames = vi

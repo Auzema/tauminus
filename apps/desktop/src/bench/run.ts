@@ -253,21 +253,31 @@ export async function scenario(
   const clockStart = await calibrate(quiet);
   const counter = new FrameCounter();
   let workFinished = Number.POSITIVE_INFINITY;
-  // Mixed workload evidence is timestamped on delivery with performance.now().
-  // WebKit's nominal display timestamp can lag that clock. Using it to decide
-  // whether work has ended would include quiet frames after the flood.
-  const deliveredAt = (displayAt: number) => (captureCoverage ? performance.now() : displayAt);
+  // WebKit can deliver a frame with an old display timestamp. Keep its nominal
+  // interval for the ordinary frame budget and use delivery time for wall-clock boundaries.
+  const tick = (displayAt: number) => {
+    const deliveredAt = performance.now();
+    counter.tick(captureCoverage ? deliveredAt : displayAt);
+    return deliveredAt;
+  };
   const firstFrame = await new Promise<number>((resolve) =>
-    requestAnimationFrame((at) => resolve(deliveredAt(at))),
+    requestAnimationFrame((at) => resolve(tick(at))),
   );
-  counter.tick(firstFrame);
   let lastDelivered = firstFrame;
   let finishAfterPaint: ((at: number) => void) | undefined;
   const frame = (displayAt: number) => {
-    lastDelivered = deliveredAt(displayAt);
-    counter.tick(lastDelivered);
-    if (finishAfterPaint && lastDelivered >= workFinished) finishAfterPaint(lastDelivered);
-    else pendingFrame = requestAnimationFrame(frame);
+    lastDelivered = tick(displayAt);
+    const finish = finishAfterPaint;
+    if (!finish) pendingFrame = requestAnimationFrame(frame);
+    else if (displayAt >= workFinished) finish(lastDelivered);
+    else {
+      // The pending callback can predate a stall at completion. The next refresh
+      // accounts for that gap even when the nominal clock stays behind delivery.
+      pendingFrame = requestAnimationFrame((at) => {
+        lastDelivered = tick(at);
+        finish(lastDelivered);
+      });
+    }
   };
   let pendingFrame = requestAnimationFrame(frame);
   const startedAt = performance.timeOrigin + firstFrame;
