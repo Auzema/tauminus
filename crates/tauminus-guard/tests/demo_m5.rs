@@ -6,6 +6,8 @@
 #![cfg(unix)]
 
 // The guard fixture shares the SSH integration tests' loopback servers and cuttable proxy.
+#[path = "demo_m5/agent_fill.rs"]
+mod agent_fill;
 #[path = "../../tauminus-ssh/tests/support/cut.rs"]
 mod cut;
 #[path = "../../tauminus-ssh/tests/support/mod.rs"]
