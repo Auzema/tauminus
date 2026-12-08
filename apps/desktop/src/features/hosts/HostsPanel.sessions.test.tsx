@@ -763,12 +763,17 @@ describe("a session that is stale or gone", () => {
 
 describe("a Herdr space", () => {
   const SPACE_ID = "herdr:core#s1";
-  const terminal = (id: string, space: string | null, placement: Listed["placement"]): Listed => ({
+  const terminal = (
+    id: string,
+    space: string | null,
+    placement: Listed["placement"],
+    name = id,
+  ): Listed => ({
     runtime: "herdr",
     instance: "herdr:core",
     id,
     witness: 1_700_000_000,
-    name: id,
+    name,
     attached: 0,
     space,
     metadataUnavailable: false,
@@ -778,10 +783,10 @@ describe("a Herdr space", () => {
   });
   const inSpace: Listed["placement"] = { kind: "space", spaceId: SPACE_ID };
 
-  async function withSpace() {
+  async function withSpace(displayName?: string) {
     const made = await setup();
     made.inventory.spaces = [{ id: SPACE_ID, space: "s1", folder: "/srv/train", name: "train" }];
-    made.inventory.sessions = [terminal("t1", "s1", inSpace), terminal("t2", "s1", inSpace)];
+    made.inventory.sessions = ["t1", "t2"].map((id) => terminal(id, "s1", inSpace, displayName));
     await show(made.app, made.host);
     return made;
   }
@@ -810,16 +815,20 @@ describe("a Herdr space", () => {
       .toMatchObject({ path: "/srv/train", name: "train", origin: { kind: "herdr", space: "s1" } });
   });
 
-  it("asks before a terminal attaches, since the Herdr command starts a stopped core", async () => {
-    const { app, host } = await withSpace();
-    fakeRuntimeControls.herdr(host.id, [
-      { id: "t1", name: "t1", space: "s1", witness: 1_700_000_000 },
-      { id: "t2", name: "t2", space: "s1", witness: 1_700_000_000 },
-    ]);
+  it("attaches only the confirmed Herdr terminal when two rows have the same name", async () => {
+    const name = "Build notes";
+    const { app, host } = await withSpace(name);
+    fakeRuntimeControls.herdr(
+      host.id,
+      ["t1", "t2"].map((id) => ({ id, name, space: "s1", witness: 1_700_000_000 })),
+    );
     await page.getByRole("button", { name: "Show tabs in train" }).click();
     const before = tabs(app).length;
-    await herdrAttach("t1").click();
-    const dialog = page.getByRole("dialog", { name: "Attach Herdr terminal t1?" });
+    const buttons = herdrAttach(name);
+    await expect.poll(() => buttons.elements().length).toBe(2);
+    await buttons.nth(0).click();
+    const dialog = page.getByRole("dialog", { name: `Attach Herdr terminal ${name}?` });
+    await expect.element(dialog.getByText("t1 on dev, space s1.", { exact: true })).toBeVisible();
     await expect
       .element(dialog.getByText(/The Herdr command starts the Herdr core when it is stopped/u))
       .toBeVisible();
@@ -829,22 +838,27 @@ describe("a Herdr space", () => {
     expect(tabs(app)).toHaveLength(before);
     expect(herdrCommands()).toEqual([]);
 
-    await herdrAttach("t1").click();
+    await buttons.nth(1).click();
+    await expect.element(dialog.getByText("t2 on dev, space s1.", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Attach" }).click();
     await expect.poll(() => tabs(app).length).toBe(before + 1);
-    await expect.poll(herdrCommands).toEqual(["herdr attach t1"]);
+    await expect.poll(herdrCommands).toEqual(["herdr attach t2"]);
     // In Home, as a session no project takes (a space that is not kept holds
     // no tabs), marked with the terminal and space it came from.
     const tab = app.workspace.activeTab;
     expect(tab).toMatchObject({ host: null, project: "home" });
     const pane = tab?.root.kind === "pane" ? tab.root.id : undefined;
-    const spec = pane === undefined ? undefined : app.workspace.terminal(pane)?.spec;
-    expect(spec).toMatchObject({
+    const attached = pane === undefined ? undefined : app.workspace.terminal(pane);
+    await expect.poll(() => attached?.getStatus().kind).toBe("running");
+    expect(attached?.spec).toMatchObject({
       kind: "runtime",
-      key: { instance: "herdr:core", runtimeId: "t1" },
-      session: "t1",
+      hostId: host.id,
+      key: { instance: "herdr:core", runtimeId: "t2" },
+      session: name,
       space: "s1",
     });
+    expect(fakeRuntimeControls.herdrAttached(host.id, "t1")).toBe(false);
+    expect(fakeRuntimeControls.herdrAttached(host.id, "t2")).toBe(true);
   });
 
   it("offers Attach from the row menu, and copies its attach command for either client", async () => {

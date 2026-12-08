@@ -263,6 +263,10 @@ export const fakeRuntimeControls = {
   herdrTerminals(hostId: string) {
     return herdrCores.get(hostId)?.terminals.map((terminal) => terminal.id) ?? [];
   },
+  herdrAttached(hostId: string, terminalId: string) {
+    const core = herdrCores.get(hostId);
+    return core !== undefined && held.has(keyOf(hostId, core.instance, terminalId));
+  },
   /** The server restarts: another instance, no sessions, ids from `$0` again. */
   restart(hostId: string) {
     const state = host(hostId);
