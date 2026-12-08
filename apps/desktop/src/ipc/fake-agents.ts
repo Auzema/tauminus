@@ -35,6 +35,10 @@ function failure(code: ErrorCode, message: string): SessionCommandError {
   return new SessionCommandError({ code, message });
 }
 
+function skipUserSend(reason: string): AgentInputGateView {
+  return { kind: "skipped", reason, confirmation: null, busy: false };
+}
+
 export class FakeAgents implements AgentsClient {
   hookEntries(): ReturnType<AgentsClient["hookEntries"]> {
     return Promise.resolve([]);
@@ -77,57 +81,19 @@ export class FakeAgents implements AgentsClient {
 
   gateUserSend = (session: number): AgentInputGateView => {
     const key = this.#sessions.get(session);
-    if (!key) return { kind: "allowed" };
+    if (!key) return skipUserSend("the agent's status is unknown");
     const row = this.#rows.get(agentKeyId(key));
-    if (!row) {
-      return {
-        kind: "skipped",
-        reason: "the terminal session is no longer open",
-        confirmation: null,
-        busy: false,
-      };
+    if (!row) return skipUserSend("the terminal session is no longer open");
+
+    // The broker reservation takes priority, then agent_gate::check_user_send applies.
+    if (row.guardHeld || row.activity === "needsInput") {
+      return skipUserSend("the agent is waiting for your input");
     }
-    if (row.activity === "needsInput") {
-      return {
-        kind: "skipped",
-        reason: "the agent is waiting for your input",
-        confirmation: null,
-        busy: false,
-      };
-    }
-    if (row.stale) {
-      return {
-        kind: "skipped",
-        reason: "the agent's status may be out of date",
-        confirmation: null,
-        busy: false,
-      };
-    }
-    if (row.activity === "starting") {
-      return {
-        kind: "skipped",
-        reason: "the agent has not confirmed it is ready",
-        confirmation: null,
-        busy: false,
-      };
-    }
-    if (row.activity === "unknown") {
-      return {
-        kind: "skipped",
-        reason: "the agent's status is unknown",
-        confirmation: null,
-        busy: false,
-      };
-    }
-    if (row.source === "screen" || row.source === "weak" || row.source === "process") {
-      return {
-        kind: "skipped",
-        reason: "the agent's status is read from its screen only",
-        confirmation: null,
-        busy: false,
-      };
-    }
-    return { kind: "allowed" };
+    if (row.stale) return skipUserSend("the agent's status may be out of date");
+    if (row.activity === "starting") return skipUserSend("the agent has not confirmed it is ready");
+    if (row.activity === "unknown") return skipUserSend("the agent's status is unknown");
+    if (row.source === "hook" || row.source === "osc7501") return { kind: "allowed" };
+    return skipUserSend("the agent's status is read from its screen only");
   };
 
   reset(): void {
@@ -226,8 +192,9 @@ export class FakeAgents implements AgentsClient {
       (patch.result !== old.result ||
         (patch.activity !== undefined && patch.activity !== old.activity) ||
         old.stale);
+    const unseen = patch.result === "completed" || patch.result === "failed";
     this.#change(key, {
-      ...(ended ? { phoneUnseen: patch.result === "completed" || patch.result === "failed" } : {}),
+      ...(ended || patch.result === null ? { unseen, phoneUnseen: unseen } : {}),
       resultSerial: ended ? (BigInt(old.resultSerial) + 1n).toString() : old.resultSerial,
       stale: false,
       changedMs: this.now,
