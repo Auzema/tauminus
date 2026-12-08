@@ -20,6 +20,7 @@ import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
 import { type FilesClient } from "@/ipc/files.ts";
 import { hostKey, projectKey } from "@/features/hosts/tree-state.ts";
 import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
+import type { AgentKeyView } from "@/ipc/agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -693,6 +694,38 @@ describe("opening an Agents row", () => {
     });
     expect(app.getState().notificationTarget).toBeUndefined();
     expect(scan).toHaveBeenCalledOnce();
+  });
+
+  it("reports the selected pane in order and waits for window focus to mark a result seen", async () => {
+    const { app, agents, key } = await hostRow();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const noticePane = vi
+      .fn<(key: AgentKeyView | null) => Promise<void>>()
+      .mockResolvedValue(undefined)
+      .mockReturnValueOnce(pending);
+    Object.assign(agents, { noticePane });
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      await show(app);
+      await rowButton(/^work/).click();
+      await waitFor(() => expect(noticePane.mock.calls).toEqual([[key]]));
+      agents.report(key, { activity: "idle", result: "completed", unseen: true });
+      expect(agents.seenCalls).toEqual([]);
+      focused.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(agents.seenCalls).toEqual([key]));
+      app.workspace.newTab(HOME_TERMINAL);
+      await settle();
+      expect(noticePane.mock.calls).toEqual([[key]]);
+      release();
+      await waitFor(() => expect(noticePane.mock.calls).toEqual([[key], [null]]));
+    } finally {
+      release();
+      focused.mockRestore();
+    }
   });
 
   it("focuses an attached row's pane and leaves the tree's open state unchanged", async () => {

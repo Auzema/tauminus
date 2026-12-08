@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import type { SerialSpec } from "@/ipc/index.ts";
 import { SerialPortDialog } from "./SerialPortDialog.tsx";
@@ -9,6 +10,55 @@ import { SerialPortDialog } from "./SerialPortDialog.tsx";
 const ports = async () => ({
   ports: [{ path: "COM1", description: "Console" }],
   baudRates: [299, 300, 115200, 2000000, 2000001],
+});
+
+it("keeps the typed port on Escape and discards it on confirmed Cancel", async () => {
+  const close = vi.fn<() => void>();
+  const page = await render(
+    <SerialPortDialog client={{ ports }} onOpen={() => {}} onClose={close} />,
+  );
+  const port = page.getByRole("combobox", { name: "Port" });
+  await expect.element(port).toHaveValue("COM1");
+  await port.fill("/dev/ttyACM3");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("heading", { name: "Discard unsaved input?" })).toBeVisible();
+  expect(close).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await expect.element(port).toHaveValue("/dev/ttyACM3");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  expect(close).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("keeps early edits across enumeration and refresh and accepts reverted defaults", async () => {
+  let finishListing!: (value: Awaited<ReturnType<typeof ports>>) => void;
+  const first = new Promise<Awaited<ReturnType<typeof ports>>>((resolve) => {
+    finishListing = resolve;
+  });
+  const refresh = { ports: [{ path: "COM2", description: "Adapter" }], baudRates: [115200] };
+  const list = vi.fn<typeof ports>().mockReturnValueOnce(first).mockResolvedValue(refresh);
+  const close = vi.fn<() => void>();
+  const page = await render(
+    <SerialPortDialog client={{ ports: list }} onOpen={() => {}} onClose={close} />,
+  );
+  const port = page.getByRole("combobox", { name: "Port" });
+  await port.fill("COM9");
+  finishListing(await ports());
+  const attached = page.getByRole("list", { name: "Attached ports" });
+  await expect.element(attached.getByText("COM1", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect.element(attached.getByText("COM2", { exact: true })).toBeVisible();
+  await expect.element(port).toHaveValue("COM9");
+  await port.fill("COM1");
+  const flow = page.getByRole("combobox", { name: "Flow control" });
+  await flow.selectOptions("hardware");
+  await page.getByRole("button", { name: "Close" }).click();
+  expect(close).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await flow.selectOptions("none");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("offers only supported line speeds from 300 to 2,000,000 baud", async () => {

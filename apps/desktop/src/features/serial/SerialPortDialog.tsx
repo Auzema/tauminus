@@ -32,13 +32,16 @@ export function SerialPortDialog({
   const formId = useId();
   const [view, setView] = useState<SerialPortsView | undefined>();
   const [error, setError] = useState<string | undefined>();
-  const [path, setPath] = useState("");
+  const [initialPath, setInitialPath] = useState<string>();
+  const [editedPath, setEditedPath] = useState<string>();
+  const path = editedPath ?? initialPath ?? "";
   const [baud, setBaud] = useState(CONSOLE_BAUD);
   const [dataBits, setDataBits] = useState(8);
   const [parity, setParity] = useState<ParitySpec>("none");
   const [stopBits, setStopBits] = useState(1);
   const [flow, setFlow] = useState<FlowSpec>("none");
   const [encoding, setEncoding] = useState<EncodingSpec>("UTF-8");
+  const leave = useRef<((then: () => void) => void) | null>(null);
   const revision = useRef(0);
   const list = useCallback(() => {
     const request = ++revision.current;
@@ -47,7 +50,7 @@ export function SerialPortDialog({
         if (request !== revision.current) return;
         setView(listed);
         setError(undefined);
-        setPath((current) => current || (listed.ports[0]?.path ?? ""));
+        setInitialPath((first) => first ?? listed.ports[0]?.path);
       },
       (failure: unknown) => {
         if (request === revision.current)
@@ -66,6 +69,14 @@ export function SerialPortDialog({
   );
   const validBaud = rates.includes(baud);
   const ready = Boolean(path.trim()) && validBaud;
+  const dirty =
+    path !== (initialPath ?? "") ||
+    baud !== CONSOLE_BAUD ||
+    dataBits !== 8 ||
+    parity !== "none" ||
+    stopBits !== 1 ||
+    flow !== "none" ||
+    encoding !== "UTF-8";
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!ready) return;
@@ -76,10 +87,12 @@ export function SerialPortDialog({
     <Dialog
       title="Open a serial port"
       size="sm"
+      dirty={dirty}
+      leaveRef={leave}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={() => leave.current?.(onClose)}>Cancel</Button>
           <Button
             type="submit"
             form={formId}
@@ -107,7 +120,7 @@ export function SerialPortDialog({
                 required
                 spellCheck={false}
                 placeholder={view?.ports.length === 0 ? "None found; type a path" : "/dev/ttyUSB0"}
-                onChange={(e) => setPath(e.target.value)}
+                onChange={(e) => setEditedPath(e.target.value)}
               />
               <Button size="sm" onClick={list}>
                 Refresh
@@ -132,7 +145,7 @@ export function SerialPortDialog({
             {view.ports.map((port) => (
               <li key={port.path}>
                 <span className="font-mono">{port.path}</span>
-                {port.description && ` · ${port.description}`}
+                {port.description && <span className="block">{port.description}</span>}
               </li>
             ))}
           </ul>

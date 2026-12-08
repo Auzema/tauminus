@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { AgentKeyView } from "./agents.ts";
 import type { LifecycleClient, LifecycleEvent, LifecycleStatus } from "./lifecycle.ts";
 
 export type FakeWindowState = "open" | "minimized" | "tray" | "quit";
@@ -161,7 +162,7 @@ export class FakeLifecycle implements LifecycleClient {
     this.#emit({ kind: "hiddenToTray" });
   }
 
-  openAgentNotice(key: import("./agents.ts").AgentKeyView): void {
+  openAgentNotice(key: AgentKeyView): void {
     this.#emit({ kind: "agentNoticeOpened", key });
   }
 

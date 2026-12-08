@@ -36,8 +36,8 @@ crates/
 apps/desktop/
   src-tauri/               Tauri shell: composition root, IPC commands, wire types
   src/
-    app/                   AppShell, App, CommandPalette, theme, global styles
-    design/                tokens.css and its rules test
+    app/                   Workbench, Root, Frame, CommandPalette, theme and global styles
+    design/                shared controls, tokens, component styles and design rules tests
     features/              one folder per feature, listed in "The view side"
     ipc/                   the only code that imports @tauri-apps; bindings.ts is generated; fake-*.ts for tests
   e2e/                     Playwright specs against the fakes
@@ -911,23 +911,24 @@ fails closed. A guard check that fails or times out denies.
 
 ### The view side
 
-The frontend is React 19 with no router and no state library. One `AppShell`
-class (`app/shell.ts`) holds the workspace, the stores and the palette state,
-and stores are classes read through `useSyncExternalStore`. Every action runs
-through the command registry in `app/commands.ts`: a command has an id, a
-label, keywords, an availability check that returns a reason, and a handler,
-and a command with a reason never runs. `Frame.tsx` is the window frame
-(header, sidebar, work area, Inspector slot, status bar); `Root.tsx` fills it.
-The old dialogs open through `app/legacy-bridge.ts` until M9-12 deletes it.
-`design/tokens.css` is the one stylesheet that writes a colour.
-`app/styles.css` still holds the old classes until M1 and M2 replace them.
+Each desktop window has one `Workbench` (`app/workbench.ts`). It wires the
+workspace, stores and feature controllers together and owns the shared
+`WindowState`. React 19 views subscribe through `useSyncExternalStore`.
+Keyboard shortcuts and palette actions use the command registry in
+`app/commands.ts`, which checks availability before calling a handler.
+`Root.tsx` fills the header, sidebar, work area, Inspector and status bar in
+`Frame.tsx` and mounts feature dialogs when their controllers open them.
+`design/primitives.css` styles the shared controls with colours from
+`design/tokens.css`.
 
 `features/` holds one folder per feature:
 
 | Folder | Holds |
 |---|---|
-| `terminal` | `TerminalController`, `TerminalView`, input queue, ack batching, output scheduler, WebGL budget, command guard, zmodem and trigger watchers |
-| `workspace` | tabs, split-pane layout tree, `PaneTree`, `TabBar`, broadcast, saved workspaces |
+| `terminal` | `TerminalController`, `TerminalView`, broadcast input, input queue, ack batching, output scheduler, WebGL budget, command guard, zmodem and trigger watchers |
+| `workspace` | `TabController`, split-pane layout tree, `PaneTree`, tab strip and saved workspaces |
+| `agents`, `lifecycle` | Agent sessions and activity, notification targets and window lifecycle events |
+| `sidebar`, `inspector`, `editor` | Window layout, file browsing and project editing |
 | `hosts` | saved hosts sidebar, search, Add host, host and group editors, cloud and file import menus |
 | `ssh` | destination parsing, host key and secret prompts |
 | `keymap` | shortcut parsing, defaults per platform, user overrides |
@@ -939,12 +940,15 @@ session. `TerminalView` attaches it to a DOM node on mount and detaches it on
 unmount; moving a pane remounts the view without touching the session. Terminal
 bytes never enter React state.
 
-The plan splits `AppShell`: commands move to `app/commands.ts`, each feature
-owns its controller, and new folders (`sidebar`, `projects`, `agents`,
-`inspector`, `editor`, `git`, `transfer`, `preview`, `settings`, `start`,
-`mobile`, `hosttools`) arrive with their milestones
-([plan/epic.md section 3.10](plan/epic.md#310-frontend-structure)). Legacy
-dialogs stay reachable from the palette until their replacements land.
+To measure the uncompressed JavaScript entry loaded by `index.html`, run the
+desktop production build with Vite's manifest and read the file it names.
+This reports the path and byte count for the entry alone.
+
+```sh
+cd apps/desktop
+pnpm run build --manifest
+node -e "const file = 'dist/' + require('./dist/.vite/manifest.json')['index.html'].file; console.log(file, require('node:fs').statSync(file).size, 'bytes')"
+```
 
 Every pane parses its output on the one main thread. xterm.js parses for up
 to 12 ms before it yields, so three panes flooding at once ran back to back,

@@ -218,7 +218,7 @@ describe("motion", () => {
   test("pressed states use the pressed token and focus rings stay inset on rows", () => {
     const css = read(join(design, "primitives.css"));
     expect(css).toMatch(
-      /\.tm-btn:active:not\(\[aria-disabled="true"\]\) \{\s*background: var\(--tm-pressed\)/u,
+      /\.tm-btn:active:not\(:disabled, \[aria-disabled="true"\]\) \{\s*background: var\(--tm-pressed\)/u,
     );
     expect(css).toMatch(
       /\.tm-menu-item:focus-visible,\s*\.tm-menu:focus-visible \{\s*outline: var\(--tm-focus-ring\);\s*outline-offset: -1px/u,

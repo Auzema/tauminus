@@ -46,6 +46,7 @@
   --shadow-elev-1: var(--tm-elev-1);
   --shadow-elev-2: var(--tm-elev-2);
   --shadow-elev-3: var(--tm-elev-3);
+  --shadow-lg: var(--tm-shadow-lg);
   --color-stage: var(--tm-stage);
   --color-danger-bg: var(--tm-red-soft);
   --color-danger-line: var(--tm-danger-line);
@@ -67,7 +68,6 @@
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
     monospace;
-  --tm-shadow-lg: var(--tm-shadow-lg);
 }
 
 /* Base rules sit in a layer so utilities such as focus-visible:outline-none win. */

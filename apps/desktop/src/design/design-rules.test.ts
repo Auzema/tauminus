@@ -246,6 +246,16 @@ test("every reference role has a Tailwind color", () => {
   }
 });
 
+test("Tailwind shadows use design tokens and theme entries cannot refer to themselves", () => {
+  const css = bare(readFileSync(join(src, "app", "styles.css"), "utf8"));
+  const theme = Array.from(css.matchAll(/@theme\b[^{]*\{([^}]*)\}/gu), (m) => m[1]).join("\n");
+  expect(theme).toContain("--shadow-lg: var(--tm-shadow-lg);");
+  for (const [, value] of theme.matchAll(/--shadow-[\w-]+:\s*([^;]+);/gu)) {
+    expect(value).toMatch(/^var\(--tm-[\w-]+\)$/u);
+  }
+  expect(theme).not.toMatch(/(--[\w-]+)\s*:[^;]*var\(\s*\1\s*[,)]/u);
+});
+
 test("the desktop uses feature controllers and current component classes", () => {
   const retired = ["shell.ts", "LegacyDialogs.tsx", "legacy-bridge.ts"];
   expect(retired.filter((file) => existsSync(join(src, "app", file)))).toEqual([]);
@@ -258,9 +268,17 @@ test("the desktop uses feature controllers and current component classes", () =>
     if (oldImport.test(text)) return true;
     if (!file.endsWith(".tsx")) return false;
     const classes = text.matchAll(
-      /(?:className=\s*(?:\{\s*(?:cx\(\s*)?)?|const\s+(?:button|BUTTON|FIELD)\s*=\s*)["\x27\x60]([^"\x27\x60]*)["\x27\x60]/gu,
+      /(?:className=\s*(?:\{\s*(?:cx\(\s*)?)?|const\s+(\w+)\s*=\s*)["\x27\x60]([^"\x27\x60]*)["\x27\x60]/gu,
     );
-    return Array.from(classes).some(([, value]) => oldClass.test(value ?? ""));
+    return Array.from(classes).some(
+      ([, binding, value]) =>
+        oldClass.test(value ?? "") &&
+        (!binding || new RegExp(`className=\\{[^}]*\\b${binding}\\b`, "u").test(text)),
+    );
   });
   expect(offenders).toEqual([]);
+  for (const file of ["app/styles.css", "design/primitives.css"]) {
+    const css = bare(readFileSync(join(src, file), "utf8"));
+    expect(css).not.toMatch(/\.(?:btn|modal|panel|chip)(?![\w-])[^{}]*\{/u);
+  }
 });
