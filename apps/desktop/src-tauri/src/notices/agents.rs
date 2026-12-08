@@ -50,8 +50,11 @@ impl AgentNotices {
         let shown = s.pane.clone().filter(|_| focused);
         s.gate.shown(shown);
     }
-    pub(crate) fn cancel(&self, key: &SessionKey) {
-        self.lock().gate.cancel(key);
+    pub(crate) fn cancel_if(&self, key: &SessionKey, still_current: impl FnOnce() -> bool) {
+        let mut device = self.lock();
+        if still_current() {
+            device.gate.cancel(key);
+        }
     }
     pub(crate) fn seen_if(&self, key: &SessionKey, still_current: impl FnOnce() -> bool) {
         let mut device = self.lock();
@@ -348,7 +351,7 @@ pub(crate) fn activate_session<R: Runtime>(app: &AppHandle<R>, key: AgentKeyView
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -418,6 +421,35 @@ mod tests {
                 },
             ));
             assert_eq!(displays.try_recv().ok(), expected);
+        }
+    }
+
+    /// Schedule a candidate, then let the test run the real delivery check after Stop.
+    pub(crate) fn pending_notice(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        key: SessionKey,
+    ) -> impl FnOnce() -> Option<Notice> {
+        let row = app.state::<AgentsState>().sessions.row(&key).unwrap();
+        let witness = Observation::from(&row);
+        let notices = app.state::<AgentNotices>();
+        let now = notices.started.elapsed();
+        assert_eq!(
+            notices.lock().gate.report(now, &key, Notice::NeedsInput),
+            Some(now)
+        );
+        let app = app.handle().clone();
+        move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tauri::async_runtime::block_on(deliver(
+                app,
+                key,
+                row.project,
+                witness,
+                move |_, notice| {
+                    tx.send(notice.kind).unwrap();
+                },
+            ));
+            rx.try_recv().ok()
         }
     }
 

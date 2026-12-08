@@ -530,6 +530,7 @@ mod runtime {
         tagged: Mutex<Option<LaunchPane>>,
         /// The launch keys the host was asked a pane or a key for.
         asked: Mutex<Vec<LaunchToken>>,
+        key_reply: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     }
 
     impl AgentTmux for Tmux {
@@ -581,7 +582,13 @@ mod runtime {
             }
             self.asked.lock().unwrap().push(launch.clone());
             self.keys.lock().unwrap().push((session.clone(), pane, key));
-            Box::pin(async { Ok(()) })
+            let reply = self.key_reply.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(reply) = reply {
+                    reply.await.unwrap();
+                }
+                Ok(())
+            })
         }
 
         fn find<'a>(
@@ -5471,6 +5478,80 @@ mod runtime {
         let refused = call(&app, "agent_cancel", json!({ "key": started })).unwrap_err();
         assert_eq!(refused["code"], "unsupported");
         assert_eq!(tmux.keys.lock().unwrap().len(), 1, "nothing more was sent");
+    }
+
+    #[test]
+    fn only_an_accepted_stop_suppresses_the_pending_notice() {
+        use crate::notices::agents::tests::pending_notice;
+        use tauminus_domain::notify_gate::Notice;
+
+        let (app, _scratch, tmux, _events) = app("agent-stop-notice");
+        let claude = call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap();
+        let mut request = start_request("custom", "web-app");
+        request["request"]["executable"] = json!("/opt/agent/run");
+        let custom = call(&app, "agent_start", request).unwrap();
+        let session = |key: &Value| {
+            SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap())
+                .unwrap()
+        };
+        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
+        let session_keys = [session(&claude), session(&custom)];
+        sessions.set_guard_permissions(
+            session_keys
+                .iter()
+                .map(|key| (key.host.clone(), sessions.row(key).unwrap().agent.unwrap()))
+                .collect(),
+        );
+        let refused = pending_notice(&app, session(&custom));
+        assert_eq!(
+            call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err()["code"],
+            "unsupported"
+        );
+        assert!(tmux.keys.lock().unwrap().is_empty());
+        let accepted = pending_notice(&app, session(&claude));
+        call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
+        assert_eq!(
+            tmux.keys.lock().unwrap().as_slice(),
+            [(session(&claude), Some(launch_pane(10)), CancelKey::Escape)]
+        );
+        assert_eq!(accepted(), None);
+        assert_eq!(refused(), Some(Notice::NeedsInput));
+    }
+
+    #[test]
+    fn an_accepted_stop_does_not_mute_a_launch_that_reused_its_key_before_the_reply() {
+        use crate::notices::agents::tests::pending_notice;
+        use tauminus_domain::notify_gate::Notice;
+        use tauri::Manager as _;
+
+        let (app, _scratch, tmux, _events) = app("agent-stop-replaced-notice");
+        let view: AgentKeyView = serde_json::from_value(
+            call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap(),
+        )
+        .unwrap();
+        let key = SessionKey::try_from(view.clone()).unwrap();
+        let agents = app.state::<AgentsState>();
+        let sessions = &agents.sessions;
+        let original = sessions.row(&key).unwrap().agent.unwrap();
+        sessions
+            .set_guard_permissions([(key.host.clone(), original.clone())].into_iter().collect());
+        let (ack, wait) = tokio::sync::oneshot::channel();
+        *tmux.key_reply.lock().unwrap() = Some(wait);
+        let (stop, replacement_notice) = tauri::async_runtime::block_on(async {
+            tokio::join!(biased; agent_cancel(app.state(), app.state(), view), async {
+                assert_eq!(*tmux.asked.lock().unwrap().last().unwrap(), original);
+                assert_eq!(tmux.keys.lock().unwrap().len(), 1);
+                sessions.remove(&key).unwrap();
+                let replacement = LaunchToken::from_bytes([99; 16]);
+                sessions.discovered(key.clone(), Some(replacement.clone()), Some(AgentCli::ClaudeCode), None).unwrap();
+                sessions.set_guard_permissions([(key.host.clone(), replacement)].into_iter().collect());
+                let notice = pending_notice(&app, key.clone());
+                ack.send(()).unwrap();
+                notice
+            })
+        });
+        stop.unwrap();
+        assert_eq!(replacement_notice(), Some(Notice::NeedsInput));
     }
 
     #[test]
