@@ -13,13 +13,9 @@ import type {
 import { SessionCommandError } from "./sessions.ts";
 
 export type {
-  GitBranchView,
   GitCommitView,
   GitDiffContentView,
   GitDiffHunkView,
-  GitDiffLineKindSpec,
-  GitDiffLineView,
-  GitDiffStatsView,
   GitDiffScopeSpec,
   GitDiffView,
   GitFileStateSpec,

@@ -29,14 +29,14 @@ const HERDR_MANUAL = [
 ].join("\n");
 
 /** What a scripted run does after its steps. */
-export type FakeEnd =
+type FakeEnd =
   | { kind: "succeeded"; version: string }
   | { kind: "failed"; message: string; exit: number | null }
   | { kind: "interrupted"; message: string }
   /** The stop could not be confirmed: the run returns with the slot held. */
   | { kind: "held"; note: string };
 
-export interface FakeInstallScript {
+interface FakeInstallScript {
   /** Refuse the plan with this cause. */
   refusal?: RefusalView;
   /** The host name to type, when the guard is on. */

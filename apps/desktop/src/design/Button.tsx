@@ -7,7 +7,7 @@ import { cx } from "./cx.ts";
 import { describedBy, Reason } from "./reason.tsx";
 
 /** Selector of the surfaces a busy mark must never sit on or inside. */
-export const TERMINAL_SURFACE = ".xterm, [data-terminal-surface]";
+const TERMINAL_SURFACE = ".xterm, [data-terminal-surface]";
 
 /**
  * The busy mark: an arc that turns by `transform` only, 16 px at most. Under
@@ -40,9 +40,9 @@ export function Spinner({ className }: { className?: string }) {
   );
 }
 
-export type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
+type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 
-export interface ButtonProps extends Omit<ComponentPropsWithRef<"button">, "disabled"> {
+interface ButtonProps extends Omit<ComponentPropsWithRef<"button">, "disabled"> {
   variant?: ButtonVariant;
   size?: "md" | "sm";
   /** Work is running. The text stays; a mark shows beside it and clicks are ignored. */
@@ -105,10 +105,7 @@ export function Button({
   );
 }
 
-export interface IconButtonProps extends Omit<
-  ComponentPropsWithRef<"button">,
-  "disabled" | "aria-label"
-> {
+interface IconButtonProps extends Omit<ComponentPropsWithRef<"button">, "disabled" | "aria-label"> {
   /** The accessible name and the tooltip text. Required: an icon has no text of its own. */
   label: string;
   icon: ReactNode;

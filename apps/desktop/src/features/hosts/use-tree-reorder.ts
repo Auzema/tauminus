@@ -27,9 +27,9 @@ import {
 } from "./reorder.ts";
 
 /** Pointer movement in px before a mouse/pen press becomes a drag. */
-export const DRAG_THRESHOLD = 5;
+const DRAG_THRESHOLD = 5;
 /** Touch hold duration in ms before touch drag arms; moving > TOUCH_SLOP cancels. */
-export const TOUCH_HOLD_MS = 220;
+const TOUCH_HOLD_MS = 220;
 const TOUCH_SLOP = 8;
 /** Edge zone in px inside the scroll container that triggers auto-scroll while dragging. */
 const AUTO_SCROLL_EDGE = 28;
@@ -57,12 +57,12 @@ type ResolvedDrop =
       readonly targetId: string | null;
     };
 
-export interface DropHint {
+interface DropHint {
   readonly key: string;
   readonly after: boolean;
 }
 
-export interface UseTreeReorderOptions {
+interface UseTreeReorderOptions {
   scroller: RefObject<HTMLDivElement | null>;
   rows: readonly Row[];
   rowsByKey: ReadonlyMap<string, Row>;

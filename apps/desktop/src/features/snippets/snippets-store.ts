@@ -4,7 +4,7 @@
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { SnippetInput, SnippetView, SnippetsClient } from "@/ipc/index.ts";
 
-export interface SnippetsState {
+interface SnippetsState {
   /** By folder, then name. */
   readonly snippets: readonly SnippetView[];
   readonly loaded: boolean;
@@ -13,7 +13,7 @@ export interface SnippetsState {
 }
 
 /** A folder and the snippets in it; `null` holds those in none. */
-export interface Folder {
+interface Folder {
   readonly name: string | null;
   readonly snippets: readonly SnippetView[];
 }

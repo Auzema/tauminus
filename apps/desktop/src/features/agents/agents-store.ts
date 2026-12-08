@@ -54,7 +54,7 @@ export function reportedInputLabel(snapshot: AgentsSnapshot | undefined): string
 }
 
 /** The region's own chrome: the divider share and whether the region is collapsed. Memory only. */
-export interface AgentsChrome {
+interface AgentsChrome {
   readonly share: number;
   readonly collapsed: boolean;
 }

@@ -10,7 +10,7 @@ import type { HostView } from "@/ipc/index.ts";
 import type { EditorStoreOptions } from "./editor-store.ts";
 
 /** The parts of the app the policy reads; `Workbench` has them. */
-export interface PolicySource {
+interface PolicySource {
   readonly settings: {
     readonly autoSave: boolean;
     readonly fileSettings?: { wrap: boolean; indent: number | undefined };

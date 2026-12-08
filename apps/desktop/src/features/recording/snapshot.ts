@@ -27,12 +27,12 @@ export const CHECKPOINT_SCROLLBACK = 200;
 export const SNAPSHOT_FORMAT = "tauminus-snapshot/2 xterm-6.0.0 unicode-11 sb-200";
 
 /** The serialize addon, as far as this uses it. */
-export interface Serializer {
+interface Serializer {
   serialize(options?: { scrollback?: number }): string;
 }
 
 /** A terminal, as far as this uses it: the public part and the internals. */
-export interface SnapshotTerminal {
+interface SnapshotTerminal {
   readonly cols: number;
   readonly rows: number;
 }

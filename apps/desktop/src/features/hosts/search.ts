@@ -3,7 +3,7 @@
 
 import type { HostView } from "@/ipc/index.ts";
 
-export interface Match {
+interface Match {
   host: HostView;
   score: number;
 }

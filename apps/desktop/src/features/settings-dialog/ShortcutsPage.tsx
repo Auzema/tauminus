@@ -32,7 +32,7 @@ export interface ShortcutsSetup {
   labelOf: (action: Action) => string;
 }
 
-export interface ShortcutsPageProps extends ShortcutsSetup {
+interface ShortcutsPageProps extends ShortcutsSetup {
   /** The saved bindings, as the store holds them. */
   text: string | undefined;
   /**

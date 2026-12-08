@@ -15,7 +15,7 @@
 import type { IDecorationOptions, IDisposable, IMarker, ITheme } from "@xterm/xterm";
 
 /** A decoration, as far as a highlighter keeps it. */
-export interface HighlightDecoration {
+interface HighlightDecoration {
   dispose(): void;
 }
 
@@ -51,7 +51,7 @@ export interface HighlightSource {
  * Decorations on screen at most. Each holds a marker, which every scrolled
  * line calls: 256 halved a flood's speed, 51 cost 16%.
  */
-export const MAX_DECORATIONS = 128;
+const MAX_DECORATIONS = 128;
 /** The least time between two scans, in ms. */
 const EVERY_MS = 100;
 /** The time between scans while more than a screen scrolls between them. */

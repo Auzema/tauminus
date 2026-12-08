@@ -4,14 +4,12 @@
 import {
   type InspectorSpec,
   type OpenBranchesSpec,
-  type SidebarFormSpec,
   type SidebarSpec,
-  type TreeNodeSpec,
   commands,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { InspectorSpec, OpenBranchesSpec, SidebarFormSpec, SidebarSpec, TreeNodeSpec };
+export type { InspectorSpec, OpenBranchesSpec, SidebarSpec };
 
 /** Most nodes `flipped` may hold, as the backend checks. */
 export const MAX_FLIPPED = 512;

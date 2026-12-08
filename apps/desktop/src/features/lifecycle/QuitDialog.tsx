@@ -11,7 +11,7 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
-export interface QuitDialogProps {
+interface QuitDialogProps {
   impact: QuitImpact;
   onKeepRunning: () => void;
   onConfirmQuit: () => void;

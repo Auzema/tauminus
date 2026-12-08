@@ -24,7 +24,7 @@ const branches = (paths: readonly string[] = []): BranchSnapshot => ({
   maxPathsBytes: 16000,
 });
 
-export const project: ProjectView = {
+const project: ProjectView = {
   id: "p",
   host: null,
   hostKnown: true,
@@ -34,7 +34,7 @@ export const project: ProjectView = {
   order: 0,
   home: false,
 };
-export const entry = (
+const entry = (
   rawName: string,
   kind: FsEntryView["kind"] = "file",
   name = rawName,
@@ -51,7 +51,7 @@ export const entry = (
   group: null,
   sizeClass: null,
 });
-export function fixture() {
+function fixture() {
   const rows = new Map<string, FsEntryView[]>([
     ["", [entry("src", "dir"), entry("README")]],
     ["src", [entry("a"), entry("b"), entry("c")]],

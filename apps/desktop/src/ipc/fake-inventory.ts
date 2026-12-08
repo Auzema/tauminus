@@ -10,7 +10,7 @@ import type { SessionInventoryView, SessionKeyView } from "./bindings.ts";
 import type { SessionInventoryClient } from "./inventory.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export interface LiveRuntimeInventory {
+interface LiveRuntimeInventory {
   readonly running: boolean;
   readonly sessions: SessionInventoryView["sessions"];
 }
@@ -25,7 +25,7 @@ export function registerFakeRuntimeInventory(
 }
 
 /** What an e2e test sets on `window.tauminusInventory` before the page loads. */
-export interface FakeInventoryScript {
+interface FakeInventoryScript {
   /** Milliseconds a scan takes; the tree shows Scanning sessions meanwhile. */
   delayMs?: number;
   /** One entry per scan, in order: a message makes that scan fail with it, null lets it succeed. */

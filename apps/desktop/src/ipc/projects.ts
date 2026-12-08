@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
-  type AddOrigin,
   type AddedProjectView,
   type ForgeView,
   type BrowseView,
   type CheckFor,
-  type CrumbView,
   type FamilyView,
   type FolderView,
   type PathCheckView,
@@ -15,7 +13,6 @@ import {
   type ProjectMarkView,
   type GitView,
   type ProblemKind,
-  type ProblemView,
   type ProjectAddInput,
   type ProjectCheck,
   type ProjectMoveResult,
@@ -28,12 +25,10 @@ import {
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
 export type {
-  AddOrigin,
   AddedProjectView,
   ForgeView,
   BrowseView,
   CheckFor,
-  CrumbView,
   FamilyView,
   FolderView,
   PathCheckView,
@@ -41,10 +36,8 @@ export type {
   ProjectMarkView,
   GitView,
   ProblemKind,
-  ProblemView,
   ProjectAddInput,
   ProjectCheck,
-  ProjectMoveResult,
   ProjectMoveTarget,
   ProjectForge,
   ProjectOriginView,

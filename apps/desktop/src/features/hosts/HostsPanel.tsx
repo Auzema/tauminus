@@ -84,11 +84,10 @@ import { NEEDS_HOST_LINK, ProjectRowMenu, RemoveProjectDialog } from "./ProjectR
 import { orderHosts } from "./reorder.ts";
 import { searchHosts } from "./search.ts";
 
-export { THIS_COMPUTER };
 /** Why Reveal active tab is unavailable. */
 export const NO_OPEN_TAB = "No tab is open";
 /** What Reveal active tab says when the tab has no row. */
-export const NO_TAB_ROW = "The active tab has no row in the host tree";
+const NO_TAB_ROW = "The active tab has no row in the host tree";
 
 const NO_IDENTITIES: readonly IdentityView[] = [];
 const noop = () => {};
@@ -101,7 +100,7 @@ const NO_TAB_SESSIONS: ReadonlyMap<string, string> = new Map();
 /** Ending a discovered session is a separate runtime action. */
 const END_SESSION_LATER = "Ending a discovered session is unavailable";
 /** Why a Herdr space shown as a project opens no tab until it is kept. */
-export const SPACE_NOT_KEPT = "Keep this Herdr space as a project to open tabs in it";
+const SPACE_NOT_KEPT = "Keep this Herdr space as a project to open tabs in it";
 
 interface HostsPanelProps {
   phone?: boolean;

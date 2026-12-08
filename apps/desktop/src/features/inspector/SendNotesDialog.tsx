@@ -10,7 +10,7 @@ import { Select } from "@/design/Select.tsx";
 import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
 
-export interface SendNotesDialogProps {
+interface SendNotesDialogProps {
   noteCount: number;
   formatted: string;
   targets: readonly ProjectAgentTarget[];

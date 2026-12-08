@@ -32,14 +32,14 @@ const MAX_PANES_PER_TAB = 16;
 const KEY = "e2e.tauminus.workspace";
 const KINDS: ReadonlySet<unknown> = new Set(["terminal", "agent", "preview", "diff"]);
 
-export interface FakeWorkspaceOptions {
+interface FakeWorkspaceOptions {
   /** Keeps the workspace across reloads; absent keeps it in memory only. */
   storage?: Storage;
   /** Saved hosts that no longer exist. */
   missingHosts?: () => readonly string[];
 }
 
-export interface FakeWorkspace extends WorkspacesClient {
+interface FakeWorkspace extends WorkspacesClient {
   /** How many saves the client took, for tests. */
   readonly saves: number;
   /** The last workspace saved, for tests. */

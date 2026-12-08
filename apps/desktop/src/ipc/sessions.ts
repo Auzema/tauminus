@@ -22,7 +22,6 @@ import {
   type PaneLaunchSpec,
   type PromptKind,
   type PromptRequest,
-  type RouteSpec,
   type SessionExit,
   type SshTargetSpec,
   type SerialSpec,
@@ -41,9 +40,7 @@ export type {
   GridSize,
   LocalShellView,
   PromptKind,
-  RouteSpec,
   SessionKeyView,
-  SshTargetSpec,
   TabWindowView,
   TopologyView,
 };
@@ -157,7 +154,7 @@ export type SessionSpec =
   | { kind: "unavailable"; label: string; message: string; saved: PaneLaunchSpec };
 
 /** One page of a session's windows. */
-export interface WindowPage {
+interface WindowPage {
   /** Every window the session has. */
   total: number;
   /** How many match the query. */

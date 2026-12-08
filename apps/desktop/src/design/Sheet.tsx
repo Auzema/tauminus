@@ -9,7 +9,7 @@ import { cx } from "./cx.ts";
 import { LAYER_ATTR, useModalFocus } from "./focus.ts";
 import { Close } from "./icons.tsx";
 
-export interface SheetProps {
+interface SheetProps {
   side?: "left" | "right" | "bottom";
   /** Accessible name. */
   label: string;

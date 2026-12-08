@@ -23,7 +23,7 @@ export interface VaultState {
  * quarter of the idle time when that is shorter. */
 export const TOUCH_EVERY_MS = 30_000;
 /** The idle time the user chose; the backend starts at its default. */
-export const IDLE_STORAGE_KEY = "tauminus.vault.idleMinutes";
+const IDLE_STORAGE_KEY = "tauminus.vault.idleMinutes";
 
 const EMPTY: VaultState = { status: undefined, identities: [] };
 

@@ -4,8 +4,6 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
-  type ClashView,
-  type ExposedView,
   type ReportView,
   type ReviewView,
   type ReviewsView,
@@ -21,13 +19,9 @@ import {
 import { SessionCommandError } from "./sessions.ts";
 
 export type {
-  ClashView,
-  ExposedView,
   ReportView,
   ReviewView,
-  ReviewsView,
   S3Input,
-  SeenInput,
   SetupSpec,
   SyncPreferencesView,
   SyncStatusView,

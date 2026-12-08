@@ -31,7 +31,7 @@ import {
 import type { PromptKind } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type OsFamily = "posix" | "windows";
+type OsFamily = "posix" | "windows";
 
 /** A folder on a host: `null` for This computer, else a saved host's id. */
 export interface FakeFolder {

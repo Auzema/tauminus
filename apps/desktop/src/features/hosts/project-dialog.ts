@@ -8,7 +8,7 @@
 import type { FamilyView, PathCheckView, PathReason } from "@/ipc/index.ts";
 
 /** The longest project name, in characters, as the backend's MAX_LABEL. */
-export const MAX_NAME = 128;
+const MAX_NAME = 128;
 
 /** How long typing pauses before the path is checked, in ms. */
 export const CHECK_DELAY_MS = 300;

@@ -29,7 +29,7 @@ export interface FakeSession {
   placement?: SessionInventoryView["sessions"][number]["placement"];
 }
 
-export interface SeedProject {
+interface SeedProject {
   /** A seeded host's id, or `null` for This computer. */
   host: string | null;
   path: string;

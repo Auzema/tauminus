@@ -13,7 +13,7 @@ import { useDialogViewport } from "./dialog-viewport.ts";
 /** Widths in px: sm 440, md 540, lg 900, palette 600. The sizes live in primitives.css. */
 export type DialogSize = "sm" | "md" | "lg" | "palette";
 
-export interface DialogProps {
+interface DialogProps {
   /** Mount inside the invoking native dialog when it owns the browser top layer. */
   portalRoot?: HTMLElement | undefined;
   /** A phone sub-screen returns through the same dirty-form guard as Escape. */

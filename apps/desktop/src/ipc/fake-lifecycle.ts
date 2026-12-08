@@ -11,7 +11,7 @@ declare global {
   var tauminusFakeLifecycle: Pick<FakeLifecycle, "windowState" | "triggerTrayQuit"> | undefined;
 }
 
-export interface FakeLifecycleOptions {
+interface FakeLifecycleOptions {
   trayAvailable?: boolean;
   linuxTrayFallback?: boolean;
   maximized?: boolean;

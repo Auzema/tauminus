@@ -9,7 +9,7 @@
 import type { SecretRefSpec, SecretRefsSpec } from "@/ipc/index.ts";
 
 export type Slot = keyof SecretRefsSpec;
-export type Manager = SecretRefSpec["manager"];
+type Manager = SecretRefSpec["manager"];
 
 export const MANAGERS: readonly { value: Manager; label: string }[] = [
   { value: "onePassword", label: "1Password" },

@@ -13,7 +13,7 @@ import {
 import { cx } from "./cx.ts";
 import { describedBy, Reason } from "./reason.tsx";
 
-export interface SwitchProps {
+interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   /** Visible text beside the switch. Without it, pass aria-label. */
@@ -125,7 +125,7 @@ function Choice({
   );
 }
 
-export interface CheckboxProps extends Omit<ChoiceProps, "ref"> {
+interface CheckboxProps extends Omit<ChoiceProps, "ref"> {
   /** Neither checked nor unchecked: a parent of mixed children. */
   indeterminate?: boolean;
 }
@@ -138,7 +138,7 @@ export function Checkbox({ indeterminate = false, ...rest }: CheckboxProps) {
   return <Choice {...rest} ref={input} kind="checkbox" />;
 }
 
-export type RadioProps = ChoiceProps;
+type RadioProps = ChoiceProps;
 
 export function Radio(props: RadioProps) {
   return <Choice {...props} kind="radio" />;

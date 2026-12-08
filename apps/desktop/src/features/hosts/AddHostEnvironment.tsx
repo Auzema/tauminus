@@ -41,7 +41,7 @@ import {
 } from "./add-host-environment.ts";
 import { messageOf } from "./hosts-store.ts";
 
-export type EnvironmentStep = "preflight" | "environment" | "ready";
+type EnvironmentStep = "preflight" | "environment" | "ready";
 
 interface InstallIntent {
   runtime: InstallRuntime;
@@ -67,7 +67,7 @@ interface Options {
   onDone: () => void;
 }
 
-export interface EnvironmentView {
+interface EnvironmentView {
   step: EnvironmentStep;
   body: ReactNode;
   footer: ReactNode;

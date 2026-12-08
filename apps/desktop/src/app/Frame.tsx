@@ -45,7 +45,7 @@ import {
 } from "./frame.ts";
 
 /** What the frame tells what sits in its sidebar slot. */
-export interface FrameApi {
+interface FrameApi {
   phone?: boolean;
   /** Synchronous visibility for read-only Inspector consumers, including covered startup. */
   inspectorVisible?: boolean;

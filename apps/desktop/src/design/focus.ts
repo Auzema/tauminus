@@ -30,7 +30,7 @@ function shown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0;
 }
 
-export function focusables(root: HTMLElement): HTMLElement[] {
+function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(shown);
 }
 
@@ -121,7 +121,7 @@ export function focusFellBack(): boolean {
   return active === null || active === document.body || active.matches("main, [role='main']");
 }
 
-export interface ModalFocusOptions {
+interface ModalFocusOptions {
   /** Escape was pressed in the innermost layer, also when focus had fallen to the page body. */
   onEscape: () => void;
   destructive?: boolean;

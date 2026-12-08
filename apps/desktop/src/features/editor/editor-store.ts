@@ -47,7 +47,7 @@ export interface OpenRequest {
   readonly path: string;
 }
 
-export type DocBody =
+type DocBody =
   | { readonly kind: "loading" }
   | { readonly kind: "image"; readonly blob: Blob }
   | {
@@ -142,7 +142,7 @@ export interface EditorSnapshot {
 }
 
 /** What the unsaved question's answer did. */
-export type Answer = "kept" | "closed" | "replaced";
+type Answer = "kept" | "closed" | "replaced";
 
 /** The first range of a file over 10 MiB, which opens read-only. */
 const RANGE_BYTES = 1024 * 1024;

@@ -124,7 +124,7 @@ export const ACTIONS: readonly Action[] = [
 export type Platform = "mac" | "other";
 
 /** Bindings per action. An action may have several chords. */
-export type Bindings = Partial<Record<Action, readonly string[]>>;
+type Bindings = Partial<Record<Action, readonly string[]>>;
 
 const OTHER: Bindings = {
   "palette.open": ["ctrl+shift+p"],

@@ -62,7 +62,7 @@ export type PaletteScope = "all" | "projects";
 /** Explicit user answer to the close-tab / close-pane dialog. */
 export type CloseChoice = "cancel" | "detach" | "end" | "close";
 
-export interface ClosePrompt {
+interface ClosePrompt {
   readonly prompt: PromptKind;
   readonly answer: (answer: AnswerSpec) => void;
 }

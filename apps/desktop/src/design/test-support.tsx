@@ -10,7 +10,7 @@ import "./tokens.css";
 import "./primitives.css";
 
 export const THEMES = ["light", "dark"] as const;
-export type Theme = (typeof THEMES)[number];
+type Theme = (typeof THEMES)[number];
 
 /** Check the target itself and its hit area before a touch user activates it. */
 export function expectPhoneTouchTarget(control: Element): void {
@@ -68,11 +68,6 @@ export function html(el: Element | null | undefined): HTMLElement {
 export function must<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error("expected a value");
   return value;
-}
-
-/** The tooltip, menu or dialog an assertion looks for, found without a role query that a closed layer would fail. */
-export function byRole(role: string): HTMLElement | null {
-  return document.body.querySelector<HTMLElement>(`[role="${role}"]`);
 }
 
 /**

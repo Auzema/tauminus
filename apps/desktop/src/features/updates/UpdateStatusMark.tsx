@@ -7,7 +7,7 @@ import { Download } from "@/design/icons.tsx";
 
 import { type UpdatesStore, updateStatusLabel } from "./updates-store.ts";
 
-export interface UpdateStatusMarkProps {
+interface UpdateStatusMarkProps {
   store: UpdatesStore;
   onOpenUpdates: () => void;
 }

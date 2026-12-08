@@ -9,7 +9,7 @@ import { valueOf } from "./appearance.ts";
 // the list the store returns and answers with the typed value, or the
 // default when the store does not hold the setting. The shell calls these.
 
-export type LaunchMode = "restore" | "terminal";
+type LaunchMode = "restore" | "terminal";
 
 /**
  * The saved key bindings (`input.keymap`), as the text the store holds, or
@@ -66,7 +66,7 @@ export function readAgentsRegion(views: readonly SettingView[]): boolean {
   return valueOf(views, "workspace.agentsRegion") !== false;
 }
 
-export type CloseBehavior = "quit" | "tray";
+type CloseBehavior = "quit" | "tray";
 export type EffectiveCloseBehavior = "quit" | "tray" | "minimize";
 export type MinimizeBehavior = "taskbar" | "tray";
 

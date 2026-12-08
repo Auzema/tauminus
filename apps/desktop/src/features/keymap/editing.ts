@@ -238,7 +238,7 @@ const SYSTEM_KEYS: Readonly<Record<Platform, readonly string[]>> = {
   other: ["alt+tab", "alt+f4", "ctrl+alt+delete", "meta+l"],
 };
 
-export type Recorded =
+type Recorded =
   /** A chord the editor can bind. */
   | { kind: "chord"; chord: string }
   /** Escape: stop recording, change nothing. */

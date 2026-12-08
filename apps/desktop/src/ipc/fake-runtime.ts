@@ -10,7 +10,6 @@
 // can assert that nothing but an explicit create ever creates.
 
 import { readSeed, type FakeSession, type FakeWindow } from "./fake-seed.ts";
-export type { FakeSession, FakeWindow } from "./fake-seed.ts";
 import type { MigrationNoticeClient } from "./migration-notice.ts";
 import { fakeHostAddress } from "./fake-hosts.ts";
 import { FAKE_SESSIONS, OUTSIDE, registerFakeRuntimeInventory } from "./fake-inventory.ts";
@@ -85,7 +84,7 @@ function onLoss(hostId: string, lose: (offlineOutput?: string) => void): () => v
   return () => set.delete(lose);
 }
 /** A Herdr terminal of the fake host, by its address. */
-export interface FakeHerdrTerminal {
+interface FakeHerdrTerminal {
   id: string;
   name: string;
   /** The Herdr space its label names. */
@@ -576,7 +575,7 @@ async function paneFree(client: Client, window: number): Promise<void> {
 
 /** A shell the fake draws a window in, by the fake shell factory of `fake.ts`. */
 /** `drawn`: the shell marks its first screen, as tmux panes do; a Herdr one does not. */
-export type NewShell = (
+type NewShell = (
   banner: string,
   record: (text: string) => void,
   drawn?: boolean,

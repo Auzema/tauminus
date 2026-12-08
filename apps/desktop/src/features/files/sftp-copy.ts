@@ -11,7 +11,7 @@ export interface Location {
 }
 export type Picked = Pick<EntryView, "name" | "kind"> &
   Partial<Pick<EntryView, "mode" | "modified">>;
-export async function listAt(client: FilesClient, loc: Location): Promise<Listing> {
+async function listAt(client: FilesClient, loc: Location): Promise<Listing> {
   return loc.host ? client.list(handle(loc), loc.path) : client.localList(loc.path);
 }
 function handle(loc: Location): number {

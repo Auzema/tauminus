@@ -59,7 +59,7 @@ export const AGENTS_MIN = 20;
 /** Widest the Agents region shows, in percent of the sidebar height. */
 export const AGENTS_MAX = 75;
 /** How far one arrow key moves the divider, in percentage points. */
-export const AGENTS_STEP = 5;
+const AGENTS_STEP = 5;
 
 /** `share` rounded into [`AGENTS_MIN`, `AGENTS_MAX`]; a non-number takes the default. O(1). */
 export function clampShare(share: number): number {
@@ -93,7 +93,7 @@ export function dragShare(y: number, height: number): number {
 }
 
 /** A short relative form of `changedMs` against `now`, or `""` without one. O(1). */
-export function relativeTime(changedMs: number | null, now: number): string {
+function relativeTime(changedMs: number | null, now: number): string {
   if (changedMs === null) return "";
   const seconds = Math.max(0, Math.round((now - changedMs) / 1000));
   if (seconds < 60) return "now";
@@ -608,7 +608,7 @@ function AgentRow({
   );
 }
 
-export interface AgentsListProps {
+interface AgentsListProps {
   phone?: boolean;
   store: AgentsStore;
   shell: Workbench;

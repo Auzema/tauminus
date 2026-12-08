@@ -28,7 +28,7 @@ import { type FlyoutEntry, hostState } from "./rail.ts";
 
 /** The flyout's width and tallest height in CSS px. */
 export const FLYOUT_WIDTH = 280;
-export const FLYOUT_MAX_HEIGHT = 460;
+const FLYOUT_MAX_HEIGHT = 460;
 /** Space between the rail button and the flyout. */
 const GAP = 6;
 

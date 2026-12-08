@@ -23,7 +23,7 @@ interface ListingPass {
   readonly proofs?: OfflineFallback;
 }
 
-export interface TreeSnapshot {
+interface TreeSnapshot {
   readonly index: TreeIndex;
   readonly folders: ReadonlyMap<string, Folder>;
   /** Desired persisted expansion; rendering additionally requires a ready listing. */

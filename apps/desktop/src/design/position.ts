@@ -7,20 +7,16 @@
 /** Distance a popup keeps from every window edge. */
 export const EDGE = 8;
 
-export interface Size {
+interface Size {
   w: number;
   h: number;
 }
 
-export interface Box {
+interface Box {
   left: number;
   top: number;
   right: number;
   bottom: number;
-}
-
-export function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(value, max));
 }
 
 /** One axis: start at `at`, keep `size` inside [edge, view - edge]. A popup larger than the window starts at the edge. */

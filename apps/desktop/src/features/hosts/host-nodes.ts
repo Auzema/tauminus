@@ -16,7 +16,7 @@ import type { HostsState } from "./hosts-store.ts";
 
 export const THIS_COMPUTER = "This computer";
 
-export const LOCAL: HostNode = {
+const LOCAL: HostNode = {
   id: null,
   label: THIS_COMPUTER,
   guarded: false,
@@ -46,7 +46,7 @@ export function useTabRefs(shell: Workbench): {
 }
 
 /** Why a host that holds tabs has no saved entry to show. */
-export function goneReason(state: Pick<HostsState, "status" | "error">): string {
+function goneReason(state: Pick<HostsState, "status" | "error">): string {
   if (state.status === "ready") return "This saved host was deleted";
   if (state.status === "failed") {
     return `Saved hosts are unavailable: ${state.error ?? "unknown error"}`;

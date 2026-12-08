@@ -12,7 +12,7 @@ import type { SessionSpec } from "@/ipc/index.ts";
 /** The shape of an origin mark. */
 export type OriginKind = "plain" | "tmux" | "herdr" | "serial" | "remote";
 
-export interface TabOrigin {
+interface TabOrigin {
   readonly kind: OriginKind;
   /** The mark's accessible name and tooltip. */
   readonly label: string;
@@ -23,7 +23,7 @@ export interface TabOrigin {
  * host it runs on (spec 5-R6). A session with no space says so; a tab whose
  * session is not known yet says only its address.
  */
-export function herdrLabel(session: string, space: string | undefined, host: string): string {
+function herdrLabel(session: string, space: string | undefined, host: string): string {
   return space === undefined
     ? `Herdr session ${session}, in no space, on ${host}`
     : `Herdr session ${session} in space ${space} on ${host}`;
@@ -91,7 +91,7 @@ export function tabOriginOf(
  * or its connection and never implies persistence; a runtime session keeps
  * running on the host when the tab detaches or the link is lost.
  */
-export type Lifecycle = "process" | "connection" | "persistent";
+type Lifecycle = "process" | "connection" | "persistent";
 
 /** The lifecycle of one pane's session; none for a pane that opens nothing. O(1). */
 export function lifecycleOf(spec: SessionSpec | undefined): Lifecycle | undefined {

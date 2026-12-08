@@ -11,7 +11,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { LegacyEntryInput, LegacyReportView, SettingValueSpec, SettingView, SettledView };
+export type { LegacyReportView, SettingView };
 
 /** A setting's value as the view handles it. Whole numbers only. */
 export type SettingValue = boolean | number | string;

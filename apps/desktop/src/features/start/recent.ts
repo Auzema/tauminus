@@ -4,10 +4,10 @@
 import type { HostView, ProjectView } from "@/ipc/index.ts";
 
 /** Recent projects Start lists at most. */
-export const MAX_START_RECENTS = 4;
+const MAX_START_RECENTS = 4;
 
 /** One recent project as Start lists it. */
-export interface RecentRow {
+interface RecentRow {
   readonly project: ProjectView;
   /** Where it is: "This computer" or the saved host's name. */
   readonly where: string;

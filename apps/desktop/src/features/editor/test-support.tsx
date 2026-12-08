@@ -29,7 +29,7 @@ export function disposeShells(): void {
 export const SOURCE = "function a() {\n  if (b) {\n    c();\n  }\n}\n";
 
 /** What the store reads when a save would start; tests change them as they go. */
-export interface Policy {
+interface Policy {
   autoSave: boolean;
   hostManual: string | undefined;
 }
@@ -93,7 +93,7 @@ export async function fixture(load?: () => Promise<typeof Chunk>, policy: Partia
   return { files, client, shell, store, request, text, settings, policyChanged };
 }
 
-export type Fixture = Awaited<ReturnType<typeof fixture>>;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 export function Mounted({ f, projectId = "p" }: { f: Fixture; projectId?: string }) {
   return (

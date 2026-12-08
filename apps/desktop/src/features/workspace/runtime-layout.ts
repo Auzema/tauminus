@@ -6,10 +6,10 @@
 // `crates/tauminus-domain/src/tmux_session.rs`.
 
 /** One window is one pane, two to four are panes of the tab, more show one at a time under a bar. */
-export type WindowLayout = "single" | "panes" | "bar";
+type WindowLayout = "single" | "panes" | "bar";
 
 /** Most windows shown as panes of one tab. */
-export const MAX_WINDOW_PANES = 4;
+const MAX_WINDOW_PANES = 4;
 
 /** The layout for `windows` windows. O(1). */
 export function windowLayout(windows: number): WindowLayout {

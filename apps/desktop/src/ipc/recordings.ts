@@ -14,7 +14,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { ActiveRecording, BookmarkSpec, RecordingView };
+export type { BookmarkSpec, RecordingView };
 
 /**
  * Session recordings. Recording works with the vault locked once its key

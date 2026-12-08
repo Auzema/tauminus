@@ -39,7 +39,7 @@ export const STEP_LABEL: Record<Step, string> = {
  * How the host signs the user in. A key and a security key name one
  * identity, so nothing else is tried in its place (spec 18.1-R8).
  */
-export type AuthMethod = "key" | "agent" | "password" | "fido2";
+type AuthMethod = "key" | "agent" | "password" | "fido2";
 
 /** `value` as a method, when it names one. */
 export const authMethod = (value: string): AuthMethod | undefined =>
@@ -97,7 +97,7 @@ export const ADVANCED_FIELDS: readonly FormField[] = ["jump", "keepalive", "time
 const SECURITY_KEY = /^sk-/;
 
 /** Whether `identity` signs with a security key (`sk-` public key). */
-export const isSecurityKey = (identity: IdentityView): boolean =>
+const isSecurityKey = (identity: IdentityView): boolean =>
   SECURITY_KEY.test(identity.publicKey ?? "");
 
 /**
@@ -351,7 +351,7 @@ export const USER_RULE =
   "Use letters, digits, dot, dash, underscore or @, not starting with a dash";
 
 /** Most jump hosts one connect takes (`SshTarget::MAX_JUMPS`). */
-export const MAX_JUMPS = 8;
+const MAX_JUMPS = 8;
 /** Most entries the backend reads in one list setting (`MAX_LIST`). */
 export const MAX_LIST = 32;
 
@@ -803,7 +803,7 @@ export function importedCommand(host: HostView | undefined): string | undefined 
  * meanwhile turns a password identity into a key, and an untouched save
  * would rewrite how the host signs in.
  */
-export interface SavedForm {
+interface SavedForm {
   readonly host: HostView;
   readonly shown: HostForm;
 }
@@ -818,7 +818,7 @@ export function savedForm(host: HostView, identities: readonly IdentityView[]): 
  * new host; for a saved one, once Method, Identity or Key file changed
  * from what it showed when it opened.
  */
-export function authWritten(form: HostForm, saved: SavedForm | undefined): boolean {
+function authWritten(form: HostForm, saved: SavedForm | undefined): boolean {
   if (!saved) return true;
   const was = saved.shown;
   return form.auth !== was.auth || form.identity !== was.identity || form.keyFile !== was.keyFile;

@@ -120,7 +120,7 @@ interface PendingCompletion {
  * reached this pane's shell at the prompt it was accepted for: the result
  * peers wait on.
  */
-export type AcceptListener = (
+type AcceptListener = (
   data: string,
   valid: () => boolean,
   deliver: () => void,
@@ -140,7 +140,7 @@ export interface CompletionState {
 }
 
 /** What a pane shows about filling a password; see `TerminalController.getFill`. */
-export type FillState =
+type FillState =
   /** The login identity's name (`null` while the vault is locked) and `user@address`. */
   | { readonly kind: "offer"; readonly identity: string | null; readonly login: string }
   /** The host showed what the last fill typed: it may not have asked for a password. */
@@ -250,7 +250,7 @@ function once(request: AgentStartView): () => AgentStartView | undefined {
 const LOCAL: SessionSpec = { kind: "local", project: "home" };
 
 /** Quiet status bar notice shown when an OSC 52 clipboard request was denied. */
-export interface ClipboardBlocked {
+interface ClipboardBlocked {
   readonly sessionId: number;
   readonly hostId: string | null;
   readonly access: ClipboardAccess;
@@ -271,7 +271,7 @@ function isHerdr(spec: SessionSpec): boolean {
 }
 
 /** The session name and space of a Herdr terminal, as a scan read them. */
-export interface HerdrOrigin {
+interface HerdrOrigin {
   readonly session: string;
   readonly space?: string;
 }
@@ -3751,7 +3751,7 @@ function isEndedSession(error: unknown): boolean {
 }
 
 /** Strips C0 and C1 control characters and caps the length; titles come from untrusted output. O(n). */
-export function sanitizeTitle(title: string): string {
+function sanitizeTitle(title: string): string {
   let clean = "";
   for (const char of title) {
     const code = char.codePointAt(0) ?? 0;

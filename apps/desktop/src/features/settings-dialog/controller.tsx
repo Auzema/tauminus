@@ -14,7 +14,7 @@ import type { GroupId } from "./catalog.ts";
 import { type HostChoice, SettingsDialog } from "./SettingsDialog.tsx";
 import type { ShortcutsSetup } from "./ShortcutsPage.tsx";
 
-export interface SettingsRequest {
+interface SettingsRequest {
   group?: GroupId;
   /** A host id opens Host scope, as Host settings in the launcher does. */
   host?: string;
@@ -54,7 +54,7 @@ export class SettingsController {
   }
 }
 
-export interface SettingsMountProps {
+interface SettingsMountProps {
   controller: SettingsController;
   client: SettingsClient;
   hosts: readonly HostChoice[];

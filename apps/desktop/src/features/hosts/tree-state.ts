@@ -48,7 +48,7 @@ function fromSpec(node: OpenBranchesSpec["flipped"][number]): NodeKey {
 const kept = (key: NodeKey): boolean => !(key.startsWith("p:") && isSpaceProject(key.slice(2)));
 
 /** What the tree reads: a new object after every change, so a view can memoize on it. */
-export interface OpenView {
+interface OpenView {
   isOpen(key: NodeKey): boolean;
 }
 

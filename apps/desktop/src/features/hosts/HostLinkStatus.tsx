@@ -422,7 +422,7 @@ function PlatformRequirements({ id, onEditHost }: { id: string; onEditHost: () =
  * (spec 2.4-R1, 2.4-R2): connection with attempt, next try and reason,
  * runtime, freshness and survival.
  */
-export function HostStatusDetails({ status }: { status: HostStatusView }) {
+function HostStatusDetails({ status }: { status: HostStatusView }) {
   const connection = status.connection;
   const reason = "reason" in connection && connection.reason ? connection.reason : undefined;
   return (
