@@ -178,13 +178,16 @@ it.each([
   },
 );
 
-it("leaves passive selection highlighting idle after a failure until a search command retries", async () => {
-  const { view, load, reject, errors } = setup();
+it("leaves passive search idle after a failure, including when returning to the document", async () => {
+  const { view, load, reject, errors, createState } = setup();
   view.dispatch({ selection: { anchor: 0, head: 5 } });
   reject(new Error("Search chunk unavailable"));
   await expect.poll(() => errors.mock.calls.length).toBe(1);
   view.dispatch({ selection: { anchor: 6, head: 10 } });
   view.dispatch({ selection: { anchor: 0, head: 5 } });
+  const saved = view.state;
+  view.setState(createState("another document"));
+  view.setState(saved);
   expect(load).toHaveBeenCalledOnce();
   load.mockImplementationOnce(() => import("@codemirror/search"));
   await userEvent.keyboard("{Control>}d{/Control}");
@@ -192,7 +195,7 @@ it("leaves passive selection highlighting idle after a failure until a search co
   expect(load).toHaveBeenCalledTimes(2);
 });
 
-it("logs a failed hand-off after the native search extension replaces the loader", async () => {
+it("logs a failed native hand-off and keeps the editor focused for keyboard retry", async () => {
   const { view, load, resolve, errors } = setup();
   const search = await import("@codemirror/search");
   const error = new Error("Search panel failed");
@@ -206,7 +209,7 @@ it("logs a failed hand-off after the native search extension replaces the loader
   await expect.poll(() => errors.mock.calls.length).toBe(1);
   expect(errors).toHaveBeenCalledWith(error);
   expect(view.dom.querySelector("input")).toBeNull();
-  view.focus();
+  expect(view.root.activeElement).toBe(view.contentDOM);
   await userEvent.keyboard("{Control>}f{/Control}");
   await expect.element(page.getByRole("button", { name: "next", exact: true })).toBeVisible();
   expect(load).toHaveBeenCalledOnce();
