@@ -166,8 +166,6 @@ function createHarness(options?: {
   });
   shells.push(shell);
 
-  void options;
-
   return {
     shell,
     agents,

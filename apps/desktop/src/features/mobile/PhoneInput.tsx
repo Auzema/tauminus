@@ -160,7 +160,7 @@ export function PhoneInput({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
-        <button className="btn btn-primary" disabled={disabled || !text.trim()}>
+        <button type="submit" className="tm-btn tm-btn-primary" disabled={disabled || !text.trim()}>
           Send to terminal <ArrowUp size={18} />
         </button>
       </form>

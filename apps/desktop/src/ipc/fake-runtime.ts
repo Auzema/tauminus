@@ -759,11 +759,10 @@ function herdrAttach(
 export const fakeRuntime = {
   async open(
     spec: Extract<SessionSpec, { kind: "runtime" | "runtime-new" }>,
-    size: GridSize,
+    _size: GridSize,
     events: SessionEvents,
     newShell: NewShell,
   ): Promise<TerminalSession> {
-    void size;
     const state = host(spec.hostId);
     if (spec.kind === "runtime" && spec.control !== undefined && spec.window !== undefined) {
       const { control, window, pane } = spec;

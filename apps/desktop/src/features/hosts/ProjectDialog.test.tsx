@@ -183,11 +183,10 @@ const blindSetup = () =>
     blind: true,
     folders: (host) => [{ host, path: "/srv/locked", problem: "unreadable" }],
   });
-const nothingMoved = async (projects: FakeProjects, web: string) => {
+const nothingMoved = async (projects: FakeProjects) => {
   await expect.element(folders("/srv")).toBeVisible();
   await expect.element(pathField()).toHaveValue("");
   expect(projects.browsed().filter((b) => b.includes("locked"))).toEqual([]);
-  void web;
 };
 
 /** Inside /srv/app, with its parent /srv no longer readable. */
@@ -737,7 +736,7 @@ describe("ProjectDialog", () => {
       await userEvent.keyboard("{Enter}");
       await expect.element(locked).toHaveAttribute("aria-disabled", "true");
       await expect.element(locked).toHaveAccessibleDescription("the folder cannot be read");
-      await nothingMoved(projects, web);
+      await nothingMoved(projects);
     });
 
     it("with a double click", async () => {
@@ -747,7 +746,7 @@ describe("ProjectDialog", () => {
       const locked = option("locked");
       await locked.dblClick({ force: true });
       await expect.element(locked).toHaveAttribute("aria-disabled", "true");
-      await nothingMoved(projects, web);
+      await nothingMoved(projects);
     });
 
     it("with Backspace to a parent", async () => {

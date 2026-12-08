@@ -164,7 +164,7 @@ describe("Menu", () => {
     // offsetWidth rounds, so a box 233.4 px wide used to end 0.4 px past the margin.
     // Text widths are fractional on some platforms; here the width is set outright.
     const style = document.createElement("style");
-    style.textContent = ".tm-menu { min-width: 233.4px; }";
+    style.textContent = ".tm-menu { width: 233.4px; }";
     document.head.append(style);
     onTestFinished(() => style.remove());
     const screen = await render(<Row log={[]} />);

@@ -688,7 +688,7 @@ describe("a session with more windows than the bar lists", () => {
   });
 
   it("keeps the results of the search typed while a lookup was pending", async () => {
-    const { app, bar, control } = await attachedWith(400);
+    const { bar, control } = await attachedWith(400);
     document.querySelector<HTMLButtonElement>("[data-testid=window-overflow]")!.click();
     await waitFor(() => expect(row(10)).not.toBeNull());
     const search = document.querySelector<HTMLInputElement>("[aria-label='Search windows']")!;
@@ -712,11 +712,10 @@ describe("a session with more windows than the bar lists", () => {
     // Not a row of the old search "w3" that "w39" does not match.
     expect(row(301)).toBeNull();
     expect(bar()?.active).not.toBe(300);
-    void app;
   });
 
   it("selects a window from the list the person searches", async () => {
-    const { app, tabId, bar } = await attachedWith(1000);
+    const { bar } = await attachedWith(1000);
     document.querySelector<HTMLButtonElement>("[data-testid=window-overflow]")!.click();
     await waitFor(() =>
       expect(document.querySelector("[aria-label='Search windows']")).not.toBeNull(),
@@ -733,8 +732,6 @@ describe("a session with more windows than the bar lists", () => {
       .click();
     await waitFor(() => expect(bar()?.active).toBe(300));
     await waitFor(() => expect(document.querySelector("[data-testid=window-list]")).toBeNull());
-    void app;
-    void tabId;
   });
 
   it("follows a window added at 256, and one renamed or closed past the limit", async () => {
@@ -754,6 +751,7 @@ describe("a session with more windows than the bar lists", () => {
     expect(bar()?.windows).toHaveLength(256);
   });
 
+  // This exercises 444 successive window switches in the mounted workbench.
   it("keeps what a tab tracks bounded however many windows are shown from the list", async () => {
     const { app, tabId, bar } = await attachedWith(1000);
     for (let n = 256; n < 700; n += 1) {
@@ -762,10 +760,11 @@ describe("a session with more windows than the bar lists", () => {
       const view = page!.windows.find((w) => w.window === n)!;
       // oxlint-disable-next-line no-await-in-loop -- one window at a time
       await app.runtimeTabs.showWindow(tabId, view);
+      expect(bar()!.active).toBe(n);
       expect(bar()!.windows.length).toBeLessThanOrEqual(256);
     }
     expect(bar()!.windows.length + bar()!.more).toBe(1000);
-  });
+  }, 90_000);
 });
 
 /** Two attached tabs of big sessions: `$2` of 300 windows, and `$0` of 260. */
@@ -2209,7 +2208,7 @@ const lookupsWaiting = (count: number) =>
 
 describe("a window chosen while an earlier choice is still being looked up", () => {
   it("keeps the later choice when the earlier answer arrives last, from the bar", async () => {
-    const { app, tabId, bar } = await attachedWith(8);
+    const { app, bar } = await attachedWith(8);
     fakeRuntimeControls.holdResolves(true);
     barButton(1)!.click();
     barButton(5)!.click();
@@ -2228,7 +2227,6 @@ describe("a window chosen while an earlier choice is still being looked up", () 
         .slice(asked)
         .filter((c) => / 1 %/.test(c)),
     ).toHaveLength(0);
-    void tabId;
   });
 
   it("keeps the later choice when the earlier attach had already started", async () => {
@@ -2357,7 +2355,6 @@ describe("a window another client split", () => {
       if (b.textContent === "Dismiss") b.click();
     });
     await waitFor(() => expect(notice()).toBeNull());
-    void tabId;
   });
 
   it("opens tmux's own view through the PTY path from the notice", async () => {

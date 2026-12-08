@@ -16,10 +16,12 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
   const added = "Document the editor workflow.";
   const message = "Document the editor workflow";
   const repository = await demoRepository(page, info.outputPath("demo"), original);
+  const devBox = HOSTS.find((entry) => entry.id === "dev-box");
+  if (!devBox) throw new Error("The M7 demo needs the dev-box fixture.");
   const seed: Seed = {
     idleAgent: { hostId: "dev-box", projectId: "project-1", cli: "codex" },
     groups: GROUPS.slice(0, 1),
-    hosts: [{ ...HOSTS[0]!, address: "reconnect.test" }],
+    hosts: [{ ...devBox, address: "reconnect.test" }],
     projects: [{ host: "dev-box", path: folder, name: "demo" }],
     files: [
       { project: "project-1", name: "README.md", bytes: [...new TextEncoder().encode(original)] },

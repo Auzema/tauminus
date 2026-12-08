@@ -55,9 +55,8 @@ function paneSnapshotKey(workspace: Workbench["workspace"], ids: readonly PaneId
 function readPanes(
   workspace: Workbench["workspace"],
   ids: readonly PaneId[],
-  snapshotKey: string,
+  _snapshotKey: string,
 ): SessionPaneInput[] {
-  void snapshotKey;
   return ids.map((id) => {
     const terminal = workspace.terminal(id);
     return {
@@ -72,11 +71,9 @@ function readPanes(
 function readRuntime(
   runtimeTabs: Workbench["runtimeTabs"],
   ids: readonly PaneId[],
-  snapshotKey: string,
-  bars: RuntimeBars,
+  _snapshotKey: string,
+  _bars: RuntimeBars,
 ): RuntimeSessionState | undefined {
-  void snapshotKey;
-  void bars;
   for (const id of ids) {
     const info = runtimeTabs.runtimeInfo(id);
     if (info) return info;

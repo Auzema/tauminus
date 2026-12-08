@@ -159,8 +159,9 @@ export function useFileActions(tree: ProjectTree, host: string, report: (s: stri
         } else setTransferError(message(e));
       }
     } finally {
-      for (const dir of new Set([folder, parentOf(source.row.path)]))
-        if (source.current()) await tree.relist(dir);
+      const sourceFolder = parentOf(source.row.path);
+      if (source.current()) await tree.relist(folder);
+      if (sourceFolder !== folder && source.current()) await tree.relist(sourceFolder);
       busy.current = false;
       setPending(false);
     }
