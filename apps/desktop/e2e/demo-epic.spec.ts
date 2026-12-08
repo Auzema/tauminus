@@ -6,7 +6,7 @@ import type { Seed } from "../src/ipc/fake-seed.ts";
 import { demoRepository } from "./fixtures/demo-repository.ts";
 import { frame, settings } from "./pages/index.ts";
 
-test("the project keeps its tmux session through a commit, transfer, preview and postponed update", async ({
+test("the project keeps its tmux session through a guard review, commit, transfer, preview and postponed update", async ({
   page,
   baseURL,
 }, info) => {
@@ -75,6 +75,55 @@ test("the project keeps its tmux session through a commit, transfer, preview and
   const terminalTab = ui.tabs.filter({
     has: page.getByRole("img", { name: "tmux session on dev-box" }),
   });
+  await test.step("Review and deny a held tool call from the attached project", async () => {
+    const command = "pwd";
+    const call = await page.evaluate(
+      ({ hostId, line }) => {
+        const guard = window.tauminusFakeGuard;
+        const inventory = window.tauminusFakeRuntime?.inventory(hostId);
+        const session = inventory?.sessions.find((row) => row.attached > 0);
+        const cwd = session?.windows[0]?.startDir;
+        if (!guard || !session || !cwd) throw new Error("Missing attached project fixture");
+        guard.setHost(hostId, { installed: true });
+        guard.startBroker(hostId);
+        return guard.hold(hostId, {
+          agent: "project-agent",
+          cwd,
+          command: line,
+          session: session.name,
+        });
+      },
+      { hostId: host, line: command },
+    );
+    const held = page.getByRole("button", { name: "1 held tool call", exact: true });
+    await held.click();
+    await page
+      .getByRole("dialog", { name: "Needs input" })
+      .getByRole("button", { name: /project-agent.*Permission/u })
+      .click();
+    const review = page.getByRole("dialog", { name: "Review held tool call" });
+    await expect(review.getByText(host, { exact: true })).toBeVisible();
+    await expect(review.getByText("Working directory /srv/demo", { exact: true })).toBeVisible();
+    await expect(review.getByText(command, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => window.tauminusFakeGuard?.answers)).toEqual([]);
+    await review.getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(review).toBeHidden();
+    await expect(held).toBeHidden();
+    expect(await page.evaluate(() => window.tauminusFakeGuard?.answers)).toEqual([
+      {
+        hostId: host,
+        run: call.run,
+        id: call.id,
+        revision: call.revision,
+        decision: "deny",
+        confirmName: null,
+      },
+    ]);
+    await expect(terminalTab).toHaveAttribute("aria-selected", "true");
+    await expect(ui.focusedScreen).toContainText("window 0: editor");
+    await expect.poll(attached).toEqual(expected);
+  });
+
   await test.step("Save and commit from the attached project", async () => {
     const inspector = page.getByRole("region", { name: "Project Inspector" });
     await inspector.getByRole("tab", { name: "Files" }).click();
