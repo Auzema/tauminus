@@ -1351,6 +1351,72 @@ async fn a_user_send_refuses_a_prompt_that_arrives_before_the_writer() {
 }
 
 #[tokio::test]
+async fn guard_permission_blocks_agent_sends_without_offering_confirmation() {
+    let world = world();
+    let web = host("web");
+    let (id, _stream, _receiver) = gate_stream_with_input(&world, true);
+    let key = idle_agent(&world, &web, id.get()).await;
+    world.agents.journal(&web, hook(1, 2, HookReport::Working));
+
+    world
+        .agents
+        .set_guard_permissions([(host("other"), token(1))].into_iter().collect());
+    assert_eq!(world.agents.gate_user_send(id), Ok(()));
+
+    world
+        .agents
+        .set_guard_permissions([(web, token(1))].into_iter().collect());
+    assert!(row(&world.agents, &key).guard_held);
+    for refused in [
+        world.agents.gate_user_send(id).unwrap_err(),
+        world.agents.gate_input(id, None).unwrap_err(),
+    ] {
+        assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
+        assert_eq!(refused.skip.key.as_ref(), Some(&key));
+        assert!(refused.confirmation.is_none());
+    }
+
+    world.agents.set_guard_permissions(HashSet::new());
+    assert_eq!(row(&world.agents, &key).state.activity(), Activity::Working);
+    assert_eq!(world.agents.gate_user_send(id), Ok(()));
+}
+
+#[tokio::test]
+async fn guard_permission_blocks_confirmed_input_at_transport_handoff() {
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    idle_agent(&world, &web, id.get()).await;
+    world.agents.journal(
+        &web,
+        hook(1, 2, HookReport::NeedsInput(Some(InputKind::Question))),
+    );
+    let offer = offered(&world, id);
+    let writing = world
+        .agents
+        .write_input(id, "answer".into(), Some(&offer), Vec::new());
+    tokio::pin!(writing);
+    let message = tokio::select! {
+        biased;
+        result = &mut writing => panic!("returned before handoff: {result:?}"),
+        message = receiver.recv() => message.unwrap(),
+    };
+    world
+        .agents
+        .set_guard_permissions([(web, token(1))].into_iter().collect());
+    let (_, delivery) = message.split_delivery();
+    assert_eq!(
+        delivery
+            .unwrap()
+            .poll_start::<()>(|| panic!("input reached a held permission"), |()| true),
+        std::task::Poll::Ready(None)
+    );
+    let refused = writing.await.unwrap().unwrap_err();
+    assert_eq!(refused.skip.refusal, Refusal::Changed);
+    assert!(refused.confirmation.is_none());
+}
+
+#[tokio::test]
 async fn the_gate_refuses_a_needs_input_target_and_returns_it_in_the_skipped_list() {
     let world = world();
     let web = host("web");

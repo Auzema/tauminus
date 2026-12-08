@@ -881,11 +881,16 @@ impl Book {
         self.tracking.get(host).copied().unwrap_or_default()
     }
 
-    fn row(&self, key: &SessionKey, record: &Record) -> AgentRow {
-        let permission = record.agent.as_ref().and_then(|token| {
+    fn guard_permission_since(&self, key: &SessionKey, record: &Record) -> Option<HostTime> {
+        record.agent.as_ref().and_then(|token| {
             self.guard_permissions
                 .get(&(key.host.clone(), token.clone()))
-        });
+                .copied()
+        })
+    }
+
+    fn row(&self, key: &SessionKey, record: &Record) -> AgentRow {
+        let permission = self.guard_permission_since(key, record);
         AgentRow {
             key: key.clone(),
             agent: record.agent.clone(),
@@ -893,7 +898,7 @@ impl Book {
             launch_cli: record.launch_cli,
             project: record.project.clone(),
             guard_held: permission.is_some(),
-            state: permission.map_or(record.state, |since| record.state.awaiting_guard(*since)),
+            state: permission.map_or(record.state, |since| record.state.awaiting_guard(since)),
             question: record
                 .question
                 .as_ref()
@@ -2577,7 +2582,9 @@ impl AgentSessions {
             && self.sessions.meta(id).is_ok()
             && book.records.get(&ticket.offer.key).is_some_and(|record| {
                 let state = record.state;
-                agent_gate::check(&state) == Err(Refusal::NeedsInput)
+                book.guard_permission_since(&ticket.offer.key, record)
+                    .is_none()
+                    && agent_gate::check(&state) == Err(Refusal::NeedsInput)
                     && ticket.revision == state.prompt_revision()
                     && ticket.changed_at == state.changed_at()
                     && ticket.kind == state.input_kind()
@@ -2619,7 +2626,8 @@ impl AgentSessions {
                 Ok(())
             };
         };
-        let state = book.records[&key].state;
+        let record = &book.records[&key];
+        let state = record.state;
         let refused = |refusal, confirmation| {
             Box::new(InputRefused {
                 skip: GateSkip {
@@ -2630,6 +2638,17 @@ impl AgentSessions {
                 confirmation,
             })
         };
+        // A broker permission is resolved through the guard UI. It cannot
+        // use a terminal prompt confirmation, even if one was already offered.
+        if book.guard_permission_since(&key, record).is_some() {
+            book.prompt_tickets.remove(&id);
+            let reason = if confirmed.is_some() {
+                Refusal::Changed
+            } else {
+                Refusal::NeedsInput
+            };
+            return Err(refused(reason, None));
+        }
         if matches!(mode, GateMode::UserSend) {
             return agent_gate::check_user_send(&state).map_err(|reason| refused(reason, None));
         }
