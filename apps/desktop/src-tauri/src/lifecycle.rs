@@ -583,8 +583,7 @@ fn is_kde_plasma_session() -> bool {
         return true;
     }
     std::env::var("XDG_CURRENT_DESKTOP")
-        .ok()
-        .is_some_and(|desktop| desktop.to_ascii_lowercase().contains("kde"))
+        .is_ok_and(|desktop| desktop.to_ascii_lowercase().contains("kde"))
 }
 
 #[cfg(target_os = "linux")]
@@ -617,8 +616,7 @@ async fn plasma_widget_confirmed() -> bool {
     };
     tokio::fs::read_to_string(path)
         .await
-        .map(|content| plasma_has_active_system_tray_widget(&content, &screens))
-        .unwrap_or(false)
+        .is_ok_and(|content| plasma_has_active_system_tray_widget(&content, &screens))
 }
 
 /// Keeps a blocking probe (such as an X11 `x11rb` query) strictly single-flight
@@ -1558,12 +1556,12 @@ mod tests {
         });
         crate::ipc_tests::call(&app, "workspace_save", serde_json::json!({"workspace":doc}))
             .unwrap();
-        assert!(
+        assert_eq!(
             tauri::async_runtime::block_on(open().load())
                 .unwrap()
                 .doc
-                .tabs
-                .is_empty()
+                .tabs,
+            []
         );
         let (finished, exited) = std::sync::mpsc::channel();
         // The mock runtime does not implement process exit. Read the disk at
@@ -1634,6 +1632,25 @@ mod tests {
         );
     }
 
+    const TRAY_ON_SECOND_SCREEN: &str = "\
+[ScreenMapping]
+screenMapping=0:eDP-1,1:HDMI-A-1
+
+[Containments][1]
+lastScreen=0
+plugin=org.kde.panel
+
+[Containments][1][Applets][4]
+plugin=org.kde.plasma.digitalclock
+
+[Containments][2]
+lastScreen=1
+plugin=org.kde.panel
+
+[Containments][2][Applets][8]
+plugin=org.kde.plasma.systemtray
+";
+
     #[test]
     fn linux_tray_availability_rejects_plasma6_without_widget_and_kde_watcher_without_host() {
         // Non-Linux OSes provide a native shell tray.
@@ -1693,6 +1710,14 @@ mod tests {
             false
         ));
 
+        assert!(is_xembed_proxy_window("xembedsniproxy\0xembedsniproxy\0"));
+        assert!(is_xembed_proxy_window("XEmbedSNIProxy"));
+        assert!(!is_xembed_proxy_window("trayer\0panel\0"));
+        assert!(!is_xembed_proxy_window(""));
+    }
+
+    #[test]
+    fn plasma_requires_a_tray_widget_on_a_connected_screen() {
         let single_edp = ActiveScreens {
             count: 1,
             connected_names: vec!["eDP-1".into()],
@@ -1712,24 +1737,6 @@ screenMapping=0:eDP-1,1:HDMI-A-1
 
 [Containments][2]
 lastScreen=0
-plugin=org.kde.panel
-
-[Containments][2][Applets][8]
-plugin=org.kde.plasma.systemtray
-";
-        let tray_on_disconnected_screen_1 = "\
-[ScreenMapping]
-screenMapping=0:eDP-1,1:HDMI-A-1
-
-[Containments][1]
-lastScreen=0
-plugin=org.kde.panel
-
-[Containments][1][Applets][4]
-plugin=org.kde.plasma.digitalclock
-
-[Containments][2]
-lastScreen=1
 plugin=org.kde.panel
 
 [Containments][2][Applets][8]
@@ -1759,12 +1766,12 @@ plugin=org.kde.plasma.digitalclock
         ));
         // Saved panel on screen 1 (HDMI-A-1) while only eDP-1 is connected -> NOT usable.
         assert!(!plasma_has_active_system_tray_widget(
-            tray_on_disconnected_screen_1,
+            TRAY_ON_SECOND_SCREEN,
             &single_edp
         ));
         // Same saved panel becomes usable when HDMI-A-1 is connected.
         assert!(plasma_has_active_system_tray_widget(
-            tray_on_disconnected_screen_1,
+            TRAY_ON_SECOND_SCREEN,
             &dual_displays
         ));
         // Saved panel on screen 0 (eDP-1) while only HDMI-A-1 is connected -> NOT usable.
@@ -1786,7 +1793,10 @@ plugin=org.kde.plasma.digitalclock
             &ActiveScreens::default()
         ));
         assert!(!plasma_has_active_system_tray_widget("", &single_edp));
+    }
 
+    #[test]
+    fn disabled_and_replicated_screens_do_not_expose_the_saved_tray() {
         // Connected-but-disabled monitor in Display Configuration (KScreen / DRM):
         // HDMI-A-1 is physically plugged in (`connected: true`) but disabled (`enabled: false`),
         // so the tray panel saved on HDMI-A-1 has NO visible display route.
@@ -1801,7 +1811,7 @@ plugin=org.kde.plasma.digitalclock
         assert_eq!(active_from_kscreen.count, 1);
         assert_eq!(active_from_kscreen.connected_names, vec!["eDP-1"]);
         assert!(!plasma_has_active_system_tray_widget(
-            tray_on_disconnected_screen_1,
+            TRAY_ON_SECOND_SCREEN,
             &active_from_kscreen
         ));
 
@@ -1819,14 +1829,9 @@ plugin=org.kde.plasma.digitalclock
         assert_eq!(active_from_replica.count, 1);
         assert_eq!(active_from_replica.connected_names, vec!["eDP-1"]);
         assert!(!plasma_has_active_system_tray_widget(
-            tray_on_disconnected_screen_1,
+            TRAY_ON_SECOND_SCREEN,
             &active_from_replica
         ));
-
-        assert!(is_xembed_proxy_window("xembedsniproxy\0xembedsniproxy\0"));
-        assert!(is_xembed_proxy_window("XEmbedSNIProxy"));
-        assert!(!is_xembed_proxy_window("trayer\0panel\0"));
-        assert!(!is_xembed_proxy_window(""));
     }
 
     #[test]
@@ -1905,7 +1910,10 @@ plugin=org.kde.plasma.digitalclock
                 HideOutcome::Cancelled
             );
             assert!(!state.in_tray());
-            assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), [opened.clone()]);
+            assert_eq!(
+                std::mem::take(&mut *seen.lock().unwrap()).as_slice(),
+                std::slice::from_ref(&opened)
+            );
         }
 
         hide_to_tray(app.handle(), &window);
@@ -2115,7 +2123,7 @@ plugin=org.kde.plasma.digitalclock
     }
 
     #[tokio::test]
-    async fn unresponsive_tray_watcher_falls_back_within_timeout() {
+    async fn monitor_and_close_share_one_successful_probe_in_either_order() {
         let state = Arc::new(LifecycleState::default());
 
         // Fast probe succeeds.
@@ -2168,33 +2176,33 @@ plugin=org.kde.plasma.digitalclock
 
         // Overlap order 2 (Close starts probe -> monitor joins -> probe succeeds):
         // BOTH receive `true` (no false tray loss) and only ONE underlying probe executes.
-        let (gate_tx2, gate_rx2) = tokio::sync::oneshot::channel::<()>();
-        let started2 = Arc::new(tokio::sync::Notify::new());
-        let probe_runs2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let close_state2 = Arc::clone(&state);
-        let started2_clone = Arc::clone(&started2);
-        let runs2_clone = Arc::clone(&probe_runs2);
-        let close_task2 = tokio::spawn(async move {
-            close_state2
+        let (release_probe, release_received) = tokio::sync::oneshot::channel::<()>();
+        let close_started = Arc::new(tokio::sync::Notify::new());
+        let close_probe_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let initiator = Arc::clone(&state);
+        let notify_start = Arc::clone(&close_started);
+        let close_runs = Arc::clone(&close_probe_runs);
+        let initiator_task = tokio::spawn(async move {
+            initiator
                 .run_shared_probe(
                     move || async move {
-                        runs2_clone.fetch_add(1, Ordering::SeqCst);
-                        started2_clone.notify_one();
-                        let _ = gate_rx2.await;
+                        close_runs.fetch_add(1, Ordering::SeqCst);
+                        notify_start.notify_one();
+                        let _ = release_received.await;
                         true
                     },
                     Duration::from_millis(400),
                 )
                 .await
         });
-        started2.notified().await;
-        let monitor_state2 = Arc::clone(&state);
-        let runs2_clone2 = Arc::clone(&probe_runs2);
-        let monitor_task2 = tokio::spawn(async move {
-            monitor_state2
+        close_started.notified().await;
+        let follower = Arc::clone(&state);
+        let monitor_runs = Arc::clone(&close_probe_runs);
+        let follower_task = tokio::spawn(async move {
+            follower
                 .run_shared_probe(
                     move || async move {
-                        runs2_clone2.fetch_add(1, Ordering::SeqCst);
+                        monitor_runs.fetch_add(1, Ordering::SeqCst);
                         false
                     },
                     Duration::from_millis(400),
@@ -2202,11 +2210,15 @@ plugin=org.kde.plasma.digitalclock
                 .await
         });
         tokio::task::yield_now().await;
-        let _ = gate_tx2.send(());
-        assert!(close_task2.await.unwrap());
-        assert!(monitor_task2.await.unwrap());
-        assert_eq!(probe_runs2.load(Ordering::SeqCst), 1);
+        let _ = release_probe.send(());
+        assert!(initiator_task.await.unwrap());
+        assert!(follower_task.await.unwrap());
+        assert_eq!(close_probe_runs.load(Ordering::SeqCst), 1);
+    }
 
+    #[tokio::test]
+    async fn unresponsive_tray_watcher_falls_back_within_timeout() {
+        let state = LifecycleState::default();
         // Stalled startup / background probe: starts in fallback, times out cleanly,
         // does not spawn extra probes while stuck, and resumes once unblocked.
         assert!(!state.set_tray_status(false, true));
@@ -2255,16 +2267,19 @@ plugin=org.kde.plasma.digitalclock
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(recovered);
+    }
 
-        // Bounded child helper kills and reaps a stalled helper process within deadline.
-        #[cfg(unix)]
-        {
-            let stalled_child =
-                run_command_with_timeout("sh", &["-c", "sleep 60"], Duration::from_millis(60))
-                    .await;
-            assert!(stalled_child.is_none());
-        }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_timeout_kills_and_reaps_stalled_child() {
+        let stalled_child =
+            run_command_with_timeout("sh", &["-c", "sleep 60"], Duration::from_millis(60)).await;
+        assert!(stalled_child.is_none());
+    }
 
+    #[tokio::test]
+    async fn close_waits_for_a_successful_multi_phase_probe() {
+        let state = LifecycleState::default();
         // Two sequential successful phases (e.g. D-Bus 100ms + KScreen 450ms = 550ms > 500ms)
         // complete within TRAY_FULL_PROBE_TIMEOUT for BOTH the monitor and a Close-to-tray
         // transition instead of timing out and minimizing at 500ms.
@@ -2288,7 +2303,11 @@ plugin=org.kde.plasma.digitalclock
             state.finish_hide_probe(close_token, multi_phase, |_| {}),
             HideOutcome::HideToTray
         );
+    }
 
+    #[tokio::test]
+    async fn monitor_polls_share_a_stalled_x11_worker_until_it_exits() {
+        let state = LifecycleState::default();
         // Repeated monitor polls with an inner blocking X11 worker that outlives the inner timeout:
         // the outer shared-probe slot finishes and releases, yet the inner SingleFlightBlockingProbe
         // keeps the blocking X11 worker single-flight (never accumulating blocked workers).
