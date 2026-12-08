@@ -247,9 +247,31 @@ fn window_and_cursor_lines_are_read() {
             mouse_button: false,
             mouse_standard: false,
             mouse_sgr: false,
+            bracket_paste: None,
         })
     );
     let vim = PaneCursor::parse("0 5 1 1 0 1 0 1").unwrap();
+    assert_eq!(vim.bracket_paste, None);
+    assert_eq!(
+        PaneCursor::parse("0 5 1 1 0 1 0 1 3.7c:1")
+            .unwrap()
+            .bracket_paste,
+        Some(true)
+    );
+    assert_eq!(
+        PaneCursor::parse("0 5 1 1 0 1 0 1 3.7c:0")
+            .unwrap()
+            .bracket_paste,
+        Some(false)
+    );
+    for field in ["3.6a:", "3.6a:1", "3.7c:", "1", "unknown:1"] {
+        assert_eq!(
+            PaneCursor::parse(&format!("0 5 1 1 0 1 0 1 {field}"))
+                .unwrap()
+                .bracket_paste,
+            None
+        );
+    }
     assert!(vim.keypad && vim.mouse_button && vim.mouse_sgr && !vim.mouse_any);
 }
 

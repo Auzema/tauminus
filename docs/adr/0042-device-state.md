@@ -38,7 +38,13 @@ needed them. That no longer holds:
 (sidebar and Inspector width, open tree nodes, pane split ratios), settings
 that belong to the device, session records, the last known status of each agent
 session, seen marks, confirmed session-to-project mappings, the inventory cache
-and recents.
+and recents. The device-only `diff_notes` table stores quoted source lines and
+review text by project. Removing a project from the local UI clears its notes
+after the project list is saved. A note save holds the project file's writer
+lock and checks the saved membership, so another open window cannot recreate
+the removed notes. Retrying removal also clears notes left if the database
+was unavailable after the list was saved.
+A project removed by a cloud merge can leave device-local notes in the database.
 
 The backend is the only writer of all four. The webview never opens a file and,
 once the move is done, keeps nothing under `tauminus.*` in its own storage.
@@ -63,10 +69,17 @@ O(size of the file), and a drag of a separator would write it again for every
 frame. Writes also commit as one transaction, so a crash never leaves half a
 layout. A drag writes once, when it ends.
 
-It is plain SQLite in WAL mode, opened by one connection owned by the store
-adapter. It holds no secret, so it has no cipher. [ADR 0008](0008-history.md)
-keeps history in an encrypted database for a different reason: history text
-holds secrets.
+The store adapter owns one connection to an unencrypted SQLite database in WAL
+mode. The diff-note fields `quoted` and `body` contain source lines the user
+selected and review text the user wrote. Both can contain sensitive material.
+These notes stay on the device across application restarts until the user
+deletes them, removes the project locally, or successfully sends the matching
+note revisions. Cloud sync excludes the table. An explicit Send notes action
+delivers the selected project's prepared text to the chosen agent terminal.
+
+Passwords, private keys and access tokens used for authentication belong in the
+credential store. Command history uses the encrypted database specified in
+[ADR 0008](0008-history.md).
 
 `hosts.json`, `projects.json` and `settings.json` are small, read whole and
 written whole, so they keep the pattern of [ADR 0005](0005-saved-hosts.md):

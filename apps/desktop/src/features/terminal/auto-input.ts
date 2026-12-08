@@ -26,6 +26,10 @@ export type InputDecision<Key> =
   | { kind: "allowed" }
   | { kind: "skipped"; reason: string; confirmation: Key | null; busy?: boolean };
 
+export type UserSendOutcome =
+  | { readonly ok: true; readonly cleanupError?: string }
+  | { readonly ok: false; readonly reason: string };
+
 export interface SendReport {
   outcome: "skipped" | "sent";
   id: number;
@@ -64,7 +68,7 @@ export class AutomaticInput {
   #reports: SendReport[] = [];
   #listeners = new Set<() => void>();
   #pending = new Map<number, () => Promise<boolean>>();
-  #queues = new Map<number, { tail?: Promise<boolean>; depth: number }>();
+  #queues = new Map<number, { tail?: Promise<unknown>; depth: number }>();
   #epochs = new WeakMap<Target, number>();
 
   getSnapshot = () => this.#reports;
@@ -293,5 +297,119 @@ export class AutomaticInput {
       return next;
     };
     return enqueue(null);
+  }
+
+  /**
+   * Sends an explicit user paste (such as diff line notes) into an identified
+   * agent session through the user-send gate and transport-level admission.
+   */
+  sendUser(
+    controller: Target,
+    check: (
+      session: number,
+    ) =>
+      | InputDecision<AgentInputConfirmationView>
+      | Promise<InputDecision<AgentInputConfirmationView>>,
+    deliver: () => void,
+    valid: () => string | undefined = () => undefined,
+    guards: readonly AgentInputGuardView[] = [],
+  ): Promise<UserSendOutcome> {
+    const session = controller.sessionId;
+    const epoch = this.#epochs.get(controller);
+    const invalid = (): string | undefined =>
+      this.#disposed ||
+      this.#epochs.get(controller) !== epoch ||
+      controller.sessionId !== session ||
+      controller.getStatus().kind !== "running"
+        ? "Session unavailable"
+        : controller.atSecretPrompt
+          ? "the terminal is asking for a password or another secret"
+          : valid();
+    if (session === undefined) {
+      return Promise.resolve({ ok: false, reason: "Session unavailable" });
+    }
+    const run = async (): Promise<UserSendOutcome> => {
+      const before = invalid();
+      if (before) return { ok: false, reason: before };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const probe = check(session);
+        const verdict =
+          "kind" in probe
+            ? probe
+            : await Promise.race([
+                probe,
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Error("Status unreadable")), 1500);
+                }),
+              ]);
+        if (verdict.kind === "skipped") {
+          return { ok: false, reason: verdict.reason };
+        }
+      } catch {
+        return { ok: false, reason: "Status unreadable" };
+      } finally {
+        clearTimeout(timer);
+      }
+      const after = invalid();
+      if (after) return { ok: false, reason: after };
+      return new Promise<UserSendOutcome>((resolve) => {
+        let failureReason: string | undefined;
+        const admission: AutomaticAdmission = {
+          write: async (stream, data) => {
+            const until = Date.now() + RETRY_FOR_MS;
+            for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
+              const changed = invalid();
+              if (changed || stream.id !== session || !stream.writeUserSend) {
+                failureReason = changed ?? "Session unavailable";
+                return false;
+              }
+              let verdict: AgentInputGateView;
+              try {
+                // oxlint-disable-next-line no-await-in-loop -- a retry follows a busy answer
+                verdict = await stream.writeUserSend(data, guards);
+              } catch (error) {
+                failureReason =
+                  error instanceof Error ? error.message : "Automatic write could not be verified";
+                return false;
+              }
+              if (verdict.kind === "allowed") return true;
+              if (!verdict.busy || Date.now() + wait > until) {
+                failureReason = verdict.reason;
+                return false;
+              }
+              // oxlint-disable-next-line no-await-in-loop -- each try waits on the one before
+              await new Promise((wake) => setTimeout(wake, wait));
+            }
+          },
+          finish: (sent) => {
+            resolve(
+              sent ? { ok: true } : { ok: false, reason: failureReason ?? "Paste was cancelled" },
+            );
+          },
+        };
+        controller.withAutomaticInput(admission, deliver);
+      });
+    };
+    const blocked = invalid();
+    if (blocked) return Promise.resolve({ ok: false, reason: blocked });
+    const queue = this.#queues.get(session) ?? { depth: 0 };
+    if (queue.depth >= 64) return Promise.resolve({ ok: false, reason: "Input busy" });
+    this.#queues.set(session, queue);
+    queue.depth++;
+    const tail = queue.tail;
+    const next = tail
+      ? tail.then(
+          () => run(),
+          () => run(),
+        )
+      : run();
+    queue.tail = next;
+    const release = () => {
+      queue.depth--;
+      if (queue.depth === 0 && this.#queues.get(session) === queue) this.#queues.delete(session);
+    };
+    void next.then(release, release);
+    return next;
   }
 }

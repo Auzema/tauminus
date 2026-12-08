@@ -60,6 +60,8 @@ export interface AgentsClient {
     session: number,
     confirmed: AgentInputConfirmationView | null,
   ): AgentInputGateView | Promise<AgentInputGateView>;
+  /** Checks an explicit user send into the agent attached to `session`. */
+  gateUserSend(this: void, session: number): AgentInputGateView | Promise<AgentInputGateView>;
   /** Sends the agent CLI's cancel key: the user asked to stop the turn. */
   cancel(key: AgentKeyView): Promise<void>;
   /** Starts the conversation again in a new session; the old row stays. */
@@ -156,6 +158,7 @@ export const tauriAgents: AgentsClient = {
     };
   },
   gateInput: (session, confirmed) => unwrap(commands.agentGateInput(session, confirmed)),
+  gateUserSend: (session) => unwrap(commands.agentGateUserSend(session)),
   cancel: async (key) => {
     await unwrap(commands.agentCancel(key));
   },

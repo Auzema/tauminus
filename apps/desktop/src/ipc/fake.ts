@@ -4,7 +4,12 @@
 // An in-memory shell for end-to-end tests of the UI in a plain browser. Only
 // the `e2e` build mode loads this module; production bundles do not contain it.
 
-import type { CommandError, ZmodemView } from "./bindings.ts";
+import type {
+  AgentInputGateView,
+  AgentInputGuardView,
+  CommandError,
+  ZmodemView,
+} from "./bindings.ts";
 import type { FakeProjects } from "./fake-projects.ts";
 import { FAKE_LOCAL_SHELLS, fakeInventory } from "./fake-preflight.ts";
 import type { ZmodemClient } from "./zmodem.ts";
@@ -171,7 +176,24 @@ class FakeShell implements TerminalSession {
     });
   }
 
+  userSendGate?: (
+    data: string,
+    guards: readonly AgentInputGuardView[],
+  ) => AgentInputGateView | Promise<AgentInputGateView>;
+
   async writeAutomatic(data: string) {
+    await this.write(data);
+    return { kind: "allowed" } as const;
+  }
+
+  async writeUserSend(
+    data: string,
+    guards: readonly AgentInputGuardView[] = [],
+  ): Promise<AgentInputGateView> {
+    if (this.userSendGate) {
+      const verdict = await this.userSendGate(data, guards);
+      if (verdict.kind !== "allowed") return verdict;
+    }
     await this.write(data);
     return { kind: "allowed" } as const;
   }
@@ -499,15 +521,23 @@ export const fakeSessions: SessionClient = {
       const { fakeAgents } = await import("./fake-agents.ts");
       const key = fakeAgents.openPlain(request);
       const id = nextId++;
-      const session = new FakeShell(id, size, {
-        ...events,
-        onExit(code, lost) {
-          // A lost link leaves the agent's state unknown: its row stays, stale.
-          if (lost) fakeAgents.detach(key);
-          else fakeAgents.remove(key);
-          events.onExit(code, lost);
+      fakeAgents.bindSession(id, key);
+      const session = new FakeShell(
+        id,
+        size,
+        {
+          ...events,
+          onExit(code, lost) {
+            fakeAgents.unbindSession(id);
+            // A lost link leaves the agent's state unknown: its row stays, stale.
+            if (lost) fakeAgents.detach(key);
+            else fakeAgents.remove(key);
+            events.onExit(code, lost);
+          },
         },
-      });
+        "\u001b[?2004h",
+      );
+      session.userSendGate = () => fakeAgents.gateUserSend(id);
       return Object.assign(session, { agentKey: key });
     }
     const banner =

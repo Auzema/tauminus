@@ -426,6 +426,10 @@ impl TmuxVersion {
     /// came in 3.2.
     pub const MIN: Self = Self { major: 3, minor: 2 };
 
+    pub fn reports_bracket_paste(version: &str) -> bool {
+        Self::parse(version).is_some_and(|v| v >= Self { major: 3, minor: 7 })
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         // OpenBSD's own tmux follows upstream's and names the OS release.
@@ -501,11 +505,13 @@ pub struct PaneCursor {
     pub mouse_button: bool,
     pub mouse_standard: bool,
     pub mouse_sgr: bool,
+    /// DECSET 2004 when the server reports the native pane field.
+    pub bracket_paste: Option<bool>,
 }
 
 /// The formats [`PaneCursor::parse`] reads, in its order.
 const CURSOR_FORMAT: &str = "#{cursor_x} #{cursor_y} #{alternate_on} #{keypad_cursor_flag} \
-    #{mouse_any_flag} #{mouse_button_flag} #{mouse_standard_flag} #{mouse_sgr_flag}";
+    #{mouse_any_flag} #{mouse_button_flag} #{mouse_standard_flag} #{mouse_sgr_flag} #{version}:#{bracket_paste_flag}";
 
 impl PaneCursor {
     /// [`Command::Cursor`]'s reply line. Modes after the first three may be
@@ -525,6 +531,18 @@ impl PaneCursor {
             mouse_button: flag(),
             mouse_standard: flag(),
             mouse_sgr: flag(),
+            // Older servers may expand unknown format names from their environment.
+            // Only the native pane-mode field is evidence for restoring a cold screen.
+            bracket_paste: parts
+                .next()
+                .and_then(|field| field.split_once(':'))
+                .and_then(|(version, value)| {
+                    match (TmuxVersion::reports_bracket_paste(version), value) {
+                        (true, "1") => Some(true),
+                        (true, "0") => Some(false),
+                        _ => None,
+                    }
+                }),
         })
     }
 }

@@ -4,6 +4,7 @@
 import type {
   AgentKeyView,
   AgentsClient,
+  DiffNotesClient,
   GuardClient,
   AnswerSpec,
   FilesClient,
@@ -218,6 +219,8 @@ export type NewTabTarget =
   | { kind: "local" };
 
 export interface WorkbenchOptions {
+  diffNotes?: DiffNotesClient | undefined;
+  gateUserSend?: AgentsClient["gateUserSend"];
   gateInput?: AgentsClient["gateInput"];
   agents?: () => Promise<AgentsClient>;
   guard?: () => Promise<GuardClient>;

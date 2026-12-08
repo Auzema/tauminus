@@ -27,6 +27,10 @@
 //! A workspace delete costs O(log n + tabs it owned).
 
 use crate::ports::BoxFuture;
+pub use tauminus_domain::diff_notes::{
+    DiffNote as DiffNoteRecord, DiffNoteSide as DiffNoteSideRecord,
+    MAX_NOTE_BYTES as MAX_DIFF_NOTE_BYTES, MAX_NOTES_PER_PROJECT as MAX_DIFF_NOTES_PER_PROJECT,
+};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
@@ -440,6 +444,29 @@ pub trait StateStore: Send + Sync + 'static {
     /// Newest first, then item.
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>>;
 
+    /// Lists a project's notes in file and line order.
+    fn list_diff_notes(
+        &self,
+        project_id: String,
+    ) -> BoxFuture<'_, Result<Vec<DiffNoteRecord>, StateError>>;
+    /// Saves the note at revision 1 or increments its stored revision on update.
+    fn upsert_diff_note(
+        &self,
+        note: DiffNoteRecord,
+    ) -> BoxFuture<'_, Result<DiffNoteRecord, StateError>>;
+    fn delete_diff_note(
+        &self,
+        project_id: String,
+        id: String,
+    ) -> BoxFuture<'_, Result<bool, StateError>>;
+    /// Deletes the listed revisions from a project in one operation.
+    fn delete_diff_notes_matching(
+        &self,
+        project_id: &str,
+        versions: Vec<(String, u32)>,
+    ) -> BoxFuture<'_, Result<usize, StateError>>;
+    fn clear_diff_notes(&self, project_id: String) -> BoxFuture<'_, Result<usize, StateError>>;
+
     // The quarantine notice.
     /// The notice a finished quarantine left. It is returned each time until
     /// [`dismiss_notice`](Self::dismiss_notice).
@@ -490,6 +517,38 @@ fn opt_id(what: &'static str, value: Option<&str>) -> Result<(), StateError> {
 /// Over [`MAX_ID_BYTES`].
 pub fn check_lookup(what: &'static str, value: &str) -> Result<(), StateError> {
     text(what, value, MAX_ID_BYTES)
+}
+
+/// # Errors
+/// A note key, anchor or text violates the note constraints.
+pub fn check_diff_note(note: &DiffNoteRecord) -> Result<(), StateError> {
+    use tauminus_domain::diff_notes::ValidationError;
+    id("project id", &note.project_id)?;
+    id("diff note id", &note.id)?;
+    if note.revision == 0 {
+        return Err(StateError::Invalid {
+            what: "diff note revision",
+            why: "must be at least 1",
+        });
+    }
+    note.validate().map_err(|error| {
+        let why = match error {
+            ValidationError::Path => "the path is blank or contains control characters",
+            ValidationError::Lines => "the line range is invalid",
+            ValidationError::Blank => "the note body is blank",
+            ValidationError::Nul => "the note contains NUL",
+            ValidationError::Size => {
+                return StateError::Limit {
+                    what: "diff note",
+                    max: MAX_DIFF_NOTE_BYTES,
+                };
+            }
+        };
+        StateError::Invalid {
+            what: "diff note",
+            why,
+        }
+    })
 }
 
 /// Checks both parts of a recent-item lookup before it is queued.

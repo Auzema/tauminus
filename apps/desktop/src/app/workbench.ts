@@ -55,6 +55,7 @@ import { HostActions } from "@/features/hosts/host-actions.ts";
 import { BroadcastInput } from "@/features/terminal/broadcast-input.ts";
 import { TerminalTools } from "@/features/terminal/terminal-tools.ts";
 import { WindowLifecycle } from "@/features/lifecycle/window-controller.ts";
+import { DiffNoteDelivery } from "@/features/inspector/diff-note-delivery.ts";
 import { AgentActivityController } from "@/features/agents/activity-controller.ts";
 import { createWorkspace } from "@/features/workspace/create-workspace.ts";
 import { SerialPicker } from "@/features/serial/picker.ts";
@@ -71,6 +72,7 @@ const TOASTS_HELD = 4;
 
 /** The dependencies and shared view state of one desktop window. */
 export class Workbench {
+  readonly diffNotes: DiffNoteDelivery;
   readonly tabs: TabController;
   readonly preview: PreviewController;
   readonly savedWorkspaces: SavedWorkspaces;
@@ -83,6 +85,7 @@ export class Workbench {
   readonly serialPicker: SerialPicker;
 
   constructor(options: WorkbenchOptions) {
+    this.diffNotes = new DiffNoteDelivery(this, options);
     this.tabs = new TabController(this, options);
     this.preview = new PreviewController(this, options);
     this.savedWorkspaces = new SavedWorkspaces(this, options);

@@ -529,6 +529,7 @@ impl SessionManager {
         text: String,
         nonblocking: bool,
         check: (crate::ports::BeginWrite, crate::ports::ReportWrite),
+        complete: Option<crate::ports::ReportComplete>,
     ) -> Result<bool, SessionError> {
         let interrupt = text.contains(char::from(3));
         if self.gate(id, false)? {
@@ -537,9 +538,12 @@ impl SessionManager {
             if entry.input.is_closed() {
                 return Err(SessionError::NotFound(id));
             }
-            let Some(delivery) =
-                InputDelivery::reserve(&entry.control.pending_writes, nonblocking, Some(check))
-            else {
+            let Some(delivery) = InputDelivery::reserve_with_completion(
+                &entry.control.pending_writes,
+                nonblocking,
+                Some(check),
+                complete,
+            ) else {
                 return Ok(false);
             };
             if !interrupt {

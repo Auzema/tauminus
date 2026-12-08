@@ -2544,6 +2544,39 @@ mod project_file {
     }
 
     #[tokio::test]
+    async fn note_membership_reads_disk_without_adopting_another_windows_save_baseline() {
+        let dir = Dir::new();
+        let path = dir.0.join("projects.json");
+        let editor = JsonProjectStore::new(path.clone());
+        let remover = JsonProjectStore::new(path);
+        editor.load().await.unwrap();
+        editor.save(&sample()).await.unwrap();
+        remover.load().await.unwrap();
+        remover.save(&ProjectList::default()).await.unwrap();
+        let (guard, present) = editor
+            .hold_membership(&ProjectId::parse("a").unwrap())
+            .await
+            .unwrap();
+        assert!(!present);
+        let peer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.0.join("projects.json.lock"))
+            .unwrap();
+        assert!(matches!(
+            peer.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        peer.try_lock().unwrap();
+        drop(peer);
+        assert!(matches!(
+            editor.save(&sample()).await,
+            Err(StoreError::Conflict)
+        ));
+    }
+
+    #[tokio::test]
     async fn a_change_from_another_window_is_not_overwritten() {
         let dir = Dir::new();
         let path = dir.0.join("projects.json");

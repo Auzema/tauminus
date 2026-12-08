@@ -1147,6 +1147,210 @@ fn gate_stream_of(
 }
 
 #[tokio::test]
+async fn project_notes_reach_a_fake_agent_in_one_paste_without_enter() {
+    use crate::diff_notes::{DiffNotes, SaveDiffNote};
+    use crate::ports::TerminalInput;
+    use crate::state::{DiffNoteSideRecord, MemoryStateStore};
+
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    idle_agent(&world, &web, id.get()).await;
+    let notes = DiffNotes::new(Arc::new(MemoryStateStore::new()));
+    let draft = |path: &str, line, body: &str| SaveDiffNote {
+        id: None,
+        project_id: "project".into(),
+        path: path.into(),
+        side: DiffNoteSideRecord::New,
+        start_line: line,
+        end_line: line,
+        quoted: "quoted\x1b[201~\r\nsecond\u{009b}line".into(),
+        body: body.into(),
+    };
+    let first = notes
+        .save(draft("src/z.rs", 9, "Review this\r\n"))
+        .await
+        .unwrap();
+    let first_text = "src/z.rs:L9\n> quoted[201~\n> secondline\nReview this";
+    let second_text = "src/a.rs:L10\n> quoted[201~\n> secondline\nSecond";
+    let third_text = "src/a.rs:L2\n> quoted[201~\n> secondline\nThird";
+    for phase in 0..3 {
+        let expected = match phase {
+            0 => first_text.to_owned(),
+            1 => {
+                let second = notes.save(draft("src/a.rs", 10, "Second")).await.unwrap();
+                let third = notes.save(draft("src/a.rs", 2, "Third")).await.unwrap();
+                assert_ne!(first.id, second.id);
+                assert_ne!(second.id, third.id);
+                format!("{third_text}\n\n{second_text}\n\n{first_text}")
+            }
+            _ => {
+                assert!(
+                    notes
+                        .delete("project".into(), first.id.clone())
+                        .await
+                        .unwrap()
+                );
+                format!("{third_text}\n\n{second_text}")
+            }
+        };
+        let text = notes
+            .prepare_send("project")
+            .await
+            .unwrap()
+            .unwrap()
+            .payload;
+        let writing =
+            world
+                .agents
+                .write_user_send(id, format!("\x1b[200~{text}\x1b[201~"), Vec::new());
+        tokio::pin!(writing);
+        let message = tokio::select! {
+            biased;
+            result = &mut writing => panic!("returned before handoff: {result:?}"),
+            message = receiver.recv() => message.unwrap(),
+        };
+        let (message, delivery) = message.split_delivery();
+        let delivery = delivery.unwrap();
+        delivery.expect_writes(2);
+        assert_eq!(
+            delivery.poll_start(|| std::task::Poll::Ready(()), |()| true),
+            std::task::Poll::Ready(Some(()))
+        );
+        delivery.finished();
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(writing.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        delivery.finished();
+        assert_eq!(
+            message,
+            TerminalInput::Text(format!("\x1b[200~{expected}\x1b[201~"))
+        );
+        writing.await.unwrap().unwrap();
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn user_send_keeps_diff_notes_when_the_tail_fails() {
+    use crate::diff_notes::{DiffNotes, SaveDiffNote};
+    use crate::state::{DiffNoteSideRecord, MemoryStateStore};
+    use std::task::Poll;
+
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    idle_agent(&world, &web, id.get()).await;
+    let notes = DiffNotes::new(Arc::new(MemoryStateStore::new()));
+    let saved = notes
+        .save(SaveDiffNote {
+            id: None,
+            project_id: "project".into(),
+            path: "src/lib.rs".into(),
+            side: DiffNoteSideRecord::New,
+            start_line: 1,
+            end_line: 1,
+            quoted: String::new(),
+            body: "Review this".into(),
+        })
+        .await
+        .unwrap();
+    let prepared = notes.prepare_send("project").await.unwrap().unwrap();
+    let send = async {
+        let result = world
+            .agents
+            .write_user_send(id, prepared.payload, Vec::new())
+            .await
+            .unwrap();
+        if result.is_ok() {
+            notes.consume_sent("project", prepared.notes).await.unwrap();
+        }
+        result
+    };
+    tokio::pin!(send);
+    let message = tokio::select! {
+        biased;
+        result = &mut send => panic!("returned before handoff: {result:?}"),
+        message = receiver.recv() => message.unwrap(),
+    };
+    let (_, delivery) = message.split_delivery();
+    let delivery = delivery.unwrap();
+    assert_eq!(
+        delivery.poll_start(|| Poll::Ready(1), |count| *count > 0),
+        Poll::Ready(Some(1))
+    );
+    assert!(
+        std::future::poll_fn(|cx| Poll::Ready(send.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+
+    delivery.failed_tail();
+    let refused = send.await.unwrap_err();
+    assert_eq!(refused.skip.refusal, Refusal::PartialWrite);
+    assert_eq!(notes.list("project".into()).await.unwrap(), [saved]);
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn user_send_refuses_unknown_and_waiting_with_no_ticket_or_queued_bytes() {
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    for reason in [Refusal::Unknown, Refusal::NeedsInput] {
+        if reason == Refusal::NeedsInput {
+            idle_agent(&world, &web, id.get()).await;
+            world.agents.journal(
+                &web,
+                hook(1, 2, HookReport::NeedsInput(Some(InputKind::Permission))),
+            );
+        }
+        let gated = world.agents.gate_user_send(id).unwrap_err();
+        let write = world
+            .agents
+            .write_user_send(id, "note".into(), Vec::new())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(gated.skip.refusal, reason);
+        assert_eq!(write, gated);
+        assert!(write.confirmation.is_none());
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_user_send_refuses_a_prompt_that_arrives_before_the_writer() {
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    idle_agent(&world, &web, id.get()).await;
+    let writing = world.agents.write_user_send(id, "note".into(), Vec::new());
+    tokio::pin!(writing);
+    let message = tokio::select! {
+        biased;
+        result = &mut writing => panic!("returned before handoff: {result:?}"),
+        message = receiver.recv() => message.unwrap(),
+    };
+    world.agents.journal(
+        &web,
+        hook(1, 2, HookReport::NeedsInput(Some(InputKind::Permission))),
+    );
+    let (_, delivery) = message.split_delivery();
+    assert_eq!(
+        delivery
+            .unwrap()
+            .poll_start::<()>(|| panic!("a user send reached the prompt"), |()| true),
+        std::task::Poll::Ready(None)
+    );
+    let refused = writing.await.unwrap().unwrap_err();
+    assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
+    assert!(refused.confirmation.is_none());
+}
+
+#[tokio::test]
 async fn the_gate_refuses_a_needs_input_target_and_returns_it_in_the_skipped_list() {
     let world = world();
     let web = host("web");

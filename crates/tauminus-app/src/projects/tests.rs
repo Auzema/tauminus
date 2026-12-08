@@ -29,6 +29,19 @@ struct MemoryProjects {
 }
 
 impl ProjectStore for MemoryProjects {
+    fn hold_membership<'a>(
+        &'a self,
+        id: &'a ProjectId,
+    ) -> BoxFuture<'a, Result<(crate::ports::StoreLock, bool), StoreError>> {
+        let present = self
+            .saved
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|list| list.get(id).is_some());
+        Box::pin(async move { Ok((Box::new(()) as _, present)) })
+    }
+
     fn load(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
         let list = self
             .other
@@ -594,12 +607,13 @@ async fn a_folder_without_git_still_adds_and_works() {
 #[tokio::test]
 async fn remove_runs_nothing_on_the_host_and_deletes_only_the_entry() {
     let r = rig().await;
+    let notes = DiffNotes::new(Arc::new(crate::state::MemoryStateStore::new()));
     r.exec.repo("/srv/api", Some("main"));
     let a = add(&r, &r.web, "/srv/api").await.unwrap().project;
     let b = add(&r, &r.web, "/srv/web").await.unwrap().project;
     let calls = r.exec.count();
     let probes = r.folders.probes.load(Ordering::Relaxed);
-    r.projects.remove(&a.id).await.unwrap();
+    r.projects.remove(&a.id, &notes).await.unwrap();
     assert_eq!(r.projects.label(&a.id), None);
     assert_eq!(r.projects.label(&b.id), Some(b.name.clone()));
     assert_eq!(r.exec.count(), calls, "no command ran on the host");
@@ -609,15 +623,97 @@ async fn remove_runs_nothing_on_the_host_and_deletes_only_the_entry() {
     assert_eq!(list[1].project.id, b.id);
     assert_eq!(list[1].project.order, 0, "order closes up");
     assert!(matches!(
-        r.projects.remove(&a.id).await,
+        r.projects.remove(&a.id, &notes).await,
         Err(ProjectsError::Project(ProjectError::NoSuch(_)))
     ));
 }
 
 #[tokio::test]
+async fn project_removal_clears_only_its_notes_after_a_successful_save() {
+    use crate::state::{DiffNoteSideRecord, MemoryStateStore};
+    let r = rig().await;
+    let a = add(&r, &r.web, "/srv/api").await.unwrap().project.id;
+    let b = add(&r, &r.web, "/srv/web").await.unwrap().project.id;
+    let notes = DiffNotes::new(Arc::new(MemoryStateStore::new()));
+    let note = |id: &ProjectId| SaveDiffNote {
+        id: Some("note".into()),
+        project_id: id.as_str().to_owned(),
+        path: "lib.rs".into(),
+        side: DiffNoteSideRecord::New,
+        start_line: 1,
+        end_line: 1,
+        quoted: "source line".into(),
+        body: "check this".into(),
+    };
+    for id in [&a, &b] {
+        r.projects.save_diff_note(&notes, note(id)).await.unwrap();
+    }
+    r.store.fail.store(true, Ordering::Relaxed);
+    assert!(r.projects.remove(&a, &notes).await.is_err());
+    assert_eq!(notes.list(a.as_str().into()).await.unwrap().len(), 1);
+    r.store.fail.store(false, Ordering::Relaxed);
+    r.projects.remove(&a, &notes).await.unwrap();
+    assert!(r.projects.save_diff_note(&notes, note(&a)).await.is_err());
+    assert!(notes.list(a.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(b.as_str().into()).await.unwrap().len(), 1);
+
+    // Emulate a prior removal that persisted the project list before a
+    // database failure. Retrying deletion also cleans the orphaned notes.
+    r.projects
+        .edit(|list| list.remove(&b).map(drop))
+        .await
+        .unwrap();
+    r.projects.remove(&b, &notes).await.unwrap();
+    assert!(notes.list(b.as_str().into()).await.unwrap().is_empty());
+    assert!(r.projects.remove(&b, &notes).await.is_err());
+}
+
+#[tokio::test]
+async fn a_second_open_projects_service_cannot_restore_deleted_notes() {
+    use crate::state::{DiffNoteSideRecord, MemoryStateStore};
+    let r = rig().await;
+    let id = add(&r, &r.web, "/srv/api").await.unwrap().project.id;
+    let other = Projects::open(
+        r.store.clone(),
+        r.folders.clone(),
+        r.exec.clone(),
+        r.hosts.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let notes = DiffNotes::new(Arc::new(MemoryStateStore::new()));
+    r.projects.remove(&id, &notes).await.unwrap();
+    assert!(
+        other.label(&id).is_some(),
+        "the other window still shows the project"
+    );
+    let late = SaveDiffNote {
+        id: None,
+        project_id: id.as_str().to_owned(),
+        path: "file".into(),
+        side: DiffNoteSideRecord::New,
+        start_line: 1,
+        end_line: 1,
+        quoted: "old source".into(),
+        body: "late".into(),
+    };
+    assert!(matches!(
+        other.save_diff_note(&notes, late).await,
+        Err(ProjectsError::Project(ProjectError::NoSuch(_)))
+    ));
+    assert!(notes.list(id.as_str().into()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn project_remove_on_home_is_refused_because_it_holds_this_computers_shells() {
     let r = rig().await;
-    let refused = r.projects.remove(&ProjectId::home()).await.unwrap_err();
+    let notes = DiffNotes::new(Arc::new(crate::state::MemoryStateStore::new()));
+    let refused = r
+        .projects
+        .remove(&ProjectId::home(), &notes)
+        .await
+        .unwrap_err();
     assert_eq!(refused.to_string(), "Home holds This computer's shells");
     assert_eq!(r.store.saves.load(Ordering::Relaxed), 0);
 }
@@ -652,8 +748,9 @@ async fn a_local_shell_starts_in_its_projects_folder_on_this_computer_only() {
 #[tokio::test]
 async fn home_cannot_be_removed_renamed_moved_or_repointed() {
     let r = rig().await;
+    let notes = DiffNotes::new(Arc::new(crate::state::MemoryStateStore::new()));
     let home = ProjectId::home();
-    let removed = r.projects.remove(&home).await;
+    let removed = r.projects.remove(&home, &notes).await;
     assert!(matches!(
         removed,
         Err(ProjectsError::Project(ProjectError::HomeRemove))

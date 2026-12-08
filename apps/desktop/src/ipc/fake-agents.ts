@@ -9,6 +9,7 @@
 // once, and the list streams every row first, then one change per update.
 
 import {
+  type AgentInputGateView,
   type AgentKeyView,
   type AgentListEventView,
   type AgentRowView,
@@ -46,6 +47,7 @@ export class FakeAgents implements AgentsClient {
     this.#createSession = createSession;
   }
   readonly #rows = new Map<string, AgentRowView>();
+  readonly #sessions = new Map<number, AgentKeyView>();
   readonly #listeners = new Set<(event: AgentListEventView) => void>();
   /** Hosts whose hooks report; `null` is this computer. */
   readonly #hooks = new Set<string | null>();
@@ -64,8 +66,73 @@ export class FakeAgents implements AgentsClient {
     return { kind: "allowed" } as const;
   }
 
+  /** Associates a fake terminal session id with its agent record for user-send checks. */
+  bindSession(session: number, key: AgentKeyView): void {
+    this.#sessions.set(session, key);
+  }
+
+  unbindSession(session: number): void {
+    this.#sessions.delete(session);
+  }
+
+  gateUserSend = (session: number): AgentInputGateView => {
+    const key = this.#sessions.get(session);
+    if (!key) return { kind: "allowed" };
+    const row = this.#rows.get(agentKeyId(key));
+    if (!row) {
+      return {
+        kind: "skipped",
+        reason: "the terminal session is no longer open",
+        confirmation: null,
+        busy: false,
+      };
+    }
+    if (row.activity === "needsInput") {
+      return {
+        kind: "skipped",
+        reason: "the agent is waiting for your input",
+        confirmation: null,
+        busy: false,
+      };
+    }
+    if (row.stale) {
+      return {
+        kind: "skipped",
+        reason: "the agent's status may be out of date",
+        confirmation: null,
+        busy: false,
+      };
+    }
+    if (row.activity === "starting") {
+      return {
+        kind: "skipped",
+        reason: "the agent has not confirmed it is ready",
+        confirmation: null,
+        busy: false,
+      };
+    }
+    if (row.activity === "unknown") {
+      return {
+        kind: "skipped",
+        reason: "the agent's status is unknown",
+        confirmation: null,
+        busy: false,
+      };
+    }
+    if (row.source === "screen" || row.source === "weak" || row.source === "process") {
+      return {
+        kind: "skipped",
+        reason: "the agent's status is read from its screen only",
+        confirmation: null,
+        busy: false,
+      };
+    }
+    return { kind: "allowed" };
+  };
+
   reset(): void {
     this.#rows.clear();
+    this.#sessions.clear();
     this.#listeners.clear();
     this.#hooks.clear();
     this.#next = 0;
