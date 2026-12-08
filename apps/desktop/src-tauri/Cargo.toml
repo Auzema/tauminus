@@ -16,6 +16,10 @@ publish.workspace = true
 name = "tauminus_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Enables the Linux native load fixture only in an explicitly requested benchmark build.
+bench-session-load = []
+
 [build-dependencies]
 tauri-build.workspace = true
 

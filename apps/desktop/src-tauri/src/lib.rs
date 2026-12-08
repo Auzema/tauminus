@@ -1334,7 +1334,10 @@ pub fn run() -> anyhow::Result<()> {
         .init();
 
     let builder = specta_builder();
-    tauri::Builder::default()
+    let app = tauri::Builder::default();
+    #[cfg(all(target_os = "linux", feature = "bench-session-load"))]
+    let app = agents::session_load::configure(app);
+    app
         // Called from Rust only (`notices`); the window has none of its
         // permissions.
         .plugin(tauri_plugin_notification::init())

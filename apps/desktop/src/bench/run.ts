@@ -285,6 +285,15 @@ export async function scenario(
 }
 
 export async function runBenchmark(shell: Workbench): Promise<void> {
+  const { __sessionLoad: load } = window as Window & { __sessionLoad?: SessionLoad };
+  if (load) {
+    try {
+      await openLoadTerminals(shell, load);
+    } catch (error) {
+      load.error = String(error);
+    }
+    return;
+  }
   let reporter: TerminalController | undefined;
   try {
     await measure(shell, (pane) => {
@@ -296,6 +305,50 @@ export async function runBenchmark(shell: Workbench): Promise<void> {
     note(reporter, `Benchmark stopped: ${message}`);
     type(reporter, `xtask flood report ${toHex(JSON.stringify({ error: message }))}`);
   }
+}
+
+interface SessionLoad {
+  baseline?: number;
+  panes?: { id: number; cols: number; rows: number }[];
+  error?: string;
+}
+
+/** Keep every ordinary tab and its PTY alive while the native fixture measures the list. */
+async function openLoadTerminals(shell: Workbench, load: SessionLoad) {
+  shell.savedWorkspaces.closeStart(false);
+  shell.windowLayout.setSidebarForm("tree");
+  shell.agentSessions?.setCollapsed(false);
+  const panes: NonNullable<SessionLoad["panes"]> = [];
+  for (let n = 0; n < 64; n++) {
+    if (n > 0 || !shell.workspace.activeTab) {
+      // oxlint-disable-next-line no-await-in-loop -- mount each real tab before opening the next
+      const opened = await shell.tabs.newLocalTerminal();
+      if (!opened.ok) throw new Error(opened.reason);
+    }
+    const tab = shell.workspace.activeTab!;
+    const pane = () => shell.workspace.terminal(tab.focused);
+    // oxlint-disable-next-line no-await-in-loop -- session ids are assigned after the native PTY opens
+    if (!(await waitFor(() => pane()?.sessionId !== undefined, 10_000))) {
+      throw new Error(`Terminal ${n + 1} did not open`);
+    }
+    const terminal = pane()!;
+    if (terminal.spec.kind !== "local") throw new Error("Session load requires a local PTY");
+    panes.push({
+      id: terminal.sessionId!,
+      cols: terminal.terminal.cols,
+      rows: terminal.terminal.rows,
+    });
+    if (n === 0) {
+      // No polling in the webview while the runner samples one quiet terminal.
+      const sampled = new Promise<void>((done) =>
+        window.addEventListener("session-load-baseline", () => done(), { once: true }),
+      );
+      load.baseline = terminal.sessionId!;
+      // oxlint-disable-next-line no-await-in-loop -- compare the first tab with the full load
+      await sampled;
+    }
+  }
+  load.panes = panes;
 }
 
 export async function withAnimatedSpinner(inspector: Element, workload: () => Promise<void>) {

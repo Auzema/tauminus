@@ -601,6 +601,80 @@ Bounds, with F = 64 KiB the flush size and C = 64 KiB the largest PTY read:
   reader holds (C), the reader's buffer (C), the batcher (F), and bytes in
   flight (H + F + C). That is 832 KiB, or 52 MiB for 64 sessions.
 
+### Native session load
+
+The Linux Bench job opens 64 local PTY tabs in the release desktop. Each has
+an agent screen tap and an xterm.js instance. A private loopback OpenSSH
+server accepts 20 host links and an exec channel per link for the journal.
+The fixture supplies hook lines and restores 500 additional detached
+records, 25 per host. The normal Agents list renders all 564 records.
+
+After terminal output stops, the sampler reads Linux process counters for
+60 elapsed seconds. It reports peak resident memory for the backend and
+the sum of its WebKit children separately. Idle CPU combines their user
+and kernel ticks as a percentage of one core. The SSH server, shells and
+sampler run outside those totals. The test times 40 distinct hook lines
+through the journal reader, list subscription and React row. The clock
+stops when the native webview reports the expected row label after layout,
+so it includes the return trip to Rust. The 38th sorted value is p95.
+
+The report is `bench-out/session-load.json`. The production PTY and
+flow-control constants give 832 KiB per stream and 52 MiB across 64 streams.
+The Linux release screen test at 200 columns by 50 rows measured 81,800 B
+peak heap and 1,736 B inline per model, below its 200 KiB limit. It
+exercised the alternate grid, 10,000 scrolling lines and a long OSC title.
+The agent tap can queue another 256 KiB of output per attached screen.
+
+On 2026-12-08, the release desktop ran on Ubuntu 24.04.5 under WSL2
+(Linux 6.18.58.1, Intel i5-14600KF), with WebKitGTK 2.52.6 on Xvfb.
+The one-tab and full-load samples came from the same process at
+`0f4dc909`. Each idle window exceeded 60 seconds with zero PTY output.
+
+| Measurement | One local tab | 64 tabs, 500 detached records | Full-load budget |
+| --- | ---: | ---: | ---: |
+| Backend peak RSS | 181.79 MiB | 202.09 MiB | <128 MiB, missed |
+| WebKit peak RSS | 269.68 MiB | 459.06 MiB | Report only |
+| Backend idle CPU | 0.47% | 0.60% | |
+| WebKit idle CPU | 0.57% | 1.48% | |
+| Combined idle CPU, one core | 1.03% | 2.08% | <1%, missed |
+| Status event to Agents row, p95 | — | 19.86 ms | <100 ms, passed |
+
+Backend RSS read 194.47 MiB after all 64 tabs opened and 198.55 MiB
+after the 20 links and journal channels connected. File-backed pages alone
+accounted for 147.34 MiB at the end of the one-tab sample. WebKit accounted
+for 0.92 percentage points of the 1.05-point increase in combined idle CPU.
+Two earlier full-load runs reproduced both misses at 202.16–204.30 MiB
+backend RSS and 2.05–2.17% combined CPU. Both met the latency budget
+(20.65 and 22.74 ms p95).
+
+A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
+one WebKitGTK webview displaying a single paragraph. The sample came from
+`/proc/<pid>/status` three seconds after `WEBKIT_LOAD_FINISHED`, at a
+1,100 × 720 window size with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The LLVM
+mapping alone occupied 44.30 MiB. This measures the native host process,
+before adding the desktop shell, PTYs or agent records.
+
+A same-host comparison used two runs of each release. Before the runtime
+pane lookup change (`f86727c0`), event-to-list p95 was 25.36 and 40.13 ms.
+With the change (`90b4b11c`), it was 18.22 and 18.79 ms. Both versions
+retained all 64 streams. The candidate used 202.73 and 202.94 MiB backend
+RSS. Combined idle CPU was higher in the candidate samples (4.58% and
+4.60%) than in the controls (2.27% and 2.97%). All four samples exceeded
+both resource budgets.
+
+A GitHub-hosted Ubuntu 22.04 run of the earlier PR code at `282cb792`
+retained all 64 streams and met the latency limit at 41.09 ms p95. Full-load
+backend RSS was 193.99 MiB, WebKit RSS was 633.01 MiB and combined idle
+CPU was 1.87% of one core. The same job measured 174.62 MiB of backend
+RSS with a single quiet PTY. [Linux report and raw artifact](https://github.com/hofang42/tauminus/actions/runs/48033323749)
+
+**Keep the cap at 64 attached streams.** Even one tab exceeded both
+budgets on this runner. Lowering the cap would restrict sessions while
+leaving the measured baseline over budget. On all three runs the 65th
+agent attachment and PTY open returned their cap reasons, all original
+stream IDs survived, and all 500 detached records stayed in the list.
+The workflow continues to fail on either resource-budget miss.
+
 ### Ending a session
 
 `close` signals the pump, which calls the stream's `Terminator` directly
@@ -628,7 +702,7 @@ every session.
 `tauminus-agents` reads an agent pane's output for screen rules and OSC
 reports ([ADR 0037](adr/0037-agent-status-from-events.md)). It plugs into the
 pump as a second tap next to the recording tap (`TapKind::Agent`), behind the
-`ScreenModel` port, and nothing is wired to the desktop yet.
+`ScreenModel` port. The desktop installs it when an agent stream is attached.
 
 ```
 Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)─► worker task

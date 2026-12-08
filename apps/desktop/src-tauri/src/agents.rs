@@ -37,6 +37,8 @@ use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 #[cfg(test)]
 mod model_tests;
 pub(crate) mod plain;
+#[cfg(all(target_os = "linux", feature = "bench-session-load"))]
+pub(crate) mod session_load;
 #[cfg(test)]
 mod tests;
 

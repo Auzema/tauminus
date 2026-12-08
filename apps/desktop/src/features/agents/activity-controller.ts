@@ -120,6 +120,7 @@ export class AgentActivityController {
    * Finds the open tab and live pane carrying a plain agent's key. O(p).
    */
   plainAgentPane(key: AgentKeyView): { tab: Tab; pane: PaneId } | undefined {
+    if (key.runtimeId !== "pty") return undefined;
     const id = agentKeyId(key);
     for (const tab of this.#app.workspace.getSnapshot().tabs) {
       for (const pane of paneIds(tab.root)) {

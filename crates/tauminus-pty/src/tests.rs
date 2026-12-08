@@ -9,6 +9,16 @@ use super::*;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+#[test]
+fn default_pty_pipeline_bound_is_832_kib_per_stream() {
+    let config = tauminus_app::SessionConfig::default();
+    let queued = EVENT_QUEUE * READ_BUFFER_BYTES;
+    let in_flight = config.watermarks.high() + config.flush_bytes + READ_BUFFER_BYTES;
+    let pipeline = queued + 2 * READ_BUFFER_BYTES + config.flush_bytes + in_flight;
+    assert_eq!(pipeline, 832 * 1024);
+    assert_eq!(config.max_sessions * pipeline, 52 * 1024 * 1024);
+}
+
 fn shell(program: &str, args: &[&str]) -> LocalShell {
     LocalShell {
         program: Some(program.into()),

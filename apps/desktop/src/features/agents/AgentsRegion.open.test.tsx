@@ -667,6 +667,14 @@ describe("Needs input", () => {
 });
 
 describe("opening an Agents row", () => {
+  it("skips terminal enumeration when checking a tmux row for a plain pane", async () => {
+    const { app, key } = await hostRow();
+    expect(app.workspace.newTab(HOME_TERMINAL).ok).toBe(true);
+    const terminal = vi.spyOn(app.workspace, "terminal");
+    expect(app.agentActivity.plainAgentPane(key)).toBeUndefined();
+    expect(terminal).not.toHaveBeenCalled();
+  });
+
   it("labels and attaches a rediscovered agent under its inventory project", async () => {
     const links = new DrivenLinks();
     const { app, agents, host, projects } = await setup({ links });
