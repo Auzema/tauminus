@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "@playwright/test";
+import type { FakeAgents } from "../src/ipc/fake-agents.ts";
 import type { FakeGuard } from "../src/ipc/fake-guard.ts";
 import { frame, palette } from "./pages/index.ts";
 
-test("M6 Session info explains why a running agent cannot use full access on prod", async ({
-  page,
-}) => {
+test("M6 keeps the same agent supervised when full access is clicked on prod", async ({ page }) => {
   test.slow();
   const host = { id: "host-1", label: "dev-box", address: "reconnect.test" };
   await page.addInitScript((saved) => {
@@ -37,6 +36,15 @@ test("M6 Session info explains why a running agent cannot use full access on pro
   await openInfo();
   const supervised = info.getByRole("radio", { name: "Supervised", exact: true });
   const full = info.getByRole("radio", { name: "Full access", exact: true });
+  const launches = () =>
+    page.evaluate(async (path) => {
+      const { fakeAgents }: { fakeAgents: FakeAgents } = await import(path);
+      return fakeAgents.rows().map(({ key, cli, launchMode }) => ({ key, cli, launchMode }));
+    }, "/src/ipc/fake-agents.ts");
+  const before = await launches();
+  expect(before).toMatchObject([
+    { key: { hostId: host.id }, cli: "codex", launchMode: "supervised" },
+  ]);
   await expect(supervised).toBeChecked();
   await expect(full).toBeDisabled();
   await expect(full).toHaveAccessibleDescription(
@@ -49,12 +57,27 @@ test("M6 Session info explains why a running agent cannot use full access on pro
   await ui.closeHostTools();
 
   await openInfo();
+  // A locator click waits for enabled controls. Send a pointer click to the visible radio.
+  await full.scrollIntoViewIfNeeded();
+  const point = await full.evaluate((radio) => {
+    const bounds = radio.getBoundingClientRect();
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    if (document.elementFromPoint(x, y) !== radio) throw new Error("Full access radio is obscured");
+    return { x, y };
+  });
+  await page.mouse.click(point.x, point.y);
   await expect(supervised).toBeChecked();
   await expect(full).toBeDisabled();
   await expect(full).not.toBeChecked();
   await expect(full).toHaveAccessibleDescription(
     "dev-box is guarded. Agents can only run supervised here.",
   );
+  await page.keyboard.press("Escape");
+  await openInfo();
+  expect(await launches()).toEqual(before);
+  await expect(supervised).toBeChecked();
+  await expect(full).not.toBeChecked();
 });
 
 test("M6 requires the saved production name and withdraws a changed policy's approval", async ({
