@@ -913,8 +913,8 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   new stable release, check the official executable with the supervised launch
   arguments followed by `--help`. If the parser rejects `untrusted`, add that
   exact version to `CODEX_WITHOUT_UNTRUSTED` and its launch recheck test.
-  Choosing a replacement policy for supervised launches and testing its precedence
-  over the settings file (27-R7) remain open in #168.
+  For releases that reject `untrusted`, choosing and verifying a replacement
+  supervised policy remain open in #168.
   [Upstream policy removal](https://github.com/openai/codex/pull/39630)
 
   On the official Linux x86-64 musl Codex 0.174.0 release, two offline
@@ -929,10 +929,27 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
 
   This query describes configuration for the app server and the supplied
   working directory. It takes no thread ID. The check started no thread or
-  model turn. Proving 27-R7 still requires observing the selected approval
-  policy in the ordinary interactive session that Tauminus launches.
+  model turn.
   [Read parameters](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadParams.ts) ·
   [Response and origins](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse.ts)
+
+  On an unguarded local fixture, the official Linux x86-64 musl Codex
+  0.143.0 release reported its effective approval policy in `/status`.
+  Two interactive processes started with identical disposable user configs
+  containing `approval_policy = "on-request"`. Both used the same workspace
+  sandbox and launch environment. The control omitted the approval argument
+  and reported `Workspace (Ask for approval)`. With the ordinary Tauminus
+  planner's full arguments, Codex reported `Custom (workspace, untrusted)`.
+
+  A third process used the same launch plan with `approval_policy = "never"`
+  in its user config. Its status still reported `Custom (workspace, untrusted)`
+  and the file still contained `never`. The fixture checked each running
+  child's arguments and read its session ID and permissions from the same
+  pseudo-terminal. All three reported zero token usage. This verifies
+  approval-policy precedence for ordinary 0.143.0
+  launches on this platform (27-R7).
+  [Codex 0.143.0](https://github.com/openai/codex/releases/tag/rust-v0.143.0)
+
 - [ADR 0043](0043-host-installs.md#versions-and-sessions-that-are-running)
   says Tauminus does not push a package from this computer over SFTP. The
   helper is the one exception. It is Tauminus's own binary, built and signed
