@@ -462,17 +462,21 @@ pub fn shown(target: &SyncTarget) -> String {
                 s3.endpoint.trim_end_matches('/')
             )
         }
-        SyncTarget::Git(url) => {
-            let Some((scheme, rest)) = url.split_once("://") else {
-                // `user@host:path`: ssh, with no password in it.
-                return url.as_str().to_owned();
-            };
-            let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            format!("{scheme}://{host}{path}")
-        }
+        SyncTarget::Git(url) => shown_git_url(url),
     }
+}
+
+/// The public Git address used by sync status and transport diagnostics.
+#[must_use]
+pub fn shown_git_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        // `user@host:path`: ssh, with no password in it.
+        return url.to_owned();
+    };
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    format!("{scheme}://{host}{path}")
 }
 
 #[cfg(test)]

@@ -244,7 +244,9 @@ impl Syncer {
 mod schedule;
 mod service;
 pub use schedule::{EVERY, SETTLE};
-pub use service::{Report, Setup, Status, Summary, SyncService, SyncServiceError, Through, shown};
+pub use service::{
+    Report, Setup, Status, Summary, SyncService, SyncServiceError, Through, shown, shown_git_url,
+};
 
 #[cfg(test)]
 mod tests;
