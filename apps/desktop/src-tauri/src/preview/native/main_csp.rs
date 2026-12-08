@@ -7,7 +7,7 @@ use super::{
 use std::time::{Duration, Instant};
 
 /// Read the result on the GUI thread while the webview processes events.
-fn wait_for_value(app: &mut App<Wry>, expression: &str) -> Value {
+pub(super) fn wait_for_value(app: &mut App<Wry>, expression: &str) -> Value {
     let main = app.get_webview("main").unwrap();
     let (send, replies) = channel();
     let deadline = Instant::now() + Duration::from_secs(30);
