@@ -1,9 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from bench_session_load import check, cpu_percent
+from bench_session_load import check, cpu_percent, main
 
 
 class LoadBudgetTest(unittest.TestCase):
@@ -29,6 +35,42 @@ class LoadBudgetTest(unittest.TestCase):
                 self.assertEqual(len(check({**self.report, key: limit})), 1)
         with self.assertRaises(ValueError):
             check({**self.report, "status_ms": [1] * 39})
+
+    def test_timeout_keeps_the_completed_one_tab_sample(self):
+        baseline = {"idle_seconds": 60.2, "backend_idle_peak_rss_kib": 180_000}
+
+        process = SimpleNamespace(pid=12)
+        user = SimpleNamespace(pw_name="tester")
+        pwd = SimpleNamespace(getpwuid=lambda uid: user)
+
+        def reach_phase(path, proc, seconds):
+            if path.name == "sshd.pid":
+                path.write_text(str(proc.pid))
+            elif path.name == "idle":
+                self.assertTrue((path.parent / "baseline-sampled").exists())
+                (path.parent / "native.json").write_text(json.dumps({"error": "fixture stopped"}))
+                raise RuntimeError("idle missing")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with (
+                patch("sys.argv", ["bench", "desktop", tmp]),
+                patch.dict("sys.modules", {"pwd": pwd}),
+                patch("os.getuid", return_value=1000, create=True),
+                patch("bench_session_load.sshd_fixture", return_value=(home / "config", home)),
+                patch("bench_session_load.running", side_effect=lambda *a, **kw: nullcontext(process)),
+                patch("bench_session_load.wait_for", side_effect=reach_phase),
+                patch("bench_session_load.idle_window", return_value=baseline) as sample,
+                patch("builtins.print"),
+            ):
+                self.assertEqual(main(), 1)
+                sample.assert_called_once_with(process.pid)
+            report = json.loads((home / "session-load.json").read_text())
+
+        self.assertEqual(report["one_tab_baseline"], baseline)
+        self.assertEqual(report["failed"], ["idle missing"])
+        self.assertEqual(report["native"], {"error": "fixture stopped"})
+        self.assertNotIn("backend_idle_peak_rss_kib", report)
 
     def test_one_core_and_pid_reuse(self):
         self.assertEqual(cpu_percent({(1, 8): (5, 1)}, {(1, 8): (65, 1)}, 60, 100), 1)

@@ -134,7 +134,7 @@ def idle_window(pid):
             "backend_end_rss_kib": parts}
 
 
-def measure(binary, out, scratch):
+def measure(binary, out, scratch, report):
     import pwd  # Linux runner; the budget checks also run on Windows.
 
     user = pwd.getpwuid(os.getuid()).pw_name
@@ -151,10 +151,10 @@ def measure(binary, out, scratch):
             raise RuntimeError("wrong fixture sshd pid")
         with running([binary], out / "session-load.log", env=env, cwd=home) as app:
             wait_for(scratch / "baseline", app, 120)
-            baseline = idle_window(app.pid)
+            report["one_tab_baseline"] = idle_window(app.pid)
             (scratch / "baseline-sampled").touch()
             wait_for(scratch / "idle", app, 300)
-            loaded = idle_window(app.pid)
+            report.update(idle_window(app.pid))
             (scratch / "idle-sampled").touch()
             app.wait(timeout=120)
     native = json.loads((scratch / "native.json").read_text())
@@ -162,7 +162,7 @@ def measure(binary, out, scratch):
         raise RuntimeError(native["error"])
     if app.returncode != 0:
         raise RuntimeError(f"desktop exited {app.returncode}")
-    return {**native, "one_tab_baseline": baseline, **loaded}
+    report.update(native)
 
 
 def check(report):
@@ -191,12 +191,13 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tauminus-load-") as temp:
         scratch = Path(temp)
+        report = {}
         try:
-            report = measure(args.binary.resolve(), args.output.resolve(), scratch)
+            measure(args.binary.resolve(), args.output.resolve(), scratch, report)
             report["failed"] = check(report)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             details = scratch / "native.json"
-            report = {"failed": [str(error)]}
+            report["failed"] = [str(error)]
             if details.exists():
                 report["native"] = json.loads(details.read_text())
     text = json.dumps(report, indent=2, allow_nan=False)
