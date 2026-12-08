@@ -9,7 +9,7 @@ import type { MenuEntry } from "@/design/Menu.tsx";
 import { type Action, type Keymap, displayChord } from "@/features/keymap/keymap.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
-import { paneAgent } from "./AgentTabStatus.tsx";
+import { paneAgent } from "@/features/agents/pane-agent.ts";
 import { cancelAgentAction, cancelReason } from "@/features/agents/cancel-action.tsx";
 import { MAX_TAB_NAME_BYTES, type Tab } from "./workspace.ts";
 
@@ -23,7 +23,7 @@ const withHint = (hint: string | undefined) => (hint ? { hint } : {});
 export function tabCancelReason(
   shell: Workbench,
   tab: Tab,
-  agent = paneAgent(shell, tab.focused, true),
+  agent = paneAgent(shell, tab.focused, "last-known"),
 ) {
   return agent && !paneAgent(shell, tab.focused)
     ? "The agent's terminal is no longer attached"
@@ -36,7 +36,7 @@ export function tabActions(
   tab: Tab,
   maximized: boolean,
   onRename: () => void,
-  agent = paneAgent(shell, tab.focused, true),
+  agent = paneAgent(shell, tab.focused, "last-known"),
   unavailable = tabCancelReason(shell, tab, agent),
 ): MenuEntry[] {
   const currentAgent = () => {

@@ -562,7 +562,7 @@ function AgentRow({
       {row.stale && (
         <span className="shrink-0 text-[length:var(--tm-fs-sm)] text-muted">last known</span>
       )}
-      <AgentStatusIcon status={row} />
+      <AgentStatusIcon status={{ kind: "row", row }} />
     </button>
   );
   if (phone)

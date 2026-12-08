@@ -3,7 +3,7 @@
 
 import { useCallback, useId, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
-import { paneAgent } from "./AgentTabStatus.tsx";
+import { paneAgent } from "@/features/agents/pane-agent.ts";
 import type { PaneId } from "./layout.ts";
 
 export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: PaneId }) {
@@ -24,7 +24,7 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
     [shell, terminal],
   );
   const row = useSyncExternalStore(subscribe, () => {
-    const candidate = paneAgent(shell, paneId, true);
+    const candidate = paneAgent(shell, paneId, "last-known");
     if (!candidate || terminal?.spec.kind === "plain-agent") return candidate;
     // A PTY can show any window in its session. Only a bound control pane
     // identifies which process the launch settings belong to.
