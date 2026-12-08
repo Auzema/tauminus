@@ -8,7 +8,7 @@ import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import { probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
+import { note, probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
 import { toHex } from "./stats.ts";
 import "@/design/primitives.css";
 
@@ -173,18 +173,51 @@ it("does not count a timed-out input's late echo as the next probe", async () =>
     inputs.push(input);
     if (inputs.length >= 2) output(pane, inputs.length === 2 ? inputs[0]! : input);
   });
-  expect((await probe(pane)).rendered).toBe(false);
+  expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: false });
   const second = await probe(pane);
+  expect(second.ambiguous).toBe(false);
   expect(second.rendered).toBe(false);
   expect(second.firstOutputAt).not.toBeNull();
   expect(second.echoOutputAt).toBeNull();
   expect(second.echoParsedAt).toBeNull();
   const repeated = await probe(pane);
   expect(repeated.key).toBe(second.key);
+  expect(repeated.ambiguous).toBe(true);
   expect(repeated.rendered).toBe(false);
   expect(repeated.echoOutputAt).toBeNull();
-  expect((await probe(pane)).rendered).toBe(true);
+  expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: true });
 }, 10_000);
+
+it("starts the next probe only after the current progress note and its shell prompt", async () => {
+  const pane = await readyPane();
+  const markers: string[] = [];
+  const keys: string[] = [];
+  pane.terminal.onData((input) => {
+    const marker = / (note\d+)\r$/.exec(input)?.[1];
+    if (marker) markers.push(marker);
+    else if (input !== "\u007f") {
+      keys.push(input);
+      output(pane, input);
+    }
+  });
+  note(pane, "earlier progress");
+  note(pane, "current progress");
+  expect(new Set(markers).size).toBe(2);
+  const write = (s: string) => new Promise<void>((done) => pane.terminal.write(s, done));
+  await write(`\r\nflood-done ${markers[0]}\r\nready> `);
+  const timing = probe(pane);
+  await write(`X\r\nflood-done ${markers[1]}\r\n`);
+  await new Promise<void>((done) => setTimeout(done, 150));
+  expect(keys).toEqual([]);
+  expect(pane.benchmarkOutput).toBeUndefined();
+  const beforePrompt = performance.timeOrigin + performance.now();
+  await write("ready> ");
+  const sample = await timing;
+  expect(keys).toEqual([sample.key]);
+  expect(sample.rendered).toBe(true);
+  expect(sample.inputAt).toBeGreaterThanOrEqual(beforePrompt);
+  expect(sample.firstOutputAt).toBeGreaterThanOrEqual(sample.inputAt);
+});
 
 it("measures the session client's echo through the controller in benchmark builds", async () => {
   const host = document.createElement("div");

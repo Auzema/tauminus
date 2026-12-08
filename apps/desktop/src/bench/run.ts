@@ -46,6 +46,7 @@ interface ScenarioResult {
 
 interface ProbeTiming {
   key: string;
+  ambiguous: boolean;
   inputAt: number;
   firstOutputAt: number | null;
   echoOutputAt: number | null;
@@ -59,7 +60,7 @@ const epoch = () => performance.timeOrigin + performance.now();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The last `rows` lines of a pane, newest last. */
-function tail(controller: TerminalController, rows = 6): string {
+function tail(controller: Pick<TerminalController, "terminal">, rows = 6): string {
   const buffer = controller.terminal.buffer.active;
   const end = buffer.baseY + buffer.cursorY;
   const lines: string[] = [];
@@ -90,16 +91,29 @@ const previousProbes = new WeakMap<
   TerminalController["terminal"],
   { key: string; unconfirmed: number; x: number; y: number }
 >();
+const pendingNotes = new WeakMap<TerminalController["terminal"], string>();
+let noteNumber = 0;
 
 /**
  * Types one key and times it until the echo is parsed and painted, then
  * erases it with a backspace, which every shell takes; cmd.exe has no
  * Ctrl+U to clear a line.
  */
-export function probe(
+export async function probe(
   pane: Pick<TerminalController, "terminal" | "benchmarkOutput">,
 ): Promise<ProbeTiming> {
   const { terminal } = pane;
+  const marker = pendingNotes.get(terminal);
+  if (marker) {
+    // The marked note finishes before the shell prints its next prompt.
+    const ready = await waitFor(() => {
+      const lines = tail(pane, terminal.rows).split("\n");
+      return !!lines.at(-1)?.trim() && lines.slice(0, -1).includes(`flood-done ${marker}`);
+    }, 30_000);
+    if (!ready) throw new Error(`Quiet shell did not return to its prompt after ${marker}`);
+    pendingNotes.delete(terminal);
+    previousProbes.delete(terminal);
+  }
   if (pane.benchmarkOutput) throw new Error("A probe is already active on this pane");
   const previous = previousProbes.get(terminal);
   const ambiguous = previous?.unconfirmed === 2;
@@ -160,6 +174,7 @@ export function probe(
       terminal.input("\u007f");
       resolve({
         key,
+        ambiguous,
         inputAt: performance.timeOrigin + started,
         firstOutputAt,
         echoOutputAt: matchedEcho?.outputAt ?? null,
@@ -188,13 +203,15 @@ export function probe(
   });
 }
 
-function type(controller: TerminalController, line: string): void {
+function type(controller: Pick<TerminalController, "terminal">, line: string): void {
   controller.terminal.input(`${line}\r`);
 }
 
 /** Logs a milestone through the given pane's shell, for a run that gets stuck. */
-function note(controller: TerminalController, text: string): void {
-  type(controller, `xtask flood note ${toHex(`${new Date().toISOString()} ${text}`)}`);
+export function note(controller: Pick<TerminalController, "terminal">, text: string): void {
+  const marker = `note${++noteNumber}`;
+  pendingNotes.set(controller.terminal, marker);
+  type(controller, `xtask flood note ${toHex(`${new Date().toISOString()} ${text}`)} ${marker}`);
 }
 
 export async function scenario(

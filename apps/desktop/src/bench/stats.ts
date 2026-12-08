@@ -57,6 +57,11 @@ export function summarizeProbes<T extends { latencyMs: number }>(samples: readon
   return { latencyMs, p99Probe, lastProbe: samples.at(-1) };
 }
 
+/** Nearest-rank latency percentiles of the finite samples. */
+export function summarize(samples: readonly number[]): Summary {
+  return summarizeProbes(samples.map((latencyMs) => ({ latencyMs }))).latencyMs;
+}
+
 /** Lowercase hex of UTF-8 text: survives any shell without quoting. */
 export function toHex(text: string): string {
   return Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join(

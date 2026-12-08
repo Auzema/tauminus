@@ -352,6 +352,8 @@ The completion timestamp is when the benchmark observes the flood marker.
 
 Probes alternate two ASCII letters and erase each with a backspace. A
 delayed echo of one letter cannot satisfy a probe for the other. If both
-letters are outstanding, the probe repeats the latest one and counts a
-timeout. Seeing that repeat allows the next probe to use the other letter
-again because the quiet shell processes input in order.
+letters are outstanding, the probe repeats the latest one, records
+`ambiguous: true` and counts a timeout. Seeing that repeat allows the next
+probe to use the other letter again because the quiet shell processes input
+in order. After a log note, the next probe waits for the note's completion
+marker and the new shell prompt before it starts the input clock.

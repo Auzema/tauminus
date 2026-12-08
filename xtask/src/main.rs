@@ -117,9 +117,13 @@ fn rust(root: &Path) -> Result<()> {
 
 fn web(root: &Path) -> Result<()> {
     for script in ["format:check", "lint", "typecheck", "test"] {
-        pnpm(root, &[script])?;
+        run_command(pnpm(root).arg(script).env_remove("VITE_TAUMINUS_BENCH"))?;
     }
-    Ok(())
+    run_command(
+        pnpm(root)
+            .args(["--filter", "@tauminus/desktop", "test", "src/bench"])
+            .env("VITE_TAUMINUS_BENCH", "1"),
+    )
 }
 
 fn bindings(root: &Path) -> Result<()> {
@@ -371,8 +375,17 @@ fn cargo(root: &Path, args: &[&str]) -> Result<()> {
     run_command(Command::new(cargo).args(args).current_dir(root))
 }
 
-fn pnpm(root: &Path, args: &[&str]) -> Result<()> {
-    run_command(Command::new("pnpm").args(args).current_dir(root))
+fn pnpm(root: &Path) -> Command {
+    // Windows package managers can install pnpm as a .cmd shim.
+    let mut command = if cfg!(windows) {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/d", "/c", "pnpm"]);
+        cmd
+    } else {
+        Command::new("pnpm")
+    };
+    command.current_dir(root);
+    command
 }
 
 fn run_command(command: &mut Command) -> Result<()> {
