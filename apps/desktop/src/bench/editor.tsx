@@ -166,7 +166,15 @@ export async function editorBenchmark(
     let arrived = NaN;
     const store = new EditorStore();
     const root = createRoot(host);
-    let openMs, keys, typing, cat;
+    const results: {
+      openMs?: number;
+      keys?: ReturnType<typeof summarize>;
+      typing?: Awaited<ReturnType<typeof frameWindow>>;
+      cat?: Awaited<ReturnType<typeof frameWindow>>;
+      unifiedMs?: number;
+      splitMs?: number;
+      errors: string[];
+    } = { errors: [] };
     try {
       root.render(<EditorPane shell={shell} projectId={project} store={store} />);
       store.open({
@@ -189,15 +197,15 @@ export async function editorBenchmark(
       const shown = await painted(
         () => line()?.textContent === "line 1" && !!line()?.getClientRects().length,
       );
-      openMs = shown - arrived;
       const content = host.querySelector<HTMLElement>(".cm-content")!;
       const { EditorView } = await import("@codemirror/view");
       const view = EditorView.findFromDOM(content);
       if (!view || view.state.doc.lines !== 50_000)
         throw new Error("Incomplete benchmark document");
+      results.openMs = shown - arrived;
       view.focus();
       const latencies: number[] = [];
-      typing = await frameWindow(async () => {
+      results.typing = await frameWindow(async () => {
         let prefix = "";
         for (let i = 0; i < 100; i++) {
           // oxlint-disable-next-line no-await-in-loop -- vary input phase within the display interval
@@ -213,24 +221,33 @@ export async function editorBenchmark(
           latencies.push(end - start);
         }
       });
-      keys = summarize(latencies);
+      results.keys = summarize(latencies);
       let renders = 0;
       const listener = neighbour.terminal.onRender(() => {
         renders++;
       });
       try {
-        cat = await frameWindow(flood);
+        const cat = await frameWindow(flood);
         if (!renders)
           throw new Error("The 100 MiB transfer never rendered in the neighbouring pane");
+        results.cat = cat;
       } finally {
         listener.dispose();
       }
+    } catch (error) {
+      results.errors.push(String(error));
     } finally {
       root.unmount();
     }
-    const unifiedMs = await diffOpen(host, false);
-    const splitMs = await diffOpen(host, true);
-    return { openMs, keys, typing, cat, unifiedMs, splitMs };
+    for (const layout of ["unifiedMs", "splitMs"] as const) {
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- both layouts use the same work area.
+        results[layout] = await diffOpen(host, layout === "splitMs");
+      } catch (error) {
+        results.errors.push(`${layout}: ${String(error)}`);
+      }
+    }
+    return results;
   } finally {
     host.remove();
   }

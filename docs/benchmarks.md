@@ -56,6 +56,29 @@ terminal pane's rectangle. The other pane receives `xtask flood text 100 editor`
 through its local shell. Each platform
 writes its measurements and budget verdicts to `bench-out/editor.md`.
 
+### 8 December 2026 at `7d7bbf30`
+
+On Ubuntu 24.04, headless Chromium opened the 50,000-line document in
+86.9 ms and rendered 100 inputs with a p95 of 17.6 ms, above the 16 ms
+budget. The 5,000-line diff opened in 80.0 ms unified and 85.2 ms side by
+side. The neighbouring terminal sustained 60.0 fps with 0% dropped frames
+both while typing and during a 100 MiB transfer. This fixture wrote the
+transfer directly to xterm. [Chromium measurements](https://github.com/hofang42/tauminus/actions/runs/48052274606)
+
+The Ubuntu 22.04 native release build ran in WebKitGTK with the automatic
+renderer and sent the transfer through a local PTY. It opened 50,000 lines
+in 142 ms, rendered keys in 8 ms at p95, and opened the unified and split
+diffs in 162 and 277 ms. The neighbouring terminal measured 109.74 fps
+while typing and 61.94 fps during the transfer, with 0% dropped in both
+windows. All Linux editor runtime gates passed. Neither macOS job obtained
+a runner for this revision. [Linux measurements](https://github.com/hofang42/tauminus/actions/runs/48050246435/job/147421855379)
+
+The Windows WebView2 release build opened the file in 73.8 ms and the unified
+and split diffs in 65.2 and 151.8 ms. Key latency was 18.2 ms at p95 across
+100 inputs, above the 16 ms budget. The neighbouring terminal reached
+64.04 fps while typing and 64.00 fps during the local PTY flood, with 0%
+dropped in both windows. [Windows measurements](https://github.com/hofang42/tauminus/actions/runs/48050246435/job/147421855182)
+
 ### Release measurements on the hosted runners
 
 All four jobs at `b131262d` built the release application and published seven terminal scenarios plus editor measurements. Each job used the standard hosted runner selected by the Bench workflow. [Native matrix 47991569395](https://github.com/hofang42/tauminus/actions/runs/47991569395)
@@ -106,16 +129,19 @@ already loaded at startup and, for languages, by the editor.
 
 | First use | Uncached gzip bytes | Budget | Result |
 | --- | ---: | ---: | --- |
-| Editor | 109,673 | < 110,000 | Passed |
+| Editor | 109,844 | < 110,000 | Passed |
 | Markdown with its automatic preview, after editor startup | 97,817 | < 75,000 | Missed |
 | Largest other language (HTML) | 69,991 | < 75,000 | Passed |
 
+On 8 December 2026 the build at `7d7bbf30` left 156 B of editor headroom.
+Markdown exceeded its budget by 22,817 B. [Production bundle results](https://github.com/hofang42/tauminus/actions/runs/48053832248)
+
 Run `pnpm exec vitest run --project build src/features/editor/bundle.test.ts`
 from `apps/desktop` to reproduce the totals. Opening Find or selecting text
-loads the search extensions. The editor previously opened with 114,218 B.
-The Markdown preview loads automatically and accounts for 12,495 B. The full
-startup, editor and Markdown path used 962,826 B of JavaScript, counting each
-file once. [Production build and Chromium search tests](https://github.com/hofang42/tauminus/actions/runs/48041503447).
+loads the search extensions. In #528 this brought the editor from 114,218 B
+to 109,673 B. That build measured 12,495 B for the automatic preview and
+962,826 B for startup, editor and Markdown combined, counting each file
+once. [Production build and Chromium search tests](https://github.com/hofang42/tauminus/actions/runs/48041503447)
 
 The default suite enforces the editor and the eleven passing language budgets.
 It reports the remaining Markdown miss tracked in #224. The Bench workflow
