@@ -13,7 +13,7 @@ use tauri::{App, Manager as _};
 
 use super::{Scratch, app_with_builder, call};
 
-fn app_with_events(name: &str) -> (App<MockRuntime>, Scratch, Receiver<(u32, Value)>) {
+pub(super) fn app_with_events(name: &str) -> (App<MockRuntime>, Scratch, Receiver<(u32, Value)>) {
     let (send, receive) = channel();
     let builder = mock_builder().channel_interceptor(move |_, CallbackFn(id), _, body| {
         if let InvokeResponseBody::Json(text) = body {
@@ -26,7 +26,7 @@ fn app_with_events(name: &str) -> (App<MockRuntime>, Scratch, Receiver<(u32, Val
 }
 
 /// Wait for the matching event on each distinct renderer callback.
-fn expect_delivery(
+pub(super) fn expect_delivery(
     events: &Receiver<(u32, Value)>,
     expected: impl IntoIterator<Item = u32>,
     matches: impl Fn(&Value) -> bool,

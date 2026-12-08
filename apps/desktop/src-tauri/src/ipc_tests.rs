@@ -117,7 +117,7 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
 
     const MASTER: &str = "fixture-228-sync-master";
     const TOKEN: &str = "fixture-228-saved-git-token";
-    let (app, dir) = app("sync-status-token");
+    let (app, dir, events) = status_subscriptions::app_with_events("sync-status-token");
     app.manage(SecretFlowCanaries(vec![MASTER, TOKEN]));
     call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let mut prefs = call(&app, "sync_status", json!({})).unwrap()["preferences"].clone();
@@ -171,6 +171,22 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
         assert!(message.contains("git init"));
         assert!(message.contains(shown));
     }
+
+    call(&app, "sync_listen", json!({"onStatus": "__CHANNEL__:27"})).unwrap();
+    // A local edit makes even a manually scheduled sync publish its pending status.
+    call(
+        &app,
+        "snippet_save",
+        json!({"snippet": {"name": "pending edit", "body": "echo pending"}}),
+    )
+    .unwrap();
+    let canaries = app.state::<SecretFlowCanaries>();
+    status_subscriptions::expect_delivery(&events, [27], |event| {
+        canaries.check("sync_listen", &serde_json::to_vec(event).unwrap());
+        event["pending"] == true
+            && event["setup"] == status["setup"]
+            && event["last"]["error"] == after["last"]["error"]
+    });
 }
 
 #[test]
