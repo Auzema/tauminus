@@ -16,6 +16,12 @@ SPDX-FileCopyrightText = ["2018+ MarkedJS", "2011-2018 Christopher Jeffrey", "20
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
+path = ["patches/@xterm__addon-webgl@0.19.0.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2018 The xterm.js authors", "2026 Tauminus contributors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = ["vendor/portable-pty/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2018 Wez Furlong", "2026 Tauminus contributors"]

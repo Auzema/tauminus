@@ -167,6 +167,7 @@ patchedDependencies:
   '@codemirror/lang-html@6.4.12': 355fceaff86bb0472c235c9417d7a3037d7e0d0dc58c21f8f7f52aa831074add
   '@codemirror/lang-javascript@6.2.5': cda24c22b22f8c66d0fc05e573ee21ae13c682f0fd46396e46057505992b4230
   '@codemirror/lang-markdown@6.5.3': 843ed43679a4519211f35a5b35f3c8ebf763a30ff0b6f03890dae7c5439bfec2
+  '@xterm/addon-webgl@0.19.0': f3fef18c2e102fce811fb5b669e9d29badbb73a908f691017d20ddae210d47e4
   marked@17.0.4: 517655fbe41bd9bd0b9ca26dc23c441256343cfe53852a58c5d1b67c23b5032d
 
 importers:
@@ -262,7 +263,7 @@ importers:
         version: 0.12.0
       '@xterm/addon-webgl':
         specifier: 0.19.0
-        version: 0.19.0
+        version: 0.19.0(patch_hash=f3fef18c2e102fce811fb5b669e9d29badbb73a908f691017d20ddae210d47e4)
       '@xterm/headless':
         specifier: 6.0.0
         version: 6.0.0
@@ -3103,7 +3104,7 @@ snapshots:
 
   '@xterm/addon-web-links@0.12.0': {}
 
-  '@xterm/addon-webgl@0.19.0': {}
+  '@xterm/addon-webgl@0.19.0(patch_hash=f3fef18c2e102fce811fb5b669e9d29badbb73a908f691017d20ddae210d47e4)': {}
 
   '@xterm/headless@6.0.0': {}
 

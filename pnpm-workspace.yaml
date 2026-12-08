@@ -49,4 +49,6 @@ patchedDependencies:
   '@codemirror/lang-css@6.3.1': patches/@codemirror__lang-css@6.3.1.patch
   '@codemirror/lang-javascript@6.2.5': patches/@codemirror__lang-javascript@6.2.5.patch
   '@codemirror/lang-markdown@6.5.3': patches/@codemirror__lang-markdown@6.5.3.patch
+  # Dispose the cursor timer and carry focus into the DOM renderer when WebGL retires.
+  '@xterm/addon-webgl@0.19.0': patches/@xterm__addon-webgl@0.19.0.patch
   marked@17.0.4: patches/marked@17.0.4.patch
