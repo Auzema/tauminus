@@ -26,6 +26,20 @@
 //!     -- --ignored --exact --test-threads=1
 //! ```
 //!
+//! To check that Allow in the packaged phone layout reaches the native guard
+//! broker, run these commands from the workspace root on Linux with D-Bus,
+//! WebKitGTK and Xvfb. The list check must find the exact ignored test before
+//! the shell starts it. Cargo can otherwise report success with zero matches.
+//!
+//! ```sh
+//! pnpm --dir apps/desktop exec vite build &&
+//! phone=preview::native::phone_guard::phone_allow_reaches_the_native_guard_broker &&
+//! cargo test --locked -p tauminus-desktop --lib --features tauri/custom-protocol \
+//!     "$phone" -- --ignored --exact --list | grep -Fx "$phone: test" &&
+//! dbus-run-session -- cargo test --locked -p tauminus-desktop --lib \
+//!     --features tauri/custom-protocol "$phone" -- --ignored --exact --test-threads=1
+//! ```
+//!
 //! The fixture page runs its checks inside the preview and posts the result
 //! to the fixture server, which hands it to the test. The test builds the
 //! view with [`TauriPreviewHost`], the code the app ships, on the real

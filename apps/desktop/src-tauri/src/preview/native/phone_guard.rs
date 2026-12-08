@@ -183,6 +183,10 @@ impl Peer {
 
 #[test]
 #[ignore = "needs packaged assets, WebKitGTK and Xvfb"]
+#[expect(
+    clippy::print_stderr,
+    reason = "show which step the WebKitGTK child reached when the parent times out"
+)]
 fn phone_allow_reaches_the_native_guard_broker() {
     on_private_display(
         "preview::native::phone_guard::phone_allow_reaches_the_native_guard_broker",
