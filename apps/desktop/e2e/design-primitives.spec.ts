@@ -470,6 +470,18 @@ for (const [name, viewport] of [
   });
 }
 
+async function tapPhoneDialogBack(dialog: Locator, name: string) {
+  await expect(dialog).toBeVisible();
+  await settled(dialog);
+  expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  const back = dialog.getByRole("button", { name, exact: true });
+  const box = await back.boundingBox();
+  expect(box?.width).toBeGreaterThanOrEqual(44);
+  expect(box?.height).toBeGreaterThanOrEqual(44);
+  await auditPhoneControls(dialog);
+  await back.tap();
+}
+
 test.describe("phone dialogs", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
@@ -482,56 +494,42 @@ test.describe("phone dialogs", () => {
   test("Add host, Settings and Host tools fill the phone screen with a reachable Back action", async ({
     page,
   }) => {
-    const check = async (title: string, pageBack = false) => {
-      const dialog = dialogs(page).named(title);
-      await expect(dialog).toBeVisible();
-      await settled(dialog);
-      expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
-      const back = dialog.getByRole("button", {
-        name: title === "Add host" ? "Back to Hosts" : "Back",
-        exact: true,
-      });
-      const box = await back.boundingBox();
-      expect(box?.width).toBeGreaterThanOrEqual(44);
-      expect(box?.height).toBeGreaterThanOrEqual(44);
-      await auditPhoneControls(dialog);
-      if (title === "Settings") {
-        await dialog
-          .getByRole("navigation", { name: "Settings groups" })
-          .getByRole("button", { name: "Appearance" })
-          .click();
-        await auditPhoneControls(dialog);
-        await back.click();
-      }
-      if (pageBack) {
-        await back.click();
-        const sections = dialog.getByRole("navigation", { name: "Host tools sections" });
-        await expect(sections.getByRole("button")).toHaveText(hostSections);
-      }
-      if (pageBack) await auditPhoneControls(dialog);
-      await back.click();
-      await expect(dialog).toHaveCount(0);
-    };
     const views = page.getByRole("navigation", { name: "Workspace views" });
     await expect(views.getByRole("button", { name: "Terminal" })).toHaveAttribute(
       "aria-current",
       "page",
     );
     await palette(page).run("Add host");
-    await check("Add host");
+    const addHost = dialogs(page).named("Add host");
+    await tapPhoneDialogBack(addHost, "Back to Hosts");
+    await expect(addHost).toHaveCount(0);
     await expect(views.getByRole("button", { name: "Hosts" })).toHaveAttribute(
       "aria-current",
       "page",
     );
     await expect(page.getByRole("main", { name: "Hosts" })).toBeVisible();
-    await views.getByRole("button", { name: "More", exact: true }).click();
-    await page
-      .getByRole("main", { name: "More", exact: true })
-      .getByRole("button", { name: "Settings", exact: true })
-      .click();
-    await check("Settings");
+    await views.getByRole("button", { name: "More", exact: true }).tap();
+    const more = page.getByRole("main", { name: "More", exact: true });
+    await more.getByRole("button", { name: "Settings", exact: true }).tap();
+    const settings = dialogs(page).named("Settings");
+    const groups = settings.getByRole("navigation", { name: "Settings groups" });
+    await groups.getByRole("button", { name: "Appearance", exact: true }).tap();
+    await expect(settings.getByRole("heading", { name: "Appearance", exact: true })).toBeVisible();
+    await tapPhoneDialogBack(settings, "Back");
+    await expect(groups).toBeVisible();
+    await tapPhoneDialogBack(settings, "Back to More");
+    await expect(settings).toHaveCount(0);
+    await expect(more).toBeVisible();
+
     await palette(page).run("Port forwarding");
-    await check("Host tools", true);
+    const tools = dialogs(page).named("Host tools");
+    await expect(tools.getByRole("region", { name: "Tunnels", exact: true })).toBeVisible();
+    await tapPhoneDialogBack(tools, "Back");
+    const sections = tools.getByRole("navigation", { name: "Host tools sections" });
+    await expect(sections.getByRole("button")).toHaveText(hostSections);
+    await tapPhoneDialogBack(tools, "Back to More");
+    await expect(tools).toHaveCount(0);
+    await expect(more).toBeVisible();
   });
   for (const section of hostSections) {
     test(`audits the phone controls in ${section}`, async ({ page }) => {
