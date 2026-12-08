@@ -114,13 +114,23 @@ function DocumentView({
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLElement>(null);
   const comparison = useRef<HTMLElement>(null);
-  const [caret, setCaret] = useState({ line: 1, column: 1 });
+  const caret = useRef<HTMLSpanElement>(null);
   const ready = doc.body.kind === "text";
   const { projectId, path, comparing, compareRound } = doc;
   useEffect(() => {
     const parent = body.current;
-    if (!ready || !parent) return undefined;
-    return store.attach(projectId, parent, setCaret, preview.current ?? undefined, phoneFiles);
+    const position = caret.current;
+    if (!ready || !parent || !position) return undefined;
+    return store.attach(
+      projectId,
+      parent,
+      ({ line, column }) => {
+        const label = `Ln ${line}, Col ${column}`;
+        if (position.textContent !== label) position.textContent = label;
+      },
+      preview.current ?? undefined,
+      phoneFiles,
+    );
   }, [store, projectId, ready, phoneFiles]);
   useEffect(() => {
     const parent = comparison.current;
@@ -391,9 +401,7 @@ function DocumentView({
       {text && (
         <footer className="tm-editor-status" aria-label="Editor status">
           <span>{doc.language.label}</span>
-          <span>
-            Ln {caret.line}, Col {caret.column}
-          </span>
+          <span ref={caret} />
           <span>{indentLabel(text.indent)}</span>
           {text.encoding !== undefined && (
             <span>{text.bom ? `${text.encoding} with BOM` : text.encoding}</span>

@@ -53,6 +53,21 @@ it("opens a file over the work area with its language and facts in the status ba
   await expect.element(status).toMatchTextContent("Ln 3, Col 7");
 });
 
+it("updates the cursor position without recomputing document actions on each input", async () => {
+  const f = await fixture();
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("notes.txt"));
+  const view = await viewOf("notes.txt");
+  view.focus();
+  await userEvent.keyboard("x");
+  await expect.element(page.getByText("Unsaved", { exact: true })).toBeVisible();
+  const actions = vi.spyOn(f.store, "metadataActions");
+  await userEvent.keyboard("abc");
+  expect(view.state.doc.line(1).text).toBe("xabclist (");
+  await expect.element(page.getByLabelText("Editor status")).toMatchTextContent("Ln 1, Col 5");
+  expect(actions).not.toHaveBeenCalled();
+});
+
 it("never holds the text in a store snapshot or in React state", async () => {
   const f = await fixture();
   const view = await render(<Mounted f={f} />);
