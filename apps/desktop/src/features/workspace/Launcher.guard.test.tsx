@@ -159,15 +159,21 @@ it("explains each guarded refusal after helper installation and permits ordinary
   });
 });
 
-it("omits configured custom commands on guarded hosts and offers them on an ordinary host", async () => {
-  for (const prepare of [() => {}, install]) {
+it.each([
+  ["missing", undefined],
+  ["installed", install],
+] as const)(
+  "omits the configured custom command on a guarded host with a %s helper",
+  async (_state, prepare) => {
     const { view } = await launcherOn(prepare, ["prod"], "/tools/test agent");
     await expect.element(codex(view)).toBeInTheDocument();
     expect(
       view.getByRole("menuitem", { name: "Custom command", exact: true }).elements(),
     ).toHaveLength(0);
-    await view.unmount();
-  }
+  },
+);
+
+it("offers the configured custom command on an ordinary host", async () => {
   const { view } = await launcherOn(() => {}, [], "/tools/test agent");
   await expect
     .element(view.getByRole("menuitem", { name: "Custom command", exact: true }))

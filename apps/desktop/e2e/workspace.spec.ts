@@ -467,9 +467,8 @@ test("takes text from IBus on WebKitGTK, which never starts a composition", asyn
   // What WebKitGTK sends for ibus-unikey typing "tieesng Vieejt", all
   // inside the keydown: keydown 229, beforeinput and input of type
   // insertFromComposition, compositionend. No compositionstart.
-  for (const word of ["tiếng ", "Việt"]) {
-    // oxlint-disable-next-line no-await-in-loop -- one commit after the other, as typed
-    await page.evaluate((text) => {
+  const commit = (word: string) =>
+    page.evaluate((text) => {
       const textarea = document.querySelector<HTMLTextAreaElement>(
         'section[data-focused="true"] textarea',
       );
@@ -488,9 +487,14 @@ test("takes text from IBus on WebKitGTK, which never starts a composition", asyn
       textarea.dispatchEvent(composed("input"));
       textarea.dispatchEvent(new CompositionEvent("compositionend", { data: text, bubbles: true }));
     }, word);
-  }
-  await page.keyboard.press("Enter");
   const rows = screenOf(focusedPane(page)).locator("> div");
+  const prompt = rows.first();
+  await expect(prompt).toContainText("echo");
+  await commit("tiếng ");
+  await expect(prompt).toContainText("echo tiếng");
+  await commit("Việt");
+  await expect(prompt).toContainText("echo tiếng Việt");
+  await page.keyboard.press("Enter");
   await expect(rows.nth(1)).toHaveText(/^tiếng Việt\s*$/);
 });
 
