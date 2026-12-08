@@ -3,7 +3,7 @@
 
 import "@/app/styles.css";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -401,6 +401,28 @@ describe("ProjectDialog", () => {
     await expect.element(folders("/home/me/code/app")).toBeVisible();
     await expect.element(option("This folder")).toHaveFocus();
     await expect.element(pathField()).toHaveValue("/home/me/code/app");
+  });
+
+  it("keeps the next keyboard choice when a frame lands after going up a folder", async () => {
+    const { app } = await setup();
+    await open(app, { kind: "add", host: null });
+    await option("code").dblClick();
+    await expect.element(folders("/home/me/code")).toBeVisible();
+    await expect.element(option("This folder")).toHaveFocus();
+
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      await userEvent.keyboard("{Backspace}");
+      await expect.element(folders("/home/me")).toBeVisible();
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(option("code")).toHaveFocus();
+      vi.advanceTimersToNextFrame();
+      expect(document.activeElement).toBe(option("code").element());
+      await userEvent.keyboard(" ");
+      await expect.element(pathField()).toHaveValue("/home/me/code");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("names the project that uses the opened folder on its This folder row", async () => {
