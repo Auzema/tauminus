@@ -762,6 +762,17 @@ struct Book {
 }
 
 impl Book {
+    fn cancellable_record(&mut self, key: &SessionKey) -> Result<&mut Record, AgentError> {
+        let record = self.records.get_mut(key).ok_or(AgentError::NotFound)?;
+        if !record.state.can_cancel() {
+            return Err(AgentRuntimeError::Unavailable(
+                "the agent must have a current, active task to cancel".into(),
+            )
+            .into());
+        }
+        Ok(record)
+    }
+
     /// Keeps `item` for the launch `agent` of `host`, which has no record yet.
     /// Expired launches go first. At [`HELD_LAUNCHES`] the one held longest
     /// goes, and at [`HELD_LINES`] the oldest item of the launch goes, each
@@ -2717,11 +2728,10 @@ impl AgentSessions {
         if key.kind() == tauminus_domain::RuntimeKind::Plain {
             return self.cancel_plain(key).await;
         }
-        let (cli, mut pane, launch) = {
+        let (mut pane, launch) = {
             let mut book = self.book();
-            let record = book.records.get_mut(key).ok_or(AgentError::NotFound)?;
-            record.report_after_cancel = true;
-            (record.cli, record.pane, record.agent.clone())
+            let record = book.cancellable_record(key)?;
+            (record.pane, record.agent.clone())
         };
         // A start that could not say which pane is the agent's left it
         // unknown. The host is asked now, after the key is verified, for the
@@ -2738,6 +2748,16 @@ impl AgentSessions {
         {
             pane = Some(found);
         }
+        // The lookup can outlive the task or the launch that requested it.
+        let cli = {
+            let mut book = self.book();
+            let record = book.cancellable_record(key)?;
+            if record.agent != launch {
+                return Err(AgentRuntimeError::Unavailable("the agent session changed".into()).into());
+            }
+            record.report_after_cancel = true;
+            record.cli
+        };
         Ok(self.runtime.cancel(key, cli, pane, launch.as_ref()).await?)
     }
 
@@ -2766,18 +2786,10 @@ impl AgentSessions {
         let (report, written) = tokio::sync::oneshot::channel();
         let check: crate::ports::BeginWrite = Box::new(move |write| {
             let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(record) = book.records.get_mut(&key) else {
+            let Ok(record) = book.cancellable_record(&key) else {
                 return false;
             };
-            if record.attached != Some(id)
-                || record.state.is_stale()
-                || matches!(
-                    record.state.activity(),
-                    tauminus_domain::agent_status::Activity::Idle
-                        | tauminus_domain::agent_status::Activity::Unknown
-                )
-                || admitted.elapsed() > HANDOFF
-            {
+            if record.attached != Some(id) || admitted.elapsed() > HANDOFF {
                 return false;
             }
             if write() == std::task::Poll::Ready(true) {

@@ -15,7 +15,14 @@ import type { Tab } from "@/features/workspace/workspace.ts";
 import { useTabActivity, TAB_ACTIVITY_LABEL } from "@/features/workspace/tab-activity.ts";
 import { reportedInputLabel } from "./agents-store.ts";
 import { labelsOf, useOpenRow } from "./AgentsRegion.tsx";
-import { cliName, inputRows, questionTime, statusLabel, type ListedAgent } from "./agents-list.ts";
+import {
+  cliName,
+  inputRows,
+  isInProgress,
+  questionTime,
+  statusLabel,
+  type ListedAgent,
+} from "./agents-list.ts";
 
 const noSubscribe = () => () => {};
 
@@ -110,9 +117,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
     shell.workspace.subscribe,
     shell.workspace.getSnapshot,
   );
-  const running = (snapshot?.rows ?? []).filter(
-    (row) => !row.cancelling && (row.activity === "working" || row.activity === "starting"),
-  );
+  const running = (snapshot?.rows ?? []).filter((row) => !row.cancelling && isInProgress(row));
   const describe = (row: ListedAgent) => {
     const listed = labels.session(row);
     const plain = shell.agentActivity.plainAgentPane(row.key);

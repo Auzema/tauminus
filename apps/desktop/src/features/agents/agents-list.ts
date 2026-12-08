@@ -35,6 +35,48 @@ export type ListedAgent = AgentRowView & { readonly cancelling?: true };
 type Status = Pick<ListedAgent, "activity" | "result" | "cancelling">;
 
 type Result = AgentRowView["result"];
+type ActivityRow = Pick<AgentRowView, "activity">;
+
+/** The group implied by activity alone, before results and the local pending cancel. */
+function activityGroup(activity: AgentRowView["activity"]): Exclude<AgentGroupId, "completed"> {
+  switch (activity) {
+    case "starting":
+    case "working":
+      return "progress";
+    case "needsInput":
+      return "attention";
+    case "idle":
+    case "unknown":
+      return activity;
+    default: {
+      const unreachable: never = activity;
+      return unreachable;
+    }
+  }
+}
+
+export function isInProgress(row: ActivityRow): boolean {
+  return activityGroup(row.activity) === "progress";
+}
+
+/** Matches AgentState::can_cancel while retaining the reason the UI displays. */
+export function cancelRefusal(
+  row: Pick<AgentRowView, "activity" | "stale">,
+): "unknown" | "idle" | "stale" | undefined {
+  switch (row.activity) {
+    case "starting":
+    case "working":
+    case "needsInput":
+      return row.stale ? "stale" : undefined;
+    case "idle":
+    case "unknown":
+      return row.activity;
+    default: {
+      const unreachable: never = row.activity;
+      return unreachable;
+    }
+  }
+}
 
 /** Every exact word a row's status icon can carry (9.2-R5). */
 export type StatusWord =
@@ -58,14 +100,11 @@ export type StatusWord =
  */
 export function groupOf(row: Status): AgentGroupId {
   if (row.cancelling) return "progress";
-  const { activity, result } = row;
-  if (activity === "needsInput" || result === "failed" || result === "interrupted") {
-    return "attention";
-  }
-  if (activity === "starting" || activity === "working") return "progress";
-  if (activity === "unknown") return "unknown";
-  if (result === "completed" || result === "cancelled") return "completed";
-  return "idle";
+  const { result } = row;
+  if (result === "failed" || result === "interrupted") return "attention";
+  const group = activityGroup(row.activity);
+  if (group === "idle" && (result === "completed" || result === "cancelled")) return "completed";
+  return group;
 }
 
 /** The exact word a row shows for its current activity (9.2-R5). */
@@ -102,7 +141,7 @@ export function statusWord(row: Status): StatusWord {
 export function statusLabel(row: ListedAgent): string {
   const word = statusWord(row);
   if (row.cancelling) return word;
-  const input = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+  const input = waitingForInput(row) ? inputKindText(row.inputKind) : null;
   const activity = input === null ? word : `${word}: ${input}`;
   return row.activity !== "idle" && row.result !== null
     ? `${activity}, last result ${IDLE_WORD[row.result]}`
@@ -175,8 +214,8 @@ export function groupRows(rows: readonly ListedAgent[]): AgentGroupRows[] {
 }
 
 /** Only sessions whose current status is Needs input enter the shared count and list. */
-function waitingForInput(row: ListedAgent): boolean {
-  return row.activity === "needsInput";
+export function waitingForInput(row: ActivityRow): boolean {
+  return activityGroup(row.activity) === "attention";
 }
 
 /** The host gave the text its own time; otherwise use the status transition. */
