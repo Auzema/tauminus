@@ -16,7 +16,11 @@ import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
+import type { WorkbenchOptions } from "@/app/window-state.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeFiles } from "@/ipc/fake-files.ts";
 import { FakeSessionMappings } from "@/ipc/fake-inventory.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -103,7 +107,7 @@ function listed(hostId: string, id: string, placement: Listed["placement"]): Lis
 }
 
 /** Host dev with the project ops; the fake host holds sessions build, logs and ops. */
-async function setup() {
+async function setup(clients: Partial<Pick<WorkbenchOptions, "agentSessions" | "files">> = {}) {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "dev", address: "dev.test", tags: [] });
   const [dev] = await hosts.list().then((list) => list.hosts);
@@ -125,6 +129,7 @@ async function setup() {
   const inventory = new ScriptedInventory();
   const app = new Workbench({
     sessions: fakeSessions,
+    ...clients,
     runtime: fakeRuntimeClient,
     projects,
     hosts,
@@ -195,6 +200,7 @@ const waitingRows = () => rowNames("tmux session").filter((l) => l.includes(", w
 const entry = (name: string) => page.getByRole("menuitem", { name });
 const item = (name: string | RegExp) => page.getByRole("treeitem", { name });
 const attach = (name: string) => page.getByRole("button", { name: `Attach tmux session ${name}` });
+const receivedWrites = () => window.tauminusSentToHost ?? [];
 const tabs = (app: Workbench) => app.workspace.getSnapshot().tabs;
 const herdrCommands = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("herdr"));
 const herdrAttach = (name: string) =>
@@ -204,6 +210,60 @@ const labels = () =>
     .getByRole("treeitem")
     .elements()
     .map((el) => el.getAttribute("aria-label"));
+
+it("displays Unicode session names, transfer paths and agent questions without writing to the terminal", async () => {
+  const agents = new FakeAgents();
+  const files = fakeFiles();
+  const { app, host, inventory } = await setup({ agentSessions: agents, files });
+  app.workspace.newTab(HOME_TERMINAL);
+  await show(app, host);
+  const tab = app.workspace.activeTab!;
+  const terminal = app.workspace.terminal(tab.focused)!;
+  await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
+  const before = [...receivedWrites()];
+
+  const sessionName = "Café & Thé — 早番";
+  inventory.sessions = [
+    { ...listed(host.id, "$1", { kind: "unassigned", reason: OUTSIDE }), name: sessionName },
+  ];
+  await app.inventory!.scan(host.id);
+  const row = item(`tmux session ${sessionName}, 1 window, waiting: ${OUTSIDE}`);
+  await expect.element(row.getByText(sessionName, { exact: true })).toBeVisible();
+
+  const question = "Choisir « Été & 秋 » ?";
+  agents.trackHooks(host.id);
+  const agent = await agents.start({
+    cli: "codex",
+    hostId: host.id,
+    projectId: null,
+    folder: null,
+    executable: null,
+    args: [],
+  });
+  agents.report(agent, { activity: "needsInput", inputKind: "question", question });
+  await page.getByRole("button", { name: "1 need input", exact: true }).click();
+  const attention = page.getByRole("dialog", { name: "Needs input" });
+  await expect.element(attention.getByTitle(question)).toBeVisible();
+  expect(attention.getByTitle(question).element().textContent).toContain(question);
+  await userEvent.keyboard("{Escape}");
+
+  const file = "résumé 研究 & notes.txt";
+  const source = `/home/ops/${file}`;
+  const sftp = await files.open(host.id, async () => {
+    throw new Error("unexpected SFTP prompt");
+  });
+  await files.change(sftp.id, { kind: "rename", from: "/home/ops/app.log", to: source });
+  await files.download(sftp.id, source, "/home/me", false);
+  await files.close(sftp.id);
+  app.hostActions.openTransferQueue();
+  const queue = page.getByRole("list", { name: "Transfers" });
+  await expect.element(queue.getByText(file, { exact: true })).toBeVisible();
+  await expect.element(queue.getByText(source, { exact: false })).toBeVisible();
+  expect(receivedWrites()).toEqual(before);
+
+  terminal.type("display check");
+  await expect.poll(() => receivedWrites().slice(before.length).join("")).toBe("display check");
+});
 
 describe("a session a project takes", () => {
   it("shows under its project as proposed and becomes a tab on Attach", async () => {
