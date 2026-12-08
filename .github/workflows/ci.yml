@@ -108,6 +108,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Clippy for the native session-load benchmark
+        if: runner.os == 'Linux'
+        run: cargo clippy -p tauminus-desktop --all-targets --features bench-session-load --locked -- -D warnings
+
       - name: Test
         run: cargo test --workspace --locked
 

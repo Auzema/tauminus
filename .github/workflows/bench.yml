@@ -23,8 +23,10 @@ on:
       - ci/bench*
       - ci/idle.sh
       - apps/desktop/src/bench/**
+      - apps/desktop/src-tauri/src/agents.rs
       - apps/desktop/src-tauri/src/agents/session_load.rs
       - crates/tauminus-pty/src/**
+      - crates/tauminus-app/src/agents.rs
       - crates/tauminus-app/src/session.rs
       - crates/tauminus-app/src/host_links.rs
       - crates/tauminus-agents/src/journal.rs
