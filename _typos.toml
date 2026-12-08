@@ -13,6 +13,8 @@ extend-ignore-re = [
     'rh,nd,color', ';;;BA\)', '\(\?:ba\)\?sh',
     # Invalid host and OpenSSH option used by validation and import tests.
     'ba stion', 'Bad configuration option: compresion',
+    # Literal less option and abbreviated Vim command in the guard fixtures.
+    'less -ooutput\b', '\bexecut "!true"',
 ]
 
 [default.extend-words]
@@ -26,3 +28,13 @@ passin = "passin"
 flate = "flate"
 # Proper names and protocol terms
 tauminus = "tauminus"
+
+[default.extend-identifiers]
+# Linux truncates the WebKit process name to 15 bytes in /proc/PID/stat.
+WebKitWebProces = "WebKitWebProces"
+
+[type.xterm-webgl-patch]
+extend-glob = ["@xterm__addon-webgl@0.19.0.patch"]
+# Skip only the unified diffs of the two generated JavaScript bundles.
+# The TypeScript source hunks in this patch are still checked.
+extend-ignore-re = ['(?m)^diff --git a/lib/addon-webgl\.m?js b/lib/addon-webgl\.m?js\r?\nindex [^\r\n]*\r?\n(?:[-+@ \\][^\r\n]*\r?\n)+']

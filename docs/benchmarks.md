@@ -133,7 +133,8 @@ Changing a visible span outside CodeMirror 100 times at the same cadence took
 18.2 ms p95 with the same post-frame check. A `MessageChannel` task posted from
 the first frame of each editor input measured 18.4 ms p95. These observations
 time JavaScript callbacks. The time at which the display presented the glyph
-remains unmeasured. [Native report and samples](https://github.com/hofang42/tauminus/actions/runs/48077726565/artifacts/16178567751)
+remains unmeasured. The `bench-windows-latest-auto` artifact contains the native
+report and samples. [Windows benchmark run](https://github.com/hofang42/tauminus/actions/runs/48077726565)
 
 ### Release measurements on the hosted runners
 
@@ -634,4 +635,5 @@ callback, which also carried the matching echo. That interval includes
 the trip through the PTY and scheduling the webview callback. The trace
 cannot separate those costs. The blank-page callbacks ran at about 60 Hz
 on both runners. Their power reports omit the physical refresh rate.
-[DOM trace](https://github.com/hofang42/tauminus/actions/runs/47991569395/artifacts/16138667020) · [Auto trace](https://github.com/hofang42/tauminus/actions/runs/47991569395/artifacts/16139130221)
+The traces are in the `bench-macos-latest-dom` and `bench-macos-latest-auto`
+artifacts. [Benchmark run](https://github.com/hofang42/tauminus/actions/runs/47991569395)
