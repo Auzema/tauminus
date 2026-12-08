@@ -21,6 +21,8 @@ use super::*;
 use crate::connection::ExecCapture;
 use crate::sftp::POSIX_RENAME;
 
+mod exclusive_copy;
+
 fn capture(stdout: &str) -> ExecCapture {
     ExecCapture {
         stdout: stdout.as_bytes().to_vec(),
@@ -2607,7 +2609,7 @@ async fn discard_preserves_exclusive_and_legacy_swap_receipts_without_a_safe_mov
     use sha2::{Digest as _, Sha256};
     use tauminus_app::ports::{HostCopy, TransferJob};
     let target = "/project/recovered";
-    let aside = "/project/recovered.tauminus-old-1234";
+    let aside = "/project/recovered.tauminus-old-0000000000001234";
     for (version, restored_before_reconnect, recovered) in [
         ("tauminus-swap 5", false, false),
         ("tauminus-exclusive-swap 6", false, false),
@@ -2716,6 +2718,9 @@ enum OpenHandle {
 
 #[derive(PartialEq, Eq)]
 enum PeerFailure {
+    CancelPublicWrite,
+    CopyPartial,
+    CopySecondDenied,
     LinkUnsupported,
     Write,
     Rename,
@@ -2760,6 +2765,7 @@ struct PeerExtensions {
 }
 
 struct Peer {
+    copy_calls: Arc<AtomicUsize>,
     files: HashMap<String, Node>,
     windows: bool,
     requests: Arc<std::sync::Mutex<Vec<&'static str>>>,
@@ -2787,6 +2793,8 @@ struct Peer {
     readdir_statuses: VecDeque<StatusCode>,
     failed_closes: Option<Arc<AtomicUsize>>,
     reads: Arc<AtomicUsize>,
+    read_limit: usize,
+    cancel_public_write: Option<tokio::sync::watch::Sender<()>>,
     read_opens: Arc<AtomicUsize>,
     creates: Arc<AtomicUsize>,
     writes: Arc<AtomicUsize>,
@@ -2797,6 +2805,7 @@ struct Peer {
 impl Peer {
     fn new(posix_rename: bool, fsync: bool) -> Self {
         Self {
+            copy_calls: Arc::default(),
             files: HashMap::from([
                 ("/project".into(), Node::new(0o040_755)),
                 ("/outside".into(), Node::new(0o100_644)),
@@ -2832,6 +2841,8 @@ impl Peer {
             readdir_statuses: VecDeque::new(),
             failed_closes: None,
             reads: Arc::default(),
+            read_limit: 3,
+            cancel_public_write: None,
             read_opens: Arc::default(),
             creates: Arc::default(),
             writes: Arc::default(),
@@ -3133,7 +3144,7 @@ impl Handler for Peer {
             return Err(StatusCode::Eof.into());
         }
         // Short successful replies exercise reading to the requested length or EOF.
-        let end = (start + (len as usize).min(3)).min(node.data.len());
+        let end = (start + (len as usize).min(self.read_limit)).min(node.data.len());
         Ok(Data {
             id,
             data: node.data[start..end].to_vec(),
@@ -3149,6 +3160,9 @@ impl Handler for Peer {
     ) -> Result<Status, Self::Error> {
         self.record("write");
         let path = self.file_handle(&handle, OpenFlags::WRITE)?.to_owned();
+        if path == exclusive_copy::TARGET && offset != self.existing(&path)?.data.len() as u64 {
+            return Err(StatusCode::Failure.into());
+        }
         if self.failure == Some(PeerFailure::FreeWriteRefused)
             && ["/project/first", "/project/second"].contains(&path.as_str())
         {
@@ -3196,6 +3210,11 @@ impl Handler for Peer {
         }
         node.data[start..end].copy_from_slice(&data);
         node.attrs.mtime = Some(11);
+        if path == exclusive_copy::TARGET
+            && let Some(stop) = self.cancel_public_write.take()
+        {
+            stop.send(()).unwrap();
+        }
         if partial_extension {
             self.extended_size.store(node.data.len(), Ordering::Relaxed);
             return Err(StatusCode::Failure.into());
@@ -3501,23 +3520,47 @@ impl Handler for Peer {
         data: Vec<u8>,
     ) -> Result<Packet, Self::Error> {
         self.record("extended");
+        if request == "copy-data" {
+            self.copy_calls.fetch_add(1, Ordering::Relaxed);
+        }
         let mut data = data.as_slice();
         match request.as_str() {
             "copy-data" if self.extensions.copy_data == Some(true) => {
                 let from = take_string(&mut data);
-                assert_eq!(&data[..16], &[0; 16]);
+                let at =
+                    usize::try_from(u64::from_be_bytes(data[..8].try_into().unwrap())).unwrap();
+                let count =
+                    usize::try_from(u64::from_be_bytes(data[8..16].try_into().unwrap())).unwrap();
                 data = &data[16..];
                 let to = take_string(&mut data);
-                assert_eq!(data, &[0; 8]);
-                data = &[];
-                let bytes = self
+                let offset =
+                    usize::try_from(u64::from_be_bytes(data[..8].try_into().unwrap())).unwrap();
+                data = &data[8..];
+                let src = &self
                     .existing(self.file_handle(&from, OpenFlags::READ)?)?
-                    .data
-                    .clone();
+                    .data;
+                let end = if count == 0 { src.len() } else { at + count };
+                let bytes = src.get(at..end).ok_or(StatusCode::Failure)?.to_vec();
                 let path = self.file_handle(&to, OpenFlags::WRITE)?.to_owned();
                 let destination = self.files.get_mut(&path).unwrap();
                 destination.payload_started = true;
-                destination.data = bytes;
+                if self.failure == Some(PeerFailure::CopySecondDenied) && at > 0 {
+                    return Err(StatusCode::PermissionDenied.into());
+                }
+                if self.failure == Some(PeerFailure::CopyPartial) {
+                    destination
+                        .data
+                        .extend_from_slice(&bytes[..bytes.len() / 2]);
+                    return Err(StatusCode::Failure.into());
+                }
+                let end = offset + bytes.len();
+                destination.data.resize(destination.data.len().max(end), 0);
+                destination.data[offset..end].copy_from_slice(&bytes);
+                if path == exclusive_copy::TARGET
+                    && let Some(stop) = self.cancel_public_write.take()
+                {
+                    stop.send(()).unwrap();
+                }
             }
             POSIX_RENAME if self.extensions.posix_rename => {
                 let from = take_string(&mut data);

@@ -29,6 +29,7 @@ use tokio::sync::watch;
 
 use super::{InFlight, Sftp, is_eof, server_error};
 
+mod exclusive_copy;
 mod relay;
 pub use relay::{RemoteSwapInfo, read_remote_swap_info};
 
@@ -1014,32 +1015,7 @@ async fn publish_free_copy(
         {
             return Err(SftpError::Changed);
         }
-        let chunk = sftp.read_len.min(sftp.write_len);
-        let mut offset = 0;
-        while offset < size {
-            if cancelled() {
-                return Err(SftpError::Cancelled);
-            }
-            let count = u32::try_from((size - offset).min(u64::from(chunk))).unwrap_or(chunk);
-            let data = sftp
-                .raw
-                .read(source, offset, count)
-                .await
-                .map_err(server_error)?
-                .data;
-            if data.is_empty() || data.len() > count as usize {
-                return Err(SftpError::Changed);
-            }
-            if cancelled() {
-                return Err(SftpError::Cancelled);
-            }
-            let bytes = data.len() as u64;
-            sftp.raw
-                .write(output.as_str(), offset, data)
-                .await
-                .map_err(server_error)?;
-            offset += bytes;
-        }
+        exclusive_copy::copy(sftp, source, &output, size, &cancelled).await?;
         let meta = FileAttributes {
             permissions,
             atime: attrs.atime.zip(attrs.mtime).map(|t| t.0),
@@ -1088,7 +1064,7 @@ async fn publish_free_copy(
 /// Retire the writable receipt before publication: a lost link reply may
 /// leave a public alias to the stage. Close any private reader before cleanup
 /// because some servers refuse to remove an open file.
-async fn publish_new(
+pub(super) async fn publish_new(
     sftp: &Sftp,
     part: &str,
     target: &str,
