@@ -49,3 +49,4 @@ how much one call can carry. Tests: `try_data_bytes_*` in the same file.
 The contributor table links nine moved or unreachable homepages to the credited
 accounts or their current sites. The Medusa adopter entry links to the original
 author's repository at its current address.
+The Security badge labels the contributor's role beside their profile link.
