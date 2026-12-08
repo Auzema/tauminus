@@ -43,6 +43,23 @@ fn start() -> AgentState {
     AgentState::discovered(HostTime(0))
 }
 
+#[test]
+fn activity_predicates_cover_each_state_and_freshness() {
+    for (activity, cancellable, working, waiting) in [
+        (Activity::Starting, true, false, false),
+        (Activity::Working, true, true, false),
+        (Activity::NeedsInput, true, false, true),
+        (Activity::Idle, false, false, false),
+        (Activity::Unknown, false, false, false),
+    ] {
+        let state = AgentState::new(activity, HostTime(0));
+        assert_eq!(activity.is_working(), working, "{activity:?}");
+        assert_eq!(activity.needs_input(), waiting, "{activity:?}");
+        assert_eq!(state.can_cancel(), cancellable, "{activity:?}");
+        assert!(!state.mark_stale().can_cancel(), "{activity:?}");
+    }
+}
+
 /// The attack on the hook source: a line numbered near `u64::MAX` is dropped
 /// and never stored, so the next real line is still the next number. The
 /// bounds are the last number and 1024 more, and a launch's first line is 1024

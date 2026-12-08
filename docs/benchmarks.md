@@ -29,6 +29,22 @@ pnpm exec vite build --mode e2e --config e2e/list-bench.config.ts
 pnpm exec playwright test --workers=1
 ```
 
+### Hosted Chromium measurements
+
+Three consecutive GitHub-hosted Ubuntu 24.04 jobs ran all five Playwright cases on 8 December
+2026. Each job used one Chromium worker and zero retries. The source was `c2c7ba78`; the
+verification commit `03ff53b6` changed the workflow’s push branch filter to run the same job
+on three separate branches of the fork.
+
+| Run | Host search p95 (ms) | Tree scroll dropped (%) | Palette p95 (ms) | Agents regroup p95 (ms) | Files open (ms) | Changes open (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [1](https://github.com/hofang42/tauminus/actions/runs/48031577056) | 8.80 | 0.00 | 5.90 | 4.60 | 26.00 | 9.90 |
+| [2](https://github.com/hofang42/tauminus/actions/runs/48032074897) | 11.00 | 0.00 | 7.30 | 5.50 | 28.90 | 12.50 |
+| [3](https://github.com/hofang42/tauminus/actions/runs/48032387472) | 12.00 | 0.00 | 6.80 | 5.70 | 28.40 | 12.40 |
+
+The tree dropped no frames in these samples. The slowest palette p95 was 7.30 ms against
+the 16 ms limit. These runs support keeping the existing budgets and zero retries.
+
 ## Editor and diff budgets
 
 The native Bench workflow opens 50,000 generated lines through the editor store,

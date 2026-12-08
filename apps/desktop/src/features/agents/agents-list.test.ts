@@ -9,12 +9,15 @@ import type { AgentRowView } from "@/ipc/agents.ts";
 import {
   AGENT_GROUPS,
   type AgentGroupId,
+  cancelRefusal,
   groupOf,
   groupRows,
   inputKindText,
+  isInProgress,
   needsInputCount,
   statusLabel,
   statusWord,
+  waitingForInput,
 } from "./agents-list.ts";
 
 const BASE_KEY = { hostId: null, instance: "tmux:1:0" };
@@ -81,6 +84,21 @@ const PAIRS: readonly [AgentRowView["activity"], AgentRowView["result"], AgentGr
   ["unknown", "interrupted", "attention"],
   ["unknown", "unconfirmed", "unknown"],
 ];
+
+it("classifies current and stale activities for cancellation and the attention panel", () => {
+  for (const [activity, progress, waiting, freshRefusal, staleRefusal] of [
+    ["starting", true, false, undefined, "stale"],
+    ["working", true, false, undefined, "stale"],
+    ["needsInput", false, true, undefined, "stale"],
+    ["idle", false, false, "idle", "idle"],
+    ["unknown", false, false, "unknown", "unknown"],
+  ] as const) {
+    expect(isInProgress({ activity })).toBe(progress);
+    expect(waitingForInput({ activity })).toBe(waiting);
+    expect(cancelRefusal({ activity, stale: false })).toBe(freshRefusal);
+    expect(cancelRefusal({ activity, stale: true })).toBe(staleRefusal);
+  }
+});
 
 describe("groupOf", () => {
   it("puts every activity and result pair in the first matching group", () => {
