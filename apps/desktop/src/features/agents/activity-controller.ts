@@ -12,6 +12,7 @@ import { rememberPaneConversation } from "@/app/agent-conversation.ts";
 import { agentKeyId, type AgentRowView } from "@/ipc/agents.ts";
 import type { WindowState } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
+import { waitingForInput } from "./agents-list.ts";
 
 /** Follows live agent sessions and marks the results shown in this window. */
 export class AgentActivityController {
@@ -288,8 +289,9 @@ export class AgentActivityController {
         if (row.stale) continue;
         const last = before.get(id);
         const asked =
-          row.activity === "needsInput" &&
-          (last?.activity !== "needsInput" ||
+          waitingForInput(row) &&
+          (!last ||
+            !waitingForInput(last) ||
             last.inputKind !== row.inputKind ||
             last.askedMs !== row.askedMs ||
             last.question !== row.question);

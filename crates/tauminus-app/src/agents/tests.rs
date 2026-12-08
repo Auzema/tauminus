@@ -100,7 +100,10 @@ impl AgentRuntime for FakeRuntime {
     ) -> BoxFuture<'a, Result<Option<LaunchPane>, AgentRuntimeError>> {
         self.located.lock().unwrap().push(key.clone());
         self.located_for.lock().unwrap().push(launch.cloned());
-        Box::pin(async { Ok(Some(launch_pane(77))) })
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            Ok(Some(launch_pane(77)))
+        })
     }
 
     fn reconcile_one<'a>(
@@ -2797,34 +2800,85 @@ async fn an_agent_whose_reference_is_not_known_at_launch_cannot_resume_until_one
 async fn cancel_goes_to_the_runtime_for_a_known_session_only() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     let key = world.agents.start(request(&web)).await.unwrap();
     world.agents.cancel(&key).await.unwrap();
     assert!(matches!(
         world.agents.cancel(&key_on(&web, 42)).await,
         Err(AgentError::NotFound)
     ));
-    // A session found without a launch of ours has no known agent.
+    // Even with a known CLI, a discovered session has no activity evidence yet.
     let found = key_on(&web, 50);
     world
         .agents
-        .discovered(found.clone(), None, None, None)
+        .discovered(
+            found.clone(),
+            Some(token(50)),
+            Some(AgentCli::ClaudeCode),
+            None,
+        )
         .unwrap();
-    world.agents.cancel(&found).await.unwrap();
+    assert!(matches!(
+        world.agents.cancel(&found).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
     assert!(world.runtime.located.lock().unwrap().is_empty());
-    assert_eq!(
-        *world.runtime.launches.lock().unwrap(),
-        [Some(token(1)), None],
-        "the launch key goes with each cancel"
-    );
+    assert_eq!(*world.runtime.launches.lock().unwrap(), [Some(token(1))]);
     assert_eq!(
         *world.runtime.cancels.lock().unwrap(),
-        [
-            (key, Some(AgentCli::ClaudeCode), Some(launch_pane(10))),
-            // A session found without a launch has no launch key, so no pane
-            // can be proven the agent's: none is asked for and none is sent to.
-            (found, None, None)
-        ]
+        [(key, Some(AgentCli::ClaudeCode), Some(launch_pane(10)))]
     );
+}
+
+#[tokio::test]
+async fn runtime_cancel_requires_a_current_active_task() {
+    let world = world();
+    let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
+    let key = world.agents.start(request(&web)).await.unwrap();
+    assert_eq!(
+        row(&world.agents, &key).state.activity(),
+        Activity::Starting
+    );
+    world.agents.cancel(&key).await.unwrap();
+    world.agents.journal(&web, hook(1, 1, HookReport::Working));
+    world.agents.cancel(&key).await.unwrap();
+    world
+        .agents
+        .journal(&web, hook(1, 2, HookReport::NeedsInput(None)));
+    world.agents.cancel(&key).await.unwrap();
+    world.agents.journal(&web, hook(1, 3, HookReport::Idle));
+    assert!(matches!(
+        world.agents.cancel(&key).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
+    world.agents.journal(&web, hook(1, 4, HookReport::Working));
+    world.agents.link_lost(&web);
+    assert!(matches!(
+        world.agents.cancel(&key).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
+    assert_eq!(world.runtime.cancels.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn runtime_cancel_rechecks_after_looking_up_the_pane() {
+    let world = world();
+    let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
+    world.runtime.no_pane.store(true, Ordering::Relaxed);
+    let key = world.agents.start(request(&web)).await.unwrap();
+    let (sent, ()) = tokio::join!(biased; world.agents.cancel(&key), async {
+        assert_eq!(world.runtime.located.lock().unwrap().as_slice(), std::slice::from_ref(&key));
+        world.agents.journal(&web, hook(1, 1, HookReport::Idle));
+    });
+    assert!(matches!(
+        sent,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
+    assert!(world.runtime.cancels.lock().unwrap().is_empty());
+    world.agents.journal(&web, hook(1, 2, HookReport::Working));
+    assert_eq!(row(&world.agents, &key).cancel_report, 0);
 }
 
 #[tokio::test]
@@ -2941,6 +2995,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
 async fn a_cancel_finds_the_pane_a_start_could_not_say_and_does_not_keep_it() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     world.runtime.no_pane.store(true, Ordering::Relaxed);
     let key = world.agents.start(request(&web)).await.unwrap();
     assert_eq!(world.runtime.located.lock().unwrap().len(), 0);
@@ -2972,6 +3027,7 @@ async fn a_cancel_finds_the_pane_a_start_could_not_say_and_does_not_keep_it() {
 async fn a_cancel_of_a_known_pane_asks_the_host_nothing() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     let key = world.agents.start(request(&web)).await.unwrap();
     world.agents.cancel(&key).await.unwrap();
     assert_eq!(*world.runtime.located.lock().unwrap(), []);

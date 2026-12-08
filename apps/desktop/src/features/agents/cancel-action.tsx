@@ -6,18 +6,19 @@ import { Power } from "@/design/icons.tsx";
 import type { MenuItem } from "@/design/Menu.tsx";
 import { linkIsUp } from "@/features/hosts/inventory-store.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
-import { statusWord, type ListedAgent } from "./agents-list.ts";
+import { cancelRefusal, statusWord, type ListedAgent } from "./agents-list.ts";
 
 export function cancelReason(shell: Workbench, row: ListedAgent | undefined): string | undefined {
-  if (!row || row.activity === "unknown") return "Agent status is unknown";
+  const refusal = row && cancelRefusal(row);
+  if (!row || refusal === "unknown") return "Agent status is unknown";
   if (row.cancelling) return "Waiting for confirmation from the agent";
-  if (row.activity === "idle") return `Nothing to cancel: ${statusWord(row)}`;
+  if (refusal === "idle") return `Nothing to cancel: ${statusWord(row)}`;
   if (row.cli === "custom" || row.cli === null) return "This agent has no known cancel key";
   if (row.key.runtimeId === "pty") {
     const pane = shell.agentActivity.plainAgentPane(row.key)?.pane;
     if (
       !row.attached ||
-      row.stale ||
+      refusal === "stale" ||
       pane === undefined ||
       shell.workspace.terminal(pane)?.getStatus().kind !== "running"
     )
@@ -25,7 +26,10 @@ export function cancelReason(shell: Workbench, row: ListedAgent | undefined): st
     return undefined;
   }
   const hostId = row.key.hostId;
-  if (row.stale || (hostId !== null && !linkIsUp(shell.getState().hostLinks.get(hostId)))) {
+  if (
+    refusal === "stale" ||
+    (hostId !== null && !linkIsUp(shell.getState().hostLinks.get(hostId)))
+  ) {
     const host =
       shell.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId)?.label ??
       hostId ??

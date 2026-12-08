@@ -99,6 +99,24 @@ pub enum Activity {
     Unknown,
 }
 
+impl Activity {
+    /// Whether the agent is processing a turn, after startup.
+    pub const fn is_working(self) -> bool {
+        match self {
+            Self::Working => true,
+            Self::Starting | Self::NeedsInput | Self::Idle | Self::Unknown => false,
+        }
+    }
+
+    /// Whether the agent is waiting for a response from the user.
+    pub const fn needs_input(self) -> bool {
+        match self {
+            Self::NeedsInput => true,
+            Self::Starting | Self::Working | Self::Idle | Self::Unknown => false,
+        }
+    }
+}
+
 /// How the last turn ended (spec 2.2). `Option::None` means not known, never
 /// success.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -394,7 +412,7 @@ impl View {
     /// Whether a turn is known to be in progress. A Needs input that weak
     /// evidence only suggested is not one (module rule 4).
     const fn in_turn(self) -> bool {
-        matches!(self.activity, Activity::Working | Activity::NeedsInput) && !self.suggested
+        !self.suggested && (self.activity.is_working() || self.activity.needs_input())
     }
 
     /// The view after `step`, and whether the step ended a turn.
@@ -412,7 +430,7 @@ impl View {
             Step::NeedsInput(kind) => {
                 // Within one Needs input episode, a report with no kind keeps
                 // the kind an earlier report gave; a new episode starts empty.
-                let kept = if self.activity == Activity::NeedsInput {
+                let kept = if self.activity.needs_input() {
                     self.kind
                 } else {
                     None
@@ -427,7 +445,7 @@ impl View {
             }
             // A suggestion keeps a Needs input as it is, and outside a turn
             // starts no turn.
-            Step::Suggest if self.activity == Activity::NeedsInput => (self, false),
+            Step::Suggest if self.activity.needs_input() => (self, false),
             Step::Suggest => {
                 let view = Self {
                     activity: Activity::NeedsInput,
@@ -549,7 +567,7 @@ impl AgentState {
         self.screen_danger.is_some()
             && self.live & Source::Hook.bit() == 0
             && self.ended.is_none()
-            && !matches!(self.view.activity, Activity::NeedsInput)
+            && !self.view.activity.needs_input()
     }
 
     /// A pending broker request is direct permission evidence. This copy is
@@ -571,6 +589,14 @@ impl AgentState {
             Activity::NeedsInput
         } else {
             self.view.activity
+        }
+    }
+
+    /// Whether a user-requested cancel key may target the current activity.
+    pub const fn can_cancel(&self) -> bool {
+        match self.activity() {
+            Activity::Starting | Activity::Working | Activity::NeedsInput => !self.is_stale(),
+            Activity::Idle | Activity::Unknown => false,
         }
     }
 
@@ -844,7 +870,7 @@ impl AgentState {
             return;
         }
         if let Step::NeedsInput(Some(kind)) = step
-            && self.view.activity == Activity::NeedsInput
+            && self.view.activity.needs_input()
             && self.view.kind.is_none()
         {
             if same_source {

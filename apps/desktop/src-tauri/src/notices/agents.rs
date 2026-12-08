@@ -171,16 +171,16 @@ impl Watcher {
             ListEvent::Change(AgentChange::Row(row)) => {
                 let current = Observation::from(row.as_ref());
                 let last = self.known.insert(row.key.clone(), current);
-                let input = current.activity == Activity::NeedsInput
+                let input = current.activity.needs_input()
                     && last.is_none_or(|l| {
-                        l.activity != Activity::NeedsInput
+                        !l.activity.needs_input()
                             || l.input != current.input
                             || l.asked != current.asked
                     });
                 let finished = last.map_or(current.serial != 0, |l| l.serial != current.serial);
                 let kind = if input {
                     Some(Notice::NeedsInput)
-                } else if finished && current.activity != Activity::Working {
+                } else if finished && !current.activity.is_working() {
                     match row.state.result() {
                         Some(TurnResult::Failed) if row.unseen => Some(Notice::Failed),
                         Some(TurnResult::Completed) if row.unseen => Some(Notice::Completed),
@@ -195,9 +195,7 @@ impl Watcher {
                     s.gate.seen(&row.key);
                     return;
                 }
-                if current.activity == Activity::Working
-                    && last.is_none_or(|l| l.activity != Activity::Working)
-                {
+                if current.activity.is_working() && last.is_none_or(|l| !l.activity.is_working()) {
                     s.gate.working(&row.key);
                 }
                 let Some(kind) = kind else {

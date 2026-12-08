@@ -47,6 +47,7 @@ import {
   type ListedAgent,
   statusLabel,
   statusWord,
+  waitingForInput,
 } from "./agents-list.ts";
 import { AgentStatusIcon } from "./AgentStatusIcon.tsx";
 import { cancelAgentAction, cancelReason } from "./cancel-action.tsx";
@@ -414,8 +415,7 @@ function AgentRow({
   const place = project === undefined ? host : `${project} on ${host}`;
   const when = relativeTime(row.confirmedMs, now);
   const cli = cliName(row.cli);
-  const kind =
-    !row.cancelling && row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+  const kind = !row.cancelling && waitingForInput(row) ? inputKindText(row.inputKind) : null;
   const id = agentKeyId(row.key);
   const isOpening = opening === id;
 
