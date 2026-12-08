@@ -17,35 +17,49 @@ function visibleAboveKeyboard(element: Element): boolean {
   );
 }
 
-test("keeps the focused Add host field and Connect action above the phone keyboard", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "Workspace views" })
-    .getByRole("button", { name: "Hosts" })
-    .tap();
-  await page.getByRole("banner").getByRole("button", { name: "Add host" }).tap();
-  const form = page.getByRole("dialog", { name: "Add host" });
-  await form.getByRole("textbox", { name: "Quick connect" }).fill("alice@prompt.test");
-  const field = form.getByRole("textbox", { name: "User name" });
-  const connect = form.getByRole("button", { name: "Connect & check environment" });
-  await field.tap();
-  await page.evaluate(() => {
-    const viewport = window.visualViewport!;
-    Object.defineProperty(viewport, "height", { configurable: true, value: 470 });
-    viewport.dispatchEvent(new Event("resize"));
-  });
+for (const { width, height, visibleHeight } of [
+  { width: 390, height: 844, visibleHeight: 470 },
+  { width: 844, height: 390, visibleHeight: 244 },
+]) {
+  test(`keeps the focused Add host field and Connect action above the keyboard at ${width}x${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "Workspace views" })
+      .getByRole("button", { name: "Hosts" })
+      .tap();
+    await page.getByRole("banner").getByRole("button", { name: "Add host" }).tap();
+    const form = page.getByRole("dialog", { name: "Add host" });
+    await form.getByRole("textbox", { name: "Quick connect" }).fill("alice@prompt.test");
+    const field = form.getByRole("textbox", { name: "User name" });
+    const connect = form.getByRole("button", { name: "Connect & check environment" });
+    await field.tap();
+    if (width > height) {
+      // Start with the focused field near the footer, where the keyboard will cover it.
+      await field.evaluate((el) => el.scrollIntoView({ block: "end", behavior: "instant" }));
+      await expect
+        .poll(() => field.evaluate((el) => el.getBoundingClientRect().bottom))
+        .toBeGreaterThan(visibleHeight);
+      await expect.poll(() => field.evaluate(visibleAboveKeyboard)).toBe(true);
+    }
+    await page.evaluate((heightAfterResize) => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", { configurable: true, value: heightAfterResize });
+      viewport.dispatchEvent(new Event("resize"));
+    }, visibleHeight);
 
-  await expect
-    .poll(() => form.evaluate((el) => Math.round(el.getBoundingClientRect().bottom)))
-    .toBe(470);
-  await expect(field).toBeFocused();
-  await expect.poll(() => field.evaluate(visibleAboveKeyboard)).toBe(true);
-  await expect.poll(() => connect.evaluate(visibleAboveKeyboard)).toBe(true);
-  await connect.tap();
-  await expect(form.getByTestId("host-key-fingerprint")).toBeVisible();
-});
+    await expect
+      .poll(() => form.evaluate((el) => Math.round(el.getBoundingClientRect().bottom)))
+      .toBe(visibleHeight);
+    await expect(field).toBeFocused();
+    await expect.poll(() => field.evaluate(visibleAboveKeyboard)).toBe(true);
+    await expect.poll(() => connect.evaluate(visibleAboveKeyboard)).toBe(true);
+    await connect.tap();
+    await expect(form.getByTestId("host-key-fingerprint")).toBeVisible();
+  });
+}
 
 test("opens project screens and both Add host entry points from the phone frame", async ({
   page,
