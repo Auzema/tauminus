@@ -961,8 +961,27 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   new stable release, check the official executable with the supervised launch
   arguments followed by `--help`. If the parser rejects `untrusted`, add that
   exact version to `CODEX_WITHOUT_UNTRUSTED` and its launch recheck test.
-  For releases that reject `untrusted`, choosing and verifying a replacement
-  supervised policy remain open in #606.
+  On 0.149.0, 0.172.0 and 0.174.0 a disposable, unmanaged session reported
+  human approval and read-only access when requested. Codex can also select
+  a managed permissions profile. The ordinary launch adapter knows only the
+  executable and release. It cannot verify the effective permissions of the
+  interactive thread, so it refuses these launches before tmux starts.
+  A replacement supervised launch remains open in #606.
+
+  The 0.174.0 opt-in control reads the real service's restrictive managed
+  requirements without opening a conversation. The test then checks that
+  Tauminus refuses the ordinary plan with and without a direct-TUI preset.
+  Run it in a disposable Linux container with
+  `crates/tauminus-agents/tests/codex-read-only-requirements.toml` mounted
+  read-only as `/etc/codex/requirements.toml`. Set `TAUMINUS_CODEX_CLI` to
+  the official executable in the container.
+
+  ```sh
+  test_name=launch::tests::codex::a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start
+  cargo test --locked -p tauminus-agents --lib "$test_name" -- --ignored --exact --list |
+    grep -Fx "$test_name: test" &&
+  cargo test --locked -p tauminus-agents --lib "$test_name" -- --ignored --exact
+  ```
   [Upstream policy removal](https://github.com/openai/codex/pull/39630)
 
   On the official Linux x86-64 musl Codex 0.174.0 release, two offline

@@ -107,7 +107,7 @@ pub enum LaunchError {
     #[error("guarded Codex requires the verified Codex CLI version 0.172.0")]
     UnsupportedCodexVersion,
     #[error(
-        "The host check found Codex {0}, which does not accept the required supervised approval policy 'untrusted'. Choose another agent, or run the host check again if Codex has changed."
+        "Tauminus cannot verify the effective permissions of a supervised Codex {0} conversation on this host. Choose another agent, or run the host check again after updating Codex."
     )]
     UnsupportedCodexApproval(String),
     #[error(
@@ -525,15 +525,12 @@ const CODEX_WITHOUT_UNTRUSTED: &[&str] = &[
     "0.171.0", "0.172.0", "0.173.0", "0.174.0",
 ];
 
-/// Check the host inventory against the actual policy at the front of the
-/// plan. A different launch mode can ask the same executable for other flags.
+/// The inventory identifies the executable and release. It cannot attest to
+/// the permissions of the interactive thread after managed policy is applied.
 fn plan_installed(found: &FoundAgent, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     let plan = plan(&found.executable, request)?;
     if plan.cli == AgentCli::Codex
-        && plan
-            .argv
-            .get(1..3)
-            .is_some_and(|args| args == ["--ask-for-approval", "untrusted"])
+        && request.mode == AgentMode::Supervised
         && let Some(version) = found.version.as_deref()
         && CODEX_WITHOUT_UNTRUSTED.contains(&version)
     {

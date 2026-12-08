@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+default_permissions = ":read-only"
+
+[allowed_permission_profiles]
+":read-only" = true

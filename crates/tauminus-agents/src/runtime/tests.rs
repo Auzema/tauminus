@@ -403,21 +403,31 @@ async fn a_start_passes_the_plan_as_words_and_answers_with_the_key_the_host_gave
 }
 
 #[tokio::test]
-async fn codex_with_a_retired_approval_policy_is_refused_before_tmux_starts() {
+async fn codex_without_verified_thread_permissions_is_refused_before_tmux_starts() {
     let world = world();
-    world
-        .inventory
-        .found
-        .lock()
-        .unwrap()
-        .get_mut(&AgentCli::Codex)
-        .unwrap()
-        .version = Some("0.174.0".into());
-    let result = world.runtime.start(&start(AgentCli::Codex, &[])).await;
-    assert!(
-        matches!(&result, Err(AgentRuntimeError::Unavailable(why)) if why.contains("0.174.0") && why.contains("untrusted")),
-        "{result:?}"
-    );
+    for version in ["0.149.0", "0.172.0", "0.174.0"] {
+        world
+            .inventory
+            .found
+            .lock()
+            .unwrap()
+            .get_mut(&AgentCli::Codex)
+            .unwrap()
+            .version = Some(version.into());
+        let mut resume = start(AgentCli::Codex, &[]);
+        resume.resume = Some(AgentRef::parse("11111111-1111-4111-8111-111111111111").unwrap());
+        for request in [
+            start(AgentCli::Codex, &[]),
+            start(AgentCli::Codex, &["--no-daemon"]),
+            resume,
+        ] {
+            let result = world.runtime.start(&request).await;
+            assert!(
+                matches!(&result, Err(AgentRuntimeError::Unavailable(why)) if why.contains(version) && why.contains("effective permissions")),
+                "{result:?}"
+            );
+        }
+    }
     assert!(world.tmux.starts.lock().unwrap().is_empty());
 }
 

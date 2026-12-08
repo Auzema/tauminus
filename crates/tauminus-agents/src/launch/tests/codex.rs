@@ -14,6 +14,7 @@ async fn rechecking_codex_uses_the_new_executable_version() {
         (Some("0.148.0"), false),
         (Some("0.149.0"), true),
         (Some("0.153.4"), true),
+        (Some("0.172.0"), true),
         (Some("0.173.0"), true),
         (Some("0.174.0"), true),
         (Some("0.175.0"), false),
@@ -107,6 +108,53 @@ fn codex_0_174_rejects_the_supervised_plan() {
     assert!(
         stderr.contains("invalid value 'untrusted' for '--ask-for-approval"),
         "{stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires official Codex 0.174.0 in a disposable Linux container with the read-only managed fixture"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the offline control reads the installed CLI's effective managed requirements"
+)]
+fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
+    let executable = fs::canonicalize(env::var_os("TAUMINUS_CODEX_CLI").unwrap()).unwrap();
+    let managed = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/codex_managed_policy.py"
+        ))
+        .arg(&executable)
+        .env_clear()
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .status()
+        .expect("read the real CLI's managed requirements");
+    assert!(managed.success(), "managed Codex fixture: {managed}");
+    let found = FoundAgent {
+        executable: executable.to_str().unwrap().to_owned(),
+        version: Some("0.174.0".to_owned()),
+    };
+    for args in [&[][..], &["--no-daemon"][..]] {
+        assert_eq!(
+            plan_installed(&found, &request(AgentCli::Codex, args)),
+            Err(LaunchError::UnsupportedCodexApproval("0.174.0".to_owned()))
+        );
+    }
+}
+
+#[test]
+fn a_supported_guarded_codex_preset_forwards_the_direct_tui_option_once() {
+    let found = FoundAgent {
+        executable: "/bin/codex".into(),
+        version: Some("0.172.0".into()),
+    };
+    let launch = request(AgentCli::Codex, &["--no-daemon", "--", "--no-daemon"]);
+    let plan =
+        plan_guarded_codex(&found, &launch, "/bin/guard", "/tmp/socket", "/tmp/spool").unwrap();
+    assert!(
+        plan.argv
+            .ends_with(&["--", "--no-daemon", "--", "--no-daemon"].map(str::to_owned))
     );
 }
 
