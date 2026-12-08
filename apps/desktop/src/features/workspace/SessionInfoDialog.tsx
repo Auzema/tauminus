@@ -28,6 +28,7 @@ import {
   buildSessionInfo,
 } from "./session-info.ts";
 import type { Tab } from "./workspace.ts";
+import { AgentSessionInfo } from "./AgentSessionInfo.tsx";
 
 const noop = () => {};
 const NO_INVENTORY: InventorySnapshot = new Map();
@@ -211,6 +212,8 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
           </>
         )}
       </dl>
+
+      <AgentSessionInfo shell={shell} tab={tab} />
 
       {info.isPersistent && (
         <>

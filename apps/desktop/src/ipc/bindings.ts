@@ -1111,6 +1111,20 @@ export type AgentCapabilitiesView = {
 	preToolHook: SupportView,
 };
 
+export type AgentEvidenceView = {
+	source: EvidenceSourceView,
+	observedMs: number | null,
+	text: string,
+	rule: string | null,
+	version: number | null,
+};
+
+export type AgentExplanationView = {
+	confirmed: AgentEvidenceView,
+	disagreement: AgentEvidenceView | null,
+	cause: string | null,
+};
+
 export type AgentInputConfirmationView = {
 	key: AgentKeyView,
 	stamp: string,
@@ -1186,6 +1200,7 @@ export type AgentRowView_Deserialize = {
 	/**  The exact turn-end serial, encoded as decimal for JavaScript. */
 	resultSerial: string,
 	source: EvidenceSourceView | null,
+	explanation: AgentExplanationView | null,
 	/**
 	 *  Evidence may have been missed: a lost link, a detach or a journal
 	 *  gap. The status may be cached.
@@ -1237,6 +1252,7 @@ export type AgentRowView_Serialize = {
 	/**  The exact turn-end serial, encoded as decimal for JavaScript. */
 	resultSerial: string,
 	source: EvidenceSourceView | null,
+	explanation?: AgentExplanationView | null,
 	/**
 	 *  Evidence may have been missed: a lost link, a detach or a journal
 	 *  gap. The status may be cached.

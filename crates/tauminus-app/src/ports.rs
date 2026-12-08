@@ -1441,6 +1441,8 @@ pub struct RuleRef {
     pub agent: String,
     pub version: u32,
     pub rule: String,
+    /// Only the matched text, with controls removed and at most 512 characters.
+    pub evidence: String,
     /// The set is the host's override, not the built-in or updated one.
     pub overridden: bool,
 }

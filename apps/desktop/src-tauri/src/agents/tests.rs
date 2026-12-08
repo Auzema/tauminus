@@ -21,6 +21,8 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         project: None,
         state: AgentState::launched(HostTime(1)),
         question: None,
+        confirmed_rule: None,
+        outranked_rule: None,
         attached: None,
         unseen: false,
         phone_unseen: false,
@@ -226,13 +228,24 @@ mod sessions {
             serde_json::json!({
                 "kind": "rows",
                 "rows": [{
+                    "agent": LaunchToken::from_bytes([1; 16]).as_str(),
                     "key": { "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$1" },
                     "cli": "claude-code",
                     "projectId": null,
                     "activity": "needsInput",
                     "inputKind": "permission",
+                    "question": null,
+                    "askedMs": null,
                     "result": null,
+                    "resultSerial": "0",
                     "source": "hook",
+                    "explanation": {
+                        "confirmed": {
+                            "source": "hook", "observedMs": 1_700_000_000_500.0,
+                            "text": "Needs input (permission)", "rule": null, "version": null
+                        },
+                        "disagreement": null, "cause": null
+                    },
                     "stale": true,
                     "changedMs": 1_700_000_000_500.0,
                     "confirmedMs": 1_700_000_000_500.0,
@@ -244,6 +257,134 @@ mod sessions {
                     "pane": null,
                     "startOrder": "000000006553f100000l0000000000000001",
                 }]
+            })
+        );
+    }
+
+    #[test]
+    fn session_info_serialises_the_visible_change_and_its_confirming_report() {
+        use tauminus_app::ports::{PaneSignal, RuleRef};
+        use tauminus_domain::agent_status::ScreenReport;
+        use tauminus_domain::osc_status::StatusState;
+
+        let agents = agents();
+        let session = SessionKey::try_from(key(None, "$1")).unwrap();
+        agents
+            .discovered(session.clone(), None, Some(AgentCli::Codex), None)
+            .unwrap();
+        let stream = SessionId::new(42);
+        agents
+            .attach(agents.reserve(&session).unwrap(), stream)
+            .unwrap();
+        let observe = |evidence, rule| {
+            agents
+                .pane(stream, &PaneSignal::Evidence { evidence, rule })
+                .unwrap();
+            let rows = agents.rows();
+            serde_json::to_value(AgentRowView::from(&rows[0])).unwrap()
+        };
+        let stamp = |seq, elapsed_ms: u64| Stamp {
+            seq,
+            at: HostTime(1_700_000_000_000 + elapsed_ms),
+        };
+
+        let working = observe(Evidence::Osc7501(stamp(1, 50), StatusState::Working), None);
+        assert_eq!(working["activity"], "working");
+        assert_eq!(working["changedMs"], 1_700_000_000_050.0);
+
+        let prompt = observe(
+            Evidence::Screen(
+                stamp(1, 100),
+                ScreenReport::NeedsInput(Some(InputKind::Permission)),
+            ),
+            Some(RuleRef {
+                agent: "demo".into(),
+                version: 7,
+                rule: "permission".into(),
+                evidence: "Allow edit?".into(),
+                overridden: false,
+            }),
+        );
+        assert_eq!(prompt["activity"], "needsInput");
+        assert_eq!(prompt["inputKind"], "permission");
+        assert_eq!(prompt["changedMs"], 1_700_000_000_100.0);
+        assert_eq!(
+            prompt["explanation"]["confirmed"],
+            serde_json::json!({
+                "source": "screen", "observedMs": 1_700_000_000_100.0,
+                "text": "Allow edit?", "rule": "permission", "version": 7
+            })
+        );
+
+        let cleared = observe(Evidence::Screen(stamp(2, 300), ScreenReport::Idle), None);
+        assert_eq!(cleared["activity"], "working");
+        assert_eq!(cleared["changedMs"], 1_700_000_000_300.0);
+        assert_eq!(
+            cleared["explanation"]["confirmed"],
+            serde_json::json!({
+                "source": "osc7501", "observedMs": 1_700_000_000_050.0,
+                "text": "Working", "rule": null, "version": null
+            })
+        );
+    }
+
+    #[test]
+    fn session_info_explains_a_held_permission_until_the_broker_releases_it() {
+        use tauminus_app::ports::PaneSignal;
+        use tauminus_domain::osc_status::StatusState;
+
+        let agents = agents();
+        let session = SessionKey::try_from(key(None, "$1")).unwrap();
+        let token = LaunchToken::from_bytes([1; 16]);
+        agents
+            .discovered(
+                session.clone(),
+                Some(token.clone()),
+                Some(AgentCli::Codex),
+                None,
+            )
+            .unwrap();
+        let stream = SessionId::new(42);
+        agents
+            .attach(agents.reserve(&session).unwrap(), stream)
+            .unwrap();
+        let ipc_row = || serde_json::to_value(AgentRowView::from(&agents.rows()[0])).unwrap();
+        agents.set_guard_permissions([(session.host.clone(), token)].into_iter().collect());
+        let held = ipc_row();
+        assert_eq!(held["activity"], "needsInput");
+        assert_eq!(held["inputKind"], "permission");
+        assert_eq!(
+            held["explanation"]["confirmed"],
+            serde_json::json!({
+                "source": "hook", "observedMs": 1_700_000_000_000.0,
+                "text": "Agent hook is waiting for permission", "rule": null, "version": null
+            })
+        );
+        let stamp = Stamp {
+            seq: 1,
+            at: HostTime(1_700_000_000_050),
+        };
+        agents
+            .pane(
+                stream,
+                &PaneSignal::Evidence {
+                    evidence: Evidence::Osc7501(stamp, StatusState::Working),
+                    rule: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            ipc_row()["explanation"]["confirmed"],
+            held["explanation"]["confirmed"]
+        );
+        agents.set_guard_permissions(Default::default());
+        let released = ipc_row();
+        assert_eq!(released["activity"], "working");
+        assert_eq!(
+            released["explanation"]["confirmed"],
+            serde_json::json!({
+                "source": "osc7501", "observedMs": 1_700_000_000_050.0,
+                "text": "Working", "rule": null, "version": null
             })
         );
     }
@@ -5201,6 +5342,60 @@ mod runtime {
             seen.iter()
                 .any(|e| row(e) && e["row"]["attached"] == false && e["row"]["stale"] == true)
         });
+    }
+
+    #[test]
+    fn a_screen_only_cancel_waits_through_codex_counter_ticks() {
+        use tauminus_agents::{
+            pane::{PaneScreen, Sequence},
+            rules::RuleBook,
+        };
+
+        let (app, _scratch, tmux, _) = app("agent-cancel-counter");
+        // A saved test host loses its link and drops pane observations.
+        let request = json!({ "request": { "hostId": null, "cli": "codex", "args": [] } });
+        let key = call(&app, "agent_start", request).unwrap();
+        let state = tauri::Manager::state::<AgentsState>(&app);
+        let session =
+            SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap())
+                .unwrap();
+        let stream = SessionId::new(42);
+        state
+            .sessions
+            .attach(state.sessions.reserve(&session).unwrap(), stream)
+            .unwrap();
+        let mut pane = PaneScreen::new(
+            TerminalSize::new(80, 8).unwrap(),
+            "codex",
+            Arc::new(Sequence::new(1)),
+        );
+        let rules = RuleBook::built_in()
+            .rules_for(&session.host, "codex")
+            .unwrap();
+        let mut redraw = |bytes: &[u8], at| {
+            let at = HostTime(at);
+            let mut signals = Vec::new();
+            pane.feed(bytes, at, &mut signals);
+            signals.extend(pane.evaluate(tokio::time::Instant::now(), at, Some(&rules)));
+            for signal in signals {
+                state.sessions.pane(stream, &signal).unwrap();
+            }
+            serde_json::to_value(AgentRowView::from(&state.sessions.rows()[0])).unwrap()
+        };
+        let first = redraw(b"* Working (4s, esc to interrupt)", 4_000);
+        assert_eq!(first["activity"], "working");
+        assert_eq!(first["source"], "screen");
+        call(&app, "agent_cancel", json!({ "key": key })).unwrap();
+        assert_eq!(tmux.keys.lock().unwrap().len(), 1);
+        let ticking = redraw(b"\r* Working (5s, esc to interrupt)", 5_000);
+        assert_eq!(ticking["cancelReport"], 0);
+        assert_eq!(
+            ticking["explanation"]["confirmed"],
+            first["explanation"]["confirmed"]
+        );
+        let response = redraw(b"\r\x1b[K? for shortcuts", 6_000);
+        assert_eq!(response["activity"], "idle");
+        assert_eq!(response["cancelReport"], 1);
     }
 
     #[test]

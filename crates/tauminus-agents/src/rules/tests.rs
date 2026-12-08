@@ -54,6 +54,21 @@ fn the_built_in_sets_parse() {
 }
 
 #[test]
+fn matched_evidence_removes_controls_and_caps_unicode_characters() {
+    let src = HEAD.to_owned() + &rule("busy", ".+", 20, "working").replace("\"rows\"", "\"title\"");
+    let set = RuleSet::parse(&src).unwrap();
+    let title = format!("A\u{7}{}", "界".repeat(600));
+    let tail = Tail::default();
+    let Verdict::Matched(rule) = set.evaluate(&title, &tail) else {
+        panic!("missing title rule")
+    };
+    assert_eq!(
+        rule.matched_text(&title, &tail),
+        format!("A{}", "界".repeat(511))
+    );
+}
+
+#[test]
 fn only_the_codex_status_prefix_reads_action_required_in_the_title() {
     let set = RuleSet::parse(BUILT_IN[1]).unwrap();
     assert_eq!(set.agent(), "codex");

@@ -63,6 +63,7 @@ function row(
     askedMs: null,
     result: null,
     source: "hook",
+    explanation: null,
     stale: false,
     changedMs: 0,
     confirmedMs: 0,

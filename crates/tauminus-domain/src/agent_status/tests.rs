@@ -1349,3 +1349,20 @@ fn a_late_turn_end_while_stale_is_a_new_result() {
     let again = apply(late, hook(5, HookReport::TurnEnded(Outcome::Completed)));
     assert_eq!(again.result_serial(), late.result_serial());
 }
+
+#[test]
+fn explain_status_retains_the_confirmation_and_the_later_lower_report_separately() {
+    let first = hook(1, HookReport::Working);
+    let repeat = hook(2, HookReport::Working);
+    let waiting = screen(3, ScreenReport::NeedsInput(Some(InputKind::Permission)));
+    let state = run(start(), &[first, repeat, waiting]).mark_stale();
+    assert_eq!(state.activity(), Activity::Working);
+    assert_eq!(state.confirmed_evidence(), Some(repeat));
+    assert_eq!(state.outranked(), Some(waiting));
+    assert_eq!(state.changed_at(), first.stamp().at);
+    assert_eq!(state.confirmed_at(), repeat.stamp().at);
+    assert!(state.is_stale());
+    let refreshed = apply(state, hook(4, HookReport::Working));
+    assert!(refreshed.outranked().is_none());
+    assert!(!refreshed.is_stale());
+}

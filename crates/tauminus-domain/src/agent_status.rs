@@ -493,7 +493,7 @@ impl Ended {
 
 /// The prompt the screen shows, with its kind when the rule gave one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct ScreenPrompt(Option<InputKind>);
+struct ScreenPrompt(Stamp, Option<InputKind>);
 
 /// The status of one agent launch, with when it last changed, when its
 /// source last confirmed it, and which source that was (spec 2.3-R8).
@@ -519,6 +519,7 @@ pub struct AgentState {
     /// [`AgentState::resync_hook`].
     hook_resync: bool,
     ended: Option<Ended>,
+    confirmed_evidence: Option<Evidence>,
     outranked: Option<Evidence>,
     /// The last accepted screen report was Needs input, with its kind. See
     /// module rule 8.
@@ -555,6 +556,7 @@ impl AgentState {
             last_seq: [None; Source::ALL.len()],
             hook_resync: false,
             ended: None,
+            confirmed_evidence: None,
             outranked: None,
             screen_danger: None,
         }
@@ -604,7 +606,7 @@ impl AgentState {
     /// is not Needs input.
     pub const fn input_kind(&self) -> Option<InputKind> {
         match self.screen_danger {
-            Some(ScreenPrompt(kind)) if self.screen_danger_overrides() => kind,
+            Some(ScreenPrompt(_, kind)) if self.screen_danger_overrides() => kind,
             _ => self.view.kind,
         }
     }
@@ -676,6 +678,40 @@ impl AgentState {
         match self.stale {
             Some(Stale::Gap(source)) => Some(source),
             Some(Stale::Connection) | None => None,
+        }
+    }
+
+    /// The normalized report that last confirmed the visible state.
+    pub const fn confirmed_evidence(&self) -> Option<Evidence> {
+        if self.screen_danger_overrides() {
+            self.screen_prompt_evidence()
+        } else {
+            self.confirmed_evidence
+        }
+    }
+
+    /// The physical prompt, including while a live hook holds precedence over it.
+    pub const fn screen_prompt_evidence(&self) -> Option<Evidence> {
+        match self.screen_danger {
+            Some(ScreenPrompt(stamp, kind)) => {
+                Some(Evidence::Screen(stamp, ScreenReport::NeedsInput(kind)))
+            }
+            None => None,
+        }
+    }
+
+    /// A lower report that arrived since confirmation. Its clock may be on another host.
+    pub fn disagreement(&self) -> Option<Evidence> {
+        let confirmed = self.confirmed_evidence()?;
+        self.outranked
+            .filter(|lower| lower.source() < confirmed.source())
+    }
+
+    /// The observed process exit, retained when later evidence settles the turn.
+    pub const fn exit_cause(&self) -> Option<ExitCause> {
+        match self.ended {
+            Some(ended) => Some(ended.cause),
+            None => None,
         }
     }
 
@@ -787,7 +823,16 @@ impl AgentState {
         // sees the state stale.
         let gap_ends = self.stale == Some(Stale::Gap(source));
         let before = (self.activity(), self.input_kind(), self.source());
+        let visible_before = (self.activity(), self.input_kind(), self.result());
+        let revision = self.confirmation_revision;
         self.take(evidence);
+        if self.confirmation_revision != revision {
+            self.confirmed_evidence = Some(evidence);
+        }
+        if visible_before != (self.activity(), self.input_kind(), self.result()) {
+            self.changed_at = self.changed_at.max(stamp.at);
+            self.confirmed_at = self.confirmed_at.max(self.changed_at);
+        }
         if before != (self.activity(), self.input_kind(), self.source()) {
             self.prompt_revision = self.prompt_revision.wrapping_add(1);
         }
@@ -815,7 +860,7 @@ impl AgentState {
 
         if source == Source::Screen {
             self.screen_danger = match step {
-                Step::NeedsInput(kind) => Some(ScreenPrompt(kind)),
+                Step::NeedsInput(kind) => Some(ScreenPrompt(stamp, kind)),
                 _ => None,
             };
         }
@@ -954,9 +999,8 @@ impl AgentState {
         }
     }
 
-    /// Records an accepted report. A change moves `changed_at`; every accepted
-    /// report moves `confirmed_at`. Times never go back, which keeps
-    /// `changed_at <= confirmed_at`.
+    /// Records the source's report. After precedence and any screen prompt
+    /// override have been applied, `apply` compares the visible status layers.
     ///
     /// A turn end that repeats the shown result is a confirmation and keeps
     /// the serial, unless the state is stale: then the reports of a new turn
@@ -966,10 +1010,7 @@ impl AgentState {
         if ended_turn && (changed || self.stale.is_some()) {
             self.result_serial += 1;
         }
-        if changed {
-            self.view = view;
-            self.changed_at = self.changed_at.max(at);
-        }
+        self.view = view;
         self.confirmed_at = self.confirmed_at.max(at);
         self.confirmation_revision = self.confirmation_revision.wrapping_add(1);
         self.source = Some(source);

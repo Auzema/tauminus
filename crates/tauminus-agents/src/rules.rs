@@ -118,13 +118,30 @@ impl Rule {
         self.report
     }
 
+    fn region_text<'a>(&self, title: &'a str, tail: &'a Tail) -> &'a str {
+        match self.region {
+            Region::Title => title,
+            Region::Rows(rows) => tail.last(rows),
+        }
+    }
+
+    /// Only the winning expression's match crosses the IPC boundary.
+    pub(crate) fn matched_text(&self, title: &str, tail: &Tail) -> String {
+        let text = self.region_text(title, tail);
+        self.pattern
+            .find(text)
+            .and_then(|m| text.get(m.range()))
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect()
+    }
+
     /// Whether the rule matches. O((1 + U) * L) for U `unless` patterns and
     /// L bytes in the region.
     fn matches(&self, title: &str, tail: &Tail) -> bool {
-        let text = match self.region {
-            Region::Title => title,
-            Region::Rows(rows) => tail.last(rows),
-        };
+        let text = self.region_text(title, tail);
         self.pattern.is_match(text) && !self.unless.iter().any(|unless| unless.is_match(text))
     }
 }
