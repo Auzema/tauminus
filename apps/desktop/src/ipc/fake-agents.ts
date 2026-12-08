@@ -248,7 +248,10 @@ export class FakeAgents implements AgentsClient {
       executable: null,
     };
     this.starts.push(request);
-    const mode = row.guardedFullAccess ? "supervised" : (row.launchMode ?? "supervised");
+    const mode =
+      row.guardedFullAccess || key.hostId !== null || (await this.hostMode(null)) === "supervised"
+        ? "supervised"
+        : (row.launchMode ?? "supervised");
     return this.#add(request, row.conversation, false, mode);
   }
 

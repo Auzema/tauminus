@@ -39,6 +39,7 @@ import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
+import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./catalog.ts";
 import { readKeymap } from "./readers.ts";
@@ -794,6 +795,7 @@ export function SettingsDialog({
         {group === "agents" && (
           <>
             <p className="tm-set-note">Tauminus starts an agent only from New tab.</p>
+            {agents && hostId === undefined && <LocalAgentDefault agents={agents} />}
             <HookEntries
               key={hostId ?? ""}
               agents={agents}

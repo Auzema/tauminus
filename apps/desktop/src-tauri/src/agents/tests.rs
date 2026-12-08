@@ -525,6 +525,9 @@ mod runtime {
     struct Tmux {
         next: AtomicU8,
         starts: Mutex<Vec<(HostRef, AgentTmuxStart)>>,
+        /// When enabled, an inert child echoes the arguments it receives at dispatch.
+        #[cfg(unix)]
+        received_arguments: Mutex<Option<Vec<String>>>,
         keys: Mutex<Vec<(SessionKey, Option<LaunchPane>, CancelKey)>>,
         /// The session is made and the reply is lost.
         lose_replies: std::sync::atomic::AtomicBool,
@@ -545,6 +548,16 @@ mod runtime {
             _link: Option<&'a tauminus_app::ports::AgentLink>,
             start: &'a AgentTmuxStart,
         ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>> {
+            #[cfg(unix)]
+            if let Some(received) = self.received_arguments.lock().unwrap().as_mut() {
+                let output = std::process::Command::new("/usr/bin/printf")
+                    .arg("%s\\n")
+                    .args(&start.argv[1..])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                received.push(String::from_utf8(output.stdout).unwrap());
+            }
             self.starts
                 .lock()
                 .unwrap()
@@ -5829,6 +5842,95 @@ mod runtime {
                 ["/usr/bin/claude", "--permission-mode", expected]
             );
         }
+    }
+
+    #[test]
+    fn revoking_the_local_default_spawns_a_supervised_resume_and_preserves_the_old_row() {
+        let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-local-resume");
+        consent.allow.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        {
+            *tmux.received_arguments.lock().unwrap() = Some(Vec::new());
+        }
+        call(
+            &app,
+            "agent_set_host_mode",
+            json!({ "hostId": null, "mode": "fullAccess" }),
+        )
+        .unwrap();
+        let original = call(
+            &app,
+            "agent_start",
+            json!({
+                "request": { "hostId": null, "cli": "claude-code", "args": [] }
+            }),
+        )
+        .unwrap();
+        call(
+            &app,
+            "agent_set_host_mode",
+            json!({ "hostId": null, "mode": "supervised" }),
+        )
+        .unwrap();
+        let resumed = call(&app, "agent_resume", json!({ "key": original })).unwrap();
+        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
+        for (key, mode) in [
+            (original, AgentMode::FullAccess),
+            (resumed, AgentMode::Supervised),
+        ] {
+            let key = serde_json::from_value::<AgentKeyView>(key)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            assert_eq!(sessions.row(&key).unwrap().launch_mode, Some(mode));
+        }
+        let starts = tmux.starts.lock().unwrap();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(
+            &starts[1].1.argv[1..4],
+            ["--permission-mode", "default", "--resume"]
+        );
+        assert_eq!(starts[1].1.argv[4], starts[0].1.argv[4]);
+        #[cfg(unix)]
+        {
+            let observed = tmux.received_arguments.lock().unwrap();
+            let observed = observed.as_ref().unwrap();
+            assert_eq!(observed.len(), 2);
+            assert_eq!(
+                observed[1].lines().collect::<Vec<_>>(),
+                starts[1].1.argv[1..]
+            );
+        }
+        assert_eq!(consent.asked.lock().unwrap().as_slice(), ["This computer"]);
+    }
+
+    #[test]
+    fn a_failed_setting_read_is_unknown_in_settings_and_supervised_at_launch() {
+        use tauminus_app::state::{MemoryStateStore, StateStore};
+        let memory = Arc::new(MemoryStateStore::default());
+        let store: Arc<dyn StateStore> = memory.clone();
+        let db = crate::settings::StateDb {
+            store: Ok(Arc::clone(&store)),
+            notice: None,
+        };
+        let (app, _scratch, _, _) = app_with("agent-mode-read-retry", |builder| builder.manage(db));
+        let read = || call(&app, "agent_host_mode", json!({ "hostId": null }));
+        assert_eq!(read().unwrap(), "supervised");
+        let key = AgentMode::host_setting_key(&HostRef::Local);
+        tauri::async_runtime::block_on(
+            store.put_setting(key.clone(), AgentMode::FullAccess.id().into()),
+        )
+        .unwrap();
+        memory.fail_settings_reads(true);
+        assert_eq!(read().unwrap_err()["code"], "store_failed");
+        assert_eq!(
+            tauri::async_runtime::block_on(resolved_host_mode(Some(&store), &HostRef::Local)),
+            AgentMode::Supervised
+        );
+        memory.fail_settings_reads(false);
+        assert_eq!(read().unwrap(), "fullAccess");
+        tauri::async_runtime::block_on(store.put_setting(key, "unrecognized".into())).unwrap();
+        assert_eq!(read().unwrap_err()["code"], "store_failed");
     }
 
     #[test]

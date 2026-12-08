@@ -137,7 +137,7 @@ impl MemoryStateStore {
         self.lock().fail_workspace_saves = fail;
     }
 
-    /// Makes `settings` fail, to test a device store that cannot be read.
+    /// Makes individual and bulk setting reads fail.
     pub fn fail_settings_reads(&self, fail: bool) {
         self.lock().fail_settings_reads = fail;
     }
@@ -559,6 +559,9 @@ impl StateStore for MemoryStateStore {
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         self.run(|s| {
             check_lookup("key", &id)?;
+            if s.fail_settings_reads {
+                return Err(StateError::Unavailable("reads are failing".to_owned()));
+            }
             let value = s.settings.get(&id).cloned();
             // A test makes a writer act right after this read.
             if let Some(hook) = s.after_setting_read.0.take() {

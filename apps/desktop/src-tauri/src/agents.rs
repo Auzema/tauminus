@@ -1717,21 +1717,34 @@ pub(crate) async fn resolved_host_mode(
     store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
     host: &HostRef,
 ) -> AgentMode {
+    stored_host_mode(store, host).await.unwrap_or_default()
+}
+
+async fn stored_host_mode(
+    store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
+    host: &HostRef,
+) -> Result<AgentMode, CommandError> {
     if matches!(host, HostRef::Saved(_)) {
         // Saved-host adapters currently lack per-tool revocation.
-        return AgentMode::Supervised;
+        return Ok(AgentMode::Supervised);
     }
-    let Some(store) = store else {
-        return AgentMode::Supervised;
-    };
+    let store = store.ok_or_else(|| {
+        CommandError::new(ErrorCode::StoreFailed, "The settings store is unavailable.")
+    })?;
     let key = AgentMode::host_setting_key(host);
-    store
+    let value = store
         .setting(key)
         .await
-        .ok()
-        .flatten()
-        .and_then(|value| AgentMode::from_id(&value))
-        .unwrap_or(AgentMode::Supervised)
+        .map_err(|error| CommandError::new(ErrorCode::StoreFailed, error.to_string()))?;
+    match value {
+        None => Ok(AgentMode::Supervised),
+        Some(value) => AgentMode::from_id(&value).ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::StoreFailed,
+                "The stored agent launch mode is unrecognized.",
+            )
+        }),
+    }
 }
 
 /// Verifies `host` is known and unguarded, returning its display label for the
@@ -1766,8 +1779,8 @@ async fn full_access_host_label(
     }
 }
 
-/// Returns the effective default agent launch mode for a host (device-local,
-/// fail-closed to `supervised` on guarded or unknown hosts).
+/// Reads the local launch default, reporting unreadable settings. Saved hosts
+/// always use supervised mode.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn agent_host_mode(
@@ -1775,9 +1788,9 @@ pub(crate) async fn agent_host_mode(
     host_id: Option<String>,
 ) -> Result<LaunchModeView, CommandError> {
     let host = host_ref(host_id.as_deref())?;
-    Ok(resolved_host_mode(state_db.store.as_ref().ok(), &host)
+    stored_host_mode(state_db.store.as_ref().ok(), &host)
         .await
-        .into())
+        .map(Into::into)
 }
 
 /// Sets the device-local default agent launch mode for a host. Enabling
@@ -2008,13 +2021,15 @@ pub(crate) async fn agent_resume(
     let old: SessionKey = key.try_into()?;
     let host = old.host.clone();
     let link = launch_link(&hosts, &links, &host).await?;
+    let current_default = resolved_host_mode(agents.state_store.as_ref(), &host).await;
 
     let sessions = Arc::clone(&agents.sessions);
     // As a start: it runs to its record even if this call is dropped.
-    let started =
-        tauri::async_runtime::spawn(async move { sessions.resume_on_link(&old, link).await })
-            .await
-            .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
+    let started = tauri::async_runtime::spawn(async move {
+        sessions.resume_on_link(&old, link, current_default).await
+    })
+    .await
+    .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
     followed(&agents, &hosts, &links, &host, &started).await;
     Ok((&started?).into())
 }

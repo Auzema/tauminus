@@ -345,8 +345,8 @@ export const commands = {
 	 */
 	agentStart: (request: AgentStartView) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_start", { request })),
 	/**
-	 *  Returns the effective default agent launch mode for a host (device-local,
-	 *  fail-closed to `supervised` on guarded or unknown hosts).
+	 *  Reads the local launch default, reporting unreadable settings. Saved hosts
+	 *  always use supervised mode.
 	 */
 	agentHostMode: (hostId: string | null) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_host_mode", { hostId })),
 	/**

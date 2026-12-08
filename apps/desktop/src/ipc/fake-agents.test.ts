@@ -321,3 +321,13 @@ it("resumes using the original session's mode when the local default changed", a
   const resumed = await agents.resume(original);
   expect(rows.get(agentKeyId(resumed))?.launchMode).toBe("supervised");
 });
+
+it("keeps a revoked local Full access grant out of a resumed process", async () => {
+  await agents.setHostMode(null, "fullAccess");
+  const original = await agents.start({ ...request, hostId: null });
+  agents.report(original, { conversation: "original-conversation" });
+  await agents.setHostMode(null, "supervised");
+  const resumed = await agents.resume(original);
+  expect(rows.get(agentKeyId(original))?.launchMode).toBe("fullAccess");
+  expect(rows.get(agentKeyId(resumed))?.launchMode).toBe("supervised");
+});

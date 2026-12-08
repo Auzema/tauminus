@@ -1312,7 +1312,7 @@ impl AgentSessions {
     /// record has no conversation reference or no known agent, and the
     /// errors of [`Self::start`].
     pub async fn resume(&self, key: &SessionKey) -> Result<SessionKey, AgentError> {
-        self.resume_on_link(key, None).await
+        self.resume_on_link(key, None, AgentMode::Supervised).await
     }
 
     /// Resumes the conversation on the saved link captured for this launch.
@@ -1320,6 +1320,7 @@ impl AgentSessions {
         &self,
         key: &SessionKey,
         link: Option<crate::ports::AgentLink>,
+        current_default: AgentMode,
     ) -> Result<SessionKey, AgentError> {
         let (start, project) = {
             let book = self.book();
@@ -1327,7 +1328,7 @@ impl AgentSessions {
             let (Some(cli), Some(conversation)) = (record.cli, record.conversation.clone()) else {
                 return Err(AgentError::NoConversation);
             };
-            let mode = if record.guarded_full_access {
+            let mode = if record.guarded_full_access || current_default == AgentMode::Supervised {
                 AgentMode::Supervised
             } else {
                 record.launch_mode.unwrap_or_default()
