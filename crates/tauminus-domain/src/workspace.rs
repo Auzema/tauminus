@@ -117,6 +117,8 @@ impl Conversation {
 /// What a pane opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneLaunch {
+    /// A project's preview service. Its device-local address is never saved.
+    Preview { rule: Option<String> },
     /// A read-only project diff, without a terminal session.
     Diff {
         path: String,
@@ -279,6 +281,9 @@ impl PaneLaunch {
     /// An empty id, or a field over its bound.
     pub fn check(&self) -> Result<(), WorkspaceError> {
         match self {
+            Self::Preview { rule } => rule
+                .as_deref()
+                .map_or(Ok(()), |rule| id("forward id", rule)),
             Self::Diff {
                 path,
                 root,
@@ -508,10 +513,12 @@ impl WorkspaceDoc {
                 });
             }
             let tree = tab.tree.check()?;
-            // A diff document has no terminal, including at the terminal limit.
-            if !(tab.kind == TabKind::Diff
-                && matches!(&tree, PaneTree::Pane(PaneLaunch::Diff { .. })))
-            {
+            // Document and preview tabs have no terminal, including at the terminal limit.
+            if !matches!(
+                (&tab.kind, &tree),
+                (TabKind::Diff, PaneTree::Pane(PaneLaunch::Diff { .. }))
+                    | (TabKind::Preview, PaneTree::Pane(PaneLaunch::Preview { .. }))
+            ) {
                 panes += tree.panes();
             }
             if panes > max_panes {

@@ -1417,7 +1417,7 @@ er:pw@evil.test/x?token=s3cret"
         .iter()
         .filter_map(|e| match e {
             PreviewEvent::Blocked { url, .. } => Some(url.clone()),
-            PreviewEvent::Failed(_) => None,
+            PreviewEvent::Failed(_) | PreviewEvent::Page { .. } => None,
         })
         .collect();
     let mut expected = vec!["[omitted]".to_owned(); 6];

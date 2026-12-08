@@ -108,6 +108,9 @@ impl From<ConversationRecord> for Conversation {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Launch {
+    Preview {
+        rule: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Diff {
         path: String,
@@ -203,6 +206,7 @@ fn node_of(tree: &PaneTree) -> Node {
 
 fn launch_of(launch: &PaneLaunch) -> Launch {
     match launch {
+        PaneLaunch::Preview { rule } => Launch::Preview { rule: rule.clone() },
         PaneLaunch::Diff {
             path,
             root,
@@ -300,6 +304,7 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
 
 fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
     Ok(match launch {
+        Launch::Preview { rule } => PaneLaunch::Preview { rule },
         Launch::Diff {
             path,
             root,

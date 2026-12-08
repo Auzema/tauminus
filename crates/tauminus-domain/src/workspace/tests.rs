@@ -206,6 +206,23 @@ fn every_tab_kind_round_trips_through_its_stored_name() {
 }
 
 #[test]
+fn a_preview_restores_with_no_terminal_budget() {
+    let preview = SavedTab {
+        kind: TabKind::Preview,
+        ..tab(
+            "preview",
+            "project",
+            PaneTree::Pane(PaneLaunch::Preview { rule: None }),
+        )
+    };
+    let doc = WorkspaceDoc {
+        tabs: vec![preview],
+        ..WorkspaceDoc::default()
+    };
+    assert!(doc.check(0).is_ok());
+}
+
+#[test]
 fn a_home_tab_on_a_saved_host_is_refused() {
     let on_local = tab("t", "home", local());
     assert_eq!(on_local.check_fields(), Ok(()));

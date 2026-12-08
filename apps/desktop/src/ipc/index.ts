@@ -504,7 +504,7 @@ export async function forwardsClient(
  * memory, reading a saved rule through `rules`.
  */
 export async function previewClient(
-  rules: (rule: string) => FakeRule | undefined,
+  rules: (rule: string, project: string) => FakeRule | undefined,
 ): Promise<PreviewClient> {
   if (import.meta.env.MODE === "e2e") {
     return (await import("./fake-preview.ts")).fakePreview(rules);
