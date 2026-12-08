@@ -1429,7 +1429,7 @@ impl Control {
         self.track(window, false).map(|_| ())
     }
 
-    /// Tracks `window`, `pin`ned when asked: the pin is taken in the step that
+    /// Tracks `window` and pins it when requested. The pin is taken in the step that
     /// adds or finds the pane, so no eviction falls between. `None` when
     /// there is no room. A pane is dropped only while it is hidden and no
     /// attach holds it, and the check and the drop are one step.

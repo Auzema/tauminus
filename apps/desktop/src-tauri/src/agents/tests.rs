@@ -1678,7 +1678,7 @@ mod runtime {
     #[derive(Default)]
     struct Scripted {
         scripts: Mutex<Vec<Vec<Act>>>,
-        froms: Mutex<Vec<Option<tauminus_domain::agent_journal::Position>>>,
+        start_positions: Mutex<Vec<Option<tauminus_domain::agent_journal::Position>>>,
     }
 
     struct ScriptedStream(Vec<Act>);
@@ -1710,7 +1710,7 @@ mod runtime {
             from: Option<tauminus_domain::agent_journal::Position>,
         ) -> BoxFuture<'a, Result<Box<dyn tauminus_app::ports::JournalStream>, EventSourceError>>
         {
-            self.froms.lock().unwrap().push(from);
+            self.start_positions.lock().unwrap().push(from);
             let mut scripts = self.scripts.lock().unwrap();
             let script = (!scripts.is_empty()).then(|| scripts.remove(0));
             Box::pin(async move {
@@ -1815,12 +1815,12 @@ mod runtime {
         // Both lines were applied: the prompt shows, stale for the stream that
         // ended, which marks a gap that the next line ends.
         assert_eq!(shown(&sessions), (Activity::NeedsInput, true, false));
-        assert_eq!(source.froms.lock().unwrap().len(), 1);
+        assert_eq!(source.start_positions.lock().unwrap().len(), 1);
         pass(std::time::Duration::from_secs(6)).await;
         // The second stream was asked for the position after the applied lines,
         // and its line applies.
         assert_eq!(
-            source.froms.lock().unwrap()[1],
+            source.start_positions.lock().unwrap()[1],
             Some(Position {
                 generation: 1,
                 offset: after
@@ -1853,7 +1853,10 @@ mod runtime {
         assert!(stale && !hooks);
         pass(std::time::Duration::from_secs(6)).await;
 
-        assert_eq!(source.froms.lock().unwrap().as_slice(), [None, None]);
+        assert_eq!(
+            source.start_positions.lock().unwrap().as_slice(),
+            [None, None]
+        );
         assert_eq!(shown(&sessions), (Activity::Working, false, true));
         task.abort();
     }
@@ -3877,7 +3880,7 @@ mod runtime {
         )
         .await;
         settle_tasks().await;
-        assert_eq!(source.froms.lock().unwrap().len(), 1);
+        assert_eq!(source.start_positions.lock().unwrap().len(), 1);
         let running = |state: &AgentsState| {
             state.feeds.lock().unwrap()[&id]
                 .journal
@@ -3915,7 +3918,7 @@ mod runtime {
         )
         .await;
         settle_tasks().await;
-        assert_eq!(source.froms.lock().unwrap().len(), 2);
+        assert_eq!(source.start_positions.lock().unwrap().len(), 2);
         assert!(running(&state));
         // The same link again: the reader stays and is nudged, not started again.
         start_feeds(
@@ -3927,7 +3930,7 @@ mod runtime {
         )
         .await;
         settle_tasks().await;
-        assert_eq!(source.froms.lock().unwrap().len(), 2);
+        assert_eq!(source.start_positions.lock().unwrap().len(), 2);
     }
 
     /// A caller that read the link before the host was removed and restored
@@ -4090,7 +4093,7 @@ mod runtime {
         .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(helper.probes.load(Ordering::SeqCst), 1);
-        assert_eq!(source.froms.lock().unwrap().len(), 0);
+        assert_eq!(source.start_positions.lock().unwrap().len(), 0);
 
         // The shared link connects: the helper is found and the journal read.
         helper.up.store(true, Ordering::SeqCst);
@@ -4106,7 +4109,7 @@ mod runtime {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         assert_eq!(helper.probes.load(Ordering::SeqCst), 2);
-        assert_eq!(source.froms.lock().unwrap().len(), 1);
+        assert_eq!(source.start_positions.lock().unwrap().len(), 1);
         assert_eq!(sessions.rows()[0].state.activity(), Activity::NeedsInput);
         relink.abort();
     }

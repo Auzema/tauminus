@@ -384,7 +384,7 @@ Streams use `Channel` subscriptions: host status, agent sessions, transfers, tun
 
 ```
 apps/desktop/src/
-  app/            main.tsx, App.tsx (frame only), commands.ts (command registry), overlays.tsx, device.ts
+  app/            Root.tsx (app composition), Frame.tsx (window frame), commands.ts (command registry), overlays.tsx, device.ts
   design/         tokens.css, components.css, Dialog, Select, Menu, Tooltip, Button, Field, Switch, Pill, Sheet, Toast, icons.tsx, brand.ts
   features/
     sidebar/      tree, rail, flyouts, reorder, row menus

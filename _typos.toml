@@ -2,7 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [files]
-extend-exclude = ["LICENSE", "LICENSES/", "Cargo.lock", "pnpm-lock.yaml", "*.svg", "apps/desktop/src-tauri/icons/", "apps/desktop/src-tauri/gen/", "crates/tauminus-ssh/tests/fixtures/", "crates/tauminus-agents/tests/fixtures/", "apps/desktop/src/features/complete/specs/", "vendor/portable-pty/", "vendor/russh/"]
+extend-exclude = ["apps/desktop/src/app/pager-native/MUSL-COPYRIGHT", "LICENSE", "LICENSES/", "Cargo.lock", "pnpm-lock.yaml", "*.svg", "apps/desktop/src-tauri/icons/", "apps/desktop/src-tauri/gen/", "crates/tauminus-ssh/tests/fixtures/", "crates/tauminus-agents/tests/fixtures/", "apps/desktop/src/features/complete/specs/", "vendor/portable-pty/", "vendor/russh/"]
+
+[default]
+# Git revisions in documentation, escaped Unicode and URL-encoded test data.
+extend-ignore-re = [
+    '`[0-9a-f]{8,40}`',
+    'caf(?:\\(?:x[eE]9|u(?:00[eE]9|\{(?:e9|fffd)\}))|%C3%A9)',
+    # Captured tcsh flags, SDDL's Administrators SID and the Bash/sh matcher.
+    'rh,nd,color', ';;;BA\)', '\(\?:ba\)\?sh',
+    # Invalid host and OpenSSH option used by validation and import tests.
+    'ba stion', 'Bad configuration option: compresion',
+]
 
 [default.extend-words]
 # mke2fs, the ext2/3/4 formatter

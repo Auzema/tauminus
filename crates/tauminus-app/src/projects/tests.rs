@@ -960,7 +960,7 @@ async fn a_reader_does_not_wait_for_a_save_in_flight() {
 }
 
 #[tokio::test]
-async fn a_twin_keeps_its_folder_and_cannot_take_anothers() {
+async fn a_twin_keeps_its_folder_and_cannot_take_another_projects_folder() {
     let r = rig().await;
     let a = add(&r, &r.web, "/srv/api").await.unwrap().project;
     // Two devices added the folder: the twin arrives through the store.

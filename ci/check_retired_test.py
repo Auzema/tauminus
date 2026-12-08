@@ -10,6 +10,23 @@ from check_retired import findings
 
 
 class DeletionMapTest(unittest.TestCase):
+    def test_handwritten_commands_in_fakes_backend_and_end_to_end_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            files = {
+                "apps/desktop/src/ipc/fake.ts": ('invoke("ai_preview")', "ai_preview"),
+                "apps/desktop/e2e/demo.spec.ts": ('invoke("sftp_edit")', "sftp_edit"),
+                "apps/desktop/src-tauri/src/lib.rs": ("fn ai_ask() {}", "ai_ask"),
+            }
+            expected = []
+            for name, (source, command) in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8")
+                expected.append(f"{name}:1: retired identifier {command}")
+            self.assertCountEqual(findings(root), expected)
+
     def test_removed_command_families_in_generated_bindings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

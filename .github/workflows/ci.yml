@@ -250,11 +250,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check retired desktop and backend APIs
-        run: |
-          python ci/check_retired_test.py
-          python ci/check_retired.py
-
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
@@ -265,6 +260,12 @@ jobs:
 
       - name: Spelling
         uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
+
+      - name: Check retired desktop and backend APIs
+        if: success() || failure()
+        run: |
+          python ci/check_retired_test.py
+          python ci/check_retired.py
 
   workflows:
     name: Workflow security

@@ -65,6 +65,7 @@ IDENTIFIERS = re.compile(
 )
 GENERATED_BINDINGS = Path("apps/desktop/src/ipc/bindings.ts")
 AI_INVOKE = re.compile(r'\b__TAURI_INVOKE(?:<[^(\n]+>)?\(\s*"(ai_\w+)"')
+OLD_AI_NAMES = re.compile(r"\bai_(?:settings_get|settings_set|key_set|key_clear|ask|preview|explain)\b")
 
 
 def findings(root):
@@ -74,7 +75,7 @@ def findings(root):
 
     listed = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-         "--", "apps/desktop/src", "apps/desktop/src-tauri", "crates"],
+         "--", "apps/desktop/src", "apps/desktop/src-tauri", "apps/desktop/e2e", "crates"],
         cwd=root,
     )
     for raw in listed.split(b"\0"):
@@ -92,6 +93,9 @@ def findings(root):
                 yield f"{path.as_posix()}:{line_no}: retired identifier {match[0]}"
             if path == GENERATED_BINDINGS:
                 for command in AI_INVOKE.findall(line):
+                    yield f"{path.as_posix()}:{line_no}: retired identifier {command}"
+            else:
+                for command in OLD_AI_NAMES.findall(line):
                     yield f"{path.as_posix()}:{line_no}: retired identifier {command}"
 
 
