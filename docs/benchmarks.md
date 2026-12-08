@@ -14,6 +14,13 @@ terminal pane's rectangle. The other pane receives `xtask flood text 100`
 through its local shell. Each platform
 writes its measurements and budget verdicts to `bench-out/editor.md`.
 
+Linux WebKitGTK in the native release run opened the file in 110 ms, rendered
+100 edits with a 5 ms p95, and opened unified and side-by-side diffs in 133
+and 207 ms. The frame counter observed 110.25 callbacks/s during typing and
+64.06 during the 100 MiB flood, with 0% dropped in both windows. Windows
+completed the first 500 MiB terminal flood but produced no final report. Both
+macOS jobs were cancelled. [Run 47904010888 at 4ff1bf87](https://github.com/hofang42/tauminus/actions/runs/47904010888)
+
 Local comparison on Windows build 26300, Ryzen 5 6600H, Playwright 1.65.1
 headless Chromium, using the development frontend and a 32 × 12 xterm.
 The browser fixture sent the 100 MiB directly to xterm in 54,272-byte writes.

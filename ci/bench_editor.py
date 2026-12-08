@@ -39,18 +39,25 @@ def measure(report):
 
 
 def main(directory):
-    rows = measure(json.loads((directory / "report.json").read_text(encoding="utf-8")))
-    lines = ["### Editor budgets", "", "| Workload | Observed | Budget | Result |",
-             "|---|---:|---:|---|"]
-    for label, value, unit, limit, passed in rows:
-        lines.append(f"| {label} | {value:.2f} {unit} | {limit} | {'pass' if passed else 'fail'} |")
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        rows = measure(json.loads((directory / "report.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        lines = ["### Editor budgets", "", f"Missing or invalid native editor measurements: {error}"]
+        passed = False
+    else:
+        lines = ["### Editor budgets", "", "| Workload | Observed | Budget | Result |",
+                 "|---|---:|---:|---|"]
+        for label, value, unit, limit, ok in rows:
+            lines.append(f"| {label} | {value:.2f} {unit} | {limit} | {'pass' if ok else 'fail'} |")
+        passed = all(row[-1] for row in rows)
     report = "\n".join(lines) + "\n"
     (directory / "editor.md").write_text(report, encoding="utf-8")
     if summary := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as stream:
             stream.write(report)
     print(report)
-    return 0 if all(row[-1] for row in rows) else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

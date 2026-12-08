@@ -1,9 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from bench_editor import measure
+from bench_editor import main, measure
 
 
 def report():
@@ -30,6 +34,15 @@ class EditorGate(unittest.TestCase):
                 else:
                     example["editor"][key] = value
                 self.assertFalse(all(row[-1] for row in measure(example)))
+
+    def test_missing_report_fails_and_publishes_the_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "bench"
+            summary = Path(folder) / "summary.md"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                self.assertEqual(main(out), 1)
+            self.assertIn("Missing or invalid native editor measurements", summary.read_text())
+            self.assertEqual(summary.read_bytes(), (out / "editor.md").read_bytes())
 
     def test_missing_or_empty_workload(self):
         with self.assertRaises(KeyError):
