@@ -8,7 +8,14 @@ import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import { finishBenchmark, note, probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
+import {
+  finishBenchmark,
+  note,
+  probe,
+  runBenchmark,
+  scenario,
+  withAnimatedSpinner,
+} from "./run.ts";
 import { toHex } from "./stats.ts";
 import "@/design/primitives.css";
 
