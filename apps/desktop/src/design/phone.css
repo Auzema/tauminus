@@ -94,7 +94,7 @@
 
 .tm-phone-count {
   position: absolute;
-  top: -4px;
+  top: 0;
   left: 70%;
   min-width: 18px;
   border-radius: 999px;

@@ -1010,10 +1010,20 @@ describe("TerminalController with TerminalView", () => {
     sessions.resolveOpen();
     await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
 
-    sessions.events.onOutput(bytes(ACK_THRESHOLD_BYTES));
-    await expect
-      .poll(() => sessions.session.acknowledge.mock.calls)
-      .toEqual([[ACK_THRESHOLD_BYTES]]);
+    const acknowledged = deferred();
+    let lastLineAtAck: string | undefined;
+    sessions.session.acknowledge.mockImplementation(async () => {
+      const buffer = controller.terminal.buffer.active;
+      lastLineAtAck = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true);
+      acknowledged.resolve();
+    });
+    const output = bytes(ACK_THRESHOLD_BYTES);
+    const suffix = bytesOf("\r\nparsed");
+    output.set(suffix, output.length - suffix.length);
+    sessions.events.onOutput(output);
+    await acknowledged.promise;
+    expect(lastLineAtAck).toBe("parsed");
+    expect(sessions.session.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
   });
 
   it("acknowledges output that arrived before the session finished opening", async () => {

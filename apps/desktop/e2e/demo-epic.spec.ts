@@ -25,9 +25,9 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   );
   await page.context().routeWebSocket(
     (url) => url.origin.replace(/^ws/u, "http") !== origin,
-    (socket) => {
+    async (socket) => {
       external.push(new URL(socket.url()).origin);
-      socket.close();
+      await socket.close();
     },
   );
 
@@ -367,15 +367,15 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await preview.getByRole("button", { name: "Start forward", exact: true }).tap();
     const address = preview.getByRole("textbox", { name: "Preview address" });
     await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/$/u);
-    const origin = new URL(await address.inputValue()).origin;
+    const previewOrigin = new URL(await address.inputValue()).origin;
     await address.fill("http://localhost:3000/phone-check");
     await address.press("Enter");
-    await expect(address).toHaveValue(origin + "/phone-check");
+    await expect(address).toHaveValue(previewOrigin + "/phone-check");
     await expect(preview.getByLabel("Isolated preview view")).toBeInViewport();
     await preview.getByRole("button", { name: "Open in external browser" }).tap();
     await expect
       .poll(() => page.evaluate(() => window.tauminusOpenedLinks))
-      .toEqual([origin + "/phone-check"]);
+      .toEqual([previewOrigin + "/phone-check"]);
     await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
     await tabsButton.tap();
     await tabs.getByRole("button", { name: originalTab, exact: true }).tap();
