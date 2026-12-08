@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+import "./inspector.css";
 import { expect, it, vi } from "vitest";
-import { render } from "vitest-browser-react";
+import { render, type RenderOptions } from "vitest-browser-react";
 import { userEvent } from "vitest/browser";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { ChangesPanel } from "./ChangesPanel.tsx";
 const stable = () => {};
-async function setup(git = new FakeGitClient()) {
+async function setup(git = new FakeGitClient(), options?: RenderOptions) {
   const toast = vi.fn<(text: string) => void>();
   const open = vi.fn<(path: string, scope: string) => void>();
   const reveal = vi.fn<(path: string) => void>();
@@ -22,6 +23,7 @@ async function setup(git = new FakeGitClient()) {
       open={open}
       reveal={reveal}
     />,
+    options,
   );
   return { git, view, toast, open, reveal };
 }
@@ -111,16 +113,25 @@ it("keeps a focused control mounted while scrolling to the last file in a large 
     origPath: null,
   }));
   vi.spyOn(git, "status").mockResolvedValue(status);
-  const { view, open } = await setup(git);
+  const { view, open } = await setup(git, {
+    wrapper: ({ children }) => (
+      <div className="inspector-panel" style={{ height: 220 }}>
+        {children}
+      </div>
+    ),
+  });
   const panel = view.getByRole("region", { name: "Git changes" }).element();
-  Object.assign(panel.style, { height: "220px", overflow: "auto" });
   const first = view.getByTitle("file-0", { exact: true });
+  const middle = view.getByTitle("file-250", { exact: true });
+  const last = view.getByTitle("file-499", { exact: true });
   await expect.element(first).toBeVisible();
+  expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+  expect(last.elements()).toHaveLength(0);
   first.element().focus();
   panel.scrollTop = panel.scrollHeight;
-  const last = view.getByTitle("file-499", { exact: true });
   await expect.element(last).toBeVisible();
   expect(document.activeElement).toBe(first.element());
+  await vi.waitFor(() => expect(middle.elements()).toHaveLength(0));
   expect(panel.querySelectorAll(".change-row").length).toBeLessThan(500);
   await last.click();
   expect(open).toHaveBeenCalledWith("file-499", "unstaged", "file-499");
