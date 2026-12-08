@@ -6,6 +6,8 @@ import type { Seed } from "../src/ipc/fake-seed.ts";
 import { demoRepository } from "./fixtures/demo-repository.ts";
 import { frame, settings } from "./pages/index.ts";
 
+test.use({ hasTouch: true, serviceWorkers: "block" });
+
 test("the project keeps its tmux session through a guard review, commit, transfer, preview and postponed update", async ({
   page,
   baseURL,
@@ -19,6 +21,13 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     async (route) => {
       external.push(new URL(route.request().url()).origin);
       return route.abort();
+    },
+  );
+  await page.context().routeWebSocket(
+    (url) => url.origin.replace(/^ws/u, "http") !== origin,
+    (socket) => {
+      external.push(new URL(socket.url()).origin);
+      socket.close();
     },
   );
 
@@ -233,20 +242,48 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     expect(receipt).toEqual({ postponed: "9.9.9", restarted: null });
     await expect.poll(attached).toEqual(expected);
   });
-  await test.step("Return to the same project terminal through the phone navigation", async () => {
+  await test.step("Edit and commit from the phone and return to the attached terminal", async () => {
     await page.keyboard.press("Escape");
     await expect(prefs.dialog).toHaveCount(0);
     await expectWorkspace();
     await page.setViewportSize({ width: 390, height: 844 });
     const nav = page.getByRole("navigation", { name: "Workspace views" });
-    await nav.getByRole("button", { name: "More", exact: true }).click();
+    await nav.getByRole("button", { name: "More", exact: true }).tap();
     await expect(nav.getByRole("button", { name: "More", exact: true })).toHaveAttribute(
       "aria-current",
       "page",
     );
     await expect(ui.header.getByRole("heading", { name: "More", exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: projectPlace, exact: true })).toBeVisible();
-    await nav.getByRole("button", { name: "Terminal", exact: true }).click();
+    const projectTools = page.getByRole("region", { name: projectPlace, exact: true });
+    const desktopCommit = await repository.git("rev-parse", "HEAD");
+    const desktopText = await repository.contents();
+    const phoneText = desktopText + "Reviewed from the phone.\n";
+    await projectTools.getByRole("button", { name: "Files", exact: true }).tap();
+    const location = page.getByRole("navigation", { name: "File location" });
+    await expect(location.getByText(host, { exact: true })).toBeVisible();
+    await expect(location.getByText("demo", { exact: true })).toBeVisible();
+    const editor = page.getByRole("textbox", { name: "Edit README.md" });
+    await expect(editor).toContainText("Checked the project session.");
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("Reviewed from the phone.\n");
+    await expect.poll(repository.contents).toBe(phoneText);
+    await page.getByRole("button", { name: "Back to Files", exact: true }).tap();
+    await page.getByRole("button", { name: "Back to More", exact: true }).tap();
+    await projectTools.getByRole("button", { name: "Changes", exact: true }).tap();
+    const inspector = page.getByRole("region", { name: "Project Inspector" });
+    await inspector.getByRole("checkbox", { name: "Stage README.md", exact: true }).tap();
+    await expect.poll(() => repository.git("show", ":README.md")).toBe(phoneText);
+    const message = "Record phone review";
+    await inspector.getByRole("textbox", { name: "Commit message for main" }).fill(message);
+    await inspector.getByRole("button", { name: "Commit (1)" }).tap();
+    await expect(inspector.getByText("Working tree clean")).toBeVisible();
+    expect(await repository.git("rev-parse", "HEAD^")).toBe(desktopCommit);
+    expect(await repository.git("log", "-1", "--format=%s")).toBe(message + "\n");
+    expect(await repository.git("show", "HEAD:README.md")).toBe(phoneText);
+    await expect.poll(attached).toEqual(expected);
+    await page.getByRole("button", { name: "Back to More", exact: true }).tap();
+    await expect(projectTools).toBeVisible();
+    await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
     await expect(
       page.getByRole("banner").getByText(`demo on ${host}`, { exact: true }),
     ).toBeVisible();
