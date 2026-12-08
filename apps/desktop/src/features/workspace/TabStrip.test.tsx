@@ -278,7 +278,7 @@ describe("TabStrip", () => {
     await expect.poll(inView).toBe(true);
     try {
       // The window narrows; the selection stays the same tab.
-      await page.viewport(600, 900);
+      await page.viewport(800, 900);
       await expect.poll(() => stripEl().scrollWidth > stripEl().clientWidth).toBe(true);
       await expect.poll(inView).toBe(true);
       expect(app.workspace.activeTab?.id).toBe(last);

@@ -237,7 +237,7 @@ it.each(["row first", "call first"])(
 );
 
 it("renders hostile evidence command text as plain text without HTML injection", async () => {
-  const { hold } = await setup(false, true);
+  const { hold } = await setup(false, "rail");
   const hostile =
     '$(touch /tmp/pwn); <img src=x onerror="window.xssProbe=1"> <script>window.xssProbe=2</script> \u202eecho hi';
   hold(hostile);
