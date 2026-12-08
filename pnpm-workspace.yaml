@@ -31,6 +31,19 @@ minimumReleaseAgeExclude:
   - '@tauri-apps/cli@2.12.4'
   - vite@8.3.5
   - react-resizable-panels@4.14.8
+# CSS, HTML, JavaScript and Markdown load completions on demand. Preserve HTML's
+# embedded-script retry and the public exports, including JavaScript's ./grammar
+# and HTML's ./dist-completion subpaths. Marked isolates its rendering API so
+# the automatic preview can import just the lexer.
+#
+# To upgrade one patch, update its desktop pin, remove the old version's entry
+# below and run pnpm install. Keep the old diff while porting its changes into
+# the directory printed by pnpm patch <name>@<new-version>. Run pnpm patch-commit
+# <edit-directory>, check the new exact-version key, and remove the old patch file.
+# Commit the package pin, regenerated patch, workspace mapping and lockfile.
+# Verify with pnpm install --frozen-lockfile, then run from apps/desktop:
+# pnpm exec vitest run src/features/editor/bundle.test.ts src/features/editor/language-completions.test.tsx
+# For the HTML or JavaScript patch, also run the embedded grammar retry in e2e/editor.spec.ts.
 patchedDependencies:
   '@codemirror/lang-html@6.4.12': patches/@codemirror__lang-html@6.4.12.patch
   '@codemirror/lang-css@6.3.1': patches/@codemirror__lang-css@6.3.1.patch

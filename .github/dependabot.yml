@@ -32,6 +32,13 @@ updates:
     groups:
       npm-minor:
         update-types: [minor, patch]
+        # Exact-version pnpm patches need to be ported on their own update PRs.
+        exclude-patterns:
+          - "@codemirror/lang-css"
+          - "@codemirror/lang-html"
+          - "@codemirror/lang-javascript"
+          - "@codemirror/lang-markdown"
+          - "marked"
     # The Node types follow the Node major the project runs (engines,
     # CI and the release use 24); bump that major by hand with them.
     ignore:
