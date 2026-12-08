@@ -517,7 +517,6 @@ async fn probe_sni_watcher(bus_name: &str) -> SniWatcherState {
 /// XEmbed-to-SNI proxy rather than a standalone tray display.
 #[cfg(target_os = "linux")]
 fn xembed_tray_status() -> XEmbedTray {
-    use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
     if std::env::var_os("DISPLAY").is_none() {

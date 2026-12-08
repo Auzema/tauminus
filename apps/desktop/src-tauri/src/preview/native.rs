@@ -16,6 +16,16 @@
 //!     -- --ignored --test-threads=1 --nocapture
 //! ```
 //!
+//! To check the packaged main document's CSP on Linux, build the frontend
+//! assets first. Run from the workspace root:
+//!
+//! ```text
+//! pnpm --dir apps/desktop exec vite build
+//! dbus-run-session -- cargo test --locked -p tauminus-desktop --lib \
+//!     --features tauri/custom-protocol preview::native::main_csp::packaged_main_blocks_an_http_fetch \
+//!     -- --ignored --exact --test-threads=1
+//! ```
+//!
 //! The fixture page runs its checks inside the preview and posts the result
 //! to the fixture server, which hands it to the test. The test builds the
 //! view with [`TauriPreviewHost`], the code the app ships, on the real
@@ -605,10 +615,12 @@ fn verify_private(dir: &Path) {
 /// keeps for the shipped identifier then lands in the directory and not
 /// in the developer's home (the check is in the module docs).
 fn on_private_display(test: &str, run: fn(&Path)) {
+    const COMPLETED: &str = "child-completed";
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let dir = PathBuf::from(dir);
         verify_private(&dir);
         run(&dir);
+        std::fs::write(dir.join(COMPLETED), test).unwrap();
         return;
     }
     let dir = private_dir();
@@ -650,10 +662,16 @@ fn on_private_display(test: &str, run: fn(&Path)) {
         .expect("xvfb-run starts the child on a private display");
     // What the engine wrote stays inside the directory it was given.
     println!("engine: profile files {:?}", profile_files(&dir));
+    let completed = std::fs::read_to_string(dir.join(COMPLETED)).ok();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         status.success(),
         "the native test failed in its child: {status}"
+    );
+    assert_eq!(
+        completed.as_deref(),
+        Some(test),
+        "child did not finish {test}"
     );
 }
 

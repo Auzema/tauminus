@@ -172,6 +172,51 @@ jobs:
         if: runner.os == 'Linux'
         run: git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
 
+  packaged-main-csp:
+    name: Packaged main webview CSP (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install WebKitGTK and the headless display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
+            libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-daemon
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Build the assets served by the packaged webview
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Verify the packaged main webview blocks HTTP
+        shell: bash
+        run: |
+          test_name=preview::native::main_csp::packaged_main_blocks_an_http_fetch
+          args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol "$test_name" -- --ignored --exact)
+          # Cargo also succeeds when a filter matches zero tests.
+          cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
+          dbus-run-session -- cargo test "${args[@]}" --test-threads=1
+
   web:
     name: Frontend
     runs-on: ubuntu-24.04
