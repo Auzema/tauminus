@@ -7,8 +7,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauminus_app::ports::SyncChoice;
+use tauminus_domain::settings::{Registry, SyncPolicy};
 
-use super::{Clash, Clock, Doc, State, short, shown};
+use super::{Clash, Clock, Doc, Kind, State, settings, short, shown};
 use crate::doc::Cell;
 use crate::stamp::Stamp;
 
@@ -85,8 +86,7 @@ impl Choice {
     }
 
     pub(super) fn from_clash(state: &State, doc: &Doc, clash: &Clash) -> Option<Self> {
-        // Lifecycle and credential changes have their own review rules.
-        if clash.record.starts_with("identity:") || clash.record == super::HOST_ORDER_RECORD {
+        if !allows_clash(&clash.record, &clash.field) {
             return None;
         }
         let cell = doc.records.get(&clash.record)?.fields.get(&clash.field)?;
@@ -114,6 +114,15 @@ impl Choice {
             use_remote: None,
         })
     }
+}
+
+/// Held settings get their choice from the effective value on this device.
+pub(super) fn allows_clash(record: &str, field: &str) -> bool {
+    static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(Registry::builtin);
+    !record.starts_with("identity:")
+        && record != super::HOST_ORDER_RECORD
+        && (!Kind::Settings.record(record)
+            || settings::policy(&REGISTRY, field) == SyncPolicy::Shared)
 }
 
 pub(super) fn apply(choices: &[Choice], doc: &mut Doc, clock: &mut Clock, now: u64) -> bool {

@@ -1086,7 +1086,7 @@ impl Inner {
                 }
                 let invalid = |e| SyncError::Invalid(format!("the sync state: {e}"));
                 let header: LocalHeader = serde_json::from_slice(plain).map_err(invalid)?;
-                if let Some(schema) = header.schema {
+                let mut state = if let Some(schema) = header.schema {
                     if schema > max_schema {
                         return Err(SyncError::Newer(format!("local sync format {schema}")));
                     }
@@ -1103,12 +1103,15 @@ impl Inner {
                             .entry(id.clone())
                             .or_insert_with(|| saved.state.seen.get(id).copied());
                     }
-                    Ok((saved.state, true))
+                    saved.state
                 } else {
-                    serde_json::from_slice(plain)
-                        .map(|state| (state, true))
-                        .map_err(invalid)
-                }
+                    serde_json::from_slice(plain).map_err(invalid)?
+                };
+                // Older headers can contain ordinary choices for fields that require local review.
+                state
+                    .choices
+                    .retain(|c| c.held || choices::allows_clash(&c.record, &c.field));
+                Ok((state, true))
             }
             None => Ok((State::new()?, false)),
         }

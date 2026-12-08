@@ -477,6 +477,60 @@ async fn a_held_setting_waits_across_restart_and_accepts_only_the_value_reviewed
 }
 
 #[tokio::test]
+async fn a_saved_ordinary_conflict_cannot_resolve_a_held_setting() {
+    use serde_json::json;
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+
+    let (a, _, root) = pair("ordinary-choice-upgrade").await;
+    let mut saved = SettingsDoc::default();
+    saved
+        .app
+        .insert("files.open".into(), Setting::Text("double".into()));
+    let data = sync_projects(
+        &a.remote,
+        SyncData {
+            settings: Some(saved.clone()),
+            ..SyncData::default()
+        },
+    )
+    .await
+    .data;
+
+    let (mut state, _) = a.remote.inner.load().unwrap();
+    let mut ids = Vec::new();
+    for record in ["setting:app", "setting:host/work"] {
+        assert!(!choices::allows_clash(record, "files.open"));
+        assert!(choices::allows_clash(record, "files.wrap"));
+        // A previous build could save an ordinary choice for a now-held field.
+        let choice = choices::Choice {
+            record: record.into(),
+            field: "files.open".into(),
+            at: state.clock.tick(1),
+            local: json!("double"),
+            remote: Value::Null,
+            device: "previous".into(),
+            held: false,
+            use_remote: None,
+        };
+        ids.push(choice.id());
+        state.choices.push(choice);
+    }
+    a.remote.inner.save_header(&state).unwrap();
+    let a = restarted(a, &root, "a");
+    assert!(a.remote.history().await.unwrap().conflicts.is_empty());
+    for id in ids {
+        assert!(matches!(
+            a.remote.resolve(id, false).await,
+            Err(SyncError::Invalid(_))
+        ));
+    }
+    assert_eq!(
+        sync_projects(&a.remote, data).await.data.settings,
+        Some(saved)
+    );
+}
+
+#[tokio::test]
 async fn a_held_reset_keeps_its_effective_value_and_review_across_restart() {
     use tauminus_app::settings::SettingsStore;
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};
