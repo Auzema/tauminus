@@ -270,6 +270,7 @@ pub(crate) struct FakeSftp {
     pub(crate) fail: Mutex<Option<String>>,
     pub(crate) replacement_unavailable: AtomicBool,
     pub(crate) incomplete_on_stop: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
+    pub(crate) published_on_stop: Mutex<Option<String>>,
     /// Connection drops that cut a transfer once `size / 2` bytes are in
     /// place, leaving the partial copy, one per count.
     pub(crate) cut: AtomicUsize,
@@ -970,6 +971,30 @@ impl crate::ports::SftpPort for FakeSftp {
     ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
         self.downloads.lock().unwrap().push(job.clone());
         Box::pin(self.transfer(job.remote.clone(), job.resume, progress, cancel))
+    }
+    fn download_interactive<'a>(
+        &'a self,
+        job: &'a crate::ports::Download,
+        progress: watch::Sender<crate::ports::TransferProgress>,
+        mut cancel: watch::Receiver<()>,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<crate::ports::DownloadReceipt, crate::ports::SftpError>> {
+        let warning = self.published_on_stop.lock().unwrap().take();
+        Box::pin(async move {
+            let bytes = if warning.is_some() {
+                progress.send_replace(crate::ports::TransferProgress {
+                    done: 8,
+                    total: 8,
+                    resumed_from: 0,
+                });
+                // The queue signals a stop by dropping its sender.
+                let _ = cancel.changed().await;
+                8
+            } else {
+                self.download(job, progress, cancel).await?
+            };
+            Ok(crate::ports::DownloadReceipt { bytes, warning })
+        })
     }
     fn upload<'a>(
         &'a self,

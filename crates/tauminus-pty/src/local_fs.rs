@@ -1124,14 +1124,132 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_upload_queue_publishes_only_the_private_sanitized_file() {
+    async fn replacement_queue_reports_which_bytes_reached_the_destination() {
+        use std::{fs, path::Path, time::Duration};
+        use tauminus_app::project_files::contract::project_files_for_test;
+        use tauminus_app::{FileVersion, ProjectScope, TransferStatus, ports::SftpError};
+        use tauminus_domain::{HostRef, OsFamily};
+
+        fn interrupt(
+            stage: (&mut tempfile::TempPath, &fs::Metadata),
+            destination: &Path,
+            approval: FileVersion,
+            baseline: &fs::Metadata,
+            state: Option<&Path>,
+        ) -> Result<Option<String>, SftpError> {
+            let state = state.unwrap();
+            super::replacement::publish_local_replacement_with(
+                stage,
+                destination,
+                approval,
+                baseline,
+                Some(state),
+                || match destination.file_name().unwrap().to_str().unwrap() {
+                    "occupied" => fs::write(destination, b"late arrival").unwrap(),
+                    "journal" => {
+                        fs::rename(state, state.with_extension("saved")).unwrap();
+                        fs::write(state, b"no longer a directory").unwrap();
+                    }
+                    "cleanup" => {
+                        let record = fs::read_dir(state).unwrap().next().unwrap().unwrap();
+                        let original = super::transfer_recovery::LocalSwap::read(&record.path())
+                            .unwrap()
+                            .original;
+                        let workspace = original.parent().unwrap().parent().unwrap();
+                        fs::write(workspace.join("keep"), b"another entry").unwrap();
+                    }
+                    _ => unreachable!(),
+                },
+            )
+        }
+
+        for name in ["occupied", "journal", "cleanup"] {
+            let root = tempfile::tempdir().unwrap();
+            let into = root.path().join("out");
+            fs::create_dir(&into).unwrap();
+            let destination = into.join(name);
+            fs::write(root.path().join("source"), b"incoming").unwrap();
+            fs::write(&destination, b"original").unwrap();
+            let approval = FileVersion::read_local(&destination).unwrap();
+            let project = project_files_for_test(Arc::new(LocalProjectFs::new()))
+                .with_local_replacement(interrupt);
+            let os = if cfg!(windows) {
+                OsFamily::Windows
+            } else {
+                OsFamily::Posix
+            };
+            let scope = ProjectScope {
+                host: HostRef::Local,
+                root: HostPath::parse(os, root.path().to_str().unwrap()).unwrap(),
+            };
+            let state = root.path().join("state");
+            let queue = local_transfer_queue().with_recovery_directory(state.clone());
+            let id = queue
+                .download_project_as(
+                    Arc::new(project),
+                    scope,
+                    "source",
+                    &into,
+                    Some((name, approval)),
+                )
+                .unwrap();
+            let row = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let row = queue
+                        .transfers()
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .unwrap();
+                    if row.status.is_finished() {
+                        break row;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let workspace = fs::read_dir(&into)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.is_dir())
+                .unwrap();
+            let original = workspace.join("original").join(name);
+            if name == "occupied" {
+                assert_eq!(row.status, TransferStatus::Failed, "{row:?}");
+                assert!(row.cause.unwrap().contains(&original.display().to_string()));
+                assert!(row.note.is_none());
+                assert_eq!(fs::read(destination).unwrap(), b"late arrival");
+                assert_eq!(fs::read(original).unwrap(), b"original");
+            } else {
+                assert_eq!(row.status, TransferStatus::Completed, "{row:?}");
+                assert_eq!(fs::read(destination).unwrap(), b"incoming");
+                assert!(queue.retry(id).is_err());
+                let note = row.note.unwrap();
+                assert!(note.contains("Replacement reached"), "{note}");
+                if name == "journal" {
+                    assert!(
+                        note.contains("recovery journal") && note.contains("uncertain"),
+                        "{note}"
+                    );
+                    assert!(note.contains(&original.display().to_string()), "{note}");
+                    assert_eq!(fs::read(original).unwrap(), b"original");
+                } else {
+                    assert!(note.contains("Could not remove"), "{note}");
+                    assert!(!note.contains(&original.display().to_string()), "{note}");
+                    assert!(!original.exists());
+                    assert_eq!(fs::read(workspace.join("keep")).unwrap(), b"another entry");
+                }
+            }
+        }
+    }
+
+    fn local_transfer_queue() -> tauminus_app::Files {
         use tauminus_app::ports::{
             BoxFuture, ConnectError, Credentials, Prompter, ScriptOutcome, SshConnection,
             SshConnector,
         };
-        use tauminus_app::project_files::contract::project_files_for_test;
-        use tauminus_app::{Connections, Files, ProjectScope, TransferStatus};
-        use tauminus_domain::{HostRef, OsFamily, SshTarget};
+        use tauminus_app::{Connections, Files};
+        use tauminus_domain::SshTarget;
 
         struct NoDial;
         impl SshConnector for NoDial {
@@ -1142,7 +1260,7 @@ mod tests {
                 _: Arc<Credentials>,
                 _: bool,
             ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
-                panic!("local upload must not connect")
+                panic!("local transfer must not connect")
             }
             fn run_script<'a>(
                 &'a self,
@@ -1151,9 +1269,18 @@ mod tests {
                 _: Arc<Credentials>,
                 _: &'a str,
             ) -> BoxFuture<'a, Result<ScriptOutcome, ConnectError>> {
-                panic!("local upload must not run a script")
+                panic!("local transfer must not run a script")
             }
         }
+        Files::new(Arc::new(Connections::new(Arc::new(NoDial))))
+    }
+
+    #[tokio::test]
+    async fn agent_upload_queue_publishes_only_the_private_sanitized_file() {
+        use tauminus_app::project_files::contract::project_files_for_test;
+        use tauminus_app::{ProjectScope, TransferStatus};
+        use tauminus_domain::{HostRef, OsFamily};
+
         let root = temp_dir("agent-upload");
         let source = root.join("flight plan.txt");
         std::fs::write(&source, b"flight").unwrap();
@@ -1170,7 +1297,7 @@ mod tests {
             )
             .unwrap(),
         };
-        let queue = Files::new(Arc::new(Connections::new(Arc::new(NoDial))));
+        let queue = local_transfer_queue();
         let (id, path) = queue
             .upload_for_agent(
                 &files,

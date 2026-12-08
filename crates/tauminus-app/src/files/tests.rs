@@ -2558,6 +2558,35 @@ async fn pause_resume_cancel_and_retry_never_run_more_than_the_limit() {
 }
 
 #[tokio::test]
+async fn a_stop_after_download_publication_keeps_the_completed_row_and_warning() {
+    let (connector, files) = files();
+    let session = open(&files).await;
+    let fake = sftp(&connector);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("report");
+    std::fs::write(&path, b"original").unwrap();
+    let approval = FileVersion::read_local(&path).unwrap();
+    let note = "Replacement reached the destination. Could not sync the destination directory.";
+    *fake.published_on_stop.lock().unwrap() = Some(note.to_owned());
+    let id = files
+        .download_as(
+            session,
+            "/report",
+            root.path(),
+            true,
+            Some(("report", approval)),
+        )
+        .unwrap();
+    until(&files, id, |row| row.progress.done == 8).await;
+    assert!(files.cancel(id));
+    let row = until(&files, id, |row| row.status.is_finished()).await;
+    assert_eq!(row.status, TransferStatus::Completed);
+    assert_eq!(row.note.as_deref(), Some(note));
+    assert!(files.retry(id).is_err());
+    assert_eq!(fake.discard_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn cancelling_during_visible_publication_preserves_the_receipt_and_stage() {
     let (connector, files) = files();
     let id = open(&files).await;

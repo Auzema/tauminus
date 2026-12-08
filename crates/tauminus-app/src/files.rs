@@ -120,7 +120,7 @@ pub struct TransferState {
     pub cause: Option<String>,
     /// A waiting destination is replaceable only if its file metadata was read.
     pub conflict_version: Option<FileVersion>,
-    /// What a Transferring item waits for, such as the connection.
+    /// A running transfer's wait reason or a completed replacement's warning.
     pub note: Option<String>,
     /// A pause or a cancel was asked and the worker has not ended yet.
     pub stopping: bool,
@@ -1478,7 +1478,8 @@ impl Files {
                     cause: shown.cause,
                     conflict_version: item.conflict_version,
                     note: item.note.clone().filter(|_| {
-                        shown.status == TransferStatus::Transferring && !shown.stopping
+                        shown.status == TransferStatus::Completed
+                            || (shown.status == TransferStatus::Transferring && !shown.stopping)
                     }),
                     stopping: shown.stopping,
                     reselect_upload,
@@ -2495,7 +2496,11 @@ fn start_project_transfer(
             ProjectTransfer::Upload {
                 handle: Some(upload),
                 ..
-            } => upload.run(&progress, &mut cancel).await.map_err(Into::into),
+            } => upload
+                .run(&progress, &mut cancel)
+                .await
+                .map(|()| None)
+                .map_err(Into::into),
             ProjectTransfer::Download(project) => {
                 project
                     .files
@@ -2516,8 +2521,12 @@ fn start_project_transfer(
         let result = worker.await;
         let fingerprint = {
             let mut state = inner.lock();
+            let mut completion_note = None;
             let outcome = match result {
-                Ok(Ok(())) => TransferOutcome::Done,
+                Ok(Ok(note)) => {
+                    completion_note = note;
+                    TransferOutcome::Done
+                }
                 Ok(Err(crate::project_files::DownloadError::PublicationIncomplete(note))) => {
                     TransferOutcome::Failed(note)
                 }
@@ -2530,6 +2539,7 @@ fn start_project_transfer(
             };
             let status = state.finished_transfer(id, outcome);
             if let Some(item) = state.items.get_mut(&id) {
+                item.note = completion_note;
                 item.stop = None;
                 item.resume = Some(Start::Fresh);
                 item.conflict_version = None;
@@ -2579,7 +2589,7 @@ struct Run {
 
 /// How a worker's attempts ended.
 enum Ended {
-    Ran(Result<u64, SftpError>),
+    Ran(Result<Option<String>, SftpError>),
     /// It could not get a session in the tries it had.
     Failed(String),
     /// The login was refused or cancelled.
@@ -2611,8 +2621,12 @@ async fn work(inner: Arc<Inner>, run: Run) {
         progress.done >= progress.total
     };
     let keep_publication = matches!(&ended, Ended::Ran(Err(SftpError::PublicationIncomplete(_))));
+    let mut completion_note = None;
     let mut outcome = match ended {
-        Ended::Ran(Ok(_)) if finished_ok => TransferOutcome::Done,
+        Ended::Ran(Ok(note)) if finished_ok => {
+            completion_note = note;
+            TransferOutcome::Done
+        }
         Ended::Ran(Ok(_)) => TransferOutcome::Failed("the file arrived incomplete".to_owned()),
         Ended::Ran(Err(SftpError::Cancelled)) => TransferOutcome::Stopped,
         Ended::Ran(Err(SftpError::ConflictWithStage(note))) if run.target.conflicts => {
@@ -2660,7 +2674,7 @@ async fn work(inner: Arc<Inner>, run: Run) {
         }
         if let Some(item) = state.items.get_mut(&run.id) {
             item.stop = None;
-            item.note = None;
+            item.note = completion_note;
             item.resume = plan;
             item.conflict_version = None;
             // A download's part files are local, so its dead session still
@@ -2852,39 +2866,35 @@ async fn attempt(
                 }
             }
             let result = match &run.target.job {
-                TransferJob::Download(job) if run.target.conflicts => {
-                    session
-                        .download_interactive(
-                            job,
-                            run.progress.clone(),
-                            run.cancel.clone(),
-                            run.target.approval,
-                        )
-                        .await
-                }
-                TransferJob::Upload(job) if run.target.conflicts => {
-                    session
-                        .upload_interactive(
-                            job,
-                            run.progress.clone(),
-                            run.cancel.clone(),
-                            run.target.approval,
-                        )
-                        .await
-                }
-                TransferJob::Download(job) => {
-                    session
-                        .download(job, run.progress.clone(), run.cancel.clone())
-                        .await
-                }
-                TransferJob::Upload(job) => {
-                    session
-                        .upload(job, run.progress.clone(), run.cancel.clone())
-                        .await
-                }
+                TransferJob::Download(job) if run.target.conflicts => session
+                    .download_interactive(
+                        job,
+                        run.progress.clone(),
+                        run.cancel.clone(),
+                        run.target.approval,
+                    )
+                    .await
+                    .map(|receipt| receipt.warning),
+                TransferJob::Upload(job) if run.target.conflicts => session
+                    .upload_interactive(
+                        job,
+                        run.progress.clone(),
+                        run.cancel.clone(),
+                        run.target.approval,
+                    )
+                    .await
+                    .map(|_| None),
+                TransferJob::Download(job) => session
+                    .download(job, run.progress.clone(), run.cancel.clone())
+                    .await
+                    .map(|_| None),
+                TransferJob::Upload(job) => session
+                    .upload(job, run.progress.clone(), run.cancel.clone())
+                    .await
+                    .map(|_| None),
                 TransferJob::Copy(job) => {
                     match copy_job(inner, run, origin, &*session, job, &mut later).await {
-                        Ok(result) => result,
+                        Ok(result) => result.map(|_| None),
                         Err(ended) => return ended,
                     }
                 }

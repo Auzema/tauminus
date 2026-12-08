@@ -185,7 +185,7 @@ pub fn publish_local_replacement(
     destination: &Path,
     approval: FileVersion,
     baseline: &std::fs::Metadata,
-) -> Result<(), SftpError> {
+) -> Result<Option<String>, SftpError> {
     publish_recorded_local_replacement(stage, destination, approval, baseline, None)
 }
 
@@ -196,7 +196,7 @@ pub fn publish_recorded_local_replacement(
     approval: FileVersion,
     baseline: &std::fs::Metadata,
     state: Option<&Path>,
-) -> Result<(), SftpError> {
+) -> Result<Option<String>, SftpError> {
     publish_local_replacement_with(stage, destination, approval, baseline, state, || {})
 }
 
@@ -211,20 +211,20 @@ pub fn publish_download_replacement(
     approval: FileVersion,
     baseline: &std::fs::Metadata,
     state: Option<&Path>,
-) -> Result<(), SftpError> {
+) -> Result<Option<String>, SftpError> {
     let mut path = tempfile::TempPath::try_from_path(stage)?;
     path.disable_cleanup(true);
     publish_recorded_local_replacement((&mut path, staged), destination, approval, baseline, state)
 }
 
-fn publish_local_replacement_with(
+pub(super) fn publish_local_replacement_with(
     (stage, staged): (&mut tempfile::TempPath, &std::fs::Metadata),
     destination: &Path,
     approval: FileVersion,
     baseline: &std::fs::Metadata,
     state: Option<&Path>,
     after_capture: impl FnOnce(),
-) -> Result<(), SftpError> {
+) -> Result<Option<String>, SftpError> {
     use std::{fs, io::ErrorKind};
 
     let exists = || SftpError::Exists(destination.display().to_string());
@@ -267,7 +267,6 @@ fn publish_local_replacement_with(
     let original = backup.join(name);
     let replacement = workspace.join("replacement");
     let mut captured = false;
-    let mut published = false;
     let mut journal = None;
     let publish = || -> Result<(), SftpError> {
         move_local_exclusive(stage, &replacement)?;
@@ -337,57 +336,180 @@ fn publish_local_replacement_with(
             })?;
             return Err(error);
         }
-        published = true;
-        if let Some(journal) = &mut journal {
-            crate::transfer_recovery::sync_directory(parent)?;
-            journal.confirm()?;
-        }
-        fs::remove_file(&original)?;
-        if journal.is_some() {
-            crate::transfer_recovery::sync_directory(&backup)?;
-        }
         Ok(())
     };
-    let result = publish();
+    let Err(error) = publish() else {
+        stage.disable_cleanup(true);
+        return Ok(
+            finish_published(destination, parent, &original, &backup, &workspace, journal).err(),
+        );
+    };
     // A retry may reuse the partial file. Restore it exclusively on failure.
     // If its former name was taken, its old cleanup guard no longer owns it.
-    let result = match (captured, result) {
-        (true, Err(error)) if published => {
-            stage.disable_cleanup(true);
-            Err(error)
-        }
-        (true, Err(error)) => match move_local_exclusive(&replacement, stage) {
-            Ok(()) => Err(error),
+    let error = if captured {
+        match move_local_exclusive(&replacement, stage) {
+            Ok(()) => error,
             Err(restore) => {
                 stage.disable_cleanup(true);
-                Err(std::io::Error::other(format!(
+                std::io::Error::other(format!(
                     "{error}; could not restore the staged file ({restore}), kept at {}",
                     replacement.display()
                 ))
-                .into())
+                .into()
             }
-        },
-        (true, Ok(())) => {
-            stage.disable_cleanup(true);
-            Ok(())
         }
-        (false, result) => result,
+    } else {
+        error
     };
     if let Some(journal) = journal
         && matches!(fs::symlink_metadata(&original), Err(ref error) if error.kind() == ErrorKind::NotFound)
     {
-        crate::transfer_recovery::sync_directory(parent)?;
-        journal.clear()?;
+        // Keep the publication error (including a conflict) even if retiring
+        // a settled record fails. Recovery ignores records with no original.
+        let _ = crate::transfer_recovery::sync_directory(parent).and_then(|()| journal.clear());
     }
     let _ = fs::remove_dir(&backup);
     let _ = fs::remove_dir(&workspace);
-    result
+    Err(error)
+}
+
+/// The exclusive move has succeeded. A failure here must never trigger
+/// rollback, a retry, or cleanup of a reused staging name.
+fn finish_published(
+    destination: &Path,
+    parent: &Path,
+    original: &Path,
+    backup: &Path,
+    workspace: &Path,
+    mut journal: Option<crate::transfer_recovery::LocalJournal>,
+) -> Result<(), String> {
+    use crate::transfer_recovery::sync_directory;
+    use std::fs;
+
+    let warning = |action: &str, error: std::io::Error| {
+        format!(
+            "Replacement reached {}. {action} ({error}).",
+            destination.display()
+        )
+    };
+    let with_original = |action, error| {
+        let note = warning(action, error);
+        if matches!(fs::symlink_metadata(original), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            note
+        } else {
+            format!(
+                "{note} Check {} for the saved original.",
+                original.display()
+            )
+        }
+    };
+    if let Some(journal) = &mut journal {
+        sync_directory(parent).map_err(|e| {
+            with_original(
+                "Could not sync the destination directory. The replacement may not survive a crash",
+                e,
+            )
+        })?;
+        journal.confirm().map_err(|e| with_original(
+            "Could not confirm publication in the recovery journal. Its crash recovery status is uncertain", e
+        ))?;
+    }
+    fs::remove_file(original)
+        .map_err(|e| with_original("Could not remove the saved original", e))?;
+    if let Some(journal) = journal {
+        sync_directory(backup)
+            .and_then(|()| sync_directory(parent))
+            .map_err(|e| {
+                warning(
+                    "Could not sync the cleanup directories. Cleanup may not survive a crash",
+                    e,
+                )
+            })?;
+        journal
+            .clear()
+            .map_err(|e| warning("Could not finish clearing the recovery journal. Its removal after a crash is uncertain", e))?;
+    }
+    for dir in [backup, workspace] {
+        fs::remove_dir(dir)
+            .map_err(|e| warning(&format!("Could not remove {}", dir.display()), e))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn cleanup_does_not_identify_an_occupied_recovery_path_as_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("report");
+        let workspace = root.path().join(".tauminus-replace-123456");
+        let backup = workspace.join("original");
+        fs::create_dir_all(&backup).unwrap();
+        let original = backup.join("report");
+        fs::write(&original, b"original").unwrap();
+        fs::write(&destination, b"incoming").unwrap();
+        let recovered = root.path().join("recovered");
+        fs::rename(&original, &recovered).unwrap();
+        fs::create_dir(&original).unwrap();
+        let note = finish_published(
+            &destination,
+            root.path(),
+            &original,
+            &backup,
+            &workspace,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            note.contains(&format!(
+                "Check {} for the saved original",
+                original.display()
+            )),
+            "{note}"
+        );
+        assert!(original.is_dir());
+        assert_eq!(fs::read(recovered).unwrap(), b"original");
+        assert_eq!(fs::read(destination).unwrap(), b"incoming");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_destination_directory_sync_error_retains_the_original_and_unconfirmed_record() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("report");
+        let workspace = root.path().join(".tauminus-replace-123456");
+        let backup = workspace.join("original");
+        fs::create_dir_all(&backup).unwrap();
+        let original = backup.join("report");
+        let state = root.path().join("state");
+        let journal =
+            crate::transfer_recovery::LocalJournal::begin(&state, &destination, &original).unwrap();
+        fs::write(&original, b"original").unwrap();
+        fs::write(&destination, b"incoming").unwrap();
+        let note = finish_published(
+            &destination,
+            &root.path().join("missing"),
+            &original,
+            &backup,
+            &workspace,
+            Some(journal),
+        )
+        .unwrap_err();
+        assert!(note.contains("may not survive a crash"), "{note}");
+        assert!(note.contains(&original.display().to_string()), "{note}");
+        assert_eq!(fs::read(destination).unwrap(), b"incoming");
+        assert_eq!(fs::read(original).unwrap(), b"original");
+        let record = fs::read_dir(state).unwrap().next().unwrap().unwrap().path();
+        assert!(
+            !crate::transfer_recovery::LocalSwap::read(&record)
+                .unwrap()
+                .published
+        );
+    }
 
     #[test]
     fn a_volume_without_exclusive_moves_publishes_free_names_and_keeps_late_arrivals() {

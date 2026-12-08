@@ -9,21 +9,19 @@ import { fakeFiles } from "@/ipc/fake-files.ts";
 import { FilesStore } from "./files-store.ts";
 import { Transfers } from "./TransferQueue.tsx";
 
-it("renders hostile file names and transfer routes as plain text without HTML injection", async () => {
-  const hostileName = 'report<img src=x onerror="window.txXssProbe=1">$(id); rm -rf / \u202e.log';
-  const hostilePath = '/srv/<script>window.txXssProbe=2</script>"`whoami`/$(touch pwn)/file';
-  const row: TransferView = {
+function downloadRow(overrides: Partial<TransferView>): TransferView {
+  return {
     id: 1,
     session: 1,
     direction: "download",
-    name: hostileName,
-    source: hostilePath,
+    name: "report",
+    source: "/srv/report",
     destination: "/home/me/out",
     hosts: ["web"],
     done: 50,
     total: 100,
     resumedFrom: 0,
-    status: { kind: "failed", reason: "<b>Permission denied</b> $(rm -rf /)" },
+    status: { kind: "completed" },
     note: null,
     stopping: false,
     resume: null,
@@ -33,12 +31,16 @@ it("renders hostile file names and transfer routes as plain text without HTML in
     publicationPending: false,
     cleaning: false,
     revision: 0,
+    ...overrides,
   };
+}
+
+function renderQueue(rows: TransferView[]) {
   const store = new FilesStore(fakeFiles(), "web", () => {});
 
-  const view = await render(
+  return render(
     <Transfers
-      transfers={[row]}
+      transfers={rows}
       queueRead="ready"
       store={store}
       expanded={true}
@@ -47,6 +49,40 @@ it("renders hostile file names and transfer routes as plain text without HTML in
       hostNames={new Map([["web", "web$(uname)"]])}
     />,
   );
+}
+
+it("shows the recovery path after publication and offers retry only for the failed replacement", async () => {
+  const backup = "/out/.tauminus-replace-123/original/report";
+  const note = `Replacement reached /out/report. Saved original: ${backup}`;
+  const view = await renderQueue([
+    downloadRow({ note }),
+    downloadRow({
+      id: 2,
+      name: "other",
+      status: { kind: "failed", reason: "Original could not be restored" },
+    }),
+  ]);
+  const [published, failed] = page
+    .getByRole("region", { name: "Transfer queue" })
+    .element()
+    .querySelectorAll("li");
+  expect(published?.textContent).toContain(`Completed. ${note}`);
+  expect(published?.textContent).not.toContain("Retry");
+  expect(failed?.textContent).toContain("Failed: Original could not be restored");
+  expect(failed?.textContent).toContain("Retry");
+  await view.unmount();
+});
+
+it("renders hostile file names and transfer routes as plain text without HTML injection", async () => {
+  const hostileName = 'report<img src=x onerror="window.txXssProbe=1">$(id); rm -rf / \u202e.log';
+  const hostilePath = '/srv/<script>window.txXssProbe=2</script>"`whoami`/$(touch pwn)/file';
+  const view = await renderQueue([
+    downloadRow({
+      name: hostileName,
+      source: hostilePath,
+      status: { kind: "failed", reason: "<b>Permission denied</b> $(rm -rf /)" },
+    }),
+  ]);
 
   const section = page.getByRole("region", { name: "Transfer queue" }).element();
   expect(section.querySelectorAll("script, img, iframe, b")).toHaveLength(0);

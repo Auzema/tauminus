@@ -897,7 +897,11 @@ impl SftpPort for Sftp {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>> {
-        Box::pin(transfer::download(self, job, progress, cancel, false, None))
+        Box::pin(async move {
+            Ok(transfer::download(self, job, progress, cancel, false, None)
+                .await?
+                .bytes)
+        })
     }
 
     fn upload<'a>(
@@ -915,7 +919,7 @@ impl SftpPort for Sftp {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
         approval: Option<tauminus_app::FileVersion>,
-    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+    ) -> BoxFuture<'a, Result<tauminus_app::ports::DownloadReceipt, SftpError>> {
         Box::pin(transfer::download(
             self, job, progress, cancel, true, approval,
         ))

@@ -288,7 +288,7 @@ pub type PublishLocalReplacement = fn(
     crate::FileVersion,
     &std::fs::Metadata,
     Option<&std::path::Path>,
-) -> Result<(), crate::ports::SftpError>;
+) -> Result<Option<String>, crate::ports::SftpError>;
 
 /// Native publication of a free destination. An exclusive-create fallback
 /// keeps its private stage when the visible copy is interrupted.
@@ -785,6 +785,7 @@ impl ProjectFiles {
     ) -> Result<(), String> {
         self.download_to_with_options(scope, path, destination, None, None, progress, cancel)
             .await
+            .map(drop)
             .map_err(|error| error.to_string())
     }
 
@@ -797,7 +798,7 @@ impl ProjectFiles {
         recovery: Option<&std::path::Path>,
         progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
         cancel: &mut tokio::sync::watch::Receiver<()>,
-    ) -> Result<(), DownloadError> {
+    ) -> Result<Option<String>, DownloadError> {
         use tokio::io::AsyncWriteExt;
         let fs = self.open_root(scope).await.map_err(|e| e.to_string())?;
         let (original, resolved) = confine_existing(fs.as_ref(), &scope.root, path)
@@ -946,7 +947,7 @@ impl ProjectFiles {
             if let (Some(approval), Some(existing)) = (approval, existing.as_ref()) {
                 let publish =
                     publish_replacement.ok_or("Local replacement is unavailable".to_owned())?;
-                publish(
+                return publish(
                     (&mut stage, &staged),
                     &destination,
                     approval,
@@ -956,7 +957,7 @@ impl ProjectFiles {
                 .map_err(|error| match error {
                     crate::ports::SftpError::Exists(_) => DownloadError::Exists,
                     error => error.to_string().into(),
-                })?;
+                });
             } else if let Some(publish) = publish_new {
                 match publish(&stage, &destination, &staged, publication_mode, &|| {
                     cancel.has_changed().unwrap_or(true)
@@ -989,7 +990,7 @@ impl ProjectFiles {
                     }
                 })?;
             }
-            Ok(())
+            Ok(None)
         })
         .await
         .map_err(|e| e.to_string())?

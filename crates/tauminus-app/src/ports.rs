@@ -2108,6 +2108,14 @@ pub struct TransferProgress {
     pub resumed_from: u64,
 }
 
+/// Result after a download has reached its local destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadReceipt {
+    pub bytes: u64,
+    /// Outstanding durability or cleanup work after publication.
+    pub warning: Option<String>,
+}
+
 /// A file to copy from the server. `local` is the final path; a partial
 /// copy waits beside it until it is complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2499,8 +2507,14 @@ pub trait SftpPort: Send + Sync + 'static {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
         _approval: Option<crate::FileVersion>,
-    ) -> BoxFuture<'a, Result<u64, SftpError>> {
-        self.download(job, progress, cancel)
+    ) -> BoxFuture<'a, Result<DownloadReceipt, SftpError>> {
+        Box::pin(async move {
+            let bytes = self.download(job, progress, cancel).await?;
+            Ok(DownloadReceipt {
+                bytes,
+                warning: None,
+            })
+        })
     }
 
     /// An upload whose destination is managed by the conflict queue.

@@ -111,6 +111,17 @@ describe("statusText", () => {
     );
   });
 
+  it("shows the published replacement's recovery path and offers no retry", () => {
+    const note =
+      "Replacement reached /out/report. Saved original: /out/.tauminus-replace-123/original/report";
+    const published = view({ status: { kind: "completed" }, note });
+    expect(statusText(published)).toBe(`Completed. ${note}`);
+    expect(actionsFor(published)).not.toContain("retry");
+    const failed = view({ status: { kind: "failed", reason: "Could not restore the original" } });
+    expect(statusText(failed)).toBe("Failed: Could not restore the original");
+    expect(actionsFor(failed)).toContain("retry");
+  });
+
   it("says what a waiting transfer waits for, and that a stop is on its way", () => {
     expect(statusText(view({ note: "Waiting for the connection, retry in 5 s" }))).toBe(
       "Waiting for the connection, retry in 5 s",

@@ -178,7 +178,7 @@ function stateText(view: TransferView): string {
       return note === "" ? reason : `${reason}, ${note}`;
     }
     case "completed":
-      return "Completed";
+      return view.note ? `Completed. ${view.note}` : "Completed";
     case "conflict":
       return `Waiting for a choice: ${view.status.reason}`;
     case "skipped":
