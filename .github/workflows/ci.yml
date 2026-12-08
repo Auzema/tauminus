@@ -249,10 +249,7 @@ jobs:
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck
-      - name: Check handwritten desktop exports
-        run: |
-          node --test scripts/check-exports.test.mjs
-          pnpm check:exports
+      - run: pnpm --filter @tauminus/desktop test:exports
       - run: pnpm test
       - name: Test the benchmark build
         env:
