@@ -9,7 +9,7 @@ parts are marked as planned and name the issue that builds them.
 
 ## Layout
 
-The Cargo workspace has 20 members: 18 crates under `crates/`, the desktop
+The Cargo workspace includes the crates under `crates/`, the desktop
 shell `apps/desktop/src-tauri` (package `tauminus-desktop`) and `xtask`.
 
 ```
@@ -22,10 +22,13 @@ crates/
   tauminus-cli/            leaf: runs the user's own CLIs with a fixed argv, a deadline and capped output
   tauminus-cloud/          adapter: hosts from cloud accounts through the providers' CLIs
   tauminus-fido/           leaf: FIDO2 assertions from USB security keys (ctap-hid-fido2)
+  tauminus-forge/          adapter: GitHub project avatars and their local cache
+  tauminus-guard/          executable: the host guard helper and approval broker
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
   tauminus-presence/       adapter: Touch ID, Windows Hello, polkit before the keychain unlocks
   tauminus-pty/            adapter: local shells over portable-pty
+  tauminus-runtime/        adapter: tmux and Herdr session discovery and operations
   tauminus-secrets/        adapter: secrets from 1Password, Bitwarden and HashiCorp Vault CLIs
   tauminus-serial/         adapter: serial ports over serialport
   tauminus-ssh/            adapter: SSH over russh, known_hosts, auth, proxies, SFTP, forwards, ssh_config import
@@ -81,7 +84,7 @@ manifest lists. Three checks keep the manifests honest:
 
 ### The domain
 
-`tauminus-domain` depends on eight crates, none of them with I/O:
+The domain uses these crates for operations on in-memory data.
 
 | Crate | Used for |
 |---|---|
@@ -90,13 +93,15 @@ manifest lists. Three checks keep the manifests honest:
 | `zmodem2` | the Zmodem protocol as a state machine the caller drives ([ADR 0025](adr/0025-zmodem-receive.md)) |
 | `memchr` | the substring search for a Zmodem offer in each output chunk |
 | `data-encoding`, `flate2`, `md5` | base64, zlib and the MD5 check of trzsz lines ([ADR 0031](adr/0031-trzsz.md)) |
+| `sha2` | SHA-256 hashes for snippets |
+| `png`, `zune-jpeg`, `image-webp` | decode host avatars before storing them |
 
 No tokio, no serde, no driver. Wire types live in the desktop shell, and
 `tauminus-store` maps hosts to its file format.
 
 ### The app crate
 
-`tauminus-app` depends on `tauminus-domain`, `thiserror`, `tracing`, `zeroize`,
+`tauminus-app` uses `tauminus-domain`, `thiserror`, `tracing`, `zeroize`,
 `sha2` (a fingerprint another device cannot match with a different host,
 [ADR 0030](adr/0030-sync.md)) and `tokio` for channels, timers and task
 spawning. Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
@@ -116,10 +121,12 @@ dependencies:
 | `tauminus-cli` | none (leaf) |
 | `tauminus-cloud` | app, cli, domain |
 | `tauminus-fido` | none (leaf) |
+| `tauminus-forge` | app, domain |
 | `tauminus-import` | app, charset, domain |
 | `tauminus-mosh` | app, domain, pty |
 | `tauminus-presence` | app |
 | `tauminus-pty` | app, domain |
+| `tauminus-runtime` | app, cli, domain |
 | `tauminus-secrets` | app, cli, domain |
 | `tauminus-serial` | app, charset, domain |
 | `tauminus-ssh` | app, charset, domain, fido, pty |
@@ -134,27 +141,9 @@ direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
 `store`. SSH downloads use the PTY adapter for native local publication. The
 `ssh` to `mosh` edge is allowed and unused today. Any other edge between adapters needs the ADR 0003 list changed first.
 
-`tauminus-desktop` depends on 16 of the 18 crates. It does not use
-`tauminus-charset` directly or `tauminus-team`. Of `tauminus-agents` it reads
-only the capability matrix so far. It is the only crate that knows Tauri or specta.
-
-### Planned crates
-
-Not in the workspace yet. Each one lands with the issue named, and the issue
-changes the ADR 0003 table and `xtask` first.
-
-| Crate | Role | Milestone |
-|---|---|---|
-| `tauminus-runtime` | adapter: tmux and Herdr inventory, listing parsers, attach and end commands, run through a `HostExec` port | M4 |
-| `tauminus-guard` | binary: the host helper that checks an agent's shell commands and writes and streams the hook journal; depends on `tauminus-domain` only; static builds for Linux and macOS | M6 |
-
-`tauminus-agents` exists with its screen model and rule sets (issue #152), and
-launch plans and the capability matrix (issue #150), and the hook journal reader
-and the consent gate for user config entries (issue #151). The plan adds `tauminus-agents` to `tauminus-cli`
-and `tauminus-runtime` to `tauminus-cli` to the edge list. `tauminus-store` gains `state.rs`,
-`projects.rs` and `settings.rs`. `tauminus-app` gains the use cases `Projects`,
-`Workspaces`, `SettingsBook` and `HostLinks`, among others. The full list is in
-[plan/epic.md section 3.1](plan/epic.md#31-target-crates).
+`tauminus-desktop` composes the adapters and registers the Tauri commands.
+The host runs `tauminus-guard` as a separate executable. Its broker handles
+approval requests from agent hooks. [ADR 0045](adr/0045-guard-helper.md)
 
 ### Removed in the rebuild
 
@@ -162,8 +151,8 @@ and `tauminus-runtime` to `tauminus-cli` to the edge list. `tauminus-store` gain
   `tauminus-ai` crate, the `ai` modules of the domain, app, store and desktop
   crates, the `ai_*` commands and the assistant dialog.
 - The external editor flow for remote files (issue #96): the `sftp_edit`,
-  `edit_done` and `edits_status` commands and `src-tauri/src/edit.rs`. A light
-  editor on CodeMirror 6 returns in M7 ([ADR 0041](adr/0041-editor.md)).
+  `edit_done` and `edits_status` commands and `src-tauri/src/edit.rs`. The
+  workspace now edits files in CodeMirror 6. [ADR 0041](adr/0041-editor.md)
 
 Later milestones delete more, per the
 [deletion map](plan/epic.md#311-deletion-map).
@@ -482,12 +471,12 @@ each area has a client interface with a real and a fake implementation
 (`fake-*.ts`). Vitest and Playwright run against the fakes.
 
 Commands are Rust functions in `apps/desktop/src-tauri/src`, registered with
-`tauri-specta`. Wire types live in `src-tauri/src/ipc.rs`. Three files name the
-same set of commands and a test keeps them equal:
+`tauri-specta`. The command modules define their payloads and `src-tauri/src/ipc.rs`
+provides shared wire types. A test keeps the command names in these three files in sync.
 
 | File | Role |
 |---|---|
-| `src-tauri/src/command_names.rs` | the list of command names (106 today); `build.rs` generates an `allow-*` permission for each |
+| `src-tauri/src/command_names.rs` | the command names used by `build.rs` to generate each `allow-*` permission |
 | `src-tauri/capabilities/main.json` | the permissions the main window holds |
 | `src/ipc/bindings.ts` | generated TypeScript for every command and channel |
 
@@ -499,9 +488,9 @@ files.
 
 Terminal output uses a `Channel<OutputChunk>` that delivers raw `ArrayBuffer`
 bytes ([ADR 0003](adr/0003-workspace-layout.md#typed-ipc-with-tauri-specta)).
-The bindings hold no `ai_*`, `sftp_edit`, `edit_done`, `edits_status`,
-`session_probe` or ad hoc SSH command. The four `tmux_*` commands still exist
-and are removed in M4.
+CI checks for retired commands from the AI assistant, external editor,
+ad hoc SSH connection and tmux flows. The runtime adapter attaches to tmux
+sessions by verified key. [ADR 0044](adr/0044-runtimes-and-herdr.md)
 
 ## State storage
 
@@ -510,6 +499,9 @@ On disk today, in the app's config directory, all written by the backend:
 | File | Holds |
 |---|---|
 | `hosts.json` | hosts, groups, forwards |
+| `projects.json` | projects and their order, shared through sync |
+| `settings.json` | shared app settings and per-host overrides |
+| `state.db` | device-local workspaces, pane trees, layout, session records, seen marks, mappings, cached inventory and recents |
 | `snippets-v2.json`, `triggers.json` | snippets, triggers |
 | `vault.json` | identities, encrypted (see Vault) |
 | `history.db`, `history.pending` | encrypted history and entries recorded while locked (see History) |
@@ -518,19 +510,11 @@ On disk today, in the app's config directory, all written by the backend:
 | `sync-review.json` | sync review state |
 | `transfers/` | what an upload needs to resume |
 
-The webview still keeps seven keys in its own storage: `tauminus.theme`,
-`tauminus.keymap`, `tauminus.sidebar`, `tauminus.workspaces`,
-`tauminus.vault.idleMinutes`, `tauminus.updates.auto` and
-`tauminus.updates.last`.
-
-[ADR 0042](adr/0042-device-state.md) decides the target and replaces the
-webview keys. Planned, not in the code yet:
-
-| File | Holds | Syncs | Issue |
-|---|---|---|---|
-| `projects.json` | projects and their order | yes, from M9 | M2 (`#107`) |
-| `settings.json` | shared app values and per-host overrides | yes, from M9 | M1 (`#101`) |
-| `state.db` | workspaces, tabs, pane trees, device layout, device-only settings, session records, last agent status, seen marks, confirmed mappings, inventory cache, recents | never | M1 (`#100`) |
+On upgrade, the app imports legacy settings and saved workspaces from webview
+storage. It removes each key after the backend commits and reads the value back,
+provided the stored text still matches. A failed import or a concurrent edit
+leaves that value in place. The chained demo checks both local and session
+storage for `tauminus.*` keys. [ADR 0042](adr/0042-device-state.md)
 
 `state.db` is SQLite in WAL mode with one writer, the backend. A row update is
 O(log n), where rewriting a JSON file per layout change would be O(file size).
@@ -538,9 +522,7 @@ It holds no secret and has no cipher. The schema version is in `user_version`.
 A newer version is refused in place, and a corrupt file moves to
 `state.db.broken-<time>` with a notice. `projects.json` and `settings.json` keep
 the `hosts.json` pattern: versioned, atomic write, conflict check before each
-write. After M1 (`#101`) and M2 (`#106`) the webview keeps nothing under
-`tauminus.*`. Device layout, seen marks, agent modes and session records never
-sync.
+write. Device layout, seen marks, agent modes and session records stay on the device.
 
 ## A terminal session, end to end
 
@@ -963,10 +945,10 @@ pane; Enter goes on only if the user picks Run. Later input waits behind
 the check, so keystrokes stay in order. Details in
 [ADR 0006](adr/0006-prod-guard.md) and [the guide](prod-guard.md).
 
-Agent tool calls do not pass through `CommandGuard`. [ADR 0038](adr/0038-agents-on-guarded-hosts.md)
-gives them a check on the host: the `tauminus-guard` helper (planned, M6) runs
-`Policy::check` from the domain on every shell command of a tool call and
-fails closed. A guard check that fails or times out denies.
+For supported agents on guarded hosts, the pre-tool hook calls the
+`tauminus-guard` host helper before a shell command runs. The helper checks
+the command against the host policy. A failed check or timeout denies the
+command. [ADR 0038](adr/0038-agents-on-guarded-hosts.md)
 
 ### Complexity
 

@@ -146,7 +146,6 @@ export {
   type AgentInputGateView,
   type AgentInputGuardView,
   type AgentKeyView,
-  type AgentRowView,
   type AgentStartView,
   type AgentsClient,
   agentKeyId,

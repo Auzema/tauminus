@@ -22,38 +22,30 @@ Shipped in v0.1 to v0.5 and in the current build:
   import, an encrypted vault, searchable encrypted history and session
   recordings.
 - **Files and tunnels.** SFTP, port forwarding, snippets, broadcast input,
-  auto-reconnect with tmux, triggers and command completion.
+  reattachment to surviving tmux sessions, triggers and command completion.
 - **Local-first.** No account. Secrets stay in the vault on your device. Sync
   is end-to-end encrypted through a folder, a git remote or S3-compatible
   storage you choose.
 - **Updates.** Signed builds update in place when you ask.
 
-Planned in the rebuild below, not in the app yet:
+The development build also includes the rebuilt workspace.
 
-- **Agents on every host.** Run any coding agent CLI on this computer or on a
-  remote host, inside tmux or Herdr so it survives a lost connection. One
-  Agents list shows every session on every host, with a status taken from the
-  agent's own events and never guessed from a timer.
-- **The guard on agent commands.** Every shell command an agent runs on a
-  guarded host is checked first, and a high-impact command on a production
-  host waits for the typed host name.
-- **A real workspace.** File tree and editor, Git changes and diffs, transfers
-  between hosts, tunnels with web previews, and the same workspace at phone
-  width.
-- **Your hosts stay yours.** Nothing is installed or changed on a host without
-  your yes, and nothing is required on it beyond SSH.
+- **Agents.** Start a supported coding agent on this computer or a saved SSH
+  host. The Agents list shows its session and the status evidence available.
+- **Guarded agent commands.** Supported agent hooks send shell commands to
+  the host guard. A call that requires approval waits for a decision.
+- **Workspace tools.** Browse and edit files, review Git diffs, transfer files
+  between hosts and preview forwarded ports. The phone layout exposes the
+  same workspace at a smaller window width.
+- **Host setup.** Review the plan before installing a host dependency.
 
 ## Status
 
 v0.1 to v0.5 shipped the terminal and SSH client described above.
 
-The app is being rebuilt into the agent workspace in
-[EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91), in eleven
-milestones. M1 is in progress: the AI assistant and the external editor flow
-for remote files are removed, the design tokens and the Geist font are in, and
-the adapter dependency check runs in CI. The state database, the settings
-store, the control primitives and the new window frame are next. M2 to M11 are
-planned. [docs/roadmap.md](docs/roadmap.md) has the status of each.
+The rebuild spans eleven milestones. The roadmap records how many plan issues
+have closed. Each milestone also has exit criteria and a demo, including
+platform and performance checks. [Roadmap](docs/roadmap.md) · [EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91)
 
 | Milestone | After it, you can |
 |---|---|

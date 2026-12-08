@@ -27,7 +27,7 @@ export function readLezerNumbers(input: string): Uint32Array {
 
 /** A stream of absolute values, deltas from the preceding value or deltas from the maximum so far. */
 export type Column = [predictor: number, numbers: string, dictionary?: string];
-export type TableKind = "stateData" | "goto" | "tokenData";
+type TableKind = "stateData" | "goto" | "tokenData";
 
 function signed(n: number): number {
   return (n >>> 1) ^ -(n & 1);

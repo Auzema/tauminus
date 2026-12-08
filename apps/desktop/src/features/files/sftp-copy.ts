@@ -140,7 +140,7 @@ export function copySelection(
   );
 }
 
-export async function copyRoots(
+async function copyRoots(
   client: FilesClient,
   roots: readonly CopySource[],
   dest: Location,
