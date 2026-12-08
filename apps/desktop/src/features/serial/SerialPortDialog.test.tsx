@@ -3,7 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import "@/app/styles.css";
-import { page, userEvent } from "vitest/browser";
+import { page as browserPage, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import type { SerialSpec } from "@/ipc/index.ts";
 import { SerialPortDialog } from "./SerialPortDialog.tsx";
@@ -85,7 +85,7 @@ it("offers only supported line speeds from 300 to 2,000,000 baud", async () => {
 it("opens a typed port from the compact footer and rejects a blank path", async () => {
   const open = vi.fn<(port: SerialSpec) => void>();
   try {
-    await page.viewport(390, 844);
+    await browserPage.viewport(390, 844);
     const view = await render(
       <SerialPortDialog
         client={{ ports: async () => ({ ports: [], baudRates: [115200] }) }}
@@ -112,6 +112,6 @@ it("opens a typed port from the compact footer and rejects a blank path", async 
       encoding: "UTF-8",
     });
   } finally {
-    await page.viewport(1280, 900);
+    await browserPage.viewport(1280, 900);
   }
 });
