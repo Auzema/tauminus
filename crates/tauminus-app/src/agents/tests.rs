@@ -25,7 +25,7 @@ fn launch_pane(id: u32) -> LaunchPane {
 /// A cancel as the runtime got it: the key, the agent and the pane.
 type Cancel = (SessionKey, Option<AgentCli>, Option<LaunchPane>);
 
-/// Starts sessions `$1`, `$2`, â€¦ on the host asked, with launch keys that
+/// Starts sessions in order on the requested host, with launch keys that
 /// count up too, and records every start and cancel.
 
 #[derive(Default)]
@@ -67,6 +67,7 @@ impl AgentRuntime for FakeRuntime {
             self.starts.lock().unwrap().push(start.clone());
             let agent = self.same_agent.lock().unwrap().clone();
             Ok(crate::ports::AgentStarted {
+                mode: Some(start.mode),
                 key: key_on(&start.host, n),
                 agent: agent.unwrap_or_else(|| token(n)),
                 // As the real runtime: Claude Code's new conversation gets an id.
@@ -204,6 +205,7 @@ fn request(on: &HostRef) -> StartRequest {
     StartRequest {
         host: on.clone(),
         cli: AgentCli::ClaudeCode,
+        mode: AgentMode::Supervised,
         args: Vec::new(),
         project: Some(project()),
         folder: Some("/srv/web".into()),
@@ -227,6 +229,10 @@ struct World {
 
 fn world() -> World {
     world_with_clock(|| HostTime(7))
+}
+
+pub(crate) fn test_sessions() -> Arc<AgentSessions> {
+    world().agents
 }
 
 fn world_with_clock(clock: impl Fn() -> HostTime + Send + Sync + 'static) -> World {
@@ -401,6 +407,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
             folder: Some("/srv/db".into()),
             project: Some(project()),
             started: crate::ports::AgentStarted {
+                mode: None,
                 key: found.clone(),
                 agent: token(50),
                 conversation: None,
@@ -2791,7 +2798,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
         RuntimeId::parse("pty").unwrap(),
     );
     agents
-        .record_plain(request(&local), plain.clone(), plain_token, None)
+        .record_plain(request(&local), plain.clone(), plain_token, None, None)
         .unwrap();
     let second_start = tokio::spawn({
         let agents = Arc::clone(&agents);
@@ -2805,6 +2812,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     // sessions were created in the same second.
     reply_younger
         .send(crate::ports::AgentStarted {
+            mode: None,
             key: key_on(&web, 2),
             agent: token(2),
             conversation: None,
@@ -2816,6 +2824,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     let younger = second_start.await.unwrap().unwrap();
     reply_older
         .send(crate::ports::AgentStarted {
+            mode: None,
             key: key_on(&web, 1),
             agent: token(1),
             conversation: None,
@@ -3230,6 +3239,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
         let key = self.key.clone().unwrap();
         Box::pin(async move {
             Ok(crate::ports::AgentStarted {
+                mode: None,
                 key,
                 agent: token(n),
                 conversation: None,
@@ -3483,6 +3493,7 @@ mod streams {
                 key.clone(),
                 token,
                 Some(AgentRef::parse("known-thread").unwrap()),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -3512,7 +3523,7 @@ mod streams {
         let (token, key, slot) = world.agents.reserve_plain(&host).unwrap();
         world
             .agents
-            .record_plain(request(&host), key.clone(), token.clone(), None)
+            .record_plain(request(&host), key.clone(), token.clone(), None, None)
             .unwrap();
         let (session, _stream, mut receiver) = gate_stream_with_input(&world, true);
         let (_, _other_stream, mut other) = gate_stream_with_input(&world, true);
@@ -3553,7 +3564,7 @@ mod streams {
         let (token, key, slot) = world.agents.reserve_plain(&host).unwrap();
         world
             .agents
-            .record_plain(request(&host), key.clone(), token.clone(), None)
+            .record_plain(request(&host), key.clone(), token.clone(), None, None)
             .unwrap();
         let (session, _stream, mut receiver) = gate_stream_with_input(&world, true);
         world.agents.attach(slot, session).unwrap();
@@ -3730,7 +3741,7 @@ mod streams {
         let (token, key, slot) = world.agents.reserve_plain(&host).unwrap();
         world
             .agents
-            .record_plain(request(&host), key.clone(), token, None)
+            .record_plain(request(&host), key.clone(), token, None, None)
             .unwrap();
         let (session, _stream, mut original) = gate_stream_with_input(&world, true);
         let (replacement, _other, mut receiver) = gate_stream_with_input(&world, true);
@@ -3759,7 +3770,7 @@ mod streams {
         let (token, key, slot) = world.agents.reserve_plain(&web).unwrap();
         world
             .agents
-            .record_plain(request(&web), key.clone(), token, None)
+            .record_plain(request(&web), key.clone(), token, None, None)
             .unwrap();
         let session = open(&world);
         let (sink, id) = world.agents.sink(Quiet);
@@ -3799,7 +3810,7 @@ mod streams {
         let (token, ended, slot) = world.agents.reserve_plain(&web).unwrap();
         world
             .agents
-            .record_plain(request(&web), ended.clone(), token, None)
+            .record_plain(request(&web), ended.clone(), token, None, None)
             .unwrap();
         let session = open(&world);
         let (sink, id) = world.agents.sink(Quiet);
@@ -5949,4 +5960,86 @@ async fn current_question_text_and_time_follow_the_accepted_request() {
         )
         .unwrap();
     assert_eq!(row(&world.agents, &key).question, None);
+}
+
+#[tokio::test]
+async fn start_records_full_access_mode_and_discovered_leaves_mode_unset() {
+    let world = world();
+    let web = host("web");
+    let mut full = request(&web);
+    full.mode = AgentMode::FullAccess;
+    let key = world.agents.start(full).await.unwrap();
+
+    let starts = world.runtime.starts.lock().unwrap();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].mode, AgentMode::FullAccess);
+    drop(starts);
+
+    let shown = row(&world.agents, &key);
+    assert_eq!(shown.launch_mode, Some(AgentMode::FullAccess));
+    assert!(!shown.guarded_full_access);
+
+    let discovered_key = key_on(&web, 99);
+    world
+        .agents
+        .discovered(
+            discovered_key.clone(),
+            Some(token(99)),
+            Some(AgentCli::ClaudeCode),
+            None,
+        )
+        .unwrap();
+    let discovered = row(&world.agents, &discovered_key);
+    assert_eq!(discovered.launch_mode, None);
+    assert!(!discovered.guarded_full_access);
+}
+
+#[tokio::test]
+async fn host_became_guarded_marks_known_full_access_launches_for_attention() {
+    let world = world();
+    let web = host("web");
+    let other = host("other");
+
+    let mut full_web_req = request(&web);
+    full_web_req.mode = AgentMode::FullAccess;
+    let full_web = world.agents.start(full_web_req).await.unwrap();
+
+    let sup_web = world.agents.start(request(&web)).await.unwrap();
+
+    let mut full_other_req = request(&other);
+    full_other_req.mode = AgentMode::FullAccess;
+    let full_other = world.agents.start(full_other_req).await.unwrap();
+
+    attach(&world.agents, &full_web, 1);
+    let mut list = world.agents.subscribe();
+    let _ = list.next().await;
+
+    let marked = world.agents.host_became_guarded(&web);
+    assert_eq!(marked, vec![token(1)]);
+
+    // Calling again is idempotent and returns no additional tokens.
+    assert_eq!(
+        world.agents.host_became_guarded(&web),
+        Vec::<LaunchToken>::new()
+    );
+
+    assert!(row(&world.agents, &full_web).guarded_full_access);
+    assert!(!row(&world.agents, &sup_web).guarded_full_access);
+    assert!(!row(&world.agents, &full_other).guarded_full_access);
+
+    match list.next().await {
+        Some(ListEvent::Change(AgentChange::Row(updated, _))) => {
+            assert_eq!(updated.key, full_web);
+            assert!(updated.guarded_full_access);
+        }
+        other => panic!("expected row update, got {other:?}"),
+    }
+
+    // A fresh supervised session on the same host is not guarded and allows shell calls.
+    let fresh_sup = world.agents.start(request(&web)).await.unwrap();
+    assert!(!row(&world.agents, &fresh_sup).guarded_full_access);
+    assert_eq!(
+        row(&world.agents, &fresh_sup).launch_mode,
+        Some(AgentMode::Supervised)
+    );
 }

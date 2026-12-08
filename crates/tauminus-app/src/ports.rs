@@ -3895,6 +3895,8 @@ pub struct AgentStart {
     /// The saved link this request was made on, when managed by the host monitor.
     pub link: Option<AgentLink>,
     pub cli: tauminus_domain::agent_launch::AgentCli,
+    /// How the agent handles tool approvals (spec 27-R1, 27-R2, 27-R3).
+    pub mode: tauminus_domain::agent_launch::AgentMode,
     /// The user's arguments, as words. The adapter plans the launch and
     /// refuses arguments that turn approvals off (27-R7).
     pub args: Vec<String>,
@@ -3913,6 +3915,8 @@ pub struct AgentStart {
 /// A started agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStarted {
+    /// The approval mode carried by the launched process's arguments.
+    pub mode: Option<tauminus_domain::agent_launch::AgentMode>,
     /// The new runtime session: the record's identity.
     pub key: tauminus_domain::SessionKey,
     /// The launch's key, as `TAUMINUS_AGENT`: the journal names the launch

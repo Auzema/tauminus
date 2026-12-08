@@ -1835,7 +1835,7 @@ fn connect_errors_map_to_the_eight_classes() {
     }
 }
 
-/// An agent runtime that makes the sessions `$1`, `$2`, … on the host asked
+/// An agent runtime that makes the sessions `$1`, `$2`, â€¦ on the host asked
 /// and counts the hosts it was told are removed.
 #[derive(Default)]
 struct Sessions {
@@ -1851,6 +1851,7 @@ impl crate::ports::AgentRuntime for Sessions {
         let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         Box::pin(async move {
             Ok(crate::ports::AgentStarted {
+                mode: None,
                 key: SessionKey::new(
                     start.host.clone(),
                     tauminus_domain::RuntimeInstance::tmux(4242, 1_700_000_000),
@@ -1905,7 +1906,7 @@ impl crate::ports::AgentRuntime for Sessions {
 #[tokio::test(start_paused = true)]
 async fn a_monitored_link_that_drops_keeps_the_agent_rows_and_marks_them_stale() {
     use crate::agents::{AgentSessions, StartRequest};
-    use tauminus_domain::agent_launch::AgentCli;
+    use tauminus_domain::agent_launch::{AgentCli, AgentMode};
     use tauminus_domain::agent_status::HostTime;
 
     let mut rig = Rig::new(Snapshot::Fresh);
@@ -1921,6 +1922,7 @@ async fn a_monitored_link_that_drops_keeps_the_agent_rows_and_marks_them_stale()
         .start(StartRequest {
             host: host.clone(),
             cli: AgentCli::Codex,
+            mode: AgentMode::Supervised,
             args: Vec::new(),
             project: None,
             folder: None,

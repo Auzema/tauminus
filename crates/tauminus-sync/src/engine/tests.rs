@@ -1043,6 +1043,115 @@ async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
 }
 
 #[tokio::test]
+async fn agent_mode_host_keys_never_enter_any_sync_document_and_are_stripped_on_receive() {
+    use tauminus_domain::{
+        HostRef,
+        agent_launch::AgentMode,
+        settings::{SettingsDoc, Value as Setting},
+    };
+
+    let (a, b, root) = pair("agent-mode-sync-exclusion").await;
+    let host_id = HostId::parse("prod-1").unwrap();
+    let local_key = AgentMode::host_setting_key(&HostRef::Local);
+    let saved_key = AgentMode::host_setting_key(&HostRef::Saved(host_id.clone()));
+    let full = Setting::Text("full-access".into());
+
+    let mut settings = SettingsDoc::default();
+    settings
+        .app
+        .insert("appearance.theme".into(), Setting::Text("dark".into()));
+    settings.app.insert(local_key.clone(), full.clone());
+    settings.app.insert(saved_key.clone(), full.clone());
+    settings
+        .hosts
+        .entry(host_id.clone())
+        .or_default()
+        .insert(saved_key.clone(), full.clone());
+
+    let mut left = project_data("agent-mode-local");
+    left.settings = Some(settings);
+    let left = sync_projects(&a.remote, left).await.data;
+
+    let left_settings = left.settings.as_ref().unwrap();
+    assert_eq!(left_settings.app[&local_key], full);
+    assert_eq!(left_settings.app[&saved_key], full);
+    assert_eq!(left_settings.hosts[&host_id][&saved_key], full);
+
+    let target = Folder::new(root.join("target"));
+    let produced = objects(&target, &a.remote.inner.key);
+    assert_eq!(produced.len(), 1);
+    for (name, wire) in &produced {
+        let text = wire.to_string();
+        for forbidden in [local_key.as_str(), saved_key.as_str(), "full-access"] {
+            assert!(!text.contains(forbidden), "{name} leaked {forbidden}");
+        }
+    }
+
+    // Inject both agent mode keys into a peer sync document and verify the
+    // receiving engine strips them and never applies or re-emits them.
+    let (sender, _) = a.remote.inner.load().unwrap();
+    let (_, mut peer) = produced.into_iter().next().unwrap();
+    let wire_doc = &mut peer["documents"]["settings"]["doc"];
+    let mut doc: Doc = serde_json::from_value(wire_doc.take()).unwrap();
+    let mut injected = doc.records["setting:app"].fields["appearance.theme"].clone();
+    injected.value = serde_json::json!("full-access");
+    for (record, key) in [
+        ("setting:app", &local_key),
+        ("setting:app", &saved_key),
+        ("setting:host/prod-1", &saved_key),
+    ] {
+        doc.records
+            .entry(record.into())
+            .or_default()
+            .fields
+            .insert(key.clone(), injected.clone());
+    }
+    *wire_doc = serde_json::to_value(doc).unwrap();
+    let seq = sender.seq + 1;
+    peer["seq"] = seq.into();
+    let injected_name = object_name(&sender.device, seq);
+    let bytes = pack(&serde_json::to_vec(&peer).unwrap()).unwrap();
+    target
+        .put_new(
+            &injected_name,
+            &a.remote.inner.key.seal(&injected_name, &bytes).unwrap(),
+        )
+        .unwrap();
+
+    let right = sync_projects(
+        &b.remote,
+        SyncData {
+            settings: Some(SettingsDoc::default()),
+            ..Default::default()
+        },
+    )
+    .await
+    .data;
+    let received = right.settings.as_ref().unwrap();
+    assert_eq!(
+        received.app["appearance.theme"],
+        Setting::Text("dark".into())
+    );
+    assert!(!received.app.contains_key(&local_key));
+    assert!(!received.app.contains_key(&saved_key));
+    assert!(!received.hosts.contains_key(&host_id));
+
+    let (peer_state, _) = b.remote.inner.load().unwrap();
+    let peer_name = object_name(&peer_state.device, peer_state.seq);
+    let (_, peer_wire) = objects(&target, &b.remote.inner.key)
+        .into_iter()
+        .find(|(n, _)| n == &peer_name)
+        .unwrap();
+    let peer_text = peer_wire.to_string();
+    for forbidden in [local_key.as_str(), saved_key.as_str(), "full-access"] {
+        assert!(
+            !peer_text.contains(forbidden),
+            "{peer_name} re-emitted {forbidden}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn turning_scope_off_omits_values_without_tombstoning_them() {
     use tauminus_app::ports::{Secret, SyncedIdentity};
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};

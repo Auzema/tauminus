@@ -903,6 +903,7 @@ mod tests {
     fn plan(program: &str, args: &[&str]) -> LaunchPlan {
         LaunchPlan {
             cli: AgentCli::Custom,
+            mode: None,
             argv: std::iter::once(program)
                 .chain(args.iter().copied())
                 .map(str::to_owned)

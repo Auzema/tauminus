@@ -302,3 +302,22 @@ it.each(["cancelled", "interrupted", "unconfirmed", null] as const)(
     });
   },
 );
+
+it.each(["opencode", "custom"])(
+  "refuses unsupported full access for %s before creating a PTY or a runtime row",
+  async (cli) => {
+    await agents.setHostMode(null, "fullAccess");
+    const launch = { ...request, hostId: null, cli };
+    await expect(agents.start(launch)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(() => agents.openPlain(launch)).toThrow("This CLI has no approval-mode arguments.");
+    expect(rows.size).toBe(0);
+  },
+);
+
+it("resumes using the original session's mode when the local default changed", async () => {
+  const original = await agents.start({ ...request, hostId: null });
+  agents.report(original, { conversation: "original-conversation" });
+  await agents.setHostMode(null, "fullAccess");
+  const resumed = await agents.resume(original);
+  expect(rows.get(agentKeyId(resumed))?.launchMode).toBe("supervised");
+});

@@ -233,6 +233,7 @@ async fn demo(binary: &Path) {
     let live = wait_live(&broker, &host).await;
     let launch = LaunchGuard::new(broker.clone(), fixture.clone(), true);
     let started = AgentStarted {
+        mode: None,
         key: SessionKey::new(
             HostRef::Saved(host.clone()),
             RuntimeInstance::tmux(123, 234),

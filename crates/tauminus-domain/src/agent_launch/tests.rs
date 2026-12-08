@@ -75,3 +75,31 @@ fn a_plain_path_is_absolute_and_has_nothing_a_shell_or_env_reads() {
         assert!(!is_plain_path(bad), "{bad:?}");
     }
 }
+
+#[test]
+fn agent_mode_defaults_to_supervised_and_round_trips_through_id() {
+    assert_eq!(AgentMode::default(), AgentMode::Supervised);
+    for (mode, id) in [
+        (AgentMode::Supervised, "supervised"),
+        (AgentMode::FullAccess, "full-access"),
+    ] {
+        assert_eq!(mode.id(), id);
+        assert_eq!(mode.to_string(), id);
+        assert_eq!(AgentMode::from_id(id), Some(mode));
+    }
+    for unknown in ["", "full", "yolo", "Supervised", "FULL-ACCESS", "auto"] {
+        assert_eq!(AgentMode::from_id(unknown), None, "{unknown:?}");
+    }
+}
+
+#[test]
+fn agent_mode_host_setting_keys_use_the_local_only_agents_prefix() {
+    let local_key = AgentMode::host_setting_key(&crate::HostRef::Local);
+    assert!(local_key.starts_with("agents."), "{local_key}");
+    assert_eq!(local_key, "agents.mode.local");
+
+    let host_id = crate::HostId::parse("prod-1").unwrap();
+    let saved_key = AgentMode::host_setting_key(&crate::HostRef::Saved(host_id));
+    assert!(saved_key.starts_with("agents."), "{saved_key}");
+    assert_eq!(saved_key, "agents.mode.host.prod-1");
+}

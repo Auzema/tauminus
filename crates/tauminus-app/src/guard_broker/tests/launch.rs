@@ -84,6 +84,7 @@ fn agent(n: u8) -> String {
 
 fn started(n: u8) -> AgentStarted {
     AgentStarted {
+        mode: None,
         key: session(n),
         agent: LaunchToken::from_bytes([n; 16]),
         conversation: None,
@@ -313,6 +314,113 @@ async fn start_guarded_registers_the_agent_it_started() {
     accept(&mut peer, &agent(7)).await;
     let got = task.await.unwrap().expect("started");
     assert_eq!(got.key, session(7));
+    assert!(
+        rig.guard
+            .registration_confirmed(&got.key, got.agent.as_str())
+    );
+    assert!(!rig.guard.registration_confirmed(&got.key, &agent(8)));
+    rig.guard.session_ended(&got.key);
+    assert!(
+        !rig.guard
+            .registration_confirmed(&got.key, got.agent.as_str())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn declined_registration_keeps_the_session_visible_without_confirmation() {
+    let rig = rig(true);
+    let mut peer = rig.channels.add(16);
+    let guard = Arc::clone(&rig.guard);
+    let task = tokio::spawn(async move {
+        guard
+            .start_guarded(&host(), None, AgentCli::Codex, || async { Ok(started(7)) })
+            .await
+    });
+    peer.handshake(1).await;
+    let frame = peer.recv().await;
+    assert_eq!(frame["type"], "register");
+    assert!(!rig.guard.registration_confirmed(&session(7), &agent(7)));
+    peer.send(&format!(
+        r#"{{"type":"register-refused","agent":"{}","reason":"too-many-agents"}}"#,
+        agent(7)
+    ))
+    .await;
+    let got = task.await.unwrap().expect("the process still exists");
+    assert_eq!(got.key, session(7));
+    assert!(
+        !rig.guard
+            .registration_confirmed(&got.key, got.agent.as_str())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_register_reply_cannot_confirm_the_process_reusing_the_session_key() {
+    let rig = rig(true);
+    let mut peer = rig.channels.add(16);
+    let first = admitted(&rig, &mut peer).await;
+    let guard = Arc::clone(&rig.guard);
+    let original =
+        tokio::spawn(async move { guard.launched(first, session(7), &agent(7), "Codex").await });
+    assert_eq!(peer.recv().await["agent"], agent(7));
+    let second = rig.guard.admit(&host(), AgentCli::Codex).await.unwrap();
+    let guard = Arc::clone(&rig.guard);
+    let replacement =
+        tokio::spawn(async move { guard.launched(second, session(7), &agent(8), "Codex").await });
+    assert_eq!(peer.recv().await["agent"], agent(8));
+    peer.send(&serde_json::json!({"type":"registered", "agent":agent(7)}).to_string())
+        .await;
+    original.await.unwrap().unwrap();
+    assert!(!rig.guard.registration_confirmed(&session(7), &agent(7)));
+    assert!(!rig.guard.registration_confirmed(&session(7), &agent(8)));
+    peer.send(&serde_json::json!({"type":"registered", "agent":agent(8)}).to_string())
+        .await;
+    replacement.await.unwrap().unwrap();
+    assert!(rig.guard.registration_confirmed(&session(7), &agent(8)));
+    rig.links.0.store(2, Ordering::SeqCst);
+    assert!(!rig.guard.registration_confirmed(&session(7), &agent(8)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_acknowledging_run_refreshes_the_same_list_row_without_attention() {
+    use crate::agents::{AgentChange, ListEvent, test_sessions};
+    let rig = rig(true);
+    let mut peer = rig.channels.add(16);
+    let sessions = test_sessions();
+    let token = LaunchToken::from_bytes([7; 16]);
+    launch(&rig, &mut peer, 7).await;
+    sessions
+        .discovered(session(7), Some(token.clone()), Some(AgentCli::Codex), None)
+        .unwrap();
+    let mut list = sessions.subscribe();
+    let Some(ListEvent::Rows(initial)) = list.next().await else {
+        panic!("initial snapshot")
+    };
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].agent.as_ref(), Some(&token));
+    assert!(
+        rig.guard
+            .registration_confirmed(&initial[0].key, token.as_str())
+    );
+    let follower = tokio::spawn(
+        Arc::clone(&rig.guard).follow(sessions.subscribe(), Arc::downgrade(&sessions)),
+    );
+    // Stop the broker directly while the process and its row still exist.
+    // There were no pending approvals whose withdrawal could refresh the row.
+    rig.broker.stop(&host(), Some(1));
+    let Some(ListEvent::Change(AgentChange::Row(updated, attention))) =
+        tokio::time::timeout(Duration::from_secs(3), list.next())
+            .await
+            .expect("a row refresh")
+    else {
+        panic!("expected the updated process row")
+    };
+    assert_eq!(*updated, initial[0]);
+    assert!(attention.is_none());
+    assert!(
+        !rig.guard
+            .registration_confirmed(&updated.key, token.as_str())
+    );
+    follower.abort();
 }
 
 #[tokio::test(start_paused = true)]
@@ -320,7 +428,10 @@ async fn a_removed_host_stops_its_broker_and_forgets_its_sessions() {
     let rig = rig(true);
     let mut peer = rig.channels.add(16);
     launch(&rig, &mut peer, 1).await;
+    let changes = rig.broker.hub.run_changes();
     rig.guard.host_removed(&host());
+    assert!(changes.has_changed().unwrap());
+    assert!(!rig.guard.registration_confirmed(&session(1), &agent(1)));
     until(|| rig.broker.state(&host()).is_none()).await;
     until(|| peer.terminated()).await;
     // The ledger is empty: a later end of the same session is a no-op.

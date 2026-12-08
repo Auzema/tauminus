@@ -147,7 +147,7 @@ pub struct GuardBroker {
     deps: GuardDeps,
     writer: Arc<Writer>,
     recent_scopes: std::sync::Mutex<RecentScopes>,
-    hub: Arc<Hub>,
+    pub(super) hub: Arc<Hub>,
     tasks: AtomicU64,
     runs: AtomicU64,
 }
@@ -407,7 +407,9 @@ impl GuardBroker {
         session: Option<&str>,
         name: &str,
     ) -> Result<(), RegisterError> {
-        self.register_scoped(host, agent, session, name, None).await
+        self.register_scoped(host, agent, session, name, None)
+            .await
+            .map(|_| ())
     }
 
     pub(super) async fn register_scoped(
@@ -417,7 +419,7 @@ impl GuardBroker {
         session: Option<&str>,
         name: &str,
         scope: Option<Scope>,
-    ) -> Result<(), RegisterError> {
+    ) -> Result<u64, RegisterError> {
         let agent = Key::new(agent).ok_or(RegisterError::BadKey)?;
         let session = match session {
             Some(token) => Some(Key::new(token).ok_or(RegisterError::BadKey)?),
@@ -446,7 +448,7 @@ impl GuardBroker {
         })
         .map_err(|_| RegisterError::Refused)?;
         match timeout(ANSWER, answer).await {
-            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(true)) => Ok(info.run),
             _ => Err(RegisterError::Refused),
         }
     }

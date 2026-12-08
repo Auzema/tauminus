@@ -526,6 +526,7 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
         let broker = start(vault, Arc::new(FileGuardEventStore::new(store_dir.clone())));
         let launch = LaunchGuard::new(Arc::clone(&broker), Arc::new(Link), true);
         let started = AgentStarted {
+            mode: None,
             key: SessionKey::new(
                 HostRef::Saved(host.clone()),
                 RuntimeInstance::tmux(123, 234),

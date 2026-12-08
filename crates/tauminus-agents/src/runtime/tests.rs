@@ -231,6 +231,7 @@ fn start(cli: AgentCli, args: &[&str]) -> AgentStart {
         link: None,
         host: web(),
         cli,
+        mode: AgentMode::Supervised,
         args: args.iter().map(|&a| a.to_owned()).collect(),
         folder: Some("/srv/web".into()),
         executable: None,
@@ -845,6 +846,57 @@ async fn a_retry_whose_listing_finds_no_session_starts_fresh_and_drops_the_attem
 }
 
 #[tokio::test]
+async fn an_unenforceable_mode_cannot_start_resume_or_adopt_a_saved_host_process() {
+    let world = world();
+    let mut request = start(AgentCli::ClaudeCode, &[]);
+    *world.tmux.lose_reply.lock().unwrap() = true;
+    *world.tmux.lookup_fails.lock().unwrap() = true;
+    assert!(world.runtime.start(&request).await.is_err());
+    *world.tmux.lose_reply.lock().unwrap() = false;
+    *world.tmux.lookup_fails.lock().unwrap() = false;
+    request.mode = AgentMode::FullAccess;
+    for resume in [None, Some(AgentRef::parse("previous").unwrap())] {
+        request.resume = resume;
+        let error = world.runtime.start(&request).await.unwrap_err();
+        assert!(error.to_string().contains("cannot enforce"));
+        assert_eq!(world.tmux.starts.lock().unwrap().len(), 1);
+        assert_eq!(world.runtime.registry().entries.len(), 1);
+    }
+    request.resume = None;
+    request.mode = AgentMode::Supervised;
+    let adopted = world.runtime.start(&request).await.unwrap();
+    assert_eq!(adopted.mode, Some(request.mode));
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_local_retry_with_different_mode_cannot_adopt_another_process() {
+    let world = world();
+    let mut request = start(AgentCli::ClaudeCode, &[]);
+    request.host = HostRef::Local;
+    *world.tmux.lose_reply.lock().unwrap() = true;
+    *world.tmux.lookup_fails.lock().unwrap() = true;
+    assert!(world.runtime.start(&request).await.is_err());
+    *world.tmux.lose_reply.lock().unwrap() = false;
+    *world.tmux.lookup_fails.lock().unwrap() = false;
+    request.mode = AgentMode::FullAccess;
+    let second = world.runtime.start(&request).await.unwrap();
+    let original = world
+        .runtime
+        .reconcile_one(&HostRef::Local)
+        .await
+        .unwrap()
+        .unwrap();
+    let calls = world.tmux.starts.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(original.started.agent, second.agent);
+    assert_eq!(original.started.agent, calls[0].1.agent);
+    assert_eq!(original.started.mode, Some(AgentMode::Supervised));
+    assert_eq!(second.agent, calls[1].1.agent);
+    assert_eq!(second.mode, Some(AgentMode::FullAccess));
+}
+
+#[tokio::test]
 async fn an_unconfirmed_start_is_not_taken_for_another_kind_of_start() {
     let world = world();
     *world.tmux.lose_reply.lock().unwrap() = true;
@@ -1146,6 +1198,7 @@ async fn a_lost_reply_then_a_reconnect_and_a_retry_leave_one_session_and_one_row
     let request = StartRequest {
         host: web(),
         cli: AgentCli::Codex,
+        mode: AgentMode::Supervised,
         args: Vec::new(),
         project: None,
         folder: Some("/srv/web".into()),
@@ -1295,6 +1348,7 @@ fn request() -> tauminus_app::agents::StartRequest {
     tauminus_app::agents::StartRequest {
         host: web(),
         cli: AgentCli::Codex,
+        mode: AgentMode::Supervised,
         args: Vec::new(),
         project: None,
         folder: Some("/srv/web".into()),

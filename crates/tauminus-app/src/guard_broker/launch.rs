@@ -84,6 +84,8 @@ struct Tracked {
     host: HostId,
     incarnation: u64,
     agent: String,
+    /// Only set after the helper acknowledges this launch on its admitted run.
+    registered_run: Option<u64>,
     /// The list of sessions has shown this one. A rebuilt list drops only a
     /// session it showed before: one that `launched` tracked a moment before
     /// the use case recorded it is not in the list yet.
@@ -395,19 +397,53 @@ impl LaunchGuard {
             let mut ledger = self.ledger();
             ledger.give_back(&admission.host);
             ledger.sessions.insert(
-                session,
+                session.clone(),
                 Tracked {
                     host: admission.host.clone(),
                     incarnation: admission.incarnation,
                     agent: agent.to_owned(),
+                    registered_run: None,
                     seen: false,
                 },
             );
         }
         admission.open = false;
-        self.broker
+        let registered_run = self
+            .broker
             .register_scoped(&admission.host, agent, None, name, Some(scope))
-            .await
+            .await?;
+        if registered_run == admission.info.run
+            && let Some(tracked) = self.ledger().sessions.get_mut(&session)
+            && tracked.agent == agent
+            && tracked.incarnation == admission.incarnation
+        {
+            tracked.registered_run = Some(registered_run);
+        }
+        Ok(())
+    }
+
+    /// Whether the current broker acknowledged this exact process on its
+    /// original link. A pending/refused registration or reused session key
+    /// cannot supply evidence for the replacement process.
+    #[must_use]
+    pub fn registration_confirmed(&self, session: &SessionKey, agent: &str) -> bool {
+        let ledger = self.ledger();
+        let Some(tracked) = ledger.sessions.get(session) else {
+            return false;
+        };
+        tracked.agent == agent
+            && self.links.incarnation(&tracked.host) == Some(tracked.incarnation)
+            && tracked.registered_run.is_some_and(|run| {
+                self.broker
+                    .hub
+                    .live_run(&tracked.host, tracked.incarnation, run)
+            })
+    }
+
+    /// Invalidate displayed registration evidence when a broker run goes away.
+    #[must_use]
+    fn run_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.broker.hub.run_changes()
     }
 
     /// The runtime confirmed `session` is gone.
@@ -504,8 +540,34 @@ impl LaunchGuard {
 
     /// Follows the list of agent sessions until it ends: a removed row ends its
     /// session, and a list that was rebuilt ends the sessions it showed and no longer names.
-    pub async fn follow(self: Arc<Self>, mut list: AgentList) {
-        while let Some(event) = list.next().await {
+    pub async fn follow(
+        self: Arc<Self>,
+        mut list: AgentList,
+        sessions: std::sync::Weak<crate::agents::AgentSessions>,
+    ) {
+        let mut runs = self.run_changes();
+        runs.mark_changed();
+        loop {
+            let event = tokio::select! {
+                event = list.next() => {
+                    let Some(event) = event else { break };
+                    event
+                }
+                change = runs.changed() => {
+                    let Some(sessions) = sessions.upgrade() else { break };
+                    if change.is_err() { break; }
+                    let expired: Vec<_> = self.ledger().sessions.iter_mut().filter_map(|(key, tracked)| {
+                        let run = tracked.registered_run?;
+                        if self.broker.hub.live_run(&tracked.host, tracked.incarnation, run) {
+                            return None;
+                        }
+                        tracked.registered_run = None;
+                        Some(key.clone())
+                    }).collect();
+                    sessions.guard_registrations_changed(&expired);
+                    continue;
+                }
+            };
             match event {
                 ListEvent::Rows(rows) => {
                     let keep: HashSet<SessionKey> = rows.into_iter().map(|row| row.key).collect();

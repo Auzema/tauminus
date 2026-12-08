@@ -205,6 +205,7 @@ struct State {
     arrivals: u128,
     subs: Vec<Sub>,
     changed: tokio::sync::watch::Sender<()>,
+    run_changes: tokio::sync::watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -454,6 +455,18 @@ impl Hub {
         self.lock().slots.get(host).map(|slot| slot.incarnation)
     }
 
+    pub(super) fn live_run(&self, host: &HostId, incarnation: u64, run: u64) -> bool {
+        self.lock().slots.get(host).is_some_and(|slot| {
+            slot.incarnation == incarnation
+                && slot.run == run
+                && matches!(&slot.state, BrokerState::Live(info) if info.run == run)
+        })
+    }
+
+    pub(super) fn run_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.lock().run_changes.subscribe()
+    }
+
     /// The pending approvals and a stream of every later event, made under one
     /// lock so none is delivered twice or missed.
     pub(super) fn permission_changes(&self) -> tokio::sync::watch::Receiver<()> {
@@ -513,6 +526,9 @@ impl Hub {
 
 /// Withdraws every pending approval of `host`.
 fn withdraw_host(state: &mut State, host: &HostId, why: Why) {
+    // A replaced or closed broker also invalidates acknowledged registrations
+    // when the host had no pending approvals to withdraw.
+    state.run_changes.send_replace(());
     let ids: Vec<ApprovalId> = state
         .pending
         .iter()

@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tauminus_app::ports::{AgentInventory, FoundAgent, InventoryError};
-use tauminus_domain::agent_launch::{AgentCli, LaunchToken, is_plain_path};
+use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken, is_plain_path};
 use tauminus_domain::agent_status::Source;
 use tauminus_domain::{HostRef, OsFamily};
 use thiserror::Error;
@@ -104,6 +104,12 @@ pub enum LaunchError {
         "The host check found Codex {0}, which does not accept the required supervised approval policy 'untrusted'. Choose another agent, or run the host check again if Codex has changed."
     )]
     UnsupportedCodexApproval(String),
+    #[error(
+        "Full access is unavailable because this adapter cannot enforce later host guard changes."
+    )]
+    NoRevocableMode,
+    #[error("this CLI has no approval-mode arguments")]
+    NoApprovalMode,
     #[error("the conversation id is not one this agent takes at launch")]
     BadConversation,
     #[error(transparent)]
@@ -159,6 +165,8 @@ impl HookCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
     pub cli: AgentCli,
+    /// Approval mode for this launch (spec 27-R1, 27-R2, ADR 0038).
+    pub mode: AgentMode,
     /// The user's arguments, as words.
     pub args: Vec<String>,
     /// The launch's own key, for `TAUMINUS_AGENT`.
@@ -193,6 +201,8 @@ pub fn is_conversation_uuid(text: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
     pub cli: AgentCli,
+    /// Mode enforced by the arguments in this plan, when the CLI has such flags.
+    pub mode: Option<AgentMode>,
     /// The executable first.
     pub argv: Vec<String>,
     pub env: Vec<(&'static str, String)>,
@@ -200,8 +210,8 @@ pub struct LaunchPlan {
     pub status: Source,
 }
 
-/// Approval arguments this adapter supplies at launch. An empty slice means
-/// that Tauminus passes no approval setting to this CLI.
+/// Approval arguments this adapter supplies at launch in supervised mode. An
+/// empty slice means that Tauminus passes no approval setting to this CLI.
 #[must_use]
 pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
     match cli {
@@ -215,6 +225,33 @@ pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
         AgentCli::GeminiCli => &["--approval-mode", "default"],
         AgentCli::OpenCode | AgentCli::Custom => &[],
     }
+}
+
+/// Approval arguments this adapter supplies at launch in full-access mode
+/// (spec 27-R2, ADR 0038). An empty slice means that Tauminus passes no
+/// approval setting to this CLI.
+#[must_use]
+pub fn full_access_args(cli: AgentCli) -> &'static [&'static str] {
+    match cli {
+        AgentCli::ClaudeCode => &["--permission-mode", "bypassPermissions"],
+        AgentCli::Codex => &["--dangerously-bypass-approvals-and-sandbox"],
+        AgentCli::GeminiCli => &["--yolo"],
+        AgentCli::OpenCode | AgentCli::Custom => &[],
+    }
+}
+
+/// Checks whether the adapter can enforce the mode throughout the launch.
+pub fn check_mode(host: &HostRef, cli: AgentCli, mode: AgentMode) -> Result<(), LaunchError> {
+    if mode == AgentMode::FullAccess {
+        if matches!(host, HostRef::Saved(_)) {
+            // The saved-host adapters have no per-tool revocation for a running CLI.
+            return Err(LaunchError::NoRevocableMode);
+        }
+        if full_access_args(cli).is_empty() {
+            return Err(LaunchError::NoApprovalMode);
+        }
+    }
+    Ok(())
 }
 
 /// Builds the plan for an agent found at `executable`. Pure; O(n) in the
@@ -244,12 +281,11 @@ fn build_plan(
     }
     let mut argv = vec![executable.to_owned()];
     let mut status = capabilities(request.cli, Some(request.family)).status;
-    argv.extend(
-        supervised_args(request.cli)
-            .iter()
-            .copied()
-            .map(str::to_owned),
-    );
+    let mode_args = match request.mode {
+        AgentMode::Supervised => supervised_args(request.cli),
+        AgentMode::FullAccess => full_access_args(request.cli),
+    };
+    argv.extend(mode_args.iter().copied().map(str::to_owned));
     if request.cli == AgentCli::ClaudeCode {
         if let Some(id) = &request.conversation {
             argv.extend(["--session-id".into(), id.clone()]);
@@ -272,6 +308,7 @@ fn build_plan(
     }
     Ok(LaunchPlan {
         cli: request.cli,
+        mode: (!mode_args.is_empty()).then_some(request.mode),
         argv,
         env,
         status,
@@ -530,6 +567,7 @@ impl Launcher {
         host_name: &str,
         request: &LaunchRequest,
     ) -> Result<LaunchPlan, LaunchError> {
+        check_mode(host, request.cli, request.mode)?;
         if request.cli == AgentCli::Custom {
             let executable = request.executable.as_deref().unwrap_or_default();
             if !executable.is_empty()
@@ -560,7 +598,9 @@ impl Launcher {
             return Recheck::NotChecked;
         }
         match self.inventory.refresh(host, cli).await {
-            Ok(Some(agent)) => match plan_installed(&agent, request) {
+            Ok(Some(agent)) => match check_mode(host, cli, request.mode)
+                .and_then(|()| plan_installed(&agent, request))
+            {
                 Ok(plan) => Recheck::Ready {
                     moved: agent.executable != tried,
                     agent,

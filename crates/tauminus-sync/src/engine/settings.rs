@@ -469,4 +469,104 @@ mod tests {
             assert!(review(SyncPolicy::Shared, &saved).is_none());
         }
     }
+
+    #[test]
+    fn agent_mode_setting_keys_are_local_only_and_stripped_from_incoming_docs() {
+        use tauminus_domain::{HostRef, agent_launch::AgentMode};
+
+        let registry = Registry::builtin();
+        let host_id = HostId::parse("prod-1").unwrap();
+        let local_key = AgentMode::host_setting_key(&HostRef::Local);
+        let saved_key = AgentMode::host_setting_key(&HostRef::Saved(host_id.clone()));
+
+        assert_eq!(policy(&registry, &local_key), SyncPolicy::Local);
+        assert_eq!(policy(&registry, &saved_key), SyncPolicy::Local);
+
+        // Local-only agent mode keys are excluded from outgoing flat settings.
+        let mut local_doc = SettingsDoc::default();
+        local_doc
+            .app
+            .insert("appearance.theme".into(), Setting::Text("dark".into()));
+        local_doc
+            .app
+            .insert(local_key.clone(), Setting::Text("full-access".into()));
+        local_doc
+            .app
+            .insert(saved_key.clone(), Setting::Text("full-access".into()));
+        local_doc
+            .hosts
+            .entry(host_id.clone())
+            .or_default()
+            .insert(saved_key.clone(), Setting::Text("full-access".into()));
+
+        let outgoing = flat(&local_doc, &registry);
+        assert!(outgoing["setting:app"].contains_key("appearance.theme"));
+        assert!(!outgoing["setting:app"].contains_key(&local_key));
+        assert!(!outgoing["setting:app"].contains_key(&saved_key));
+        assert!(!outgoing.contains_key("setting:host/prod-1"));
+
+        // Incoming sync documents containing agent mode keys are stripped.
+        let mut clock = Clock::new("peer".into());
+        let mut incoming = Doc::default();
+        let app_fields = &mut incoming
+            .records
+            .entry("setting:app".into())
+            .or_default()
+            .fields;
+        app_fields.insert(
+            "appearance.theme".into(),
+            Cell {
+                at: clock.tick(1),
+                value: json!("light"),
+            },
+        );
+        app_fields.insert(
+            local_key.clone(),
+            Cell {
+                at: clock.tick(1),
+                value: json!("full-access"),
+            },
+        );
+        app_fields.insert(
+            saved_key.clone(),
+            Cell {
+                at: clock.tick(1),
+                value: json!("full-access"),
+            },
+        );
+        incoming
+            .records
+            .entry("setting:host/prod-1".into())
+            .or_default()
+            .fields
+            .insert(
+                saved_key.clone(),
+                Cell {
+                    at: clock.tick(1),
+                    value: json!("full-access"),
+                },
+            );
+
+        assert!(!filter_incoming(&mut incoming));
+        assert!(
+            incoming.records["setting:app"]
+                .fields
+                .contains_key("appearance.theme")
+        );
+        assert!(
+            !incoming.records["setting:app"]
+                .fields
+                .contains_key(&local_key)
+        );
+        assert!(
+            !incoming.records["setting:app"]
+                .fields
+                .contains_key(&saved_key)
+        );
+        assert!(
+            !incoming.records["setting:host/prod-1"]
+                .fields
+                .contains_key(&saved_key)
+        );
+    }
 }

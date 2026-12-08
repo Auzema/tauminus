@@ -22,6 +22,7 @@ const SESSION: &str = "fedcba9876543210fedcba9876543210";
 fn request(cli: AgentCli, args: &[&str]) -> LaunchRequest {
     LaunchRequest {
         cli,
+        mode: AgentMode::Supervised,
         args: args.iter().map(|&a| a.to_owned()).collect(),
         agent: LaunchToken::parse(AGENT).unwrap(),
         session: Some(LaunchToken::parse(SESSION).unwrap()),
@@ -78,6 +79,147 @@ fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
         let plan = plan(&executable, &request(cli, &["--model", "opus"])).unwrap();
         assert_eq!(argv(&plan), expected, "{cli}");
         assert_eq!(plan.cli, cli);
+        assert_eq!(
+            plan.mode,
+            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
+                .then_some(AgentMode::Supervised)
+        );
+    }
+}
+
+#[test]
+fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
+    let empty: &[&str] = &[];
+    assert_eq!(
+        full_access_args(AgentCli::ClaudeCode),
+        &["--permission-mode", "bypassPermissions"]
+    );
+    assert_eq!(
+        full_access_args(AgentCli::Codex),
+        &["--dangerously-bypass-approvals-and-sandbox"]
+    );
+    assert_eq!(full_access_args(AgentCli::GeminiCli), &["--yolo"]);
+    assert_eq!(full_access_args(AgentCli::OpenCode), empty);
+    assert_eq!(full_access_args(AgentCli::Custom), empty);
+
+    let golden: [(AgentCli, &str, &[&str], &[&str]); 5] = [
+        (
+            AgentCli::ClaudeCode,
+            "/bin/claude",
+            &[
+                "/bin/claude",
+                "--permission-mode",
+                "default",
+                "--model",
+                "opus",
+            ],
+            &[
+                "/bin/claude",
+                "--permission-mode",
+                "bypassPermissions",
+                "--model",
+                "opus",
+            ],
+        ),
+        (
+            AgentCli::Codex,
+            "/bin/codex",
+            &[
+                "/bin/codex",
+                "--ask-for-approval",
+                "untrusted",
+                "--sandbox",
+                "workspace-write",
+                "--model",
+                "opus",
+            ],
+            &[
+                "/bin/codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--model",
+                "opus",
+            ],
+        ),
+        (
+            AgentCli::GeminiCli,
+            "/bin/gemini",
+            &[
+                "/bin/gemini",
+                "--approval-mode",
+                "default",
+                "--model",
+                "opus",
+            ],
+            &["/bin/gemini", "--yolo", "--model", "opus"],
+        ),
+        (
+            AgentCli::OpenCode,
+            "/bin/opencode",
+            &["/bin/opencode", "--model", "opus"],
+            &["/bin/opencode", "--model", "opus"],
+        ),
+        (
+            AgentCli::Custom,
+            "/opt/agent/run",
+            &["/opt/agent/run", "--model", "opus"],
+            &["/opt/agent/run", "--model", "opus"],
+        ),
+    ];
+
+    for (cli, executable, supervised_expected, full_access_expected) in golden {
+        let mut req = request(cli, &["--model", "opus"]);
+        if cli == AgentCli::Custom {
+            req.executable = Some(executable.to_owned());
+        }
+
+        let supervised = plan(executable, &req).unwrap();
+        assert_eq!(
+            supervised.mode,
+            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
+                .then_some(AgentMode::Supervised),
+            "{cli}"
+        );
+        assert_eq!(argv(&supervised), supervised_expected, "{cli} supervised");
+
+        req.mode = AgentMode::FullAccess;
+        let full = plan(executable, &req).unwrap();
+        assert_eq!(
+            full.mode,
+            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
+                .then_some(AgentMode::FullAccess),
+            "{cli}"
+        );
+        assert_eq!(argv(&full), full_access_expected, "{cli} full-access");
+    }
+}
+
+#[test]
+fn reserved_approval_flags_stay_refused_in_full_access_mode() {
+    // Reserved approval/bypass flags remain rejected from user args even in
+    // FullAccess mode: only Tauminus's LaunchRequest::mode sets them.
+    for (cli, args, expected_flag) in [
+        (
+            AgentCli::ClaudeCode,
+            &["--permission-mode", "bypassPermissions"][..],
+            "--permission-mode",
+        ),
+        (
+            AgentCli::Codex,
+            &["--dangerously-bypass-approvals-and-sandbox"][..],
+            "--dangerously-bypass-approvals-and-sandbox",
+        ),
+        (AgentCli::GeminiCli, &["--yolo"][..], "--yolo"),
+    ] {
+        let mut req = request(cli, args);
+        req.mode = AgentMode::FullAccess;
+        assert_eq!(
+            plan("agent", &req),
+            Err(LaunchError::Reserved {
+                cli,
+                flag: expected_flag.to_owned(),
+            }),
+            "{cli} full-access reserved user args"
+        );
     }
 }
 
@@ -558,6 +700,17 @@ async fn a_launch_not_found_checks_that_agent_once_and_plans_again_with_what_it_
         .lock()
         .unwrap()
         .insert(AgentCli::ClaudeCode, Ok(Some(found("/usr/bin/claude"))));
+    let mut unavailable = request(AgentCli::ClaudeCode, &[]);
+    unavailable.mode = AgentMode::FullAccess;
+    assert!(matches!(
+        launcher
+            .recheck(&host(), "web-1", &unavailable, "/usr/bin/claude")
+            .await,
+        Recheck::Refused {
+            error: LaunchError::NoRevocableMode,
+            ..
+        }
+    ));
     let refused = request(AgentCli::ClaudeCode, &["--settings", "{}"]);
     assert!(matches!(
         launcher

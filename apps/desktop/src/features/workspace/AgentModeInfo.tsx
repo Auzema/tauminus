@@ -38,11 +38,15 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
   const hostId = row.key.hostId;
   const host = hosts.view.hosts.find((entry) => entry.id === hostId);
   const supervised = row.launchMode === "supervised";
+  const fullAccess = row.launchMode === "fullAccess";
+  const confirmed = supervised && row.guardRegistrationConfirmed && !row.stale;
   const reason = host?.guarded
     ? `${host.label} is guarded. Agents can only run supervised here.`
     : hostId !== null && !host
       ? "The host's guard setting is unknown."
-      : "Full access is unavailable for agent launches in this version.";
+      : hostId !== null
+        ? "This host adapter cannot enforce guard changes on a running full-access agent."
+        : "Full access skips approval prompts. Codex also disables its sandbox.";
   return (
     <fieldset
       aria-label="Agent mode"
@@ -79,7 +83,7 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
           type="radio"
           name={id}
           disabled
-          checked={false}
+          checked={fullAccess}
           aria-label="Full access"
           aria-describedby={`${id}-full`}
         />
@@ -90,7 +94,19 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
           </small>
         </span>
       </label>
-      {!supervised && <p className="text-muted">Launch mode unknown for this session.</p>}
+      {host?.guarded && confirmed && !row.guardedFullAccess && (
+        <p className="text-muted">The guard acknowledged this process at launch.</p>
+      )}
+      {(row.guardedFullAccess || (host?.guarded && !confirmed)) && (
+        <p role="alert" className="text-error">
+          The guard for this running process is unverified. End the process before continuing on
+          this guarded host.
+        </p>
+      )}
+      {row.launchMode == null && (
+        <p className="text-muted">Launch mode unknown for this session.</p>
+      )}
+      {row.attached && <p className="text-muted">Launch mode is fixed when the process starts.</p>}
       {!row.attached && (
         <p className="text-muted">The mode is locked while the session is detached.</p>
       )}

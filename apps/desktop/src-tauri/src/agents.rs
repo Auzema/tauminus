@@ -22,7 +22,7 @@ use tauminus_app::ports::{
     Reconciled, ScreenModel,
 };
 use tauminus_app::preflight::Preflight;
-use tauminus_domain::agent_launch::{AgentCli, LaunchToken};
+use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken};
 use tauminus_domain::agent_status::{Activity, HostTime, InputKind, Source, TurnResult};
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauminus_domain::{
@@ -164,10 +164,56 @@ pub(crate) fn agent_capabilities(family: Option<HostFamilyView>) -> Vec<AgentCap
         .collect()
 }
 
+/// Asks the user in a native dialog before an agent is allowed to run in full
+/// access on a host (spec 27-R2, ADR 0038). A webview cannot answer this.
+pub(crate) trait FullAccessConsent: Send + Sync + 'static {
+    fn approve(&self, host_label: String) -> BoxFuture<'_, bool>;
+}
+
+/// Fail-closed consent used when no dialog implementation is attached.
+struct DenyFullAccessConsent;
+
+impl FullAccessConsent for DenyFullAccessConsent {
+    fn approve(&self, _host_label: String) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// The system's own warning dialog for enabling full access on a host.
+pub(crate) struct DialogFullAccessConsent<R: tauri::Runtime>(pub(crate) tauri::AppHandle<R>);
+
+impl<R: tauri::Runtime> FullAccessConsent for DialogFullAccessConsent<R> {
+    fn approve(&self, host_label: String) -> BoxFuture<'_, bool> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                app.dialog()
+                    .message(format!(
+                        "Allow agents on \u{201c}{host_label}\u{201d} to run in full access without asking for approval? Codex also disables its sandbox."
+                    ))
+                    .title("Allow full access")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        "Allow".into(),
+                        "Cancel".into(),
+                    ))
+                    .blocking_show()
+            })
+            .await
+            .unwrap_or(false)
+        })
+    }
+}
+
 /// The agent sessions of every host, and the subscriptions to their list.
 pub(crate) struct AgentsState {
     launch_guard: Option<Arc<LaunchGuard>>,
     pub(crate) sessions: Arc<AgentSessions>,
+    /// Native confirmation dialog for enabling full access on a host.
+    pub(crate) consent: Arc<dyn FullAccessConsent>,
+    /// Per-device `state.db` store for reading host default launch modes.
+    pub(crate) state_store: Option<Arc<dyn tauminus_app::state::StateStore>>,
     /// The screen model of agent panes: what a pane shows becomes status.
     screens: Arc<dyn ScreenModel>,
     streams: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
@@ -392,6 +438,8 @@ impl AgentsState {
         Self {
             launch_guard,
             sessions,
+            consent: Arc::new(DenyFullAccessConsent),
+            state_store: None,
             screens,
             streams: Mutex::default(),
             watching: LinkTasks::default(),
@@ -399,6 +447,19 @@ impl AgentsState {
             feeds: Arc::default(),
             relinking: LinkTasks::default(),
         }
+    }
+
+    pub(crate) fn with_consent(mut self, consent: Arc<dyn FullAccessConsent>) -> Self {
+        self.consent = consent;
+        self
+    }
+
+    pub(crate) fn with_state_store(
+        mut self,
+        state_store: Option<Arc<dyn tauminus_app::state::StateStore>>,
+    ) -> Self {
+        self.state_store = state_store;
+        self
     }
 
     /// The launch key the restart discovery may give the session `key`, or `None`
@@ -1162,6 +1223,8 @@ impl AgentRuntime for GuardedHostGate {
         start: &'a AgentStart,
     ) -> BoxFuture<'a, Result<AgentStarted, AgentRuntimeError>> {
         Box::pin(async move {
+            tauminus_agents::launch::check_mode(&start.host, start.cli, start.mode)
+                .map_err(|error| AgentRuntimeError::Unavailable(error.to_string()))?;
             // This computer has no prod guard.
             let HostRef::Saved(id) = &start.host else {
                 return self.inner.start(start).await;
@@ -1381,10 +1444,29 @@ pub(crate) enum EvidenceSourceView {
 }
 
 /// Mode requested by the native launch planner.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum LaunchModeView {
     Supervised,
+    FullAccess,
+}
+
+impl From<AgentMode> for LaunchModeView {
+    fn from(mode: AgentMode) -> Self {
+        match mode {
+            AgentMode::Supervised => Self::Supervised,
+            AgentMode::FullAccess => Self::FullAccess,
+        }
+    }
+}
+
+impl From<LaunchModeView> for AgentMode {
+    fn from(mode: LaunchModeView) -> Self {
+        match mode {
+            LaunchModeView::Supervised => Self::Supervised,
+            LaunchModeView::FullAccess => Self::FullAccess,
+        }
+    }
 }
 
 /// Answer keys belong to one live input stream and one prompt revision.
@@ -1399,6 +1481,10 @@ pub(crate) struct AgentAnswersView {
 /// One agent session of the Agents list.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent display and guard-state flags for the agent list row"
+)]
 pub(crate) struct AgentRowView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
@@ -1406,6 +1492,11 @@ pub(crate) struct AgentRowView {
     guard_held: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch_mode: Option<LaunchModeView>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) guarded_full_access: bool,
+    /// The helper acknowledged this exact launch on its original broker run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guard_registration_confirmed: Option<bool>,
     pub(crate) key: AgentKeyView,
     /// The agent CLI's id; `null` for a session found without a launch.
     pub(crate) cli: Option<String>,
@@ -1466,10 +1557,9 @@ impl From<&AgentRow> for AgentRowView {
         );
         Self {
             guard_held: row.guard_held.then_some(true),
-            launch_mode: row.launch_cli.and_then(|cli| {
-                (!tauminus_agents::launch::supervised_args(cli).is_empty())
-                    .then_some(LaunchModeView::Supervised)
-            }),
+            launch_mode: row.launch_mode.map(Into::into),
+            guarded_full_access: row.guarded_full_access,
+            guard_registration_confirmed: None,
             agent: row.agent.as_ref().map(|token| token.as_str().to_owned()),
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1560,15 +1650,24 @@ pub(crate) enum AgentListEventView {
     },
 }
 
-impl From<ListEvent> for AgentListEventView {
-    fn from(event: ListEvent) -> Self {
+impl AgentListEventView {
+    fn for_list(event: ListEvent, guard: Option<&LaunchGuard>) -> Self {
+        let view = |row: &AgentRow| {
+            let mut view = AgentRowView::from(row);
+            view.guard_registration_confirmed = row.agent.as_ref().and_then(|agent| {
+                guard
+                    .filter(|g| g.registration_confirmed(&row.key, agent.as_str()))
+                    .map(|_| true)
+            });
+            view
+        };
         match event {
             ListEvent::Rows(rows) => Self::Rows {
-                rows: rows.iter().map(Into::into).collect(),
+                rows: rows.iter().map(view).collect(),
             },
             ListEvent::Change(AgentChange::Row(row, attention)) => Self::Row {
                 attention: attention.map(Into::into),
-                row: row.as_ref().into(),
+                row: view(&row),
             },
             ListEvent::Change(AgentChange::Removed(key)) => Self::Removed { key: (&key).into() },
         }
@@ -1599,6 +1698,7 @@ impl TryFrom<AgentStartView> for StartRequest {
             host: host_ref(view.host_id.as_deref())?,
             cli: AgentCli::from_id(&view.cli)
                 .ok_or_else(|| invalid(format!("no agent CLI is called {:?}", view.cli)))?,
+            mode: AgentMode::Supervised,
             args: view.args,
             project: view
                 .project_id
@@ -1610,6 +1710,143 @@ impl TryFrom<AgentStartView> for StartRequest {
     }
 }
 
+/// Reads the stored default launch mode for `host` from `state.db`, failing
+/// closed to [`AgentMode::Supervised`] when `state.db` is unavailable, the
+/// host is guarded, or a saved host is unknown.
+pub(crate) async fn resolved_host_mode(
+    store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
+    host: &HostRef,
+) -> AgentMode {
+    if matches!(host, HostRef::Saved(_)) {
+        // Saved-host adapters currently lack per-tool revocation.
+        return AgentMode::Supervised;
+    }
+    let Some(store) = store else {
+        return AgentMode::Supervised;
+    };
+    let key = AgentMode::host_setting_key(host);
+    store
+        .setting(key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| AgentMode::from_id(&value))
+        .unwrap_or(AgentMode::Supervised)
+}
+
+/// Verifies `host` is known and unguarded, returning its display label for the
+/// full-access confirmation dialog. Fails closed if the host book cannot be
+/// read, the host does not exist, or the host is guarded.
+async fn full_access_host_label(
+    hosts: &crate::hosts::Hosts,
+    host: &HostRef,
+) -> Result<String, CommandError> {
+    match host {
+        HostRef::Local => Ok("This computer".to_owned()),
+        HostRef::Saved(id) => {
+            let book = hosts.book()?;
+            let reading = book.reading().await;
+            if reading.host(id).is_none() {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "Unknown host.",
+                ));
+            }
+            if reading.guarded(id).unwrap_or(true) {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "Full access is not allowed on guarded hosts.",
+                ));
+            }
+            Err(CommandError::new(
+                ErrorCode::NotAllowed,
+                tauminus_agents::launch::LaunchError::NoRevocableMode.to_string(),
+            ))
+        }
+    }
+}
+
+/// Returns the effective default agent launch mode for a host (device-local,
+/// fail-closed to `supervised` on guarded or unknown hosts).
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_host_mode(
+    state_db: State<'_, crate::settings::StateDb>,
+    host_id: Option<String>,
+) -> Result<LaunchModeView, CommandError> {
+    let host = host_ref(host_id.as_deref())?;
+    Ok(resolved_host_mode(state_db.store.as_ref().ok(), &host)
+        .await
+        .into())
+}
+
+/// Sets the device-local default agent launch mode for a host. Enabling
+/// `fullAccess` is refused on guarded or unknown hosts and requires an explicit
+/// native confirmation dialog naming the host.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_set_host_mode(
+    agents: State<'_, AgentsState>,
+    hosts: State<'_, crate::hosts::Hosts>,
+    state_db: State<'_, crate::settings::StateDb>,
+    host_id: Option<String>,
+    mode: LaunchModeView,
+) -> Result<LaunchModeView, CommandError> {
+    let host = host_ref(host_id.as_deref())?;
+    if let HostRef::Saved(id) = &host
+        && hosts.book()?.reading().await.host(id).is_none()
+    {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "Unknown host.",
+        ));
+    }
+    if mode == LaunchModeView::FullAccess {
+        let host_label = full_access_host_label(&hosts, &host).await?;
+        if !agents.consent.approve(host_label).await {
+            return Err(CommandError::new(
+                ErrorCode::Cancelled,
+                "Full access was not confirmed.",
+            ));
+        }
+        // Re-check guard state after the dialog closes.
+        let _ = full_access_host_label(&hosts, &host).await?;
+    }
+    let store = state_db
+        .store
+        .as_ref()
+        .map_err(|reason| CommandError::new(ErrorCode::StoreFailed, reason.clone()))?;
+    let key = AgentMode::host_setting_key(&host);
+    let result = if mode == LaunchModeView::Supervised {
+        store.delete_setting(key).await.map(|_| ())
+    } else {
+        store
+            .put_setting(key, AgentMode::from(mode).id().to_owned())
+            .await
+    };
+    result.map_err(|error| CommandError::new(ErrorCode::StoreFailed, error.to_string()))?;
+    Ok(mode)
+}
+
+/// The current process's approval arguments are fixed at spawn.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_set_session_mode(
+    agents: State<'_, AgentsState>,
+    key: AgentKeyView,
+    mode: LaunchModeView,
+) -> Result<LaunchModeView, CommandError> {
+    let key = key.try_into()?;
+    let row = agents.sessions.row(&key).ok_or(AgentError::NotFound)?;
+    if row.launch_mode == Some(mode.into()) {
+        return Ok(mode);
+    }
+    Err(CommandError::new(
+        ErrorCode::NotAllowed,
+        "The running process's launch mode is fixed. Start a new session to change it.",
+    ))
+}
+
 /// Starts an agent in a new runtime session and answers with its key. The
 /// session opens without agent forwarding and gets no password fill or
 /// vault secret (27-R8).
@@ -1618,11 +1855,13 @@ impl TryFrom<AgentStartView> for StartRequest {
 pub(crate) async fn agent_start(
     agents: State<'_, AgentsState>,
     hosts: State<'_, crate::hosts::Hosts>,
+    state_db: State<'_, crate::settings::StateDb>,
     links: State<'_, Arc<crate::host_links::SavedLinks>>,
     request: AgentStartView,
 ) -> Result<AgentKeyView, CommandError> {
-    let request: StartRequest = request.try_into()?;
+    let mut request: StartRequest = request.try_into()?;
     let host = request.host.clone();
+    request.mode = resolved_host_mode(state_db.store.as_ref().ok(), &host).await;
     let link = launch_link(&hosts, &links, &host).await?;
 
     let sessions = Arc::clone(&agents.sessions);
@@ -1699,9 +1938,13 @@ pub(crate) fn agent_list(
         ));
     }
     let mut list = agents.sessions.subscribe();
+    let guard = agents.launch_guard.clone();
     streams.push(tauri::async_runtime::spawn(async move {
         while let Some(event) = list.next().await {
-            if on_event.send(event.into()).is_err() {
+            if on_event
+                .send(AgentListEventView::for_list(event, guard.as_deref()))
+                .is_err()
+            {
                 break;
             }
         }

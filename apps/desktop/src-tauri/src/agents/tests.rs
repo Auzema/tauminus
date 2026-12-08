@@ -18,6 +18,8 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         guard_held: false,
         cli: None,
         launch_cli: None,
+        launch_mode: None,
+        guarded_full_access: false,
         project: None,
         state: AgentState::launched(HostTime(1)),
         question: None,
@@ -221,8 +223,11 @@ mod sessions {
         );
         agents.link_lost(&web);
 
-        let json =
-            serde_json::to_value(AgentListEventView::from(ListEvent::Rows(agents.rows()))).unwrap();
+        let json = serde_json::to_value(AgentListEventView::for_list(
+            ListEvent::Rows(agents.rows()),
+            None,
+        ))
+        .unwrap();
         assert_eq!(
             json,
             serde_json::json!({
@@ -1071,6 +1076,7 @@ mod runtime {
         let request = |host: &str, n: usize| StartRequest {
             host: HostRef::Saved(HostId::parse(host).unwrap()),
             cli: AgentCli::Codex,
+            mode: AgentMode::Supervised,
             args: vec![format!("--n{n}")],
             project: None,
             folder: None,
@@ -1180,6 +1186,7 @@ mod runtime {
                 link: None,
                 host: host.clone(),
                 cli: AgentCli::Codex,
+                mode: AgentMode::Supervised,
                 args: Vec::new(),
                 folder: None,
                 executable: None,
@@ -1294,6 +1301,7 @@ mod runtime {
         let request = StartRequest {
             host: HostRef::Saved(HostId::parse("prod").unwrap()),
             cli: AgentCli::ClaudeCode,
+            mode: AgentMode::Supervised,
             args: Vec::new(),
             project: None,
             folder: None,
@@ -3291,6 +3299,7 @@ mod runtime {
         let agent = LaunchToken::from_bytes([61; 16]);
         let sessions = Arc::new(AgentSessions::new(
             Arc::new(Fixed(AgentStarted {
+                mode: None,
                 key: key.clone(),
                 agent: agent.clone(),
                 conversation: None,
@@ -3357,6 +3366,7 @@ mod runtime {
             .start(StartRequest {
                 host: web.clone(),
                 cli: AgentCli::ClaudeCode,
+                mode: AgentMode::Supervised,
                 args: Vec::new(),
                 project: None,
                 folder: None,
@@ -5612,6 +5622,7 @@ mod runtime {
         let request = |n: u8| StartRequest {
             host: HostRef::Saved(HostId::parse("web").unwrap()),
             cli: AgentCli::Codex,
+            mode: AgentMode::Supervised,
             args: vec![format!("--{n}")],
             project: None,
             folder: None,
@@ -5713,5 +5724,155 @@ mod runtime {
         // A host never checked, and a custom command, are not "not installed".
         assert!(found(&HostInventory::default()).is_err());
         assert!(found_agent(&HostInventory::default(), AgentCli::Custom).is_err());
+    }
+
+    #[derive(Default)]
+    struct RecordingConsent {
+        allow: std::sync::atomic::AtomicBool,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl FullAccessConsent for RecordingConsent {
+        fn approve(&self, host_label: String) -> BoxFuture<'_, bool> {
+            self.asked.lock().unwrap().push(host_label);
+            let allow = self.allow.load(Ordering::SeqCst);
+            Box::pin(async move { allow })
+        }
+    }
+
+    fn app_with_consent(
+        name: &str,
+    ) -> (
+        tauri::App<tauri::test::MockRuntime>,
+        crate::ipc_tests::Scratch,
+        Arc<Tmux>,
+        Events,
+        Arc<RecordingConsent>,
+    ) {
+        let consent = Arc::new(RecordingConsent::default());
+        let injected = Arc::clone(&consent) as Arc<dyn FullAccessConsent>;
+        let (app, scratch, tmux, events) = app_with(name, |builder| builder.manage(injected));
+        (app, scratch, tmux, events, consent)
+    }
+
+    #[test]
+    fn saved_hosts_refuse_unrevocable_mode_and_a_running_process_keeps_its_launch_flags() {
+        let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-revocation");
+        consent.allow.store(true, Ordering::SeqCst);
+        for host in ["web", "prod", "missing"] {
+            let failed = call(
+                &app,
+                "agent_set_host_mode",
+                json!({"hostId":host,"mode":"fullAccess"}),
+            )
+            .unwrap_err();
+            assert!(matches!(
+                failed["code"].as_str(),
+                Some("not_allowed" | "invalid_argument")
+            ));
+            assert_eq!(
+                call(&app, "agent_host_mode", json!({"hostId":host})).unwrap(),
+                json!("supervised")
+            );
+        }
+        assert!(consent.asked.lock().unwrap().is_empty());
+        let key = call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap();
+        let session_key: SessionKey = serde_json::from_value::<AgentKeyView>(key.clone())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let state = tauri::Manager::state::<AgentsState>(&app);
+        let slot = state.sessions.reserve(&session_key).unwrap();
+        state.sessions.attach(slot, SessionId::new(1)).unwrap();
+        assert_eq!(
+            call(
+                &app,
+                "agent_set_session_mode",
+                json!({"key":key,"mode":"fullAccess"})
+            )
+            .unwrap_err()["code"],
+            "not_allowed"
+        );
+        assert_eq!(
+            state.sessions.row(&session_key).unwrap().launch_mode,
+            Some(AgentMode::Supervised)
+        );
+        let starts = tmux.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(&starts[0].1.argv[1..3], ["--permission-mode", "default"]);
+        assert!(consent.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_default_changes_the_arguments_received_by_tmux_on_the_next_launch() {
+        let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-local-start");
+        consent.allow.store(true, Ordering::SeqCst);
+        let request = json!({ "request": { "hostId": null, "cli": "claude-code", "args": [] } });
+
+        for mode in ["fullAccess", "supervised"] {
+            call(
+                &app,
+                "agent_set_host_mode",
+                json!({ "hostId": null, "mode": mode }),
+            )
+            .unwrap();
+            call(&app, "agent_start", request.clone()).unwrap();
+        }
+
+        assert_eq!(consent.asked.lock().unwrap().as_slice(), ["This computer"]);
+        let starts = tmux.starts.lock().unwrap();
+        assert_eq!(starts.len(), 2);
+        for ((host, start), expected) in starts.iter().zip(["bypassPermissions", "default"]) {
+            assert_eq!(host, &HostRef::Local);
+            assert_eq!(
+                &start.argv[..3],
+                ["/usr/bin/claude", "--permission-mode", expected]
+            );
+        }
+    }
+
+    #[test]
+    fn local_default_requires_consent_and_reverts_to_supervised() {
+        let (app, _scratch, _tmux, _events, consent) = app_with_consent("agent-mode-local-consent");
+        let requested = json!({"hostId":null,"mode":"fullAccess"});
+        assert_eq!(
+            call(&app, "agent_set_host_mode", requested.clone()).unwrap_err()["code"],
+            "cancelled"
+        );
+        assert_eq!(
+            call(&app, "agent_host_mode", json!({"hostId":null})).unwrap(),
+            json!("supervised")
+        );
+        consent.allow.store(true, Ordering::SeqCst);
+        assert_eq!(
+            call(&app, "agent_set_host_mode", requested).unwrap(),
+            json!("fullAccess")
+        );
+        assert_eq!(
+            call(&app, "agent_host_mode", json!({"hostId":null})).unwrap(),
+            json!("fullAccess")
+        );
+        assert_eq!(
+            call(
+                &app,
+                "agent_set_host_mode",
+                json!({"hostId":null,"mode":"supervised"})
+            )
+            .unwrap(),
+            json!("supervised")
+        );
+        assert_eq!(
+            consent.asked.lock().unwrap().as_slice(),
+            ["This computer", "This computer"]
+        );
+        assert_eq!(
+            call(
+                &app,
+                "agent_set_host_mode",
+                json!({"hostId":"missing","mode":"supervised"})
+            )
+            .unwrap_err()["code"],
+            "invalid_argument"
+        );
     }
 }

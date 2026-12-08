@@ -41,7 +41,7 @@ use tauminus_app::ports::{
     AgentInventory, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted, AgentTmux,
     AgentTmuxStart, BoxFuture, HelperLocator, Reconciled,
 };
-use tauminus_domain::agent_launch::{AgentCli, LaunchToken, is_plain_path};
+use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken, is_plain_path};
 use tauminus_domain::{
     AgentRef, HostRef, LaunchPane, OsFamily, ProjectId, SessionKey, SessionName,
 };
@@ -85,6 +85,7 @@ struct AttemptKey {
     host: HostRef,
     link: Option<tauminus_app::ports::AgentLink>,
     cli: AgentCli,
+    mode: AgentMode,
     args: Vec<String>,
     folder: Option<String>,
     executable: Option<String>,
@@ -97,6 +98,7 @@ impl AttemptKey {
             host: start.host.clone(),
             link: start.link.clone(),
             cli: start.cli,
+            mode: start.mode,
             args: start.args.clone(),
             folder: start.folder.clone(),
             executable: start.executable.clone(),
@@ -135,6 +137,8 @@ struct Attempt {
     /// for the row a reconcile lists.
     project: Option<ProjectId>,
     tokens: Tokens,
+    /// The mode carried by the plan handed to tmux before its reply was lost.
+    applied_mode: Option<AgentMode>,
     phase: Phase,
 }
 
@@ -444,6 +448,7 @@ impl TmuxAgentRuntime {
                 Ok(Some(created)) if created.key.host == key.host => {
                     held.settle();
                     return Ok(Some(AgentStarted {
+                        mode: attempt.applied_mode,
                         key: created.key,
                         agent: attempt.tokens.agent,
                         conversation: attempt.tokens.conversation.reference(),
@@ -519,6 +524,7 @@ impl TmuxAgentRuntime {
                         folder: attempt.key.folder,
                         project: attempt.project,
                         started: AgentStarted {
+                            mode: attempt.applied_mode,
                             key: created.key,
                             agent: attempt.tokens.agent,
                             conversation: attempt.tokens.conversation.reference(),
@@ -550,6 +556,7 @@ impl TmuxAgentRuntime {
     }
 
     async fn start_session(&self, start: &AgentStart) -> Result<AgentStarted, AgentRuntimeError> {
+        crate::launch::check_mode(&start.host, start.cli, start.mode).map_err(launch_error)?;
         // A replacement can register before an old watcher exits. The channel
         // proves which attempts belong to a retired link in either ordering.
         ensure_live_link(start)?;
@@ -610,6 +617,7 @@ impl TmuxAgentRuntime {
                 key,
                 project: start.project.clone(),
                 tokens: tokens.clone(),
+                applied_mode: None,
                 phase: Phase::InFlight,
             });
             Held {
@@ -619,7 +627,7 @@ impl TmuxAgentRuntime {
             }
         };
         let watched = tokens.agent.clone();
-        let result = self.start_fresh(start, tokens).await;
+        let result = self.start_fresh(start, tokens, held.id).await;
         // A start that failed for good made no session: its key is watched no
         // more. One in doubt keeps it, since its session may write.
         if !matches!(&result, Ok(_) | Err(AgentRuntimeError::MayExist(_)))
@@ -641,6 +649,7 @@ impl TmuxAgentRuntime {
         &self,
         start: &AgentStart,
         tokens: Tokens,
+        attempt_id: u64,
     ) -> Result<AgentStarted, AgentRuntimeError> {
         let Tokens {
             agent,
@@ -651,6 +660,7 @@ impl TmuxAgentRuntime {
         args.extend(start.args.iter().cloned());
         let request = LaunchRequest {
             cli: start.cli,
+            mode: start.mode,
             args,
             agent: agent.clone(),
             session: Some(session.clone()),
@@ -679,6 +689,17 @@ impl TmuxAgentRuntime {
         let name = SessionName::parse(&format!("tauminus-agent-{}", &session.as_str()[..8]))
             .map_err(|error| AgentRuntimeError::Failed(error.to_string()))?;
         ensure_live_link(start)?;
+        {
+            let mut registry = self.registry();
+            let attempt = registry
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == attempt_id)
+                .ok_or_else(|| {
+                    AgentRuntimeError::Unavailable("the launch has been retired".into())
+                })?;
+            attempt.applied_mode = plan.mode;
+        }
         let created = self
             .tmux
             .start(
@@ -704,6 +725,7 @@ impl TmuxAgentRuntime {
             ));
         }
         Ok(AgentStarted {
+            mode: plan.mode,
             key: created.key,
             agent,
             conversation: conversation.reference(),

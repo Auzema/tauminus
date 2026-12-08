@@ -110,6 +110,58 @@ impl fmt::Display for AgentCli {
     }
 }
 
+/// How an agent handles tool approvals (spec 27-R1, 27-R2, 27-R3, ADR 0038).
+///
+/// Stored per device in `state.db` and never synced. [`Self::Supervised`] is
+/// the default on every host; [`Self::FullAccess`] is refused on guarded hosts
+/// and requires an explicit native confirmation dialog naming the host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AgentMode {
+    /// Every action the agent CLI holds for approval waits for the user.
+    #[default]
+    Supervised,
+    /// The agent runs without interactive tool approvals on an unguarded host.
+    FullAccess,
+}
+
+impl AgentMode {
+    /// Stable id stored in `device_settings`.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Supervised => "supervised",
+            Self::FullAccess => "full-access",
+        }
+    }
+
+    /// Parses a stored id. Unknown values return `None` (fail closed to
+    /// [`Self::Supervised`]).
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "supervised" => Some(Self::Supervised),
+            "full-access" => Some(Self::FullAccess),
+            _ => None,
+        }
+    }
+
+    /// Device-local `state.db` setting key for a host's default agent mode.
+    /// Uses the `agents.` prefix, which sync always treats as local-only.
+    #[must_use]
+    pub fn host_setting_key(host: &crate::HostRef) -> String {
+        match host {
+            crate::HostRef::Local => "agents.mode.local".to_owned(),
+            crate::HostRef::Saved(id) => format!("agents.mode.host.{}", id.as_str()),
+        }
+    }
+}
+
+impl fmt::Display for AgentMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
 /// An explicit executable path for a custom launch. A POSIX env operand
 /// containing an equals sign would be read as an environment assignment.
 #[must_use]

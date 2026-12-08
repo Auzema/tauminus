@@ -9,7 +9,7 @@ use tauminus_agents::launch::{LaunchRequest, plan_guarded_claude};
 use tauminus_app::ports::FoundAgent;
 use tauminus_domain::{
     OsFamily,
-    agent_launch::{AgentCli, LaunchToken},
+    agent_launch::{AgentCli, AgentMode, LaunchToken},
 };
 
 // TAUMINUS_CLAUDE_CLI=/absolute/path/to/claude cargo test -p tauminus-agents
@@ -34,6 +34,7 @@ fn guarded_plan_keeps_file_approval_and_displays_shell_denial() {
     fs::create_dir(&dir).unwrap();
     let request = LaunchRequest {
         cli: AgentCli::ClaudeCode,
+        mode: AgentMode::Supervised,
         args: vec![],
         agent: LaunchToken::parse("0123456789abcdef0123456789abcdef").unwrap(),
         session: None,
