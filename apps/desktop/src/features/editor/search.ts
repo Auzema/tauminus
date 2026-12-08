@@ -22,6 +22,7 @@ export function documentSearch(
   const slot = new Compartment();
   let loaded: Search | undefined;
   let promise: Promise<Search> | undefined;
+  let passiveLoadFailed = false;
 
   function extensions(module: Search) {
     return [
@@ -35,7 +36,6 @@ export function documentSearch(
     class {
       alive = true;
       loading = false;
-      passiveLoadFailed = false;
       failure: HTMLElement | undefined;
       input: HTMLInputElement | undefined;
       command: Open | undefined;
@@ -59,12 +59,7 @@ export function documentSearch(
       }
       selection() {
         const { ranges, main } = this.view.state.selection;
-        if (
-          !this.passiveLoadFailed &&
-          ranges.length === 1 &&
-          !main.empty &&
-          main.to - main.from <= 200
-        )
+        if (!passiveLoadFailed && ranges.length === 1 && !main.empty && main.to - main.from <= 200)
           this.start();
       }
       start() {
@@ -75,6 +70,7 @@ export function documentSearch(
           .then(
             (module) => {
               loaded = module;
+              passiveLoadFailed = false;
               if (!this.alive) return;
               const { view, command, input, submit, selections } = this;
               const selected = view.hasFocus ? selections.slice() : [];
@@ -82,6 +78,8 @@ export function documentSearch(
               const value = input?.value;
               const start = input?.selectionStart;
               const end = input?.selectionEnd;
+              // Reconfiguring removes the temporary field that owns keyboard focus.
+              if (focused) view.focus();
               view.dispatch({ effects: slot.reconfigure(extensions(module)) });
               for (const select of selected) module[select](view);
               if (!command || (input && !focused)) return;
@@ -98,10 +96,12 @@ export function documentSearch(
               else if (submit) module[submit === "next" ? "findNext" : "findPrevious"](view);
             },
             (error: unknown) => {
-              if (promise === attempt) promise = undefined;
+              if (promise === attempt) {
+                promise = undefined;
+                passiveLoadFailed = true;
+              }
               if (!this.alive) return;
               this.loading = false;
-              this.passiveLoadFailed = true;
               const requested = this.input
                 ? this.view.root.activeElement === this.input
                 : this.view.hasFocus && this.selections.length > 0;
