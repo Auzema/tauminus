@@ -3042,6 +3042,27 @@ async fn runtime_cancel_rechecks_after_looking_up_the_pane() {
 }
 
 #[tokio::test]
+async fn runtime_cancel_refuses_a_replaced_launch_after_looking_up_the_pane() {
+    let world = world();
+    let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
+    world.runtime.no_pane.store(true, Ordering::Relaxed);
+    let key = world.agents.start(request(&web)).await.unwrap();
+
+    let (sent, ()) = tokio::join!(biased; world.agents.cancel(&key), async {
+        assert_eq!(*world.runtime.located_for.lock().unwrap(), [Some(token(1))]);
+        world.agents.remove(&key).unwrap();
+        world.agents.discovered(key.clone(), Some(token(2)), Some(AgentCli::ClaudeCode), None).unwrap();
+        world.agents.journal(&web, hook(2, 1, HookReport::Working));
+    });
+    assert!(
+        matches!(sent, Err(AgentError::Runtime(AgentRuntimeError::Unavailable(why))) if why == "the agent session changed")
+    );
+    assert!(world.runtime.cancels.lock().unwrap().is_empty());
+    assert_eq!(row(&world.agents, &key).state.activity(), Activity::Working);
+}
+
+#[tokio::test]
 async fn a_key_with_a_record_is_an_agent_session_and_one_without_is_not() {
     let world = world();
     let web = host("web");

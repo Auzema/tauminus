@@ -1719,10 +1719,15 @@ pub(crate) async fn agent_cancel(
     key: AgentKeyView,
 ) -> Result<(), CommandError> {
     let key = key.try_into()?;
-    if agents.sessions.is_agent(&key) {
-        notices.cancel(&key);
-    }
-    Ok(agents.sessions.cancel(&key).await?)
+    let launch = agents.sessions.cancel(&key).await?;
+    // A new launch can take this key while the original Stop awaits its reply.
+    notices.cancel_if(&key, || {
+        agents
+            .sessions
+            .row(&key)
+            .is_some_and(|row| row.agent == launch)
+    });
+    Ok(())
 }
 
 /// Delivers one answer key to its exact live question.

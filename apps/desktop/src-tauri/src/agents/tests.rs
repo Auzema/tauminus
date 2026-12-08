@@ -530,6 +530,7 @@ mod runtime {
         tagged: Mutex<Option<LaunchPane>>,
         /// The launch keys the host was asked a pane or a key for.
         asked: Mutex<Vec<LaunchToken>>,
+        key_reply: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     }
 
     impl AgentTmux for Tmux {
@@ -581,7 +582,13 @@ mod runtime {
             }
             self.asked.lock().unwrap().push(launch.clone());
             self.keys.lock().unwrap().push((session.clone(), pane, key));
-            Box::pin(async { Ok(()) })
+            let reply = self.key_reply.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(reply) = reply {
+                    reply.await.unwrap();
+                }
+                Ok(())
+            })
         }
 
         fn find<'a>(
@@ -675,6 +682,35 @@ mod runtime {
         });
         let (app, scratch) = app_with_builder(name, seed_hosts, builder);
         (app, scratch, tmux, events)
+    }
+
+    fn report_waiting(app: &tauri::App<tauri::test::MockRuntime>) {
+        use tauminus_app::ports::JournalItem;
+        use tauminus_domain::agent_journal::Position;
+        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, Stamp};
+
+        let sessions = &tauri::Manager::state::<AgentsState>(app).sessions;
+        for row in sessions.rows() {
+            sessions.link_regained(&row.key.host);
+            sessions.journal(
+                &row.key.host,
+                JournalItem::Evidence {
+                    agent: row.agent.unwrap(),
+                    evidence: Evidence::Hook(
+                        Stamp {
+                            seq: 1,
+                            at: HostTime(1_700_000_000_001),
+                        },
+                        HookReport::NeedsInput(None),
+                    ),
+                    position: Position {
+                        generation: 1,
+                        offset: 1,
+                    },
+                    restart: 0,
+                },
+            );
+        }
     }
 
     fn start_request(cli: &str, project: &str) -> Value {
@@ -4421,17 +4457,6 @@ mod runtime {
         assert_eq!(row.cli, Some(AgentCli::ClaudeCode));
         assert!(!row.tracking.cli_unknown);
         assert!(!row.tracking.describe().contains("view only"));
-        // The cancel is the CLI's key, to the pane the row was verified by.
-        let key_json =
-            json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$61" });
-        call(&app, "agent_cancel", json!({ "key": key_json })).unwrap();
-        {
-            let keys = tmux.keys.lock().unwrap();
-            assert_eq!(keys.len(), 1);
-            assert_eq!(keys[0].1, Some(launch_pane(610)));
-            assert_eq!(keys[0].2, CancelKey::Escape);
-        }
-
         // The pane's stream joins the row, with the prompt on it: the worker was
         // made with the CLI the row has, so the prompt is read.
         let (feed, pane, stream) = begin_agent_stream(&app, Quiet);
@@ -4449,6 +4474,17 @@ mod runtime {
             row.state.activity() == Activity::NeedsInput
         }));
         assert_eq!(row.attached, Some(pane));
+
+        // The cancel is the CLI's key, to the pane the row was verified by.
+        let key_json =
+            json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$61" });
+        call(&app, "agent_cancel", json!({ "key": key_json })).unwrap();
+        {
+            let keys = tmux.keys.lock().unwrap();
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].1, Some(launch_pane(610)));
+            assert_eq!(keys[0].2, CancelKey::Escape);
+        }
     }
 
     /// A session an earlier version started has no CLI variable: the row has no
@@ -4487,6 +4523,7 @@ mod runtime {
         assert!(row.tracking.describe().contains("view only"));
         let key_json =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$62" });
+        report_waiting(&app);
         let refused = call(&app, "agent_cancel", json!({ "key": key_json })).unwrap_err();
         assert_eq!(refused["code"], "unsupported");
         assert!(
@@ -5406,6 +5443,7 @@ mod runtime {
         let unknown =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$42" });
 
+        report_waiting(&app);
         call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
         call(&app, "agent_cancel", json!({ "key": codex })).unwrap();
         let gone = call(&app, "agent_cancel", json!({ "key": unknown })).unwrap_err();
@@ -5450,6 +5488,7 @@ mod runtime {
         let launch = tmux.starts.lock().unwrap()[0].1.agent.clone();
         *tmux.tagged.lock().unwrap() = Some(launch_pane(33));
 
+        report_waiting(&app);
         call(&app, "agent_cancel", json!({ "key": started })).unwrap();
         {
             let keys = tmux.keys.lock().unwrap();
@@ -5474,11 +5513,78 @@ mod runtime {
     }
 
     #[test]
+    fn only_an_accepted_stop_suppresses_the_pending_notice() {
+        use crate::notices::agents::tests::pending_notice;
+        use tauminus_domain::notify_gate::Notice;
+
+        let (app, _scratch, tmux, _events) = app("agent-stop-notice");
+        let claude = call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap();
+        let mut request = start_request("custom", "web-app");
+        request["request"]["executable"] = json!("/opt/agent/run");
+        let custom = call(&app, "agent_start", request).unwrap();
+        let session = |key: &Value| {
+            SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap())
+                .unwrap()
+        };
+        report_waiting(&app);
+        let refused = pending_notice(&app, session(&custom));
+        assert_eq!(
+            call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err()["code"],
+            "unsupported"
+        );
+        assert!(tmux.keys.lock().unwrap().is_empty());
+        let accepted = pending_notice(&app, session(&claude));
+        call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
+        assert_eq!(
+            tmux.keys.lock().unwrap().as_slice(),
+            [(session(&claude), Some(launch_pane(10)), CancelKey::Escape)]
+        );
+        assert_eq!(accepted(), None);
+        assert_eq!(refused(), Some(Notice::NeedsInput));
+    }
+
+    #[test]
+    fn an_accepted_stop_does_not_mute_a_launch_that_reused_its_key_before_the_reply() {
+        use crate::notices::agents::tests::pending_notice;
+        use tauminus_domain::notify_gate::Notice;
+        use tauri::Manager as _;
+
+        let (app, _scratch, tmux, _events) = app("agent-stop-replaced-notice");
+        let view: AgentKeyView = serde_json::from_value(
+            call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap(),
+        )
+        .unwrap();
+        let key = SessionKey::try_from(view.clone()).unwrap();
+        let agents = app.state::<AgentsState>();
+        let sessions = &agents.sessions;
+        let original = sessions.row(&key).unwrap().agent.unwrap();
+        report_waiting(&app);
+        let (ack, wait) = tokio::sync::oneshot::channel();
+        *tmux.key_reply.lock().unwrap() = Some(wait);
+        let (stop, replacement_notice) = tauri::async_runtime::block_on(async {
+            tokio::join!(biased; agent_cancel(app.state(), app.state(), view), async {
+                assert_eq!(*tmux.asked.lock().unwrap().last().unwrap(), original);
+                assert_eq!(tmux.keys.lock().unwrap().len(), 1);
+                sessions.remove(&key).unwrap();
+                let replacement = LaunchToken::from_bytes([99; 16]);
+                sessions.discovered(key.clone(), Some(replacement), Some(AgentCli::ClaudeCode), None).unwrap();
+                report_waiting(&app);
+                let notice = pending_notice(&app, key.clone());
+                ack.send(()).unwrap();
+                notice
+            })
+        });
+        stop.unwrap();
+        assert_eq!(replacement_notice(), Some(Notice::NeedsInput));
+    }
+
+    #[test]
     fn a_cancel_of_an_agent_with_no_known_cancel_key_says_why_and_sends_nothing() {
         let (app, _scratch, tmux, _events) = app("agent-cancel-custom");
         let mut request = start_request("custom", "web-app");
         request["request"]["executable"] = json!("/opt/agent/run");
         let custom = call(&app, "agent_start", request).unwrap();
+        report_waiting(&app);
         let error = call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err();
         assert_eq!(error["code"], "unsupported");
         assert!(
