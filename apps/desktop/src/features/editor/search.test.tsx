@@ -14,14 +14,21 @@ const views: EditorView[] = [];
 
 function setup() {
   let resolve!: (module: Search) => void;
-  const pending = new Promise<Search>((done) => {
+  let reject!: (error: Error) => void;
+  const errors = vi.fn<(error: unknown) => void>();
+  const pending = new Promise<Search>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
   const load = vi.fn<() => Promise<Search>>(() => pending);
   const createState = (doc: string) =>
     EditorState.create({
       doc,
-      extensions: [EditorState.allowMultipleSelections.of(true), documentSearch(load)],
+      extensions: [
+        EditorState.allowMultipleSelections.of(true),
+        EditorView.exceptionSink.of(errors),
+        documentSearch(load),
+      ],
     });
   const view = new EditorView({ parent: document.body, state: createState("apple pear apple") });
   views.push(view);
@@ -29,6 +36,9 @@ function setup() {
   return {
     view,
     load,
+    errors,
+    resolve,
+    reject,
     createState,
     ready: async () => resolve(await import("@codemirror/search")),
   };
@@ -138,3 +148,83 @@ it.each(["move the caret", "leave the editor"])(
     expect(view.state.selection.toJSON()).toEqual(before);
   },
 );
+
+it.each([
+  ["Find", "{Control>}f{/Control}", "pear", 'input[name="search"]'],
+  ["Go to line", "{Control>}{Alt>}g{/Alt}{/Control}", "1", 'input[name="line"]'],
+])(
+  "returns focus after %s fails and opens the native panel on retry",
+  async (label, keys, text, field) => {
+    const { view, load, reject, errors } = setup();
+    await userEvent.keyboard(keys + text);
+    const early = page.getByRole("textbox", { name: label, exact: true });
+    await expect.element(early).toHaveValue(text);
+    const error = new Error("Search chunk unavailable");
+    reject(error);
+    await expect.poll(() => view.dom.querySelector("input")).toBeNull();
+    expect(view.hasFocus).toBe(true);
+    expect(errors).toHaveBeenCalledWith(error);
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Search could not load. Open Find to try again.");
+    expect(view.state.doc.toString()).toBe("apple pear apple");
+
+    load.mockImplementationOnce(() => import("@codemirror/search"));
+    await userEvent.keyboard(keys);
+    await expect.poll(() => view.dom.querySelector(field)?.matches(":focus")).toBe(true);
+    expect(view.dom.querySelector(field)).not.toBeNull();
+    expect(view.dom.querySelector('[role="alert"]')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("leaves passive selection highlighting idle after a failure until a search command retries", async () => {
+  const { view, load, reject, errors } = setup();
+  view.dispatch({ selection: { anchor: 0, head: 5 } });
+  reject(new Error("Search chunk unavailable"));
+  await expect.poll(() => errors.mock.calls.length).toBe(1);
+  view.dispatch({ selection: { anchor: 6, head: 10 } });
+  view.dispatch({ selection: { anchor: 0, head: 5 } });
+  expect(load).toHaveBeenCalledOnce();
+  load.mockImplementationOnce(() => import("@codemirror/search"));
+  await userEvent.keyboard("{Control>}d{/Control}");
+  await expect.poll(() => view.state.selection.ranges.length).toBe(2);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("logs a failed hand-off after the native search extension replaces the loader", async () => {
+  const { view, load, resolve, errors } = setup();
+  const search = await import("@codemirror/search");
+  const error = new Error("Search panel failed");
+  await userEvent.keyboard("{Control>}f{/Control}pear");
+  resolve({
+    ...search,
+    openSearchPanel: () => {
+      throw error;
+    },
+  });
+  await expect.poll(() => errors.mock.calls.length).toBe(1);
+  expect(errors).toHaveBeenCalledWith(error);
+  expect(view.dom.querySelector("input")).toBeNull();
+  view.focus();
+  await userEvent.keyboard("{Control>}f{/Control}");
+  await expect.element(page.getByRole("button", { name: "next", exact: true })).toBeVisible();
+  expect(load).toHaveBeenCalledOnce();
+});
+
+it("leaves focus on the next control when a pending Find fails", async () => {
+  const { view, reject, errors } = setup();
+  await userEvent.keyboard("{Control>}f{/Control}pear");
+  const next = document.createElement("button");
+  view.dom.after(next);
+  try {
+    next.focus();
+    reject(new Error("Search chunk unavailable"));
+    await expect.poll(() => errors.mock.calls.length).toBe(1);
+    expect(document.activeElement).toBe(next);
+    expect(view.dom.querySelector("input")).toBeNull();
+    expect(view.dom.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    next.remove();
+  }
+});

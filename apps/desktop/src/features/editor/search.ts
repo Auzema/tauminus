@@ -35,6 +35,8 @@ export function documentSearch(
     class {
       alive = true;
       loading = false;
+      passiveLoadFailed = false;
+      failure: HTMLElement | undefined;
       input: HTMLInputElement | undefined;
       command: Open | undefined;
       selections: Select[] = [];
@@ -57,44 +59,68 @@ export function documentSearch(
       }
       selection() {
         const { ranges, main } = this.view.state.selection;
-        if (ranges.length === 1 && !main.empty && main.to - main.from <= 200) this.start();
+        if (
+          !this.passiveLoadFailed &&
+          ranges.length === 1 &&
+          !main.empty &&
+          main.to - main.from <= 200
+        )
+          this.start();
       }
       start() {
         if (this.loading) return;
         this.loading = true;
-        promise ??= load();
-        void promise
-          .then((module) => {
-            loaded = module;
-            if (!this.alive) return;
-            const { view, command, input, submit, selections } = this;
-            const selected = view.hasFocus ? selections.slice() : [];
-            const focused = input && view.root.activeElement === input;
-            const value = input?.value;
-            const start = input?.selectionStart;
-            const end = input?.selectionEnd;
-            view.dispatch({ effects: slot.reconfigure(extensions(module)) });
-            for (const select of selected) module[select](view);
-            if (!command || (input && !focused)) return;
-            module[command](view);
-            if (!input || value === undefined) return;
-            const field = view.dom.querySelector<HTMLInputElement>(
-              command === "gotoLine" ? 'input[name="line"]' : 'input[name="search"]',
-            );
-            if (!field) return;
-            field.value = value;
-            field.setSelectionRange(start ?? value.length, end ?? value.length);
-            field.dispatchEvent(new Event("change", { bubbles: true }));
-            if (submit && command === "gotoLine") field.form?.requestSubmit();
-            else if (submit) module[submit === "next" ? "findNext" : "findPrevious"](view);
-          })
-          .catch((error: unknown) => {
-            promise = undefined;
-            if (!this.alive) return;
-            this.loading = false;
-            this.cancel();
-            logException(this.view.state, error, "Loading editor search");
-          });
+        const attempt = (promise ??= load());
+        void attempt
+          .then(
+            (module) => {
+              loaded = module;
+              if (!this.alive) return;
+              const { view, command, input, submit, selections } = this;
+              const selected = view.hasFocus ? selections.slice() : [];
+              const focused = input && view.root.activeElement === input;
+              const value = input?.value;
+              const start = input?.selectionStart;
+              const end = input?.selectionEnd;
+              view.dispatch({ effects: slot.reconfigure(extensions(module)) });
+              for (const select of selected) module[select](view);
+              if (!command || (input && !focused)) return;
+              module[command](view);
+              if (!input || value === undefined) return;
+              const field = view.dom.querySelector<HTMLInputElement>(
+                command === "gotoLine" ? 'input[name="line"]' : 'input[name="search"]',
+              );
+              if (!field) return;
+              field.value = value;
+              field.setSelectionRange(start ?? value.length, end ?? value.length);
+              field.dispatchEvent(new Event("change", { bubbles: true }));
+              if (submit && command === "gotoLine") field.form?.requestSubmit();
+              else if (submit) module[submit === "next" ? "findNext" : "findPrevious"](view);
+            },
+            (error: unknown) => {
+              if (promise === attempt) promise = undefined;
+              if (!this.alive) return;
+              this.loading = false;
+              this.passiveLoadFailed = true;
+              const requested = this.input
+                ? this.view.root.activeElement === this.input
+                : this.view.hasFocus && this.selections.length > 0;
+              this.cancel();
+              if (requested) {
+                const message = (this.failure ??= this.view.dom.ownerDocument.createElement("div"));
+                message.className = "cm-panel";
+                message.setAttribute("role", "alert");
+                message.textContent = this.view.state.phrase(
+                  "Search could not load. Open Find to try again.",
+                );
+                this.view.dom.prepend(message);
+              }
+              logException(this.view.state, error, "Loading editor search");
+            },
+          )
+          .catch((error: unknown) =>
+            logException(this.view.state, error, "Applying editor search"),
+          );
       }
       run(command: Open | Select) {
         if (loaded) {
@@ -107,6 +133,7 @@ export function documentSearch(
           (this.view.state.selection.main.empty || this.view.state.selection.ranges.length > 1)
         )
           return false;
+        this.failure?.remove();
         if (command === "selectNextOccurrence" || command === "selectSelectionMatches") {
           this.selections.push(command);
         } else {
@@ -155,6 +182,7 @@ export function documentSearch(
       destroy() {
         this.alive = false;
         this.listeners.abort();
+        this.failure?.remove();
         this.input?.remove();
       }
     },
