@@ -17,8 +17,6 @@ import {
 } from "./diff-notes.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export { diffNoteByteLength };
-
 function compareText(a: string, b: string): number {
   if (a === b) return 0;
   const left = Array.from(a);
