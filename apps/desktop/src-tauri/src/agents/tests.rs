@@ -684,6 +684,35 @@ mod runtime {
         (app, scratch, tmux, events)
     }
 
+    fn report_waiting(app: &tauri::App<tauri::test::MockRuntime>) {
+        use tauminus_app::ports::JournalItem;
+        use tauminus_domain::agent_journal::Position;
+        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, Stamp};
+
+        let sessions = &tauri::Manager::state::<AgentsState>(app).sessions;
+        for row in sessions.rows() {
+            sessions.link_regained(&row.key.host);
+            sessions.journal(
+                &row.key.host,
+                JournalItem::Evidence {
+                    agent: row.agent.unwrap(),
+                    evidence: Evidence::Hook(
+                        Stamp {
+                            seq: 1,
+                            at: HostTime(1_700_000_000_001),
+                        },
+                        HookReport::NeedsInput(None),
+                    ),
+                    position: Position {
+                        generation: 1,
+                        offset: 1,
+                    },
+                    restart: 0,
+                },
+            );
+        }
+    }
+
     fn start_request(cli: &str, project: &str) -> Value {
         json!({ "request": {
             "hostId": "web",
@@ -4428,17 +4457,6 @@ mod runtime {
         assert_eq!(row.cli, Some(AgentCli::ClaudeCode));
         assert!(!row.tracking.cli_unknown);
         assert!(!row.tracking.describe().contains("view only"));
-        // The cancel is the CLI's key, to the pane the row was verified by.
-        let key_json =
-            json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$61" });
-        call(&app, "agent_cancel", json!({ "key": key_json })).unwrap();
-        {
-            let keys = tmux.keys.lock().unwrap();
-            assert_eq!(keys.len(), 1);
-            assert_eq!(keys[0].1, Some(launch_pane(610)));
-            assert_eq!(keys[0].2, CancelKey::Escape);
-        }
-
         // The pane's stream joins the row, with the prompt on it: the worker was
         // made with the CLI the row has, so the prompt is read.
         let (feed, pane, stream) = begin_agent_stream(&app, Quiet);
@@ -4456,6 +4474,17 @@ mod runtime {
             row.state.activity() == Activity::NeedsInput
         }));
         assert_eq!(row.attached, Some(pane));
+
+        // The cancel is the CLI's key, to the pane the row was verified by.
+        let key_json =
+            json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$61" });
+        call(&app, "agent_cancel", json!({ "key": key_json })).unwrap();
+        {
+            let keys = tmux.keys.lock().unwrap();
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].1, Some(launch_pane(610)));
+            assert_eq!(keys[0].2, CancelKey::Escape);
+        }
     }
 
     /// A session an earlier version started has no CLI variable: the row has no
@@ -4494,6 +4523,7 @@ mod runtime {
         assert!(row.tracking.describe().contains("view only"));
         let key_json =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$62" });
+        report_waiting(&app);
         let refused = call(&app, "agent_cancel", json!({ "key": key_json })).unwrap_err();
         assert_eq!(refused["code"], "unsupported");
         assert!(
@@ -5413,6 +5443,7 @@ mod runtime {
         let unknown =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$42" });
 
+        report_waiting(&app);
         call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
         call(&app, "agent_cancel", json!({ "key": codex })).unwrap();
         let gone = call(&app, "agent_cancel", json!({ "key": unknown })).unwrap_err();
@@ -5457,6 +5488,7 @@ mod runtime {
         let launch = tmux.starts.lock().unwrap()[0].1.agent.clone();
         *tmux.tagged.lock().unwrap() = Some(launch_pane(33));
 
+        report_waiting(&app);
         call(&app, "agent_cancel", json!({ "key": started })).unwrap();
         {
             let keys = tmux.keys.lock().unwrap();
@@ -5494,14 +5526,7 @@ mod runtime {
             SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap())
                 .unwrap()
         };
-        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
-        let session_keys = [session(&claude), session(&custom)];
-        sessions.set_guard_permissions(
-            session_keys
-                .iter()
-                .map(|key| (key.host.clone(), sessions.row(key).unwrap().agent.unwrap()))
-                .collect(),
-        );
+        report_waiting(&app);
         let refused = pending_notice(&app, session(&custom));
         assert_eq!(
             call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err()["code"],
@@ -5533,8 +5558,7 @@ mod runtime {
         let agents = app.state::<AgentsState>();
         let sessions = &agents.sessions;
         let original = sessions.row(&key).unwrap().agent.unwrap();
-        sessions
-            .set_guard_permissions([(key.host.clone(), original.clone())].into_iter().collect());
+        report_waiting(&app);
         let (ack, wait) = tokio::sync::oneshot::channel();
         *tmux.key_reply.lock().unwrap() = Some(wait);
         let (stop, replacement_notice) = tauri::async_runtime::block_on(async {
@@ -5543,8 +5567,8 @@ mod runtime {
                 assert_eq!(tmux.keys.lock().unwrap().len(), 1);
                 sessions.remove(&key).unwrap();
                 let replacement = LaunchToken::from_bytes([99; 16]);
-                sessions.discovered(key.clone(), Some(replacement.clone()), Some(AgentCli::ClaudeCode), None).unwrap();
-                sessions.set_guard_permissions([(key.host.clone(), replacement)].into_iter().collect());
+                sessions.discovered(key.clone(), Some(replacement), Some(AgentCli::ClaudeCode), None).unwrap();
+                report_waiting(&app);
                 let notice = pending_notice(&app, key.clone());
                 ack.send(()).unwrap();
                 notice
@@ -5560,6 +5584,7 @@ mod runtime {
         let mut request = start_request("custom", "web-app");
         request["request"]["executable"] = json!("/opt/agent/run");
         let custom = call(&app, "agent_start", request).unwrap();
+        report_waiting(&app);
         let error = call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err();
         assert_eq!(error["code"], "unsupported");
         assert!(
