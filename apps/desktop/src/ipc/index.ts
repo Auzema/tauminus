@@ -9,6 +9,7 @@ import type { InspectorClient } from "./inspector.ts";
 import type { HostLinkClient } from "./host-links.ts";
 import type { ClipboardGateClient, TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
+import type { DiffNotesClient } from "./diff-notes.ts";
 import type { GitClient } from "./git.ts";
 import type { ProjectFilesClient } from "./project-files.ts";
 import type { FakeRules, ForwardsClient } from "./forwards.ts";
@@ -78,6 +79,20 @@ export {
   toSpec as settingToSpec,
 } from "./settings.ts";
 export type { UpdatesClient, UpdateView } from "./updates.ts";
+export {
+  type DiffNotesClient,
+  type DiffNoteSideSpec,
+  type DiffNoteVersionSpec,
+  type DiffNoteView,
+  type PreparedDiffNotesView,
+  type SaveDiffNoteSpec,
+  MAX_DIFF_NOTE_BYTES,
+  MAX_DIFF_NOTES_PER_PROJECT,
+  diffNoteByteLength,
+  isBlankDiffNoteBody,
+  isValidDiffNotePath,
+  tauriDiffNotes,
+} from "./diff-notes.ts";
 export {
   type GitClient,
   type GitDiffContentView,
@@ -474,6 +489,15 @@ export async function gitClient(): Promise<GitClient> {
     return sharedFakeGit();
   }
   return (await import("./git.ts")).tauriGit;
+}
+
+/** Project-scoped diff line notes; the `e2e` build keeps them in memory. */
+export async function diffNotesClient(): Promise<DiffNotesClient> {
+  if (import.meta.env.MODE === "e2e") {
+    const { sharedFakeDiffNotes } = await import("./fake-diff-notes.ts");
+    return sharedFakeDiffNotes();
+  }
+  return (await import("./diff-notes.ts")).tauriDiffNotes;
 }
 
 /**

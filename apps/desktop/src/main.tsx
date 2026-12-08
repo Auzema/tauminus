@@ -17,6 +17,7 @@ import { Workbench } from "@/app/workbench.ts";
 import {
   type ForwardSpec,
   agentsClient,
+  diffNotesClient,
   filesClient,
   runtimeClient,
   migrationNoticeClient,
@@ -77,6 +78,7 @@ const inspector = new InspectorStore(await inspectorClient(), await gitClient())
 const shell: Workbench = new Workbench({
   sessions: await sessionClient(),
   gateInput: (await agentsClient()).gateInput,
+  diffNotes: await diffNotesClient(),
   preflight: await preflightClient(),
   installs: await installClient(),
   dependencies: await hostDependenciesClient(),

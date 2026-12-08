@@ -2352,6 +2352,49 @@ describe("a cached runtime pane on a host link", () => {
       ...(checkScreen ? { checkScreen } : {}),
     });
 
+  it("refuses diff notes when an ordinary tmux client enables paste on its outer PTY", async () => {
+    const pane = await cachedPane();
+    pane.links.publish(FRESH);
+    attachedAs(pane.sessions, 1, true);
+    pane.sessions.resolveOpen();
+    pane.sessions.events.onOutput(bytesOf("\u001b[?2004h"));
+    await vi.waitFor(() => expect(pane.controller.terminal.modes.bracketedPasteMode).toBe(true));
+    expect(pane.controller.diffNotePasteProblem).toContain("cannot verify the agent pane");
+  });
+
+  it("keeps ordinary multiline paste bracketed after an unverified control redraw", async () => {
+    const { sessions, controller, links, view } = await cachedPane();
+    links.publish(FRESH);
+    sessions.events.runtime?.attached({
+      key: VERIFIED.key,
+      witness: VERIFIED.witness,
+      path: "control",
+      control: 1,
+      windows: [],
+      total: 1,
+    });
+    sessions.resolveOpen();
+    sessions.events.onOutput(bytesOf("\x1b[?2004h"));
+    sessions.events.onOutput(DRAWN);
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await vi.waitFor(() => expect(controller.diffNotePasteProblem).toBeUndefined());
+
+    sessions.events.onOutput(bytesOf("\x1b[?1049l\x1b[r\x1b[H\x1b[2Jcaught up"));
+    await vi.waitFor(() => expect(controller.diffNotePasteProblem).toContain("Could not verify"));
+    expect(controller.terminal.modes.bracketedPasteMode).toBe(true);
+    controller.terminal.paste("first line\nsecond line");
+    await view.getByRole("button", { name: "Paste", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(sessions.session.write.mock.calls.map(([text]) => text).join("")).toBe(
+        "\x1b[200~first line\rsecond line\x1b[201~",
+      ),
+    );
+    sessions.events.onOutput(bytesOf("\x1b[?2004h"));
+    await vi.waitFor(() => expect(controller.diffNotePasteProblem).toBeUndefined());
+    sessions.events.onOutput(bytesOf("\x1b[?2004l"));
+    await vi.waitFor(() => expect(controller.diffNotePasteProblem).toContain("Could not verify"));
+  });
+
   /** A pane cached over "cached top", attached again by a client that marks no first screen. */
   const markerless = async () => {
     const pane = await cachedPane("cached top\r\n");

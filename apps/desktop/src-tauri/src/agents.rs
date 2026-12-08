@@ -1718,6 +1718,8 @@ pub(crate) struct AgentInputGuardView {
     seen: Option<f64>,
 }
 
+type AgentInputGuardSpec = AgentInputGuardView;
+
 impl TryFrom<AgentInputGuardView> for tauminus_app::agents::InputGuard {
     type Error = CommandError;
 
@@ -1800,6 +1802,40 @@ pub(crate) async fn agent_write_input(
         agents
             .sessions
             .write_input(session.into(), data, confirmed.as_ref(), guards)
+            .await?,
+    ))
+}
+
+/// Checks a live agent before a user-requested send.
+#[tauri::command]
+#[specta::specta]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
+pub(crate) fn agent_gate_user_send(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+) -> Result<AgentInputGateView, CommandError> {
+    Ok(input_verdict(
+        agents.sessions.gate_user_send(session.into()),
+    ))
+}
+
+/// Writes an explicit send only while the target and pane guards still hold.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_write_user_send(
+    agents: State<'_, AgentsState>,
+    session: SessionHandle,
+    data: String,
+    guards: Vec<AgentInputGuardSpec>,
+) -> Result<AgentInputGateView, CommandError> {
+    let guards = guards
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(input_verdict(
+        agents
+            .sessions
+            .write_user_send(session.into(), data, guards)
             .await?,
     ))
 }

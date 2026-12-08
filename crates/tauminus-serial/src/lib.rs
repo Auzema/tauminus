@@ -256,6 +256,7 @@ fn write_loop<L: Line>(
         if let Some(delivery) = delivery.as_ref().filter(|d| d.is_conditional()) {
             if rest.is_empty() {
                 delivery.begin();
+                delivery.finished();
                 continue;
             }
             // Decided as the line takes the first bytes. A line still
@@ -277,8 +278,14 @@ fn write_loop<L: Line>(
             }
         }
         if let Err(e) = write_held(&mut port, rest, closed) {
+            if let Some(delivery) = &delivery {
+                delivery.failed_tail();
+            }
             debug!(error = %e, "serial write failed");
             return;
+        }
+        if let Some(delivery) = &delivery {
+            delivery.finished();
         }
     }
 }

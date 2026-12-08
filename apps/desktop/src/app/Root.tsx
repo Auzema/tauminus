@@ -25,6 +25,8 @@ import { type MenuEntry } from "@/design/Menu.tsx";
 import { Layers, Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
+import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
+import { PasteConfirmDialog } from "@/features/terminal/PasteConfirmDialog.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { DeleteHostQuestion } from "@/features/hosts/DeleteHostDialog.tsx";
@@ -48,8 +50,9 @@ import { FirstLaunchHint } from "@/features/start/FirstLaunchHint.tsx";
 import { MigrationBanner } from "./MigrationBanner.tsx";
 import { StartScreen as Start } from "@/features/start/StartScreen.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
-import type { PaneId } from "@/features/workspace/layout.ts";
+import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
+import type { Tab } from "@/features/workspace/workspace.ts";
 import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { NamedWorkspaceDialog } from "@/features/workspace/NamedWorkspaceDialog.tsx";
@@ -100,6 +103,10 @@ export function Root({
   );
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
+  const agentSnapshot = useSyncExternalStore(
+    active?.diff ? (shell.agentSessions?.subscribe ?? noSubscribe) : noSubscribe,
+    () => (active?.diff ? shell.agentSessions?.getSnapshot() : undefined),
+  );
   const focusedController = active ? workspace.terminal(active.focused) : undefined;
   // The compiler owns memoization; subscribing does not create or close a terminal.
   const subscribeFocused = (listener: () => void) =>
@@ -431,6 +438,11 @@ export function Root({
                     git={inspector.git}
                     project={active.project}
                     path={active.diff.path}
+                    diffNotes={shell.diffNotes.client}
+                    agentTargets={() => shell.diffNotes.targets(active.project, agentSnapshot)}
+                    sendNotes={(paneId, payload, sentNotes) =>
+                      shell.diffNotes.send(active.project, paneId, payload, sentNotes)
+                    }
                     location={
                       (diffProject.host === null
                         ? "This computer"
@@ -622,6 +634,11 @@ export function Root({
         <NamedWorkspaceDialog key={workspaceAction} action={workspaceAction} shell={shell} />
       )}
       <TabDialogs shell={shell} />
+      <UnmountedPanePrompts
+        shell={shell}
+        mountedTab={active?.diff ? undefined : active}
+        projects={projects.projects}
+      />
       {restorePath && (
         <ProjectDialog
           shell={shell}
@@ -894,6 +911,98 @@ function EmptyState({
 function ShellToasts({ shell }: { shell: Workbench }) {
   const toast = useToast();
   useEffect(() => shell.onToast((message) => toast(message)), [shell, toast]);
+  return null;
+}
+
+/**
+ * Renders command-guard or paste confirmations for background panes whose
+ * `<PaneTree>` is currently unmounted (for example while viewing a diff tab).
+ */
+function UnmountedPanePrompts({
+  shell,
+  mountedTab,
+  projects,
+}: {
+  shell: Workbench;
+  mountedTab: Tab | undefined;
+  projects: readonly ProjectView[];
+}) {
+  const { workspace } = shell;
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      let controllerStops: (() => void)[] = [];
+      const syncControllers = () => {
+        for (const stop of controllerStops) stop();
+        controllerStops = [];
+        for (const tab of workspace.getSnapshot().tabs) {
+          for (const id of paneIds(tab.root)) {
+            const controller = workspace.terminal(id);
+            if (controller) controllerStops.push(controller.subscribe(notify));
+          }
+        }
+      };
+      syncControllers();
+      const stopWorkspace = workspace.subscribe(() => {
+        syncControllers();
+        notify();
+      });
+      return () => {
+        stopWorkspace();
+        for (const stop of controllerStops) stop();
+      };
+    },
+    [workspace],
+  );
+  const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
+  const mountedPanes = useMemo(
+    () => new Set(mountedTab ? paneIds(mountedTab.root) : []),
+    [mountedTab],
+  );
+  const pending = useSyncExternalStore(subscribe, () => {
+    for (const tab of workspace.getSnapshot().tabs) {
+      for (const id of paneIds(tab.root)) {
+        if (mountedPanes.has(id)) continue;
+        const controller = workspace.terminal(id);
+        if (!controller) continue;
+        if (controller.getGuardRequest() || controller.getPasteRequest()) {
+          return `${tab.id}:${id}`;
+        }
+      }
+    }
+    return undefined;
+  });
+  if (!pending) return null;
+  const sep = pending.indexOf(":");
+  const tabId = pending.slice(0, sep);
+  const paneId = pending.slice(sep + 1);
+  const tab = workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
+  const controller = workspace.terminal(paneId);
+  if (!tab || !controller) return null;
+  const guardRequest = controller.getGuardRequest();
+  const pasteRequest = controller.getPasteRequest();
+  const projectPath = paneProjectPath(controller.spec, tab, projects);
+  const tabTitle = names.get(tab.id) ?? tab.name;
+  if (guardRequest) {
+    return (
+      <GuardQuestion
+        request={guardRequest}
+        project={projectPath}
+        tab={tabTitle}
+        onAnswer={(run) => controller.answerGuard(run)}
+      />
+    );
+  }
+  if (pasteRequest) {
+    return (
+      <PasteConfirmDialog
+        request={pasteRequest}
+        host={controller.spec.kind === "local" ? "This computer" : controller.defaultTitle}
+        project={projectPath}
+        tab={tabTitle}
+        onAnswer={(paste) => controller.answerPaste(paste)}
+      />
+    );
+  }
   return null;
 }
 

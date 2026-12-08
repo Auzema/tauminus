@@ -44,6 +44,8 @@ pub enum Refusal {
     Changed,
     /// The transport failed the first write: nothing reached the terminal.
     Failed,
+    /// The transport accepted the start of the explicit send but lost the rest.
+    PartialWrite,
     /// The session's output ends on a prompt for a password or another
     /// secret ([`crate::secret_prompt`]): the input would be typed as one.
     SecretPrompt,
@@ -76,6 +78,9 @@ impl Refusal {
             Self::Gone => "the terminal session is no longer open",
             Self::Changed => "status changed since confirmation",
             Self::Failed => "the terminal did not accept the input",
+            Self::PartialWrite => {
+                "only part of the input reached the terminal; notes were kept and not retried"
+            }
             Self::SecretPrompt => "the terminal is asking for a password or another secret",
             Self::Transferring => "a file transfer is using the terminal",
             Self::SoftwareFlow => {
@@ -113,6 +118,17 @@ pub const fn check(state: &AgentState) -> Result<(), Refusal> {
         // program that runs as the same user (ADR 0038).
         Some(Source::Hook | Source::Osc7501) => Err(Refusal::Advisory),
         Some(Source::Screen | Source::Weak | Source::Process) | None => Err(Refusal::Inferred),
+    }
+}
+
+/// Checks an explicit user send into an identified agent.
+///
+/// # Errors
+/// The first applicable refusal in the same order as the automatic gate.
+pub const fn check_user_send(state: &AgentState) -> Result<(), Refusal> {
+    match check(state) {
+        Err(Refusal::Advisory) => Ok(()),
+        verdict => verdict,
     }
 }
 

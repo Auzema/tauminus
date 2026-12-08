@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
+use tauminus_domain::pane_paste::CapturePaste;
 use tauminus_domain::{
     Acted, AttachPath, ControlEvent, ControlParser, Encoding, GuardRefusal, HostRef,
     MAX_NAME_CHARS, MAX_WINDOWS, PaneCursor, PaneId, SavedHost, SessionId, SessionKey, SessionKind,
@@ -378,7 +379,7 @@ enum Pending {
     },
     /// A reply to guarded keys: empty when they were sent, the refusal when
     /// the pane was not in the window.
-    Keys(PaneId, u64, WindowId),
+    Keys(PaneId, u64, WindowId, Option<crate::ports::InputDelivery>),
     /// The panes of a window listed to tell a split from a replaced pane. The
     /// listing of windows that raised the question comes with it; a layout
     /// change raises it with none.
@@ -641,6 +642,9 @@ struct PaneState {
     ended: Option<TerminalEvent>,
     /// Its cursor, read just before its screen.
     cursor: Option<PaneCursor>,
+    /// Fresh mode declarations from this pane while its screen capture is pending.
+    capture_paste: Option<Box<CapturePaste>>,
+    capture_paused: bool,
     /// The showing's first guarded capture was answered: tmux holds the pane
     /// in the window the showing is for. No input is sent before.
     confirmed: bool,
@@ -1063,6 +1067,9 @@ impl TmuxSessions {
         }
         transition(&mut state, Event::Begin);
         state.phase = Phase::Capturing;
+        state.cursor = None;
+        state.capture_paste = None;
+        state.capture_paused = false;
         state.confirmed = false;
         state.behind = false;
         // Output before the capture is in the screen it reads: the showing's
@@ -1601,6 +1608,11 @@ impl Control {
             return;
         }
         state.cursor = lines.first().and_then(|l| PaneCursor::parse(l));
+        if let Some(on) = state.cursor.and_then(|c| c.bracket_paste)
+            && let Some(paste) = &mut state.capture_paste
+        {
+            paste.native_mode(on);
+        }
     }
 
     /// The screen tmux read for a capture, installed only while the
@@ -1617,7 +1629,12 @@ impl Control {
             self.log_stale(format!("screen for {pane} of generation {generation}"));
             return false;
         }
-        let cursor = state.cursor.take();
+        let mut cursor = state.cursor.take();
+        let observed = state.capture_paste.take();
+        if let (Some(c), Some(paste)) = (&mut cursor, observed) {
+            // The observer includes the cursor reply and any pane output received after it.
+            c.bracket_paste = paste.observed();
+        }
         let mut installed = false;
         // A failed read (the pane gone) is no screen.
         if state.phase == Phase::Capturing && ok {
@@ -1971,6 +1988,8 @@ impl Reader {
         delivery: Option<&crate::ports::InputDelivery>,
     ) {
         let encoded = command.encode();
+        // Writing a control line and tmux accepting its keys are separate.
+        let receipt = delivery.filter(|d| d.expect_writes(2 * encoded.len()));
         // Guarded keys: each line has the reply of the check, then the
         // reply of the keys or of the refusal.
         let guarded = match &command {
@@ -1997,7 +2016,10 @@ impl Reader {
                     delivery,
                 );
                 if self.broken.is_none() {
-                    self.pending_for(Pending::Keys(pane, generation, window), delivery);
+                    self.pending_for(
+                        Pending::Keys(pane, generation, window, receipt.cloned()),
+                        delivery,
+                    );
                 }
                 continue;
             }
@@ -2124,7 +2146,7 @@ impl Reader {
                         | Pending::Keys(..)
                         | Pending::Cursor(..)
                         | Pending::Screen(..)),
-                    ) => self.reply_to_pane(&control, &pending, ok, &lines),
+                    ) => self.reply_to_pane(&control, pending, ok, &lines),
                     Some(Pending::Ack(pane, generation)) => {
                         if !control.is_current(pane, generation) {
                             control.log_stale(format!(
@@ -2148,6 +2170,23 @@ impl Reader {
             ControlEvent::Output { pane, data } => {
                 if let Some(shared) = lock(&control.panes).get(&pane).cloned() {
                     let mut state = lock(&shared.state);
+                    if state.phase == Phase::Capturing
+                        && !state.capture_paused
+                        && state.ended.is_none()
+                        && !data.is_empty()
+                    {
+                        let native_mode = state.cursor.and_then(|c| c.bracket_paste);
+                        state
+                            .capture_paste
+                            .get_or_insert_with(|| {
+                                let mut paste = Box::<CapturePaste>::default();
+                                if let Some(on) = native_mode {
+                                    paste.native_mode(on);
+                                }
+                                paste
+                            })
+                            .feed(&data);
+                    }
                     // Behind: dropped; its screen is read again once caught up.
                     let mut pause = false;
                     if state.phase == Phase::Live && state.ended.is_none() && !state.behind {
@@ -2198,10 +2237,17 @@ impl Reader {
                 let _ = self.topology.send(TopologyEvent::Renamed { window, name });
             }
             ControlEvent::Exit { reason } => return Some((reason, false)),
-            // tmux saying so of a pause the app asked for.
-            ControlEvent::Pause { .. }
-            | ControlEvent::Continue { .. }
-            | ControlEvent::SessionChanged { .. } => {}
+            state_event @ (ControlEvent::Pause { pane } | ControlEvent::Continue { pane }) => {
+                if let Some(shared) = lock(&control.panes).get(&pane) {
+                    let mut state = lock(&shared.state);
+                    state.capture_paste = None;
+                    if let Some(cursor) = &mut state.cursor {
+                        cursor.bracket_paste = None;
+                    }
+                    state.capture_paused = matches!(state_event, ControlEvent::Pause { .. });
+                }
+            }
+            ControlEvent::SessionChanged { .. } => {}
         }
         None
     }
@@ -2264,24 +2310,7 @@ impl Reader {
 
     /// What a reply to a command on a pane does: its cursor and screen, and
     /// the checks that guard them.
-    fn reply_to_pane(&mut self, control: &Control, pending: &Pending, ok: bool, lines: &[String]) {
-        let pending = match pending {
-            Pending::Guard {
-                pane,
-                generation,
-                window,
-                branches,
-            } => Pending::Guard {
-                pane: *pane,
-                generation: *generation,
-                window: *window,
-                branches: *branches,
-            },
-            Pending::Keys(a, b, c) => Pending::Keys(*a, *b, *c),
-            Pending::Cursor(a, b) => Pending::Cursor(*a, *b),
-            Pending::Screen(a, b) => Pending::Screen(*a, *b),
-            _ => return,
-        };
+    fn reply_to_pane(&mut self, control: &Control, pending: Pending, ok: bool, lines: &[String]) {
         match pending {
             Pending::Guard {
                 pane,
@@ -2297,13 +2326,18 @@ impl Reader {
                     self.refuse(control, pane, generation, window);
                 }
             }
-            Pending::Keys(pane, generation, window) => {
+            Pending::Keys(pane, generation, window, delivery) => {
                 if !ok
                     || lines
                         .first()
                         .is_some_and(|l| GuardRefusal::parse(l).is_some())
                 {
+                    if let Some(delivery) = delivery {
+                        delivery.failed_tail();
+                    }
                     self.refuse(control, pane, generation, window);
+                } else if let Some(delivery) = delivery {
+                    delivery.finished();
                 }
             }
             Pending::Cursor(pane, generation) => {
@@ -2477,6 +2511,13 @@ fn redraw(rows: &[String], cursor: Option<PaneCursor>) -> Vec<u8> {
             }
         }
     }
+    if let Some(enabled) = cursor.and_then(|c| c.bracket_paste) {
+        out.extend_from_slice(if enabled {
+            b"\x1b[?2004h"
+        } else {
+            b"\x1b[?2004l"
+        });
+    }
     out.extend_from_slice(b"\x1b[H\x1b[2J");
     for (i, row) in rows.iter().enumerate() {
         if i > 0 {
@@ -2533,6 +2574,9 @@ async fn forward(
             if resume {
                 state.behind = false;
                 state.phase = Phase::Capturing;
+                state.cursor = None;
+                state.capture_paste = None;
+                state.capture_paused = true;
             }
             let ended = if chunk.is_none() {
                 state.ended.clone()

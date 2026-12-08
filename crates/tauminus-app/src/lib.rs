@@ -14,6 +14,7 @@ pub mod clipboard;
 pub mod cloud;
 mod connections;
 pub mod copy;
+pub mod diff_notes;
 #[cfg(test)]
 mod fakes;
 mod files;

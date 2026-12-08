@@ -523,6 +523,12 @@ export class RuntimeTabs {
     return false;
   }
 
+  /** Whether `paneId` is an extra control-mode window split beside the session's primary pane. */
+  isSecondaryControlPane(paneId: PaneId): boolean {
+    const record = this.#recordOf(paneId);
+    return record !== undefined && record.control !== undefined && record.primary !== paneId;
+  }
+
   /** The record a pane opened, found by pane and not by key: the key of a created session is new. */
   #recordOf(paneId: PaneId): Record | undefined {
     for (const record of this.#byKey.values()) {

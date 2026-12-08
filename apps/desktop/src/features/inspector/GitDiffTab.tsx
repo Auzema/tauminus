@@ -1,13 +1,72 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ProjectAgentTarget } from "./diff-note-delivery.ts";
+import { Button } from "@/design/Button.tsx";
+import { Field, Textarea } from "@/design/Field.tsx";
+import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import { onGitRefresh } from "@/ipc/git-refresh.ts";
-import { useEffect, useRef, useState } from "react";
 import type {
   GitClient,
-  GitDiffScopeSpec,
   GitDiffContentView,
   GitDiffHunkView,
+  GitDiffScopeSpec,
 } from "@/ipc/git.ts";
+import {
+  diffNoteByteLength,
+  isBlankDiffNoteBody,
+  isValidDiffNotePath,
+  MAX_DIFF_NOTE_BYTES,
+  MAX_DIFF_NOTES_PER_PROJECT,
+  type DiffNotesClient,
+  type DiffNoteSideSpec,
+  type DiffNoteVersionSpec,
+  type DiffNoteView,
+  type PreparedDiffNotesView,
+} from "@/ipc/index.ts";
+import type { DiffNoteAnchor } from "./diff-editor.ts";
+import { SendNotesDialog } from "./SendNotesDialog.tsx";
+
+interface NoteDraft {
+  readonly id: string | null;
+  readonly path: string;
+  readonly side: DiffNoteSideSpec;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly quoted: string;
+}
+
+interface SendPreviewState {
+  readonly noteCount: number;
+  readonly formatted: string;
+}
+
+function formatNoteAnchor(note: {
+  readonly path: string;
+  readonly side: DiffNoteSideSpec;
+  readonly startLine: number;
+  readonly endLine: number;
+}): string {
+  const range =
+    note.endLine !== note.startLine
+      ? `L${String(note.startLine)}-L${String(note.endLine)}`
+      : `L${String(note.startLine)}`;
+  return `${note.path}:${range}${note.side === "old" ? " (old)" : ""}`;
+}
+
+function parseLocation(location: string | undefined): {
+  hostLabel: string | undefined;
+  projectName: string | undefined;
+} {
+  if (!location) return { hostLabel: undefined, projectName: undefined };
+  const separator = location.indexOf(" / ");
+  if (separator < 0) return { hostLabel: location, projectName: undefined };
+  return {
+    hostLabel: location.slice(0, separator),
+    projectName: location.slice(separator + 3),
+  };
+}
 
 export function GitDiffTab({
   git,
@@ -16,6 +75,9 @@ export function GitDiffTab({
   scope = "head",
   openFile,
   location,
+  diffNotes,
+  agentTargets,
+  sendNotes,
 }: {
   git: GitClient;
   project: string;
@@ -23,6 +85,15 @@ export function GitDiffTab({
   scope?: GitDiffScopeSpec;
   openFile?: () => void;
   location?: string;
+  diffNotes?: DiffNotesClient | undefined;
+  agentTargets?: (() => readonly ProjectAgentTarget[]) | undefined;
+  sendNotes?:
+    | ((
+        targetPaneId: string,
+        payload: string,
+        sentNotes: readonly DiffNoteVersionSpec[],
+      ) => Promise<UserSendOutcome>)
+    | undefined;
 }) {
   type Summary =
     | Exclude<GitDiffContentView, { kind: "patch" }>
@@ -32,8 +103,87 @@ export function GitDiffTab({
   const [error, setError] = useState("");
   const [metadata, setMetadata] = useState<string[]>([]);
   const [wide, setWide] = useState(false);
+  const [notes, setNotes] = useState<DiffNoteView[]>([]);
+  const [notesError, setNotesError] = useState("");
+  const [draft, setDraft] = useState<NoteDraft | null>(null);
+  const [draftBody, setDraftBody] = useState("");
+  const [draftError, setDraftError] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [selectedRange, setSelectedRange] = useState<DiffNoteAnchor | null>(null);
+  const [showOtherFiles, setShowOtherFiles] = useState(false);
+  const [sendPreview, setSendPreview] = useState<SendPreviewState | null>(null);
   const root = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const noteInput = useRef<HTMLTextAreaElement>(null);
+  const noteOpener = useRef<HTMLButtonElement | null>(null);
+  const noteList = useRef<HTMLElement>(null);
+  const noteCount = useRef<HTMLSpanElement>(null);
+  const activeProjectRef = useRef(project);
+  const notesTicket = useRef(0);
+  const saveTicket = useRef(0);
+
+  const [notesProject, setNotesProject] = useState(project);
+  if (notesProject !== project) {
+    setNotesProject(project);
+    setNotes([]);
+    setNotesError("");
+    setShowOtherFiles(false);
+    setSavingNote(false);
+    setDraft(null);
+    setDraftBody("");
+    setDraftError("");
+    setSelectedRange(null);
+    setSendPreview(null);
+  }
+
+  useLayoutEffect(() => {
+    activeProjectRef.current = project;
+  }, [project]);
+
+  const reloadNotes = useCallback(
+    async (targetProject = project, preserveError = false) => {
+      if (!diffNotes) return;
+      const current = ++notesTicket.current;
+      try {
+        const listed = await diffNotes.list(targetProject);
+        if (current === notesTicket.current && activeProjectRef.current === targetProject) {
+          setNotes(listed);
+          if (!preserveError) setNotesError("");
+        }
+      } catch (failure) {
+        if (
+          current === notesTicket.current &&
+          activeProjectRef.current === targetProject &&
+          !preserveError
+        ) {
+          setNotesError(failure instanceof Error ? failure.message : "Could not read diff notes.");
+        }
+      }
+    },
+    [diffNotes, project],
+  );
+
+  useEffect(() => {
+    if (!diffNotes) return undefined;
+    const targetProject = project;
+    const current = ++notesTicket.current;
+    void diffNotes.list(targetProject).then(
+      (listed) => {
+        if (current === notesTicket.current && activeProjectRef.current === targetProject) {
+          setNotes(listed);
+        }
+      },
+      (failure: unknown) => {
+        if (current === notesTicket.current && activeProjectRef.current === targetProject) {
+          setNotesError(failure instanceof Error ? failure.message : "Could not read diff notes.");
+        }
+      },
+    );
+    return () => {
+      notesTicket.current += 1;
+    };
+  }, [diffNotes, project]);
+
   useEffect(() => {
     const el = root.current;
     if (!el) return undefined;
@@ -43,6 +193,7 @@ export function GitDiffTab({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
   useEffect(() => {
     let ticket = 0;
     const read = () => {
@@ -80,12 +231,51 @@ export function GitDiffTab({
     };
   }, [git, project, path, scope]);
 
+  const startNote = useCallback(
+    (anchor: DiffNoteAnchor, trigger: HTMLButtonElement) => {
+      noteOpener.current = trigger;
+      setDraft({
+        id: null,
+        path,
+        side: anchor.side,
+        startLine: anchor.startLine,
+        endLine: anchor.endLine,
+        quoted: anchor.quoted,
+      });
+      setDraftBody("");
+      setDraftError("");
+      setNotesError("");
+    },
+    [path],
+  );
+
+  useLayoutEffect(() => {
+    if (draft) noteInput.current?.focus();
+  }, [draft]);
+
+  const closeDraft = () => {
+    const focused = document.activeElement;
+    if (focused === document.body || noteInput.current?.closest("section")?.contains(focused)) {
+      const opener = noteOpener.current;
+      (opener?.isConnected ? opener : (noteList.current ?? noteCount.current))?.focus();
+    }
+    setDraft(null);
+    setDraftBody("");
+    setDraftError("");
+  };
+
   useEffect(() => {
     const el = body.current;
     if (!el || content?.kind !== "patch") return undefined;
     const cancel = new AbortController();
+    const mountOptions = diffNotes
+      ? {
+          onAddNote: startNote,
+          onSelectRange: setSelectedRange,
+        }
+      : undefined;
     void import("./diff-editor.ts")
-      .then((m) => m.mountDiff(el, hunks.current, path, wide, cancel.signal))
+      .then((m) => m.mountDiff(el, hunks.current, path, wide, cancel.signal, mountOptions))
       .catch((e: unknown) => {
         if (!cancel.signal.aborted) setError(e instanceof Error ? e.message : "Diff unavailable.");
       });
@@ -93,8 +283,148 @@ export function GitDiffTab({
       cancel.abort();
       el.replaceChildren();
     };
-  }, [content, path, wide]);
+  }, [content, diffNotes, path, startNote, wide]);
+
   const stats = content && "stats" in content ? content.stats : undefined;
+  const currentFileNotes = notes.filter((note) => note.path === path);
+  const otherFileNotes = notes.filter((note) => note.path !== path);
+  const shownNotes = showOtherFiles ? notes : currentFileNotes;
+
+  const draftBytes = draft
+    ? diffNoteByteLength({ path: draft.path, quoted: draft.quoted, body: draftBody })
+    : 0;
+  const overByteLimit = draftBytes > MAX_DIFF_NOTE_BYTES;
+  const overCountLimit =
+    draft !== null && draft.id === null && notes.length >= MAX_DIFF_NOTES_PER_PROJECT;
+  const composerValidationError = overByteLimit
+    ? `Note exceeds the ${String(MAX_DIFF_NOTE_BYTES)} byte (4 KiB) limit.`
+    : overCountLimit
+      ? `At most ${String(MAX_DIFF_NOTES_PER_PROJECT)} notes can be kept per project.`
+      : draftError;
+
+  const handleSaveNote = async () => {
+    if (!diffNotes || !draft || savingNote || overByteLimit || overCountLimit) return;
+    if (!isValidDiffNotePath(draft.path)) {
+      setDraftError("The file path contains unsupported control characters.");
+      return;
+    }
+    if (isBlankDiffNoteBody(draftBody)) {
+      setDraftError("Enter a note before saving.");
+      return;
+    }
+    const targetProject = project;
+    const currentSave = ++saveTicket.current;
+    setSavingNote(true);
+    setDraftError("");
+    setNotesError("");
+    try {
+      await diffNotes.save({
+        id: draft.id,
+        projectId: targetProject,
+        path: draft.path,
+        side: draft.side,
+        startLine: draft.startLine,
+        endLine: draft.endLine,
+        quoted: draft.quoted,
+        body: draftBody,
+      });
+      if (currentSave !== saveTicket.current || activeProjectRef.current !== targetProject) return;
+      closeDraft();
+      await reloadNotes(targetProject);
+    } catch (failure) {
+      if (currentSave === saveTicket.current && activeProjectRef.current === targetProject) {
+        setDraftError(failure instanceof Error ? failure.message : "Could not save note.");
+      }
+    } finally {
+      if (currentSave === saveTicket.current && activeProjectRef.current === targetProject) {
+        setSavingNote(false);
+      }
+    }
+  };
+
+  const handleDeleteNote = async (id: string, trigger: HTMLButtonElement) => {
+    if (!diffNotes) return;
+    const targetProject = project;
+    const current = ++notesTicket.current;
+    setNotesError("");
+    try {
+      await diffNotes.delete(targetProject, id);
+      if (activeProjectRef.current !== targetProject) return;
+      if (document.activeElement === trigger) {
+        const remaining = notes.some((note) => note.id !== id);
+        (remaining ? noteList.current : noteCount.current)?.focus();
+      }
+      if (draft?.id === id) {
+        setDraft(null);
+        setDraftBody("");
+        setDraftError("");
+      }
+      await reloadNotes(targetProject);
+    } catch (failure) {
+      if (current === notesTicket.current && activeProjectRef.current === targetProject) {
+        setNotesError(failure instanceof Error ? failure.message : "Could not delete note.");
+      }
+    }
+  };
+
+  const handleOpenSend = async () => {
+    if (!diffNotes || notes.length === 0) return;
+    const targetProject = project;
+    const current = ++notesTicket.current;
+    setNotesError("");
+    try {
+      const prepared = await diffNotes.prepareSend(targetProject);
+      if (current !== notesTicket.current || activeProjectRef.current !== targetProject) return;
+      if (!prepared || prepared.notes.length === 0 || !prepared.payload) {
+        setSendPreview(null);
+        setNotes([]);
+        setNotesError("No notes to send");
+        return;
+      }
+      setSendPreview({ noteCount: prepared.notes.length, formatted: prepared.payload });
+    } catch (failure) {
+      if (current === notesTicket.current && activeProjectRef.current === targetProject) {
+        setNotesError(failure instanceof Error ? failure.message : "Could not format notes.");
+      }
+    }
+  };
+
+  const handleConfirmSend = async (targetPaneId: string): Promise<UserSendOutcome> => {
+    if (!diffNotes) {
+      return { ok: false, reason: "Sending notes is unavailable in this view" };
+    }
+    const targetProject = project;
+    let prepared: PreparedDiffNotesView | null;
+    try {
+      prepared = await diffNotes.prepareSend(targetProject);
+    } catch (failure) {
+      return {
+        ok: false,
+        reason: failure instanceof Error ? failure.message : "Could not read diff notes.",
+      };
+    }
+    if (activeProjectRef.current !== targetProject) {
+      return { ok: false, reason: "Project changed before notes were sent" };
+    }
+    if (!prepared || prepared.notes.length === 0 || !prepared.payload) {
+      notesTicket.current += 1;
+      setNotes([]);
+      setSendPreview({ noteCount: 0, formatted: "" });
+      return { ok: false, reason: "No notes to send" };
+    }
+    setSendPreview({ noteCount: prepared.notes.length, formatted: prepared.payload });
+    if (!sendNotes) {
+      return { ok: false, reason: "Sending notes is unavailable in this view" };
+    }
+    const outcome = await sendNotes(targetPaneId, prepared.payload, prepared.notes);
+    if (!outcome.ok && activeProjectRef.current === targetProject) {
+      void reloadNotes(targetProject, true);
+    }
+    return outcome;
+  };
+
+  const { hostLabel: defaultHostLabel, projectName: defaultProjectName } = parseLocation(location);
+
   return (
     <section ref={root} className="git-diff-tab" aria-label={"Diff for " + path}>
       <header className="git-diff-head">
@@ -116,7 +446,155 @@ export function GitDiffTab({
           </span>
         )}
         {openFile && <button onClick={openFile}>Open file</button>}
+        {diffNotes ? (
+          <span className="git-diff-notes-bar" data-diff-notes-controls="">
+            <span data-testid="diff-note-count" ref={noteCount} tabIndex={-1}>
+              {notes.length === 1 ? "1 note" : `${String(notes.length)} notes`}
+            </span>
+            {selectedRange ? (
+              <Button
+                size="sm"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  startNote(selectedRange, event.currentTarget);
+                  setSelectedRange(null);
+                }}
+              >
+                Add note
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={notes.length === 0}
+              {...(notes.length === 0 ? { reason: "Add a note on a diff line first" } : {})}
+              onClick={() => void handleOpenSend()}
+            >
+              Send notes
+            </Button>
+          </span>
+        ) : null}
       </header>
+      {diffNotes && notesError ? (
+        <p role="alert" data-testid="diff-notes-error" className="diff-notes-error">
+          {notesError}
+        </p>
+      ) : null}
+      {diffNotes && draft ? (
+        <section
+          className="diff-note-composer"
+          aria-label={`Note composer for ${formatNoteAnchor(draft)}`}
+        >
+          <div className="diff-note-composer-head">
+            <strong>{formatNoteAnchor(draft)}</strong>
+            <span className="diff-note-bytes">
+              {draftBytes} / {MAX_DIFF_NOTE_BYTES} bytes
+            </span>
+          </div>
+          {draft.quoted.length > 0 ? (
+            <pre className="diff-note-quote">
+              {draft.quoted
+                .split("\n")
+                .map((line) => `> ${line}`)
+                .join("\n")}
+            </pre>
+          ) : null}
+          <Field
+            label="Note"
+            {...(composerValidationError ? { error: composerValidationError } : {})}
+          >
+            {(control) => (
+              <Textarea
+                {...control}
+                ref={noteInput}
+                rows={3}
+                value={draftBody}
+                onChange={(event) => {
+                  setDraftBody(event.target.value);
+                  if (draftError) setDraftError("");
+                }}
+              />
+            )}
+          </Field>
+          <div className="diff-note-composer-actions">
+            <Button size="sm" variant="ghost" disabled={savingNote} onClick={closeDraft}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              busy={savingNote}
+              disabled={overByteLimit || overCountLimit}
+              onClick={() => void handleSaveNote()}
+            >
+              Save note
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {diffNotes && (shownNotes.length > 0 || otherFileNotes.length > 0) ? (
+        <section className="diff-notes-list" aria-label="Diff notes" ref={noteList} tabIndex={-1}>
+          {otherFileNotes.length > 0 ? (
+            <div className="diff-notes-other-bar">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowOtherFiles((current) => !current)}
+              >
+                {showOtherFiles
+                  ? "Show current file notes only"
+                  : `Show ${String(otherFileNotes.length)} ${otherFileNotes.length === 1 ? "note" : "notes"} in other files`}
+              </Button>
+            </div>
+          ) : null}
+          {shownNotes.length > 0 ? (
+            <ul>
+              {shownNotes.map((note) => {
+                const anchor = formatNoteAnchor(note);
+                return (
+                  <li key={note.id} className="diff-note-item" data-testid="diff-note-item">
+                    <div className="diff-note-item-main">
+                      <code className="diff-note-anchor">{anchor}</code>
+                      <span className="diff-note-body">{note.body}</span>
+                    </div>
+                    <div className="diff-note-item-actions">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Edit note on ${anchor}`}
+                        onClick={(event) => {
+                          noteOpener.current = event.currentTarget;
+                          setDraft({
+                            id: note.id,
+                            path: note.path,
+                            side: note.side,
+                            startLine: note.startLine,
+                            endLine: note.endLine,
+                            quoted: note.quoted,
+                          });
+                          setDraftBody(note.body);
+                          setDraftError("");
+                          setNotesError("");
+                        }}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Delete note on ${anchor}`}
+                        onClick={(event) => void handleDeleteNote(note.id, event.currentTarget)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
       {!error && metadata.length > 0 && <pre aria-label="File changes">{metadata.join("\n")}</pre>}
       {error ? (
         <p role="alert">{error}</p>
@@ -143,6 +621,22 @@ export function GitDiffTab({
               : "Diff exceeds the display limit."}
         </p>
       )}
+      {diffNotes && sendPreview !== null ? (
+        <SendNotesDialog
+          noteCount={sendPreview.noteCount}
+          formatted={sendPreview.formatted}
+          targets={agentTargets ? agentTargets() : []}
+          defaultHostLabel={defaultHostLabel}
+          defaultProjectName={defaultProjectName ?? project}
+          onSend={handleConfirmSend}
+          onSent={(cleanupError) => {
+            setSendPreview(null);
+            setNotesError(cleanupError ?? "");
+            void reloadNotes(project, Boolean(cleanupError));
+          }}
+          onClose={() => setSendPreview(null)}
+        />
+      ) : null}
     </section>
   );
 }

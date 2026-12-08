@@ -311,6 +311,7 @@ impl From<ProjectsError> for CommandError {
                 ErrorCode::InvalidArgument
             }
             ProjectsError::Store(_) => ErrorCode::StoreFailed,
+            ProjectsError::DiffNotes(error) => return crate::diff_notes::state_error_ref(error),
         };
         // A field error names its field first, so the form can place it.
         let text = error.to_string();
@@ -522,11 +523,14 @@ pub(crate) async fn project_set_path(
 #[specta::specta]
 pub(crate) async fn project_remove(
     state: State<'_, ProjectsState>,
+    db: State<'_, crate::settings::StateDb>,
     id: String,
 ) -> Result<Vec<ProjectView>, CommandError> {
     let projects = state.projects()?;
     let id = project_id(&id)?;
-    projects.remove(&id).await?;
+    projects
+        .remove(&id, &crate::diff_notes::service(&db)?)
+        .await?;
     Ok(views(projects).await)
 }
 

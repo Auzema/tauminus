@@ -6,9 +6,108 @@ import { EditorState, Text } from "@codemirror/state";
 import { EditorView, gutter, GutterMarker, lineNumbers } from "@codemirror/view";
 import { language as activeLanguage, syntaxHighlighting } from "@codemirror/language";
 import { highlightCode } from "@lezer/highlight";
+import type { DiffNoteSideSpec } from "@/ipc/index.ts";
 import type { GitDiffHunkView } from "@/ipc/git.ts";
 import { languageOf } from "@/features/editor/languages.ts";
 import { editorTheme, highlightStyle } from "@/features/editor/theme.ts";
+
+export interface DiffNoteAnchor {
+  readonly side: DiffNoteSideSpec;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly quoted: string;
+}
+
+type AddNote = (anchor: DiffNoteAnchor, trigger: HTMLButtonElement) => void;
+
+function cleanQuotedLine(text: string): string {
+  return text.replaceAll("\r\n", "\n").replaceAll("\r", "");
+}
+
+function sameAnchor(a: DiffNoteAnchor, b: DiffNoteAnchor): boolean {
+  return (
+    a.side === b.side &&
+    a.startLine === b.startLine &&
+    a.endLine === b.endLine &&
+    a.quoted === b.quoted
+  );
+}
+
+function exposeNoteGutters(root: HTMLElement): void {
+  for (const gutters of root.querySelectorAll<HTMLElement>(".cm-gutters")) {
+    if (gutters.hasAttribute("aria-hidden")) gutters.removeAttribute("aria-hidden");
+  }
+  for (const decorative of root.querySelectorAll<HTMLElement>(
+    ".cm-lineNumbers, .diff-coordinates",
+  )) {
+    if (decorative.getAttribute("aria-hidden") !== "true") {
+      decorative.setAttribute("aria-hidden", "true");
+    }
+  }
+}
+
+function createNoteTrigger(anchor: DiffNoteAnchor, onAddNote: AddNote): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "diff-note-trigger";
+  button.textContent = "+";
+  const label =
+    anchor.side === "old"
+      ? `Add note on old line ${String(anchor.startLine)}`
+      : `Add note on line ${String(anchor.startLine)}`;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onAddNote(anchor, button);
+  });
+  return button;
+}
+
+class NoteMarker extends GutterMarker {
+  readonly anchor: DiffNoteAnchor;
+  readonly onAddNote: AddNote;
+  constructor(anchor: DiffNoteAnchor, onAddNote: AddNote) {
+    super();
+    this.anchor = anchor;
+    this.onAddNote = onAddNote;
+  }
+  override eq(other: NoteMarker) {
+    return this.onAddNote === other.onAddNote && sameAnchor(this.anchor, other.anchor);
+  }
+  override toDOM() {
+    return createNoteTrigger(this.anchor, this.onAddNote);
+  }
+}
+
+class NoteGroupMarker extends GutterMarker {
+  readonly anchors: readonly DiffNoteAnchor[];
+  readonly onAddNote: AddNote;
+  constructor(anchors: readonly DiffNoteAnchor[], onAddNote: AddNote) {
+    super();
+    this.anchors = anchors;
+    this.onAddNote = onAddNote;
+  }
+  override eq(other: NoteGroupMarker) {
+    return (
+      this.onAddNote === other.onAddNote &&
+      this.anchors.length === other.anchors.length &&
+      this.anchors.every((anchor, i) => {
+        const peer = other.anchors[i];
+        return peer !== undefined && sameAnchor(anchor, peer);
+      })
+    );
+  }
+  override toDOM() {
+    const group = document.createElement("span");
+    group.className = "diff-note-trigger-group";
+    for (const anchor of this.anchors) {
+      group.append(createNoteTrigger(anchor, this.onAddNote));
+    }
+    return group;
+  }
+}
 
 class Coordinates extends GutterMarker {
   readonly text: string;
@@ -31,6 +130,7 @@ function appendDiffRecord(
   line: GitDiffHunkView["lines"][number],
   coordinates: string,
   tokens: DocumentFragment | undefined,
+  noteTrigger?: HTMLButtonElement,
 ) {
   const row = document.createElement("div");
   row.className = "diff-record " + line.kind;
@@ -41,7 +141,8 @@ function appendDiffRecord(
   sign.textContent = line.kind === "addition" ? "+" : line.kind === "deletion" ? "\u2212" : " ";
   const code = document.createElement("code");
   code.append(tokens ?? line.text);
-  row.append(number, sign, code);
+  if (noteTrigger) row.append(noteTrigger, number, sign, code);
+  else row.append(number, sign, code);
   parent.append(row);
   if (line.noNewline) {
     const note = document.createElement("small");
@@ -58,6 +159,10 @@ export async function mountDiff(
   path: string,
   wide: boolean,
   signal: AbortSignal,
+  options?: {
+    readonly onAddNote?: AddNote | undefined;
+    readonly onSelectRange?: ((anchor: DiffNoteAnchor | null) => void) | undefined;
+  },
 ) {
   const { languageExtension } = await import("@/features/editor/codemirror.ts");
   const language = await languageExtension(languageOf(path).id);
@@ -178,7 +283,9 @@ export async function mountDiff(
     const result: string[] = [];
     // The heading fields and file metadata precede the virtualized patch.
     // Clip each field to the native range so a partial filename stays partial.
-    for (const field of tab.querySelectorAll(":scope > header > *, :scope > pre")) {
+    for (const field of tab.querySelectorAll(
+      ":scope > header > *:not([data-diff-notes-controls]), :scope > pre",
+    )) {
       if (!range.intersectsNode(field)) continue;
       const part = document.createRange();
       part.selectNodeContents(field);
@@ -268,6 +375,61 @@ export async function mountDiff(
     },
     { capture: true, signal },
   );
+  function selectedNoteRange(range: Range): DiffNoteAnchor | null {
+    if (!hunks.length || !range.intersectsNode(parent)) return null;
+    const from = endpoint(range.startContainer, range.startOffset);
+    const rawTo = endpoint(range.endContainer, range.endOffset);
+    if (!from || !rawTo || from.row < 0 || rawTo.row < 0) return null;
+    const adjustedToRow =
+      rawTo.column === 0 && rawTo.row > 0 && (rawTo.hunk !== from.hunk || rawTo.row > from.row)
+        ? rawTo.row - 1
+        : rawTo.row;
+    const fromHunkIndex = hunks.indexOf(from.hunk);
+    const toHunkIndex = hunks.indexOf(rawTo.hunk);
+    if (fromHunkIndex < 0 || toHunkIndex < fromHunkIndex) return null;
+    const collected: GitDiffHunkView["lines"][number][] = [];
+    let side: DiffNoteSideSpec = "new";
+    if (wide) {
+      const fromOldCount = from.hunk.lines.filter((l) => l.oldLine !== null).length;
+      side = from.row < fromOldCount ? "old" : "new";
+      for (const hunk of hunks.slice(fromHunkIndex, toHunkIndex + 1)) {
+        const rows = records(hunk);
+        const oldCount = hunk.lines.filter((l) => l.oldLine !== null).length;
+        const first = hunk === from.hunk ? from.row : side === "old" ? 0 : oldCount;
+        const last =
+          hunk === rawTo.hunk ? adjustedToRow : side === "old" ? oldCount - 1 : rows.length - 1;
+        for (let i = first; i <= last; i++) {
+          const line = rows[i];
+          if (!line) continue;
+          if ((side === "old" && i < oldCount) || (side === "new" && i >= oldCount)) {
+            collected.push(line);
+          }
+        }
+      }
+    } else {
+      for (const hunk of hunks.slice(fromHunkIndex, toHunkIndex + 1)) {
+        const rows = records(hunk);
+        const first = hunk === from.hunk ? from.row : 0;
+        const last = hunk === rawTo.hunk ? adjustedToRow : rows.length - 1;
+        for (let i = first; i <= last; i++) {
+          const line = rows[i];
+          if (line) collected.push(line);
+        }
+      }
+      side = collected.every((line) => line.newLine === null) ? "old" : "new";
+    }
+    const linesOnSide = collected
+      .map((line) => (side === "old" ? line.oldLine : line.newLine))
+      .filter((num): num is number => num !== null);
+    if (linesOnSide.length === 0) return null;
+    return {
+      side,
+      startLine: Math.min(...linesOnSide),
+      endLine: Math.max(...linesOnSide),
+      quoted: collected.map((line) => cleanQuotedLine(line.text)).join("\n"),
+    };
+  }
+
   document.addEventListener(
     "selectionchange",
     () => {
@@ -275,6 +437,21 @@ export async function mountDiff(
         if (body instanceof HTMLElement && !nearby.has(body)) updateBody(body);
       for (const body of nearby)
         if (body instanceof HTMLElement && !mounted.has(body)) updateBody(body);
+      if (options?.onSelectRange) {
+        const selection = document.getSelection();
+        if (
+          selection &&
+          !selection.isCollapsed &&
+          selection.anchorNode &&
+          selection.focusNode &&
+          parent.contains(selection.anchorNode) &&
+          parent.contains(selection.focusNode)
+        ) {
+          options.onSelectRange(selectedNoteRange(selection.getRangeAt(0)));
+        } else if (!document.activeElement?.closest("[data-diff-notes-controls]")) {
+          options.onSelectRange(null);
+        }
+      }
     },
     { signal },
   );
@@ -401,6 +578,7 @@ export async function mountDiff(
       Text.of(lines.length ? lines.map((line) => line.text) : [""]);
     const original = doc(old);
     const modified = doc(next);
+    const onAddNote = options?.onAddNote;
     // CodeMirror represents both an empty document and a single empty line
     // as "". It also cannot distinguish two equal line bodies whose only
     // change is a final newline once joined. Render those Git records directly.
@@ -416,9 +594,41 @@ export async function mountDiff(
         const before = document.createElement("div"),
           after = document.createElement("div");
         for (const [i, line] of old.entries())
-          appendDiffRecord(before, line, String(line.oldLine), beforeTokens[i]);
+          appendDiffRecord(
+            before,
+            line,
+            String(line.oldLine),
+            beforeTokens[i],
+            onAddNote && line.oldLine !== null
+              ? createNoteTrigger(
+                  {
+                    side: "old",
+                    startLine: line.oldLine,
+                    endLine: line.oldLine,
+                    quoted: cleanQuotedLine(line.text),
+                  },
+                  onAddNote,
+                )
+              : undefined,
+          );
         for (const [i, line] of next.entries())
-          appendDiffRecord(after, line, String(line.newLine), afterTokens[i]);
+          appendDiffRecord(
+            after,
+            line,
+            String(line.newLine),
+            afterTokens[i],
+            onAddNote && line.newLine !== null
+              ? createNoteTrigger(
+                  {
+                    side: "new",
+                    startLine: line.newLine,
+                    endLine: line.newLine,
+                    quoted: cleanQuotedLine(line.text),
+                  },
+                  onAddNote,
+                )
+              : undefined,
+          );
         grid.append(before, after);
       } else {
         for (const line of hunk.lines)
@@ -429,6 +639,24 @@ export async function mountDiff(
             line.newLine === null
               ? beforeTokens[line.oldLine! - hunk.oldStart]
               : afterTokens[line.newLine - hunk.newStart],
+            onAddNote
+              ? createNoteTrigger(
+                  line.newLine !== null
+                    ? {
+                        side: "new",
+                        startLine: line.newLine,
+                        endLine: line.newLine,
+                        quoted: cleanQuotedLine(line.text),
+                      }
+                    : {
+                        side: "old",
+                        startLine: line.oldLine!,
+                        endLine: line.oldLine!,
+                        quoted: cleanQuotedLine(line.text),
+                      },
+                  onAddNote,
+                )
+              : undefined,
           );
       }
       section.append(grid);
@@ -436,11 +664,42 @@ export async function mountDiff(
     }
     const numbers = (lines: typeof old, side: "oldLine" | "newLine") =>
       lineNumbers({ formatNumber: (n) => String(lines[n - 1]?.[side] ?? "") });
+    const sideNoteGutter = (lines: typeof old, side: DiffNoteSideSpec) =>
+      onAddNote
+        ? [
+            EditorView.updateListener.of((update) => exposeNoteGutters(update.view.dom)),
+            gutter({
+              class: "diff-note-gutter",
+              lineMarker(view, line) {
+                const number = view.state.doc.lineAt(line.from).number;
+                const source = lines[number - 1];
+                const lineNumber = side === "old" ? source?.oldLine : source?.newLine;
+                return source && lineNumber !== null && lineNumber !== undefined
+                  ? new NoteMarker(
+                      {
+                        side,
+                        startLine: lineNumber,
+                        endLine: lineNumber,
+                        quoted: cleanQuotedLine(source.text),
+                      },
+                      onAddNote,
+                    )
+                  : null;
+              },
+            }),
+          ]
+        : [];
     const comparison = wide
       ? new MergeView({
           parent: section,
-          a: { doc: original, extensions: [base, numbers(old, "oldLine")] },
-          b: { doc: modified, extensions: [base, numbers(next, "newLine")] },
+          a: {
+            doc: original,
+            extensions: [base, ...sideNoteGutter(old, "old"), numbers(old, "oldLine")],
+          },
+          b: {
+            doc: modified,
+            extensions: [base, ...sideNoteGutter(next, "new"), numbers(next, "newLine")],
+          },
           gutter: true,
         })
       : new EditorView({
@@ -448,6 +707,48 @@ export async function mountDiff(
           doc: modified,
           extensions: [
             base,
+            ...(onAddNote
+              ? [
+                  EditorView.updateListener.of((update) => exposeNoteGutters(update.view.dom)),
+                  gutter({
+                    class: "diff-note-gutter",
+                    lineMarker(view, line) {
+                      const number = view.state.doc.lineAt(line.from).number;
+                      const source = next[number - 1];
+                      return source && source.newLine !== null
+                        ? new NoteMarker(
+                            {
+                              side: "new",
+                              startLine: source.newLine,
+                              endLine: source.newLine,
+                              quoted: cleanQuotedLine(source.text),
+                            },
+                            onAddNote,
+                          )
+                        : null;
+                    },
+                    widgetMarker(view, _widget, block) {
+                      const change = getChunks(view.state)?.chunks.find(
+                        (c) => c.fromB === block.from,
+                      );
+                      if (!change || change.fromA === change.toA) return null;
+                      const first =
+                        original.lineAt(Math.min(change.fromA, original.length)).number - 1;
+                      const last = original.lineAt(Math.min(change.endA, original.length)).number;
+                      const anchors = old
+                        .slice(first, last)
+                        .filter((l): l is typeof l & { oldLine: number } => l.oldLine !== null)
+                        .map((l) => ({
+                          side: "old" as const,
+                          startLine: l.oldLine,
+                          endLine: l.oldLine,
+                          quoted: cleanQuotedLine(l.text),
+                        }));
+                      return anchors.length > 0 ? new NoteGroupMarker(anchors, onAddNote) : null;
+                    },
+                  }),
+                ]
+              : []),
             gutter({
               class: "diff-coordinates",
               lineMarker(view, line) {
@@ -479,6 +780,7 @@ export async function mountDiff(
             }),
           ],
         });
+    if (onAddNote) exposeNoteGutters(section);
     const note = document.createElement("small");
     if (hunk.lines.some((line) => line.noNewline)) {
       note.textContent = "No newline at end of file";

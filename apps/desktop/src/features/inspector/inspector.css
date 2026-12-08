@@ -379,3 +379,219 @@ output.inspector-note {
   /* Keep mouse focus on the scroller so the browser owns cross-hunk drags. */
   pointer-events: none;
 }
+
+.git-diff-notes-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
+.diff-note-gutter .cm-gutterElement {
+  padding: 0 2px;
+}
+
+.diff-note-trigger-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.diff-note-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tm-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.diff-note-trigger:hover,
+.diff-note-trigger:focus-visible {
+  opacity: 1;
+  color: var(--tm-text);
+  background: var(--tm-hover);
+  border-color: var(--tm-line-strong);
+}
+
+.diff-note-trigger:focus-visible {
+  outline: var(--tm-focus-ring);
+}
+
+.diff-note-composer,
+.diff-notes-list {
+  margin: 0 0.5rem 0.5rem;
+  padding: 0.625rem;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--tm-pane);
+}
+
+.diff-note-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.diff-note-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.diff-note-bytes {
+  color: var(--tm-muted);
+}
+
+.diff-note-quote {
+  margin: 0;
+  padding: 0.375rem 0.5rem;
+  max-height: 7rem;
+  overflow: auto;
+  border-inline-start: 2px solid var(--tm-line-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--tm-muted);
+  white-space: pre-wrap;
+}
+
+.diff-note-composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.diff-notes-other-bar {
+  margin-block-end: 0.375rem;
+}
+
+.diff-notes-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.diff-note-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+}
+
+.diff-note-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.diff-note-anchor {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--tm-muted);
+}
+
+.diff-note-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-note-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.diff-send-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.diff-send-target {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--tm-pane);
+  font-size: 12px;
+}
+
+.diff-send-target dt {
+  color: var(--tm-muted);
+  font-size: 11px;
+}
+
+.diff-send-target dd {
+  margin: 0.125rem 0 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.diff-send-empty {
+  display: block;
+  margin: 0;
+  font-size: 12px;
+  color: var(--tm-muted);
+}
+
+.diff-send-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.diff-send-preview-head {
+  font-size: 12px;
+  color: var(--tm-muted);
+}
+
+.diff-send-preview {
+  margin: 0;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--tm-pane);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-notes-error,
+.diff-send-error {
+  margin: 0;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--tm-danger-line);
+  border-radius: 6px;
+  background: var(--tm-red-soft);
+  font-size: 12px;
+}
+
+.diff-notes-error {
+  margin: 0 0.5rem 0.5rem;
+}
