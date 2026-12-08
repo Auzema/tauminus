@@ -16,7 +16,6 @@ tauminus-app.workspace = true
 tauminus-cli.workspace = true
 tauminus-domain.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
