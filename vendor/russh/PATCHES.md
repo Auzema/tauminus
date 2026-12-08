@@ -39,3 +39,13 @@ its lock is held, it fails with `WouldBlock`, spends nothing and queues
 nothing. Data longer than one packet fails with `InvalidInput`.
 `max_packet_size` exposes the channel's packet limit, so the caller knows
 how much one call can carry. Tests: `try_data_bytes_*` in the same file.
+
+### Resolve README example links inside the vendored crate
+
+`README.md` links to the five sources in its adjacent `examples/` directory.
+
+### Update README links for the vendored contributor and adopter lists
+
+The contributor table links nine moved or unreachable homepages to the credited
+accounts or their current sites. The Medusa adopter entry links to the original
+author's repository at its current address.
