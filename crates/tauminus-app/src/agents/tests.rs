@@ -2862,6 +2862,64 @@ async fn runtime_cancel_requires_a_current_active_task() {
 }
 
 #[tokio::test]
+async fn runtime_cancel_uses_held_permission_after_a_hook_gap() {
+    let world = world();
+    let web = host("web");
+    let follower = world.agents.install_follower(&web);
+    let key = world.agents.start(request(&web)).await.unwrap();
+    world.agents.journal(&web, hook(1, 1, HookReport::Working));
+    world
+        .agents
+        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
+    world.agents.journal_ended(&web, follower);
+
+    let waiting = row(&world.agents, &key);
+    assert!(waiting.guard_held);
+    assert!(!waiting.state.is_stale());
+    assert_eq!(waiting.state.input_kind(), Some(InputKind::Permission));
+    world.agents.cancel(&key).await.unwrap();
+
+    world.agents.set_guard_permissions(HashSet::new());
+    assert!(row(&world.agents, &key).state.is_stale());
+    assert!(matches!(
+        world.agents.cancel(&key).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
+    assert_eq!(
+        *world.runtime.cancels.lock().unwrap(),
+        [(key, Some(AgentCli::ClaudeCode), Some(launch_pane(10)))]
+    );
+}
+
+#[tokio::test]
+async fn runtime_cancel_uses_held_permission_after_an_idle_report() {
+    let world = world();
+    let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
+    let key = world.agents.start(request(&web)).await.unwrap();
+    world
+        .agents
+        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
+    world.agents.journal(&web, hook(1, 1, HookReport::Idle));
+
+    let waiting = row(&world.agents, &key);
+    assert!(waiting.guard_held);
+    assert_eq!(waiting.state.input_kind(), Some(InputKind::Permission));
+    world.agents.cancel(&key).await.unwrap();
+
+    world.agents.set_guard_permissions(HashSet::new());
+    assert_eq!(row(&world.agents, &key).state.activity(), Activity::Idle);
+    assert!(matches!(
+        world.agents.cancel(&key).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
+    assert_eq!(
+        *world.runtime.cancels.lock().unwrap(),
+        [(key, Some(AgentCli::ClaudeCode), Some(launch_pane(10)))]
+    );
+}
+
+#[tokio::test]
 async fn runtime_cancel_rechecks_after_looking_up_the_pane() {
     let world = world();
     let web = host("web");
