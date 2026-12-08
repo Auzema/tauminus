@@ -197,6 +197,16 @@ Amended 2026-12-04 (`M4-03`, the form of the scan as built):
 
 Limits:
 
+- **Send path** from the project tree or editor and an uploaded file's **Paste
+  path** require verified bracketed paste in the receiving agent pane. A valid
+  filename such as `?` can open a command in the agent composer when sent as
+  ordinary input. On tmux 3.2 through 3.6, each fresh control-mode attachment
+  or screen capture must observe the pane enable the mode in live output.
+  Control mode on tmux 3.7 and later can also read `bracket_paste_flag`.
+  An ordinary tmux attachment cannot verify the pane mode. An unknown or
+  disabled mode produces zero writes. A verified send inserts the path without
+  Enter. A completed upload remains at its reported location, which the user
+  can copy with **Copy path**.
 - Sending multiline diff notes requires the agent pane to have requested bracketed
   paste. In control mode, Tauminus observes that request in live pane output.
   On reattach, stock tmux 3.7 and later also report an already-enabled mode via
