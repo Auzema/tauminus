@@ -7,7 +7,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { HostView } from "@/ipc/index.ts";
 
 import type { HostNode, TabRef } from "./host-tree.ts";
@@ -27,7 +27,7 @@ export const LOCAL: HostNode = {
  * Each open tab where the shell places it (rule H1), and the name each
  * unsaved host had in its panes. O(panes) per change of the tabs.
  */
-export function useTabRefs(shell: AppShell): {
+export function useTabRefs(shell: Workbench): {
   tabRefs: readonly TabRef[];
   hostLabels: ReadonlyMap<string, string>;
 } {
@@ -35,7 +35,7 @@ export function useTabRefs(shell: AppShell): {
   return useMemo(() => {
     const labels = new Map<string, string>();
     const refs = tabs.map((tab): TabRef => {
-      const { host, project, hostLabel } = shell.tabPlace(tab);
+      const { host, project, hostLabel } = shell.tabs.tabPlace(tab);
       if (host !== null && hostLabel !== undefined && !labels.has(host)) {
         labels.set(host, hostLabel);
       }

@@ -88,38 +88,42 @@ export function PaneFailure({
           <button
             type="button"
             onClick={() => onUnlockVault(onRetry)}
-            className="btn btn-primary mr-2"
+            className="tm-btn tm-btn-primary mr-2"
           >
             Unlock the vault
           </button>
         )}
         {code === "needs_review" && onReview && (
-          <button type="button" onClick={() => onReview(onRetry)} className="btn btn-primary mr-2">
+          <button
+            type="button"
+            onClick={() => onReview(onRetry)}
+            className="tm-btn tm-btn-primary mr-2"
+          >
             Review the change
           </button>
         )}
         {klass === "runtimeNeedsUpdate" && onFixRuntime && (
-          <button type="button" onClick={onFixRuntime} className="btn btn-primary mr-2">
+          <button type="button" onClick={onFixRuntime} className="tm-btn tm-btn-primary mr-2">
             Update the runtime
           </button>
         )}
         {code === "runtime_missing" && onFixRuntime && (
-          <button type="button" onClick={onFixRuntime} className="btn btn-primary mr-2">
+          <button type="button" onClick={onFixRuntime} className="tm-btn tm-btn-primary mr-2">
             Install tmux
           </button>
         )}
         {unconfirmed && onRescan && (
-          <button type="button" onClick={onRescan} className="btn btn-primary">
+          <button type="button" onClick={onRescan} className="tm-btn tm-btn-primary">
             Rescan sessions
           </button>
         )}
         {!danger && !gone && !unconfirmed && (
-          <button type="button" onClick={onRetry} className="btn">
+          <button type="button" onClick={onRetry} className="tm-btn">
             {code === "check_failed" ? "Retry" : "Try again"}
           </button>
         )}
         {gone && onNewSession && (
-          <button type="button" onClick={onNewSession} className="btn btn-primary">
+          <button type="button" onClick={onNewSession} className="tm-btn tm-btn-primary">
             {herdr ? "New tmux session" : "New session"}
           </button>
         )}

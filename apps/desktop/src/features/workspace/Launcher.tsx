@@ -14,7 +14,9 @@ import { HOME_PROJECT } from "./workspace.ts";
 import { tauriLinks } from "@/ipc/links.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { type AppShell, type LaunchPlace, type TabLauncher, sessionHost } from "@/app/shell.ts";
+import { type Workbench } from "@/app/workbench.ts";
+import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
+import { sessionHost } from "@/features/workspace/session-place.ts";
 import { AgentMark, Settings, TerminalMark, WebPage } from "@/design/icons.tsx";
 import { type HelperState, helperAction } from "@/features/hosts/GuardHelper.tsx";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
@@ -161,15 +163,15 @@ export function agentRows(
 }
 
 /** The same launcher opens under the tab strip button or a project row's opener. */
-const unclaimedStarts = new WeakMap<AppShell, Map<string, Promise<AgentKeyView>>>();
+const unclaimedStarts = new WeakMap<Workbench, Map<string, Promise<AgentKeyView>>>();
 
-export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLauncher }) {
+export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabLauncher }) {
   const { at, target, menuId } = launcher;
   useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { workspace } = shell;
   useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
-  const place = shell.launchPlace(target);
+  const place = shell.tabs.launchPlace(target);
   const { hostId } = place;
   const windowsProject = hostId !== null && place.path !== undefined && !place.path.startsWith("/");
   const subscribe = (listener: () => void) => {
@@ -182,7 +184,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
     return () => stops.forEach((stop) => stop());
   };
   useSyncExternalStore(subscribe, () =>
-    hostId === null ? undefined : shell.disconnectedReason(hostId),
+    hostId === null ? undefined : shell.hostActions.disconnectedReason(hostId),
   );
 
   const [expanded, setExpanded] = useState(false);
@@ -248,13 +250,13 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
     };
   }, [shell, hostId, guarded]);
   const guard = guardEntries(guarded && helper?.host === hostId ? helper.helper : undefined, () => {
-    if (hostId !== null) shell.openGuardHelper(hostId);
+    if (hostId !== null) shell.hostActions.openGuardHelper(hostId);
   });
   const [shells, setShells] = useState<LocalShellView[]>([]);
   useEffect(() => {
     if (hostId !== null) return undefined;
     let current = true;
-    void shell.localShells().then((found) => {
+    void shell.hostActions.localShells().then((found) => {
       if (current) setShells(found);
     });
     return () => {
@@ -264,7 +266,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
 
   const launch = async (group: string) => {
     const store = shell.inventory;
-    const current = shell.launchPlace(target);
+    const current = shell.tabs.launchPlace(target);
     if (current.hostId !== hostId || current.unavailable) return;
     const project = target.kind === "project" ? target.project.id : null;
     try {
@@ -272,7 +274,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
       const saved = settings?.find((item) => item.id === `agents.${group}Args`)?.value;
       const args = parseAgentArguments(saved && "text" in saved ? saved.text : "");
       if (!args) throw new Error("Check the agent's launch arguments in Settings.");
-      const placeNow = shell.launchPlace(target);
+      const placeNow = shell.tabs.launchPlace(target);
       if (placeNow.hostId !== hostId || placeNow.path !== current.path || placeNow.unavailable)
         throw new Error("The launch target changed before the agent could start.");
       const executable =
@@ -291,8 +293,8 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
         args,
       };
       const defaultRuntime = settings?.find((item) => item.id === "agents.defaultRuntime")?.value;
-      if (shell.agentRuntime(hostId, defaultRuntime?.text) === "plain") {
-        shell.openPlainAgent(
+      if (shell.tabs.agentRuntime(hostId, defaultRuntime?.text) === "plain") {
+        shell.tabs.openPlainAgent(
           request,
           group === "custom"
             ? "Custom command"
@@ -364,10 +366,10 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
           "Agent started. Select this agent again to retry attaching its existing session.",
         );
       }
-      const latest = shell.launchPlace(target);
+      const latest = shell.tabs.launchPlace(target);
       if (latest.hostId !== hostId || latest.path !== current.path || latest.unavailable)
         throw new Error("The launch target changed before the agent could attach.");
-      const attached = shell.attachRuntimeSession(
+      const attached = shell.tabs.attachRuntimeSession(
         hostId,
         { instance: key.instance, runtimeId: key.runtimeId },
         row.witness,
@@ -387,13 +389,13 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
         ? { reason: "Select a project to open a web preview." }
         : {
             run: () =>
-              shell.openPreview(
+              shell.tabs.openPreview(
                 target.kind === "project" ? target.project : { id: HOME_PROJECT, host: null },
               ),
           }),
     },
-    openShell: (path: string | undefined) => void shell.openLauncherShell(target, path),
-    openHostSettings: () => shell.openHostSettings(hostId),
+    openShell: (path: string | undefined) => void shell.tabs.openLauncherShell(target, path),
+    openHostSettings: () => shell.hostActions.openHostSettings(hostId),
     settings: shell.settings.available,
   };
   // Why no agent row runs: the place, or the host's guard helper.
@@ -457,7 +459,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
       )}
       focusDisabled
       refocusOnOutside
-      onClose={(refocus) => shell.closeTabLauncher(refocus)}
+      onClose={(refocus) => shell.tabs.closeTabLauncher(refocus)}
     />
   );
 }

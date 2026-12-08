@@ -116,7 +116,7 @@ export function IdentityDetails({
   }
   return (
     <article>
-      <button className="btn" type="button" onClick={onBack}>
+      <button className="tm-btn" type="button" onClick={onBack}>
         Back to vaults
       </button>
       <h4>{identity.name}</h4>
@@ -171,13 +171,13 @@ export function IdentityDetails({
         <PublicKey store={store} identity={identity} publicKey={identity.publicKey} tools={tools} />
       )}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn" onClick={onEdit}>
+        <button type="button" className="tm-btn" onClick={onEdit}>
           Rename or edit
         </button>
         {host && host.protocol !== "telnet" && (
           <button
             type="button"
-            className="btn"
+            className="tm-btn"
             disabled={
               busy ||
               !assignments ||
@@ -206,7 +206,7 @@ export function IdentityDetails({
                 : "The selected identity will be used for password authentication."}
             </p>
             <button
-              className="btn"
+              className="tm-btn"
               type="button"
               disabled={busy}
               onClick={() => setReviewed(undefined)}
@@ -214,7 +214,7 @@ export function IdentityDetails({
               Cancel
             </button>
             <button
-              className="btn"
+              className="tm-btn"
               type="button"
               disabled={busy || !assignments}
               onClick={() => void saveAssignment()}
@@ -224,7 +224,7 @@ export function IdentityDetails({
           </fieldset>
         )}
         {!confirm && (
-          <button type="button" className="btn btn-danger" onClick={() => setConfirm(true)}>
+          <button type="button" className="tm-btn tm-btn-danger" onClick={() => setConfirm(true)}>
             Delete
           </button>
         )}
@@ -242,19 +242,24 @@ export function IdentityDetails({
           {!assignments && (
             <button
               type="button"
-              className="btn"
+              className="tm-btn"
               disabled={busy}
               onClick={() => void run(reloadAssignments)}
             >
               Reload assignments
             </button>
           )}
-          <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(false)}>
+          <button
+            type="button"
+            className="tm-btn"
+            disabled={busy}
+            onClick={() => setConfirm(false)}
+          >
             Cancel
           </button>
           <button
             type="button"
-            className="btn btn-danger"
+            className="tm-btn tm-btn-danger"
             disabled={busy || !assignments}
             onClick={() =>
               void run(async () => {

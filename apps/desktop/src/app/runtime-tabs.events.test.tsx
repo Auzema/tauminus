@@ -15,9 +15,9 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { RuntimeClient, RuntimeEvents, SessionKeyView } from "@/ipc/index.ts";
 
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -49,7 +49,7 @@ interface Model {
 async function start() {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "work", address: "events.test" });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     runtime: client,
     hosts,
@@ -62,7 +62,7 @@ async function start() {
   shells.push(app);
   await app.hosts.load();
   const host = app.hosts.getSnapshot().view.hosts[0]!;
-  app.attachRuntimeSession(host.id, KEY, 1_700_000_100);
+  app.tabs.attachRuntimeSession(host.id, KEY, 1_700_000_100);
   const tab = app.workspace.activeTab!;
   const pane: PaneId = tab.focused;
   const spec = app.workspace.terminal(pane)!.spec;

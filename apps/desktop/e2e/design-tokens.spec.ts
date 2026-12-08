@@ -20,7 +20,7 @@ test("reduced motion shortens the dialog animation and the field transition", as
   await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
   const dialog = await openDialog(page);
   const durations = await dialog.evaluate((panel) => {
-    const field = panel.querySelector(".field");
+    const field = panel.querySelector(".tm-input");
     if (!field) throw new Error("the dialog has no field");
     return {
       panel: getComputedStyle(panel).animationDuration,
@@ -28,7 +28,7 @@ test("reduced motion shortens the dialog animation and the field transition", as
     };
   });
   expect(durations.panel).toBe("0.001s");
-  expect(durations.field).toEqual(["0.001s", "0.001s"]);
+  expect(durations.field).toEqual(["0.001s"]);
 });
 
 test("motion keeps its default duration without the attribute", async ({ page }) => {
@@ -94,9 +94,9 @@ test("a coarse pointer keeps 16 px field text and 40 px targets at the small UI 
   );
   const sizes = await page.evaluate(() => {
     const field = document.createElement("input");
-    field.className = "field";
+    field.className = "tm-input";
     const button = document.createElement("button");
-    button.className = "btn";
+    button.className = "tm-btn";
     document.body.append(field, button);
     const out = {
       fieldText: getComputedStyle(field).fontSize,

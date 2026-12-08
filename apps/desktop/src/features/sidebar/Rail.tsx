@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { useFrame } from "@/app/Frame.tsx";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { AsksInput, Layers, PanelLeft, Plus, Search, Settings, Warning } from "@/design/icons.tsx";
@@ -43,7 +43,7 @@ const noSubscribe = (): (() => void) => () => {};
 const HOST = "[data-rail-host]";
 
 export interface RailProps {
-  shell: AppShell;
+  shell: Workbench;
   /** The shortcut that switches between the tree and the rail, as shown. */
   toggleChord?: string;
   /** The palette's shortcut, as shown. */
@@ -184,7 +184,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
   const pickProject = (project: ProjectView) => {
     const was = opener.current;
     close(false);
-    shell.selectProject(project);
+    shell.tabs.selectProject(project);
     // A project with no tab shows its empty state; the keyboard stays on the rail.
     if (!shell.workspace.activeTab) was?.focus();
   };
@@ -197,7 +197,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
         className="tm-rail-btn"
         {...(narrow ? { "aria-expanded": navSheet } : {})}
         {...(toggleChord ? { kbd: toggleChord } : {})}
-        onClick={() => shell.toggleSidebar()}
+        onClick={() => shell.windowLayout.toggleSidebar()}
       />
       <IconButton
         label="Search commands"
@@ -309,7 +309,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           className="tm-rail-btn"
           aria-haspopup="dialog"
           aria-expanded={hostTools !== undefined}
-          onClick={() => shell.openHostTools(currentKey || null)}
+          onClick={() => shell.hostActions.openHostTools(currentKey || null)}
         />
         <IconButton
           label="Settings"
@@ -323,7 +323,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           label="Add host"
           icon={<Plus />}
           className="tm-rail-btn"
-          onClick={() => shell.addHost()}
+          onClick={() => shell.hostActions.addHost()}
         />
       </div>
       {fly && flyHost && (
@@ -345,7 +345,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           onPickProject={pickProject}
           onPickTab={(tabId) => {
             close(false);
-            shell.showTab(tabId);
+            shell.tabs.showTab(tabId);
           }}
           renderProjectMenu={(project, menu) => (
             <ProjectRowMenu
@@ -354,7 +354,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
               project={project}
               menu={menu}
               onOpenTerminal={() => {
-                if (shell.newTerminalIn(project).ok) close(false);
+                if (shell.tabs.newTerminalIn(project).ok) close(false);
               }}
               onRename={() => {
                 close(true);
@@ -382,7 +382,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           onPin={() => {
             close(false);
             // The rail goes away with the flyout's button: the tree's search takes the keyboard.
-            shell.showTree(true);
+            shell.windowLayout.showTree(true);
           }}
           onClose={close}
           onFocusLost={focusFirst}
@@ -399,7 +399,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           onPin={() => {
             closeAgents(false);
             // The rail goes away with the flyout's button: the tree's search takes the keyboard.
-            shell.showTree(true);
+            shell.windowLayout.showTree(true);
             shell.agentSessions?.setCollapsed(false);
           }}
           onClose={closeAgents}

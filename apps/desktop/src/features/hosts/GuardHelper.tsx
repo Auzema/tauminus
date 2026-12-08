@@ -795,13 +795,13 @@ export function GuardHelperSection({
       {action ? (
         <button
           type="button"
-          className="btn"
+          className="tm-btn"
           onClick={() => (action.kind === "offer" ? setOpen(true) : read())}
         >
           {action.label}
         </button>
       ) : failure !== undefined ? (
-        <button type="button" className="btn" onClick={read}>
+        <button type="button" className="tm-btn" onClick={read}>
           Check again
         </button>
       ) : null}

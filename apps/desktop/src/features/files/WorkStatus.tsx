@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useSyncExternalStore } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { FilesStore } from "./files-store.ts";
 import type { ForwardsStore } from "@/features/forwards/forwards-store.ts";
 import { sharedQueue } from "./shared-queue.ts";
@@ -57,23 +57,25 @@ function TunnelCount({ store, open }: { store: ForwardsStore; open: () => void }
 export function WorkStatus({
   shell,
 }: {
-  shell: Pick<
-    AppShell,
-    "files" | "forwards" | "unlockVaultThen" | "openTransferQueue" | "openHostTools"
-  >;
+  shell: Pick<Workbench, "files" | "forwards"> & {
+    hostActions: Pick<
+      Workbench["hostActions"],
+      "unlockVaultThen" | "openTransferQueue" | "openHostTools"
+    >;
+  };
 }) {
   return (
     <>
       {shell.files && (
         <TransferCounts
-          queue={sharedQueue(shell.files, (retry) => shell.unlockVaultThen(retry))}
-          open={() => shell.openTransferQueue()}
+          queue={sharedQueue(shell.files, (retry) => shell.hostActions.unlockVaultThen(retry))}
+          open={() => shell.hostActions.openTransferQueue()}
         />
       )}
       {shell.forwards && (
         <TunnelCount
           store={shell.forwards}
-          open={() => shell.openHostTools(null, false, "Tunnels")}
+          open={() => shell.hostActions.openHostTools(null, false, "Tunnels")}
         />
       )}
     </>

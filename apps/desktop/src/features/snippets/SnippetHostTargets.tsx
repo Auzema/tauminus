@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState, useSyncExternalStore } from "react";
-import type { AppShell, SnippetTarget } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
+import type { SnippetTarget } from "@/app/window-state.ts";
 import { hostAxes } from "@/features/hosts/host-axes.ts";
 import { useHostSessions } from "@/features/hosts/use-host-sessions.ts";
 import type { HostView, LinkView } from "@/ipc/index.ts";
@@ -14,7 +15,7 @@ function SessionOption({
   full,
   onToggle,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   target: SnippetTarget;
   selected: SnippetTarget | undefined;
   full: boolean;
@@ -48,7 +49,7 @@ export function SnippetHostTargets({
   selected,
   onChange,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   hostId: string | null;
   host: HostView | undefined;
   link: LinkView | undefined;

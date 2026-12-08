@@ -1,10 +1,8 @@
 # Design system
 
-The desktop UI draws every color, surface, and control from the tokens in
-`apps/desktop/src/design/tokens.css` and the classes in
-`apps/desktop/src/app/styles.css`. New UI uses them instead of raw colors or
-`current/NN` opacities, so both themes and the phone layout keep working
-without extra code.
+Build desktop controls with the components in `apps/desktop/src/design`.
+`design/primitives.css` styles them with the theme values in `design/tokens.css`.
+`app/styles.css` exposes those tokens as Tailwind utilities for feature views.
 
 ## Tokens
 
@@ -32,10 +30,8 @@ theme, and with neither class the system preference decides.
 | `--tm-focus-ring` | Keyboard focus outline, neutral (`--tm-muted`) |
 | `--terminal-*` | xterm.js theme: background, foreground, cursor, selection, 16 ANSI colors |
 
-The names `--background`, `--surface-1` to `--surface-3`, `--foreground`,
-`--muted`, `--faint`, `--accent`, `--ok`, `--warn`, `--danger`, `--prod` and the
-rest of the old set remain in `styles.css` as aliases of the tokens above. They
-go away as the old screens are replaced.
+Use the token name in CSS and the corresponding utility in JSX. For
+example, `bg-surface-1` reads `--tm-rail` and `shadow-lg` reads `--tm-shadow-lg`.
 
 `data-ui-size` (`small`, `large`), `data-density` (`compact`, `comfortable`) and
 `data-motion="reduced"` on the root element rewrite the font sizes, the
@@ -73,17 +69,13 @@ density and size. A palette change that fails them does not ship.
 
 | Class | What it is |
 |---|---|
-| `btn`, plus `btn-primary`, `btn-danger`, `btn-ghost`, `btn-sm`, `btn-xs` | Buttons |
-| `icon-btn` | Square button around one 16 px `<Icon>` from `src/app/icons.tsx` |
-| `field` | Text input, select, textarea |
-| `panel` | Raised container: border, radius, shadow, opening animation |
-| `modal` | Add to a `panel` opened with `showModal()`: stays inside the window and scrolls |
-| `modal-footer` | Button row that sticks to the bottom of a scrolling `modal` |
-| `overlay` | Backdrop for a dialog that is not modal |
-| `disclosure` | A `<details>` section inside a form |
-| `chip`, `chip-prod` | Small label; the prod one is red |
-| `kbd` | Keyboard shortcut |
-| `text-error` | Error message text |
+| `tm-btn`, `tm-btn-primary`, `tm-btn-danger`, `tm-btn-ghost`, `tm-btn-sm` | `Button` and its variants |
+| `tm-icon-btn` | `IconButton` with an accessible label |
+| `tm-field`, `tm-input` | `Field` around a labelled control and its hint or error, and the input style used by `TextInput` and `Textarea` |
+| `tm-select`, `tm-select-list` | `Select` trigger and listbox |
+| `tm-dialog`, `tm-dialog-body`, `tm-dialog-foot`, `tm-scrim` | `Dialog` surface, scrolling content, actions and backdrop |
+| `tm-sheet`, `tm-sheet-scrim` | `Sheet` edge panel and backdrop |
+| `tm-pill`, `tm-pill-prod` | `Pill` status label and its production-host variant |
 
 Utilities override these classes, because Tailwind's utilities layer comes
 after the components layer.
@@ -111,20 +103,15 @@ On a coarse pointer the primitives use `--tm-touch-target` (40 px) for buttons, 
 Menu and Select placement is O(1): they read the anchor and popup sizes once and
 clamp the box 8 px inside the window (`design/position.ts`).
 
-The old classes below stay until the screens that use them move over.
-
 ## Layout rules
 
 - The phone layout applies when the window is under 760 px wide, or under
   500 px high on a coarse pointer (a phone in landscape). The stylesheet still
   switches at 640 px today; the phone layout issue (plan id `M10-02`) moves it
   to this rule.
-- Dialogs go full screen under 640 px of container width or 560 px of height,
-  with the Close button at the top. The `Dialog` primitive does this in
-  `primitives.css`. Until the screens move to it, the old `modal` and
-  `overlay > panel` classes keep their bottom-sheet layout under 640 px, and the
-  host list is a drawer over the terminal. Write dialogs once; the stylesheet
-  adapts them. `Sheet` is the separate primitive for a real edge panel.
+- At a viewport width of 640 px or less, or a height of 560 px or less,
+  `primitives.css` makes `Dialog` full screen with the Close button at the top.
+  Use `Sheet` for an edge panel.
 - On a coarse pointer, buttons, icon buttons, and fields grow to 40 px.
 - Hover-only actions also show on `pointer-coarse`, since touch has no hover.
 - No `backdrop-filter` and no `filter`. On Linux the webview often composites

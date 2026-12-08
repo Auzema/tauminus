@@ -5,7 +5,7 @@ import "@/app/styles.css";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { Root } from "./Root.tsx";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -18,7 +18,7 @@ import { SessionCommandError, type SessionClient } from "@/ipc/sessions.ts";
 const ID = "00112233-4455-4677-8899-aabbccddeeff";
 const FOLDER = "/work/resume project";
 const MISSING_CLI = "The agent executable could not be found.";
-let app: AppShell;
+let app: Workbench;
 
 beforeEach(() => {
   fakeAgents.reset();
@@ -85,7 +85,7 @@ async function restored({
     }
     return sessions.open(spec, size, events);
   });
-  app = new AppShell({
+  app = new Workbench({
     sessions: { ...sessions, open },
     agentSessions: fakeAgents,
     hosts,
@@ -134,7 +134,7 @@ async function restored({
   if (transient) fakeRuntimeControls.failNextCheck("The host is temporarily unreachable.");
   await app.hosts.load();
   await app.projects.load();
-  await app.restoreWorkspace(store);
+  await app.savedWorkspaces.restoreWorkspace(store);
   const view = await render(<Root shell={app} />);
   await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("failed"));
   const tab = app.workspace.activeTab!.id;
@@ -188,7 +188,7 @@ it("reattaches only the saved runtime on restore, then sends Claude's argv to a 
 it("retains the conversation from a live plain SSH pane after the row disappears and saves the confirmed exit", async () => {
   const { resume, store, host, project } = await restored({ retained: false });
   expect(
-    app.openPlainAgent(
+    app.tabs.openPlainAgent(
       {
         cli: "claude-code",
         hostId: host,
@@ -235,7 +235,7 @@ it.each(["plainAgent", "plainAgentExited"] as const)(
 
 it("retains the native conversation when a plain agent exits before its open reply", async () => {
   const { resume, host, project } = await restored({ retained: false, earlyExit: true });
-  app.openPlainAgent(
+  app.tabs.openPlainAgent(
     {
       cli: "claude-code",
       hostId: host,

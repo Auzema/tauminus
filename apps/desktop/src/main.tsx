@@ -7,18 +7,13 @@ import { createRoot } from "react-dom/client";
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { editorPolicy } from "@/features/editor/policy.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
-import { isProd } from "@/features/hosts/hosts-store.ts";
-import { ruleKey } from "@/features/forwards/forwards-store.ts";
-import { endpoint } from "@/features/forwards/tunnels.ts";
-import type { FakeRule } from "@/ipc/fake-preview.ts";
 import { inspectorClient, gitClient } from "@/ipc/index.ts";
 
 import { Root } from "@/app/Root.tsx";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import {
-  SessionCommandError,
   type ForwardSpec,
   agentsClient,
   filesClient,
@@ -78,7 +73,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const inspector = new InspectorStore(await inspectorClient(), await gitClient());
-const shell: AppShell = new AppShell({
+const shell: Workbench = new Workbench({
   sessions: await sessionClient(),
   gateInput: (await agentsClient()).gateInput,
   preflight: await preflightClient(),
@@ -98,31 +93,7 @@ const shell: AppShell = new AppShell({
     list: (host) => shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.forwards ?? [],
     save: (host, forwards) => saveRules(host, forwards),
   }),
-  preview: await previewClient((ruleId, project) => {
-    const running = shell.forwards?.getSnapshot().running;
-    let source: FakeRule | undefined;
-    for (const host of shell.hosts.getSnapshot().view.hosts) {
-      const state = running?.get(ruleKey(host.id, ruleId));
-      if (state?.phase !== "active") continue;
-      const saved = host.forwards.find((rule) => rule.id === ruleId && rule.project === project);
-      if (!saved) continue;
-      if (source) {
-        throw new SessionCommandError({
-          code: "not_allowed",
-          message: "this rule id runs on more than one host of the project",
-        });
-      }
-      const rule = state.running ?? saved;
-      source = {
-        project,
-        local: rule.kind === "local",
-        running: state.transportConnected && state.port !== null,
-        prod: isProd(host),
-        destination: endpoint(rule.toHost ?? "localhost", rule.toPort ?? 0),
-      };
-    }
-    return source;
-  }),
+  preview: await previewClient((rule, project) => shell.preview.sourceFor(rule, project)),
   files: await filesClient(),
   serial: await serialClient(),
   recordings: await recordingsClient(),
@@ -160,13 +131,13 @@ const workspaces = await workspacesClient();
 void importLegacyWorkspaces(safeLocalStorage(), workspaces).then((notice) => {
   if (notice) shell.hosts.notify(notice);
 });
-await shell.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
+await shell.savedWorkspaces.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
 // The sidebar, its tree and the Inspector open as they were left, with the projects in.
 await Promise.all([
   shell.projects.load(),
   shell.tree.load(),
-  shell.loadSidebar(),
-  shell.loadInspector(),
+  shell.windowLayout.loadSidebar(),
+  shell.windowLayout.loadInspector(),
 ]);
 void shell.snippets?.load();
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));

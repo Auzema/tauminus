@@ -7,7 +7,7 @@ import { cx } from "@/design/cx.ts";
 import { Close, Info, Maximize, Pencil, Restore, Share } from "@/design/icons.tsx";
 import type { MenuEntry } from "@/design/Menu.tsx";
 import { type Action, type Keymap, displayChord } from "@/features/keymap/keymap.ts";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 
 import { paneAgent } from "./AgentTabStatus.tsx";
 import { cancelAgentAction, cancelReason } from "@/features/agents/cancel-action.tsx";
@@ -21,7 +21,7 @@ export const ONE_PANE_CLOSE = "Only one pane; close the tab instead";
 const withHint = (hint: string | undefined) => (hint ? { hint } : {});
 
 export function tabCancelReason(
-  shell: AppShell,
+  shell: Workbench,
   tab: Tab,
   agent = paneAgent(shell, tab.focused, true),
 ) {
@@ -31,7 +31,7 @@ export function tabCancelReason(
 }
 
 export function tabActions(
-  shell: AppShell,
+  shell: Workbench,
   keymap: Keymap,
   tab: Tab,
   maximized: boolean,
@@ -77,15 +77,15 @@ export function tabActions(
               ? "Stop recording"
               : "Start recording",
             ...(shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
-              ? { run: () => void shell.toggleRecording(tab.focused) }
+              ? { run: () => void shell.terminalTools.toggleRecording(tab.focused) }
               : { reason: "Only a running session can be recorded" }),
           },
         ]
       : []),
     ...(tab.kind !== "diff" && tab.kind !== "preview"
-      ? [{ label: "Captured lines", run: showFirst(() => shell.openCaptures()) }]
+      ? [{ label: "Captured lines", run: showFirst(() => shell.terminalTools.openCaptures()) }]
       : []),
-    { label: "Session info", icon: <Info />, run: () => shell.showSessionInfo(tab.id) },
+    { label: "Session info", icon: <Info />, run: () => shell.tabs.showSessionInfo(tab.id) },
     ...(agent || shell.workspace.terminal(tab.focused)?.spec.kind === "plain-agent"
       ? [
           cancelAgentAction(
@@ -105,7 +105,7 @@ export function tabActions(
       label: "Close tab…",
       icon: <Close />,
       ...withHint(chord("tab.close")),
-      run: () => shell.requestCloseTab(tab.id),
+      run: () => shell.tabs.requestCloseTab(tab.id),
     },
   ];
 }

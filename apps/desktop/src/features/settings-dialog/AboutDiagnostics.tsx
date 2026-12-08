@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/design/index.ts";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { HostView } from "@/ipc/index.ts";
 import type { UpdatesState } from "@/features/updates/updates-store.ts";
 import type { HostsState } from "@/features/hosts/hosts-store.ts";
@@ -48,11 +48,11 @@ function reportFrom(version: string, platform: string, hosts: HostsState, vault?
   );
 }
 
-export function AboutDiagnostics({ shell }: { shell: AppShell }) {
+export function AboutDiagnostics({ shell }: { shell: Workbench }) {
   const [visible, setVisible] = useState(false);
   const [folder, setFolder] = useState("");
   const [message, setMessage] = useState("");
-  const [checked, setChecked] = useState<{ vault: AppShell["vault"]; at: Date }>();
+  const [checked, setChecked] = useState<{ vault: Workbench["vault"]; at: Date }>();
   const latest = useRef<{ report?: symbol; copy?: symbol }>({});
   const update = useSyncExternalStore(
     shell.updates?.subscribe ?? noWatch,
@@ -71,7 +71,7 @@ export function AboutDiagnostics({ shell }: { shell: AppShell }) {
   useEffect(() => {
     let current = true;
     void shell.updates?.loadVersion();
-    void shell.history?.storage().then(
+    void shell.terminalTools.history?.storage().then(
       (path) => {
         if (current) setFolder(path);
       },
@@ -84,7 +84,7 @@ export function AboutDiagnostics({ shell }: { shell: AppShell }) {
   }, [shell]);
   const copy = async (value: string, success: string) => {
     try {
-      await shell.writeClipboardText(value);
+      await shell.terminalTools.writeClipboardText(value);
       setMessage(success);
     } catch {
       setMessage("Clipboard unavailable. Select the text to copy it manually.");

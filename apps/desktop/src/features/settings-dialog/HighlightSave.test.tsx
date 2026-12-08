@@ -3,7 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -22,7 +22,7 @@ it("keeps a new set's Save disabled across navigation until its create finishes"
     await pending;
     return persist(input);
   });
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),

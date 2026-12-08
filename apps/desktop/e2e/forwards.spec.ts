@@ -104,12 +104,14 @@ test("compact Back keeps or discards the tunnel draft only after an explicit cho
   await tools.getByRole("button", { name: "New", exact: true }).click();
   const name = tools.getByRole("form", { name: "New tunnel" }).getByLabel("Name");
   await name.fill("unfinished");
-  const back = tools.getByRole("button", { name: "Back to sections" });
+  const back = tools.getByRole("button", { name: "Back", exact: true });
   await back.click();
   await tools.getByRole("button", { name: "Keep editing" }).click();
   await expect(name).toHaveValue("unfinished");
   await back.click();
   await tools.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(tools.getByRole("button", { name: "New", exact: true })).toBeEnabled();
+  await back.click();
   await tools.getByRole("button", { name: "Tunnels", exact: true }).click();
   await expect(tools.getByRole("form", { name: "New tunnel" })).toHaveCount(0);
   await expect(tools.getByRole("button", { name: "New", exact: true })).toBeEnabled();

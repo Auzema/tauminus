@@ -13,14 +13,14 @@ import { Dialog } from "@/design/Dialog.tsx";
 import { LAYER_ATTR } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { TerminalController } from "@/features/terminal/controller.ts";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 
 import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
 import "./workspace-dialogs.css";
 
 export { statusText } from "./session-info.ts";
 
-export function TabDialogs({ shell }: { shell: AppShell }) {
+export function TabDialogs({ shell }: { shell: Workbench }) {
   const { closing, sessionInfo } = useSyncExternalStore(shell.subscribe, shell.getState);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
@@ -49,9 +49,9 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
                 ? `Close ${names.get(closingTab.id) || "Terminal"}?`
                 : `Close the ${paneLabel(closingPane)} pane?`
             }
-            description={shell.placeLabel(closingTab)}
+            description={shell.tabs.placeLabel(closingTab)}
             onClose={() => {
-              if (!closing.ending) void shell.answerCloseTab("cancel");
+              if (!closing.ending) void shell.tabs.answerCloseTab("cancel");
             }}
             footer={
               closing.impact.detaches ? (
@@ -59,13 +59,13 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
                   <Button
                     disabled={closing.ending === true}
                     data-autofocus={closing.impact.defaultAction === "cancel" ? true : undefined}
-                    onClick={() => void shell.answerCloseTab("cancel")}
+                    onClick={() => void shell.tabs.answerCloseTab("cancel")}
                   >
                     Cancel
                   </Button>
                   <Button
                     busy={closing.ending === true}
-                    onClick={() => void shell.answerCloseTab("end")}
+                    onClick={() => void shell.tabs.answerCloseTab("end")}
                   >
                     End process
                   </Button>
@@ -73,21 +73,23 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
                     variant="primary"
                     disabled={closing.ending === true}
                     data-autofocus={closing.impact.defaultAction === "detach" ? true : undefined}
-                    onClick={() => void shell.answerCloseTab("detach")}
+                    onClick={() => void shell.tabs.answerCloseTab("detach")}
                   >
                     Detach
                   </Button>
                 </>
               ) : (
                 <>
-                  <Button data-autofocus onClick={() => void shell.answerCloseTab("cancel")}>
+                  <Button data-autofocus onClick={() => void shell.tabs.answerCloseTab("cancel")}>
                     Cancel
                   </Button>
                   <Button
                     variant={
                       closing.impact.ends || closing.impact.closesPort ? "danger" : "primary"
                     }
-                    onClick={() => void shell.answerCloseTab(closing.impact.ends ? "end" : "close")}
+                    onClick={() =>
+                      void shell.tabs.answerCloseTab(closing.impact.ends ? "end" : "close")
+                    }
                   >
                     {closing.impact.ends
                       ? "End process"

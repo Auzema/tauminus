@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -20,7 +20,7 @@ import type { SessionInventoryClient, SessionInventoryView } from "@/ipc/index.t
 import type { RuntimeSessionState } from "./session-info.ts";
 import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 
 beforeEach(() => {
   fakeRuntimeControls.reset();
@@ -56,7 +56,7 @@ async function setupShell({
     name: "api",
     origin: herdr ? "assignSession" : "manual",
   });
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessionsOver(projects),
     runtime: fakeRuntimeClient,
     agentSessions: fakeAgents,
@@ -81,7 +81,7 @@ async function setupShell({
 describe("SessionInfoDialog", () => {
   it("uses the tab name for a plain local terminal and closes via the footer and Escape", async () => {
     const { shell, home } = await setupShell();
-    expect(shell.newTerminalIn(home).ok).toBe(true);
+    expect(shell.tabs.newTerminalIn(home).ok).toBe(true);
     const tab = shell.workspace.activeTab!;
     shell.workspace.renameTab(tab.id, "Local work");
     const onClose = vi.fn<() => void>();
@@ -120,7 +120,7 @@ describe("SessionInfoDialog", () => {
       executable: null,
       projectId: null,
     };
-    expect(shell.openPlainAgent(request, "Codex", "web").ok).toBe(true);
+    expect(shell.tabs.openPlainAgent(request, "Codex", "web").ok).toBe(true);
     const tab = shell.workspace.activeTab!;
     const terminal = shell.workspace.terminal(tab.focused)!;
     const surface = document.createElement("div");
@@ -171,7 +171,7 @@ describe("SessionInfoDialog", () => {
 
   it("shows plain SSH details and connection lifecycle", async () => {
     const { shell, api } = await setupShell();
-    expect(shell.newTerminalIn(api).ok).toBe(true);
+    expect(shell.tabs.newTerminalIn(api).ok).toBe(true);
     const tab = shell.workspace.activeTab!;
 
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
@@ -207,7 +207,7 @@ describe("SessionInfoDialog", () => {
 
     const key = { instance: "tmux:4242:1700000000", runtimeId: "$0" };
     expect(
-      shell.attachRuntimeSession(saved.id, key, 1_700_000_100, {
+      shell.tabs.attachRuntimeSession(saved.id, key, 1_700_000_100, {
         host: saved.id,
         project: api.id,
         kind: "terminal",
@@ -270,7 +270,7 @@ describe("SessionInfoDialog", () => {
     const scanned = shell.inventory!.getSnapshot().get(saved.id)!.view!.sessions[0]!;
     fakeRuntimeControls.end(saved.id, scanned.id);
     expect(
-      shell.attachRuntimeSession(
+      shell.tabs.attachRuntimeSession(
         saved.id,
         { instance: scanned.instance, runtimeId: scanned.id },
         scanned.witness!,

@@ -68,7 +68,7 @@ import {
 import { useEditorRun } from "./editor-run.ts";
 import { type HostsStore, messageOf } from "./hosts-store.ts";
 
-const FIELD = "field";
+const FIELD = "tm-input";
 
 /**
  * The problems a failed save found, one per field, with the props that tie
@@ -506,13 +506,13 @@ export function HostForm({
         </select>
       </Field>
       <div className="flex gap-2">
-        <button type="button" className="btn" onClick={() => setGroupEditor({ id: null })}>
+        <button type="button" className="tm-btn" onClick={() => setGroupEditor({ id: null })}>
           New group
         </button>
         {selectedGroup && (
           <button
             type="button"
-            className="btn"
+            className="tm-btn"
             onClick={() => setGroupEditor({ id: selectedGroup.id })}
           >
             Edit group
@@ -953,7 +953,7 @@ function SessionFields({
     (value.forwardAgent === "on" || (value.forwardAgent === "inherit" && forwarding?.enabled));
   const set = (patch: Partial<SessionFieldsState>) => onChange({ ...value, ...patch });
   return (
-    <details className="disclosure mb-3">
+    <details className="rounded border border-line bg-surface-2 px-3 py-2 mb-3">
       <summary className="cursor-pointer select-none">Session</summary>
       <div className="mt-2">
         {shown.forwardAgent && (
@@ -1099,7 +1099,10 @@ function GuardFields({
 }) {
   const set = (patch: Partial<GuardFieldsState>) => onChange({ ...value, ...patch });
   return (
-    <details className="disclosure mb-3" open={value.enabled === "on"}>
+    <details
+      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
+      open={value.enabled === "on"}
+    >
       <summary className="cursor-pointer select-none">Prod guard</summary>
       <div className="mt-2">
         <Field label="Check commands before they run">
@@ -1276,7 +1279,7 @@ function Form({
           {shown}
         </p>
       )}
-      <div className="modal-footer flex items-center gap-2">
+      <div className="sticky bottom-0 z-1 border-t border-line bg-surface-3 py-3 flex items-center gap-2">
         {(onDelete || onAskDelete) && (
           <button
             type="button"
@@ -1295,7 +1298,7 @@ function Form({
               );
             }}
             title={deleteNote}
-            className="btn btn-danger"
+            className="tm-btn tm-btn-danger"
           >
             {onAskDelete ? "Delete…" : armed ? "Confirm delete" : "Delete"}
           </button>
@@ -1306,14 +1309,14 @@ function Form({
             {blocked}
           </span>
         )}
-        <button type="button" onClick={onCancel} className="btn">
+        <button type="button" onClick={onCancel} className="tm-btn">
           Cancel
         </button>
         <button
           type="submit"
           disabled={saving || blocked !== undefined}
           {...(blocked ? { "aria-describedby": blockedId } : {})}
-          className="btn btn-primary"
+          className="tm-btn tm-btn-primary"
         >
           Save
         </button>
@@ -1348,7 +1351,10 @@ export function HighlightFields({
   const byId = new Map(sets.map((s) => [s.id, s]));
   const left = sets.filter((s) => !value.includes(s.id));
   return (
-    <details className="disclosure mb-3" open={value.length > 0 || inherited.length > 0}>
+    <details
+      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
+      open={value.length > 0 || inherited.length > 0}
+    >
       <summary className="cursor-pointer select-none">Highlight sets</summary>
       <div className="mt-2 flex flex-col gap-1">
         {value.length === 0 && (
@@ -1365,7 +1371,7 @@ export function HighlightFields({
                 <span className="min-w-0 flex-1 truncate">{name}</span>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-xs"
+                  className="tm-btn tm-btn-ghost tm-btn-sm"
                   aria-label={`Put ${name} first`}
                   disabled={i === 0}
                   onClick={() => onChange([id, ...value.filter((other) => other !== id)])}
@@ -1374,7 +1380,7 @@ export function HighlightFields({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-xs"
+                  className="tm-btn tm-btn-ghost tm-btn-sm"
                   aria-label={`Remove highlight set ${name}`}
                   onClick={() => onChange(value.filter((other) => other !== id))}
                 >
@@ -1459,7 +1465,7 @@ export function StartupFields({
               <span className="min-w-0 flex-1 truncate">{name}</span>
               <button
                 type="button"
-                className="btn btn-ghost btn-xs"
+                className="tm-btn tm-btn-ghost tm-btn-sm"
                 aria-label={`Run ${name} earlier`}
                 disabled={i === 0}
                 onClick={() => {
@@ -1472,7 +1478,7 @@ export function StartupFields({
               </button>
               <button
                 type="button"
-                className="btn btn-ghost btn-xs"
+                className="tm-btn tm-btn-ghost tm-btn-sm"
                 aria-label={`Remove ${name}`}
                 onClick={() => onChange(value.filter((other) => other !== id))}
               >

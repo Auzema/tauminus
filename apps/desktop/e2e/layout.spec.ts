@@ -386,10 +386,10 @@ test("follows the system theme when the OS switches", async ({ page }) => {
 });
 
 for (const [command, name] of [
-  ["Snippets", "Snippets"],
-  ["Highlight sets and triggers", "Highlight sets"],
+  ["Snippets", "Host tools"],
+  ["Highlight sets and triggers", "Settings"],
 ] as const) {
-  test(`a dialog opened from the palette keeps focus: ${name}`, async ({ page }) => {
+  test(`a dialog opened from the palette keeps focus: ${command}`, async ({ page }) => {
     await page.goto("/");
     await expect(frame(page).terminalInput).toBeFocused();
     await page.keyboard.press("Control+Shift+P");

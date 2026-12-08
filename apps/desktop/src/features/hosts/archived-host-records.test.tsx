@@ -5,7 +5,7 @@ import "@/app/styles.css";
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeOutputTaps, fakeSessions } from "@/ipc/fake.ts";
 import { fakeHistory } from "@/ipc/fake-history.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -25,7 +25,7 @@ it("retrieves saved commands and exports or deletes a single recording after its
   await vault.create("recording test password");
   const history = fakeHistory();
   const recordings = fakeRecordings(() => !vault.unlocked());
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts,
     history,

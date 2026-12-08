@@ -26,11 +26,12 @@ import { groupCommands } from "./command-match.ts";
 import { type Command, runCommand } from "./commands.ts";
 import { Icon } from "./icons.tsx";
 import { paletteCommands } from "./palette-commands.ts";
-import type { AppShell, PaletteScope } from "./shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
+import type { PaletteScope } from "@/app/window-state.ts";
 
 const noSubscribe = () => () => {};
 
-export function Palette({ shell }: { shell: AppShell }) {
+export function Palette({ shell }: { shell: Workbench }) {
   const { paletteOpen, paletteScope } = useSyncExternalStore(shell.subscribe, shell.getState);
   const [recent, setRecent] = useState<string[]>([]);
   const { open, dialog } = useOpenRow(shell, () => shell.setPaletteOpen(false));
@@ -62,7 +63,7 @@ function PaletteDialog({
   recent,
   noteRecent,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   openAgent: (target: OpenRow) => void;
   scope: PaletteScope;
   recent: readonly string[];
@@ -169,14 +170,25 @@ function PaletteDialog({
           {!status && (
             <div aria-hidden="true" className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="flex items-center gap-1">
-                <kbd className="kbd">↑</kbd>
-                <kbd className="kbd">↓</kbd> Move
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  ↑
+                </kbd>
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  ↓
+                </kbd>{" "}
+                Move
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="kbd">Enter</kbd> Run
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  Enter
+                </kbd>{" "}
+                Run
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="kbd">Esc</kbd> Close
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  Esc
+                </kbd>{" "}
+                Close
               </span>
             </div>
           )}
@@ -256,7 +268,9 @@ function PaletteDialog({
                     </span>
                   )}
                   {chord && (
-                    <kbd className="kbd shrink-0">{displayChord(chord, shell.platform)}</kbd>
+                    <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted shrink-0">
+                      {displayChord(chord, shell.platform)}
+                    </kbd>
                   )}
                 </button>
               );

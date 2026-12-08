@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { memo, useEffect, useRef, useState } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { GroupView, HostView, IdentityView, PromptKind, AnswerSpec } from "@/ipc/index.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { VaultStore } from "./vault-store.ts";
-const FIELD = "field";
+const FIELD = "tm-input";
 export interface KeyTools {
   hosts: readonly HostView[];
   groups: readonly GroupView[];
   host: HostView | undefined;
-  shell: AppShell;
+  shell: Workbench;
   copy: (text: string) => void;
 }
 
@@ -82,7 +82,7 @@ export const PublicKey = memo(function PublicKey({
     <div className="relative mb-3 rounded border border-current/15 p-2 text-xs">
       <div className="mb-2 flex items-start gap-2">
         <code className="min-w-0 flex-1 break-all select-all">{publicKey}</code>
-        <button type="button" onClick={() => tools.copy(publicKey)} className="btn btn-sm">
+        <button type="button" onClick={() => tools.copy(publicKey)} className="tm-btn tm-btn-sm">
           Copy public key
         </button>
       </div>
@@ -107,7 +107,7 @@ export const PublicKey = memo(function PublicKey({
           type="button"
           disabled={!host || state.kind === "busy"}
           onClick={install}
-          className="btn btn-sm"
+          className="tm-btn tm-btn-sm"
         >
           {state.kind === "busy" ? "Installing…" : "Install on host"}
         </button>

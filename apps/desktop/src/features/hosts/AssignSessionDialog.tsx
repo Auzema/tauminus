@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
@@ -35,7 +35,7 @@ export function AssignSessionDialog({
   name,
   projects,
   onClose,
-}: SessionProps & { shell: AppShell }) {
+}: SessionProps & { shell: Workbench }) {
   const [choice, setChoice] = useState("");
   const [typed, setTyped] = useState<string>();
   const [error, setError] = useState<string>();

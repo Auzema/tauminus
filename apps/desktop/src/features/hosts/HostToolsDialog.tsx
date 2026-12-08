@@ -3,7 +3,8 @@
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
-import type { AppShell, SnippetTarget } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
+import type { SnippetTarget } from "@/app/window-state.ts";
 import { SftpPage } from "@/features/files/SftpPage.tsx";
 import { HistoryPanel } from "@/features/history/HistoryPanel.tsx";
 import { SessionLogsPanel } from "@/features/recording/SessionLogsPanel.tsx";
@@ -164,7 +165,7 @@ function ReconnectHost({
     <>
       <button
         type="button"
-        className="btn"
+        className="tm-btn"
         disabled={!client || disabled || busy}
         onClick={() => void reconnect()}
       >
@@ -190,7 +191,7 @@ export function HostToolsDialog({
   tunnelProject,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   initialHost: string | null;
   initialSection?: Section | undefined;
   initialQueueOpen?: boolean | undefined;
@@ -209,11 +210,6 @@ export function HostToolsDialog({
   );
   const { projects } = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { hostLinks, lastLive } = useSyncExternalStore(shell.subscribe, shell.getState);
-  const [originDialog] = useState(() =>
-    initialSection === "Keys & vaults" && shell.legacy.anyOpen()
-      ? (document.querySelector<HTMLDialogElement>("dialog:modal") ?? undefined)
-      : undefined,
-  );
   const [target, setTarget] = useState(initialHost ?? "");
   const [allRecords, setAllRecords] = useState(false);
   const [paletteSnippet, setPaletteSnippet] = useState(initialSnippet);
@@ -274,7 +270,7 @@ export function HostToolsDialog({
     )
       return undefined;
     let current = true;
-    void shell.historySession(pane).then((id) => {
+    void shell.terminalTools.historySession(pane).then((id) => {
       if (current) setHistorySession(id);
     });
     return () => {
@@ -357,7 +353,7 @@ export function HostToolsDialog({
     setMessage("");
   };
   const openTerminal = async () => {
-    const result = host ? shell.connectHost(host) : await shell.newLocalTerminal();
+    const result = host ? shell.tabs.connectHost(host) : await shell.tabs.newLocalTerminal();
     if (result.ok) onClose();
     else setMessage(result.reason);
   };
@@ -381,7 +377,7 @@ export function HostToolsDialog({
 
   const askDelete = (id: string) => {
     setAsked(id);
-    shell.askDeleteHost(id);
+    shell.hostActions.askDeleteHost(id);
   };
   useEffect(() => {
     if (asked !== undefined && asked === selected.current && !host && status === "ready") {
@@ -411,7 +407,6 @@ export function HostToolsDialog({
       size="lg"
       title={compact && level === "page" ? section : "Host tools"}
       label="Host tools"
-      portalRoot={originDialog}
       className="tm-host-tools"
       dirty={dirty && !savingTunnel && !snippetSaving}
       dismissBlocked={
@@ -445,7 +440,7 @@ export function HostToolsDialog({
         <label>
           Filter by tag
           <select
-            className="field"
+            className="tm-input"
             disabled={
               Boolean(editing) || tunnelEditing || snippetEditing || Boolean(savingFavourite)
             }
@@ -465,7 +460,7 @@ export function HostToolsDialog({
         <label>
           Target host
           <select
-            className="field"
+            className="tm-input"
             disabled={Boolean(editing) || tunnelEditing || snippetEditing}
             value={target}
             onChange={(event) => changeTarget(event.target.value)}
@@ -506,7 +501,7 @@ export function HostToolsDialog({
         </label>
         {host && !editing && (
           <button
-            className="btn"
+            className="tm-btn"
             type="button"
             aria-pressed={host.favourite}
             disabled={Boolean(savingFavourite)}
@@ -562,7 +557,7 @@ export function HostToolsDialog({
             {sections.map((item) => (
               <button
                 type="button"
-                className="btn"
+                className="tm-btn"
                 aria-current={section === item ? "page" : undefined}
                 disabled={(tunnelEditing || snippetEditing) && section !== item}
                 key={item}
@@ -590,7 +585,7 @@ export function HostToolsDialog({
               {section === "Hosts" && (
                 <>
                   <button
-                    className="btn"
+                    className="tm-btn"
                     type="button"
                     disabled={targetPending}
                     onClick={() => startEditing("add")}
@@ -599,7 +594,7 @@ export function HostToolsDialog({
                   </button>
                   {host && (
                     <button
-                      className="btn"
+                      className="tm-btn"
                       type="button"
                       disabled={targetPending}
                       onClick={() => startEditing("edit")}
@@ -667,7 +662,7 @@ export function HostToolsDialog({
                       // stay as they are.
                       <button
                         type="button"
-                        className="btn"
+                        className="tm-btn"
                         disabled={!sessions?.retryable}
                         title={
                           sessions?.retryable
@@ -677,7 +672,7 @@ export function HostToolsDialog({
                         onClick={() => {
                           if (
                             host.protocol === "ssh" ||
-                            shell.retryFailedPanes(host.id, host.protocol) === 0
+                            shell.hostActions.retryFailedPanes(host.id, host.protocol) === 0
                           )
                             setMessage("No terminal of this host could be opened again.");
                         }}
@@ -690,7 +685,7 @@ export function HostToolsDialog({
                     // dependencies installs and updates tmux and Herdr Core.
                     <button
                       type="button"
-                      className="btn"
+                      className="tm-btn"
                       onClick={() => {
                         onClose();
                         shell.settings.open({ group: "updates", host: host.id });
@@ -701,7 +696,7 @@ export function HostToolsDialog({
                   )}
                   {host && (
                     <button
-                      className="btn"
+                      className="tm-btn"
                       type="button"
                       disabled={deleting}
                       onClick={() => askDelete(host.id)}
@@ -734,7 +729,7 @@ export function HostToolsDialog({
                           ))}
                       </ul>
                       <button
-                        className="btn"
+                        className="tm-btn"
                         type="button"
                         disabled={hostDisabled}
                         onClick={() => void openTerminal()}
@@ -744,7 +739,7 @@ export function HostToolsDialog({
                       {host && (
                         <button
                           type="button"
-                          className="btn"
+                          className="tm-btn"
                           disabled={scanReason !== undefined}
                           title={scanReason}
                           onClick={() => void shell.inventory?.scan(host.id, { label: host.label })}
@@ -773,7 +768,7 @@ export function HostToolsDialog({
               {section === "Hosts" && host && (
                 <button
                   type="button"
-                  className="btn"
+                  className="tm-btn"
                   disabled={!host || host.protocol === "telnet" || !shell.files}
                   onClick={browse}
                 >
@@ -819,7 +814,7 @@ export function HostToolsDialog({
                         key={tab}
                         role="tab"
                         aria-selected={terminalTab === tab}
-                        className="btn"
+                        className="tm-btn"
                         disabled={snippetEditing && tab !== terminalTab}
                         onClick={() => setTerminalTab(tab)}
                       >
@@ -850,8 +845,8 @@ export function HostToolsDialog({
                           (project) => allRecords || project.host === (target || null),
                         )}
                         onUnlock={() =>
-                          shell.unlockVaultThen(() =>
-                            shell.openTerminalTools("Session logs", target || null),
+                          shell.hostActions.unlockVaultThen(() =>
+                            shell.hostActions.openTerminalTools("Session logs", target || null),
                           )
                         }
                       />
@@ -859,10 +854,10 @@ export function HostToolsDialog({
                       <p>Session logs unavailable for this target.</p>
                     ))}
                   {terminalTab === "History" &&
-                    (shell.history ? (
+                    (shell.terminalTools.history ? (
                       <HistoryPanel
                         key={JSON.stringify([target, allRecords, vault.status?.unlocked])}
-                        client={shell.history}
+                        client={shell.terminalTools.history}
                         host={allRecords ? null : target}
                         savedHosts={view.hosts}
                         projects={projects
@@ -870,14 +865,18 @@ export function HostToolsDialog({
                           .map((project) => ({ id: project.id, name: project.name }))}
                         currentSession={historySession}
                         onUnlock={() =>
-                          shell.unlockVaultThen(() =>
-                            shell.openTerminalTools("History", target || null),
+                          shell.hostActions.unlockVaultThen(() =>
+                            shell.hostActions.openTerminalTools("History", target || null),
                           )
                         }
-                        onCopy={(text) => shell.copyText(text)}
+                        onCopy={(text) => shell.terminalTools.copyText(text)}
                         onInsert={(text) => {
                           onClose();
-                          shell.putHistoryOnInput(inputTarget.pane, inputTarget.session, text);
+                          shell.terminalTools.putHistoryOnInput(
+                            inputTarget.pane,
+                            inputTarget.session,
+                            text,
+                          );
                         }}
                       />
                     ) : (

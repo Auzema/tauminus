@@ -233,10 +233,10 @@ export function FilePane({
       )}
       {!compact && (
         <>
-          <button type="submit" className="btn">
+          <button type="submit" className="tm-btn">
             {edit.kind === "delete" ? "Confirm delete" : "Apply"}
           </button>
-          <button type="button" className="btn" onClick={() => setEdit(undefined)}>
+          <button type="button" className="tm-btn" onClick={() => setEdit(undefined)}>
             Cancel
           </button>
         </>
@@ -322,7 +322,7 @@ export function FilePane({
           >
             <button
               type="button"
-              className="btn"
+              className="tm-btn"
               disabled={!side.parent}
               onClick={() => side.parent && go(side.parent)}
             >
@@ -335,7 +335,7 @@ export function FilePane({
             />
             <button
               type="button"
-              className="btn"
+              className="tm-btn"
               disabled={!side.path}
               onClick={() => go(side.path)}
             >
@@ -352,7 +352,7 @@ export function FilePane({
           {model.host && store.session === undefined && (
             <>
               <p>No listing is cached for this host.</p>
-              <button className="btn" type="button" onClick={model.connect}>
+              <button className="tm-btn" type="button" onClick={model.connect}>
                 Connect to browse
               </button>
             </>
@@ -434,7 +434,7 @@ export function FilePane({
           </div>
           <div className="sftp-actions">
             <button
-              className="btn"
+              className="tm-btn"
               type="button"
               onClick={() => beginEdit({ kind: "mkdir", text: "" })}
             >
@@ -442,10 +442,10 @@ export function FilePane({
             </button>
             {!compact && (
               <>
-                <button className="btn" type="button" onClick={() => void onPick(false)}>
+                <button className="tm-btn" type="button" onClick={() => void onPick(false)}>
                   Pick files
                 </button>
-                <button className="btn" type="button" onClick={() => void onPick(true)}>
+                <button className="tm-btn" type="button" onClick={() => void onPick(true)}>
                   Pick folder
                 </button>
               </>

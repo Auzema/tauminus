@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -18,7 +18,7 @@ import { installRequest } from "@/ipc/guard.ts";
 import { HeldCallNotice } from "./HeldCallNotice.tsx";
 import { AgentsRegion } from "./AgentsRegion.tsx";
 
-let app: AppShell;
+let app: Workbench;
 afterEach(() => app?.dispose());
 
 async function setup(prod: boolean, rail = false) {
@@ -33,7 +33,7 @@ async function setup(prod: boolean, rail = false) {
   const project = await projects.add({ host: host.id, path: "/srv/demo", name: "Storefront" });
   const agents = new FakeAgents();
   const guard = new FakeGuard();
-  app = new AppShell({
+  app = new Workbench({
     hosts,
     projects,
     sessions: fakeSessionsOver(projects),
@@ -66,7 +66,7 @@ async function setup(prod: boolean, rail = false) {
   const hold = (command: string) =>
     guard.hold(host.id, { agent: "demo-agent", cwd: "/srv/demo", command });
   const alerts = vi.spyOn(app, "toast");
-  if (rail) app.setSidebar({ form: "rail", width: 280 });
+  if (rail) app.windowLayout.setSidebar({ form: "rail", width: 280 });
   await render(
     rail ? (
       <div style={{ width: 1000, height: 700 }}>

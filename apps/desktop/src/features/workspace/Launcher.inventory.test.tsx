@@ -11,7 +11,7 @@ import type { SessionInventoryView } from "@/ipc/index.ts";
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { render } from "vitest-browser-react";
 import { tauriAgents } from "@/ipc/agents.ts";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { agentRows, Launcher } from "./Launcher.tsx";
 
 it("lists the installed executable and discloses missing agents with their setup action", async () => {
@@ -71,7 +71,7 @@ it("retries attachment after a stale shared scan and a full workspace without st
   await settings.override("build-id", "agents.defaultRuntime", "tmux");
   await settings.set("agents.codexArgs", '["--model","default"]');
   await settings.override("build-id", "agents.codexArgs", '["--model","my model"]');
-  const shell = new AppShell({
+  const shell = new Workbench({
     agents: () => Promise.resolve(tauriAgents),
     settings,
     sessions: fakeSessions,
@@ -88,11 +88,11 @@ it("retries attachment after a stale shared scan and a full workspace without st
   const earlierScan = store.scan("build-id");
   const observeScans = vi.spyOn(store, "scan");
   const attachRuntimeSession = vi
-    .spyOn(shell, "attachRuntimeSession")
+    .spyOn(shell.tabs, "attachRuntimeSession")
     .mockReturnValue({ ok: false, reason: "Pane limit" });
   const notify = vi.spyOn(shell.hosts, "notify");
   let folder = "/work";
-  vi.spyOn(shell, "launchPlace").mockImplementation(() => ({
+  vi.spyOn(shell.tabs, "launchPlace").mockImplementation(() => ({
     host: "build",
     hostId: "build-id",
     path: folder,

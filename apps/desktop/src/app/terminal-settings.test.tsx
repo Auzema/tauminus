@@ -18,7 +18,7 @@ import {
   stateUnavailableLink,
   unreachableLink,
 } from "@/features/hosts/test-support.ts";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { observedAt } from "@/features/hosts/host-axes.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
@@ -41,14 +41,14 @@ import type {
   SettingsClient,
 } from "@/ipc/index.ts";
 
-const apps: AppShell[] = [];
+const apps: Workbench[] = [];
 beforeEach(() => fakeInventory.reset());
 afterEach(() => {
   for (const app of apps.splice(0)) app.dispose();
 });
 
 interface Started {
-  app: AppShell;
+  app: Workbench;
   web: string;
   db: string;
   settings: SettingsClient;
@@ -59,7 +59,7 @@ interface Started {
 async function start(
   seed: (settings: SettingsClient, hosts: Record<string, string>) => Promise<void>,
   clients: Pick<
-    ConstructorParameters<typeof AppShell>[0],
+    ConstructorParameters<typeof Workbench>[0],
     "agents" | "files" | "forwards" | "hostLinks" | "inventory"
   > & {
     sessions?: SessionClient;
@@ -80,7 +80,7 @@ async function start(
     hosts: () => Object.values(ids),
     windowsHosts: [],
   });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessionsOver(projects),
     ...clients,
     projects,
@@ -107,7 +107,7 @@ async function start(
 }
 
 /** Every terminal of the workspace, with the host it runs on (`null` for This computer). */
-function terminals(app: AppShell): { host: string | null; controller: TerminalController }[] {
+function terminals(app: Workbench): { host: string | null; controller: TerminalController }[] {
   const out: { host: string | null; controller: TerminalController }[] = [];
   app.workspace.forEachTerminal((controller) => {
     const spec = controller.spec;
@@ -172,7 +172,7 @@ function statusAxes(dialog: ReturnType<typeof page.getByRole>) {
   };
 }
 
-const hostOf = (app: AppShell, label: string) => {
+const hostOf = (app: Workbench, label: string) => {
   const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
   if (!host) throw new Error(label);
   return host;
@@ -187,9 +187,9 @@ describe("Terminal settings per host", () => {
       await settings.override(ids["web"] ?? "", "terminal.scrollback", 2_000);
       await settings.override(ids["web"] ?? "", "terminal.bell", "off");
     });
-    app.connectHost(hostOf(app, "web"));
-    app.connectHost(hostOf(app, "db"));
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    app.tabs.connectHost(hostOf(app, "web"));
+    app.tabs.connectHost(hostOf(app, "db"));
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const all = terminals(app);
     expect(all).toHaveLength(3);
     for (const { host, controller } of all) {
@@ -204,12 +204,12 @@ describe("Terminal settings per host", () => {
 
   it("applies a host's new override to its open terminals when it is instant, and not the scrollback", async () => {
     const { app, web, settings } = await start(async () => {});
-    app.connectHost(hostOf(app, "web"));
+    app.tabs.connectHost(hostOf(app, "web"));
     // Its session has begun before the settings change: that is an existing tab.
     await vi.waitFor(() =>
       expect(terminals(app)[0]?.controller.getStatus().kind).not.toBe("starting"),
     );
-    app.connectHost(hostOf(app, "db"));
+    app.tabs.connectHost(hostOf(app, "db"));
     const [first] = terminals(app);
     if (!first) throw new Error("no terminal");
     first.controller.setWatched(false);
@@ -228,7 +228,7 @@ describe("Terminal settings per host", () => {
     // The scrollback of a terminal that began is not touched.
     expect(web1.controller.terminal.options.scrollback).toBe(10_000);
     // A terminal opened now takes it.
-    app.connectHost(hostOf(app, "web"));
+    app.tabs.connectHost(hostOf(app, "web"));
     const later = terminals(app).findLast((t) => t.host === web);
     expect(later?.controller.terminal.options.scrollback).toBe(4_000);
   });
@@ -237,7 +237,7 @@ describe("Terminal settings per host", () => {
 describe("Terminal settings in the dialog", () => {
   it("applies scrollback to new sessions after Apply and leaves existing tabs unchanged", async () => {
     const { app } = await start(async () => {});
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const before = terminals(app);
     expect(before[0]?.controller.terminal.options.scrollback).toBe(10_000);
     app.settings.open({ group: "terminal" });
@@ -245,7 +245,7 @@ describe("Terminal settings in the dialog", () => {
     await field.fill("3000");
     // Typed but not applied: no terminal changes.
     expect(before[0]?.controller.terminal.options.scrollback).toBe(10_000);
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     expect(terminals(app).at(-1)?.controller.terminal.options.scrollback).toBe(10_000);
     await page.getByRole("button", { name: "Apply" }).click();
     await vi.waitFor(() =>
@@ -253,13 +253,13 @@ describe("Terminal settings in the dialog", () => {
     );
     expect(before[0]?.controller.terminal.options.scrollback).toBe(10_000);
     expect(terminals(app).at(1)?.controller.terminal.options.scrollback).toBe(10_000);
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     expect(terminals(app).at(-1)?.controller.terminal.options.scrollback).toBe(3_000);
   });
 
   it("changes the size of open terminals when the font size changes", async () => {
     const { app } = await start(async () => {});
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const terminal = terminals(app)[0]?.controller;
     app.settings.open({ group: "terminal" });
     await page.getByRole("textbox", { name: "Font size" }).fill("18");
@@ -269,7 +269,7 @@ describe("Terminal settings in the dialog", () => {
   it("toasts that existing tabs are unchanged when the default shell changes", async () => {
     const { app } = await start(async () => {});
     await fakePreflight().run(null);
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     app.settings.open({ group: "terminal" });
     await page.getByRole("button", { name: /Default shell|bash/ }).click();
     await page.getByRole("option", { name: /fish/ }).click();
@@ -296,7 +296,7 @@ describe("Terminal settings in the dialog", () => {
     const links = linkHub();
     const { app, web } = await start(async () => {}, { hostLinks: links.client });
     const retryAt = todayAt(23, 59);
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     links.emit(web, reconnectingLink(3, retryAt));
     await statusAxes(dialog)(
@@ -311,7 +311,7 @@ describe("Terminal settings in the dialog", () => {
   it("offers Open updates in Host tools for a connected host whose runtime needs an update", async () => {
     const links = linkHub();
     const { app, web } = await start(async () => {}, { hostLinks: links.client });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const update = dialog.getByRole("button", { name: "Open updates" });
     links.emit(web, connectedLink(["tmux"], todayAt(14, 32)));
@@ -336,10 +336,10 @@ describe("Terminal settings in the dialog", () => {
     const { app, hosts } = await start(async () => {});
     await app.hosts.saveGroup({ name: "Ops", parent: null, settings: {} });
     const ops = app.hosts.getSnapshot().view.groups[0]!;
-    app.editGroupInHostTools("gone");
+    app.hostActions.editGroupInHostTools("gone");
     expect(app.getState().hostTools).toBeUndefined();
     app.settings.open({ group: "terminal" });
-    app.editGroupInHostTools(ops.id);
+    app.hostActions.editGroupInHostTools(ops.id);
     const tools = page.getByRole("dialog", { name: "Host tools" });
     await expect.element(tools.getByRole("heading", { name: "Edit group Ops" })).toBeVisible();
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
@@ -348,7 +348,7 @@ describe("Terminal settings in the dialog", () => {
     await expect.element(tools.getByRole("button", { name: "Add host" })).toBeVisible();
     await tools.getByRole("button", { name: "Close", exact: true }).click();
 
-    app.editGroupInHostTools(null);
+    app.hostActions.editGroupInHostTools(null);
     await expect.element(tools.getByRole("heading", { name: "New group" })).toBeVisible();
     await tools.getByRole("textbox", { name: "Name" }).fill("Edge");
     await tools.getByRole("button", { name: "Save" }).click();
@@ -381,7 +381,7 @@ describe("Terminal settings in the dialog", () => {
       await app.hosts.editForward(web, { kind: "save", rule: copy });
       return copy;
     });
-    app.openHostTools(web, false, "Tunnels");
+    app.hostActions.openHostTools(web, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const card = tools.getByRole("listitem", { name: "relay", exact: true });
     await card.getByText("More", { exact: true }).click();
@@ -415,7 +415,7 @@ describe("Terminal settings in the dialog", () => {
       await hold;
       return write(...args);
     });
-    app.openHostTools(web, false, "Tunnels");
+    app.hostActions.openHostTools(web, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const card = tools.getByRole("listitem", { name: "relay", exact: true });
     await card.getByText("More", { exact: true }).click();
@@ -447,7 +447,7 @@ describe("Terminal settings in the dialog", () => {
         if (outcome === "failure") throw new Error("Unable to write the tunnel");
         return write(...args);
       });
-      app.openHostTools(web, false, "Tunnels");
+      app.hostActions.openHostTools(web, false, "Tunnels");
       const tools = page.getByRole("dialog", { name: "Host tools" });
       await tools.getByRole("button", { name: "New", exact: true }).click();
       const form = tools.getByRole("form", { name: "New tunnel" });
@@ -515,7 +515,7 @@ describe("Terminal settings in the dialog", () => {
       ...hostOf(app, "db"),
       forwards: [{ ...rule, label: "database relay" }],
     });
-    app.openHostTools(null, false, "Tunnels");
+    app.hostActions.openHostTools(null, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const webCard = tools.getByRole("listitem", { name: "relay", exact: true });
     const dbCard = tools.getByRole("listitem", { name: "database relay", exact: true });
@@ -551,7 +551,7 @@ describe("Terminal settings in the dialog", () => {
       forwards: fakeForwards((_host, rule) => rule),
     });
     const { added } = await app.projects.add({ host: web, path: "/api", name: "API" });
-    app.openHostTools(web, false, "Tunnels", added.id);
+    app.hostActions.openHostTools(web, false, "Tunnels", added.id);
     const form = page.getByRole("form", { name: "New tunnel" });
     await expect.element(form.getByRole("combobox", { name: "Project" })).toHaveValue(added.id);
     await form.getByLabelText("Name", { exact: true }).fill("API docs");
@@ -578,7 +578,7 @@ describe("Terminal settings in the dialog", () => {
         protocol,
         forwards: [{ id: "relay", label: "relay", kind: "dynamic", port: 1080, bind: "loopback" }],
       });
-      app.openHostTools(null, false, "Tunnels");
+      app.hostActions.openHostTools(null, false, "Tunnels");
       const tools = page.getByRole("dialog", { name: "Host tools" });
       const card = tools.getByRole("listitem", { name: "relay", exact: true });
       // A link nothing has connected yet reads as connecting.
@@ -639,7 +639,7 @@ describe("Terminal settings in the dialog", () => {
       await hold;
       return mutate(...args);
     });
-    app.openHostTools(web, false, "Tunnels");
+    app.hostActions.openHostTools(web, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const remove = async (name: string) => {
       const card = tools.getByRole("listitem", { name, exact: true });
@@ -677,7 +677,7 @@ describe("Terminal settings in the dialog", () => {
       ...hostOf(app, "web"),
       forwards: [{ id: "socks", label: "socks", kind: "dynamic", port: 1080, bind: "loopback" }],
     });
-    app.openHostTools(web, false, "Tunnels");
+    app.hostActions.openHostTools(web, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     await tools.getByRole("button", { name: "Start", exact: true }).click();
     await tools.getByRole("button", { name: "New", exact: true }).click();
@@ -714,13 +714,13 @@ describe("Terminal settings in the dialog", () => {
     showPreview(web, "service");
     showPreview(web, "other", "other-project");
     showPreview(db, "service");
-    app.openHostTools(web, false, "Tunnels");
+    app.hostActions.openHostTools(web, false, "Tunnels");
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const card = dialog.getByRole("listitem", { name: "Service" });
     await expect.element(card.getByText("1 tab", { exact: true })).toBeVisible();
     await card.getByRole("button", { name: "Open preview" }).click();
     expect(app.workspace.activeTab?.id).toBe(first);
-    app.openHostTools(web, false, "Tunnels");
+    app.hostActions.openHostTools(web, false, "Tunnels");
     await card.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.element(card.getByText("Stopped. 1 preview tab lost the service.")).toBeVisible();
   });
@@ -755,7 +755,7 @@ describe("Terminal settings in the dialog", () => {
     const build = hostOf(app, "build");
     await app.settings.client!.override(build.id, "agents.defaultRuntime", "tmux");
     await fakePreflight().run(build.id);
-    app.connectHost(build);
+    app.tabs.connectHost(build);
     await page.getByLabelText("New tab", { exact: true }).click();
     await page.getByRole("menuitem", { name: "Codex", exact: true }).click();
     const agentPane = () => terminals(app).find((t) => t.controller.spec.kind === "runtime");
@@ -763,7 +763,7 @@ describe("Terminal settings in the dialog", () => {
     expect(startAgent).toHaveBeenCalledOnce();
     const agent = await startAgent.mock.results[0]!.value;
 
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const active = app.workspace.activeTab;
     const pane = active?.focused;
     const terminal = terminals(app).find((t) => t.controller.spec.kind === "local")!.controller
@@ -771,7 +771,7 @@ describe("Terminal settings in the dialog", () => {
     await new Promise<void>((done) => terminal.write("line\r\n".repeat(150), done));
     terminal.scrollToLine(3);
     expect(terminal.buffer.active.viewportY).toBe(3);
-    app.openHostTools(null);
+    app.hostActions.openHostTools(null);
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const target = tools.getByRole("combobox", { name: "Target host" });
     await expect.element(target).toHaveValue("");
@@ -815,7 +815,7 @@ describe("Terminal settings in the dialog", () => {
 
   it("verifies a new host inside Host tools and selects it after an explicit save", async () => {
     const { app } = await start(async () => {});
-    app.openHostTools(null);
+    app.hostActions.openHostTools(null);
     const tools = page.getByRole("dialog", { name: "Host tools" });
     await tools.getByRole("button", { name: "Add host" }).click();
     await tools.getByRole("textbox", { name: "Quick connect" }).fill("ops@prompt.test");
@@ -857,7 +857,7 @@ describe("Terminal settings in the dialog", () => {
       return session;
     });
     const { app, web } = await start(async () => {}, { sessions: { open } });
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const controller = terminals(app)[0]!.controller;
     const screen = () => {
       const buffer = controller.terminal.buffer.active;
@@ -870,7 +870,7 @@ describe("Terminal settings in the dialog", () => {
     await vi.waitFor(() => expect(screen()).toContain("Agent instruction?"));
     const opened = open.mock.calls.length;
     const sent = write.mock.calls.length;
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
     expect(close).not.toHaveBeenCalled();
@@ -894,7 +894,7 @@ describe("Terminal settings in the dialog", () => {
     });
     const child = app.hosts.getSnapshot().view.groups.find((g) => g.name === "Child")!;
     await app.hosts.saveHost({ id: web, label: "web", address: "web.test", group: child.id });
-    app.openHostTools(web, true);
+    app.hostActions.openHostTools(web, true);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await expect.element(dialog.getByText("Inherited from Parent: operator")).toBeVisible();
     await expect.element(dialog.getByText("Inherited from Child: 2022")).toBeVisible();
@@ -940,7 +940,7 @@ describe("Terminal settings in the dialog", () => {
   it("filters target hosts, keeps a favourite across edits, and round-trips multiline notes", async () => {
     const { app, web, db } = await start(async () => {});
     await app.hosts.saveHost({ id: web, label: "web", address: "web.test", tags: ["prod"] });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const target = dialog.getByRole("combobox", { name: "Target host" });
     const favourite = dialog.getByRole("button", { name: "Favourite", exact: true });
@@ -983,7 +983,7 @@ describe("Terminal settings in the dialog", () => {
         disable: async () => {},
       },
     });
-    app.openHostTools(null);
+    app.hostActions.openHostTools(null);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     for (const action of ["Edit host", "Delete host…", "Rescan sessions", "Reconnect"]) {
       expect(dialog.getByRole("button", { name: action }).elements()).toHaveLength(0);
@@ -1003,7 +1003,7 @@ describe("Terminal settings in the dialog", () => {
 
   it("guards the tree editor's unsaved notes through Escape, Close and a scrim press until discarded", async () => {
     const { app, web } = await start(async () => {});
-    app.showTree();
+    app.windowLayout.showTree();
     await page.getByRole("button", { name: "More actions for web" }).click();
     await page.getByRole("menuitem", { name: "Edit host" }).click();
     const dialog = page.getByRole("dialog", { name: "Host tools" });
@@ -1036,7 +1036,7 @@ describe("Terminal settings in the dialog", () => {
       await wait;
       return remove(id);
     });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     // The delete runs under the store's guard, whichever view started it.
     const deleting = app.hosts.deleteHost(web);
@@ -1071,7 +1071,7 @@ describe("Terminal settings in the dialog", () => {
         if (outcome === "failure") throw new Error("Old target favourite failed");
         await update(id, value);
       });
-      app.openHostTools(web);
+      app.hostActions.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
       await dialog.getByRole("checkbox", { name: "Favourites only" }).click();
       await dialog.getByRole("button", { name: "Favourite", exact: true }).click();
@@ -1101,7 +1101,7 @@ describe("Terminal settings in the dialog", () => {
       await wait;
       await update(id, value);
     });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await dialog.getByRole("checkbox", { name: "Favourites only" }).click();
     await dialog.getByRole("button", { name: "Favourite", exact: true }).click();
@@ -1125,7 +1125,7 @@ describe("Terminal settings in the dialog", () => {
         if (outcome === "failure") throw new Error("Delete refused");
         return remove(id);
       });
-      app.openHostTools(web);
+      app.hostActions.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
       const add = dialog.getByRole("button", { name: "Add host" });
       const edit = dialog.getByRole("button", { name: "Edit host" });
@@ -1170,13 +1170,13 @@ describe("Terminal settings in the dialog", () => {
         if (!success) throw new Error("Delete refused");
         return remove(id);
       });
-      app.openHostTools(web);
+      app.hostActions.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
       const firstRequest = app.hosts.deleteHost(web).catch(() => {});
       const sameRequest = app.hosts.deleteHost(web);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await expect.element(dialog).not.toBeInTheDocument();
-      app.openHostTools(web, initialEdit);
+      app.hostActions.openHostTools(web, initialEdit);
       const edit = dialog.getByRole("button", { name: "Edit host" });
       const add = dialog.getByRole("button", { name: "Add host" });
       await expect.element(edit).toBeDisabled();
@@ -1212,7 +1212,7 @@ describe("Terminal settings in the dialog", () => {
     const router = hostOf(app, "router");
     const edge = hostOf(app, "edge");
     const opened = (host: typeof router) => {
-      app.connectHost(host);
+      app.tabs.connectHost(host);
       return app.workspace.terminal(app.workspace.activeTab!.focused)!;
     };
     const telnet = opened(router);
@@ -1220,8 +1220,8 @@ describe("Terminal settings in the dialog", () => {
     const mosh = opened(edge);
     await vi.waitFor(() => expect(mosh.getStatus().kind).toBe("running"));
     // Another tab is in front of both.
-    expect((await app.newLocalTerminal()).ok).toBe(true);
-    app.openHostTools(router.id);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
+    app.hostActions.openHostTools(router.id);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
     /** The status line beside the host's name and the Connection field. */
@@ -1273,10 +1273,10 @@ describe("Terminal settings in the dialog", () => {
       tags: [],
     });
     const router = hostOf(app, "router");
-    app.connectHost(router);
+    app.tabs.connectHost(router);
     const telnet = app.workspace.terminal(app.workspace.activeTab!.focused)!;
     await vi.waitFor(() => expect(telnet.getStatus().kind).toBe("running"));
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     // The Telnet pane stays open while the host moves to Mosh.
     await app.hosts.saveHost({
       id: router.id,
@@ -1285,7 +1285,7 @@ describe("Terminal settings in the dialog", () => {
       protocol: "mosh",
       tags: [],
     });
-    app.openHostTools(router.id);
+    app.hostActions.openHostTools(router.id);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
     const idle = "No open session. Connects when a terminal opens";
@@ -1309,10 +1309,10 @@ describe("Terminal settings in the dialog", () => {
       tags: [],
     });
     const router = hostOf(app, "router");
-    app.connectHost(router);
+    app.tabs.connectHost(router);
     const telnet = app.activeController()!;
     await vi.waitFor(() => expect(telnet.getStatus().kind).toBe("running"));
-    app.openHostTools(router.id);
+    app.hostActions.openHostTools(router.id);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await dialog.getByRole("button", { name: "Edit host" }).click();
     await dialog.getByRole("combobox", { name: "Protocol" }).selectOptions("mosh");
@@ -1336,7 +1336,7 @@ describe("Terminal settings in the dialog", () => {
     fakeInventory.failChecksWith = "ssh: timed out";
     await fakeInventory.run(web);
     const emit = (link: LinkView) => links.emit(web, link);
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
     await axes("Connecting", "Not checked yet", "Not read yet");
@@ -1374,7 +1374,7 @@ describe("Terminal settings in the dialog", () => {
       hostLinks: links.client,
       inventory: { get: async () => scanOf(null, "absent"), scan },
     });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
     links.emit(web, connectedLink(["herdr", "tmux"], readAt));
@@ -1397,7 +1397,7 @@ describe("Terminal settings in the dialog", () => {
       hostLinks: links.client,
       inventory: { get: async () => scanOf(null, "absent"), scan },
     });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
     links.emit(web, connectedLink(["herdr", "tmux"], readAt));
@@ -1429,7 +1429,7 @@ describe("Terminal settings in the dialog", () => {
     const ops = app.hosts.getSnapshot().view.groups.find((g) => g.name === "Ops")!;
     const dev = app.hosts.getSnapshot().view.groups.find((g) => g.name === "Dev")!;
     await app.hosts.saveHost({ id: web, label: "web", address: "web.test", group: ops.id });
-    app.openHostTools(web, true);
+    app.hostActions.openHostTools(web, true);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await dialog.getByText("Session", { exact: true }).click();
     const inherited = dialog.getByRole("list", { name: "Inherited environment variables" });
@@ -1477,7 +1477,7 @@ describe("Terminal settings in the dialog", () => {
     });
     try {
       await page.viewport(639, 800);
-      app.openHostTools(web);
+      app.hostActions.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
       await dialog.getByRole("button", { name: "Reconnect" }).click();
       const ask = reconnect.mock.calls[0]![1];
@@ -1503,7 +1503,7 @@ describe("Terminal settings in the dialog", () => {
       group,
       settings: { identityFiles: [] },
     });
-    app.openHostTools(web, true);
+    app.hostActions.openHostTools(web, true);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     expect(dialog.getByText("Inherited from Ops: ~/.ssh/ops").elements()).toHaveLength(0);
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -1528,7 +1528,7 @@ describe("Terminal settings in the dialog", () => {
         disable: async () => {},
       },
     });
-    app.openHostTools(web);
+    app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const retry = dialog.getByRole("button", { name: "Reconnect" });
     await retry.click();
@@ -1539,14 +1539,14 @@ describe("Terminal settings in the dialog", () => {
     const second = reconnect.mock.calls[1]![1];
     const pending = second({ kind: "password", endpoint: "db" });
     await expect.element(page.getByRole("dialog", { name: "Password for db" })).toBeVisible();
-    app.closeHostTools();
+    app.hostActions.closeHostTools();
     expect(await pending).toEqual({ kind: "cancel" });
     expect(await second({ kind: "password", endpoint: "db" })).toEqual({ kind: "cancel" });
   });
 
   it("creates and edits a group from the host draft and restores its pending fields", async () => {
     const { app, web } = await start(async () => {});
-    app.openHostTools(web, true);
+    app.hostActions.openHostTools(web, true);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await dialog.getByRole("textbox", { name: "Notes" }).fill("unchanged draft");
     await dialog.getByRole("button", { name: "New group" }).click();
@@ -1569,7 +1569,7 @@ describe("Terminal settings in the dialog", () => {
 
   it("navigates the section stack on a narrow or short screen", async () => {
     const { app } = await start(async () => {});
-    app.openHostTools(null);
+    app.hostActions.openHostTools(null);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const nav = dialog.getByRole("navigation", { name: "Host tools sections" });
     try {
@@ -1605,7 +1605,7 @@ describe("Terminal settings in the dialog", () => {
   it("opens no editor for a host that is not saved", async () => {
     const { app } = await start(async () => {});
     const before = app.getState().sidebar;
-    app.openHostTools("gone");
+    app.hostActions.openHostTools("gone");
     expect(app.getState().hostTools).toBeUndefined();
     expect(app.getState().sidebar).toBe(before);
     expect(page.getByRole("dialog", { name: "Host tools" }).elements()).toHaveLength(0);

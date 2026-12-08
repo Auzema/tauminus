@@ -8,7 +8,7 @@ import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeRecents } from "@/ipc/fake-recents.ts";
@@ -19,7 +19,7 @@ import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { HostsClient, SettingsClient } from "@/ipc/index.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -27,8 +27,8 @@ afterEach(() => {
 /** A shell as main.tsx makes it: settings read before the workspace. */
 async function launch(
   options: { settings?: SettingsClient; hosts?: HostsClient; storage?: Storage } = {},
-): Promise<AppShell> {
-  const made = new AppShell({
+): Promise<Workbench> {
+  const made = new Workbench({
     sessions: fakeSessions,
     hosts: options.hosts ?? fakeHosts(),
     vault: fakeVault(),
@@ -42,7 +42,9 @@ async function launch(
   });
   shells.push(made);
   await made.settings.load();
-  await made.restoreWorkspace(fakeWorkspace(options.storage ? { storage: options.storage } : {}));
+  await made.savedWorkspaces.restoreWorkspace(
+    fakeWorkspace(options.storage ? { storage: options.storage } : {}),
+  );
   return made;
 }
 

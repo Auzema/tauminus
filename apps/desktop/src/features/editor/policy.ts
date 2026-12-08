@@ -9,7 +9,7 @@ import type { HostView } from "@/ipc/index.ts";
 
 import type { EditorStoreOptions } from "./editor-store.ts";
 
-/** The parts of the app the policy reads; `AppShell` has them. */
+/** The parts of the app the policy reads; `Workbench` has them. */
 export interface PolicySource {
   readonly settings: {
     readonly autoSave: boolean;

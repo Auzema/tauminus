@@ -14,6 +14,7 @@ const screen = (page: Page) => frame(page).focusedScreen;
 async function run(page: Page, command: string) {
   // Focus comes back to the terminal a frame after a dialog closes.
   await expect(frame(page).terminalInput).toBeFocused();
+  await expect(screen(page)).toContainText(/\$\s*$/u);
   await page.keyboard.type(command);
   // Enter after the echo, as a person types: the recorder takes keys the
   // screen does not show for a password typed with echo off.
@@ -157,6 +158,8 @@ test("deletion names every scope and removes only the confirmed tab", async ({ p
   await expect(frame(page).tabs).toHaveCount(2);
   await run(page, "echo remove-this-tab");
   await run(page, "echo next");
+  const recorded = await openHistoryWith(page, "remove-this-tab");
+  await recorded.getByRole("button", { name: "Close", exact: true }).click();
   const form = settings(page);
   await form.openWithShortcut();
   await form.group("History & recordings");

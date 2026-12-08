@@ -13,15 +13,15 @@ import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { SessionClient } from "@/ipc/index.ts";
 
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
-function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): AppShell {
-  const made = new AppShell({
+function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): Workbench {
+  const made = new Workbench({
     gateInput: () => ({ kind: "allowed" }),
     sessions,
     hosts,
@@ -37,12 +37,12 @@ function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): App
 }
 
 /** Shows the active tab, so its panes open their sessions. */
-async function show(app: AppShell) {
+async function show(app: Workbench) {
   const tab = app.workspace.activeTab;
   if (!tab) throw new Error("no tab");
   return render(
     <div style={{ width: 1200, height: 800 }}>
-      <PaneTree workspace={app.workspace} tab={tab} broadcast={app.broadcast} />
+      <PaneTree workspace={app.workspace} tab={tab} broadcast={app.terminalInput.broadcast} />
     </div>,
   );
 }
@@ -75,12 +75,12 @@ async function heldSplit() {
     // oxlint-disable-next-line no-await-in-loop -- one fake millisecond per step
     for (let i = 0; i < 100 && !pending.done; i++) await vi.advanceTimersByTimeAsync(1);
   };
-  const on = () => app.broadcast.set([left!, right!]);
+  const on = () => app.terminalInput.broadcast.set([left!, right!]);
   const sent = () => typed.mock.calls.map(([d]) => d);
   return { app, one, write, on, sent };
 }
 
-describe("AppShell broadcast", () => {
+describe("Workbench broadcast", () => {
   it("types into panes that run, in the same tab, and not into one still opening", async () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL);
@@ -94,7 +94,7 @@ describe("AppShell broadcast", () => {
     await vi.waitFor(() => expect(one.getStatus().kind).toBe("running"));
     const typed = vi.spyOn(two, "typeShared");
     app.commands.run("broadcast.tab");
-    expect(app.broadcast.getSnapshot().size).toBe(2);
+    expect(app.terminalInput.broadcast.getSnapshot().size).toBe(2);
 
     one.terminal.input("ls");
     expect(typed).toHaveBeenCalledWith("ls");
@@ -102,14 +102,14 @@ describe("AppShell broadcast", () => {
     // A pane of another tab, though added, gets nothing from this one.
     app.workspace.newTab(HOME_TERMINAL);
     const other = app.workspace.activeTab!.focused;
-    app.broadcast.toggle(other);
+    app.terminalInput.broadcast.toggle(other);
     const elsewhere = vi.spyOn(app.workspace.terminal(other)!, "type");
     one.terminal.input("x");
     expect(elsewhere).not.toHaveBeenCalled();
 
     // A closed pane leaves at once.
     app.workspace.closePane(right);
-    expect(app.broadcast.has(right!)).toBe(false);
+    expect(app.terminalInput.broadcast.has(right!)).toBe(false);
   });
 
   it("drops held and new broadcast input from a lost saved pane", async () => {
@@ -289,10 +289,10 @@ describe("AppShell broadcast", () => {
 
       // The line goes out and starts the hold; the keys after it wait.
       one.terminal.input("ls\r");
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       expect(app.getState().maximized).toBe(app.workspace.activeTab!.id);
       one.terminal.input("p");
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       expect(app.getState().maximized).toBeUndefined();
       one.terminal.input("q");
       await vi.advanceTimersByTimeAsync(600);
@@ -315,14 +315,14 @@ describe("AppShell broadcast", () => {
       const one = app.workspace.terminal(left!)!;
       const two = app.workspace.terminal(right!)!;
       await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
-      app.broadcast.set([left!, right!]);
+      app.terminalInput.broadcast.set([left!, right!]);
       const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
       vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
 
       one.terminal.input("ls\r");
-      app.broadcast.clear();
+      app.terminalInput.broadcast.clear();
       one.terminal.input("p");
-      app.broadcast.set([left!, right!]);
+      app.terminalInput.broadcast.set([left!, right!]);
       one.terminal.input("q");
       await vi.advanceTimersByTimeAsync(600);
       expect(typed.mock.calls.map(([d]) => d)).toEqual(["ls\r", "q"]);
@@ -355,9 +355,9 @@ describe("AppShell broadcast", () => {
         for (let i = 0; i < 100 && !pending.done; i++) await vi.advanceTimersByTimeAsync(1);
       };
 
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       one.terminal.input("sudo -v\r");
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       // Typed ahead of the prompt, after the restore: held, then judged.
       one.terminal.input("s3cret\r");
       expect(typed).not.toHaveBeenCalled();
@@ -375,7 +375,7 @@ describe("AppShell broadcast", () => {
       const { app, one, write, on, sent } = await heldSplit();
       on();
       one.terminal.input("ls\r");
-      app.broadcast.clear();
+      app.terminalInput.broadcast.clear();
       one.terminal.input("sudo -v\r");
       on();
       // The first hold ends with no prompt: the local line goes, and its own
@@ -411,7 +411,7 @@ describe("AppShell broadcast", () => {
       const { app, one, write, on, sent } = await heldSplit();
       on();
       one.terminal.input("sudo -v\r");
-      app.broadcast.clear();
+      app.terminalInput.broadcast.clear();
       await write("\r\n[sudo] password for me: ");
       // The password, typed while broadcast was off: held, then kept local.
       one.terminal.input("wrong\r");
@@ -436,13 +436,13 @@ describe("AppShell broadcast", () => {
       app.onToast((message) => toasts.push(message));
       on();
       one.terminal.input("ls\r");
-      app.broadcast.clear();
+      app.terminalInput.broadcast.clear();
       // Queued while broadcast is off: no pane could get it.
       one.terminal.input("p");
       on();
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       await vi.advanceTimersByTimeAsync(600);
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       expect(toasts).toEqual([]);
 
       // Queued while broadcast is on, released while maximised: the peer
@@ -450,9 +450,9 @@ describe("AppShell broadcast", () => {
       await vi.advanceTimersByTimeAsync(600);
       one.terminal.input("ls\r");
       one.terminal.input("q");
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       await vi.advanceTimersByTimeAsync(600);
-      app.toggleMaximize();
+      app.tabs.toggleMaximize();
       expect(sent()).toEqual(["ls\r", "ls\r"]);
       expect(toasts).toEqual(["Broadcast resumed. Input lines differ in 1 pane"]);
     } finally {
@@ -469,7 +469,7 @@ describe("AppShell broadcast", () => {
     });
     const app = shell(hosts);
     await app.hosts.load();
-    app.connectHost(app.hosts.getSnapshot().view.hosts[0]!);
+    app.tabs.connectHost(app.hosts.getSnapshot().view.hosts[0]!);
     app.commands.run("pane.splitRight");
     const [left, right] = paneIds(app.workspace.activeTab!.root);
     await show(app);
@@ -499,12 +499,14 @@ describe("AppShell broadcast", () => {
     app.workspace.newTab(HOME_TERMINAL);
     app.workspace.split("row");
     await show(app);
-    const targets = app.snippetTargets();
+    const targets = app.terminalTools.snippetTargets();
     await vi.waitFor(() =>
-      expect(app.snippetTargets().every((target) => target.session !== undefined)).toBe(true),
+      expect(
+        app.terminalTools.snippetTargets().every((target) => target.session !== undefined),
+      ).toBe(true),
     );
-    const selected = app.snippetTargets()[0]!;
-    await app.sendSnippet(
+    const selected = app.terminalTools.snippetTargets()[0]!;
+    await app.terminalTools.sendSnippet(
       selected,
       "uptime\r",
       false,
@@ -512,7 +514,9 @@ describe("AppShell broadcast", () => {
       () => {},
       () => true,
     );
-    expect(app.snippetTargets().map((t) => t.pane)).toEqual(targets.map((t) => t.pane));
-    expect(app.broadcast.getSnapshot().size).toBe(0);
+    expect(app.terminalTools.snippetTargets().map((t) => t.pane)).toEqual(
+      targets.map((t) => t.pane),
+    );
+    expect(app.terminalInput.broadcast.getSnapshot().size).toBe(0);
   });
 });

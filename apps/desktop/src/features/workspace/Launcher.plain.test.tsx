@@ -3,7 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -32,7 +32,7 @@ it.each([
         custom ? "agents.customArgs" : "agents.codexArgs",
         '["--model","my model"]',
       );
-    const app = new AppShell({
+    const app = new Workbench({
       settings,
       sessions: fakeSessions,
       hosts: fakeHosts(),
@@ -47,7 +47,7 @@ it.each([
       ? { kind: "host" as const, hostId, hostLabel: "build" }
       : { kind: "local" as const };
     const newTab = vi.spyOn(app.workspace, "newTab").mockReturnValue({ ok: true });
-    vi.spyOn(app, "launchPlace").mockReturnValue({
+    vi.spyOn(app.tabs, "launchPlace").mockReturnValue({
       host: hostId ?? "This computer",
       hostId,
       path: "/work",

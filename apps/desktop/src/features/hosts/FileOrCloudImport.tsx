@@ -15,7 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
@@ -56,7 +56,7 @@ export function useFileOrCloudImport({
   onClose,
   onImported,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   /** Done. */
   onClose: () => void;
   /** Leaves the dialog after a cloud import was saved. */

@@ -4,7 +4,7 @@
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -24,7 +24,7 @@ it.each(["list", "overrides"] as const)(
     if (scope === "list") await settings.set("connections.identity", key);
     else await settings.override("build", "connections.identity", key);
     const read = vi.spyOn(settings, scope).mockRejectedValueOnce(new Error("Settings unavailable"));
-    const shell = new AppShell({
+    const shell = new Workbench({
       hosts,
       settings,
       vault,
@@ -72,7 +72,7 @@ it("requires another confirmation with the refreshed host IDs and labels after a
   const vault = fakeVault();
   await vault.create("test password");
   const key = await vault.saveIdentity({ name: "Release", user: "ops" });
-  const shell = new AppShell({
+  const shell = new Workbench({
     hosts,
     settings,
     vault,

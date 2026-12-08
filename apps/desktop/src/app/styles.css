@@ -13,53 +13,25 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/*
- * Legacy names. Every value comes from design/tokens.css; new code uses the
- * --tm-* tokens and these aliases go away as the old screens are replaced.
- */
-:root {
-  --background: var(--tm-bg);
-  --foreground: var(--tm-text);
-  --surface-1: var(--tm-rail);
-  --surface-2: var(--tm-pane);
-  --surface-3: var(--tm-elev);
-  --line: var(--tm-line);
-  --line-strong: var(--tm-line-strong);
-  --muted: var(--tm-muted);
-  --faint: var(--tm-dim);
-  --accent: var(--tm-accent);
-  --accent-soft: var(--tm-accent-soft);
-  --accent-fg: var(--tm-on-accent);
-  --ok: var(--tm-green);
-  --warn: var(--tm-amber);
-  --danger: var(--tm-red);
-  --prod: var(--tm-red);
-  --prod-soft: var(--tm-prod-soft);
-  --prod-fill: var(--tm-prod-fill);
-  --scrim: var(--tm-scrim);
-  --avatar-l: var(--tm-avatar-l);
-  --shadow-lg: var(--tm-shadow-lg);
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-surface-1: var(--surface-1);
-  --color-surface-2: var(--surface-2);
-  --color-surface-3: var(--surface-3);
-  --color-line: var(--line);
-  --color-line-strong: var(--line-strong);
-  --color-muted: var(--muted);
-  --color-faint: var(--faint);
-  --color-accent: var(--accent);
-  --color-accent-soft: var(--accent-soft);
-  --color-accent-fg: var(--accent-fg);
-  --color-ok: var(--ok);
-  --color-warn: var(--warn);
-  --color-danger: var(--danger);
-  --color-prod: var(--prod);
-  --color-prod-soft: var(--prod-soft);
-  --color-prod-fill: var(--prod-fill);
+  --color-background: var(--tm-bg);
+  --color-foreground: var(--tm-text);
+  --color-surface-1: var(--tm-rail);
+  --color-surface-2: var(--tm-pane);
+  --color-surface-3: var(--tm-elev);
+  --color-line: var(--tm-line);
+  --color-line-strong: var(--tm-line-strong);
+  --color-muted: var(--tm-muted);
+  --color-faint: var(--tm-dim);
+  --color-accent: var(--tm-accent);
+  --color-accent-soft: var(--tm-accent-soft);
+  --color-accent-fg: var(--tm-on-accent);
+  --color-ok: var(--tm-green);
+  --color-warn: var(--tm-amber);
+  --color-danger: var(--tm-red);
+  --color-prod: var(--tm-red);
+  --color-prod-soft: var(--tm-prod-soft);
+  --color-prod-fill: var(--tm-prod-fill);
   --color-terminal: var(--terminal-background);
   --color-primary: var(--tm-primary);
   --color-primary-hover: var(--tm-primary-hover);
@@ -74,6 +46,7 @@
   --shadow-elev-1: var(--tm-elev-1);
   --shadow-elev-2: var(--tm-elev-2);
   --shadow-elev-3: var(--tm-elev-3);
+  --shadow-lg: var(--tm-shadow-lg);
   --color-stage: var(--tm-stage);
   --color-danger-bg: var(--tm-red-soft);
   --color-danger-line: var(--tm-danger-line);
@@ -95,7 +68,6 @@
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
     monospace;
-  --shadow-lg: var(--shadow-lg);
 }
 
 /* Base rules sit in a layer so utilities such as focus-visible:outline-none win. */
@@ -106,7 +78,7 @@
     height: 100%;
     margin: 0;
     overflow: hidden;
-    background: var(--background);
+    background: var(--tm-bg);
   }
 
   html {
@@ -124,13 +96,13 @@
   }
 
   ::selection {
-    background: var(--accent-soft);
+    background: var(--tm-accent-soft);
   }
 
   /* Thin scrollbars that only show their thumb. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-color: var(--tm-line-strong) transparent;
   }
   ::-webkit-scrollbar {
     width: 10px;
@@ -142,7 +114,7 @@
   ::-webkit-scrollbar-thumb {
     border: 3px solid transparent;
     border-radius: 999px;
-    background: var(--line-strong) padding-box;
+    background: var(--tm-line-strong) padding-box;
   }
 
   :focus-visible {
@@ -415,89 +387,6 @@
     outline: none;
   }
 
-  /* Buttons: one base, variants change only color. */
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.375rem;
-    min-height: var(--tm-ctl-h);
-    padding: 0 0.75rem;
-    border: 1px solid var(--line-strong);
-    border-radius: 0.5rem;
-    background: var(--surface-1);
-    color: var(--foreground);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-      background-color var(--tm-dur-fast),
-      border-color var(--tm-dur-fast),
-      color var(--tm-dur-fast);
-  }
-  .btn:hover:not(:disabled) {
-    background: var(--surface-2);
-  }
-  .btn:disabled {
-    opacity: 0.45;
-  }
-  .btn-sm {
-    min-height: var(--tm-ctl-h-sm);
-    padding: 0 0.5rem;
-    border-radius: 0.375rem;
-    font-size: 0.8125rem;
-  }
-  .btn-xs {
-    min-height: 1.5rem;
-    padding: 0 0.5rem;
-    border-radius: 0.375rem;
-    font-size: 0.75rem;
-  }
-  .btn-primary {
-    border-color: transparent;
-    background: var(--tm-primary);
-    color: var(--tm-on-primary);
-  }
-  .btn-primary:hover:not(:disabled) {
-    background: var(--tm-primary-hover);
-  }
-  .btn-danger {
-    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
-    background: transparent;
-    color: var(--danger);
-  }
-  .btn-danger:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--danger) 10%, transparent);
-  }
-  .btn-ghost {
-    border-color: transparent;
-    background: transparent;
-  }
-  .btn-ghost:hover:not(:disabled) {
-    background: var(--surface-2);
-  }
-
-  /* A square button holding one 16 px icon. */
-  .icon-btn {
-    display: inline-flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    width: 1.75rem;
-    height: 1.75rem;
-    border-radius: 0.375rem;
-    color: var(--muted);
-    transition:
-      background-color var(--tm-dur-fast),
-      color var(--tm-dur-fast);
-  }
-  .icon-btn:hover {
-    background: var(--surface-2);
-    color: var(--foreground);
-  }
-  .icon-btn[aria-pressed="true"] {
-    color: var(--foreground);
-  }
-
   /*
    * An icon drawn by a CSS mask: one empty element instead of an SVG
    * subtree. For icons that repeat on every host row, where 2000 rows of
@@ -522,153 +411,8 @@
     --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 4 4 4-4 4'/%3E%3C/svg%3E");
   }
 
-  .field {
-    width: 100%;
-    min-height: 2rem;
-    padding: 0.3125rem 0.625rem;
-    border: 1px solid var(--line-strong);
-    border-radius: 0.5rem;
-    background: var(--surface-1);
-    color: var(--foreground);
-    outline: none;
-    transition:
-      border-color var(--tm-dur-fast),
-      box-shadow var(--tm-dur-fast);
-  }
-  .field::placeholder {
-    color: var(--faint);
-  }
-  .field:focus {
-    border-color: var(--tm-muted);
-    box-shadow: none;
-  }
-  .field:disabled {
-    opacity: 0.5;
-  }
-  select.field {
-    padding-right: 0.25rem;
-  }
-
-  .kbd {
-    display: inline-flex;
-    align-items: center;
-    min-width: 1.25rem;
-    height: 1.25rem;
-    padding: 0 0.3125rem;
-    border: 1px solid var(--line-strong);
-    border-bottom-width: 2px;
-    border-radius: 0.3125rem;
-    color: var(--muted);
-    font-family: var(--font-sans);
-    font-size: 0.6875rem;
-    font-weight: 500;
-    line-height: 1;
-  }
-
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    height: 1.125rem;
-    padding: 0 0.375rem;
-    border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--muted);
-    font-size: 0.6875rem;
-    font-weight: 500;
-    line-height: 1;
-  }
-  /* Solid, like every live-production cue: it has to be seen at a glance. */
-  .chip-prod {
-    background: var(--prod-fill);
-    color: var(--tm-on-primary);
-    font-weight: 700;
-    letter-spacing: 0.02em;
-  }
-
-  /* Raised content: dialogs, popovers, the palette. */
-  .panel {
-    border: 1px solid var(--line-strong);
-    border-radius: 0.875rem;
-    background: var(--surface-3);
-    color: var(--foreground);
-    box-shadow: var(--shadow-lg);
-    font-size: 0.875rem;
-    animation: panel-in var(--tm-dur) var(--tm-ease);
-  }
-  .panel h2 {
-    font-size: 0.9375rem;
-    font-weight: 600;
-    letter-spacing: -0.005em;
-  }
-
-  /*
-   * A dialog opened with showModal(). It never grows past the window: the
-   * body scrolls, and a .modal-footer inside sticks to the bottom so its
-   * buttons stay in reach.
-   */
-  .modal {
-    max-height: 84dvh;
-    margin: 8dvh auto auto;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  .modal::backdrop {
-    background: var(--scrim);
-  }
-  .modal-footer {
-    position: sticky;
-    bottom: 0;
-    z-index: 1;
-    margin: 0 -1rem -1rem;
-    padding: 0.75rem 1rem;
-    border-top: 1px solid var(--line);
-    background: var(--surface-3);
-  }
-
-  /* The backdrop of a dialog that is not modal. */
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding-top: 10vh;
-    background: var(--scrim);
-  }
-  .overlay > .panel {
-    max-height: calc(100dvh - 10vh - 2rem);
-    overflow-y: auto;
-  }
-
-  .disclosure {
-    border: 1px solid var(--line);
-    border-radius: 0.625rem;
-    background: color-mix(in srgb, var(--surface-2) 40%, transparent);
-    padding: 0.5rem 0.75rem;
-  }
-  .disclosure > summary {
-    font-weight: 500;
-  }
-
   .text-error {
-    color: var(--danger);
-  }
-
-  /* Touch screens get 40 px targets and 16 px field text, whatever UI Size says. */
-  @media (pointer: coarse) {
-    .btn {
-      min-height: var(--tm-touch-target);
-    }
-    .icon-btn {
-      width: var(--tm-touch-target);
-      height: var(--tm-touch-target);
-    }
-    .field {
-      min-height: var(--tm-touch-target);
-      /* Under 16 px, mobile browsers zoom the page when a field takes focus. */
-      font-size: var(--tm-touch-field-text) !important;
-    }
+    color: var(--tm-red);
   }
 }
 
@@ -726,22 +470,9 @@
   }
 }
 
-@keyframes panel-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.99);
-  }
-}
-
 @media (width > 640px) and (height > 560px) {
   .tm-dialog.command-palette {
     max-height: min(520px, 76dvh);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .panel {
-    animation: none;
   }
 }
 

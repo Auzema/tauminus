@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import {
@@ -34,7 +34,7 @@ export function ProjectRowMenu({
   onChangePath,
   onRemove,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   project: ProjectView;
   menu: MenuPresentation;
   onOpenTerminal: () => void;
@@ -80,7 +80,7 @@ export function ProjectRowMenu({
         {
           label: "New tab…",
           icon: <Plus />,
-          run: () => shell.openTabLauncher(menu.opener, project, menu.id),
+          run: () => shell.tabs.openTabLauncher(menu.opener, project, menu.id),
         },
         "sep",
         { label: "Files", icon: <Folder />, reason: "Available with the Files view" },
@@ -97,7 +97,7 @@ export function ProjectRowMenu({
           label: "Copy path",
           icon: <Copy />,
           ...(project.path
-            ? { run: () => shell.copyText(project.path) }
+            ? { run: () => shell.terminalTools.copyText(project.path) }
             : { reason: "The project path is unavailable" }),
         },
         "sep",
@@ -129,7 +129,7 @@ export function RemoveProjectDialog({
   onClose,
   onRemoved,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   project: ProjectView;
   host: string;
   onClose: () => void;
@@ -138,10 +138,10 @@ export function RemoveProjectDialog({
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const closing = tabs.filter((tab) => {
-    const place = shell.tabPlace(tab);
+    const place = shell.tabs.tabPlace(tab);
     return place.host === project.host && place.project === project.id;
   });
-  const effects = new Set(closing.flatMap((tab) => shell.tabCloseImpact(tab).lines));
+  const effects = new Set(closing.flatMap((tab) => shell.tabs.tabCloseImpact(tab).lines));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const cancel = () => {
@@ -151,7 +151,7 @@ export function RemoveProjectDialog({
     setPending(true);
     setError(undefined);
     try {
-      await shell.removeProject(
+      await shell.tabs.removeProject(
         project,
         closing.map((tab) => tab.id),
       );

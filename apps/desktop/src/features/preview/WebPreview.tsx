@@ -9,17 +9,17 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { ArrowLeft, Copy, Refresh, WarningCircle, WebPage } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { ruleKey } from "@/features/forwards/forwards-store.ts";
-import { deviceAddress, endpoint } from "@/features/forwards/tunnels.ts";
+import { previewService } from "./preview-controller.ts";
 import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { Tab } from "@/features/workspace/workspace.ts";
-import type { PreviewClient, PreviewEventSpec, PreviewOpenedSpec } from "@/ipc/preview.ts";
+import type { PreviewEventSpec, PreviewOpenedSpec } from "@/ipc/preview.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 
 const noSubscribe = () => () => {};
@@ -31,19 +31,6 @@ const reasons = {
   serviceNotResponding: "Service not responding",
   remoteUnknown: "Remote connection failed",
 };
-
-// A replacement view waits for the previous open and close, even if the tab
-// closed while its original asynchronous open was still in flight.
-const pending = new WeakMap<PreviewClient, Map<string, Promise<void>>>();
-function inOrder(client: PreviewClient, project: string, action: () => Promise<void>) {
-  const projects = pending.get(client) ?? new Map<string, Promise<void>>();
-  pending.set(client, projects);
-  const next = (projects.get(project) ?? Promise.resolve()).catch(() => {}).then(action);
-  projects.set(project, next);
-  return next.finally(() => {
-    if (projects.get(project) === next) projects.delete(project);
-  });
-}
 
 function PreviewState({
   icon,
@@ -80,7 +67,7 @@ function WebService({
   starting,
   forwardError,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   tab: Tab;
   rule: string | undefined;
   visible: boolean;
@@ -96,7 +83,7 @@ function WebService({
   starting: boolean;
   forwardError: string | undefined;
 }) {
-  const client = shell.preview;
+  const client = shell.preview.client;
   const area = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<PreviewOpenedSpec>();
   const [begun, setBegun] = useState(visible);
@@ -105,9 +92,8 @@ function WebService({
   const [failure, setFailure] = useState<string>();
   const [blocked, setBlocked] = useState<string>();
   const [needsConsent, setNeedsConsent] = useState(false);
-  const consentKey = JSON.stringify([tab.host, destination]);
   const [consent, setConsent] = useState({
-    confirmProd: prod && shell.confirmedPreviewDestinations.has(consentKey),
+    confirmProd: prod && shell.preview.hasConsent(tab.host, destination),
     allowWrites: false,
   });
   const [typing, setTyping] = useState(false);
@@ -152,51 +138,55 @@ function WebService({
         });
       }
     };
-    void inOrder(client, tab.project, async () => {
-      if (disposed) return;
-      setFailure(undefined);
-      setBlocked(undefined);
-      setAvailability(undefined);
-      setLoading(true);
-      setView(undefined);
-      setAddress("");
-      setHistory({ pages: [], at: -1 });
-      travel.current = undefined;
-      const support = await client.availability();
-      if (disposed) return;
-      if (!support.available) {
-        setAvailability(support.reason ?? "Web preview is unavailable on this platform.");
-        return;
-      }
-      opened = await client.open(
-        {
-          project: tab.project,
-          rule,
-          bounds: hiddenBounds,
-          ...consent,
-        },
-        event,
-      );
-      if (disposed) return;
-      if (prod && consent.confirmProd) shell.confirmedPreviewDestinations.add(consentKey);
-      setView(opened);
-      setAddress(opened.origin + "/");
-      // The native child starts at about:blank. Load only its checked listener.
-      await client.navigate(opened.id, "/");
-    }).catch((error: unknown) => {
-      if (disposed) return;
-      if (error instanceof SessionCommandError && error.code === "needs_confirmation")
-        setNeedsConsent(true);
-      else setFailure(messageOf(error));
-      setLoading(false);
-    });
+    void shell.preview
+      .inOrder(tab.project, async () => {
+        if (disposed) return;
+        setFailure(undefined);
+        setBlocked(undefined);
+        setAvailability(undefined);
+        setLoading(true);
+        setView(undefined);
+        setAddress("");
+        setHistory({ pages: [], at: -1 });
+        travel.current = undefined;
+        const support = await client.availability();
+        if (disposed) return;
+        if (!support.available) {
+          setAvailability(support.reason ?? "Web preview is unavailable on this platform.");
+          return;
+        }
+        opened = await client.open(
+          {
+            project: tab.project,
+            rule,
+            bounds: hiddenBounds,
+            ...consent,
+          },
+          event,
+        );
+        if (disposed) return;
+        if (prod && consent.confirmProd) shell.preview.confirm(tab.host, destination);
+        setView(opened);
+        setAddress(opened.origin + "/");
+        // The native child starts at about:blank. Load only its checked listener.
+        await client.navigate(opened.id, "/");
+      })
+      .catch((error: unknown) => {
+        if (disposed) return;
+        if (error instanceof SessionCommandError && error.code === "needs_confirmation")
+          setNeedsConsent(true);
+        else setFailure(messageOf(error));
+        setLoading(false);
+      });
     return () => {
       disposed = true;
-      void inOrder(client, tab.project, async () => {
-        if (opened) await client.close(opened.id);
-      }).catch((error: unknown) => shell.toast(messageOf(error)));
+      void shell.preview
+        .inOrder(tab.project, async () => {
+          if (opened) await client.close(opened.id);
+        })
+        .catch((error: unknown) => shell.toast(messageOf(error)));
     };
-  }, [client, rule, running, begun, tab.project, consent, shell, prod, consentKey]);
+  }, [client, rule, running, begun, tab.project, consent, shell, prod, tab.host, destination]);
 
   const problem = failure ?? cause;
   useLayoutEffect(() => {
@@ -287,13 +277,13 @@ function WebService({
     } else setConsent((same) => ({ ...same }));
   };
   const openExternal = (url: string) => {
-    void shell.links?.open(url).catch((error: unknown) => shell.toast(messageOf(error)));
+    void shell.preview.links?.open(url).catch((error: unknown) => shell.toast(messageOf(error)));
   };
   const dismissConsent = () => {
     if (typing) {
       setTyping(false);
       setTypedHost("");
-    } else shell.requestCloseTab(tab.id);
+    } else shell.tabs.requestCloseTab(tab.id);
   };
   return (
     <section
@@ -325,7 +315,7 @@ function WebService({
           />
           <input
             aria-label="Preview address"
-            className="field min-w-32 flex-1 font-mono"
+            className="tm-input min-w-32 flex-1 font-mono"
             value={view ? address : (currentAddress ?? "")}
             disabled={!running || !view}
             onChange={(e) => setAddress(e.target.value)}
@@ -338,7 +328,7 @@ function WebService({
             disabled={!currentAddress}
             onClick={() => {
               if (currentAddress)
-                void shell
+                void shell.terminalTools
                   .writeClipboardText(currentAddress)
                   .catch((e: unknown) => shell.toast(messageOf(e)));
             }}
@@ -353,7 +343,7 @@ function WebService({
           <Button
             type="button"
             size="sm"
-            disabled={!currentAddress || !shell.links}
+            disabled={!currentAddress || !shell.preview.links}
             onClick={() => {
               if (currentAddress) openExternal(currentAddress);
             }}
@@ -458,7 +448,7 @@ function WebService({
             <label>
               Type {hostName} to confirm
               <input
-                className="field"
+                className="tm-input"
                 value={typedHost}
                 onChange={(e) => setTypedHost(e.target.value)}
               />
@@ -475,7 +465,7 @@ export function WebPreview({
   tab,
   visible,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   tab: Tab;
   visible: boolean;
 }) {
@@ -506,29 +496,20 @@ export function WebPreview({
   }, [shell, tab.id, tab.previewRule, id, status]);
   const key = host && id ? ruleKey(host.id, id) : "";
   const row = state?.running.get(key);
-  const shape = row?.running ?? rule;
-  const running = !!(
-    rule &&
-    project &&
-    row?.phase === "active" &&
-    row.port !== null &&
-    row.transportConnected &&
-    shape?.kind === "local"
-  );
+  const service = rule && previewService(rule, row);
+  const running = !!(project && service?.local && service.running);
   const cause =
     row?.service.state === "notResponding"
       ? "Service not responding" + (row.service.cause ? ` (${row.service.cause})` : "")
       : undefined;
-  const destination = endpoint(shape?.toHost ?? "localhost", shape?.toPort ?? 0);
-  const external =
-    running && row?.port != null && shape ? deviceAddress(shape.bind, row.port) : undefined;
+  const destination = service?.destination ?? "";
   return (
     <div hidden={!visible} className="h-full">
       <WebService
         key={JSON.stringify([tab.id, id, destination, host && isProd(host), running, row?.port])}
         shell={shell}
         tab={tab}
-        rule={id ?? undefined}
+        rule={id}
         visible={visible}
         running={running}
         cause={cause}
@@ -536,14 +517,14 @@ export function WebPreview({
         hostName={host?.label ?? "This computer"}
         destination={destination}
         prod={!!host && isProd(host)}
-        external={external}
+        external={running ? service?.address : undefined}
         start={() => {
           if (host && id && store) {
             setStartingHere(true);
             void store.start(host.id, id).finally(() => setStartingHere(false));
           }
         }}
-        add={() => shell.openHostTools(tab.host, false, "Tunnels", tab.project)}
+        add={() => shell.hostActions.openHostTools(tab.host, false, "Tunnels", tab.project)}
         starting={!!host && !!id && !!store?.isStarting(host.id, id)}
         forwardError={state?.errors.get(key) ?? row?.failure?.message}
       />

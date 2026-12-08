@@ -94,7 +94,7 @@ export function TerminalView({
       {conversation && controller.resumeConversation && (
         <button
           type="button"
-          className="btn btn-primary mx-2 my-1 self-start"
+          className="tm-btn tm-btn-primary mx-2 my-1 self-start"
           onClick={controller.resumeConversation}
         >
           Resume conversation
@@ -156,17 +156,17 @@ export function TerminalView({
                     onInput={(event) => event.currentTarget.setCustomValidity("")}
                   />
                 </label>
-                <button type="submit" className="btn">
+                <button type="submit" className="tm-btn">
                   Open in this folder
                 </button>
               </form>
             )}
             {controller.chooseFolder && (
-              <button type="button" className="btn" onClick={controller.chooseFolder}>
+              <button type="button" className="tm-btn" onClick={controller.chooseFolder}>
                 Choose another folder
               </button>
             )}
-            <button type="button" className="btn" onClick={() => controller.retry()}>
+            <button type="button" className="tm-btn" onClick={() => controller.retry()}>
               Retry
             </button>
           </div>
@@ -178,7 +178,7 @@ export function TerminalView({
             <span className="min-w-0 flex-1">{status.message}</span>
             <button
               type="button"
-              className="btn btn-ghost btn-xs"
+              className="tm-btn tm-btn-ghost tm-btn-sm"
               onClick={() => controller.startNewAgent()}
             >
               Start new agent
@@ -195,7 +195,11 @@ export function TerminalView({
         ) : controller.spec.kind === "unavailable" && controller.openFresh ? (
           <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
             <output className="min-w-0 flex-1">{status.message}</output>
-            <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+            <button
+              type="button"
+              className="tm-btn tm-btn-ghost tm-btn-sm"
+              onClick={controller.openFresh}
+            >
               New terminal
             </button>
           </div>
@@ -241,7 +245,7 @@ export function TerminalView({
           <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-error">
             Could not start the shell: {status.message}
             {controller.restoredLocal && (
-              <button type="button" className="btn ml-2" onClick={() => controller.retry()}>
+              <button type="button" className="tm-btn ml-2" onClick={() => controller.retry()}>
                 Retry
               </button>
             )}
@@ -265,7 +269,7 @@ export function TerminalView({
           tabIndex={-1}
           data-testid="password-fill"
           title={`Types the vault password for ${fill.login}, without Enter`}
-          className="btn btn-sm absolute right-3 bottom-2 bg-background text-xs shadow"
+          className="tm-btn tm-btn-sm absolute right-3 bottom-2 bg-background text-xs shadow"
           onClick={() => {
             void controller.fillPassword().then((outcome) => {
               if (outcome === "locked") {
@@ -284,7 +288,7 @@ export function TerminalView({
         <output
           data-testid="recording-status"
           // Below the Broadcast badge when the pane has one, so both show.
-          className="chip chip-prod absolute top-2 right-3 in-data-[broadcast=true]:top-9"
+          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 in-data-[broadcast=true]:top-9"
           title="This pane is being recorded"
         >
           ● REC
@@ -342,7 +346,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           </span>
           <button
             type="button"
-            className="btn btn-primary btn-xs"
+            className="tm-btn tm-btn-primary tm-btn-sm"
             disabled={state.answered || !settled}
             onClick={() => controller.answerZmodem(true)}
           >
@@ -350,7 +354,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           </button>
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
             disabled={state.answered || !settled}
             onClick={() => controller.answerZmodem(false)}
           >
@@ -377,7 +381,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           )}
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
             onClick={() => controller.cancelZmodem()}
           >
             Stop
@@ -403,7 +407,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           {state.folder !== null && (
             <button
               type="button"
-              className="btn btn-ghost btn-xs"
+              className="tm-btn tm-btn-ghost tm-btn-sm"
               onClick={() => controller.revealReceived()}
             >
               Show folder
@@ -411,7 +415,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           )}
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
             onClick={() => controller.dismissZmodem()}
           >
             Close
@@ -425,7 +429,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           </span>
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
             onClick={() => controller.dismissZmodem()}
           >
             Close
@@ -479,13 +483,17 @@ function CachedPane({
         </output>
         <button
           type="button"
-          className="btn btn-primary btn-xs"
+          className="tm-btn tm-btn-primary tm-btn-sm"
           onClick={() => controller.showLiveSession()}
         >
           Show live session
         </button>
         {controller.openFresh && (
-          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -505,7 +513,11 @@ function CachedPane({
           {controller.openFresh && " Open a new terminal to type."}
         </output>
         {controller.openFresh && (
-          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -523,7 +535,11 @@ function CachedPane({
           it confirms the redraw is complete.
         </output>
         {controller.openFresh && (
-          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -541,7 +557,11 @@ function CachedPane({
           session&apos;s own, read only until the session says it is complete.
         </output>
         {controller.openFresh && (
-          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -560,13 +580,17 @@ function CachedPane({
         </output>
         <button
           type="button"
-          className="btn btn-primary btn-xs"
+          className="tm-btn tm-btn-primary tm-btn-sm"
           onClick={() => controller.showLive()}
         >
           Show live screen
         </button>
         {controller.openFresh && (
-          <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -585,7 +609,7 @@ function CachedPane({
       {connection && canOpen && connection.kind !== "connecting" && (
         <button
           type="button"
-          className="btn btn-ghost btn-xs"
+          className="tm-btn tm-btn-ghost tm-btn-sm"
           onClick={() => controller.reconnectNow()}
         >
           Reconnect host
@@ -594,14 +618,18 @@ function CachedPane({
       {retrying && (
         <button
           type="button"
-          className="btn btn-ghost btn-xs"
+          className="tm-btn tm-btn-ghost tm-btn-sm"
           onClick={() => controller.stopReconnecting()}
         >
           Cancel reconnect
         </button>
       )}
       {controller.openFresh && canOpen && (
-        <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+        <button
+          type="button"
+          className="tm-btn tm-btn-ghost tm-btn-sm"
+          onClick={controller.openFresh}
+        >
           New terminal
         </button>
       )}

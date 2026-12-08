@@ -5,7 +5,7 @@ import "@/app/styles.css";
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -18,7 +18,7 @@ it("keeps the identity when its saved host assignments cannot be loaded", async 
   const id = await vault.saveIdentity({ name: "Release", user: "ops" });
   await hosts.saveHost({ label: "Build host", address: "build.test", settings: { identity: id } });
   const listing = vi.spyOn(hosts, "list").mockRejectedValueOnce(new Error("Unreadable hosts"));
-  const shell = new AppShell({
+  const shell = new Workbench({
     hosts,
     sessions: fakeSessions,
     vault,
@@ -56,7 +56,7 @@ it("keeps the identity when its saved host assignments cannot be loaded", async 
 it("keeps a new identity draft on compact Back until the user discards it", async () => {
   const vault = fakeVault();
   await vault.create("fixture passphrase");
-  const shell = new AppShell({
+  const shell = new Workbench({
     hosts: fakeHosts(),
     sessions: fakeSessions,
     vault,

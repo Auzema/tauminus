@@ -8,7 +8,7 @@ import { EditorView } from "@codemirror/view";
 import { expect, vi } from "vitest";
 import { page } from "vitest/browser";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -21,7 +21,7 @@ import { EditorStore, type EditorFiles, type OpenRequest } from "./editor-store.
 import { EditorPane } from "./EditorPane.tsx";
 
 /** Shells a test made; `afterEach` disposes them with `disposeShells`. */
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 export function disposeShells(): void {
   for (const shell of shells.splice(0)) shell.dispose();
 }
@@ -56,7 +56,7 @@ export async function fixture(load?: () => Promise<typeof Chunk>, policy: Partia
       files.save(project, path, text, options.expected),
     ),
   };
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),

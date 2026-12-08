@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -22,7 +22,7 @@ import "@/app/styles.css";
 const PATIENT = { timeout: 5000 };
 const waitFor = (check: () => unknown) => vi.waitFor(check, PATIENT);
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 beforeEach(() => fakeRuntimeControls.reset());
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
@@ -96,7 +96,7 @@ async function setup(options: { tunnel?: boolean } = {}) {
       return files.change(id, change);
     },
   };
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     runtime: fakeRuntimeClient,
     hosts: saved,
@@ -147,12 +147,13 @@ async function setup(options: { tunnel?: boolean } = {}) {
 }
 
 const question = () => page.getByRole("dialog", { name: "Delete work from Tauminus?" });
-const savedLabels = (app: AppShell) => app.hosts.getSnapshot().view.hosts.map((item) => item.label);
+const savedLabels = (app: Workbench) =>
+  app.hosts.getSnapshot().view.hosts.map((item) => item.label);
 
 describe("the question before a host is deleted", () => {
   it("asks nothing for a host that is not saved", async () => {
     const { app } = await setup();
-    app.askDeleteHost("nobody");
+    app.hostActions.askDeleteHost("nobody");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(page.getByRole("dialog").elements()).toHaveLength(0);
   });
@@ -181,12 +182,14 @@ describe("the question before a host is deleted", () => {
       const shared = app.workspace.activeTab!;
       const survivor = shared.focused;
       await waitFor(() =>
-        expect(app.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toEqual([
-          "work",
-        ]),
+        expect(
+          app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
+        ).toEqual(["work"]),
       );
-      expect(app.hostImpact(host.id, { kind: "ready", transfers: [] }).tabs).toEqual([]);
-      app.askDeleteHost(host.id);
+      expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).tabs).toEqual(
+        [],
+      );
+      app.hostActions.askDeleteHost(host.id);
       const dialog = question();
       const list = dialog.getByRole("list", { name: "Open on work" });
       await expect.element(list.getByText("work", { exact: true })).toBeVisible();
@@ -196,17 +199,17 @@ describe("the question before a host is deleted", () => {
       const kept = app.workspace.getSnapshot().tabs.find((tab) => tab.id === shared.id)!;
       expect(paneIds(kept.root)).toEqual([survivor]);
       expect(kept.host).toBeNull();
-      expect(app.tabPlace(kept).host).toBe(other.id);
+      expect(app.tabs.tabPlace(kept).host).toBe(other.id);
       expect(app.workspace.terminal(survivor)?.spec).toMatchObject({ hostId: other.id });
     },
   );
 
   it("lists what is open by count and name, and puts Cancel first", async () => {
     const { app, host, files } = await setup({ tunnel: true });
-    expect(app.connectHost(host).ok).toBe(true);
+    expect(app.tabs.connectHost(host).ok).toBe(true);
     const session = await files.open(host.id, () => Promise.resolve({ kind: "cancel" }));
     await files.download(session.id, "/home/ops/app.log", "/home/me", true);
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await expect.element(dialog).toBeVisible();
     const list = dialog.getByRole("list", { name: "Open on work" });
@@ -223,8 +226,8 @@ describe("the question before a host is deleted", () => {
 
   it("offers Detach, and says a plain SSH session's remote process is unverified", async () => {
     const { app, host } = await setup();
-    app.connectHost(host);
-    app.askDeleteHost(host.id);
+    app.tabs.connectHost(host);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await expect.element(dialog.getByRole("button", { name: "Detach", exact: true })).toBeVisible();
     expect(dialog.getByRole("button", { name: /keep running/u }).elements()).toHaveLength(0);
@@ -245,7 +248,7 @@ describe("the question before a host is deleted", () => {
       ]);
       for (const session of sessions) {
         expect(
-          app.attachRuntimeSession(
+          app.tabs.attachRuntimeSession(
             host.id,
             { instance: "herdr:core", runtimeId: session.id },
             session.witness,
@@ -259,12 +262,11 @@ describe("the question before a host is deleted", () => {
         );
       }
       await waitFor(() =>
-        expect(app.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toEqual([
-          "build",
-          "deploy",
-        ]),
+        expect(
+          app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
+        ).toEqual(["build", "deploy"]),
       );
-      app.askDeleteHost(host.id);
+      app.hostActions.askDeleteHost(host.id);
       const dialog = question();
       const row = dialog.getByRole("listitem").filter({ hasText: "2 sessions" });
       await expect.element(row.getByText("build, deploy")).toBeVisible();
@@ -283,7 +285,7 @@ describe("the question before a host is deleted", () => {
 
   it("deletes with one button when nothing is open on the host", async () => {
     const { app, host } = await setup();
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await expect
       .element(dialog.getByText(/No open sessions, tabs, tunnels or transfers/u))
@@ -298,7 +300,7 @@ describe("the question before a host is deleted", () => {
     const { app, host, hosts } = await setup();
     const release = hosts.holdDeletes();
     const deleting = app.hosts.deleteHost(host.id);
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     expect(app.getState().deletingHost).toBeUndefined();
     release();
     await deleting;
@@ -307,9 +309,9 @@ describe("the question before a host is deleted", () => {
 
   it("deletes nothing when cancelled", async () => {
     const { app, host } = await setup();
-    app.connectHost(host);
+    app.tabs.connectHost(host);
     const tabs = app.workspace.getSnapshot().tabs.length;
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     await question().getByRole("button", { name: "Cancel" }).click();
     expect(page.getByRole("dialog").elements()).toHaveLength(0);
     expect(savedLabels(app)).toContain("work");
@@ -321,7 +323,7 @@ describe("the question before a host is deleted", () => {
 async function withTmux(session = "$1", witness = 1_700_000_101) {
   const made = await setup();
   const key = keyOf(made.host.id, session);
-  expect(made.app.attachRuntimeSession(made.host.id, key, witness).ok).toBe(true);
+  expect(made.app.tabs.attachRuntimeSession(made.host.id, key, witness).ok).toBe(true);
   await waitFor(() =>
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("attach"))).toBe(true),
   );
@@ -333,7 +335,7 @@ describe("detach and end", () => {
     const { app, host, touched } = await withTmux();
     const others = app.workspace.getSnapshot().tabs.length;
     const sent = fakeRuntimeControls.commands().length;
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await expect
       .element(dialog.getByRole("button", { name: "Detach and keep running" }))
@@ -353,7 +355,7 @@ describe("detach and end", () => {
   it("End them ends each session on the host, then deletes it", async () => {
     const { app, host, touched } = await withTmux();
     const sent = fakeRuntimeControls.commands().length;
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     await question().getByRole("button", { name: "End them" }).click();
     await waitFor(() => expect(savedLabels(app)).toEqual(["other"]));
     // The one thing sent to the host is the end of the session it listed.
@@ -368,11 +370,13 @@ describe("detach and end", () => {
     // The fake host's first session has two windows: two panes in one tab.
     const { app, host } = await withTmux("$0", 1_700_000_100);
     await waitFor(() =>
-      expect(app.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toHaveLength(1),
+      expect(
+        app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
+      ).toHaveLength(1),
     );
-    const tab = app.workspace.getSnapshot().tabs.find((t) => app.tabPlace(t).host === host.id);
+    const tab = app.workspace.getSnapshot().tabs.find((t) => app.tabs.tabPlace(t).host === host.id);
     await waitFor(() => expect(tab && paneIds(tab.root).length).toBe(2));
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await expect.element(dialog.getByText(/^1 session/u)).toBeVisible();
     const sent = fakeRuntimeControls.commands().length;
@@ -386,7 +390,7 @@ describe("detach and end", () => {
     const { app, host } = await withTmux();
     const tabs = app.workspace.getSnapshot().tabs.length;
     fakeRuntimeControls.failNextEnd({ code: "unavailable", message: "no route" });
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await dialog.getByRole("button", { name: "End them" }).click();
     await expect.element(dialog.getByRole("alert")).toMatchTextContent(/the host is kept/u);
@@ -402,7 +406,7 @@ describe("detach and end", () => {
     const { app, host, hosts } = await withTmux();
     const tabs = app.workspace.getSnapshot().tabs.length;
     hosts.failNextDelete("the host list could not be saved");
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await dialog.getByRole("button", { name: "Detach and keep running" }).click();
     await expect
@@ -420,7 +424,7 @@ describe("detach and end", () => {
     const { app, host } = await withTmux();
     const tabs = app.workspace.getSnapshot().tabs.length;
     fakeRuntimeControls.failNextEnd({ code: "cancelled", message: "cancelled" });
-    app.askDeleteHost(host.id);
+    app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await dialog.getByRole("button", { name: "End them" }).click();
     await expect
@@ -432,8 +436,8 @@ describe("detach and end", () => {
 
   it("shows Home once the host that was shown is gone", async () => {
     const { app, host } = await withTmux();
-    expect(app.tabPlace(app.workspace.activeTab!).host).toBe(host.id);
-    app.askDeleteHost(host.id);
+    expect(app.tabs.tabPlace(app.workspace.activeTab!).host).toBe(host.id);
+    app.hostActions.askDeleteHost(host.id);
     await question().getByRole("button", { name: "Detach and keep running" }).click();
     await waitFor(() => expect(savedLabels(app)).toEqual(["other"]));
     const { pickedProject, pickedHost } = app.getState();

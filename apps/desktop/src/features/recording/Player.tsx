@@ -10,8 +10,8 @@ import type { SearchResult } from "./player-core.ts";
 import { PlayerController } from "./player-controller.ts";
 import type { PlayerEngine } from "./engine.ts";
 
-const FIELD = "field";
-const BUTTON = "btn btn-ghost btn-sm";
+const FIELD = "tm-input";
+const BUTTON = "tm-btn tm-btn-ghost tm-btn-sm";
 const SPEEDS = [0.5, 1, 2, 4, 8, 16] as const;
 
 /** `m:ss`, or `h:mm:ss`. */

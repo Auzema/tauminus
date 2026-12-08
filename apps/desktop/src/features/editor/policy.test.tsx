@@ -3,7 +3,7 @@
 
 import { afterEach, expect, it } from "vitest";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -11,14 +11,14 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 
 import { editorPolicy } from "./policy.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const shell of shells.splice(0)) shell.dispose();
 });
 
 async function app() {
   const settings = fakeSettings();
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),

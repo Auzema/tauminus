@@ -18,10 +18,11 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { fakeTriggers } from "@/ipc/fake-triggers.ts";
 import type { HostLinkClient, LinkView, SessionClient } from "@/ipc/index.ts";
-import { AppShell, specFor } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
+import { specFor } from "@/features/workspace/session-place.ts";
 import { paletteCommands } from "./palette-commands.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const shell of shells.splice(0)) shell.dispose();
 });
@@ -33,7 +34,7 @@ function make(
   hostLinks?: HostLinkClient,
   projects?: ReturnType<typeof fakeProjects>,
 ) {
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions,
     ...(hostLinks ? { hostLinks } : {}),
     ...(projects ? { projects } : {}),
@@ -50,11 +51,11 @@ function make(
   shells.push(shell);
   return shell;
 }
-async function mount(shell: AppShell) {
+async function mount(shell: Workbench) {
   const tab = shell.workspace.activeTab!;
   await render(
     <div style={{ width: 1200, height: 800 }}>
-      <PaneTree workspace={shell.workspace} tab={tab} broadcast={shell.broadcast} />
+      <PaneTree workspace={shell.workspace} tab={tab} broadcast={shell.terminalInput.broadcast} />
     </div>,
   );
   const controllers = paneIds(tab.root).map((id) => shell.workspace.terminal(id)!);
@@ -63,7 +64,10 @@ async function mount(shell: AppShell) {
   );
   return controllers;
 }
-async function openSnippets(shell: AppShell, host?: ReturnType<AppShell["focusedHost"]>) {
+async function openSnippets(
+  shell: Workbench,
+  host?: ReturnType<Workbench["hostActions"]["focusedHost"]>,
+) {
   await render(
     <SnippetsPage
       shell={shell}
@@ -92,12 +96,12 @@ it("history insert checks admission and does not write after the destination cha
   const [source] = await mount(shell);
   const pane = shell.workspace.activeTab!.focused;
   const write = vi.spyOn(source!, "type");
-  shell.putHistoryOnInput(pane, source!.sessionId, "echo previous");
+  shell.terminalTools.putHistoryOnInput(pane, source!.sessionId, "echo previous");
   await vi.waitFor(() => expect(gate).toHaveBeenCalled());
   shell.workspace.newTab(HOME_TERMINAL);
   release(allowed);
   await vi.waitFor(() =>
-    expect(shell.automaticInput.getSnapshot()).toEqual(
+    expect(shell.terminalInput.automaticInput.getSnapshot()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ action: "Put on input line", outcome: "skipped" }),
       ]),
@@ -192,7 +196,7 @@ it("switches a palette snippet from the captured host to the explicitly selected
   };
   const writeSecond = await open(second);
   const writeFirst = await open(first);
-  shell.chooseSnippet(shell.snippets!.getSnapshot().snippets[0]!.id);
+  shell.terminalTools.chooseSnippet(shell.snippets!.getSnapshot().snippets[0]!.id);
   await render(
     <HostToolsDialog
       shell={shell}
@@ -219,7 +223,7 @@ it("cancels a pending lookup before the send gate receives any command", async (
   shell.workspace.newTab(HOME_TERMINAL);
   const [controller] = await mount(shell);
   const write = vi.spyOn(controller!, "type");
-  const send = vi.spyOn(shell, "sendSnippet");
+  const send = vi.spyOn(shell.terminalTools, "sendSnippet");
   let finish!: (command: string) => void;
   const pending = new Promise<string>((resolve) => {
     finish = resolve;
@@ -236,7 +240,7 @@ it("cancels a pending lookup before the send gate receives any command", async (
   expect(send).not.toHaveBeenCalled();
   await panel.getByRole("button", { name: "Run on sessions" }).click();
   expect(write).not.toHaveBeenCalled();
-  expect(shell.automaticInput.getSnapshot()).toEqual([]);
+  expect(shell.terminalInput.automaticInput.getSnapshot()).toEqual([]);
 });
 it("keeps the submitted targets and values visible and fixed until lookup finishes or is cancelled", async () => {
   const client = fakeSnippets(() => []);
@@ -255,7 +259,7 @@ it("keeps the submitted targets and values visible and fixed until lookup finish
     finish = resolve;
   });
   const lookup = vi.spyOn(client, "command").mockReturnValueOnce(pending);
-  const send = vi.spyOn(shell, "sendSnippet");
+  const send = vi.spyOn(shell.terminalTools, "sendSnippet");
   const panel = await openSnippets(shell);
   await panel.getByRole("button", { name: "Run on sessions" }).click();
   const form = panel.getByRole("form");
@@ -296,7 +300,7 @@ it("broadcasts to two peers and names the third peer that now needs input", asyn
   );
   source!.terminal.input("y");
   await vi.waitFor(() => expect(writes.map((s) => s.mock.calls.length)).toEqual([2, 1, 2]));
-  expect(shell.automaticInput.getSnapshot()).toMatchObject([
+  expect(shell.terminalInput.automaticInput.getSnapshot()).toMatchObject([
     {
       session: denied,
       target: "Review agent",
@@ -348,7 +352,7 @@ it("reports each of three snippet targets and rechecks a single confirmation onc
   expect(first.ok).toBe(true);
   for (let i = 0; i < 2; i++) shell.workspace.split("row");
   await mount(shell);
-  const targets = shell.snippetTargets();
+  const targets = shell.terminalTools.snippetTargets();
   expect(targets).toHaveLength(3);
   const before = shell.workspace.getSnapshot();
   const panel = await openSnippets(shell);
@@ -360,7 +364,7 @@ it("reports each of three snippet targets and rechecks a single confirmation onc
   }
   await panel.getByRole("form").getByRole("button", { name: "Run on sessions" }).click();
   const results = panel.getByRole("region", { name: "Snippet results" });
-  await vi.waitFor(() => expect(shell.automaticInput.getSnapshot()).toHaveLength(3));
+  await vi.waitFor(() => expect(shell.terminalInput.automaticInput.getSnapshot()).toHaveLength(3));
   for (const target of targets) {
     const status = target.session === denied ? "skipped Waiting for an answer" : "sent";
     expect(results.element().textContent).toContain(
@@ -368,13 +372,13 @@ it("reports each of three snippet targets and rechecks a single confirmation onc
     );
   }
   expect(shell.workspace.getSnapshot().tabs.map((t) => t.id)).toEqual(before.tabs.map((t) => t.id));
-  await vi.waitFor(() => expect(shell.automaticInput.getSnapshot()).toHaveLength(3));
-  const reports = shell.automaticInput.getSnapshot();
+  await vi.waitFor(() => expect(shell.terminalInput.automaticInput.getSnapshot()).toHaveLength(3));
+  const reports = shell.terminalInput.automaticInput.getSnapshot();
   expect(reports.filter((r) => r.outcome === "sent")).toHaveLength(2);
   const report = reports.find((r) => r.outcome === "skipped")!;
   expect(report).toMatchObject({ session: denied, action: "Snippet", count: 1, confirmable: true });
-  expect(await shell.automaticInput.confirm(report.id)).toBe(true);
-  expect(await shell.automaticInput.confirm(report.id)).toBe(false);
+  expect(await shell.terminalInput.automaticInput.confirm(report.id)).toBe(true);
+  expect(await shell.terminalInput.automaticInput.confirm(report.id)).toBe(false);
   expect(calls).toEqual([denied]);
 });
 it("reports the current prompt when native admission refuses a snippet or its confirmation", async () => {
@@ -413,22 +417,22 @@ it("reports the current prompt when native admission refuses a snippet or its co
   shell.workspace.newTab(HOME_TERMINAL);
   await mount(shell);
   await shell.snippets!.save({ id: null, name: "status", folder: null, body: "pwd" });
-  await shell.sendSnippet(
-    shell.snippetTargets()[0]!,
+  await shell.terminalTools.sendSnippet(
+    shell.terminalTools.snippetTargets()[0]!,
     await shell.snippets!.client.command("snippet-1", {}),
     false,
     async () => true,
     () => {},
     () => true,
   );
-  const [waiting] = shell.automaticInput.getSnapshot();
+  const [waiting] = shell.terminalInput.automaticInput.getSnapshot();
   expect(waiting).toMatchObject({ reason: "Waiting for an answer", confirmable: true });
-  expect(await shell.automaticInput.confirm(waiting!.id)).toBe(false);
+  expect(await shell.terminalInput.automaticInput.confirm(waiting!.id)).toBe(false);
   expect(chunks).toEqual([]);
-  const [changed] = shell.automaticInput.getSnapshot();
+  const [changed] = shell.terminalInput.automaticInput.getSnapshot();
   expect(changed).toMatchObject({ reason: "Status changed", confirmable: true });
-  expect(await shell.automaticInput.confirm(changed!.id)).toBe(true);
-  expect(await shell.automaticInput.confirm(changed!.id)).toBe(false);
+  expect(await shell.terminalInput.automaticInput.confirm(changed!.id)).toBe(true);
+  expect(await shell.terminalInput.automaticInput.confirm(changed!.id)).toBe(false);
   expect(admissions).toEqual([undefined, "first", "second"]);
   expect(chunks).toEqual(["pwd\r"]);
 });
@@ -483,7 +487,7 @@ it.each(["ssh", "telnet", "mosh"] as const)(
       await mount(shell);
     }
     publish(primary.id, connectedLink());
-    const send = vi.spyOn(shell, "sendSnippet");
+    const send = vi.spyOn(shell.terminalTools, "sendSnippet");
     const panel = await openSnippets(shell, primary);
     await panel.getByRole("button", { name: "Run on sessions" }).click();
     expect(panel.getByRole("group", { name: /Secondary/ }).all()).toHaveLength(0);
@@ -619,16 +623,18 @@ it("a clean production run asks for its host name, and declining writes no bytes
   if (typeof spec === "string") throw Error(spec);
   shell.workspace.newTab(HOME_TERMINAL, spec);
   await mount(shell);
-  const target = shell.snippetTargets()[0]!;
-  const denied = vi.fn<Parameters<AppShell["sendSnippet"]>[4]>();
-  const confirm = vi.fn<Parameters<AppShell["sendSnippet"]>[3]>(async () => false);
-  await shell.sendSnippet(target, "pwd\r", false, confirm, denied, () => true);
+  const target = shell.terminalTools.snippetTargets()[0]!;
+  const denied = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[4]>();
+  const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(
+    async () => false,
+  );
+  await shell.terminalTools.sendSnippet(target, "pwd\r", false, confirm, denied, () => true);
   expect(confirm).toHaveBeenCalledWith(
     expect.objectContaining({ typed: true, host: "db-prod", text: "pwd\n" }),
   );
   expect(denied).toHaveBeenCalledWith(expect.objectContaining({ outcome: "declined" }));
   expect(chunks).toEqual([]);
-  await shell.sendSnippet(
+  await shell.terminalTools.sendSnippet(
     target,
     "pwd\r",
     false,
@@ -640,6 +646,7 @@ it("a clean production run asks for its host name, and declining writes no bytes
 });
 
 const osc633 = (mark: string) => "\x1b]633;" + mark + "\x07";
+const bytes = (text: string) => new TextEncoder().encode(text);
 
 it.each([false, true])(
   "uses only the replacement connection's prompt after retry (marked replacement: %s)",
@@ -655,7 +662,6 @@ it.each([false, true])(
     });
     const writes: string[] = [];
     let connection: Parameters<SessionClient["open"]>[2];
-    const bytes = (text: string) => new TextEncoder().encode(text);
     const prompt = osc633("A") + "$ " + osc633("B");
     let finishOpen!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -698,25 +704,31 @@ it.each([false, true])(
     expect(pane!.snippetPrompt).toBeUndefined();
     finishOpen();
     await vi.waitFor(() => expect(pane!.status.kind).toBe("running"));
-    const confirm = vi.fn<Parameters<AppShell["sendSnippet"]>[3]>(async () => true);
-    const report = vi.fn<Parameters<AppShell["sendSnippet"]>[4]>();
+    const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(
+      async () => true,
+    );
+    const report = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[4]>();
     const run = (text: string) =>
-      shell.sendSnippet(shell.snippetTargets()[0]!, text, false, confirm, report, () => true);
+      shell.terminalTools.sendSnippet(
+        shell.terminalTools.snippetTargets()[0]!,
+        text,
+        false,
+        confirm,
+        report,
+        () => true,
+      );
     await run("pwd\r");
     connection!.onOutput(bytes(osc633("C") + osc633("D;0") + "\r\nnext" + prompt));
     await vi.waitFor(() => expect(line()).toContain("next$"));
     await run("date\r");
-    if (marked) {
-      expect(confirm).toHaveBeenCalledTimes(2);
-      expect(confirm).toHaveBeenLastCalledWith(
-        expect.objectContaining({ host: "db-prod", typed: true, text: "date\n" }),
-      );
-      expect(writes).toEqual(["pwd\r", "date\r"]);
-    } else {
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "skipped" }));
-      expect(writes).toEqual(["pwd\r"]);
-    }
+    expect(confirm).toHaveBeenCalledTimes(marked ? 2 : 1);
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ host: "db-prod", typed: true, text: marked ? "date\n" : "pwd\n" }),
+    );
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: marked ? "sent" : "skipped" }),
+    );
+    expect(writes).toEqual(marked ? ["pwd\r", "date\r"] : ["pwd\r"]);
   },
 );
 
@@ -771,12 +783,14 @@ it.each([
     if (typeof spec === "string") throw Error(spec);
     shell.workspace.newTab(HOME_TERMINAL, spec);
     const [pane] = await mount(shell);
-    const target = shell.snippetTargets()[0]!;
+    const target = shell.terminalTools.snippetTargets()[0]!;
     const show = (text: string) => new Promise<void>((done) => pane!.terminal.write(text, done));
-    const confirm = vi.fn<Parameters<AppShell["sendSnippet"]>[3]>(async () => true);
-    const report = vi.fn<Parameters<AppShell["sendSnippet"]>[4]>();
+    const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(
+      async () => true,
+    );
+    const report = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[4]>();
     const run = (cmd: string) =>
-      shell.sendSnippet(target, cmd + "\r", false, confirm, report, () => true);
+      shell.terminalTools.sendSnippet(target, cmd + "\r", false, confirm, report, () => true);
     const refused = async () => {
       await run("hostname");
       expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "skipped" }));
@@ -791,6 +805,7 @@ it.each([
       await refused();
       await show(primary);
       await refused();
+      // oxlint-disable-next-line vitest/no-conditional-expect -- the unmarked origin exits here
       expect(confirm).toHaveBeenCalledTimes(1);
       return;
     }
@@ -872,10 +887,10 @@ it("pastes printable text with no Enter and rejects multiline or control bytes a
   );
   shell.workspace.newTab(HOME_TERMINAL);
   await mount(shell);
-  const target = shell.snippetTargets()[0]!;
+  const target = shell.terminalTools.snippetTargets()[0]!;
   for (const text of ["echo one\recho two", "one\ntwo", "echo\tinput", "\u001b", "pwd"]) {
     // oxlint-disable-next-line no-await-in-loop -- inspect the same session after successive paste attempts
-    await shell.sendSnippet(
+    await shell.terminalTools.sendSnippet(
       target,
       text,
       true,
@@ -914,7 +929,7 @@ it("counts trigger refusals without typing into an agent that needs input", asyn
     // oxlint-disable-next-line no-await-in-loop -- each prompt must settle before another line arrives
     await vi.waitFor(
       () =>
-        expect(shell.automaticInput.getSnapshot()).toMatchObject([
+        expect(shell.terminalInput.automaticInput.getSnapshot()).toMatchObject([
           { action: "Trigger", reason: "Waiting for an answer", count, confirmable: false },
         ]),
       { timeout: 3500 },
@@ -1018,7 +1033,7 @@ it.each([false, true])(
       disable: async () => {},
     });
     await shell.hosts.load();
-    shell.connect(spec);
+    shell.tabs.connect(spec);
     const [pane] = await mount(shell);
     const first = pane!.sessionId;
     await vi.waitFor(() => expect(gate).toHaveBeenCalledOnce());
@@ -1033,7 +1048,7 @@ it.each([false, true])(
     expect(reconnect).toHaveBeenCalledOnce();
     release(allowed);
     await vi.waitFor(() =>
-      expect(shell.automaticInput.getSnapshot()).toMatchObject(
+      expect(shell.terminalInput.automaticInput.getSnapshot()).toMatchObject(
         pending ? [{ session: first, action: "Startup snippet", outcome: "skipped" }] : [],
       ),
     );

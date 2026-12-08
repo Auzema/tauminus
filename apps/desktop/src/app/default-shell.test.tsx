@@ -8,7 +8,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeInventory, fakePreflight } from "@/ipc/fake-preflight.ts";
@@ -16,7 +16,7 @@ import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 
-const apps: AppShell[] = [];
+const apps: Workbench[] = [];
 beforeEach(() => fakeInventory.reset());
 afterEach(() => {
   for (const app of apps.splice(0)) app.dispose();
@@ -31,7 +31,7 @@ async function start() {
     hosts: () => [],
     windowsHosts: [],
   });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessionsOver(projects),
     projects,
     hosts,
@@ -59,7 +59,7 @@ describe("default shell", () => {
     const app = await start();
     await fakePreflight().run(null);
 
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     await vi.waitFor(() => expect(fakeInventory.launches).toHaveLength(1));
     expect(fakeInventory.launches[0]).toEqual({ host: null, shell: "/bin/bash" });
 
@@ -71,8 +71,11 @@ describe("default shell", () => {
     );
 
     // The launcher lists the new default first, and the next terminal starts it.
-    expect((await app.localShells())[0]).toMatchObject({ path: "/usr/bin/fish", default: true });
-    expect((await app.newLocalTerminal()).ok).toBe(true);
+    expect((await app.hostActions.localShells())[0]).toMatchObject({
+      path: "/usr/bin/fish",
+      default: true,
+    });
+    expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     await vi.waitFor(() => expect(fakeInventory.launches).toHaveLength(2));
     expect(fakeInventory.launches[1]).toEqual({ host: null, shell: "/usr/bin/fish" });
     // The first terminal started bash and is not restarted or changed.

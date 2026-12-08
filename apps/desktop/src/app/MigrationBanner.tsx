@@ -25,7 +25,7 @@ export function MigrationBanner({ store }: { store: MigrationNoticeStore }) {
         onClick={() => void store.dismiss()}
         aria-label="Dismiss"
         title="Dismiss"
-        className="icon-btn size-6 pointer-coarse:size-10"
+        className="tm-icon-btn size-6 pointer-coarse:size-10"
       >
         <Icon name="x" className="size-3.5" />
       </button>

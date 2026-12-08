@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ForwardSpec, ForwardState } from "@/ipc/index.ts";
+import type { Tab } from "@/features/workspace/workspace.ts";
 
 import { opensToNetwork } from "./rules.ts";
 
@@ -46,6 +47,19 @@ export function deviceAddress(bind: string, port: number) {
       ? "::1"
       : bind;
   return "http://" + endpoint(ip, port);
+}
+
+/** Tabs sharing the same host, project and saved rule use this tunnel. */
+export function previewTabIds(tabs: readonly Tab[], host: string, rule: ForwardSpec) {
+  return tabs
+    .filter(
+      (tab) =>
+        tab.kind === "preview" &&
+        tab.host === host &&
+        tab.project === rule.project &&
+        tab.previewRule === rule.id,
+    )
+    .map((tab) => tab.id);
 }
 
 export function pendingChanges(rule: ForwardSpec, state?: ForwardState): boolean {

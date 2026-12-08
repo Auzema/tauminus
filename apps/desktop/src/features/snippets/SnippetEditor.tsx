@@ -4,8 +4,8 @@
 import { useId, useState, type FormEvent } from "react";
 import type { SnippetView, SnippetInput } from "@/ipc/index.ts";
 
-const BUTTON = "btn btn-ghost btn-xs";
-const FIELD = "field";
+const BUTTON = "tm-btn tm-btn-ghost tm-btn-sm";
+const FIELD = "tm-input";
 
 export function SnippetEditor({
   snippet,

@@ -21,12 +21,12 @@ export function AutoInputReport({ store }: { store: AutomaticInput }) {
             {report.reason && " \u00b7 " + report.reason}
           </output>
           {report.confirmable && (
-            <button className="btn" onClick={() => void store.confirm(report.id)}>
+            <button className="tm-btn" onClick={() => void store.confirm(report.id)}>
               Confirm and send
             </button>
           )}
           <button
-            className="btn"
+            className="tm-btn"
             aria-label={`Dismiss report for ${report.target}`}
             onClick={() => store.dismiss(report.id)}
           >

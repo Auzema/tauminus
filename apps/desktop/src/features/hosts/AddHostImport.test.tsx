@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeLayout } from "@/ipc/fake-layout.ts";
@@ -20,13 +20,13 @@ import type { HostInput, HostView, HostsClient, SessionSpec } from "@/ipc/index.
 import { AddHostDialog } from "./AddHostDialog.tsx";
 import type { AddHostMode } from "./add-host.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
 interface Setup {
-  app: AppShell;
+  app: Workbench;
   /** Each host_test call's host: a try connects. */
   tried: HostInput[];
   /** Each session opened. */
@@ -60,7 +60,7 @@ async function setup(
     opened.push(spec);
     return openSession(spec, size, events);
   };
-  const app = new AppShell({
+  const app = new Workbench({
     sessions,
     projects,
     hosts: options.wrap ? options.wrap(counted) : counted,

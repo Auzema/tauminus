@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { FakeGuard, NOEXEC_REASON, WINDOWS_REASON } from "@/ipc/fake-guard.ts";
 import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
@@ -16,7 +16,7 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 
 import { guardEntries, Launcher } from "./Launcher.tsx";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -49,7 +49,7 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
         : { state: "unavailable", reason: "No verified tool-call hook." },
   }));
   await hosts.saveHost({ label: "web", address: "web.lan", tags });
-  const shell = new AppShell({
+  const shell = new Workbench({
     settings,
     agents: () => Promise.resolve(agents),
     sessions: fakeSessions,
@@ -70,7 +70,7 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
   // The host's agents are found, so only the guard can make them unavailable.
   await preflight.run(hostId);
   await prepare(guard, hostId);
-  vi.spyOn(shell, "launchPlace").mockReturnValue({
+  vi.spyOn(shell.tabs, "launchPlace").mockReturnValue({
     host: "web",
     hostId,
     path: "/work",
@@ -109,7 +109,7 @@ it("offers Install helper beside agents the missing helper makes unavailable, an
   expect(view.getByRole("menuitem", { name: "Update helper" }).elements()).toHaveLength(0);
   await view.getByRole("menuitem", { name: "Install helper" }).click();
   expect(shell.getState().guardHelper).toBe(hostId);
-  shell.closeGuardHelper();
+  shell.hostActions.closeGuardHelper();
   expect(shell.getState().guardHelper).toBeUndefined();
 });
 

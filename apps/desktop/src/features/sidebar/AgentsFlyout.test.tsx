@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
@@ -33,7 +33,7 @@ import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
 import { Rail } from "./Rail.tsx";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 beforeEach(() => fakeRuntimeControls.reset());
 afterEach(async () => {
   // An attach the fake host is still answering would log into the next test.
@@ -85,7 +85,7 @@ async function setup(options: SetupOptions = {}) {
   if (withProject) await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
   const agents = options.agents ?? new FakeAgents();
   const inventory = options.inventory ?? new FakeSessionInventory();
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     runtime: fakeRuntimeClient,
     projects,
@@ -101,14 +101,14 @@ async function setup(options: SetupOptions = {}) {
   });
   shells.push(app);
   await app.hosts.load();
-  await app.restoreWorkspace(fakeWorkspace());
+  await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
   await Promise.all([app.projects.load(), app.tree.load()]);
   const host = app.hosts.getSnapshot().view.hosts[0];
   if (!host) throw new Error("the fake saved a host");
   return { app, agents, inventory, host };
 }
 
-async function show(app: AppShell) {
+async function show(app: Workbench) {
   return render(
     <div style={{ width: 60, height: 640, display: "flex" }}>
       <Rail shell={app} />
@@ -250,7 +250,7 @@ describe("opening a row from the Agents flyout", () => {
     const { app, agents, key } = await hostRow();
     agents.report(key, { activity: "working" });
     await show(app);
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await userEvent.click(agentsButton().element());
     const fly = flyout();
     await expect.element(fly).toBeVisible();
@@ -284,14 +284,14 @@ describe("opening a row from the Agents flyout", () => {
     agents.report(key, { activity: "working" });
     // The whole window with the sidebar as a rail: the panes draw, so the
     // session attaches and shows both windows.
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     await render(
       <div style={{ width: 1200, height: 700 }}>
         <Root shell={app} />
       </div>,
     );
     await app.inventory?.scan(host.id);
-    app.attachRuntimeSession(host.id, key, 1_700_000_900);
+    app.tabs.attachRuntimeSession(host.id, key, 1_700_000_900);
     const panes = () => {
       const tab = app.workspace.activeTab;
       return tab ? paneIds(tab.root) : [];
@@ -375,7 +375,7 @@ describe("opening a row from the Agents flyout", () => {
       { activity: "working", stale: false },
     );
     await show(app);
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await userEvent.click(agentsButton().element());
     const fly = flyout();
     await expect.element(fly).toBeVisible();

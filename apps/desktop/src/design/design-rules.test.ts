@@ -4,7 +4,7 @@
 // Two rules of docs/design.md that a stylesheet can break without any test
 // noticing: colors are written only in tokens.css, and no font is fetched.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "vitest";
@@ -243,5 +243,42 @@ test("every reference role has a Tailwind color", () => {
   ] as const;
   for (const [utility, token] of roles) {
     expect(styles).toContain(`--color-${utility}: var(--${token});`);
+  }
+});
+
+test("Tailwind shadows use design tokens and theme entries cannot refer to themselves", () => {
+  const css = bare(readFileSync(join(src, "app", "styles.css"), "utf8"));
+  const theme = Array.from(css.matchAll(/@theme\b[^{]*\{([^}]*)\}/gu), (m) => m[1]).join("\n");
+  expect(theme).toContain("--shadow-lg: var(--tm-shadow-lg);");
+  for (const [, value] of theme.matchAll(/--shadow-[\w-]+:\s*([^;]+);/gu)) {
+    expect(value).toMatch(/^var\(--tm-[\w-]+\)$/u);
+  }
+  expect(theme).not.toMatch(/(--[\w-]+)\s*:[^;]*var\(\s*\1\s*[,)]/u);
+});
+
+test("the desktop uses feature controllers and current component classes", () => {
+  const retired = ["shell.ts", "LegacyDialogs.tsx", "legacy-bridge.ts"];
+  expect(retired.filter((file) => existsSync(join(src, "app", file)))).toEqual([]);
+  const oldImport =
+    /(?:from\s*|import\s*(?:\(\s*)?)["\x27][^"\x27]*(?:LegacyDialogs|legacy-bridge|app\/shell)(?:\.[tj]sx?)?["\x27]/u;
+  const oldClass = /(?:^|\s)(?:btn|modal|panel|chip)(?:\s|$)/u;
+  const modules = files(src, /\.tsx?$/u).filter((file) => !/\.test\.tsx?$/u.test(file));
+  const offenders = modules.filter((file) => {
+    const text = readFileSync(file, "utf8");
+    if (oldImport.test(text)) return true;
+    if (!file.endsWith(".tsx")) return false;
+    const classes = text.matchAll(
+      /(?:className=\s*(?:\{\s*(?:cx\(\s*)?)?|const\s+(\w+)\s*=\s*)["\x27\x60]([^"\x27\x60]*)["\x27\x60]/gu,
+    );
+    return Array.from(classes).some(
+      ([, binding, value]) =>
+        oldClass.test(value ?? "") &&
+        (!binding || new RegExp(`className=\\{[^}]*\\b${binding}\\b`, "u").test(text)),
+    );
+  });
+  expect(offenders).toEqual([]);
+  for (const file of ["app/styles.css", "design/primitives.css"]) {
+    const css = bare(readFileSync(join(src, file), "utf8"));
+    expect(css).not.toMatch(/\.(?:btn|modal|panel|chip)(?![\w-])[^{}]*\{/u);
   }
 });

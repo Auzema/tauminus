@@ -121,7 +121,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                 <label>
                   Project
                   <select
-                    className="field"
+                    className="tm-input"
                     value={project}
                     onChange={(e) => setProject(e.target.value)}
                   >
@@ -136,7 +136,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                 <label>
                   Session
                   <select
-                    className="field"
+                    className="tm-input"
                     value={session}
                     onChange={(e) => setSession(e.target.value)}
                   >
@@ -150,7 +150,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                   Recorded on
                   <input
                     type="date"
-                    className="field"
+                    className="tm-input"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
                   />
@@ -181,7 +181,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                     </div>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="tm-btn tm-btn-ghost tm-btn-sm"
                       aria-label={`Play ${r.title}`}
                       aria-pressed={playing?.id === r.id}
                       onClick={() => {
@@ -193,7 +193,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                     </button>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="tm-btn tm-btn-ghost tm-btn-sm"
                       disabled={busy}
                       aria-label={`Export ${r.title}`}
                       onClick={() => void download(r)}
@@ -202,7 +202,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                     </button>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="tm-btn tm-btn-ghost tm-btn-sm"
                       disabled={busy}
                       aria-label={`Delete ${r.title}`}
                       onClick={() => setDeleting(r)}
@@ -218,7 +218,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                   <button
                     type="button"
                     disabled={busy}
-                    className="btn"
+                    className="tm-btn"
                     onClick={() => setDeleting(undefined)}
                   >
                     Cancel
@@ -226,7 +226,7 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                   <button
                     type="button"
                     disabled={busy}
-                    className="btn"
+                    className="tm-btn"
                     onClick={() =>
                       void (async () => {
                         setBusy(true);

@@ -39,7 +39,7 @@ import { Pill } from "@/design/Pill.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { TAB_ACTIVITY_LABEL, useTabActivity } from "./tab-activity.ts";
 import { type Activity } from "@/features/terminal/activity.ts";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 
 import { Launcher } from "./Launcher.tsx";
 import { paneAgent, tabAgentStatus } from "./AgentTabStatus.tsx";
@@ -109,7 +109,7 @@ function named(id: string, label: string) {
 }
 
 interface TabStripProps {
-  shell: AppShell;
+  shell: Workbench;
 }
 
 const noSubscribe = () => () => {};
@@ -234,7 +234,7 @@ export function TabStrip({ shell }: TabStripProps) {
             : {})}
           aria-haspopup="menu"
           aria-expanded={tabLauncher?.fromStrip ?? false}
-          onClick={(event) => shell.openTabLauncher(event.currentTarget)}
+          onClick={(event) => shell.tabs.openTabLauncher(event.currentTarget)}
         />
         {tabLauncher ? <Launcher shell={shell} launcher={tabLauncher} /> : null}
         <IconButton
@@ -251,7 +251,7 @@ export function TabStrip({ shell }: TabStripProps) {
 }
 
 interface TabItemProps {
-  shell: AppShell;
+  shell: Workbench;
   tab: Tab;
   name: string;
   selected: boolean;
@@ -336,7 +336,7 @@ function TabItem({
     },
     [workspace, tab.root],
   );
-  const placeHost = shell.tabPlace(tab).host;
+  const placeHost = shell.tabs.tabPlace(tab).host;
   const originNow = () =>
     tabOriginOf(
       paneIds(tab.root).map((id) => workspace.terminal(id)?.spec),
@@ -412,7 +412,7 @@ function TabItem({
       className={cx(
         "group relative flex h-full max-w-[220px] min-w-0 shrink-0 items-center rounded-t-lg transition-colors",
         selected
-          ? "bg-terminal text-foreground shadow-[inset_0_1px_0_var(--line-strong),inset_1px_0_0_var(--line),inset_-1px_0_0_var(--line)]"
+          ? "bg-terminal text-foreground shadow-[inset_0_1px_0_var(--tm-line-strong),inset_1px_0_0_var(--tm-line),inset_-1px_0_0_var(--tm-line)]"
           : "text-muted hover:bg-hover hover:text-foreground",
       )}
       onDragStart={(event) => {
@@ -476,7 +476,7 @@ function TabItem({
           onAuxClick={(event) => {
             if (event.button === 1) {
               event.preventDefault();
-              shell.requestCloseTab(tab.id);
+              shell.tabs.requestCloseTab(tab.id);
             }
           }}
           onKeyDown={(event) => {
@@ -557,7 +557,7 @@ function TabItem({
           label={`Close ${name}`}
           icon={<Close />}
           {...(closeChord ? { kbd: closeChord } : {})}
-          onClick={() => shell.requestCloseTab(tab.id)}
+          onClick={() => shell.tabs.requestCloseTab(tab.id)}
         />
       </span>
       {menu.at && (

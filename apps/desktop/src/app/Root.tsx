@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { HeldCallNotice } from "@/features/agents/HeldCallNotice.tsx";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
 import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
@@ -57,14 +66,18 @@ import { useKeymap } from "./use-keymap.ts";
 import { Frame, useFrame } from "./Frame.tsx";
 import { statusHostOf } from "./frame.ts";
 import { Icon } from "./icons.tsx";
-import { LegacyDialogs } from "./LegacyDialogs.tsx";
-import { type AppShell, paneProjectPath, sessionHost } from "./shell.ts";
+import { type Workbench } from "@/app/workbench.ts";
+import { paneProjectPath, sessionHost } from "@/features/workspace/session-place.ts";
 import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
 import { ConnectionCounts } from "@/features/hosts/ConnectionCounts.tsx";
 
+const SerialPortDialog = lazy(async () => ({
+  default: (await import("@/features/serial/SerialPortDialog.tsx")).SerialPortDialog,
+}));
+
 /**
  * The window's content: the frame, its sidebar, the tab bar and panes in the
- * work area, the palette and the old dialogs. The shell and every terminal
+ * work area, the palette and the feature dialogs. The shell and every terminal
  * live outside React, so mounting this twice, as StrictMode does, opens and
  * closes no session.
  */
@@ -73,11 +86,15 @@ export function Root({
   inspector,
   editor,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   inspector?: InspectorStore;
   editor?: EditorStore;
 }) {
   const { workspace } = shell;
+  const serialOpen = useSyncExternalStore(
+    shell.serialPicker.subscribe,
+    shell.serialPicker.getSnapshot,
+  );
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
   const focusedController = active ? workspace.terminal(active.focused) : undefined;
@@ -130,7 +147,9 @@ export function Root({
   // The project the Inspector shows, and whose open file covers the work area.
   const project =
     picked ??
-    projects.projects.find((p) => p.id === (active ? shell.tabPlace(active).project : undefined));
+    projects.projects.find(
+      (p) => p.id === (active ? shell.tabs.tabPlace(active).project : undefined),
+    );
   const editing = useSyncExternalStore(
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
@@ -167,9 +186,13 @@ export function Root({
   // Shortcuts that arrive while focus is outside a terminal, such as on the tab bar.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const modal = shell.getState().paletteOpen || shell.legacy.anyOpen();
       // A dialog, sheet, menu or listbox from the design primitives owns the keyboard.
-      if (!event.defaultPrevented && !modal && !layerOpen()) {
+      if (
+        !event.defaultPrevented &&
+        !shell.getState().paletteOpen &&
+        !shell.serialPicker.getSnapshot() &&
+        !layerOpen()
+      ) {
         shell.handleKey(event);
       }
     };
@@ -202,7 +225,7 @@ export function Root({
       : 0,
     transfers: quitTransfers,
   });
-  const watchRestartImpact = useCallback(() => shell.watchQuitImpact(), [shell]);
+  const watchRestartImpact = useCallback(() => shell.windowLifecycle.watchQuitImpact(), [shell]);
 
   const sshHosts = useMemo(
     () =>
@@ -309,13 +332,13 @@ export function Root({
           </>
         }
         sidebarLayout={sidebar}
-        onSidebarLayoutChange={(next) => shell.setSidebar(next)}
+        onSidebarLayoutChange={(next) => shell.windowLayout.setSidebar(next)}
         inspectorWidth={inspectorWidth}
-        onInspectorWidthChange={(width) => shell.setInspectorWidth(width)}
+        onInspectorWidthChange={(width) => shell.windowLayout.setInspectorWidth(width)}
         treeHeld={addingHost}
         navSheet={navSheet}
-        onNavSheetChange={(open) => shell.setNavSheet(open)}
-        onModeChange={(mode) => shell.setFrameMode(mode)}
+        onNavSheetChange={(open) => shell.windowLayout.setNavSheet(open)}
+        onModeChange={(mode) => shell.windowLayout.setFrameMode(mode)}
         menu={menu}
         onSearch={() => shell.commands.run("palette.open")}
         onDismiss={() => shell.focusActivePane()}
@@ -323,12 +346,12 @@ export function Root({
           capturesOpen ? (
             <CapturesPanel
               store={shell.captures}
-              onCopy={(text) => shell.copyText(text)}
-              onClose={() => shell.closeCaptures()}
+              onCopy={(text) => shell.terminalTools.copyText(text)}
+              onClose={() => shell.terminalTools.closeCaptures()}
             />
           ) : undefined
         }
-        onCloseInspectorOverlay={() => shell.closeCaptures()}
+        onCloseInspectorOverlay={() => shell.terminalTools.closeCaptures()}
         inspector={
           inspector ? (
             <Inspector
@@ -350,9 +373,9 @@ export function Root({
             minimizeBehavior={minimizeBehavior}
             closeBehavior={closeBehavior}
             maximized={windowMaximized}
-            onMinimize={() => shell.minimizeWindow()}
-            onToggleMaximize={() => shell.toggleWindowMaximize()}
-            onClose={() => shell.requestCloseWindow()}
+            onMinimize={() => shell.windowLifecycle.minimizeWindow()}
+            onToggleMaximize={() => shell.windowLifecycle.toggleWindowMaximize()}
+            onClose={() => shell.windowLifecycle.requestCloseWindow()}
           />
         }
         banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
@@ -381,7 +404,7 @@ export function Root({
           )}
           <TabStrip shell={shell} />
           <FirstLaunchHint shell={shell} />
-          <AutoInputReport store={shell.automaticInput} />
+          <AutoInputReport store={shell.terminalInput.automaticInput} />
           {project && <MissingSpaceBanner shell={shell} project={project} />}
           <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {/* Under an open file the sessions keep running, out of reach of focus. */}
@@ -472,18 +495,18 @@ export function Root({
                     <PaneTree
                       key={active.id}
                       workspace={workspace}
-                      broadcast={shell.broadcast}
+                      broadcast={shell.terminalInput.broadcast}
                       tab={active}
                       maximized={maximized === active.id}
-                      onRestore={() => shell.toggleMaximize(active.id)}
-                      onSpace={shell.setWorkArea}
+                      onRestore={() => shell.tabs.toggleMaximize(active.id)}
+                      onSpace={shell.tabs.setWorkArea}
                       projectOf={projectOf}
-                      onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
-                      onFixRuntime={(host) => shell.openHostSettings(host ?? null)}
+                      onUnlockVault={(retry) => shell.hostActions.unlockVaultThen(retry)}
+                      onFixRuntime={(host) => shell.hostActions.openHostSettings(host ?? null)}
                       {...(shell.sync
                         ? {
                             onReview: (retry: () => void, host: string | undefined) =>
-                              shell.reviewSyncThen(retry, host),
+                              shell.hostActions.reviewSyncThen(retry, host),
                           }
                         : {})}
                     />
@@ -498,8 +521,8 @@ export function Root({
                       : (hostSnapshot.view.hosts.find((h) => h.id === picked.host)?.label ??
                         "a deleted host")
                   }`}
-                  onOpen={() => void shell.newTerminalIn(picked)}
-                  onNewTab={() => void shell.newTabHere()}
+                  onOpen={() => void shell.tabs.newTerminalIn(picked)}
+                  onNewTab={() => void shell.tabs.newTabHere()}
                 />
               ) : pickedHost ? (
                 <ProjectEmpty
@@ -508,7 +531,7 @@ export function Root({
                     pickedHost.label ??
                     "Saved host"
                   }`}
-                  onOpen={() => void shell.newTabHere()}
+                  onOpen={() => void shell.tabs.newTabHere()}
                 />
               ) : (
                 <EmptyState shell={shell} chord={chord} />
@@ -535,7 +558,7 @@ export function Root({
           agents={shell.agents}
           installs={shell.installs}
           dependencies={shell.dependencies}
-          onOpenHostTools={(id) => shell.openHostTools(id, true)}
+          onOpenHostTools={(id) => shell.hostActions.openHostTools(id, true)}
           notify={(text) => shell.toast(text)}
           trayAvailable={lifecycleStatus.trayAvailable}
           updates={shell.updates}
@@ -551,8 +574,8 @@ export function Root({
       {quitDialogOpen && (
         <QuitDialog
           impact={shutdownImpact}
-          onKeepRunning={() => shell.closeQuitDialog()}
-          onConfirmQuit={() => shell.confirmQuit()}
+          onKeepRunning={() => shell.windowLifecycle.closeQuitDialog()}
+          onConfirmQuit={() => shell.windowLifecycle.confirmQuit()}
         />
       )}
       {hostTools && (
@@ -568,7 +591,7 @@ export function Root({
           initialVaultTab={hostTools.vaultTab}
           initialSnippet={hostTools.snippet}
           tunnelProject={hostTools.tunnelProject}
-          onClose={() => shell.closeHostTools()}
+          onClose={() => shell.hostActions.closeHostTools()}
         />
       )}
       <DeleteHostQuestion shell={shell} />
@@ -583,7 +606,7 @@ export function Root({
             hostLinks.get(guardHelper),
             vault.identities,
           )}
-          onClose={() => shell.closeGuardHelper()}
+          onClose={() => shell.hostActions.closeGuardHelper()}
         />
       )}
       {workspaceAction && (
@@ -596,13 +619,21 @@ export function Root({
           mode={{
             kind: "path",
             project: restorePath.project,
-            onPathConfirmed: () => shell.finishRestorePath(true),
+            onPathConfirmed: () => shell.savedWorkspaces.finishRestorePath(true),
           }}
-          onClose={() => shell.finishRestorePath()}
+          onClose={() => shell.savedWorkspaces.finishRestorePath()}
         />
       )}
       <Palette shell={shell} />
-      <LegacyDialogs shell={shell} />
+      {serialOpen && shell.serial && (
+        <Suspense fallback={null}>
+          <SerialPortDialog
+            client={shell.serial}
+            onOpen={(port) => shell.tabs.openSerial(port)}
+            onClose={() => shell.serialPicker.setOpen(false)}
+          />
+        </Suspense>
+      )}
       <TooltipLayer />
       <ShellToasts shell={shell} />
     </ToastProvider>
@@ -612,7 +643,7 @@ export function Root({
 const noSubscribe = (): (() => void) => () => {};
 
 /** The saved hosts, in the frame's sidebar slot. */
-function HostSidebar({ shell }: { shell: AppShell }) {
+function HostSidebar({ shell }: { shell: Workbench }) {
   const { dismiss } = useFrame();
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
   const reason = shell.commands.unavailableReason("app.settings");
@@ -678,14 +709,14 @@ function HostSidebar({ shell }: { shell: AppShell }) {
     <HostsPanel
       shell={shell}
       onConnect={(host: HostView) => {
-        shell.connectHost(host);
+        shell.tabs.connectHost(host);
         // A sheet covers the terminal, so connecting puts it away.
         dismiss();
       }}
       onDone={dismiss}
-      onOpenVault={() => shell.openVault()}
+      onOpenVault={() => shell.hostActions.openVault()}
       {...(shell.sync ? { onOpenSync: () => shell.settings.open({ group: "security" }) } : {})}
-      {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
+      {...(shell.files ? { onFiles: (host: HostView) => shell.hostActions.openFiles(host) } : {})}
       identities={vault.identities}
       footer={
         <>
@@ -694,7 +725,9 @@ function HostSidebar({ shell }: { shell: AppShell }) {
             label="Host tools"
             className="shrink-0"
             icon={<Layers />}
-            onClick={() => shell.openHostTools(shell.focusedHost()?.id ?? null)}
+            onClick={() =>
+              shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null)
+            }
           />
           <Button
             size="sm"
@@ -727,7 +760,7 @@ function HostSidebar({ shell }: { shell: AppShell }) {
 }
 
 /** An app menu entry for a registered command: it runs it, or shows why it cannot. */
-function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry {
+function appEntry(shell: Workbench, id: string, icon: React.ReactNode): MenuEntry {
   const command = shell.commands.get(id);
   if (!command) throw new Error(`command ${id} is not registered`);
   // Read when the menu opens: the menu is built per render, availability is not cached.
@@ -779,7 +812,7 @@ function EmptyState({
   shell,
   chord,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   chord: (action: "tab.new" | "hosts.add" | "palette.open") => string;
 }) {
   const rows = [
@@ -824,7 +857,11 @@ function EmptyState({
             >
               <Icon name={row.icon} className="size-4 text-muted group-hover:text-accent" />
               <span className="flex-1">{row.label}</span>
-              {row.hint && <kbd className="kbd">{row.hint}</kbd>}
+              {row.hint && (
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  {row.hint}
+                </kbd>
+              )}
             </button>
           ))}
         </div>
@@ -834,14 +871,14 @@ function EmptyState({
 }
 
 /** Shows the shell's workspace messages in the app-wide toast. */
-function ShellToasts({ shell }: { shell: AppShell }) {
+function ShellToasts({ shell }: { shell: Workbench }) {
   const toast = useToast();
   useEffect(() => shell.onToast((message) => toast(message)), [shell, toast]);
   return null;
 }
 
 /** Restore choices stay in the affected project's work area. */
-function MissingSpaceBanner({ shell, project }: { shell: AppShell; project: ProjectView }) {
+function MissingSpaceBanner({ shell, project }: { shell: Workbench; project: ProjectView }) {
   const subscribe = useCallback(
     (notify: () => void) => {
       const stops = [
@@ -855,7 +892,9 @@ function MissingSpaceBanner({ shell, project }: { shell: AppShell; project: Proj
     },
     [shell],
   );
-  const eligible = useSyncExternalStore(subscribe, () => shell.canCheckRestoredSpace(project));
+  const eligible = useSyncExternalStore(subscribe, () =>
+    shell.savedWorkspaces.canCheckRestoredSpace(project),
+  );
   const link = useSyncExternalStore(subscribe, () =>
     project.host ? shell.getState().hostLinks.get(project.host) : undefined,
   );
@@ -863,10 +902,13 @@ function MissingSpaceBanner({ shell, project }: { shell: AppShell; project: Proj
     project.host ? shell.inventory?.state(project.host) : undefined,
   );
   useEffect(() => {
-    if (eligible && !inventory?.scanning) shell.checkRestoredSpace(project);
+    if (eligible && !inventory?.scanning) shell.savedWorkspaces.checkRestoredSpace(project);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new connection or inventory invalidates the previous desktop observation.
   }, [shell, project, eligible, link, inventory?.view, inventory?.scanning]);
-  const count = useSyncExternalStore(subscribe, () => shell.missingSpaceSessions(project)?.length);
+  const count = useSyncExternalStore(
+    subscribe,
+    () => shell.savedWorkspaces.missingSpaceSessions(project)?.length,
+  );
   if (count === undefined || project.origin.kind !== "herdr") return null;
   return (
     <section
@@ -878,25 +920,29 @@ function MissingSpaceBanner({ shell, project }: { shell: AppShell; project: Proj
           Herdr space {project.origin.space} for {project.name} no longer exists.
         </strong>
       </p>
-      <Button size="sm" onClick={() => shell.freshTerminalForMissingSpace(project)}>
+      <Button size="sm" onClick={() => shell.savedWorkspaces.freshTerminalForMissingSpace(project)}>
         Open with fresh terminals
       </Button>
       {count > 0 && (
-        <Button size="sm" onClick={() => shell.reopenMissingSpaceTmux(project)}>
+        <Button size="sm" onClick={() => shell.savedWorkspaces.reopenMissingSpaceTmux(project)}>
           Reopen tmux tabs ({count})
         </Button>
       )}
       <Button
         size="sm"
-        disabled={!shell.canForgetRecent}
-        {...(!shell.canForgetRecent
+        disabled={!shell.savedWorkspaces.canForgetRecent}
+        {...(!shell.savedWorkspaces.canForgetRecent
           ? { reason: "Recent projects are unavailable in this window" }
           : {})}
-        onClick={() => void shell.forgetMissingSpace(project)}
+        onClick={() => void shell.savedWorkspaces.forgetMissingSpace(project)}
       >
         Remove from recent
       </Button>
-      <Button size="sm" variant="ghost" onClick={() => shell.dismissMissingSpace(project)}>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => shell.savedWorkspaces.dismissMissingSpace(project)}
+      >
         Dismiss
       </Button>
     </section>

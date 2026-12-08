@@ -4,7 +4,7 @@
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -17,7 +17,7 @@ function fixture() {
   const hosts = fakeHosts();
   const vault = fakeVault();
   const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts,
     vault,

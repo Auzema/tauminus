@@ -11,7 +11,7 @@ import {
   SessionCommandError,
 } from "@/ipc/index.ts";
 
-const FIELD = "field";
+const FIELD = "tm-input";
 
 /** Results asked for per search; the backend allows up to 500. */
 export const PAGE = 50;
@@ -178,7 +178,11 @@ export function HistoryPanel({
             </select>
           </label>
           {archive && clearState === "idle" && (
-            <button type="button" className="btn btn-xs" onClick={() => setClearState("confirm")}>
+            <button
+              type="button"
+              className="tm-btn tm-btn-sm"
+              onClick={() => setClearState("confirm")}
+            >
               Delete history for {archive.label}
             </button>
           )}
@@ -190,7 +194,7 @@ export function HistoryPanel({
               </p>
               <button
                 type="button"
-                className="btn btn-xs"
+                className="tm-btn tm-btn-sm"
                 disabled={clearState === "deleting"}
                 onClick={() => setClearState("idle")}
               >
@@ -198,7 +202,7 @@ export function HistoryPanel({
               </button>
               <button
                 type="button"
-                className="btn btn-xs"
+                className="tm-btn tm-btn-sm"
                 disabled={clearState === "deleting"}
                 onClick={() => void clearArchive()}
               >
@@ -321,7 +325,7 @@ function Body({
             The history is encrypted with the vault. Unlock it to search; commands are still
             recorded while it is locked.
           </p>
-          <button type="button" onClick={onUnlock} className="btn btn-primary">
+          <button type="button" onClick={onUnlock} className="tm-btn tm-btn-primary">
             Unlock the vault
           </button>
         </div>
@@ -388,10 +392,10 @@ function Hit({
         </p>
       )}
       <div className="mt-1 flex gap-2 text-xs">
-        <button type="button" onClick={() => onInsert(hit.command)} className="btn btn-xs">
+        <button type="button" onClick={() => onInsert(hit.command)} className="tm-btn tm-btn-sm">
           Put on input line
         </button>
-        <button type="button" onClick={() => onCopy(hit.command)} className="btn btn-xs">
+        <button type="button" onClick={() => onCopy(hit.command)} className="tm-btn tm-btn-sm">
           Copy
         </button>
         <button
@@ -407,7 +411,7 @@ function Hit({
               .then((text) => setOutput(text ?? ""))
               .catch((failure: unknown) => setError(messageOf(failure)));
           }}
-          className="btn btn-xs"
+          className="tm-btn tm-btn-sm"
         >
           {output === undefined ? "Show output" : "Hide output"}
         </button>

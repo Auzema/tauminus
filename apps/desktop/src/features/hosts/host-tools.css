@@ -15,7 +15,7 @@
   align-self: flex-start;
   min-width: 10rem;
 }
-.tm-host-tools-layout nav .btn {
+.tm-host-tools-layout nav .tm-btn {
   justify-content: flex-start;
 }
 .tm-host-tools-layout nav [aria-current="page"] {

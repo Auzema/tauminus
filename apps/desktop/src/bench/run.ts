@@ -26,7 +26,7 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { Spinner } from "@/design/Button.tsx";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 
@@ -284,7 +284,7 @@ export async function scenario(
   };
 }
 
-export async function runBenchmark(shell: AppShell): Promise<void> {
+export async function runBenchmark(shell: Workbench): Promise<void> {
   let reporter: TerminalController | undefined;
   try {
     await measure(shell, (pane) => {
@@ -343,15 +343,15 @@ function floodFinished(pane: TerminalController, marker: string): boolean {
 }
 
 async function measure(
-  shell: AppShell,
+  shell: Workbench,
   setReporter: (pane: TerminalController) => void,
 ): Promise<void> {
-  shell.closeStart(false);
-  shell.setSidebarForm("tree");
+  shell.savedWorkspaces.closeStart(false);
+  shell.windowLayout.setSidebarForm("tree");
   shell.agentSessions?.setCollapsed(false);
   const workspace = shell.workspace;
   if (!workspace.activeTab) {
-    const opened = await shell.newLocalTerminal();
+    const opened = await shell.tabs.newLocalTerminal();
     if (!opened.ok) throw new Error(opened.reason);
   }
   const first = (): TerminalController | undefined => {

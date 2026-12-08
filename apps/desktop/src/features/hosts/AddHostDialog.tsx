@@ -19,7 +19,7 @@ import {
   useState,
 } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -108,7 +108,7 @@ interface Asking {
 }
 
 export interface AddHostDialogProps {
-  shell: AppShell;
+  shell: Workbench;
   /** Vault identities; empty while the vault is locked. */
   identities: readonly IdentityView[];
   /**

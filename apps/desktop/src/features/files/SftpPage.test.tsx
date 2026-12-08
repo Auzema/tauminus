@@ -27,7 +27,7 @@ it("opens the configured local folder and requires confirmation before queuing a
   const view = await render(
     <SftpPage
       client={client}
-      shell={{ settings, unlockVaultThen: () => {} }}
+      shell={{ settings, hostActions: { unlockVaultThen: () => {} } }}
       hosts={[{ id: "db", label: "Database", protocol: "ssh" }]}
       target="db"
       links={new Map()}
@@ -61,7 +61,7 @@ it("shows the destination's original write error at that pane", async () => {
   vi.spyOn(client, "upload").mockRejectedValue(new Error("Permission denied by the destination"));
   const page = await render(
     <SftpPage
-      shell={{ unlockVaultThen: () => {} }}
+      shell={{ hostActions: { unlockVaultThen: () => {} } }}
       client={client}
       target="db"
       hosts={[]}
@@ -90,7 +90,7 @@ it("keeps navigation and a newer editor when a folder change finishes", async ()
   vi.spyOn(client, "change").mockReturnValue(pending.promise);
   const page = await render(
     <SftpPage
-      shell={{ unlockVaultThen: () => {} }}
+      shell={{ hostActions: { unlockVaultThen: () => {} } }}
       client={client}
       target="db"
       hosts={[]}
@@ -119,7 +119,7 @@ it("keeps the destination on navigation during enqueue and ignores an empty pick
   const pick = vi.spyOn(client, "pick").mockResolvedValue([]);
   const page = await render(
     <SftpPage
-      shell={{ unlockVaultThen: () => {} }}
+      shell={{ hostActions: { unlockVaultThen: () => {} } }}
       client={client}
       target="db"
       hosts={[]}
@@ -149,7 +149,7 @@ const hosts = [
   { id: "db", label: "db", protocol: "ssh" as const },
   { id: "idle", label: "Idle test host", protocol: "ssh" as const },
 ];
-const shell = { unlockVaultThen: () => {} };
+const shell = { hostActions: { unlockVaultThen: () => {} } };
 it("keeps completion and cancellation history until the mounted queue expands at zero retention", async () => {
   const warning = "The partial app.log file could not be removed.";
   const client = fakeFiles({ historyKeep: 0, tickMs: 25, leftoverOnCancel: warning });
@@ -1114,7 +1114,7 @@ it("refreshes the destination when open details read the completion before the p
     const page = await render(
       <SftpPage
         client={client}
-        shell={{ unlockVaultThen: () => {} }}
+        shell={{ hostActions: { unlockVaultThen: () => {} } }}
         hosts={[{ id: "db", label: "db", protocol: "ssh" }]}
         target="db"
         links={new Map()}

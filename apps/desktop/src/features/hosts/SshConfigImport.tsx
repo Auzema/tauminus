@@ -8,7 +8,7 @@
 
 import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Checkbox } from "@/design/Controls.tsx";
 import { Warning } from "@/design/icons.tsx";
@@ -56,7 +56,7 @@ export function useSshConfigImport({
   onClose,
   onImported,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   /** Cancel. */
   onClose: () => void;
   /** Leaves the dialog after an import that saved every chosen host. */

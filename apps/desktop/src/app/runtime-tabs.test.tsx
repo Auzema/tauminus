@@ -29,13 +29,13 @@ import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import type { SessionKeyView } from "@/ipc/index.ts";
 import "@/app/styles.css";
 
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
 /** Waits take patience on a loaded machine: an open is a timer and a round trip. */
 const PATIENT = { timeout: 5000 };
 const waitFor = (check: () => unknown, options = PATIENT) => vi.waitFor(check, options);
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 beforeEach(() => fakeRuntimeControls.reset());
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
@@ -50,7 +50,7 @@ async function setup(
 ) {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "work", address: "reconnect.test" });
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     runtime: fakeRuntimeClient,
     hosts,
@@ -99,7 +99,9 @@ describe("attaching a session by its key", () => {
   it("opens one tab, with a pane for each window of a two-window session", async () => {
     const { app, host } = await setup();
     const before = app.workspace.getSnapshot().tabs.length;
-    expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
+      true,
+    );
     await waitFor(() => expect(app.workspace.paneCount).toBe(before + 2));
     expect(app.workspace.getSnapshot().tabs).toHaveLength(before + 1);
     await waitFor(() => expect(app.workspace.getSnapshot().tabs.at(-1)!.root.kind).toBe("split"));
@@ -108,13 +110,13 @@ describe("attaching a session by its key", () => {
 
   it("selects the open tab of a key and sends nothing to the host", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
     await waitFor(() => expect(attaches()).toHaveLength(1));
     const first = app.workspace.activeTab!.id;
-    void app.newLocalTerminal();
+    void app.tabs.newLocalTerminal();
     expect(app.workspace.activeTab!.id).not.toBe(first);
     const commands = fakeRuntimeControls.commands().length;
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
     await settle();
     expect(app.workspace.activeTab!.id).toBe(first);
     expect(fakeRuntimeControls.commands()).toHaveLength(commands);
@@ -123,11 +125,11 @@ describe("attaching a session by its key", () => {
   it("keeps the owner of a key while a restored pane for it is refused, then selects the owner", async () => {
     const { app, host } = await setup();
     const key = keyOf(host.id, "$1");
-    app.attachRuntimeSession(host.id, key, witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, key, witness("$1"));
     await waitFor(() => expect(attaches()).toHaveLength(1));
     const owner = app.runtimeTabs.openTab(host.id, key)!;
     expect(owner).toBeDefined();
-    void app.newLocalTerminal();
+    void app.tabs.newLocalTerminal();
     const tabs = app.workspace.getSnapshot().tabs.length;
     // A restore opens a pane for the same key, as a saved workspace does.
     const extra = app.workspace.newTab(
@@ -155,9 +157,9 @@ describe("attaching a session by its key", () => {
   it("drops only the refused pane of a restored split, and the saved workspace keeps its siblings", async () => {
     const { app, host } = await setup();
     const store = fakeWorkspace();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const key = keyOf(host.id, "$1");
-    app.attachRuntimeSession(host.id, key, witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, key, witness("$1"));
     await waitFor(() => expect(attaches()).toHaveLength(1));
     const owner = app.runtimeTabs.openTab(host.id, key)!;
     const dup = {
@@ -286,7 +288,7 @@ describe("attaching a session by its key", () => {
           app.workspace.closeTab(tab!.id);
           open.delete(id);
         } else {
-          app.attachRuntimeSession(host.id, keyOf(host.id, id), witness(id));
+          app.tabs.attachRuntimeSession(host.id, keyOf(host.id, id), witness(id));
           if (!open.has(id)) expected += 1;
           open.add(id);
         }
@@ -313,7 +315,7 @@ describe("attaching a session by its key", () => {
 
   it("selects the tab that holds a key when the backend says it is open already", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
     await settle();
     const first = app.workspace.activeTab!.id;
     const tabs = app.workspace.getSnapshot().tabs.length;
@@ -337,7 +339,7 @@ describe("a session of many windows", () => {
     const host = (await hosts.saveHost({ label: "Work", address: "reconnect.test" })).hosts[0]!;
     const store = fakeWorkspace();
     const start = async () => {
-      const app = new AppShell({
+      const app = new Workbench({
         sessions: fakeSessions,
         runtime: fakeRuntimeClient,
         agentSessions: fakeAgents,
@@ -350,13 +352,13 @@ describe("a session of many windows", () => {
       });
       shells.push(app);
       await app.hosts.load();
-      await app.restoreWorkspace(store);
+      await app.savedWorkspaces.restoreWorkspace(store);
       const view = await render(<Root shell={app} />);
       return { app, view };
     };
     const { app, view } = await start();
     const key = { hostId: host.id, ...keyOf(host.id, "$2") };
-    app.attachRuntimeSession(host.id, key, witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, key, witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const focused = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
     const tabId = app.workspace.activeTab!.id;
@@ -407,7 +409,7 @@ describe("a session of many windows", () => {
 
   it("shows a pane for each window to four, then one pane under a window bar", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
     const tab = () => app.workspace.activeTab!;
     const panes = () => paneIds(tab().root).length;
     await waitFor(() => expect(panes()).toBe(2));
@@ -435,7 +437,7 @@ describe("a session of many windows", () => {
 
   it("keeps each window's output when the bar switches between them", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const focused = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
@@ -459,7 +461,7 @@ describe("a session of many windows", () => {
 describe("a session of six windows, after the bar switched windows", () => {
   it("follows windows added, renamed and closed on the host", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -515,7 +517,7 @@ function links() {
 async function attached() {
   const link = links();
   const { app, host } = await setup({ hostLinks: link.client });
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
   await waitFor(() =>
     expect(
       paneIds(app.workspace.activeTab!.root).map(
@@ -529,7 +531,7 @@ async function attached() {
 describe("names the host wrote", () => {
   it("are shown without control or bidi characters, cut, and at most 256 windows are kept", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -567,7 +569,7 @@ describe("names the host wrote", () => {
 async function attachedWith(count: number, options?: Parameters<typeof setup>[0]) {
   const { app, host } = await setup(options);
   fakeRuntimeControls.growSession(host.id, "$2", count);
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
   await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
   const tabId = app.workspace.activeTab!.id;
   const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -771,10 +773,10 @@ async function twoTabs() {
   const { app, host } = await setup();
   fakeRuntimeControls.growSession(host.id, "$2", 300);
   fakeRuntimeControls.growSession(host.id, "$0", 260, "z");
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
   await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
   const first = app.workspace.activeTab!.id;
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
   await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(2));
   const second = app.workspace.activeTab!.id;
   return { app, first, second, bars: () => app.runtimeTabs.getBars() };
@@ -795,7 +797,7 @@ const barButton = (window: number) =>
 describe("a window whose pane another client replaced", () => {
   it("is attached by the pane the host answers with, from the bar", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -861,7 +863,7 @@ describe("a window whose pane another client replaced", () => {
 
   it("that really closed is gone, and its entry leaves the bar", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const control = Number(
@@ -977,7 +979,7 @@ describe("a session whose SSH link was lost", () => {
     fakeRuntimeControls.loseLink(host.id);
     link.publish(down);
     await waitFor(() => expect(app.workspace.terminal(focused)?.getStatus().kind).toBe("cached"));
-    app.showSessionInfo(id);
+    app.tabs.showSessionInfo(id);
 
     const label = browserPage.getByRole("dialog").getByText("Attach state", { exact: true });
     await waitFor(() =>
@@ -992,7 +994,7 @@ describe("a session whose SSH link was lost", () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
     const key = keyOf(host.id, "$0");
-    app.attachRuntimeSession(host.id, key, witness("$0"));
+    app.tabs.attachRuntimeSession(host.id, key, witness("$0"));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     await waitFor(() => expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(2));
     await waitFor(() =>
@@ -1038,7 +1040,7 @@ describe("a session whose SSH link was lost", () => {
   it("shows the changed-instance error with New session when the server differs", async () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
     await waitFor(() =>
       expect(
         paneIds(app.workspace.activeTab!.root).map(
@@ -1073,7 +1075,7 @@ describe("a session whose SSH link was lost", () => {
   it("reattaches a session shown under a window bar after the bar switched windows", async () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -1098,7 +1100,7 @@ describe("a session whose SSH link was lost", () => {
   it("keeps the window the bar showed when the link returns", async () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -1125,7 +1127,7 @@ describe("a session whose SSH link was lost", () => {
   it("keeps the pane made for the window the bar showed locked until its own fresh screen", async () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -1262,7 +1264,7 @@ describe("a session whose SSH link was lost", () => {
       witness: 1_700_000_300,
       windows: [{ index: 0, name: "shell", panes: 2 }],
     });
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$7"), 1_700_000_300);
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$7"), 1_700_000_300);
     await waitFor(() => expect(attaches()).toHaveLength(1));
     await waitFor(() =>
       expect(app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind).toBe(
@@ -1289,7 +1291,7 @@ describe("a session whose SSH link was lost", () => {
 
 async function atTheLimit() {
   const { app, host } = await setup();
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
   await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
   const tabId = app.workspace.activeTab!.id;
   const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
@@ -1373,7 +1375,7 @@ describe("a session of six windows at the pane limit", () => {
     // 63 of 64 panes: one slot is free. Six windows shrink to four, which
     // cannot all fit, then to two, which can.
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -1404,7 +1406,7 @@ describe("a session of six windows at the pane limit", () => {
 
   it("lays out as the rule says for every room and every shrink of the windows", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -1493,7 +1495,7 @@ describe("a session whose control client ended while its tab was in the backgrou
 
   it("attaches the tab again by its key and witness when the person returns after the grace", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
     await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
@@ -1510,7 +1512,7 @@ describe("a session whose control client ended while its tab was in the backgrou
     // The person goes to another tab. The runtime tab is not shown, so a
     // pane made for it cannot open.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-    void app.newLocalTerminal();
+    void app.tabs.newLocalTerminal();
     expect(app.workspace.activeTab!.id).not.toBe(tabId);
     // The displayed window closes on the host: its replacement waits unopened.
     fakeRuntimeControls.remoteClose(control, 0);
@@ -1548,7 +1550,7 @@ const detaches = () => fakeRuntimeControls.commands().filter((c) => /^detach \d+
 
 async function attachedZero() {
   const { app, host } = await setup();
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
   await waitFor(() =>
     expect(
       paneIds(app.workspace.activeTab!.root).map(
@@ -1570,11 +1572,11 @@ describe("Detach from tmux, chosen by the person", () => {
     // No recovery ran: no attach, and the session is still on the host.
     expect(attaches()).toHaveLength(before);
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
-    expect(app.focusedDetached()).toBe(true);
+    expect(app.tabs.focusedDetached()).toBe(true);
     // The person attaches again, on purpose: the same key, a control of its own.
     app.commands.run("tmux.attachAgain");
     await waitFor(() => expect(attaches()).toHaveLength(before + 1));
-    await waitFor(() => expect(app.focusedDetached()).toBe(false));
+    await waitFor(() => expect(app.tabs.focusedDetached()).toBe(false));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
   });
@@ -1584,11 +1586,13 @@ describe("Detach from tmux, chosen by the person", () => {
     const tabs = app.workspace.getSnapshot().tabs.length;
     const before = attaches().length;
     app.commands.run("tmux.detach");
-    await waitFor(() => expect(app.focusedDetached()).toBe(true));
+    await waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
     // Attaching the key by name from the palette, not the tab's own button.
-    expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
+      true,
+    );
     await waitFor(() => expect(attaches()).toHaveLength(before + 1));
-    await waitFor(() => expect(app.focusedDetached()).toBe(false));
+    await waitFor(() => expect(app.tabs.focusedDetached()).toBe(false));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     await settle();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs);
@@ -1616,9 +1620,9 @@ describe("Detach from tmux, chosen by the person", () => {
       // attached by itself.
       // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
       await waitFor(() =>
-        expect(live ? app.runtimeTabs.focused()?.kind === "control" : app.focusedDetached()).toBe(
-          true,
-        ),
+        expect(
+          live ? app.runtimeTabs.focused()?.kind === "control" : app.tabs.focusedDetached(),
+        ).toBe(true),
       );
       // oxlint-disable-next-line no-await-in-loop -- a moment for anything extra
       await settle();
@@ -1706,7 +1710,7 @@ describe("Detach from tmux, chosen by the person", () => {
 
 async function twoWindows(link = links()) {
   const { app, host } = await setup({ hostLinks: link.client });
-  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
   await waitFor(() =>
     expect(
       paneIds(app.workspace.activeTab!.root).map(
@@ -1736,11 +1740,11 @@ describe("a detach the person asked for survives every way of reattaching", () =
     await settle();
     // The original pane did not open itself again, and nothing else attached.
     expect(attaches()).toHaveLength(before);
-    expect(app.focusedDetached()).toBe(true);
+    expect(app.tabs.focusedDetached()).toBe(true);
     // Only the explicit attach attaches.
     app.commands.run("tmux.attachAgain");
     await waitFor(() => expect(attaches()).toHaveLength(before + 1));
-    await waitFor(() => expect(app.focusedDetached()).toBe(false));
+    await waitFor(() => expect(app.tabs.focusedDetached()).toBe(false));
   });
 
   it.each([
@@ -1757,7 +1761,7 @@ describe("a detach the person asked for survives every way of reattaching", () =
         witness: 1_700_000_400,
         windows: [{ index: 0, name: "shell", panes: 1 }],
       });
-      app.attachRuntimeSession(
+      app.tabs.attachRuntimeSession(
         host.id,
         keyOf(host.id, id),
         id === "$7" ? 1_700_000_400 : witness(id),
@@ -1774,7 +1778,7 @@ describe("a detach the person asked for survives every way of reattaching", () =
       for (let cycle = 0; cycle < 4; cycle += 1) {
         app.commands.run("tmux.detach");
         // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
-        await waitFor(() => expect(app.focusedDetached()).toBe(true));
+        await waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
         app.commands.run("tmux.attachAgain");
         // oxlint-disable-next-line no-await-in-loop -- and the new client shows
         await waitFor(() => expect(kinds()).toEqual(Array(want).fill("running")));
@@ -1829,7 +1833,7 @@ describe("a detach the person asked for survives every way of reattaching", () =
       }
       await settle();
       await waitFor(() => expect(attaches()).toHaveLength(expected));
-      await waitFor(() => expect(app.focusedDetached()).toBe(false));
+      await waitFor(() => expect(app.tabs.focusedDetached()).toBe(false));
       await waitFor(() =>
         expect(
           paneIds(app.workspace.activeTab!.root).map(
@@ -1869,7 +1873,7 @@ describe("a detach the person asked for survives every way of reattaching", () =
         await settle();
         // oxlint-disable-next-line no-await-in-loop -- and anything extra has landed
         await waitFor(() => expect(attaches()).toHaveLength(expected));
-        expect(app.focusedDetached()).toBe(detached);
+        expect(app.tabs.focusedDetached()).toBe(detached);
       }
     }
   }, 600_000);
@@ -1892,7 +1896,7 @@ describe("the pane that draws a tmux pane of a session", () => {
     expect(paneIds(app.workspace.activeTab!.root)).toEqual(panes);
 
     // A tmux client on a PTY draws every window in its one pane.
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "pty" }));
     const [only] = paneIds(app.workspace.activeTab!.root);
     // Once the client says it attached on a PTY.
@@ -1910,7 +1914,7 @@ describe("the pane that draws a tmux pane of a session", () => {
 describe("closing a tab of a session", () => {
   it("tells a control client to detach and never ends the session", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     app.workspace.closeTab(app.workspace.activeTab!.id);
     await waitFor(() =>
@@ -1918,12 +1922,14 @@ describe("closing a tab of a session", () => {
     );
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
     // The key is free: the same session attaches again.
-    expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
+      true,
+    );
   });
 
   it("closes the session of a tmux client on a PTY with its terminal", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "pty" }));
     await settle();
     app.workspace.closeTab(app.workspace.activeTab!.id);
@@ -1936,7 +1942,7 @@ describe("closing a tab of a session", () => {
 describe("ending a runtime session via RuntimeTabs.end", () => {
   it("ends the session once for a multi-pane tab and never detaches or reattaches", async () => {
     const { app, host } = await setup();
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
     await waitFor(() => expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(2));
     const panes = paneIds(app.workspace.activeTab!.root);
     const [first, second] = await Promise.all([
@@ -1961,7 +1967,7 @@ describe("ending a runtime session via RuntimeTabs.end", () => {
     const { app, host } = await setup();
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
-    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     const pane = app.workspace.activeTab!.focused;
 
@@ -1987,7 +1993,7 @@ describe("ending a runtime session via RuntimeTabs.end", () => {
 describe("a new terminal", () => {
   it("opens a plain connection on a host whose default runtime is plain", async () => {
     const { app, host } = await setup();
-    app.connectHost(host);
+    app.tabs.connectHost(host);
     expect(app.workspace.focusedSpec()?.kind).toBe("host");
     await settle();
     expect(fakeRuntimeControls.commands()).toEqual([]);
@@ -1995,7 +2001,7 @@ describe("a new terminal", () => {
 
   it("creates a detached session and attaches it where the default runtime is tmux", async () => {
     const { app, host } = await setup({ defaultRuntime: () => "tmux" });
-    app.connectHost(host);
+    app.tabs.connectHost(host);
     expect(app.workspace.focusedSpec()?.kind).toBe("runtime-new");
     await waitFor(() =>
       expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("create"))).toHaveLength(1),
@@ -2010,9 +2016,9 @@ describe("a new terminal", () => {
   it("is kept by its key as soon as it is made, with no other change to the tabs", async () => {
     const { app, host } = await setup({ defaultRuntime: () => "tmux" });
     const store = fakeWorkspace();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await settle();
-    app.connectHost(host);
+    app.tabs.connectHost(host);
     const controller = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
     await waitFor(() => expect(controller().spec.kind).toBe("runtime"));
     const tabs = app.workspace.getSnapshot().tabs.length;
@@ -2033,7 +2039,7 @@ const creates = () => fakeRuntimeControls.commands().filter((c) => c.startsWith(
 
 async function creating() {
   const { app, host } = await setup({ defaultRuntime: () => "tmux" });
-  app.connectHost(host);
+  app.tabs.connectHost(host);
   const controller = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
   return { app, host, controller };
 }
@@ -2091,7 +2097,7 @@ describe("a create that fails after the host made the session", () => {
 });
 
 function noticeShell() {
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),
@@ -2196,7 +2202,7 @@ describe("a pane swap between resolving a window and attaching it", () => {
   });
 });
 
-const focusedScreen = (app: AppShell) =>
+const focusedScreen = (app: Workbench) =>
   screen(app.workspace.terminal(app.workspace.activeTab!.focused)!);
 const lookupsWaiting = (count: number) =>
   waitFor(() => expect(fakeRuntimeControls.waitingResolves()).toBe(count));
@@ -2561,7 +2567,7 @@ describe("split notices across control clients", () => {
     await waitFor(() => expect(notice()).toBeNull());
     app.commands.run("tmux.detach");
     await waitFor(detached);
-    await waitFor(() => expect(app.focusedDetached()).toBe(true));
+    await waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
     // Another client closes the added pane while the tab is detached.
     fakeRuntimeControls.collapseWindow(control, 0);
     app.commands.run("tmux.attachAgain");
@@ -2587,7 +2593,7 @@ describe("split notices across control clients", () => {
     await waitFor(() => expect(notice()).not.toBeNull());
     dismissNotice();
     app.commands.run("tmux.detach");
-    await waitFor(() => expect(app.focusedDetached()).toBe(true));
+    await waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
     // Still split on the host: the session attaches through tmux's own client,
     // which has nothing to dismiss, and the old dismissal is gone.
     app.commands.run("tmux.attachAgain");

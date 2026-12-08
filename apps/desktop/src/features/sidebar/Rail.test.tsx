@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { tooltipText } from "@/design/Tooltip.tsx";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -23,13 +23,13 @@ import { Rail } from "./Rail.tsx";
 /** Why the Agents button is off in a shell built without an Agents store. */
 const AGENTS_UNAVAILABLE = "Agent sessions are not available";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
 interface Setup {
-  app: AppShell;
+  app: Workbench;
   hosts: HostsClient;
   projects: FakeProjects;
   api: ProjectView;
@@ -56,7 +56,7 @@ async function setup(
   });
   const { added: api } = await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
   const sessions = fakeSessionsOver(projects);
-  const app = new AppShell({
+  const app = new Workbench({
     sessions,
     projects: options.list ? { ...projects, list: options.list } : projects,
     hosts,
@@ -70,12 +70,12 @@ async function setup(
   hostIds = () => app.hosts.getSnapshot().view.hosts.map((host) => host.id);
   shells.push(app);
   await app.hosts.load();
-  await app.restoreWorkspace(fakeWorkspace());
+  await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
   if (options.load !== false) await Promise.all([app.projects.load(), app.tree.load()]);
   return { app, hosts, projects, api, web: saved };
 }
 
-async function show(app: AppShell, style: CSSProperties = {}) {
+async function show(app: Workbench, style: CSSProperties = {}) {
   return render(
     <div style={{ width: 60, height: 640, display: "flex", ...style }}>
       <Rail shell={app} toggleChord="Ctrl+Shift+H" />
@@ -225,11 +225,11 @@ describe("Rail", () => {
 
   it("shows the picked tab and closes, as the tree does", async () => {
     const { app, api } = await setup();
-    const home = app.workspace.activeTab?.id;
-    app.newTerminalIn(api);
-    const apiTab = app.workspace.activeTab?.id;
+    const home = app.workspace.activeTab!.id;
+    app.tabs.newTerminalIn(api);
+    const apiTab = app.workspace.activeTab!.id;
     expect(apiTab).not.toBe(home);
-    app.showTab(home);
+    app.tabs.showTab(home);
     await show(app);
     await userEvent.click(hostButton("web"));
     await expect.element(flyout("web")).toBeVisible();
@@ -255,7 +255,7 @@ describe("Rail", () => {
 
   it("selects a picked project as the tree does, and keeps the keyboard on the rail", async () => {
     const { app, api } = await setup();
-    const select = vi.spyOn(app, "selectProject");
+    const select = vi.spyOn(app.tabs, "selectProject");
     await show(app);
     await userEvent.click(hostButton("web"));
     await expect.element(flyout("web")).toBeVisible();
@@ -271,7 +271,7 @@ describe("Rail", () => {
 
   it("pins the tree from the flyout", async () => {
     const { app } = await setup();
-    app.setSidebar({ form: "rail", width: 300 });
+    app.windowLayout.setSidebar({ form: "rail", width: 300 });
     await show(app);
     await userEvent.click(hostButton("web"));
     await userEvent.click(flyout("web").getByRole("button", { name: "Pin sidebar open" }));
@@ -311,7 +311,7 @@ describe("Rail", () => {
   it("keeps the flyout of a deleted host that still holds a tab, and says it was deleted", async () => {
     const { app, hosts, web } = await setup();
     const saved = app.hosts.getSnapshot().view.hosts.find((host) => host.id === web.id)!;
-    app.connectHost(saved);
+    app.tabs.connectHost(saved);
     await show(app);
     await userEvent.click(hostButton("web"));
     await expect.element(flyout("web")).toBeVisible();
@@ -356,7 +356,7 @@ describe("Rail", () => {
 
   it("runs Expand, Search, Settings and Add host, and lists Host tools in a menu", async () => {
     const { app } = await setup();
-    app.setSidebar({ form: "rail", width: 256 });
+    app.windowLayout.setSidebar({ form: "rail", width: 256 });
     // A window with a settings client, so Settings runs.
     vi.spyOn(app.settings, "available", "get").mockReturnValue(true);
     const run = vi.spyOn(app.commands, "run");
@@ -374,7 +374,7 @@ describe("Rail", () => {
     await userEvent.click(tools);
     await expect.element(tools).toHaveAttribute("aria-expanded", "true");
     expect(app.getState().hostTools).toBeDefined();
-    app.closeHostTools();
+    app.hostActions.closeHostTools();
     await expect.element(tools).toHaveAttribute("aria-expanded", "false");
   });
 

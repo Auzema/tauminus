@@ -4,7 +4,7 @@
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHistory } from "@/ipc/fake-history.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -22,7 +22,7 @@ it("explains retained incomplete recordings and requires confirmation to include
     .spyOn(recordings, "removeScope")
     .mockResolvedValueOnce({ deleted: 1, active: 0, unclassified: 1 })
     .mockResolvedValueOnce({ deleted: 1, active: 1, unclassified: 0 });
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     history: fakeHistory(),

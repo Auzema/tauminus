@@ -31,18 +31,6 @@ export class DialogsPage {
       has: this.page.getByRole("region", { name: "Keys & vaults", exact: true }),
     });
   }
-  get recordings(): Locator {
-    return this.named("Recordings");
-  }
-  get snippets(): Locator {
-    return this.named("Snippets");
-  }
-  get highlightSets(): Locator {
-    return this.named("Highlight sets");
-  }
-  get history(): Locator {
-    return this.named("Command history");
-  }
   /** The host key prompt's buttons. */
   get trustOnce(): Locator {
     return this.page.getByRole("button", { name: "Trust once" });

@@ -3,7 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { ForwardsStore } from "@/features/forwards/forwards-store.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
@@ -23,11 +23,15 @@ it("opens failed work and all running tunnels from their status bar buttons", as
   );
   await forwards.start("east", "api");
   await forwards.start("west", "api");
-  const openHostTools = vi.fn<AppShell["openHostTools"]>(),
-    openTransferQueue = vi.fn<AppShell["openTransferQueue"]>();
+  const openHostTools = vi.fn<Workbench["hostActions"]["openHostTools"]>(),
+    openTransferQueue = vi.fn<Workbench["hostActions"]["openTransferQueue"]>();
   const page = await render(
     <WorkStatus
-      shell={{ files, forwards, openHostTools, openTransferQueue, unlockVaultThen: () => {} }}
+      shell={{
+        files,
+        forwards,
+        hostActions: { openHostTools, openTransferQueue, unlockVaultThen: () => {} },
+      }}
     />,
   );
   await page.getByRole("button", { name: "1 failed transfer" }).click();
@@ -44,15 +48,13 @@ it("shows unreadable tunnel status until a newer read succeeds", async () => {
   await forwards.start("east", "api");
   const active = await client.status();
   const status = vi.spyOn(client, "status").mockResolvedValue(active);
-  const openHostTools = vi.fn<AppShell["openHostTools"]>();
+  const openHostTools = vi.fn<Workbench["hostActions"]["openHostTools"]>();
   const page = await render(
     <WorkStatus
       shell={{
         files: undefined,
         forwards,
-        openHostTools,
-        openTransferQueue: () => {},
-        unlockVaultThen: () => {},
+        hostActions: { openHostTools, openTransferQueue: () => {}, unlockVaultThen: () => {} },
       }}
     />,
   );

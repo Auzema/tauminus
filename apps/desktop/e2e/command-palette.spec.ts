@@ -146,7 +146,7 @@ test("finds same-named saved projects by host and path in the scoped palette", a
   await expect(search.options).toHaveCount(1);
   await search.input.press("Enter");
   await expect(dialogs(page).named("Find a project or tab")).toHaveCount(0);
-  await expect(page.getByText("No open tabs in Synapse.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "No open tabs in Synapse" })).toBeVisible();
   await expect(frame(page).tabs).toHaveCount(0);
 });
 
@@ -240,7 +240,8 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
       await search.input.fill("maximise pane");
       await expect(search.options.first().locator("kbd")).toHaveText(maximize);
       await search.input.press("Enter");
-      await expect(frame(page).panes).toHaveCount(1);
+      await expect(frame(page).panes).toHaveCount(2);
+      await expect(frame(page).panes.filter({ visible: true })).toHaveCount(1);
       await expect(frame(page).terminalInput).toBeFocused();
       await page.keyboard.press(openKey);
       await search.input.fill("restore panes");
@@ -248,7 +249,7 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
       await expect(search.options.first().locator("kbd")).toHaveText(maximize);
       await search.input.press("Escape");
       await page.keyboard.press(maximizeKey);
-      await expect(frame(page).panes).toHaveCount(2);
+      await expect(frame(page).panes.filter({ visible: true })).toHaveCount(2);
     });
   });
 }
@@ -256,13 +257,18 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test("provides touch-sized rows and a visible close control", async ({ page }) => {
+  test("provides touch-sized rows and a Back button to dismiss the palette", async ({ page }) => {
     await page.goto("/");
     await frame(page).searchButton.tap();
     const search = palette(page);
     await expect(search.input).toHaveCSS("font-size", "16px");
-    await expect(search.options.first()).toHaveCSS("min-height", "40px");
-    await dialogs(page).named("Command palette").getByRole("button", { name: "Close" }).tap();
+    await expect
+      .poll(async () => (await search.options.first().boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(44);
+    await dialogs(page)
+      .named("Command palette")
+      .getByRole("button", { name: "Back", exact: true })
+      .tap();
     await expect(search.input).toHaveCount(0);
   });
 });

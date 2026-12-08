@@ -17,12 +17,13 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { cx, uniqueKeys } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -90,7 +91,7 @@ export function ProjectDialog({
   mode,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   mode: ProjectDialogMode;
   onClose: () => void;
 }) {
@@ -106,7 +107,7 @@ function RenameDialog({
   project,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   project: ProjectView;
   onClose: () => void;
 }) {
@@ -206,7 +207,7 @@ function FolderDialog({
   mode,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   mode: Exclude<ProjectDialogMode, { kind: "rename" }>;
   onClose: () => void;
 }) {
@@ -370,7 +371,7 @@ function FolderDialog({
   const openProject = (id: string) => {
     const project = store.getSnapshot().projects.find((p) => p.id === id);
     if (!project) return;
-    shell.selectProject(project);
+    shell.tabs.selectProject(project);
     shell.tree.setOpen(hostKey(project.host), true);
     onClose();
   };
@@ -389,7 +390,7 @@ function FolderDialog({
       } else {
         const trimmed = name.trim();
         const { added } = await store.add({ host, path: okPath, name: trimmed || null });
-        shell.selectProject(added);
+        shell.tabs.selectProject(added);
         shell.tree.setOpen(hostKey(host), true);
       }
       onClose();
@@ -565,6 +566,8 @@ type Listing =
       readonly view: BrowseView;
       /** The host epoch the rows were listed under. */
       readonly epoch: number;
+      /** The request that kept focus in the list until its answer arrived. */
+      readonly focusRequest?: number;
       readonly note?: string;
     }
   | {
@@ -635,11 +638,15 @@ function FolderBrowser({
       ? held
       : undefined;
 
-  const focusRow = (index: number) => {
-    list.current?.querySelector<HTMLElement>(`[data-row="${index}"]`)?.focus();
-  };
-
   const inList = () => list.current?.contains(document.activeElement) ?? false;
+
+  const focusRequest = listing.kind === "ready" ? listing.focusRequest : undefined;
+  useLayoutEffect(() => {
+    if (focusRequest !== asked.current) return;
+    // Removing the previously focused row can leave focus on the body.
+    const focused = document.activeElement;
+    if (list.current?.contains(focused) || focused === document.body) focusRow(list.current, 0);
+  }, [focusRequest]);
 
   // `token`: the listing of a navigation, whose outcome is an event.
   // `refresh`: the same folder asked again after the host's login moved on;
@@ -662,16 +669,15 @@ function FolderBrowser({
     store.browse(host, path).then(
       (next) => {
         if (ask !== asked.current) return;
-        setListing({ kind: "ready", view: next, epoch: under });
+        setListing({
+          kind: "ready",
+          view: next,
+          epoch: under,
+          ...(refocus && inList() && { focusRequest: ask }),
+        });
         setActive(0);
         onListed(next);
         if (token) dispatch({ kind: "reply", token, result: { listing: "listed" } });
-        if (refocus && inList()) {
-          requestAnimationFrame(() => {
-            // The row that held focus may be gone with the old rows.
-            if (inList() || document.activeElement === document.body) focusRow(0);
-          });
-        }
       },
       (failure: unknown) => {
         if (ask !== asked.current) return;
@@ -846,7 +852,7 @@ function FolderBrowser({
       event.preventDefault();
       const next = Math.max(0, Math.min(count - 1, to));
       setActive(next);
-      focusRow(next);
+      focusRow(list.current, next);
     };
     const usable = active > 0 ? usableAt(active) : null;
     switch (event.key) {
@@ -997,6 +1003,10 @@ function FolderBrowser({
       </div>
     </div>
   );
+}
+
+function focusRow(list: HTMLElement | null, index: number): void {
+  list?.querySelector<HTMLElement>(`[data-row="${index}"]`)?.focus();
 }
 
 /** The index of the row an event came from, or `null` outside the rows. */

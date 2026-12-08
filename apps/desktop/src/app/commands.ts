@@ -7,10 +7,9 @@ import { PREVIEW_SPLIT_REASON } from "@/features/workspace/workspace.ts";
 import type { ImportKind, RuntimeClient } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
-import type { LegacyDialog } from "./legacy-bridge.ts";
-import type { AppShell } from "./shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 
-/** Where the palette lists a command. Legacy dialogs sit under "Host tools" until M9-12. */
+/** Where the palette lists a command. */
 export type CommandGroup =
   | "Navigate"
   | "Terminal & agents"
@@ -112,8 +111,8 @@ const missing = (have: unknown, what: string) =>
  * `shell.commands`. The label of an action is the one the palette showed
  * before the registry; the handlers are the old `run` switch, one each.
  */
-export function registerCommands(shell: AppShell): void {
-  const { commands: registry, workspace: w, legacy } = shell;
+export function registerCommands(shell: Workbench): void {
+  const { commands: registry, workspace: w } = shell;
   const add = (
     id:
       | Action
@@ -152,13 +151,13 @@ export function registerCommands(shell: AppShell): void {
     };
 
   const needWorkspaces = () =>
-    shell.namedWorkspaces ? undefined : "Workspace storage is unavailable";
+    shell.savedWorkspaces.namedWorkspaces ? undefined : "Workspace storage is unavailable";
   add(
     "workspace.saveAs",
     "Save workspace as",
     "Project & sessions",
     ["layout"],
-    () => shell.setWorkspaceAction("save"),
+    () => shell.savedWorkspaces.setWorkspaceAction("save"),
     needWorkspaces,
   );
   add(
@@ -166,7 +165,7 @@ export function registerCommands(shell: AppShell): void {
     "Open workspace",
     "Project & sessions",
     ["layout", "restore"],
-    () => shell.setWorkspaceAction("open"),
+    () => shell.savedWorkspaces.setWorkspaceAction("open"),
     needWorkspaces,
   );
   add(
@@ -174,7 +173,7 @@ export function registerCommands(shell: AppShell): void {
     "Delete workspace",
     "Project & sessions",
     ["layout", "remove"],
-    () => shell.setWorkspaceAction("delete"),
+    () => shell.savedWorkspaces.setWorkspaceAction("delete"),
     needWorkspaces,
   );
 
@@ -183,7 +182,7 @@ export function registerCommands(shell: AppShell): void {
     "Return to running terminal",
     "Project & sessions",
     ["workspace", "background", "previous", "close"],
-    () => shell.setWorkspaceAction("retained"),
+    () => shell.savedWorkspaces.setWorkspaceAction("retained"),
     () =>
       w.getRetainedTerminals().length
         ? undefined
@@ -205,21 +204,21 @@ export function registerCommands(shell: AppShell): void {
     "Switch the sidebar between tree and rail",
     "Navigate",
     ["sidebar", "panel", "collapse", "expand", "hosts"],
-    () => shell.toggleSidebar(),
+    () => shell.windowLayout.toggleSidebar(),
   );
   add(
     "layout.reset",
     "Reset layout",
     "Navigate",
     ["sizes", "sidebar width", "inspector width", "splits", "default"],
-    () => shell.resetLayout(),
+    () => shell.windowLayout.resetLayout(),
   );
   add(
     "app.startScreen",
     "Open start screen",
     "Navigate",
     ["start", "home", "restore", "recent"],
-    () => shell.openStart(),
+    () => shell.savedWorkspaces.openStart(),
   );
   add(
     "app.settings",
@@ -230,7 +229,9 @@ export function registerCommands(shell: AppShell): void {
     () => (shell.settings.available ? undefined : "Settings are not available in this window"),
     "App",
   );
-  add("app.quit", "Quit Tauminus", "Navigate", ["exit", "close"], () => shell.requestQuit());
+  add("app.quit", "Quit Tauminus", "Navigate", ["exit", "close"], () =>
+    shell.windowLifecycle.requestQuit(),
+  );
 
   add(
     "tab.new",
@@ -238,7 +239,7 @@ export function registerCommands(shell: AppShell): void {
     "Terminal & agents",
     ["tab", "terminal", "shell", "local", "new tab"],
     async () => {
-      await shell.newLocalTerminal();
+      await shell.tabs.newLocalTerminal();
     },
     undefined,
     "This computer",
@@ -251,7 +252,7 @@ export function registerCommands(shell: AppShell): void {
     // Asks first when that ends what runs in the tab; the answer refocuses.
     () => {
       const tab = w.activeTab;
-      if (tab) shell.requestCloseTab(tab.id);
+      if (tab) shell.tabs.requestCloseTab(tab.id);
     },
     needTab,
   );
@@ -301,7 +302,7 @@ export function registerCommands(shell: AppShell): void {
     "Split pane right",
     "Project & sessions",
     ["vertical"],
-    refocus(() => void shell.splitPane("row")),
+    refocus(() => void shell.tabs.splitPane("row")),
     noSplit,
   );
   add(
@@ -309,7 +310,7 @@ export function registerCommands(shell: AppShell): void {
     "Split pane down",
     "Project & sessions",
     ["horizontal"],
-    refocus(() => void shell.splitPane("column")),
+    refocus(() => void shell.tabs.splitPane("column")),
     noSplit,
   );
   registry.register({
@@ -320,7 +321,7 @@ export function registerCommands(shell: AppShell): void {
     },
     group: "Project & sessions",
     keywords: ["full screen", "restore panes", "maximize", "maximise pane"],
-    run: () => shell.toggleMaximize(),
+    run: () => shell.tabs.toggleMaximize(),
     available: () =>
       needTab() ??
       (w.activeTab?.root.kind === "split" ? undefined : "Split the tab into panes first"),
@@ -331,7 +332,7 @@ export function registerCommands(shell: AppShell): void {
     "Project & sessions",
     [],
     // Asks first when that ends what runs in the pane; the answer refocuses.
-    () => shell.requestClosePane(),
+    () => shell.tabs.requestClosePane(),
     needTab,
   );
   for (const [id, label, side] of [
@@ -348,7 +349,7 @@ export function registerCommands(shell: AppShell): void {
     "Copy selection",
     "Terminal & agents",
     ["clipboard"],
-    () => shell.copySelection(),
+    () => shell.terminalTools.copySelection(),
     needTerminal,
   );
   add(
@@ -356,7 +357,7 @@ export function registerCommands(shell: AppShell): void {
     "Paste",
     "Terminal & agents",
     ["clipboard"],
-    () => shell.pasteClipboard(),
+    () => shell.terminalTools.pasteClipboard(),
     needTerminal,
   );
   add(
@@ -372,7 +373,7 @@ export function registerCommands(shell: AppShell): void {
     "Type this host's password at its prompt",
     "Terminal & agents",
     ["secret", "login"],
-    () => shell.fillPassword(),
+    () => shell.hostActions.fillPassword(),
     needTerminal,
   );
   add(
@@ -390,7 +391,7 @@ export function registerCommands(shell: AppShell): void {
     ["type together"],
     refocus(() => {
       const pane = w.activeTab?.focused;
-      if (pane) shell.broadcast.toggle(pane);
+      if (pane) shell.terminalInput.broadcast.toggle(pane);
     }),
     needTab,
   );
@@ -401,7 +402,7 @@ export function registerCommands(shell: AppShell): void {
     ["type together"],
     refocus(() => {
       const tab = w.activeTab;
-      if (tab) shell.broadcast.set(paneIds(tab.root));
+      if (tab) shell.terminalInput.broadcast.set(paneIds(tab.root));
     }),
     needTab,
   );
@@ -410,27 +411,29 @@ export function registerCommands(shell: AppShell): void {
     "Stop broadcasting input",
     "Terminal & agents",
     ["type together"],
-    refocus(() => shell.broadcast.clear()),
+    refocus(() => shell.terminalInput.broadcast.clear()),
   );
   add(
     "recording.toggle",
     "Record this pane, or stop recording it",
     "Terminal & agents",
     ["capture"],
-    () => shell.toggleRecording(),
+    () => shell.terminalTools.toggleRecording(),
     () => missing(shell.recordings, "Recording") ?? needTerminal(),
   );
   const noControl = () =>
     missing(shell.runtime, "tmux") ??
-    (shell.focusedRuntime()?.kind === "control"
+    (shell.tabs.focusedRuntime()?.kind === "control"
       ? undefined
       : "The focused pane is not a tmux session in control mode");
   const noRuntime = () =>
     missing(shell.runtime, "tmux") ??
-    (shell.focusedRuntime() === undefined ? "The focused pane is not a tmux session" : undefined);
+    (shell.tabs.focusedRuntime() === undefined
+      ? "The focused pane is not a tmux session"
+      : undefined);
   const runtimeCall =
     (call: (client: RuntimeClient, control: number) => Promise<unknown>) => () => {
-      const focused = shell.focusedRuntime();
+      const focused = shell.tabs.focusedRuntime();
       if (focused?.kind !== "control" || !shell.runtime) return;
       call(shell.runtime, focused.control).catch((error: unknown) =>
         shell.hosts.notify(`tmux: ${messageOf(error)}`),
@@ -450,23 +453,23 @@ export function registerCommands(shell: AppShell): void {
     "Terminal & agents",
     [],
     () => {
-      const focused = shell.focusedRuntime();
+      const focused = shell.tabs.focusedRuntime();
       if (focused?.kind === "pty") {
         // tmux's own client ends with its terminal, and the session goes on.
         const tab = shell.workspace.activeTab;
         if (tab) shell.workspace.closeTab(tab.id);
       } else {
-        shell.detachRuntime();
+        shell.tabs.detachRuntime();
       }
     },
-    () => (shell.focusedDetached() ? "This tab is detached already" : noRuntime()),
+    () => (shell.tabs.focusedDetached() ? "This tab is detached already" : noRuntime()),
   );
   add(
     "tmux.fullView",
     "Open full tmux view, with all the panes of a split window",
     "Terminal & agents",
     ["split", "panes"],
-    () => shell.openFullTmuxView(),
+    () => shell.tabs.openFullTmuxView(),
     noControl,
   );
   add(
@@ -474,13 +477,13 @@ export function registerCommands(shell: AppShell): void {
     "Attach this tmux session again",
     "Terminal & agents",
     ["reattach"],
-    () => shell.attachRuntimeAgain(),
-    () => (shell.focusedDetached() ? undefined : "This tab is not detached"),
+    () => shell.tabs.attachRuntimeAgain(),
+    () => (shell.tabs.focusedDetached() ? undefined : "This tab is not detached"),
   );
 
   // ~/.ssh/config opens Add host on its list, where the hosts are chosen.
   add("hosts.import", "Import hosts from ~/.ssh/config", "Host tools", ["import", "migrate"], () =>
-    shell.addHost("sshConfig"),
+    shell.hostActions.addHost("sshConfig"),
   );
   for (const [id, label] of [
     ["hosts.importPutty", "Import hosts from PuTTY on this computer"],
@@ -490,7 +493,7 @@ export function registerCommands(shell: AppShell): void {
     ["hosts.importCsv", "Import hosts from a CSV file"],
   ] as const) {
     add(id, label, "Host tools", ["import", "migrate"], () => {
-      shell.showTree();
+      shell.windowLayout.showTree();
       return shell.hosts.importFrom(IMPORTS[id]).then(
         () => undefined,
         (error: unknown) => shell.hosts.notify(`Import failed: ${messageOf(error)}`),
@@ -498,23 +501,15 @@ export function registerCommands(shell: AppShell): void {
     });
   }
 
-  // Legacy dialogs: each opens through the bridge M9-12 deletes.
-  const dialog = (
-    id: Action,
-    label: string,
-    keywords: readonly string[],
-    which: LegacyDialog,
-    available?: Command["available"],
-  ) => add(id, label, "Host tools", keywords, () => legacy.open(which), available);
   add(
     "hosts.add",
     "Add host",
     "Host tools",
     ["new host", "connect", "ssh", "server", "remote"],
-    () => shell.addHost(),
+    () => shell.hostActions.addHost(),
   );
   add("vault.open", "Open the vault", "Host tools", ["keys", "passwords", "identities"], () =>
-    shell.openVault(),
+    shell.hostActions.openVault(),
   );
   add("vault.lock", "Lock the vault", "Host tools", ["keys", "passwords"], () => {
     shell.vault.lock().catch((error: unknown) => console.warn("lock failed", error));
@@ -532,15 +527,20 @@ export function registerCommands(shell: AppShell): void {
     "Search the command history",
     "Host tools",
     ["commands", "past"],
-    () => shell.openTerminalTools("History"),
-    () => missing(shell.history, "History"),
+    () => shell.hostActions.openTerminalTools("History"),
+    () => missing(shell.terminalTools.history, "History"),
   );
   add(
     "forwards.open",
     "Port forwarding",
     "Host tools",
     ["tunnel", "ssh -L"],
-    () => shell.openHostTools(shell.focusedHost()?.id ?? null, false, "Tunnels"),
+    () =>
+      shell.hostActions.openHostTools(
+        shell.hostActions.focusedHost()?.id ?? null,
+        false,
+        "Tunnels",
+      ),
     () => missing(shell.forwards, "Port forwarding"),
   );
   add(
@@ -548,18 +548,28 @@ export function registerCommands(shell: AppShell): void {
     "Snippets",
     "Host tools",
     ["saved commands"],
-    () => shell.openHostTools(shell.focusedHost()?.id ?? null, false, "Terminal tools"),
+    () =>
+      shell.hostActions.openHostTools(
+        shell.hostActions.focusedHost()?.id ?? null,
+        false,
+        "Terminal tools",
+      ),
     () => missing(shell.snippets, "Snippets"),
   );
-  dialog("serial.open", "Open a serial port", ["com", "tty"], "serial", () =>
-    missing(shell.serial, "Serial"),
+  add(
+    "serial.open",
+    "Open a serial port",
+    "Host tools",
+    ["com", "tty"],
+    () => shell.serialPicker.setOpen(true),
+    () => missing(shell.serial, "Serial"),
   );
   add(
     "recordings.open",
     "Recordings: play back recorded sessions",
     "Host tools",
     ["replay"],
-    () => shell.openTerminalTools("Session logs"),
+    () => shell.hostActions.openTerminalTools("Session logs"),
     () => missing(shell.recordings, "Recordings"),
   );
   add(
@@ -577,7 +587,7 @@ export function registerCommands(shell: AppShell): void {
     "Captured lines: what trigger rules kept",
     "Terminal & agents",
     ["triggers"],
-    () => shell.openCaptures(),
+    () => shell.terminalTools.openCaptures(),
   );
   add(
     "files.open",
@@ -585,13 +595,13 @@ export function registerCommands(shell: AppShell): void {
     "Host tools",
     ["sftp", "upload", "download"],
     () => {
-      const host = shell.focusedHost();
-      if (host) shell.openFiles(host);
+      const host = shell.hostActions.focusedHost();
+      if (host) shell.hostActions.openFiles(host);
     },
     () => {
       if (!shell.files) return "Files are not available in this window";
       if (w.focusedSpec()?.kind === "telnet") return "Telnet carries no files";
-      return shell.focusedHost()
+      return shell.hostActions.focusedHost()
         ? undefined
         : "Open files from a saved host: its files button in the sidebar";
     },

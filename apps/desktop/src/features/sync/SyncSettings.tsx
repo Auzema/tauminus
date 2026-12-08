@@ -3,7 +3,7 @@
 
 import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { RemoveProjectDialog } from "@/features/hosts/ProjectRowMenu.tsx";
@@ -12,14 +12,14 @@ import type { SyncPreferencesView, SyncStatusView } from "@/ipc/sync.ts";
 
 import type { SyncStore } from "./sync-store.ts";
 
-const FIELD = "field";
+const FIELD = "tm-input";
 
 /** At least this many characters, as the backend checks. */
 export const MIN_PASSPHRASE = 12;
 
 interface SyncSettingsProps {
   store: SyncStore;
-  shell?: AppShell;
+  shell?: Workbench;
   onOpenVault: () => void;
   /** Hears the hosts each accept let through; a connect waiting on one
    * of them closes the dialog and goes ahead. */
@@ -69,7 +69,7 @@ export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSett
           <p className="mb-3 opacity-80">
             The sync key is kept in the vault. Unlock it, or create one, to set up or run sync.
           </p>
-          <button type="button" className="btn btn-primary" onClick={onOpenVault}>
+          <button type="button" className="tm-btn tm-btn-primary" onClick={onOpenVault}>
             Open the vault
           </button>
         </div>
@@ -108,7 +108,7 @@ const SYNC_OPTIONS = [
   ["automatic", "Sync automatically"],
 ] as const satisfies readonly (readonly [keyof SyncPreferencesView, string])[];
 
-function WaitingProjects({ shell }: { shell: AppShell }) {
+function WaitingProjects({ shell }: { shell: Workbench }) {
   const state = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const [removing, setRemoving] = useState<ProjectView>();
   const waiting = state.projects.filter((project) => project.host !== null && !project.hostKnown);
@@ -220,7 +220,7 @@ function SetUp({ store }: { store: SyncStore }) {
             {kind === "folder" && (
               <button
                 type="button"
-                className="btn"
+                className="tm-btn"
                 onClick={() => {
                   store
                     .chooseFolder()
@@ -289,7 +289,7 @@ function SetUp({ store }: { store: SyncStore }) {
       <button
         type="submit"
         disabled={busy || (kind === "s3" ? !bucketReady(bucket) : address.trim() === "")}
-        className="btn btn-primary"
+        className="tm-btn tm-btn-primary"
       >
         {busy ? "Working…" : mode === "create" ? "Start syncing" : "Join"}
       </button>
@@ -418,7 +418,7 @@ function Syncing({
               </p>
               <button
                 type="button"
-                className="btn"
+                className="tm-btn"
                 aria-label={`Keep this device for ${name}`}
                 disabled={busy || running}
                 onClick={() => act(() => store.resolve(choice.id, false))}
@@ -427,7 +427,7 @@ function Syncing({
               </button>
               <button
                 type="button"
-                className="btn"
+                className="tm-btn"
                 aria-label={`Use ${visible(choice.device)} for ${name}`}
                 disabled={busy || running}
                 onClick={() => act(() => store.resolve(choice.id, true))}
@@ -446,7 +446,7 @@ function Syncing({
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          className="btn btn-primary"
+          className="tm-btn tm-btn-primary"
           disabled={saving || busy || running}
           onClick={() => act(() => store.now())}
         >
@@ -456,18 +456,18 @@ function Syncing({
           <>
             <button
               type="button"
-              className="btn btn-danger"
+              className="tm-btn tm-btn-danger"
               disabled={busy}
               onClick={() => act(() => store.leave())}
             >
               Stop syncing here
             </button>
-            <button type="button" className="btn" onClick={() => setLeaving(false)}>
+            <button type="button" className="tm-btn" onClick={() => setLeaving(false)}>
               Keep syncing
             </button>
           </>
         ) : (
-          <button type="button" className="btn" disabled={busy} onClick={() => setLeaving(true)}>
+          <button type="button" className="tm-btn" disabled={busy} onClick={() => setLeaving(true)}>
             Stop syncing on this device…
           </button>
         )}
@@ -628,13 +628,13 @@ function Reviews({
               </pre>
             </>
           )}
-          <button type="button" className="btn btn-primary" onClick={() => accept([review])}>
+          <button type="button" className="tm-btn tm-btn-primary" onClick={() => accept([review])}>
             Accept {visible(review.label)}
           </button>
         </article>
       ))}
       {reviews.length > 1 && (
-        <button type="button" className="btn" onClick={() => accept(reviews)}>
+        <button type="button" className="tm-btn" onClick={() => accept(reviews)}>
           Accept the {reviews.length} shown
         </button>
       )}

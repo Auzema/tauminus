@@ -25,9 +25,9 @@ import type {
   SessionSpec,
   WorkspacesClient,
 } from "@/ipc/index.ts";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const app of shells.splice(0)) app.dispose();
   vi.useRealTimers();
@@ -42,7 +42,7 @@ async function twoPanes(
     workspace?: WorkspacesClient;
   } = {},
 ) {
-  const app = new AppShell({
+  const app = new Workbench({
     gateInput,
     sessions: options.sessions ?? fakeSessions,
     ...(options.hostLinks ? { hostLinks: options.hostLinks } : {}),
@@ -55,7 +55,7 @@ async function twoPanes(
     clipboard: undefined,
   });
   shells.push(app);
-  if (options.workspace) await app.restoreWorkspace(options.workspace);
+  if (options.workspace) await app.savedWorkspaces.restoreWorkspace(options.workspace);
   app.workspace.newTab(HOME_TERMINAL, options.spec);
   expect(app.workspace.split("row", { kind: "local", project: "home" }).ok).toBe(true);
   const [left, right] = paneIds(app.workspace.activeTab!.root);
@@ -64,7 +64,7 @@ async function twoPanes(
       <PaneTree
         workspace={app.workspace}
         tab={app.workspace.activeTab!}
-        broadcast={app.broadcast}
+        broadcast={app.terminalInput.broadcast}
       />
     </div>,
   );
@@ -79,7 +79,7 @@ async function twoPanes(
   return { app, one, two };
 }
 /** Starts the broadcast, and proves the command ran: a negative assertion must not pass because it was unavailable. */
-function broadcastTab(app: AppShell) {
+function broadcastTab(app: Workbench) {
   expect(app.commands.run("broadcast.tab")).toEqual({ status: "ran" });
 }
 const write = (
@@ -156,7 +156,7 @@ function heldWrites(invalidate?: (apply: () => void) => void | Promise<void>) {
 describe("broadcast at authentication prompts", () => {
   it("uses the saved SSH pane's live shell integration identity and drops history on lock", async () => {
     const recentCommands = vi.fn<(host: string) => Promise<string[]>>(async () => ["git status"]);
-    const app = new AppShell({
+    const app = new Workbench({
       gateInput: () => ({ kind: "allowed" }),
       sessions: fakeSessions,
       hosts: fakeHosts(),
@@ -169,7 +169,7 @@ describe("broadcast at authentication prompts", () => {
     });
     shells.push(app);
     await app.vault.create("correct horse");
-    app.connect({
+    app.tabs.connect({
       kind: "host",
       hostId: "db",
       label: "Database",
@@ -184,7 +184,7 @@ describe("broadcast at authentication prompts", () => {
         <PaneTree
           workspace={app.workspace}
           tab={app.workspace.activeTab!}
-          broadcast={app.broadcast}
+          broadcast={app.terminalInput.broadcast}
         />
       </div>,
     );
@@ -210,7 +210,7 @@ describe("broadcast at authentication prompts", () => {
       const recentCommands = vi.fn<(host: string) => Promise<string[]>>(async () => [
         "Password: example",
       ]);
-      const app = new AppShell({
+      const app = new Workbench({
         gateInput: () => ({ kind: "allowed" }),
         sessions: fakeSessions,
         hosts: fakeHosts(),
@@ -231,7 +231,7 @@ describe("broadcast at authentication prompts", () => {
       const pane = app.activeController()!;
       await render(
         <div style={{ width: 1000, height: 800 }}>
-          <PaneTree workspace={app.workspace} tab={tab} broadcast={app.broadcast} />
+          <PaneTree workspace={app.workspace} tab={tab} broadcast={app.terminalInput.broadcast} />
         </div>,
       );
       await vi.waitFor(() => expect(pane.status.kind).toBe("running"));
@@ -312,7 +312,9 @@ describe("broadcast at authentication prompts", () => {
       await write(prompt, "\r\n$ ");
       expect(prompt.atSecretPrompt).toBe(false);
       release({ kind: "allowed" });
-      await vi.waitFor(() => expect(app.automaticInput.getSnapshot()).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(app.terminalInput.automaticInput.getSnapshot()).toHaveLength(1),
+      );
       expect(typed).not.toHaveBeenCalled();
     },
   );
@@ -329,10 +331,12 @@ describe("broadcast at authentication prompts", () => {
       one.terminal.input("x");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
       const changed = where === "source" ? left! : right!;
-      app.broadcast.toggle(changed);
-      app.broadcast.toggle(changed);
+      app.terminalInput.broadcast.toggle(changed);
+      app.terminalInput.broadcast.toggle(changed);
       release({ kind: "allowed" });
-      await vi.waitFor(() => expect(app.automaticInput.getSnapshot()).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(app.terminalInput.automaticInput.getSnapshot()).toHaveLength(1),
+      );
       expect(typed).not.toHaveBeenCalled();
       one.terminal.input("y");
       await vi.waitFor(() => expect(typed).toHaveBeenCalledExactlyOnceWith("y"));
@@ -355,7 +359,7 @@ describe("broadcast at authentication prompts", () => {
     const peer = vi.spyOn(two, "typeShared");
     one.acceptCompletion(one.getCompletion()!.items.findIndex((item) => item.name === "status"));
     await vi.waitFor(() =>
-      expect(app.automaticInput.getSnapshot()).toMatchObject([
+      expect(app.terminalInput.automaticInput.getSnapshot()).toMatchObject([
         { action: "Completion", session: one.sessionId, confirmable: false },
       ]),
     );
@@ -409,7 +413,9 @@ describe("broadcast at authentication prompts", () => {
       release();
       const complete = () =>
         prompt === "redrawn"
-          ? app.automaticInput.getSnapshot().some((row) => row.action === "Completion")
+          ? app.terminalInput.automaticInput
+              .getSnapshot()
+              .some((row) => row.action === "Completion")
           : writes.get(two.sessionId!)?.join("") === "tus x\r";
       await vi.waitFor(() => expect(complete()).toBe(true));
       for (const pane of [one, two])
@@ -645,7 +651,7 @@ describe("broadcast at authentication prompts", () => {
     await vi.waitFor(() => expect(writes.get(one.sessionId!)?.join("")).toBe("x"));
     await vi.waitFor(() => expect(writes.get(two.sessionId!)?.join("")).toBe("x"));
     expect(one.getCompletion()).toBeUndefined();
-    expect(app.automaticInput.getSnapshot()).toMatchObject([
+    expect(app.terminalInput.automaticInput.getSnapshot()).toMatchObject([
       { action: "Completion", session: one.sessionId, reason: "Waiting for an answer" },
     ]);
   });
@@ -659,11 +665,11 @@ describe("broadcast at authentication prompts", () => {
       one.terminal.input("x");
       await vi.waitFor(() => expect(held.has(two.sessionId!)).toBe(true));
       if (change === "leaves the group")
-        app.broadcast.toggle(paneIds(app.workspace.activeTab!.root)[1]!);
+        app.terminalInput.broadcast.toggle(paneIds(app.workspace.activeTab!.root)[1]!);
       else await write(two, "\r\nPassword: ");
       held.get(two.sessionId!)!.answer(false);
       await vi.waitFor(() =>
-        expect(app.automaticInput.getSnapshot()).toMatchObject([
+        expect(app.terminalInput.automaticInput.getSnapshot()).toMatchObject([
           {
             action: "Broadcast",
             session: two.sessionId,
@@ -692,13 +698,13 @@ describe("broadcast at authentication prompts", () => {
         ],
       ]);
       // The renderer has handed the write over; only the backend can stop it.
-      if (change === "peer leaves the group") app.broadcast.toggle(right!);
-      else if (change === "source leaves the group") app.broadcast.toggle(left!);
+      if (change === "peer leaves the group") app.terminalInput.broadcast.toggle(right!);
+      else if (change === "source leaves the group") app.terminalInput.broadcast.toggle(left!);
       else await write(two, "\r\nPassword: ");
       // The writer becomes ready and takes it at once.
       held.get(two.sessionId!)!.answer(true);
       await vi.waitFor(() =>
-        expect(app.automaticInput.getSnapshot()).toMatchObject([
+        expect(app.terminalInput.automaticInput.getSnapshot()).toMatchObject([
           {
             action: "Broadcast",
             session: two.sessionId,
@@ -731,15 +737,19 @@ describe("broadcast at authentication prompts", () => {
       one.terminal.input("x");
       await vi.waitFor(() => expect(held.has(two.sessionId!)).toBe(true));
       delay = true;
-      app.broadcast.remove(peer!);
+      app.terminalInput.broadcast.remove(peer!);
       expect(acknowledge).toBeTypeOf("function");
-      expect(app.broadcast.getSnapshot().has(peer!)).toBe(true);
-      expect(app.broadcast.targets(paneIds(app.workspace.activeTab!.root)[0]!)).not.toContain(peer);
+      expect(app.terminalInput.broadcast.getSnapshot().has(peer!)).toBe(true);
+      expect(
+        app.terminalInput.broadcast.targets(paneIds(app.workspace.activeTab!.root)[0]!),
+      ).not.toContain(peer);
       one.terminal.input("y");
       expect(document.querySelectorAll('[data-testid="broadcast-badge"]')).toHaveLength(2);
       if (order === "writer first") held.get(two.sessionId!)!.answer(true);
       acknowledge!();
-      await vi.waitFor(() => expect(app.broadcast.getSnapshot().has(peer!)).toBe(false));
+      await vi.waitFor(() =>
+        expect(app.terminalInput.broadcast.getSnapshot().has(peer!)).toBe(false),
+      );
       if (order === "removal first") held.get(two.sessionId!)!.answer(true);
       expect(writes.get(two.sessionId!)).toEqual(order === "writer first" ? ["x"] : []);
       await vi.waitFor(() =>
@@ -769,8 +779,8 @@ describe("broadcast at authentication prompts", () => {
     one.terminal.input("x");
     await vi.waitFor(() => expect(held.has(two.sessionId!)).toBe(true));
     holdRemoval = true;
-    app.setWorkspaceAction("open");
-    const opening = app.openNamedWorkspace(id);
+    app.savedWorkspaces.setWorkspaceAction("open");
+    const opening = app.savedWorkspaces.openNamedWorkspace(id);
     await vi.waitFor(() =>
       expect(releases.length || app.workspace.activeTab?.id !== oldTab).toBeTruthy(),
     );
@@ -821,7 +831,7 @@ describe("broadcast at authentication prompts", () => {
     await write(one, "\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
     held.get(one.sessionId!)!.answer(false);
     await vi.waitFor(() =>
-      expect(app.automaticInput.getSnapshot()).toMatchObject([
+      expect(app.terminalInput.automaticInput.getSnapshot()).toMatchObject([
         { action: "Completion", session: one.sessionId },
       ]),
     );

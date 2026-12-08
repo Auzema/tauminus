@@ -3,11 +3,11 @@
 
 import "@/app/styles.css";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeLayout } from "@/ipc/fake-layout.ts";
@@ -22,7 +22,7 @@ import { ProjectDialog, type ProjectDialogMode, TELNET_NO_FOLDERS } from "./Proj
 import { CHECK_DELAY_MS } from "./project-dialog.ts";
 import { hostKey } from "./tree-state.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
   localStorage.removeItem("tauminus.e2e.workspace");
@@ -50,7 +50,7 @@ interface Options {
 }
 
 interface Setup {
-  app: AppShell;
+  app: Workbench;
   projects: FakeProjects;
   web: string;
   telnet: string;
@@ -110,7 +110,7 @@ async function setup(options: Options = {}): Promise<Setup> {
       }
     : over;
   const closes = options.closes;
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: closes
       ? {
           ...sessions,
@@ -136,7 +136,7 @@ async function setup(options: Options = {}): Promise<Setup> {
   });
   shells.push(app);
   await app.hosts.load();
-  await app.restoreWorkspace(fakeWorkspace());
+  await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
   await Promise.all([app.projects.load(), app.tree.load()]);
   return { app, projects, web, telnet, db: second, api };
 }
@@ -150,7 +150,7 @@ function gated(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve: () => done?.() };
 }
 
-async function open(app: AppShell, mode: ProjectDialogMode, closed: string[] = []) {
+async function open(app: Workbench, mode: ProjectDialogMode, closed: string[] = []) {
   return render(<ProjectDialog shell={app} mode={mode} onClose={() => closed.push("closed")} />);
 }
 
@@ -401,6 +401,28 @@ describe("ProjectDialog", () => {
     await expect.element(folders("/home/me/code/app")).toBeVisible();
     await expect.element(option("This folder")).toHaveFocus();
     await expect.element(pathField()).toHaveValue("/home/me/code/app");
+  });
+
+  it("keeps the next keyboard choice when a frame lands after going up a folder", async () => {
+    const { app } = await setup();
+    await open(app, { kind: "add", host: null });
+    await option("code").dblClick();
+    await expect.element(folders("/home/me/code")).toBeVisible();
+    await expect.element(option("This folder")).toHaveFocus();
+
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      await userEvent.keyboard("{Backspace}");
+      await expect.element(folders("/home/me")).toBeVisible();
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(option("code")).toHaveFocus();
+      vi.advanceTimersToNextFrame();
+      expect(document.activeElement).toBe(option("code").element());
+      await userEvent.keyboard(" ");
+      await expect.element(pathField()).toHaveValue("/home/me/code");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("names the project that uses the opened folder on its This folder row", async () => {
@@ -1563,7 +1585,7 @@ describe("ProjectDialog", () => {
   it("changes a project's path and leaves its open tabs running", async () => {
     const closes = { count: 0 };
     const { app, api } = await setup({ closes });
-    expect(app.newTerminalIn(api).ok).toBe(true);
+    expect(app.tabs.newTerminalIn(api).ok).toBe(true);
     const tabs = app.workspace.getSnapshot().tabs.map((t) => t.id);
     const closed: string[] = [];
     await open(app, { kind: "path", project: api }, closed);
@@ -1595,7 +1617,7 @@ describe("ProjectDialog", () => {
     });
     const project = app.projects.getSnapshot().projects.find((p) => p.id === local.id);
     if (!project) throw new Error("no project");
-    expect(app.newTerminalIn(project).ok).toBe(true);
+    expect(app.tabs.newTerminalIn(project).ok).toBe(true);
     const tab = app.workspace.getSnapshot().tabs.find((t) => t.project === local.id);
     if (!tab) throw new Error("no tab");
     const terminal = app.workspace.terminal(paneIds(tab.root)[0] ?? "");
@@ -1658,7 +1680,7 @@ describe("Add project from the host tree", () => {
     const row = page.getByRole("treeitem", { name: "app", exact: true });
     await expect.element(row).toHaveAttribute("aria-selected", "true");
     expect(
-      app.workspace.getSnapshot().tabs.filter((t) => app.tabPlace(t).project === added?.id),
+      app.workspace.getSnapshot().tabs.filter((t) => app.tabs.tabPlace(t).project === added?.id),
     ).toEqual([]);
     // The menu that opened the dialog is gone: the tree takes focus back.
     await expect

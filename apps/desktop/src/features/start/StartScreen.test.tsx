@@ -8,7 +8,7 @@ import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -25,7 +25,7 @@ import type {
 } from "@/ipc/index.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -37,8 +37,8 @@ function shell(
     recents?: FakeRecents;
     sessions?: SessionClient;
   } = {},
-): AppShell {
-  const made = new AppShell({
+): Workbench {
+  const made = new Workbench({
     sessions: options.sessions ?? fakeSessions,
     hosts: options.hosts ?? fakeHosts(),
     vault: fakeVault(),
@@ -65,7 +65,7 @@ async function settle(): Promise<void> {
 describe("Start", () => {
   it("never shows at launch, and opens from the palette in place of the work area", async () => {
     const app = shell();
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
     expect(start()).toBeNull();
     await userEvent.click(
@@ -87,10 +87,10 @@ describe("Start", () => {
     const { added } = await projects.add({ path: "/work/api", name: "api" });
     const recents = fakeRecents({ projects: [added.id] });
     const app = shell({ projects, recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await expect.element(view.getByRole("button", { name: /api/u })).toBeVisible();
     expect(headings()).toEqual([
       "Open local terminal",
@@ -106,9 +106,9 @@ describe("Start", () => {
 
   it("takes the keyboard on open, and Escape hands it back to the terminal", async () => {
     const app = shell();
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await expect.element(view.getByRole("button", { name: "Open terminal" })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await vi.waitFor(() => expect(start()).toBeNull());
@@ -117,9 +117,9 @@ describe("Start", () => {
 
   it("Open terminal opens one local terminal and puts Start away", async () => {
     const app = shell();
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await userEvent.click(view.getByRole("button", { name: "Open terminal" }));
     await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(2));
     expect(app.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
@@ -133,14 +133,14 @@ describe("Start", () => {
     });
     const { added } = await projects.add({ path: "/work/api", name: "api" });
     const app = shell({ projects });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
     app.workspace.newTab(
       { host: null, project: added.id, kind: "terminal" },
       { kind: "local", project: added.id },
     );
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await userEvent.click(view.getByRole("button", { name: "Open terminal" }));
     await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(3));
     expect(app.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
@@ -149,9 +149,9 @@ describe("Start", () => {
 
   it("Add host puts Start away and opens the host editor in the tree", async () => {
     const app = shell();
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await userEvent.click(view.getByRole("button", { name: "Add host…" }));
     await vi.waitFor(() => expect(start()).toBeNull());
     expect(app.getState().addingHost).toBe(true);
@@ -164,7 +164,7 @@ describe("Start", () => {
     });
     const { added } = await projects.add({ path: "/work/api", name: "api" });
     const app = shell({ projects });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
     const api = { host: null, project: added.id, kind: "terminal" } as const;
     app.workspace.newTab(api, { kind: "local", project: added.id });
@@ -172,7 +172,7 @@ describe("Start", () => {
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     const row = view.getByRole("list", { name: "Recent projects" }).getByRole("button");
     await expect.element(row).toHaveTextContent("api/work/api on This computer");
     await userEvent.click(row);
@@ -200,10 +200,10 @@ describe("Start", () => {
     };
     const recents = fakeRecents({ projects: [added.id] });
     const app = shell({ hosts, projects, recents, sessions });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     const row = view.getByRole("list", { name: "Recent projects" }).getByRole("button");
     await expect.element(row).toHaveTextContent("app/srv/app on db");
     await userEvent.click(row);
@@ -234,12 +234,12 @@ describe("Start", () => {
     const { added: local } = await projects.add({ path: "/work/api", name: "api" });
     const recents = fakeRecents({ projects: ["gone", remote.id, local.id] });
     const app = shell({ hosts, projects, recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.hosts.deleteHost(hostId);
     known.length = 0;
     await app.projects.load();
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     const list = view.getByRole("list", { name: "Recent projects" });
     await expect.element(list).toBeVisible();
     expect(list.getByRole("button").elements()).toHaveLength(1);
@@ -252,9 +252,9 @@ describe("Start", () => {
     const recents = fakeRecents();
     recents.fail(true);
     const app = shell({ recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await expect
       .element(view.getByText(/Recent projects could not be read: state.db is unavailable/u))
       .toBeVisible();
@@ -263,9 +263,9 @@ describe("Start", () => {
   it("says there are no recent projects only once the lists are read", async () => {
     const projects = fakeProjects({ home: "/home/me" });
     const app = shell({ projects });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await expect.element(view.getByText("Open project", { exact: true })).toBeVisible();
     // The project list is still loading: nothing is claimed yet.
     expect(start()?.textContent).not.toContain("No recent projects yet.");
@@ -285,10 +285,10 @@ describe("Start", () => {
     };
     const recents = fakeRecents({ projects: [added.id] });
     const app = shell({ projects: broken, recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await expect.element(view.getByText(/Some recent projects may be missing/u)).toBeVisible();
     expect(start()?.textContent).toContain(
       "Some recent projects may be missing: the projects could not be read: state.db is locked",
@@ -299,7 +299,7 @@ describe("Start", () => {
   it("says so, and keeps Restore available, when the only saved tab could not be read", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await settle();
     let broken = true;
     const client: WorkspacesClient = {
@@ -326,9 +326,9 @@ describe("Start", () => {
       },
     };
     const app = shell();
-    await app.restoreWorkspace(client);
+    await app.savedWorkspaces.restoreWorkspace(client);
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     const restore = view.getByRole("button", { name: "Restore", exact: true });
     await expect.element(restore).not.toHaveAttribute("aria-disabled");
     expect(start()?.textContent).toContain(
@@ -344,7 +344,7 @@ describe("Start", () => {
   it("stays open with the message when Restore session meets an unreadable tab, and retries from there", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await settle();
     let broken = true;
     const client: WorkspacesClient = {
@@ -372,9 +372,9 @@ describe("Start", () => {
     };
     // New local terminal chosen: the saved workspace is held.
     const app = shell();
-    await app.restoreWorkspace(client, false);
+    await app.savedWorkspaces.restoreWorkspace(client, false);
     const view = await render(<Root shell={app} />);
-    app.openStart();
+    app.savedWorkspaces.openStart();
     const restore = view.getByRole("button", { name: "Restore", exact: true });
     await userEvent.click(restore);
     await vi.waitFor(() => expect(app.start.getSnapshot().restore.kind).toBe("unusable"));
@@ -395,24 +395,24 @@ describe("Start", () => {
   it("Restore session says why it cannot run, and opens a held workspace", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     first.workspace.split("row");
     await settle();
 
     const restored = shell();
-    await restored.restoreWorkspace(store);
+    await restored.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={restored} />);
-    restored.openStart();
+    restored.savedWorkspaces.openStart();
     const button = view.getByRole("button", { name: "Restore", exact: true });
     await expect.element(button).toHaveAttribute("aria-disabled", "true");
     await expect.element(view.getByText("The last workspace is already open.")).toBeVisible();
     await view.unmount();
 
     const held = shell();
-    await held.restoreWorkspace(store, false);
+    await held.savedWorkspaces.restoreWorkspace(store, false);
     const again = await render(<Root shell={held} />);
-    held.openStart();
+    held.savedWorkspaces.openStart();
     const restore = again.getByRole("button", { name: "Restore", exact: true });
     await expect.element(restore).not.toHaveAttribute("aria-disabled");
     await userEvent.click(restore);
@@ -431,13 +431,13 @@ describe("Start", () => {
       },
     };
     const app = shell({ sessions });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     const view = await render(<Root shell={app} />);
     const terminal = app.workspace.terminal(app.workspace.activeTab!.focused)!;
     await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
-    app.closeStart();
+    app.savedWorkspaces.closeStart();
     await vi.waitFor(() => expect(start()).toBeNull());
     expect(terminal.getStatus().kind).toBe("running");
     for (const close of closes) expect(close).not.toHaveBeenCalled();
@@ -450,16 +450,16 @@ describe("Start", () => {
     });
     const { added } = await projects.add({ path: "/work/api", name: "api" });
     const app = shell({ projects });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
-    app.openStart();
+    app.savedWorkspaces.openStart();
     app.setPaletteOpen(true, "projects");
     app.setPaletteOpen(false);
     expect(app.start.getSnapshot().open).toBe(true);
     app.workspace.newTab(HOME_TERMINAL);
     expect(app.start.getSnapshot().open).toBe(false);
-    app.openStart();
-    app.selectProject(app.projects.getSnapshot().projects.find((p) => p.id === added.id)!);
+    app.savedWorkspaces.openStart();
+    app.tabs.selectProject(app.projects.getSnapshot().projects.find((p) => p.id === added.id)!);
     expect(app.start.getSnapshot().open).toBe(false);
   });
 
@@ -476,7 +476,7 @@ describe("Start", () => {
     const recents = fakeRecents();
     const notes = vi.spyOn(recents, "noteProject");
     const app = shell({ projects, recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     app.workspace.newTab(
       { host: null, project: api.id, kind: "terminal" },
       { kind: "local", project: api.id },
@@ -513,14 +513,14 @@ describe("Start", () => {
       },
     };
     const app = shell({ projects, recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     await app.projects.load();
     const view = await render(<Root shell={app} />);
     app.workspace.newTab(
       { host: null, project: web.id, kind: "terminal" },
       { kind: "local", project: web.id },
     );
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await settle();
     // The read waits for the write.
     expect(app.start.getSnapshot().recents).toEqual({ kind: "loading" });
@@ -546,12 +546,12 @@ describe("Start", () => {
     const recents = fakeRecents({ projects: [api.id] });
     recents.noteProject = () => Promise.reject(new Error("state.db is locked"));
     const app = shell({ projects, recents });
-    await app.restoreWorkspace(fakeWorkspace());
+    await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     app.workspace.newTab(
       { host: null, project: web.id, kind: "terminal" },
       { kind: "local", project: web.id },
     );
-    app.openStart();
+    app.savedWorkspaces.openStart();
     await vi.waitFor(() =>
       expect(app.start.getSnapshot().recents).toEqual({ kind: "ready", ids: [api.id] }),
     );
@@ -569,7 +569,7 @@ describe("Start", () => {
     const { added: web } = await projects.add({ path: "/work/web", name: "web" });
     const store = fakeWorkspace();
     const first = shell({ projects });
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(
       { host: null, project: api.id, kind: "terminal" },
       { kind: "local", project: api.id },
@@ -585,7 +585,7 @@ describe("Start", () => {
     const recents = fakeRecents();
     const notes = vi.spyOn(recents, "noteProject");
     const app = shell({ projects, recents });
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     expect(notes.mock.calls.map(([id]) => id)).toEqual([api.id]);
   });
 });

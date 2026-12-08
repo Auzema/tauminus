@@ -23,9 +23,9 @@ import type { RuntimeClient, SessionClient, WorkspacesClient } from "@/ipc/index
 import { SessionCommandError } from "@/ipc/index.ts";
 import "@/app/styles.css";
 
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -36,8 +36,8 @@ function shell(
   runtime?: RuntimeClient,
   projects?: ReturnType<typeof fakeProjects>,
   snippets = fakeSnippets(() => []),
-): AppShell {
-  const made = new AppShell({
+): Workbench {
+  const made = new Workbench({
     sessions,
     ...(projects ? { projects } : {}),
     ...(runtime ? { runtime } : {}),
@@ -117,7 +117,7 @@ describe("named workspaces", () => {
   it("saves and deletes a named layout from the palette and reports an invalid name in its field", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const screen = await render(<Root shell={app} />);
     app.setPaletteOpen(true);
     await screen.getByRole("option", { name: /Save workspace as/u }).click();
@@ -155,7 +155,7 @@ describe("named workspaces", () => {
         return fakeSessions.open(spec, size, events);
       },
     });
-    await made.restoreWorkspace(store);
+    await made.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={made} />);
     const old = made.activeController()!;
     await vi.waitFor(() => expect(old.getStatus().kind).toBe("running"));
@@ -174,25 +174,25 @@ describe("named workspaces", () => {
       ],
     });
     const id = (await store.listNamed())[0]!.id;
-    made.setWorkspaceAction("open");
-    await made.openNamedWorkspace(id);
-    made.setWorkspaceAction(undefined);
+    made.savedWorkspaces.setWorkspaceAction("open");
+    await made.savedWorkspaces.openNamedWorkspace(id);
+    made.savedWorkspaces.setWorkspaceAction(undefined);
     await expect.element(view.getByText("Saved folder /gone no longer exists.")).toBeVisible();
     const field = view.getByRole("textbox", { name: "New folder" });
     await field.fill("/wrong");
     await view.getByRole("button", { name: "Open in this folder" }).click();
     await expect.element(view.getByText("Saved folder /wrong no longer exists.")).toBeVisible();
-    await made.saveNamedWorkspace("After failure");
+    await made.savedWorkspaces.saveNamedWorkspace("After failure");
     await field.fill("/fixed");
     await view.getByRole("button", { name: "Open in this folder" }).click();
     await vi.waitFor(() => expect(made.activeController()?.getStatus().kind).toBe("starting"));
-    await made.saveNamedWorkspace("Pending confirmation");
+    await made.savedWorkspaces.saveNamedWorkspace("Pending confirmation");
     confirm();
     await vi.waitFor(() => expect(made.activeController()?.getStatus().kind).toBe("running"));
     await vi.waitFor(() => expect(store.saved?.tabs[0]?.folder).toBe("/fixed"));
     expect((await store.loadNamed(id)).workspace.tabs[0]?.folder).toBe("/gone");
     expect(old.getStatus().kind).toBe("running");
-    await made.saveNamedWorkspace("Confirmed");
+    await made.savedWorkspaces.saveNamedWorkspace("Confirmed");
     await view.unmount();
     made.dispose();
 
@@ -257,7 +257,7 @@ describe("named workspaces", () => {
     });
     const app = shell(undefined, { ...fakeSessions, open }, undefined, projects);
     await app.projects.load();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={app} />);
     app.setPaletteOpen(true);
     await view.getByRole("option", { name: /Open workspace/u }).click();
@@ -331,15 +331,15 @@ describe("named workspaces", () => {
         return fakeSessions.open(spec, size, events);
       });
       const app = shell(hosts, { ...fakeSessions, open });
-      await app.restoreWorkspace(store);
+      await app.savedWorkspaces.restoreWorkspace(store);
       const view = await render(<Root shell={app} />);
       const original = app.activeController()!;
       await view.getByRole("textbox", { name: "New folder" }).fill("/fixed");
       await view.getByRole("button", { name: "Open in this folder" }).click();
       await vi.waitFor(() => expect(open.mock.lastCall?.[0]).toMatchObject({ folder: "/fixed" }));
-      app.setWorkspaceAction("open");
-      await app.openNamedWorkspace((await store.listNamed())[0]!.id);
-      app.setWorkspaceAction(undefined);
+      app.savedWorkspaces.setWorkspaceAction("open");
+      await app.savedWorkspaces.openNamedWorkspace((await store.listNamed())[0]!.id);
+      app.savedWorkspaces.setWorkspaceAction(undefined);
       const retained = app.workspace
         .getRetainedTerminals()
         .find((entry) => entry.terminal === original)!;
@@ -360,14 +360,14 @@ describe("named workspaces", () => {
   it("returns a retained shell to a visible tab and closes that original process", async () => {
     const app = shell();
     const store = fakeWorkspace();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const screen = await render(<Root shell={app} />);
     const original = app.activeController()!;
     await vi.waitFor(() => expect(original.getStatus().kind).toBe("running"));
     await store.saveNamed("Empty", { tabs: [] });
-    app.setWorkspaceAction("open");
-    await app.openNamedWorkspace((await store.listNamed())[0]!.id);
-    app.setWorkspaceAction(undefined);
+    app.savedWorkspaces.setWorkspaceAction("open");
+    await app.savedWorkspaces.openNamedWorkspace((await store.listNamed())[0]!.id);
+    app.savedWorkspaces.setWorkspaceAction(undefined);
     const [retained] = app.workspace.getRetainedTerminals();
     expect(retained?.terminal).toBe(original);
     app.setPaletteOpen(true);
@@ -413,17 +413,17 @@ describe("named workspaces", () => {
       return fakeSessions.open(spec, size, events);
     });
     const app = shell(undefined, { ...fakeSessions, open });
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={app} />);
     const original = app.activeController()!;
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
     const id = (await store.listNamed())[0]!.id;
-    app.setWorkspaceAction("open");
-    await app.openNamedWorkspace(id);
+    app.savedWorkspaces.setWorkspaceAction("open");
+    await app.savedWorkspaces.openNamedWorkspace(id);
     expect(app.activeController()).toBe(original);
     release();
     await vi.waitFor(() => expect(original.getStatus().kind).toBe("running"));
-    await app.openNamedWorkspace(id);
+    await app.savedWorkspaces.openNamedWorkspace(id);
     expect(app.activeController()).toBe(original);
     expect(app.workspace.getRetainedTerminals()).toHaveLength(0);
     expect(app.workspace.paneCount).toBe(1);
@@ -437,7 +437,9 @@ describe("named workspaces", () => {
       ],
     });
     const incompatible = (await store.listNamed()).find((item) => item.name === "Other settings")!;
-    await expect(app.openNamedWorkspace(incompatible.id)).rejects.toThrow("different settings");
+    await expect(app.savedWorkspaces.openNamedWorkspace(incompatible.id)).rejects.toThrow(
+      "different settings",
+    );
     expect(app.activeController()).toBe(original);
   });
 
@@ -456,7 +458,7 @@ describe("named workspaces", () => {
       return fakeSessions.open({ kind: "local", project: "home" }, size, events);
     });
     const app = shell(hosts, { ...fakeSessions, open });
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={app} />);
     const localTab = app.workspace.activeTab!.id;
     await store.saveNamed("Local", {
@@ -472,7 +474,7 @@ describe("named workspaces", () => {
         },
       ],
     });
-    app.connect({
+    app.tabs.connect({
       kind: "runtime",
       label: "work",
       hostId: host,
@@ -484,9 +486,9 @@ describe("named workspaces", () => {
     await vi.waitFor(() =>
       expect(open.mock.calls.some(([spec]) => spec.kind === "runtime")).toBe(true),
     );
-    app.showTab(localTab);
+    app.tabs.showTab(localTab);
     const waiting = vi.spyOn(terminal, "waitForRuntimeOpen");
-    app.setWorkspaceAction("open");
+    app.savedWorkspaces.setWorkspaceAction("open");
     await view.getByRole("button", { name: "Open", exact: true }).click();
     await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
     ask();
@@ -556,21 +558,21 @@ describe("named workspaces", () => {
       return session;
     });
     const app = shell(hosts, { ...fakeSessions, open });
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={app} />);
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
     const old = app.activeController()!;
     const waiting = vi.spyOn(old, "waitForRuntimeOpen");
-    app.setWorkspaceAction("open");
+    app.savedWorkspaces.setWorkspaceAction("open");
     const id = (await store.listNamed())[0]!.id;
-    const failed = app.openNamedWorkspace(id).catch((error: unknown) => error);
+    const failed = app.savedWorkspaces.openNamedWorkspace(id).catch((error: unknown) => error);
     await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
     expect(close).not.toHaveBeenCalled();
     allowOpening();
     expect(await failed).toEqual(new Error("Could not detach the current session: detach refused"));
     expect(app.activeController()).toBe(old);
     expect(open).toHaveBeenCalledTimes(1);
-    const retry = app.openNamedWorkspace(id);
+    const retry = app.savedWorkspaces.openNamedWorkspace(id);
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
     expect(app.activeController()).toBe(old);
     allowClose();
@@ -609,13 +611,13 @@ describe("named workspaces", () => {
     await store.save(layout);
     await store.saveNamed("Build", layout);
     const app = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={app} />);
     await vi.waitFor(() => expect(app.activeController()?.getStatus().kind).toBe("running"));
     fakeRuntimeControls.holdEnds(true);
     try {
-      app.setWorkspaceAction("open");
-      const switching = app.openNamedWorkspace((await store.listNamed())[0]!.id);
+      app.savedWorkspaces.setWorkspaceAction("open");
+      const switching = app.savedWorkspaces.openNamedWorkspace((await store.listNamed())[0]!.id);
       await vi.waitFor(() =>
         expect(fakeRuntimeControls.commands().some((c) => c.startsWith("detach "))).toBe(true),
       );
@@ -655,7 +657,7 @@ describe("named workspaces", () => {
         },
         fakeRuntimeClient,
       );
-      await app.restoreWorkspace(store);
+      await app.savedWorkspaces.restoreWorkspace(store);
       const screen = await render(<Root shell={app} />);
       const old = app.activeController()!;
       await vi.waitFor(() => expect(old.getStatus().kind).toBe("running"));
@@ -696,7 +698,7 @@ describe("named workspaces", () => {
   );
 });
 
-describe("AppShell restore outcome", () => {
+describe("Workbench restore outcome", () => {
   it.each(["pane", "tab"])(
     "preserves an explicit saved %s folder through failure and lets the user repair it",
     async (source) => {
@@ -728,7 +730,7 @@ describe("AppShell restore outcome", () => {
         return fakeSessions.open(spec, size, events);
       });
       const made = shell(undefined, { ...fakeSessions, open });
-      await made.restoreWorkspace(store);
+      await made.savedWorkspaces.restoreWorkspace(store);
       const view = await render(<Root shell={made} />);
       await expect.element(view.getByText("Saved folder /gone no longer exists.")).toBeVisible();
       expect(made.workspace.activeTab?.id).toBe("kept");
@@ -755,7 +757,7 @@ describe("AppShell restore outcome", () => {
       made.dispose();
       await view.unmount();
       const again = shell(undefined, { ...fakeSessions, open });
-      await again.restoreWorkspace(store);
+      await again.savedWorkspaces.restoreWorkspace(store);
       const reopened = await render(<Root shell={again} />);
       await expect
         .element(reopened.getByText("The previous local shell ended. A new shell is running."))
@@ -809,7 +811,7 @@ describe("AppShell restore outcome", () => {
       const make = () => shell(undefined, { ...fakeSessions, open }, undefined, projects);
       const first = make();
       await first.projects.load();
-      await first.restoreWorkspace(store);
+      await first.savedWorkspaces.restoreWorkspace(store);
       const view = await render(<Root shell={first} />);
       await view.getByRole("button", { name: "Choose another folder" }).click();
       await expect.element(view.getByRole("dialog", { name: "Change path of Work" })).toBeVisible();
@@ -833,7 +835,7 @@ describe("AppShell restore outcome", () => {
       await view.unmount();
       const second = make();
       await second.projects.load();
-      await second.restoreWorkspace(store);
+      await second.savedWorkspaces.restoreWorkspace(store);
       const next = await render(<Root shell={second} />);
       await expect
         .element(next.getByText("The previous local shell ended. A new shell is running."))
@@ -884,7 +886,7 @@ describe("AppShell restore outcome", () => {
       return fakeSessions.open(spec, size, events);
     });
     const app = shell(hosts, { ...fakeSessions, open });
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={app} />);
     const field = view.getByRole("textbox", { name: "New folder" });
     const submit = view.getByRole("button", { name: "Open in this folder" });
@@ -919,7 +921,7 @@ describe("AppShell restore outcome", () => {
     await view.unmount();
     app.dispose();
     const next = shell(hosts, { ...fakeSessions, open });
-    await next.restoreWorkspace(store);
+    await next.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={next} />);
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(4));
     expect(open.mock.lastCall?.[0]).toMatchObject({ kind: "host", hostId, folder: "/correct" });
@@ -969,7 +971,7 @@ describe("AppShell restore outcome", () => {
       const make = () => shell(hosts, { ...fakeSessions, open }, undefined, projects);
       const first = make();
       await first.projects.load();
-      await first.restoreWorkspace(store);
+      await first.savedWorkspaces.restoreWorkspace(store);
       const view = await render(<Root shell={first} />);
       await view.getByRole("textbox", { name: "New folder" }).fill("/typo");
       await view.getByRole("button", { name: "Open in this folder" }).click();
@@ -999,7 +1001,7 @@ describe("AppShell restore outcome", () => {
       await projects.setPath(project.id, "/moved");
       const second = make();
       await second.projects.load();
-      await second.restoreWorkspace(store);
+      await second.savedWorkspaces.restoreWorkspace(store);
       await render(<Root shell={second} />);
       await vi.waitFor(() => expect(attempts[4]).toBe(explicit ? "/fixed" : "/moved"));
     },
@@ -1058,7 +1060,7 @@ describe("AppShell restore outcome", () => {
     });
     const app = shell(hosts, { ...fakeSessions, open }, undefined, projects, snippets);
     await app.projects.load();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={app} />);
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
     const destination = { kind: "host", hostId, project: project.id };
@@ -1101,7 +1103,7 @@ describe("AppShell restore outcome", () => {
     await view.unmount();
     const next = shell(hosts, { ...fakeSessions, open }, undefined, projects, snippets);
     await next.projects.load();
-    await next.restoreWorkspace(store);
+    await next.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={next} />);
     await vi.waitFor(() =>
       expect(open.mock.calls.slice(-2).map(([spec]) => spec)).toMatchObject([
@@ -1128,7 +1130,7 @@ describe("AppShell restore outcome", () => {
     });
     const open = vi.fn<SessionClient["open"]>((...args) => fakeSessions.open(...args));
     const first = shell(undefined, { ...fakeSessions, open });
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     const initial = await render(<Root shell={first} />);
     await expect
       .element(initial.getByText("The previous local shell ended. A new shell is running."))
@@ -1137,7 +1139,7 @@ describe("AppShell restore outcome", () => {
     first.dispose();
     await initial.unmount();
     const second = shell(undefined, { ...fakeSessions, open });
-    await second.restoreWorkspace(store);
+    await second.savedWorkspaces.restoreWorkspace(store);
     const reopened = await render(<Root shell={second} />);
     await expect
       .element(reopened.getByText("The previous local shell ended. A new shell is running."))
@@ -1173,7 +1175,7 @@ describe("AppShell restore outcome", () => {
       ],
     });
     const made = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await made.restoreWorkspace(store);
+    await made.savedWorkspaces.restoreWorkspace(store);
     const view = await render(<Root shell={made} />);
     await expect
       .element(view.getByRole("heading", { name: "This session has ended on Work" }))
@@ -1187,14 +1189,14 @@ describe("AppShell restore outcome", () => {
   it("opens a Home terminal and keeps Restore available when the only saved tab is unreadable", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await settle();
     const kept = structuredClone(store.saved);
     const saves = store.saves;
     const { client, repair } = tornStore(store, () => true);
 
     const fresh = shell();
-    await fresh.restoreWorkspace(client);
+    await fresh.savedWorkspaces.restoreWorkspace(client);
     // Start does not say the workspace is open: nothing usable opened.
     const state = fresh.start.getSnapshot().restore;
     expect(state.kind).toBe("unusable");
@@ -1213,7 +1215,7 @@ describe("AppShell restore outcome", () => {
 
     // The data reads once repaired, and the same button opens it.
     repair();
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
     expect(fresh.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
     await settle();
@@ -1245,7 +1247,7 @@ describe("AppShell restore outcome", () => {
       };
 
       const app = shell();
-      await app.restoreWorkspace(client);
+      await app.savedWorkspaces.restoreWorkspace(client);
       expect(app.start.getSnapshot().restore.kind).toBe("unusable");
       expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
       // The fallback terminal is not saved, and work in this window is not either.
@@ -1258,7 +1260,7 @@ describe("AppShell restore outcome", () => {
 
       // A retry that cannot read the store changes nothing either.
       reachable = false;
-      await app.restoreSession();
+      await app.savedWorkspaces.restoreSession();
       expect(app.start.getSnapshot().restore.kind).toBe("failed");
       app.workspace.newTab(HOME_TERMINAL);
       await settle();
@@ -1268,12 +1270,12 @@ describe("AppShell restore outcome", () => {
       // Saving starts once a restore works.
       const good = fakeWorkspace();
       const other = shell();
-      await other.restoreWorkspace(good);
+      await other.savedWorkspaces.restoreWorkspace(good);
       other.workspace.newTab(HOME_TERMINAL);
       await settle();
       repaired = good;
       reachable = true;
-      await app.restoreSession();
+      await app.savedWorkspaces.restoreSession();
       expect(app.start.getSnapshot().restore).toEqual({ kind: "open" });
       await settle();
       expect(store.saves).toBeGreaterThan(0);
@@ -1304,8 +1306,8 @@ describe("AppShell restore outcome", () => {
       const store = fakeWorkspace({ storage: localStorage });
       const kept = structuredClone(store.saved);
       const app = shell();
-      await app.restoreWorkspace(store, false);
-      await app.restoreSession();
+      await app.savedWorkspaces.restoreWorkspace(store, false);
+      await app.savedWorkspaces.restoreSession();
       expect(app.start.getSnapshot().restore.kind).toBe("unusable");
       app.workspace.newTab(HOME_TERMINAL);
       await settle();
@@ -1334,8 +1336,8 @@ describe("AppShell restore outcome", () => {
         const kept = structuredClone(store.saved);
         expect(kept?.tabs.map((t) => t.id)).toEqual(["good", "bad"]);
         const app = shell();
-        await app.restoreWorkspace(store, !held);
-        if (held) await app.restoreSession();
+        await app.savedWorkspaces.restoreWorkspace(store, !held);
+        if (held) await app.savedWorkspaces.restoreSession();
 
         // The good tab is open and Start says what is left, and that saving waits.
         const state = app.start.getSnapshot().restore;
@@ -1354,10 +1356,10 @@ describe("AppShell restore outcome", () => {
         // After a repair, a later launch restores it and saving resumes.
         const repaired = fakeWorkspace();
         const seed = shell();
-        await seed.restoreWorkspace(repaired);
+        await seed.savedWorkspaces.restoreWorkspace(repaired);
         await settle();
         const next = shell();
-        await next.restoreWorkspace(repaired);
+        await next.savedWorkspaces.restoreWorkspace(repaired);
         expect(next.start.getSnapshot().restore).toEqual({ kind: "open" });
         const saves = repaired.saves;
         next.workspace.newTab(HOME_TERMINAL);
@@ -1381,7 +1383,7 @@ describe("AppShell restore outcome", () => {
     try {
       const store = fakeWorkspace({ storage: localStorage });
       const app = shell();
-      await app.restoreWorkspace(store);
+      await app.savedWorkspaces.restoreWorkspace(store);
       const state = app.start.getSnapshot().restore;
       expect(state.kind).toBe("partial");
       expect(restoreUnavailable(state)).not.toMatch(/not saved/u);
@@ -1398,14 +1400,14 @@ describe("AppShell restore outcome", () => {
   it("keeps trying while the workspace stays unreadable, without piling up terminals", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await settle();
     const { client } = tornStore(store, () => true);
 
     const fresh = shell();
-    await fresh.restoreWorkspace(client);
-    await fresh.restoreSession();
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreWorkspace(client);
+    await fresh.savedWorkspaces.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore.kind).toBe("unusable");
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
   });
@@ -1413,7 +1415,7 @@ describe("AppShell restore outcome", () => {
   it("says it opened part of the workspace when one of several tabs is unreadable", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
@@ -1422,7 +1424,7 @@ describe("AppShell restore outcome", () => {
     const { client } = tornStore(store, (_id, index) => index === 1);
 
     const fresh = shell();
-    await fresh.restoreWorkspace(client);
+    await fresh.savedWorkspaces.restoreWorkspace(client);
     const state = fresh.start.getSnapshot().restore;
     expect(state.kind).toBe("partial");
     // The rest is open (3 saved tabs, one of them the unreadable placeholder),
@@ -1440,15 +1442,15 @@ describe("AppShell restore outcome", () => {
   it("holds the same outcome when launch opened a terminal and Restore session meets an unreadable tab", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await settle();
     const kept = structuredClone(store.saved);
     const { client, repair } = tornStore(store, () => true);
 
     const fresh = shell();
-    await fresh.restoreWorkspace(client, false);
+    await fresh.savedWorkspaces.restoreWorkspace(client, false);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore.kind).toBe("unusable");
     // Start stays up to say so, and one terminal is open.
     expect(fresh.start.getSnapshot().open).toBe(false);
@@ -1456,7 +1458,7 @@ describe("AppShell restore outcome", () => {
     expect(store.saved).toEqual(kept);
 
     repair();
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
   });
@@ -1464,7 +1466,7 @@ describe("AppShell restore outcome", () => {
   it("keeps Restore available when the saved workspace could not be read, and retries", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
     let readable = false;
@@ -1474,7 +1476,7 @@ describe("AppShell restore outcome", () => {
     };
 
     const fresh = shell();
-    await fresh.restoreWorkspace(client);
+    await fresh.savedWorkspaces.restoreWorkspace(client);
     const state = fresh.start.getSnapshot().restore;
     expect(state).toEqual({ kind: "failed", message: "state.db is locked" });
     expect(restoreUnavailable(state)).toBeUndefined();
@@ -1483,24 +1485,24 @@ describe("AppShell restore outcome", () => {
     );
 
     // Still locked: it says so again and opens nothing more.
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore.kind).toBe("failed");
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
 
     readable = true;
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(2);
   });
 });
 
-describe("AppShell workspaces", () => {
+describe("Workbench workspaces", () => {
   it("restores the tabs it saved", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "db", address: "prompt.test" });
     const store = fakeWorkspace();
     const app = shell(hosts);
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     // Nothing kept: one local tab.
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     const db = app.hosts.getSnapshot().view.hosts[0]!;
@@ -1513,7 +1515,7 @@ describe("AppShell workspaces", () => {
     await settle();
 
     const fresh = shell(hosts);
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     const { tabs, activeTabId } = fresh.workspace.getSnapshot();
     expect(tabs).toHaveLength(2);
     expect(activeTabId).toBe(tabs[1]!.id);
@@ -1529,13 +1531,13 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
     const first = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={first} />);
     const { id } = first.hosts.getSnapshot().view.hosts[0]!;
     const witness = 1_700_000_000_123;
     fakeRuntimeControls.herdr(id, [{ id: "t1", name: "train", witness }]);
     const key = { instance: "herdr:core", runtimeId: "t1" };
-    first.attachRuntimeSession(id, key, witness, undefined, { session: "train", space: "s1" });
+    first.tabs.attachRuntimeSession(id, key, witness, undefined, { session: "train", space: "s1" });
     await vi.waitFor(() => expect(herdr()).toEqual(["herdr attach t1"]));
     await settle();
     expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({
@@ -1547,7 +1549,7 @@ describe("AppShell workspaces", () => {
     // The app starts again: every Herdr command can start a stopped core, so
     // the tab says so and waits.
     const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     const screen = await render(<Root shell={fresh} />);
     await expect
       .element(screen.getByText("Waiting for you. Rescan or start the Herdr core on work."))
@@ -1578,19 +1580,19 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
     const first = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={first} />);
     const { id } = first.hosts.getSnapshot().view.hosts[0]!;
     const witness = 1_700_000_000_123;
     fakeRuntimeControls.herdr(id, [{ id: "t1", name: "train", witness }]);
     const key = { instance: "herdr:core", runtimeId: "t1" };
-    first.attachRuntimeSession(id, key, witness);
+    first.tabs.attachRuntimeSession(id, key, witness);
     await vi.waitFor(() => expect(fakeRuntimeControls.commands()).toContain("herdr attach t1"));
     await settle();
     first.dispose();
 
     const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={fresh} />);
     const pane = fresh.workspace.activeTab!.focused;
     await vi.waitFor(() =>
@@ -1598,7 +1600,7 @@ describe("AppShell workspaces", () => {
     );
     const before = fresh.workspace.getSnapshot().tabs.length;
     // The person chose this terminal: its waiting tab attaches, no second tab.
-    expect(fresh.attachRuntimeSession(id, key, witness).ok).toBe(true);
+    expect(fresh.tabs.attachRuntimeSession(id, key, witness).ok).toBe(true);
     await vi.waitFor(() =>
       expect(fresh.workspace.terminal(pane)?.getStatus().kind).toBe("running"),
     );
@@ -1612,11 +1614,11 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
     const first = shell(hosts);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={first} />);
     const { id } = first.hosts.getSnapshot().view.hosts[0]!;
     // `$0` has two windows with one pane each: it attaches through control mode.
-    first.attachRuntimeSession(
+    first.tabs.attachRuntimeSession(
       id,
       { instance: fakeRuntimeControls.instance(id), runtimeId: "$0" },
       1_700_000_100,
@@ -1640,7 +1642,7 @@ describe("AppShell workspaces", () => {
 
     const open = vi.fn<SessionClient["open"]>((...args) => fakeSessions.open(...args));
     const fresh = shell(hosts, { open });
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={fresh} />);
     expect(fresh.workspace.focusedSpec()).toMatchObject({ kind: "runtime", hostId: id });
     await vi.waitFor(() => expect(open).toHaveBeenCalled());
@@ -1657,10 +1659,10 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
     const first = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={first} />);
     const { id } = first.hosts.getSnapshot().view.hosts[0]!;
-    first.attachRuntimeSession(
+    first.tabs.attachRuntimeSession(
       id,
       { instance: fakeRuntimeControls.instance(id), runtimeId: "$0" },
       1_700_000_100,
@@ -1668,7 +1670,7 @@ describe("AppShell workspaces", () => {
     await vi.waitFor(() => expect(first.workspace.paneCount).toBe(3));
     await vi.waitFor(() => expect(first.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     first.commands.run("tmux.detach");
-    await vi.waitFor(() => expect(first.focusedDetached()).toBe(true));
+    await vi.waitFor(() => expect(first.tabs.focusedDetached()).toBe(true));
     await vi.waitFor(() =>
       expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({
         kind: "pane",
@@ -1680,9 +1682,9 @@ describe("AppShell workspaces", () => {
 
     // The app starts again: the tab is detached, and nothing attaches.
     const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     await render(<Root shell={fresh} />);
-    await vi.waitFor(() => expect(fresh.focusedDetached()).toBe(true));
+    await vi.waitFor(() => expect(fresh.tabs.focusedDetached()).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(attaches()).toHaveLength(before);
     const tab = fresh.workspace.activeTab!;
@@ -1692,7 +1694,7 @@ describe("AppShell workspaces", () => {
     // The person attaches it: the same key, and the bit is gone.
     fresh.commands.run("tmux.attachAgain");
     await vi.waitFor(() => expect(attaches()).toHaveLength(before + 1));
-    await vi.waitFor(() => expect(fresh.focusedDetached()).toBe(false));
+    await vi.waitFor(() => expect(fresh.tabs.focusedDetached()).toBe(false));
     await vi.waitFor(() =>
       expect(store.saved!.tabs.at(-1)!.tree).not.toMatchObject({ launch: { detached: true } }),
     );
@@ -1704,9 +1706,9 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
     const first = shell(hosts);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     const { id } = first.hosts.getSnapshot().view.hosts[0]!;
-    first.attachRuntimeSession(
+    first.tabs.attachRuntimeSession(
       id,
       { instance: fakeRuntimeControls.instance(id), runtimeId: "$1" },
       1_700_000_101,
@@ -1718,7 +1720,7 @@ describe("AppShell workspaces", () => {
     fakeRuntimeControls.restart(id);
 
     const fresh = shell(hosts);
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     const tab = fresh.workspace.activeTab!;
     const controller = fresh.workspace.terminal(tab.focused)!;
     const view = await render(
@@ -1747,7 +1749,7 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
     const first = shell(hosts);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     const { id } = first.hosts.getSnapshot().view.hosts[0]!;
     first.dispose();
     const hostile = [
@@ -1782,7 +1784,7 @@ describe("AppShell workspaces", () => {
       };
       const fresh = shell(hosts);
       // oxlint-disable-next-line no-await-in-loop -- each shell restores on its own
-      await fresh.restoreWorkspace(damaged);
+      await fresh.savedWorkspaces.restoreWorkspace(damaged);
       expect(fresh.workspace.templates().at(-1)).toMatchObject({
         kind: "pane",
         spec: { kind: "unavailable" },
@@ -1793,7 +1795,7 @@ describe("AppShell workspaces", () => {
   it("keeps a renamed tab's name and the tab order across a restart", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const first = app.workspace.getSnapshot().tabs[0]!.id;
     app.workspace.newTab(HOME_TERMINAL);
     const second = app.workspace.activeTab!.id;
@@ -1804,7 +1806,7 @@ describe("AppShell workspaces", () => {
     expect(store.saved?.tabs.map((t) => t.title)).toEqual(["build", ""]);
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     const tabs = fresh.workspace.getSnapshot().tabs;
     expect(tabs.map((t) => t.name)).toEqual(["build", undefined]);
   });
@@ -1817,7 +1819,7 @@ describe("AppShell workspaces", () => {
       await hosts.saveHost({ label: "web", address: "web.test" });
       const store = fakeWorkspace();
       const first = shell(hosts);
-      await first.restoreWorkspace(store);
+      await first.savedWorkspaces.restoreWorkspace(store);
       const [db, web] = first.hosts.getSnapshot().view.hosts;
       const project = "api";
       const dbSpec = {
@@ -1838,7 +1840,7 @@ describe("AppShell workspaces", () => {
       await settle();
 
       const fresh = shell(hosts);
-      await fresh.restoreWorkspace(store);
+      await fresh.savedWorkspaces.restoreWorkspace(store);
       expect(fresh.workspace.templates().at(-1)).toMatchObject({
         kind: "split",
         children: [{ spec: { ...dbSpec, project } }, { spec: webSpec }],
@@ -1852,13 +1854,13 @@ describe("AppShell workspaces", () => {
   it("restores the preview rule without a terminal or a saved device address", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     app.workspace.openPreview(HOME_TERMINAL, "service");
     await settle();
     const saved = (await store.load()).workspace.tabs.find((tab) => tab.kind === "preview");
     expect(saved?.tree).toEqual({ kind: "pane", launch: { kind: "preview", rule: "service" } });
     const fresh = shell();
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     expect(fresh.workspace.activeTab).toMatchObject({
       id: saved!.id,
       kind: "preview",
@@ -1870,7 +1872,7 @@ describe("AppShell workspaces", () => {
   it("restores one diff per project file and returns to the invoking tab", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     app.workspace.newTab(HOME_TERMINAL);
     const project = { id: HOME_TERMINAL.project, host: null, path: "/demo" };
     const source = app.workspace.activeTab!.id;
@@ -1911,7 +1913,7 @@ describe("AppShell workspaces", () => {
     const view = await render(<Root shell={fresh} inspector={inspector} />);
     await expect.element(view.getByText("before restoring", { exact: true })).toBeVisible();
     text = "changed on disk";
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     await expect.element(view.getByText("changed on disk", { exact: true })).toBeVisible();
     expect(fresh.workspace.activeTab).toMatchObject({
       id: reused,
@@ -1932,7 +1934,7 @@ describe("AppShell workspaces", () => {
   it("restores tabs without openers, so closing one shows the last tab", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     app.workspace.newTab(HOME_TERMINAL);
     app.workspace.newTab(HOME_TERMINAL);
     const [a, b] = app.workspace.getSnapshot().tabs.map((t) => t.id);
@@ -1940,7 +1942,7 @@ describe("AppShell workspaces", () => {
     await settle();
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     const tabs = fresh.workspace.getSnapshot().tabs;
     expect(tabs).toHaveLength(3);
     // Saved order B, A, C: A was opened before B, so B is not its opener.
@@ -1956,7 +1958,7 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "db", address: "prompt.test" });
     const store = fakeWorkspace();
     const app = shell(hosts);
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     const db = app.hosts.getSnapshot().view.hosts[0]!;
     app.workspace.closeTab(app.workspace.getSnapshot().tabs[0]!.id);
     app.workspace.newTab(HOME_TERMINAL, {
@@ -1969,7 +1971,7 @@ describe("AppShell workspaces", () => {
 
     await hosts.deleteHost(db.id);
     const fresh = shell(hosts);
-    await fresh.restoreWorkspace(store);
+    await fresh.savedWorkspaces.restoreWorkspace(store);
     expect(fresh.workspace.focusedSpec()).toMatchObject({
       kind: "unavailable",
       saved: { kind: "host", hostId: db.id },
@@ -1986,7 +1988,7 @@ describe("AppShell workspaces", () => {
   it("opens one terminal instead when the person chose that at launch, and keeps the saved tabs", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(store.saved?.tabs).toHaveLength(2);
@@ -1994,7 +1996,7 @@ describe("AppShell workspaces", () => {
     const saves = store.saves;
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store, false);
+    await fresh.savedWorkspaces.restoreWorkspace(store, false);
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
     expect(fresh.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
@@ -2008,23 +2010,23 @@ describe("AppShell workspaces", () => {
 
     // A later launch still finds it.
     const again = shell();
-    await again.restoreWorkspace(store, false);
+    await again.savedWorkspaces.restoreWorkspace(store, false);
     expect(again.start.getSnapshot().restore).toEqual({ kind: "held" });
   });
 
   it("opens the held workspace on Restore session and saves from then on", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     first.workspace.split("row");
     first.workspace.activateTab(first.workspace.getSnapshot().tabs[0]!.id);
     await settle();
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store, false);
+    await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launched = fresh.workspace.activeTab!.id;
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     const { tabs, activeTabId } = fresh.workspace.getSnapshot();
     // The launch terminal nobody typed in gives way to the saved tabs and trees.
     expect(tabs).toHaveLength(2);
@@ -2036,24 +2038,24 @@ describe("AppShell workspaces", () => {
     expect(store.saved?.tabs).toHaveLength(2);
 
     // A second Restore session opens nothing more.
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(2);
   });
 
   it("keeps the launch terminal on Restore session once the person typed in it", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store, false);
+    await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launched = fresh.workspace.activeTab!;
     expect(launched.root.kind).toBe("pane");
     const pane = launched.root.kind === "pane" ? launched.root.id : "";
     fresh.workspace.terminal(pane)!.type("ls\r");
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     const { tabs } = fresh.workspace.getSnapshot();
     expect(tabs).toHaveLength(3);
     expect(tabs[0]!.id).toBe(launched.id);
@@ -2062,7 +2064,7 @@ describe("AppShell workspaces", () => {
   it("keeps the saved tab count steady over repeated terminal launches and restores", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(store.saved?.tabs).toHaveLength(2);
@@ -2070,8 +2072,8 @@ describe("AppShell workspaces", () => {
     // Each launch opens a terminal, and Restore session brings back the rest.
     const launchAndRestore = async (): Promise<void> => {
       const next = shell();
-      await next.restoreWorkspace(store, false);
-      await next.restoreSession();
+      await next.savedWorkspaces.restoreWorkspace(store, false);
+      await next.savedWorkspaces.restoreSession();
       await settle();
       expect(next.workspace.getSnapshot().tabs).toHaveLength(2);
       expect(store.saved?.tabs).toHaveLength(2);
@@ -2084,7 +2086,7 @@ describe("AppShell workspaces", () => {
   it("keeps the workspace held when it cannot fit, and opens it once panes are closed", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     first.workspace.split("row");
     await settle();
@@ -2092,7 +2094,7 @@ describe("AppShell workspaces", () => {
     const kept = structuredClone(store.saved);
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store, false);
+    await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launch = fresh.workspace.activeTab!;
     const launchPane = launch.root.kind === "pane" ? launch.root.id : "";
     // The person types in the launch shell, so it stays, and fills the rest.
@@ -2108,7 +2110,7 @@ describe("AppShell workspaces", () => {
     expect(fresh.workspace.paneCount).toBe(MAX_PANES - 1);
     const tabsBefore = fresh.workspace.getSnapshot().tabs.length;
 
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     // Nothing changed: no tab opened, no tab closed, still held, said why.
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(tabsBefore);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
@@ -2119,7 +2121,7 @@ describe("AppShell workspaces", () => {
 
     // Room is made, and the same button works.
     for (const id of filler.slice(0, savedPanes)) fresh.workspace.closeTab(id);
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
     expect(fresh.workspace.getSnapshot().tabs.length).toBe(tabsBefore - savedPanes + 2);
     expect(toasts).toHaveLength(1);
@@ -2128,12 +2130,12 @@ describe("AppShell workspaces", () => {
   it("counts the unused launch shell as room, since Restore session closes it", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
 
     const fresh = shell();
-    await fresh.restoreWorkspace(store, false);
+    await fresh.savedWorkspaces.restoreWorkspace(store, false);
     // Leave room for the 2 saved panes only by the launch shell giving way.
     while (fresh.workspace.paneCount < MAX_PANES - 1) {
       if (!fresh.workspace.newTab(HOME_TERMINAL).ok) break;
@@ -2141,7 +2143,7 @@ describe("AppShell workspaces", () => {
     const toasts: string[] = [];
     fresh.onToast((message) => toasts.push(message));
     // Home first: the launch tab is the oldest, so it is not the active one.
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(toasts).toEqual([]);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
   });
@@ -2151,7 +2153,7 @@ describe("AppShell workspaces", () => {
     await hosts.saveHost({ label: "db", address: "prompt.test" });
     const store = fakeWorkspace();
     const first = shell(hosts);
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     const db = first.hosts.getSnapshot().view.hosts[0]!;
     first.workspace.newTab(HOME_TERMINAL, {
       kind: "host",
@@ -2162,12 +2164,12 @@ describe("AppShell workspaces", () => {
     await settle();
 
     const fresh = shell(hosts);
-    await fresh.restoreWorkspace(store, false);
+    await fresh.savedWorkspaces.restoreWorkspace(store, false);
     // Launch connects nothing: the held host pane is not open.
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
     expect(fresh.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
     await fresh.hosts.deleteHost(db.id);
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     expect(fresh.workspace.focusedSpec()).toMatchObject({
       kind: "unavailable",
       saved: { kind: "host", hostId: db.id },
@@ -2178,7 +2180,7 @@ describe("AppShell workspaces", () => {
   it("keeps a held workspace that did not read whole, and saves nothing after Restore session", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
     const kept = structuredClone(store.saved);
@@ -2189,9 +2191,9 @@ describe("AppShell workspaces", () => {
     };
 
     const fresh = shell();
-    await fresh.restoreWorkspace(torn, false);
+    await fresh.savedWorkspaces.restoreWorkspace(torn, false);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
-    await fresh.restoreSession();
+    await fresh.savedWorkspaces.restoreSession();
     fresh.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(fresh.hosts.getSnapshot().notice).toMatch(/not saved/u);
@@ -2202,28 +2204,28 @@ describe("AppShell workspaces", () => {
   it("saves as usual when the person chose a new terminal and nothing was saved", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store, false);
+    await app.savedWorkspaces.restoreWorkspace(store, false);
     expect(app.start.getSnapshot().restore).toEqual({ kind: "none" });
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(store.saved?.tabs).toHaveLength(2);
-    await app.restoreSession();
+    await app.savedWorkspaces.restoreSession();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
   });
 
   it("says why Restore session cannot run", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     expect(first.start.getSnapshot().restore).toEqual({ kind: "none" });
     await settle();
 
     const restored = shell();
-    await restored.restoreWorkspace(store);
+    await restored.savedWorkspaces.restoreWorkspace(store);
     expect(restored.start.getSnapshot().restore).toEqual({ kind: "open" });
 
     const broken = shell();
-    await broken.restoreWorkspace(
+    await broken.savedWorkspaces.restoreWorkspace(
       { ...store, load: () => Promise.reject(new Error("state.db unavailable")) },
       false,
     );
@@ -2242,23 +2244,23 @@ describe("AppShell workspaces", () => {
   it("knows a first launch: nothing saved, nothing read wrong, no saved host", async () => {
     const empty = shell();
     const store = fakeWorkspace();
-    await empty.restoreWorkspace(store);
+    await empty.savedWorkspaces.restoreWorkspace(store);
     expect(empty.start.getSnapshot().firstLaunch).toBe(true);
     await settle();
 
     // The tab it opened is kept, so the next launch is not the first.
     const next = shell();
-    await next.restoreWorkspace(store);
+    await next.savedWorkspaces.restoreWorkspace(store);
     expect(next.start.getSnapshot().firstLaunch).toBe(false);
 
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "db", address: "prompt.test" });
     const withHosts = shell(hosts);
-    await withHosts.restoreWorkspace(fakeWorkspace());
+    await withHosts.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     expect(withHosts.start.getSnapshot().firstLaunch).toBe(false);
 
     const unreadable = shell();
-    await unreadable.restoreWorkspace({
+    await unreadable.savedWorkspaces.restoreWorkspace({
       ...fakeWorkspace(),
       load: () => Promise.reject(new Error("state.db unavailable")),
     });
@@ -2268,13 +2270,13 @@ describe("AppShell workspaces", () => {
       ...fakeHosts(),
       list: () => Promise.reject(new Error("hosts.toml unreadable")),
     });
-    await hostsDown.restoreWorkspace(fakeWorkspace());
+    await hostsDown.savedWorkspaces.restoreWorkspace(fakeWorkspace());
     expect(hostsDown.start.getSnapshot().firstLaunch).toBe(false);
   });
 
   it("opens a local tab when the backend is out of reach", async () => {
     const app = shell();
-    await app.restoreWorkspace({
+    await app.savedWorkspaces.restoreWorkspace({
       ...fakeWorkspace(),
       load: () => Promise.reject(new Error("state.db unavailable")),
       save: () => Promise.reject(new Error("state.db unavailable")),
@@ -2289,7 +2291,7 @@ describe("AppShell workspaces", () => {
   it("saves nothing after a restore that left kept tabs behind", async () => {
     const store = fakeWorkspace();
     const first = shell();
-    await first.restoreWorkspace(store);
+    await first.savedWorkspaces.restoreWorkspace(store);
     first.workspace.newTab(HOME_TERMINAL);
     await settle();
     const kept = structuredClone(store.saved);
@@ -2298,7 +2300,7 @@ describe("AppShell workspaces", () => {
     // The store refuses what it holds, or a tab does not read back.
     const restoreWith = async (client: WorkspacesClient) => {
       const fresh = shell();
-      await fresh.restoreWorkspace(client);
+      await fresh.savedWorkspaces.restoreWorkspace(client);
       expect(fresh.workspace.getSnapshot().tabs.length).toBeGreaterThan(0);
       fresh.workspace.newTab(HOME_TERMINAL);
       await settle();
@@ -2316,7 +2318,7 @@ describe("AppShell workspaces", () => {
   it("hands its last change to the backend before the window closes", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await settle();
     // Changed, then closed in the same turn: the close waits for the save.
     app.workspace.newTab(HOME_TERMINAL);
@@ -2329,7 +2331,7 @@ describe("AppShell workspaces", () => {
   it("closes only after the changes made while its last save was on its way", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await settle();
     const releaseFirst = store.holdSaves();
     app.workspace.newTab(HOME_TERMINAL);
@@ -2354,7 +2356,7 @@ describe("AppShell workspaces", () => {
   it("does not save the tabs it closes when it goes away", async () => {
     const store = fakeWorkspace();
     const app = shell();
-    await app.restoreWorkspace(store);
+    await app.savedWorkspaces.restoreWorkspace(store);
     await settle();
     const saves = store.saves;
     app.dispose();
@@ -2364,9 +2366,9 @@ describe("AppShell workspaces", () => {
   });
 });
 
-describe("AppShell sync", () => {
+describe("Workbench sync", () => {
   it("opens sync from the palette and retries a connect once reviews are done", async () => {
-    const made = new AppShell({
+    const made = new Workbench({
       sessions: fakeSessions,
       hosts: fakeHosts(),
       vault: fakeVault(),
@@ -2384,17 +2386,17 @@ describe("AppShell sync", () => {
     expect(settings.request?.group).toBe("security");
     settings.close();
     let retried = 0;
-    made.reviewSyncThen(() => (retried += 1), "db");
+    made.hostActions.reviewSyncThen(() => (retried += 1), "db");
     expect(settings.request?.group).toBe("security");
     // Another host accepted: the connect to `db` still waits.
-    made.syncReviewed(["web"]);
+    made.hostActions.syncReviewed(["web"]);
     expect([settings.request?.group, retried]).toEqual(["security", 0]);
-    made.syncReviewed(["web", "db"]);
+    made.hostActions.syncReviewed(["web", "db"]);
     expect([settings.request, retried]).toEqual([undefined, 1]);
     // Closing without finishing drops the retry.
-    made.reviewSyncThen(() => (retried += 1), "db");
+    made.hostActions.reviewSyncThen(() => (retried += 1), "db");
     settings.close();
-    made.syncReviewed(["db"]);
+    made.hostActions.syncReviewed(["db"]);
     expect(retried).toBe(1);
   });
 });

@@ -70,7 +70,7 @@ export function Transfers({
         {typeof queueRead === "object" && <p role="alert">{queueRead.error}</p>}
         {cancellable.length > 1 && (
           <button
-            className="btn"
+            className="tm-btn"
             type="button"
             onClick={() => void store.cancelGroup(cancellable.map((t) => t.id))}
           >
@@ -79,7 +79,7 @@ export function Transfers({
         )}
         {transfers.some((row) => isFinished(row.status.kind)) && (
           <button
-            className="btn"
+            className="tm-btn"
             type="button"
             title="Remove finished rows. Transferred files stay in their destination."
             onClick={() => void store.clearHistory()}
@@ -147,7 +147,7 @@ const TransferRow = memo(function TransferRow({
       {actionsFor(row).map((action) => (
         <button
           type="button"
-          className="btn"
+          className="tm-btn"
           key={action}
           aria-label={LABELS[action] + " " + row.name}
           onClick={() => void store[action](row.id)}
@@ -158,7 +158,7 @@ const TransferRow = memo(function TransferRow({
       {row.status.kind === "completed" && !row.publicationPending && (
         <button
           type="button"
-          className="btn"
+          className="tm-btn"
           aria-label={"Reveal " + row.name + " in destination"}
           onClick={() => reveal(row)}
         >

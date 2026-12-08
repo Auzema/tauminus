@@ -8,7 +8,7 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { FAKE_SHELLS, fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -33,14 +33,14 @@ import { NO_RELAY } from "./TabActions.tsx";
 import { PROD_LABEL } from "./TabStrip.tsx";
 import { HOME_TERMINAL } from "./workspace.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 beforeEach(() => fakeRuntimeControls.reset());
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
 interface Setup {
-  app: AppShell;
+  app: Workbench;
   home: ProjectView;
   api: ProjectView;
   inventory: FakeSessionInventory;
@@ -82,7 +82,7 @@ async function setup({
   await projects.add({ host: saved.id, path: projectPath, name: "api" });
   const inventory = new FakeSessionInventory();
   const sessions = fakeSessionsOver(projects);
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: {
       ...sessions,
       ...(localShells ? { localShells } : {}),
@@ -132,7 +132,7 @@ const codexHere: AgentStartView = {
 const WIDE = 1200;
 
 /** The app at the page's width, as the window holds it, or at `width`. */
-async function show(app: AppShell, width?: number) {
+async function show(app: Workbench, width?: number) {
   return render(
     <div style={{ height: 600, ...(width === undefined ? {} : { width }) }}>
       <Root shell={app} />
@@ -141,10 +141,10 @@ async function show(app: AppShell, width?: number) {
 }
 
 /** Opens `count` terminals in `project`, each from the one before it. */
-function open(app: AppShell, project: ProjectView, count: number): string[] {
+function open(app: Workbench, project: ProjectView, count: number): string[] {
   const ids: string[] = [];
   for (let i = 0; i < count; i += 1) {
-    expect(app.newTerminalIn(project).ok).toBe(true);
+    expect(app.tabs.newTerminalIn(project).ok).toBe(true);
     const id = app.workspace.activeTab?.id;
     if (!id) throw new Error("no tab");
     ids.push(id);
@@ -161,34 +161,34 @@ const tabNames = () =>
 const tabEl = (id: string) =>
   document.querySelector<HTMLElement>(`[role="tab"][data-tab-id="${id}"]`);
 const wrap = (id: string) => document.querySelector<HTMLElement>(`[data-tab-wrap="${id}"]`);
-const running = (app: AppShell, tabId: string) =>
+const running = (app: Workbench, tabId: string) =>
   vi.waitFor(() => {
     const tab = app.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
     const terminal = tab && app.workspace.terminal(tab.focused);
     expect(terminal?.getStatus().kind).toBe("running");
   });
 /** The terminal of `tabId`'s focused pane. */
-const focusedOf = (app: AppShell, tabId: string) => {
+const focusedOf = (app: Workbench, tabId: string) => {
   const tab = app.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
   const terminal = tab && app.workspace.terminal(tab.focused);
   if (!terminal) throw new Error("no terminal");
   return terminal;
 };
 /** Connects to the saved host `label` in a new tab and returns the tab's id. */
-function connect(app: AppShell, label: string): string {
+function connect(app: Workbench, label: string): string {
   const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
   if (!host) throw new Error(`no host ${label}`);
-  app.connectHost(host);
+  app.tabs.connectHost(host);
   const id = app.workspace.activeTab?.id;
   if (!id) throw new Error("no tab");
   return id;
 }
 /** Attaches the fake tmux session `runtimeId` of a host in a tab. */
-function attach(app: AppShell, label: string, runtimeId = "$1"): string {
+function attach(app: Workbench, label: string, runtimeId = "$1"): string {
   const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
   if (!host) throw new Error(`no host ${label}`);
   const witness = runtimeId === "$0" ? 1700000100 : runtimeId === "$2" ? 1700000102 : 1700000101;
-  app.attachRuntimeSession(host.id, { instance: "tmux:4242:1700000000", runtimeId }, witness);
+  app.tabs.attachRuntimeSession(host.id, { instance: "tmux:4242:1700000000", runtimeId }, witness);
   const id = app.workspace.activeTab?.id;
   if (!id) throw new Error("no tab");
   return id;
@@ -196,7 +196,7 @@ function attach(app: AppShell, label: string, runtimeId = "$1"): string {
 const stripEl = () => document.querySelector<HTMLElement>("[role=tablist]")!;
 /** The origin mark of `id`'s tab, if it shows one. */
 const origin = (id: string) => tabEl(id)?.querySelector<HTMLElement>("[data-origin]");
-const tabIds = (app: AppShell) => app.workspace.getSnapshot().tabs.map((t) => t.id);
+const tabIds = (app: Workbench) => app.workspace.getSnapshot().tabs.map((t) => t.id);
 
 describe("TabStrip", () => {
   it("shows the shown project's tabs only, and keeps each project's set across switches", async () => {
@@ -214,10 +214,10 @@ describe("TabStrip", () => {
       .element(strip().getByRole("tab", { name: "pwsh (2)" }))
       .toHaveAttribute("aria-selected", "true");
 
-    app.selectProject(api);
+    app.tabs.selectProject(api);
     await expect.poll(tabNames).toHaveLength(1);
     expect(app.workspace.activeTab?.id).toBe(served);
-    app.selectProject(home);
+    app.tabs.selectProject(home);
     // Home shows the tab it showed last.
     expect(app.workspace.activeTab?.id).toBe(b);
     await expect.poll(tabNames).toHaveLength(3);
@@ -309,7 +309,7 @@ describe("TabStrip", () => {
 
   it("keeps a running plain agent when its close is cancelled, and ends it on End process", async () => {
     const { app } = await setup();
-    expect(app.openPlainAgent(codexHere, "Codex", "This computer").ok).toBe(true);
+    expect(app.tabs.openPlainAgent(codexHere, "Codex", "This computer").ok).toBe(true);
     const id = app.workspace.activeTab!.id;
     await show(app);
     await running(app, id);
@@ -344,7 +344,7 @@ describe("TabStrip", () => {
     const { app } = await setup();
     const web = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")!;
     const request = { ...codexHere, hostId: web.id, folder: "/srv/app" };
-    expect(app.openPlainAgent(request, "Codex", "web").ok).toBe(true);
+    expect(app.tabs.openPlainAgent(request, "Codex", "web").ok).toBe(true);
     const id = app.workspace.activeTab!.id;
     await show(app);
     await running(app, id);
@@ -372,7 +372,7 @@ describe("TabStrip", () => {
       release = done;
     });
     const { app } = await setup({ holdOpen });
-    expect(app.openPlainAgent(codexHere, "Codex", "This computer").ok).toBe(true);
+    expect(app.tabs.openPlainAgent(codexHere, "Codex", "This computer").ok).toBe(true);
     const id = app.workspace.activeTab!.id;
     await show(app);
     const status = () => document.getElementById(`tab-agent-status-${id}`);
@@ -491,7 +491,7 @@ describe("TabStrip", () => {
     const { app, home } = await setup();
     open(app, home, 1);
     await show(app, WIDE);
-    app.splitPane("row");
+    app.tabs.splitPane("row");
     await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
     await page.getByRole("menuitem", { name: /Maximise pane/u }).click();
@@ -699,7 +699,7 @@ describe("TabStrip", () => {
         };
       },
     };
-    const app = new AppShell({
+    const app = new Workbench({
       sessions,
       runtime: fakeRuntimeClient,
       hosts,
@@ -712,7 +712,7 @@ describe("TabStrip", () => {
     shells.push(app);
     await app.hosts.load();
     const host = app.hosts.getSnapshot().view.hosts[0]!;
-    app.attachRuntimeSession(host.id, { instance: "herdr:core-1", runtimeId: "t7" }, 1);
+    app.tabs.attachRuntimeSession(host.id, { instance: "herdr:core-1", runtimeId: "t7" }, 1);
     const tabId = app.workspace.activeTab!.id;
     await show(app);
     await running(app, tabId);
@@ -776,7 +776,7 @@ describe("TabStrip", () => {
             label: host.label,
             name: "pending",
           })
-        : app.newRuntimeSession(host.id, { name: "pending" });
+        : app.tabs.newRuntimeSession(host.id, { name: "pending" });
       expect(opened.ok).toBe(true);
       const tabId = app.workspace.activeTab!.id;
       await show(app, WIDE);
@@ -893,7 +893,7 @@ describe("TabStrip", () => {
     await show(app);
     await running(app, jobs);
     app.commands.run("tmux.detach");
-    await vi.waitFor(() => expect(app.focusedDetached()).toBe(true));
+    await vi.waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
     await strip().getByRole("button", { name: "Close jobs" }).click();
     expect(document.querySelector("[role=dialog]")).toBeNull();
     expect(tabIds(app)).toEqual([]);
@@ -958,7 +958,7 @@ describe("TabStrip", () => {
     const { app, home } = await setup();
     const [a] = open(app, home, 1);
     await show(app, WIDE);
-    app.splitPane("row");
+    app.tabs.splitPane("row");
     await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
     const tab = () => app.workspace.getSnapshot().tabs[0]!;
     const panes = () => paneIds(tab().root);
@@ -991,7 +991,7 @@ describe("TabStrip", () => {
     const { app, home } = await setup();
     open(app, home, 1);
     await show(app, WIDE);
-    app.splitPane("row");
+    app.tabs.splitPane("row");
     const tab = () => app.workspace.getSnapshot().tabs[0]!;
     const terminal = app.workspace.terminal(tab().focused)!;
     await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
@@ -1057,7 +1057,7 @@ describe("TabStrip", () => {
     await expect.poll(() => tabEl(shell!)).not.toBeNull();
     expect(origin(shell!)).toBeNull();
     // Each kind its own shape.
-    app.openSerial({
+    app.tabs.openSerial({
       path: "/dev/ttyUSB0",
       baud: 115200,
       dataBits: 8,
@@ -1065,6 +1065,7 @@ describe("TabStrip", () => {
       stopBits: 1,
       flow: "none",
     });
+    expect(app.workspace.activeTab).toMatchObject({ host: null, project: "home" });
     const serial = app.workspace.activeTab!.id;
     await expect.element(page.getByRole("img", { name: "Serial port /dev/ttyUSB0" })).toBeVisible();
     expect(origin(serial)?.getAttribute("data-origin")).toBe("serial");
@@ -1075,7 +1076,7 @@ describe("TabStrip", () => {
     const web = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")!;
     const place = { host: web.id, project: api.id, kind: "terminal" } as const;
     const [plain] = open(app, api, 1);
-    app.attachRuntimeSession(
+    app.tabs.attachRuntimeSession(
       web.id,
       { instance: fakeRuntimeControls.instance(web.id), runtimeId: "$1" },
       1700000101,
@@ -1085,7 +1086,7 @@ describe("TabStrip", () => {
     fakeRuntimeControls.herdr(web.id, [
       { id: "t1", name: "train", space: "s1", witness: 1_700_000_000_123 },
     ]);
-    app.attachRuntimeSession(
+    app.tabs.attachRuntimeSession(
       web.id,
       { instance: "herdr:core", runtimeId: "t1" },
       1_700_000_000_123,
@@ -1098,7 +1099,7 @@ describe("TabStrip", () => {
     // All three are tabs of api, side by side in its strip.
     for (const id of [plain!, tmux, herdr]) {
       const tab = app.workspace.getSnapshot().tabs.find((t) => t.id === id)!;
-      expect(app.tabPlace(tab)).toMatchObject({ host: web.id, project: api.id });
+      expect(app.tabs.tabPlace(tab)).toMatchObject({ host: web.id, project: api.id });
       expect(tabEl(id)).not.toBeNull();
     }
     expect(origin(plain!)).toBeNull();
@@ -1160,7 +1161,7 @@ describe("TabStrip", () => {
     app.workspace.split("row", hostSpec("secure"));
     const both = app.workspace.activeTab!.id;
     await show(app);
-    expect(app.tabPlace(app.workspace.activeTab!).host).toBeNull();
+    expect(app.tabs.tabPlace(app.workspace.activeTab!).host).toBeNull();
     await expect.element(page.getByRole("img", { name: "SSH to web" })).toBeVisible();
     expect(origin(both)?.getAttribute("data-origin")).toBe("remote");
     await expect.element(tabEl(both)!).toHaveAccessibleDescription("SSH to web");
@@ -1168,7 +1169,7 @@ describe("TabStrip", () => {
 
   it("asks before closing a serial port with Close port as the answer", async () => {
     const { app } = await setup();
-    app.openSerial({
+    app.tabs.openSerial({
       path: "/dev/ttyUSB0",
       baud: 115200,
       dataBits: 8,
@@ -1246,7 +1247,7 @@ describe("TabStrip", () => {
     const { app, home } = await setup();
     open(app, home, 1);
     const web = connect(app, "web");
-    expect(app.tabPlace(app.workspace.activeTab!)).toMatchObject({
+    expect(app.tabs.tabPlace(app.workspace.activeTab!)).toMatchObject({
       host: expect.any(String),
       project: null,
     });
@@ -1408,7 +1409,7 @@ describe("New tab launcher", () => {
     await expect.poll(() => app.workspace.getSnapshot().tabs).toHaveLength(2);
     await expect.poll(launcher).toBeNull();
     const picked = app.workspace.activeTab!;
-    expect(app.tabPlace(picked)).toEqual({ host: null, project: "home" });
+    expect(app.tabs.tabPlace(picked)).toEqual({ host: null, project: "home" });
     expect(focusedOf(app, picked.id).spec).toEqual({
       kind: "local",
       project: "home",
@@ -1437,7 +1438,7 @@ describe("New tab launcher", () => {
     expect(launcherRow("fish")?.textContent).not.toContain("default");
     await userEvent.keyboard("{Escape}");
 
-    app.selectProject(api);
+    app.tabs.selectProject(api);
     await openLauncher();
     expect(launcherRows().map(rowName).slice(0, 1)).toEqual(["Login shell"]);
     expect(launcherRow("Login shell")?.textContent).toContain("default");
@@ -1493,7 +1494,7 @@ describe("New tab launcher", () => {
 
   it("explains where the login shell opens for a Windows SSH project", async () => {
     const { app, api } = await setup({ projectPath: "C:\\work\\api" });
-    app.selectProject(api);
+    app.tabs.selectProject(api);
     await show(app);
     await openLauncher();
     const menu = page.getByRole("menu", { name: "New tab on web" });
@@ -1511,7 +1512,7 @@ describe("New tab launcher", () => {
     await expect
       .poll(() => app.hosts.getSnapshot().view.hosts.some((h) => h.label === "web"))
       .toBe(false);
-    app.showTab(web);
+    app.tabs.showTab(web);
     await openLauncher();
     const login = launcherRow("Login shell")!;
     expect(login.getAttribute("aria-disabled")).toBe("true");
@@ -1545,7 +1546,7 @@ describe("New tab launcher", () => {
     app.settings.controller.close();
     await expect.element(page.getByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
 
-    app.selectProject(home);
+    app.tabs.selectProject(home);
     open(app, home, 1);
     await openLauncher();
     await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();

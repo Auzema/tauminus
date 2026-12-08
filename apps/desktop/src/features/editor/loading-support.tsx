@@ -16,7 +16,7 @@ import { expect } from "vitest";
 import { render } from "vitest-browser-react";
 import { page } from "vitest/browser";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -52,7 +52,7 @@ export const IN_ORDER: readonly string[] = Object.keys(FILES);
 /** Every language package the editor loads with import(): one each. */
 const PACKAGES = new Set(Object.values(FILES).map((file) => file.loads));
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 export function disposeShells(): void {
   for (const shell of shells.splice(0)) shell.dispose();
 }
@@ -68,7 +68,7 @@ export async function checkFirstUse(loaded: readonly string[], paths: readonly s
   for (const [path, { text }] of Object.entries(FILES))
     // oxlint-disable-next-line no-await-in-loop -- the fake writes in order
     await files.write("p", path, text);
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),

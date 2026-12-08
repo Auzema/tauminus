@@ -156,7 +156,7 @@ export function HostLinkStatus({
     fix && (
       <button
         type="button"
-        className="btn btn-ghost btn-xs shrink-0 text-warn"
+        className="tm-btn tm-btn-ghost tm-btn-sm shrink-0 text-warn"
         aria-label={`${fix.label} for ${name}`}
         onClick={(event) => {
           event.stopPropagation();
@@ -176,7 +176,7 @@ export function HostLinkStatus({
             id={descriptionId}
             data-tip={tip}
             data-status="unreachable"
-            className="btn btn-ghost btn-xs shrink-0"
+            className="tm-btn tm-btn-ghost tm-btn-sm shrink-0"
             aria-label={`Reconnect ${name}. ${connectionDetail(link.connection)}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -194,7 +194,7 @@ export function HostLinkStatus({
           id={descriptionId}
           data-tip={tip}
           data-status="needsAttention"
-          className="btn btn-ghost btn-xs shrink-0 text-warn"
+          className="tm-btn tm-btn-ghost tm-btn-sm shrink-0 text-warn"
           aria-label={`${name}: ${connectionDetail(link.connection)}`}
           onClick={(event) => {
             event.stopPropagation();

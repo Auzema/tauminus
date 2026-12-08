@@ -7,7 +7,7 @@ import { visibleText } from "@/features/terminal/visible-text.ts";
 
 import type { Capture, CapturesStore } from "./captures-store.ts";
 
-const BUTTON = "btn btn-ghost btn-xs";
+const BUTTON = "tm-btn tm-btn-ghost tm-btn-sm";
 
 /** The lines capture rules kept, newest first: read, copy, or clear them. */
 export function CapturesPanel({

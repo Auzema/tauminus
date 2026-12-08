@@ -3,7 +3,7 @@
 
 import { type ReactNode, useEffect, useId, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { FolderOpen, History, Server, TerminalMark } from "@/design/icons.tsx";
@@ -16,7 +16,7 @@ import { restoreNote, restoreUnavailable } from "./start-store.ts";
  * in place of the sidebar and the work area; the tabs stay open behind it.
  * It counts nothing: no statistics, only the four rows and the recents.
  */
-export function StartScreen({ shell }: { shell: AppShell }) {
+export function StartScreen({ shell }: { shell: Workbench }) {
   const { restore, recents } = useSyncExternalStore(shell.start.subscribe, shell.start.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
@@ -37,9 +37,9 @@ export function StartScreen({ shell }: { shell: AppShell }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (shell.getState().paletteOpen || shell.legacy.anyOpen() || layerOpen()) return;
+      if (shell.getState().paletteOpen || layerOpen()) return;
       event.preventDefault();
-      shell.closeStart();
+      shell.savedWorkspaces.closeStart();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -68,8 +68,8 @@ export function StartScreen({ shell }: { shell: AppShell }) {
               // oxlint-disable-next-line jsx-a11y/no-autofocus -- Start is opened on purpose and replaces the work area
               autoFocus
               onClick={() => {
-                shell.closeStart(false);
-                shell.openHomeTerminal();
+                shell.savedWorkspaces.closeStart(false);
+                shell.tabs.openHomeTerminal();
               }}
             >
               Open terminal
@@ -84,7 +84,7 @@ export function StartScreen({ shell }: { shell: AppShell }) {
             <Button
               size="sm"
               onClick={() => {
-                shell.closeStart(false);
+                shell.savedWorkspaces.closeStart(false);
                 run("hosts.add");
               }}
             >
@@ -114,8 +114,8 @@ export function StartScreen({ shell }: { shell: AppShell }) {
                     type="button"
                     className="flex w-full items-baseline gap-2 rounded-sm px-1 py-1 text-left text-[13px] hover:bg-hover focus-visible:bg-hover"
                     onClick={() => {
-                      shell.closeStart(false);
-                      shell.selectProject(project);
+                      shell.savedWorkspaces.closeStart(false);
+                      shell.tabs.selectProject(project);
                       focusWork(shell);
                     }}
                   >
@@ -146,7 +146,7 @@ export function StartScreen({ shell }: { shell: AppShell }) {
               size="sm"
               disabled={unavailable !== undefined}
               {...(unavailable ? { reason: unavailable } : {})}
-              onClick={() => void shell.restoreSession()}
+              onClick={() => void shell.savedWorkspaces.restoreSession()}
             >
               Restore
             </Button>
@@ -161,7 +161,12 @@ export function StartScreen({ shell }: { shell: AppShell }) {
               : "Launch opens a local terminal."}{" "}
             Change it in Settings, Workspace.
           </span>
-          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => shell.closeStart()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            onClick={() => shell.savedWorkspaces.closeStart()}
+          >
             Close
           </Button>
         </div>
@@ -175,7 +180,7 @@ export function StartScreen({ shell }: { shell: AppShell }) {
  * the first action of a project with no open tab, so focus never falls to
  * the page.
  */
-function focusWork(shell: AppShell): void {
+function focusWork(shell: Workbench): void {
   requestAnimationFrame(() => {
     if (shell.activeController()) shell.focusActivePane();
     else document.querySelector<HTMLElement>("[data-project-empty] button")?.focus();

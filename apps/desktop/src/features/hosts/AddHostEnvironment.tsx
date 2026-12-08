@@ -10,7 +10,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field } from "@/design/Field.tsx";
@@ -58,7 +58,7 @@ export interface AddedHost {
 }
 
 interface Options {
-  shell: AppShell;
+  shell: Workbench;
   /** `undefined` until a try signed in and saved the host: the steps wait. */
   host: AddedHost | undefined;
   /** Back from Preflight: to Connection, every entry kept. */
@@ -285,7 +285,7 @@ export function useEnvironmentSteps({
         ).added;
       }
       if (!alive.current) return;
-      const opened = shell.newTerminalIn(project, undefined, confirmed.launch);
+      const opened = shell.tabs.newTerminalIn(project, undefined, confirmed.launch);
       if (!opened.ok) {
         setOpenError(opened.reason);
         return;

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { RuntimeBar } from "@/app/runtime-tabs.ts";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { cx } from "@/design/cx.ts";
 
 /**
@@ -12,7 +12,7 @@ import { cx } from "@/design/cx.ts";
  * it picks the window the tab shows. Output per window is kept by tmux, so a
  * window that is shown again draws what it showed before.
  */
-export function WindowBar({ shell, tabId }: { shell: AppShell; tabId: string }) {
+export function WindowBar({ shell, tabId }: { shell: Workbench; tabId: string }) {
   const bars = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getBars);
   const bar = bars.get(tabId);
   if (!bar) return null;
@@ -22,7 +22,7 @@ export function WindowBar({ shell, tabId }: { shell: AppShell; tabId: string }) 
   return <Switcher key={`${tabId}\u0000${bar.client}`} shell={shell} tabId={tabId} bar={bar} />;
 }
 
-function Switcher({ shell, tabId, bar }: { shell: AppShell; tabId: string; bar: RuntimeBar }) {
+function Switcher({ shell, tabId, bar }: { shell: Workbench; tabId: string; bar: RuntimeBar }) {
   const [listing, setListing] = useState(false);
   return (
     <>
@@ -96,7 +96,7 @@ function WindowList({
   client,
   onClose,
 }: {
-  shell: AppShell;
+  shell: Workbench;
   tabId: string;
   /** The control client the list was opened under: every ask and action carries it. */
   client: string;
@@ -254,7 +254,7 @@ function WindowList({
  * has a window bar (ADR 0044): the pane the tab shows stays, and the person
  * opens tmux's own view to see the others.
  */
-export function SplitBanner({ shell, tabId }: { shell: AppShell; tabId: string }) {
+export function SplitBanner({ shell, tabId }: { shell: Workbench; tabId: string }) {
   const splits = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getSplits);
   const windows = splits.get(tabId);
   if (windows === undefined) return null;

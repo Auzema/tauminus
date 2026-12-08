@@ -15,16 +15,16 @@ import type { ProjectsClient } from "@/ipc/index.ts";
 
 import { CommandRegistry } from "./commands.ts";
 import { Palette } from "./Palette.tsx";
-import { AppShell } from "./shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
 /** A shell with no optional backend: sync, history, files and the rest are absent. */
-function bare(settings = false, userAgent = "test", projects?: ProjectsClient): AppShell {
-  const made = new AppShell({
+function bare(settings = false, userAgent = "test", projects?: ProjectsClient): Workbench {
+  const made = new Workbench({
     ...(settings ? { settings: fakeSettings() } : {}),
     ...(projects ? { projects } : {}),
     sessions: fakeSessions,
@@ -172,7 +172,7 @@ describe("the shell's commands", () => {
     );
   });
 
-  it("gives every command a label, and lists the legacy dialogs under Host tools", () => {
+  it("gives every command a label, and lists the host commands under Host tools", () => {
     const app = bare();
     for (const command of app.commands.list()) expect(command.label.length).toBeGreaterThan(0);
     const hostTools = app.commands
@@ -197,9 +197,9 @@ describe("the shell's commands", () => {
     const app = bare();
     expect(app.commands.run("captures.open")).toEqual({ status: "ran" });
     expect(app.getState().capturesOpen).toBe(true);
-    app.closeCaptures();
+    app.terminalTools.closeCaptures();
     expect(app.getState().capturesOpen).toBe(false);
-    expect(app.legacy.anyOpen()).toBe(false);
+    expect(app.serialPicker.getSnapshot()).toBe(false);
   });
 
   it("does not open a dialog whose backend this window lacks, and says why", () => {
@@ -210,7 +210,7 @@ describe("the shell's commands", () => {
     });
     expect(app.settings.controller.request).toBeUndefined();
     expect(app.commands.run("serial.open").status).toBe("unavailable");
-    expect(app.legacy.isOpen("serial")).toBe(false);
+    expect(app.serialPicker.getSnapshot()).toBe(false);
   });
 
   it("does not act on a tab that is not there", () => {
@@ -284,7 +284,7 @@ describe("the shell's commands", () => {
     await client.set("appearance.theme", "dark");
     await client.set("appearance.density", "compact");
     const root = document.documentElement;
-    const app = new AppShell({
+    const app = new Workbench({
       sessions: fakeSessions,
       hosts: fakeHosts(),
       vault: fakeVault(),

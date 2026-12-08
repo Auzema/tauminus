@@ -9,7 +9,7 @@ import {
 } from "@/features/triggers/HighlightSettings.tsx";
 import { HistoryStorage } from "./HistoryStorage.tsx";
 import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -76,7 +76,7 @@ export interface SettingsDialogProps {
   /** What the Keyboard shortcuts group needs; without it the group is empty. */
   shortcuts?: ShortcutsSetup | undefined;
   /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
-  historyShell?: AppShell | undefined;
+  historyShell?: Workbench | undefined;
   preflight?: PreflightClient | undefined;
   agents?: (() => Promise<AgentsClient>) | undefined;
   /** Inventory and explicit checks for the selected host. */
@@ -748,12 +748,17 @@ export function SettingsDialog({
               Identities can store secrets in the local vault or refer to a password manager. Manage
               their sources in Keys &amp; vaults.
             </p>
-            <Button size="sm" onClick={() => leave.current?.(() => historyShell.openVault())}>
+            <Button
+              size="sm"
+              onClick={() => leave.current?.(() => historyShell.hostActions.openVault())}
+            >
               Keys &amp; vaults
             </Button>
             <Button
               size="sm"
-              onClick={() => leave.current?.(() => historyShell.openVault("Known hosts"))}
+              onClick={() =>
+                leave.current?.(() => historyShell.hostActions.openVault("Known hosts"))
+              }
             >
               Known hosts
             </Button>
@@ -763,8 +768,8 @@ export function SettingsDialog({
           <SyncSettings
             store={historyShell.sync}
             shell={historyShell}
-            onOpenVault={() => leave.current?.(() => historyShell.openVault())}
-            onReviewed={(ids) => historyShell.syncReviewed(ids)}
+            onOpenVault={() => leave.current?.(() => historyShell.hostActions.openVault())}
+            onReviewed={(ids) => historyShell.hostActions.syncReviewed(ids)}
           />
         )}
         {group === "notifications" && historyShell?.triggers && (

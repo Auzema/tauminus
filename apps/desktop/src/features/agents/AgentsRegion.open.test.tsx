@@ -13,13 +13,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { AppShell } from "@/app/shell.ts";
+import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
 import { type FilesClient } from "@/ipc/files.ts";
 import { hostKey, projectKey } from "@/features/hosts/tree-state.ts";
 import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
+import type { AgentKeyView } from "@/ipc/agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -36,7 +37,7 @@ import { workspaceSpecOf } from "@/features/workspace/persist.ts";
 
 import { AgentsStore } from "./agents-store.ts";
 
-const shells: AppShell[] = [];
+const shells: Workbench[] = [];
 beforeEach(() => fakeRuntimeControls.reset());
 afterEach(async () => {
   // An attach the fake host is still answering would log into the next test.
@@ -87,7 +88,7 @@ async function setup(options: SetupOptions = {}) {
   const agents = options.agents ?? new FakeAgents();
   const lifecycle = new FakeLifecycle();
   const inventory = options.inventory ?? new FakeSessionInventory();
-  const app = new AppShell({
+  const app = new Workbench({
     sessions: fakeSessions,
     lifecycle,
     runtime: fakeRuntimeClient,
@@ -106,14 +107,14 @@ async function setup(options: SetupOptions = {}) {
   });
   shells.push(app);
   await app.hosts.load();
-  await app.restoreWorkspace(fakeWorkspace());
+  await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
   await Promise.all([app.projects.load(), app.tree.load()]);
   const host = app.hosts.getSnapshot().view.hosts[0];
   if (!host) throw new Error("the fake saved a host");
   return { app, agents, inventory, host, projects, lifecycle };
 }
 
-async function show(app: AppShell, width = 1400) {
+async function show(app: Workbench, width = 1400) {
   return render(
     <div style={{ width, height: 700 }}>
       <Root shell={app} />
@@ -176,7 +177,7 @@ async function agentWithShells(count: number) {
 }
 
 /** The pane of the active tab that draws `window` of the session, if one does. */
-function paneOfWindow(app: AppShell, window: number): PaneId | undefined {
+function paneOfWindow(app: Workbench, window: number): PaneId | undefined {
   const tab = app.workspace.activeTab;
   if (!tab) return undefined;
   return paneIds(tab.root).find((pane) => {
@@ -186,13 +187,13 @@ function paneOfWindow(app: AppShell, window: number): PaneId | undefined {
 }
 
 /** The pane of the active tab beside `pane`: the shell's, in a tab of two. */
-function siblingOf(app: AppShell, pane: PaneId): PaneId | undefined {
+function siblingOf(app: Workbench, pane: PaneId): PaneId | undefined {
   const tab = app.workspace.activeTab;
   return tab ? paneIds(tab.root).find((other) => other !== pane) : undefined;
 }
 
 /** Every pane of the active tab holds a running client. */
-async function allRunning(app: AppShell, panes: number) {
+async function allRunning(app: Workbench, panes: number) {
   await waitFor(() => {
     const tab = app.workspace.activeTab;
     expect(
@@ -202,7 +203,7 @@ async function allRunning(app: AppShell, panes: number) {
 }
 
 /** The pane of the tab `tabId` that holds a plain agent's session. */
-function plainPane(app: AppShell, tabId: string): PaneId | undefined {
+function plainPane(app: Workbench, tabId: string): PaneId | undefined {
   const tab = app.workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
   return (
     tab &&
@@ -211,7 +212,7 @@ function plainPane(app: AppShell, tabId: string): PaneId | undefined {
 }
 
 /** Waits until the plain agent of `tabId` runs, its pane knowing its key. */
-async function plainAgentRunning(app: AppShell, tabId: string): Promise<PaneId> {
+async function plainAgentRunning(app: Workbench, tabId: string): Promise<PaneId> {
   let made: PaneId | undefined;
   await waitFor(() => {
     made = plainPane(app, tabId);
@@ -227,8 +228,8 @@ async function plainAgentRunning(app: AppShell, tabId: string): Promise<PaneId> 
  * Clicks the plain agent's row: its own pane takes the focus in its own tab,
  * and nothing attaches and no second agent starts.
  */
-async function clickRowOwnPane(app: AppShell, tabId: string): Promise<void> {
-  const attach = vi.spyOn(app, "attachRuntimeSession");
+async function clickRowOwnPane(app: Workbench, tabId: string): Promise<void> {
+  const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
   const starts = fakeAgents.starts.length;
   await region()
     .getByRole("button", { name: `${app.tabNames.nameOf(tabId)}.`, exact: false })
@@ -355,8 +356,8 @@ describe("Needs input", () => {
     app.workspace.renameTab(terminalTab.id, "Build log");
     const terminal = app.workspace.terminal(terminalTab.focused)!;
     await allRunning(app, 1);
-    app.showTab(running.id);
-    app.setSidebarForm("rail");
+    app.tabs.showTab(running.id);
+    app.windowLayout.setSidebarForm("rail");
     await expect.element(page.getByRole("tree")).not.toBeInTheDocument();
     await trigger.click();
     terminal.type("echo done\r");
@@ -373,7 +374,7 @@ describe("Needs input", () => {
       .toBeVisible();
     const reconnect = vi.spyOn(links, "reconnect");
     links.emit(reconnectingLink(1, null));
-    app.setSidebarForm("rail");
+    app.windowLayout.setSidebarForm("rail");
     app.tree.collapseAll();
     expect(app.commands.run("app.startScreen")).toEqual({ status: "ran" });
     expect(app.start.getSnapshot().open).toBe(true);
@@ -450,7 +451,7 @@ describe("Needs input", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     expect(document.activeElement).toBe(trigger.element());
-    app.setSidebarForm("rail");
+    app.windowLayout.setSidebarForm("rail");
     await expect.element(page.getByRole("button", { name: "Agents, 3 need input" })).toBeVisible();
     app.setPaletteOpen(true);
     await page.getByRole("combobox").fill("Needs input");
@@ -499,27 +500,27 @@ describe("Needs input", () => {
     const tab = app.workspace.activeTab!;
     const pane = paneOfWindow(app, agentWindow)!;
     const terminal = app.workspace.terminal(pane)!;
-    expect(app.connectHost(host).ok).toBe(true);
+    expect(app.tabs.connectHost(host).ok).toBe(true);
     const other = app.workspace.activeTab!;
     agents.report(key, { activity: "needsInput", inputKind: "question" });
     await expect.poll(terminal.getActivity).toBe("waiting");
     await expect.element(page.getByRole("img", { name: "Asks for input" })).toBeVisible();
-    app.showTab(tab.id);
+    app.tabs.showTab(tab.id);
     await expect.poll(terminal.getActivity).toBe("idle");
-    app.showTab(other.id);
+    app.tabs.showTab(other.id);
     agents.report(key, { activity: "needsInput", inputKind: "question" });
     expect(terminal.getActivity()).toBe("idle");
     agents.report(key, { activity: "idle", result: "failed" });
     await expect.element(page.getByRole("img", { name: "Error", exact: true })).toBeVisible();
-    app.showTab(tab.id);
+    app.tabs.showTab(tab.id);
     await expect.poll(terminal.getActivity).toBe("idle");
-    app.showTab(other.id);
+    app.tabs.showTab(other.id);
     agents.report(key, { activity: "working" });
     expect(agents.rows().find((row) => row.key.runtimeId === key.runtimeId)?.result).toBe("failed");
     expect(terminal.getActivity()).toBe("idle");
     agents.report(key, { activity: "idle", result: "failed" });
     await expect.element(page.getByRole("img", { name: "Error", exact: true })).toBeVisible();
-    app.showTab(tab.id);
+    app.tabs.showTab(tab.id);
     await expect.poll(terminal.getActivity).toBe("idle");
   });
 
@@ -533,12 +534,12 @@ describe("Needs input", () => {
     await waitFor(() => expect(paneOfWindow(app, 0)).toBeDefined());
     expect(paneOfWindow(app, agentWindow)).toBeUndefined();
     const shell = app.workspace.terminal(app.workspace.activeTab!.focused)!;
-    expect(app.connectHost(host).ok).toBe(true);
+    expect(app.tabs.connectHost(host).ok).toBe(true);
     agents.report(key, { activity: "needsInput", inputKind: "permission", source: "hook" });
     const mark = page.getByRole("img", { name: "Asks for input" });
     await expect.element(mark).toBeVisible();
     expect(shell.getActivity()).not.toBe("waiting");
-    app.showTab(tab.id);
+    app.tabs.showTab(tab.id);
     await expect.element(mark).not.toBeInTheDocument();
     expect(paneOfWindow(app, 0)).toBeDefined();
   });
@@ -571,7 +572,7 @@ describe("Needs input", () => {
       await app.inventory!.setMapping(host.id, key, added.id);
       agents.restore(key, "codex", AGENT_PANE);
       agents.report(key, { activity: "needsInput", inputKind: "permission" });
-      app.setSidebarForm(from === "rail" ? "rail" : "tree");
+      app.windowLayout.setSidebarForm(from === "rail" ? "rail" : "tree");
       await show(app, from === "closed sheet" ? 540 : 1400);
       await expect.poll(() => page.getByRole("tree").elements().length > 0).toBe(from === "tree");
       app.tree.collapseAll();
@@ -588,7 +589,7 @@ describe("Needs input", () => {
       await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, 1)));
       const tab = app.workspace.activeTab!;
       expect(tab.project).toBe(added.id);
-      expect(app.tabPlace(tab).host).toBe(host.id);
+      expect(app.tabs.tabPlace(tab).host).toBe(host.id);
       expect(app.tree.isOpen(hostKey(host.id))).toBe(true);
       expect(app.tree.isOpen(projectKey(added.id))).toBe(true);
       expect(revealed).toEqual([tab.id]);
@@ -695,12 +696,44 @@ describe("opening an Agents row", () => {
     expect(scan).toHaveBeenCalledOnce();
   });
 
+  it("reports the selected pane in order and waits for window focus to mark a result seen", async () => {
+    const { app, agents, key } = await hostRow();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const noticePane = vi
+      .fn<(key: AgentKeyView | null) => Promise<void>>()
+      .mockResolvedValue(undefined)
+      .mockReturnValueOnce(pending);
+    Object.assign(agents, { noticePane });
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      await show(app);
+      await rowButton(/^work/).click();
+      await waitFor(() => expect(noticePane.mock.calls).toEqual([[key]]));
+      agents.report(key, { activity: "idle", result: "completed", unseen: true });
+      expect(agents.seenCalls).toEqual([]);
+      focused.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(agents.seenCalls).toEqual([key]));
+      app.workspace.newTab(HOME_TERMINAL);
+      await settle();
+      expect(noticePane.mock.calls).toEqual([[key]]);
+      release();
+      await waitFor(() => expect(noticePane.mock.calls).toEqual([[key], [null]]));
+    } finally {
+      release();
+      focused.mockRestore();
+    }
+  });
+
   it("focuses an attached row's pane and leaves the tree's open state unchanged", async () => {
     const { app, agents, host, key, id, instance } = await hostRow();
     agents.report(key, { activity: "working" });
     await show(app);
     // Open the row; the attach brings up its tab.
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
     // Wait until the session's tab holds a live client.
@@ -829,7 +862,7 @@ describe("opening an Agents row", () => {
     const { app, agents, key } = await hostRow();
     agents.report(key, { activity: "working" });
     await show(app);
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
     // The opened tab is an agent tab, not a terminal one.
@@ -865,7 +898,7 @@ describe("opening an Agents row", () => {
     const treeBefore = app.tree.getSnapshot();
     const tabsBefore = app.workspace.getSnapshot().tabs.length;
     // Count the attach attempts: a second click while one is opening must not.
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await button.click();
     await button.click();
     // Exactly one attach, and the agent list was never asked to start one.
@@ -899,7 +932,7 @@ describe("opening an Agents row", () => {
     );
     await show(app);
     const button = rowButton(/^\$1/);
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     // Two clicks while the scan is held: the second must not start another.
     await button.click();
     await button.click();
@@ -955,7 +988,7 @@ describe("opening a plain agent's row", () => {
 
   it("focuses a running local plain agent's pane while another tab is active", async () => {
     const { app } = await setup({ agents: fakeAgents });
-    expect(app.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
+    expect(app.tabs.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
     const pane = await plainAgentRunning(app, agentTab);
@@ -985,7 +1018,7 @@ describe("opening a plain agent's row", () => {
     const { app, host } = await setup({ links, agents: fakeAgents });
     links.emit(connectedLink());
     expect(
-      app.openPlainAgent({ ...startRequest, hostId: host.id }, "claude-code", host.label).ok,
+      app.tabs.openPlainAgent({ ...startRequest, hostId: host.id }, "claude-code", host.label).ok,
     ).toBe(true);
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
@@ -1008,7 +1041,7 @@ describe("opening a plain agent's row", () => {
 
   it("focuses the plain agent's own pane when a sibling pane of its tab had the focus", async () => {
     const { app } = await setup({ agents: fakeAgents });
-    expect(app.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
+    expect(app.tabs.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
     const pane = await plainAgentRunning(app, agentTab);
@@ -1033,7 +1066,7 @@ describe("the seen watcher", () => {
     await allRunning(app, 2);
     const agentPane = paneOfWindow(app, agentWindow)!;
     app.workspace.focusPane(siblingOf(app, agentPane)!);
-    app.toggleMaximize();
+    app.tabs.toggleMaximize();
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     expect(agents.seenCalls).toEqual([]);
 
@@ -1061,7 +1094,7 @@ describe("the seen watcher", () => {
     await allRunning(app, 2);
     const sourceTab = app.workspace.activeTab!;
     const sourceControl = app.runtimeTabs.runtimeInfo(sourceTab.focused)!.control!;
-    app.attachRuntimeSession(host.id, destination, 42);
+    app.tabs.attachRuntimeSession(host.id, destination, 42);
     await waitFor(() => expect(app.runtimeTabs.openTab(host.id, destination)).toBeDefined());
     await allRunning(app, 1);
     const destinationTab = app.workspace.activeTab!;
@@ -1072,14 +1105,14 @@ describe("the seen watcher", () => {
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     fakeRuntimeControls.remoteClose(sourceControl, agentWindow);
     fakeRuntimeControls.replacePane(destinationControl, 4, AGENT_PANE, true);
-    app.showTab(sourceTab.id);
+    app.tabs.showTab(sourceTab.id);
     await allRunning(app, 1);
     expect(agents.seenCalls).toEqual([]);
     expect(tabMark(sourceTab.id)).toBeNull();
-    app.showTab(destinationTab.id);
+    app.tabs.showTab(destinationTab.id);
     expect(paneOfWindow(app, 4)).toBeUndefined();
     expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(true);
-    app.showTab(otherTab);
+    app.tabs.showTab(otherTab);
 
     await rowButton(/^work/).click();
     await waitFor(() => {
@@ -1130,10 +1163,10 @@ describe("the seen watcher", () => {
     await show(app);
     await rowButton(/^work/).click();
     await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
-    app.openStart();
+    app.savedWorkspaces.openStart();
     agents.report(key, { activity: "idle", result: "failed", unseen: true });
     expect(agents.seenCalls).toHaveLength(0);
-    app.closeStart();
+    app.savedWorkspaces.closeStart();
     await waitFor(() => expect(agents.seenCalls).toEqual([key]));
   });
   it("marks a result seen once its tab is the visible active tab", async () => {
@@ -1151,7 +1184,7 @@ describe("the seen watcher", () => {
     ]);
     await show(app);
     // Open the row; the attach brings up a live client.
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
     // Wait until the session's tab holds a live attached client.
@@ -1184,7 +1217,7 @@ describe("the seen watcher", () => {
       },
     ]);
     await show(app);
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
     const instance = fakeRuntimeControls.instance(host.id);
@@ -1315,7 +1348,7 @@ describe("the seen watcher", () => {
     // Switching away and back clears the unread override.
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
-    app.showTab(sessionTabId);
+    app.tabs.showTab(sessionTabId);
     await waitFor(() =>
       expect(region().getByRole("img", { name: "Unseen" }).elements()).toHaveLength(0),
     );
@@ -1484,7 +1517,7 @@ describe("the row menu", () => {
     const { app, agents, host, key, id, instance } = await hostRow();
     agents.report(key, { activity: "working" });
     await show(app);
-    const attach = vi.spyOn(app, "attachRuntimeSession");
+    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
     // Wait until the open tab holds a client, so Session info is available.

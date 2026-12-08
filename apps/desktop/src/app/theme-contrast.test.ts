@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 
 const css = readFileSync(new URL("../design/tokens.css", import.meta.url), "utf8");
-const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+const primitives = readFileSync(new URL("../design/primitives.css", import.meta.url), "utf8");
 
 /** The custom properties declared in the first block that opens with `selector {`. */
 function block(selector: string): Map<string, string> {
@@ -78,9 +78,10 @@ function contrast(fg: Rgba, bg: Rgba): number {
 }
 
 function rule(rulename: string): Map<string, string> {
-  const start = styles.indexOf(`${rulename} {`);
-  if (start < 0) throw new Error(`styles.css has no ${rulename} rule`);
-  const body = styles.slice(start, styles.indexOf("}", start));
+  const body = Array.from(primitives.matchAll(/([^{}]+)\{([^{}]+)\}/gu)).find(([, selectors]) =>
+    selectors?.split(",").some((s) => s.trim() === rulename),
+  )?.[2];
+  if (!body) throw new Error(`primitives.css has no ${rulename} rule`);
   return new Map(
     [...body.matchAll(/([\w-]+):\s*var\((--[\w-]+)\);/gu)].map((m) => [m[1] ?? "", m[2] ?? ""]),
   );
@@ -149,9 +150,8 @@ describe.each([".dark", ".light"])("%s", (selector) => {
   });
 
   test("the rendered primary button uses the pair that is tested", () => {
-    // .btn-primary in styles.css is what the host editor's Save button paints with.
-    const rest = rule(".btn-primary");
-    const hover = rule(".btn-primary:hover:not(:disabled)");
+    const rest = rule(".tm-btn-primary");
+    const hover = rule('.tm-btn-primary:hover:not([aria-disabled="true"])');
     const text = color(rest.get("color") ?? "missing color");
     expect(rest.get("background")).toBe("--tm-primary");
     expect(hover.get("background")).toBe("--tm-primary-hover");

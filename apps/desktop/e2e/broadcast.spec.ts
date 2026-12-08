@@ -14,15 +14,15 @@ async function palette(page: Page, command: string) {
   await palettePage(page).run(command);
 }
 
-async function newHost(page: Page, name: string) {
-  await frame(page).addHost({ name, address: "prompt.test", user: name });
-}
-
-async function logIn(page: Page, user: string) {
-  await dialogs(page).trustOnce.first().click();
-  const password = dialogs(page).named(`Password for ${user}@prompt.test`);
+async function connect(page: Page, name: string) {
+  const app = frame(page);
+  await app.addHost({ name, address: "prompt.test", user: name });
+  await app.connectHost(name);
+  await dialogs(page).trustOnce.click();
+  const password = dialogs(page).passwordFor(name);
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
+  await expect(app.focusedScreen).toContainText("Welcome to prompt.test");
 }
 
 test.beforeEach(async ({ page }) => {
@@ -91,34 +91,39 @@ test("authentication input stays local when both broadcast panes ask for it", as
 });
 
 test("a snippet runs on several saved hosts, one pane each", async ({ page }) => {
-  await newHost(page, "web1");
-  await newHost(page, "web2");
+  const app = frame(page);
+  await connect(page, "web1");
+  await connect(page, "web2");
   await palette(page, "Snippets");
-  const dialog = dialogs(page).named("Snippets");
-  await dialog.getByRole("button", { name: "New snippet" }).click();
-  await dialog.getByLabel("Name").fill("hello");
-  await dialog.getByLabel("Command").fill("echo hello from {{who:all}}");
-  await dialog.getByRole("button", { name: "Save" }).click();
-  await dialog.getByRole("button", { name: "Run hello on hosts" }).click();
-
-  const picker = dialogs(page).named("Run hello on hosts");
-  await picker.getByRole("checkbox", { name: /web1/ }).check();
-  await picker.getByRole("checkbox", { name: /web2/ }).check();
-  await picker.getByRole("button", { name: "Run on 2 hosts" }).click();
-  const form = dialogs(page).named("Run hello");
+  const tools = dialogs(page).hostTools;
+  const panel = tools.getByRole("tabpanel", { name: "Snippets" });
+  await tools.getByRole("combobox", { name: /target/i }).selectOption({ label: "web2" });
+  await panel.getByRole("button", { name: "New snippet" }).click();
+  const editor = panel.getByRole("form", { name: "New snippet" });
+  await editor.getByLabel("Name", { exact: true }).fill("hello");
+  await editor.getByLabel("Command").fill("echo hello from {{who:all}}");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  await panel.getByLabel("Include other hosts").check();
+  await panel
+    .getByRole("group", { name: /^web1 ·/ })
+    .getByRole("checkbox")
+    .check();
+  await panel
+    .getByRole("group", { name: /^web2 ·/ })
+    .getByRole("checkbox")
+    .check();
+  const form = panel.getByRole("form", { name: "Run on sessions hello" });
   await form.getByLabel("who").fill("both");
-  await form.getByRole("button", { name: "Run" }).click();
-
-  await expect(panes(page)).toHaveCount(2);
-  await logIn(page, "web1");
-  await logIn(page, "web2");
-  // Typed after the login, once each: the command, its output, the prompt.
-  await Promise.all(
-    [0, 1].map((index) =>
-      expect(screenOf(page, index)).toContainText(
-        "Welcome to prompt.test$ echo hello from bothhello from both$",
-      ),
-    ),
-  );
+  await form.getByRole("button", { name: "Run on sessions" }).click();
+  const results = panel.getByRole("region", { name: "Snippet results" });
+  await expect(results.getByRole("listitem").filter({ hasText: "sent" })).toHaveCount(2);
+  await tools.getByRole("button", { name: "Close", exact: true }).click();
+  const output = "echo hello from bothhello from both$";
+  await expect(app.tab({ name: /^web2/ })).toHaveAttribute("aria-selected", "true");
+  await expect(app.focusedScreen).toContainText(output);
+  await palette(page, "go to web1");
+  await expect(app.tab({ name: /^web1/ })).toHaveAttribute("aria-selected", "true");
+  await expect(app.focusedScreen).toContainText(output);
   await expect(page.getByTestId("broadcast-badge")).toHaveCount(0);
 });
