@@ -201,6 +201,10 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Test the benchmark build
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+        run: pnpm test src/bench
       - run: pnpm e2e
       - run: pnpm exec vite build
 

@@ -30,7 +30,7 @@ import type { AppShell } from "@/app/shell.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 
-import { FrameCounter, type Summary, summarize, toHex } from "./stats.ts";
+import { FrameCounter, type Summary, summarizeProbes, toHex } from "./stats.ts";
 import "./spinner.css";
 
 interface ScenarioResult {
@@ -44,11 +44,23 @@ interface ScenarioResult {
   completed: boolean;
 }
 
+interface ProbeTiming {
+  key: string;
+  ambiguous: boolean;
+  inputAt: number;
+  firstOutputAt: number | null;
+  echoOutputAt: number | null;
+  echoParsedAt: number | null;
+  finishedAt: number;
+  rendered: boolean;
+  latencyMs: number;
+}
+
 const epoch = () => performance.timeOrigin + performance.now();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The last `rows` lines of a pane, newest last. */
-function tail(controller: TerminalController, rows = 6): string {
+function tail(controller: Pick<TerminalController, "terminal">, rows = 6): string {
   const buffer = controller.terminal.buffer.active;
   const end = buffer.baseY + buffer.cursorY;
   const lines: string[] = [];
@@ -74,49 +86,132 @@ async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean
   return check();
 }
 
+// An echo from the local PTY retires earlier inputs in order.
+const previousProbes = new WeakMap<
+  TerminalController["terminal"],
+  { key: string; unconfirmed: number; x: number; y: number }
+>();
+const pendingNotes = new WeakMap<TerminalController["terminal"], string>();
+let noteNumber = 0;
+
 /**
  * Types one key and times it until the echo is parsed and painted, then
  * erases it with a backspace, which every shell takes; cmd.exe has no
  * Ctrl+U to clear a line.
  */
-export function probe(terminal: TerminalController["terminal"]): Promise<number> {
+export async function probe(
+  pane: Pick<TerminalController, "terminal" | "benchmarkOutput">,
+): Promise<ProbeTiming> {
+  const { terminal } = pane;
+  const marker = pendingNotes.get(terminal);
+  if (marker) {
+    // The marked note finishes before the shell prints its next prompt.
+    const ready = await waitFor(() => {
+      const lines = tail(pane, terminal.rows).split("\n");
+      return !!lines.at(-1)?.trim() && lines.slice(0, -1).includes(`flood-done ${marker}`);
+    }, 30_000);
+    if (!ready) throw new Error(`Quiet shell did not return to its prompt after ${marker}`);
+    pendingNotes.delete(terminal);
+    previousProbes.delete(terminal);
+  }
+  if (pane.benchmarkOutput) throw new Error("A probe is already active on this pane");
+  const previous = previousProbes.get(terminal);
+  const ambiguous = previous?.unconfirmed === 2;
+  const alternate = previous?.key === "X" ? "Y" : "X";
+  const key = ambiguous ? previous.key : alternate;
+  const byte = key.charCodeAt(0);
   const buffer = terminal.buffer.active;
-  const wrap = buffer.cursorX >= terminal.cols;
-  const x = wrap ? 0 : buffer.cursorX;
-  const y = buffer.baseY + buffer.cursorY + Number(wrap);
+  const row = buffer.baseY + buffer.cursorY;
+  // The last erase can arrive in the same IPC message as this echo.
+  const erasing =
+    previous?.y === row &&
+    buffer.cursorX === previous.x + 1 &&
+    buffer.getLine(row)?.getCell(previous.x)?.getChars() === previous.key;
+  const column = erasing ? previous.x : buffer.cursorX;
+  const wrap = column >= terminal.cols;
+  const x = wrap ? 0 : column;
+  const y = row + Number(wrap);
+  const current = { key, unconfirmed: Math.min(2, (previous?.unconfirmed ?? 0) + 1), x, y };
+  previousProbes.set(terminal, current);
+  const matchingCell = () =>
+    terminal.buffer.active === buffer && buffer.getLine(y)?.getCell(x)?.getChars() === key;
+  const matchingCursor = () => buffer.baseY + buffer.cursorY === y && buffer.cursorX === x + 1;
   return new Promise((resolve) => {
-    const started = performance.now();
-    let parsed = false;
-    const finish = (value: number) => {
-      written.dispose();
+    // Each native IPC message has its own ArrayBuffer. The scheduler may
+    // split it into subarrays, preserving that buffer through the write callback.
+    const arrivals = new WeakMap<ArrayBufferLike, number>();
+    let firstOutputAt: number | null = null;
+    let hadKey = matchingCell();
+    let cellEcho: { outputAt: number; parsedAt: number } | undefined;
+    let matchedEcho: typeof cellEcho;
+    pane.benchmarkOutput = {
+      received(data) {
+        const at = epoch();
+        firstOutputAt ??= at;
+        arrivals.set(data.buffer, at);
+      },
+      parsed(chunk) {
+        const hasKey = matchingCell();
+        if (!hasKey) cellEcho = undefined;
+        else if (!hadKey && chunk.includes(byte)) {
+          const outputAt = arrivals.get(chunk.buffer);
+          if (outputAt !== undefined) cellEcho = { outputAt, parsedAt: epoch() };
+        }
+        hadKey = hasKey;
+        if (cellEcho && matchingCursor()) {
+          // If both keys are outstanding, a repeat can establish that the
+          // other key has drained, but cannot time this particular input.
+          current.unconfirmed = ambiguous ? 1 : 0;
+          if (!ambiguous) matchedEcho = cellEcho;
+        }
+      },
+    };
+    const finish = (painted: boolean) => {
+      const finished = performance.now();
+      pane.benchmarkOutput = undefined;
       rendered.dispose();
       clearTimeout(timer);
       terminal.input("\u007f");
-      resolve(value);
+      resolve({
+        key,
+        ambiguous,
+        inputAt: performance.timeOrigin + started,
+        firstOutputAt,
+        echoOutputAt: matchedEcho?.outputAt ?? null,
+        echoParsedAt: matchedEcho?.parsedAt ?? null,
+        finishedAt: performance.timeOrigin + finished,
+        rendered: painted,
+        latencyMs: finished - started,
+      });
     };
-    const written = terminal.onWriteParsed(() => {
-      parsed =
-        buffer.getLine(y)?.getCell(x)?.getChars() === "x" &&
-        buffer.baseY + buffer.cursorY === y &&
-        buffer.cursorX === x + 1;
-    });
     const rendered = terminal.onRender(({ start, end }) => {
-      const row = y - buffer.viewportY;
-      if (parsed && start <= row && row <= end) finish(performance.now() - started);
+      const renderedRow = y - buffer.viewportY;
+      if (
+        matchedEcho &&
+        matchedEcho === cellEcho &&
+        start <= renderedRow &&
+        renderedRow <= end &&
+        matchingCell() &&
+        matchingCursor()
+      )
+        finish(true);
     });
     // A missed echo still counts against the latency budget.
-    const timer = setTimeout(() => finish(performance.now() - started), 2000);
-    terminal.input("x");
+    const timer = setTimeout(() => finish(false), 2000);
+    const started = performance.now();
+    terminal.input(key);
   });
 }
 
-function type(controller: TerminalController, line: string): void {
+function type(controller: Pick<TerminalController, "terminal">, line: string): void {
   controller.terminal.input(`${line}\r`);
 }
 
 /** Logs a milestone through the given pane's shell, for a run that gets stuck. */
-function note(controller: TerminalController, text: string): void {
-  type(controller, `xtask flood note ${toHex(`${new Date().toISOString()} ${text}`)}`);
+export function note(controller: Pick<TerminalController, "terminal">, text: string): void {
+  const marker = `note${++noteNumber}`;
+  pendingNotes.set(controller.terminal, marker);
+  type(controller, `xtask flood note ${toHex(`${new Date().toISOString()} ${text}`)} ${marker}`);
 }
 
 export async function scenario(
@@ -141,7 +236,7 @@ export async function scenario(
   });
   const startedAt = performance.timeOrigin + firstFrame;
   start();
-  const latencies: number[] = [];
+  const probes: (ProbeTiming & { index: number })[] = [];
   const until = performance.now() + timeoutMs;
   let completed = false;
   let nextNote = performance.now() + 60_000;
@@ -151,11 +246,11 @@ export async function scenario(
       const last = tail(watched, 1).slice(0, 60);
       note(
         quiet,
-        `${name}: ${latencies.length} probes, ${counter.frames} frames, last line ${JSON.stringify(last)}`,
+        `${name}: ${probes.length} probes, ${counter.frames} frames, last line ${JSON.stringify(last)}`,
       );
     }
     // oxlint-disable-next-line no-await-in-loop -- one probe at a time, 250 ms apart
-    if (quiet) latencies.push(await probe(quiet.terminal));
+    if (quiet) probes.push({ index: probes.length, ...(await probe(quiet)) });
     if (done()) {
       completed = true;
       break;
@@ -166,14 +261,25 @@ export async function scenario(
   // A frame already queued before completion can carry an earlier timestamp.
   workFinished = performance.now();
   const lastFrame = await finalFrame;
+  const { latencyMs, p99Probe, lastProbe } = summarizeProbes(probes);
+  const endedAt = performance.timeOrigin + lastFrame;
+  if (quiet && probes.length) {
+    const timing = {
+      completionObservedAt: completed ? performance.timeOrigin + workFinished : null,
+      lastFrameAt: endedAt,
+      p99Probe,
+      lastProbe,
+    };
+    note(quiet, `${name} timing: ${JSON.stringify(timing)}`);
+  }
   return {
     name,
     startedAt,
-    endedAt: performance.timeOrigin + lastFrame,
+    endedAt,
     frames: counter.frames,
     droppedShare: counter.droppedShare,
     maxGapMs: counter.maxGapMs,
-    latencyMs: summarize(latencies),
+    latencyMs,
     completed,
   };
 }

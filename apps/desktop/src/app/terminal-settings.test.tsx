@@ -589,7 +589,7 @@ describe("Terminal settings in the dialog", () => {
       await card.getByRole("button", { name: "Start", exact: true }).first().click();
       await tools.getByRole("combobox", { name: "Target host" }).selectOptions(web);
       const headerScope = protocol === "ssh" ? "Supervised SSH link" : "Terminal connection";
-      await expect.element(tools.getByText(new RegExp(headerScope + " · "))).toBeVisible();
+      await expect.element(tools.getByText(new RegExp(headerScope + ": "))).toBeVisible();
       await expect
         .element(card.getByText("SSH host web · Connected", { exact: true }))
         .toBeVisible();
@@ -708,25 +708,21 @@ describe("Terminal settings in the dialog", () => {
       ],
     });
     await app.forwards!.start(web, "service");
-    const showPreview = (hostId: string, rule: string) => {
-      app.workspace.newTab({ host: hostId, project: "project", kind: "preview" }, undefined, {
-        previewRule: rule,
-      });
-      return app.workspace.activeTab!.id;
-    };
+    const showPreview = (hostId: string, rule: string, project = "project") =>
+      app.workspace.openPreview({ host: hostId, project }, rule);
     const first = showPreview(web, "service");
     showPreview(web, "service");
-    showPreview(web, "other");
+    showPreview(web, "other", "other-project");
     showPreview(db, "service");
     app.openHostTools(web, false, "Tunnels");
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const card = dialog.getByRole("listitem", { name: "Service" });
-    await expect.element(card.getByText("2 preview tabs use this service.")).toBeVisible();
+    await expect.element(card.getByText("1 tab", { exact: true })).toBeVisible();
     await card.getByRole("button", { name: "Open preview" }).click();
     expect(app.workspace.activeTab?.id).toBe(first);
     app.openHostTools(web, false, "Tunnels");
     await card.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect.element(card.getByText("Stopped. 2 preview tabs lost the service.")).toBeVisible();
+    await expect.element(card.getByText("Stopped. 1 preview tab lost the service.")).toBeVisible();
   });
 
   it("keeps the active pane and running work when changing targets or editing inside Host tools", async () => {
@@ -1485,7 +1481,7 @@ describe("Terminal settings in the dialog", () => {
       const dialog = page.getByRole("dialog", { name: "Host tools" });
       await dialog.getByRole("button", { name: "Reconnect" }).click();
       const ask = reconnect.mock.calls[0]![1];
-      await dialog.getByRole("button", { name: "Back to sections" }).click();
+      await dialog.getByRole("button", { name: "Back", exact: true }).click();
       expect(await ask({ kind: "password", endpoint: "web" })).toEqual({ kind: "cancel" });
       expect(page.getByRole("dialog", { name: "Password for web" }).elements()).toHaveLength(0);
     } finally {
@@ -1577,12 +1573,22 @@ describe("Terminal settings in the dialog", () => {
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const nav = dialog.getByRole("navigation", { name: "Host tools sections" });
     try {
+      await page.viewport(639, 800);
+      await nav.getByRole("button", { name: "Hosts", exact: true }).click();
+      await dialog.getByRole("button", { name: "Add host" }).click();
+      await expect.element(dialog.getByRole("heading", { name: "Add host" })).toBeVisible();
+      await dialog.getByRole("button", { name: "Back", exact: true }).click();
+      await expect
+        .element(dialog.getByRole("region", { name: "Hosts", exact: true }))
+        .toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(nav).toBeVisible();
       for (const [width, height] of [
         [639, 800],
         [900, 559],
       ] as const) {
         await page.viewport(width, height);
-        await dialog.getByRole("button", { name: "Back to sections" }).click();
+        if (width === 900) await dialog.getByRole("button", { name: "Back", exact: true }).click();
         await expect.element(nav).toBeVisible();
         await nav.getByRole("button", { name: "Tunnels" }).click();
         await expect.element(dialog.getByRole("region", { name: "Tunnels" })).toBeVisible();

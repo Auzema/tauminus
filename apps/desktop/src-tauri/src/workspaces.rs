@@ -151,6 +151,9 @@ impl From<Conversation> for ConversationSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum PaneLaunchSpec {
+    Preview {
+        rule: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Diff {
         path: String,
@@ -330,6 +333,7 @@ impl From<WorkspacesError> for CommandError {
 
 fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
     Ok(match spec {
+        PaneLaunchSpec::Preview { rule } => PaneLaunch::Preview { rule },
         PaneLaunchSpec::Diff {
             path,
             root,
@@ -454,6 +458,7 @@ fn doc_of(spec: WorkspaceSpec) -> Result<WorkspaceDoc, CommandError> {
 
 fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
     match launch {
+        PaneLaunch::Preview { rule } => PaneLaunchSpec::Preview { rule },
         PaneLaunch::Diff {
             path,
             root,

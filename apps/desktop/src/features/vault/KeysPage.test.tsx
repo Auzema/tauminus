@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import "@/app/styles.css";
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -49,5 +50,38 @@ it("keeps the identity when its saved host assignments cannot be loaded", async 
     expect(await vault.identities()).toMatchObject([{ id, name: "Release" }]);
   } finally {
     shell.dispose();
+  }
+});
+
+it("keeps a new identity draft on compact Back until the user discards it", async () => {
+  const vault = fakeVault();
+  await vault.create("fixture passphrase");
+  const shell = new AppShell({
+    hosts: fakeHosts(),
+    sessions: fakeSessions,
+    vault,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    await page.viewport(390, 844);
+    const view = await render(<KeysPage shell={shell} host={undefined} compact />);
+    const create = view.getByRole("button", { name: "Generate key" });
+    await create.click();
+    const editor = page.getByRole("dialog", { name: "New identity" });
+    const name = editor.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("Fixture identity");
+    await editor.getByRole("button", { name: "Back", exact: true }).click();
+    await editor.getByRole("button", { name: "Keep editing" }).click();
+    await expect.element(name).toHaveValue("Fixture identity");
+    await editor.getByRole("button", { name: "Back", exact: true }).click();
+    await editor.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect.element(create).toBeVisible();
+    expect(await vault.identities()).toEqual([]);
+  } finally {
+    shell.dispose();
+    await page.viewport(1280, 900);
   }
 });

@@ -79,6 +79,22 @@ function setup() {
 const tabIds = (w: Workspace) => w.getSnapshot().tabs.map((t) => t.id);
 
 describe("Workspace tabs", () => {
+  it("selects the project's existing preview without opening or splitting a terminal", () => {
+    const { workspace, terminals } = setup();
+    const place = { host: "web", project: "site" };
+    const first = workspace.openPreview(place, "dev");
+    const other = workspace.openPreview({ ...place, project: "docs" }, "docs");
+    expect(workspace.openPreview(place)).toBe(first);
+    expect(workspace.activeTab).toMatchObject({ id: first, previewRule: "dev" });
+    const tab = workspace.activeTab!;
+    expect(workspace.split("row").ok).toBe(false);
+    expect(workspace.splitIn(tab.id, tab.focused, "column", undefined).ok).toBe(false);
+    expect(workspace.openPreview(place, "api")).toBe(first);
+    expect(workspace.activeTab?.previewRule).toBe("api");
+    expect(tabIds(workspace)).toEqual([first, other]);
+    expect(terminals.size).toBe(0);
+  });
+
   it("opens tabs and activates the newest", () => {
     const { workspace } = setup();
     workspace.newTab(HOME_TERMINAL);

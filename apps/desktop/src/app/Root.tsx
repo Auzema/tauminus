@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
 import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
+import { WebPreview } from "@/features/preview/WebPreview.tsx";
 import { CapturesPanel } from "@/features/triggers/CapturesPanel.tsx";
 import { Inspector } from "@/features/inspector/Inspector.tsx";
 import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
@@ -134,10 +135,13 @@ export function Root({
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
   );
-  const diffKey = active?.diff ? JSON.stringify([active.id, active.diff.revision]) : undefined;
-  const [fileOverDiff, setFileOverDiff] = useState<string>();
-  if (fileOverDiff && fileOverDiff !== diffKey) setFileOverDiff(undefined);
-  const suspended = diffKey !== undefined && fileOverDiff !== diffKey;
+  const viewKey =
+    active?.diff || active?.kind === "preview"
+      ? JSON.stringify([active.id, active.diff?.revision ?? active.previewRevision])
+      : undefined;
+  const [fileOverView, setFileOverView] = useState<string>();
+  if (fileOverView && fileOverView !== viewKey) setFileOverView(undefined);
+  const suspended = viewKey !== undefined && fileOverView !== viewKey;
   const diffProject = active?.diff
     ? projects.projects.find((p) => p.id === active.project)
     : undefined;
@@ -177,10 +181,9 @@ export function Root({
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
   // The production cue follows the host list: the focused pane's saved host
   // carries the prod tag (ADR 0006, D30). O(H).
-  const focusedHost = sessionHost(focusedSpec)?.id;
-  const prod =
-    focusedHost !== undefined &&
-    hostSnapshot.view.hosts.some((h) => h.id === focusedHost && isProd(h));
+  const focusedHost = active?.kind === "preview" ? active.host : sessionHost(focusedSpec)?.id;
+  const currentHost = hostSnapshot.view.hosts.find((h) => h.id === focusedHost);
+  const prod = currentHost !== undefined && isProd(currentHost);
   // Each pane names its own project in the guard's question: a split can
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
@@ -237,7 +240,14 @@ export function Root({
   return (
     <ToastProvider>
       <Frame
-        status={statusHostOf(focusedSpec)}
+        status={
+          active?.kind === "preview"
+            ? {
+                kind: "preview",
+                name: currentHost ? "Web preview on " + currentHost.label : "Web preview",
+              }
+            : statusHostOf(focusedSpec)
+        }
         statusExtra={
           <>
             {shell.updates && (
@@ -326,7 +336,7 @@ export function Root({
               project={project}
               shell={shell}
               visible={!startOpen}
-              onOpenFile={() => setFileOverDiff(diffKey)}
+              onOpenFile={() => setFileOverView(viewKey)}
               {...(editor ? { editor } : {})}
             />
           ) : undefined
@@ -376,7 +386,17 @@ export function Root({
           <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing && !suspended}>
-              {active?.diff && inspector?.git ? (
+              {tabs
+                .filter((tab) => tab.kind === "preview")
+                .map((tab) => (
+                  <WebPreview
+                    key={tab.id}
+                    shell={shell}
+                    tab={tab}
+                    visible={activeTabId === tab.id && !startOpen && !(editing && !suspended)}
+                  />
+                ))}
+              {active?.kind === "preview" ? null : active?.diff && inspector?.git ? (
                 diffProject?.path === active.diff.root && diffProject.host === active.host ? (
                   <GitDiffTab
                     key={JSON.stringify([active.id, active.diff.revision])}
@@ -411,7 +431,7 @@ export function Root({
                                     )
                                 )
                                   return;
-                                setFileOverDiff(diffKey);
+                                setFileOverView(viewKey);
                                 editor.open({
                                   projectId: diffProject.id,
                                   projectName: diffProject.name,

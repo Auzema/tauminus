@@ -40,17 +40,26 @@ export interface Summary {
   max: number;
 }
 
-/** Nearest-rank percentiles of `samples`. O(n log n) for the sort. */
-export function summarize(samples: readonly number[]): Summary {
-  const sorted = samples.filter((s) => Number.isFinite(s)).toSorted((a, b) => a - b);
-  const rank = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)] ?? Number.NaN;
-  return {
+/** Stable nearest-rank percentiles keep the original sample even when durations tie. */
+export function summarizeProbes<T extends { latencyMs: number }>(samples: readonly T[]) {
+  const sorted = samples
+    .filter((sample) => Number.isFinite(sample.latencyMs))
+    .toSorted((a, b) => a.latencyMs - b.latencyMs);
+  const rank = (q: number) => sorted[Math.ceil(q * sorted.length) - 1];
+  const p99Probe = rank(0.99);
+  const latencyMs: Summary = {
     n: sorted.length,
-    p50: rank(0.5),
-    p95: rank(0.95),
-    p99: rank(0.99),
-    max: sorted.at(-1) ?? Number.NaN,
+    p50: rank(0.5)?.latencyMs ?? Number.NaN,
+    p95: rank(0.95)?.latencyMs ?? Number.NaN,
+    p99: p99Probe?.latencyMs ?? Number.NaN,
+    max: sorted.at(-1)?.latencyMs ?? Number.NaN,
   };
+  return { latencyMs, p99Probe, lastProbe: samples.at(-1) };
+}
+
+/** Nearest-rank latency percentiles of the finite samples. */
+export function summarize(samples: readonly number[]): Summary {
+  return summarizeProbes(samples.map((latencyMs) => ({ latencyMs }))).latencyMs;
 }
 
 /** Lowercase hex of UTF-8 text: survives any shell without quoting. */

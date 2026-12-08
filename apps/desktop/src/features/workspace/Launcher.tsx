@@ -22,13 +22,12 @@ import type { InventoryView, LocalShellView } from "@/ipc/index.ts";
 
 /** Why the Coding agents rows wait: agents start from New tab with M5-07 (#154). */
 export const NO_AGENTS = "Agent inventory has not been checked";
-/** Why Web preview waits: the preview tab arrives with M8-11 (#196). */
-export const NO_PREVIEW = "Web preview needs the preview tab, which this build does not have yet";
 /** Why Host settings waits in a window without the settings store. */
 export const NO_SETTINGS = "Settings are not available in this window";
 
 /** What the launcher's rows do. */
 export interface LaunchActions {
+  preview: MenuItem;
   /** Opens a terminal tab with the shell at `path`, or the default shell for `undefined`. */
   openShell(path: string | undefined): void;
   /** Opens Settings on the Terminal group for the place's host. */
@@ -81,7 +80,7 @@ export function launcherEntries(
     ...(agents ?? [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
     ...guard,
     { heading: "Preview & settings" },
-    { label: "Web preview", icon: <WebPage />, reason: NO_PREVIEW },
+    actions.preview,
     { label: "Host settings", icon: <Settings />, hint: place.host, ...settings },
   ];
 }
@@ -380,6 +379,19 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
     }
   };
   const actions = {
+    preview: {
+      label: "Web preview",
+      icon: <WebPage />,
+      ...(target.kind === "project" && { hint: target.project.name }),
+      ...(target.kind === "host"
+        ? { reason: "Select a project to open a web preview." }
+        : {
+            run: () =>
+              shell.openPreview(
+                target.kind === "project" ? target.project : { id: HOME_PROJECT, host: null },
+              ),
+          }),
+    },
     openShell: (path: string | undefined) => void shell.openLauncherShell(target, path),
     openHostSettings: () => shell.openHostSettings(hostId),
     settings: shell.settings.available,

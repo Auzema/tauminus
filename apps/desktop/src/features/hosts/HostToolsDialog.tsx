@@ -28,14 +28,6 @@ import { rescanReason } from "./inventory-store.ts";
 
 import "./host-tools.css";
 
-const compactQuery = "(width < 640px), (height < 560px)";
-const isCompact = () => window.matchMedia(compactQuery).matches;
-function subscribeCompact(update: () => void) {
-  const media = window.matchMedia(compactQuery);
-  media.addEventListener("change", update);
-  return () => media.removeEventListener("change", update);
-}
-
 const noSubscribe = () => () => {};
 
 /** The runtime axis's fix of a saved SSH host's link, if its runtime has one. */
@@ -188,7 +180,7 @@ type Section = (typeof sections)[number];
 export function HostToolsDialog({
   shell,
   initialHost,
-  initialSection = "Hosts",
+  initialSection,
   initialQueueOpen = false,
   initialEdit = false,
   initialGroup,
@@ -253,8 +245,13 @@ export function HostToolsDialog({
   // Only tells today's times from older ones; the dialog's mount time is enough.
   const [openedMs] = useState(Date.now);
   const [savingFavourite, setSavingFavourite] = useState<string>();
-  const compact = useSyncExternalStore(subscribeCompact, isCompact);
-  const [level, setLevel] = useState<"sections" | "page">("page");
+  const [compact, setCompact] = useState(false);
+  const [sftpFooter, setSftpFooter] = useState<HTMLDivElement | null>(null);
+  const [level, setLevel] = useState<"sections" | "page">(
+    initialSection || initialHost || initialEdit || initialGroup !== undefined
+      ? "page"
+      : "sections",
+  );
   // The host whose delete question this dialog opened: when it leaves the
   // list the picker comes back, as it did after a delete made here.
   const [asked, setAsked] = useState<string>();
@@ -284,7 +281,7 @@ export function HostToolsDialog({
       current = false;
     };
   }, [shell, inputTarget, terminalTab]);
-  const [section, setSection] = useState<Section>(initialSection);
+  const [section, setSection] = useState<Section>(initialSection ?? "Hosts");
   const [newTunnelProject, setNewTunnelProject] = useState(tunnelProject);
   const [message, setMessage] = useState("");
   const host = view.hosts.find((item) => item.id === target);
@@ -336,6 +333,7 @@ export function HostToolsDialog({
   const connection = axes?.connection ?? "Saved host unavailable";
   const nav = useRef<HTMLElement>(null);
   const page = useRef<HTMLElement>(null);
+  const itemBack = useRef<(() => void) | null>(null);
   const editor = useEditorRun();
   const startEditing = (kind: "add" | "edit") => {
     editor.next();
@@ -411,7 +409,8 @@ export function HostToolsDialog({
   return (
     <Dialog
       size="lg"
-      title="Host tools"
+      title={compact && level === "page" ? section : "Host tools"}
+      label="Host tools"
       portalRoot={originDialog}
       className="tm-host-tools"
       dirty={dirty && !savingTunnel && !snippetSaving}
@@ -420,6 +419,27 @@ export function HostToolsDialog({
       }
       leaveRef={leave}
       onClose={onClose}
+      onCompactChange={setCompact}
+      footer={
+        compact && section === "SFTP" && level === "page" && shell.files ? (
+          <div className="sftp-step-foot" ref={setSftpFooter} />
+        ) : undefined
+      }
+      onBack={
+        editing || level === "page"
+          ? () => {
+              if (editing) leave.current?.(finishEditing);
+              else if (itemBack.current) itemBack.current();
+              else
+                leave.current?.(() => {
+                  setLevel("sections");
+                  requestAnimationFrame(() =>
+                    nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus(),
+                  );
+                });
+            }
+          : undefined
+      }
     >
       <div className="tm-host-tools-target flex flex-wrap items-end gap-3 border-b border-line p-3">
         <label>
@@ -501,7 +521,7 @@ export function HostToolsDialog({
         <output>
           {section === "Tunnels" &&
             host &&
-            (host.protocol === "ssh" ? "Supervised SSH link � " : "Terminal connection � ")}
+            (host.protocol === "ssh" ? "Supervised SSH link: " : "Terminal connection: ")}
           {connection}
         </output>
       </div>
@@ -567,21 +587,6 @@ export function HostToolsDialog({
               className="min-w-0 flex-1 space-y-3"
               aria-label={section}
             >
-              <button
-                className="btn tm-host-tools-back"
-                disabled={savingTunnel || snippetSaving}
-                onClick={() => {
-                  leave.current?.(() => {
-                    setLevel("sections");
-                    requestAnimationFrame(() =>
-                      nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus(),
-                    );
-                  });
-                }}
-                type="button"
-              >
-                Back to sections
-              </button>
               {section === "Hosts" && (
                 <>
                   <button
@@ -760,6 +765,8 @@ export function HostToolsDialog({
                   target={target}
                   hosts={view.hosts}
                   links={hostLinks}
+                  backRef={itemBack}
+                  footer={sftpFooter}
                   compact={compact}
                 />
               )}
@@ -774,7 +781,13 @@ export function HostToolsDialog({
                 </button>
               )}
               {section === "Keys & vaults" && (
-                <KeysPage shell={shell} host={host} initialTab={initialVaultTab} />
+                <KeysPage
+                  compact={compact}
+                  backRef={itemBack}
+                  shell={shell}
+                  host={host}
+                  initialTab={initialVaultTab}
+                />
               )}
               {section === "Tunnels" &&
                 (shell.forwards ? (
@@ -785,6 +798,7 @@ export function HostToolsDialog({
                     store={shell.forwards}
                     host={host}
                     allHosts={!target}
+                    backRef={itemBack}
                     onEditing={setTunnelEditing}
                     onSaving={setSavingTunnel}
                     links={hostLinks}
@@ -878,6 +892,7 @@ export function HostToolsDialog({
                         host={host}
                         initial={paletteSnippet}
                         onOpen={openTerminal}
+                        backRef={itemBack}
                         onEditing={setSnippetEditing}
                         onSaving={setSnippetSaving}
                         leave={(then) => leave.current?.(then)}

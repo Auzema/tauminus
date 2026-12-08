@@ -27,7 +27,7 @@ import {
   type SettingsClient,
 } from "@/ipc/index.ts";
 
-import { NO_AGENTS, NO_PREVIEW } from "./Launcher.tsx";
+import { NO_AGENTS } from "./Launcher.tsx";
 import { paneIds } from "./layout.ts";
 import { NO_RELAY } from "./TabActions.tsx";
 import { PROD_LABEL } from "./TabStrip.tsx";
@@ -266,6 +266,7 @@ describe("TabStrip", () => {
     const { app, home } = await setup();
     const ids = open(app, home, 6);
     const last = ids.at(-1)!;
+    const original = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1600, 900);
     await show(app);
     const inView = () => {
@@ -282,8 +283,7 @@ describe("TabStrip", () => {
       await expect.poll(inView).toBe(true);
       expect(app.workspace.activeTab?.id).toBe(last);
     } finally {
-      // The size the other tests run at.
-      await page.viewport(414, 896);
+      await page.viewport(original.width, original.height);
     }
   });
 
@@ -1366,7 +1366,7 @@ describe("New tab launcher", () => {
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     await userEvent.keyboard("{ArrowDown}");
     expect(focusedRow()).toBe("Web preview");
-    expect(rowDescription(document.activeElement!)).toBe(NO_PREVIEW);
+    expect(document.activeElement!.getAttribute("aria-disabled")).not.toBe("true");
     await userEvent.keyboard("{End}");
     expect(focusedRow()).toBe("Host settings");
     await userEvent.keyboard("{ArrowDown}");

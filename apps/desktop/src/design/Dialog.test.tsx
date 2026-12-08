@@ -272,6 +272,133 @@ describe("Dialog sizes", () => {
   }
 });
 
+describe("phone Dialog", () => {
+  afterEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("fills a compact container, offers Back, and puts the primary action first", async () => {
+    await page.viewport(1000, 800);
+    const screen = await render(<Harness dirty />);
+    const opener = screen.getByRole("button", { name: "Open it" });
+    await opener.click();
+    const dialog = screen.getByRole("dialog", { name: "New host" });
+    const scrim = dialog.element().parentElement!;
+    scrim.style.width = "390px";
+    scrim.style.height = "700px";
+    const back = dialog.getByRole("button", { name: "Back", exact: true });
+    const save = dialog.getByRole("button", { name: "Save" });
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await expect.element(back).toBeVisible();
+    await expect.poll(() => dialog.element().getBoundingClientRect().height).toBe(700);
+    expect(dialog.element().getBoundingClientRect().width).toBe(390);
+    expect(getComputedStyle(dialog.element()).borderTopWidth).toBe("0px");
+    expect(back.element().getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+    expect(back.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    const primary = save.element().getBoundingClientRect();
+    expect(primary.height).toBeGreaterThanOrEqual(44);
+    expect(primary.bottom).toBeLessThanOrEqual(cancel.element().getBoundingClientRect().top);
+    back.element().focus();
+    await userEvent.keyboard("{Tab}{Tab}");
+    await expect.element(save).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(cancel).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(back).toHaveFocus();
+    await back.click();
+    await expect.element(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(back).toHaveFocus();
+    await back.click();
+    await screen.getByRole("button", { name: "Discard" }).click();
+    await expect.element(opener).toHaveFocus();
+  });
+
+  it("switches at the container boundaries and respects a fixed keyboard inset", async () => {
+    await page.viewport(1000, 800);
+    const screen = await render(<Harness size="sm" />);
+    await screen.getByRole("button", { name: "Open it" }).click();
+    const dialog = screen.getByRole("dialog");
+    const scrim = dialog.element().parentElement!;
+    scrim.style.width = "640px";
+    scrim.style.height = "560px";
+    await expect.element(dialog.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+    scrim.style.height = "559px";
+    await expect.element(dialog.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+    scrim.style.width = "480px";
+    const save = dialog.getByRole("button", { name: "Save" });
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    expect(save.element().getBoundingClientRect().top).toBe(
+      cancel.element().getBoundingClientRect().top,
+    );
+    scrim.style.width = "479px";
+    expect(save.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      cancel.element().getBoundingClientRect().top,
+    );
+    scrim.style.removeProperty("height");
+    scrim.style.setProperty("--tm-keyboard-inset", "270px");
+    await expect.poll(() => dialog.element().getBoundingClientRect().bottom).toBe(530);
+    expect(save.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(530);
+  });
+
+  it("keeps the focused field and footer in the visible landscape viewport as the keyboard moves", async () => {
+    await page.viewport(844, 390);
+    const viewport = window.visualViewport!;
+    let height = 390;
+    let top = 0;
+    const update = (newHeight: number, newTop: number, event: string) => {
+      height = newHeight;
+      top = newTop;
+      viewport.dispatchEvent(new Event(event));
+    };
+    Object.defineProperties(viewport, {
+      height: { configurable: true, get: () => height },
+      offsetTop: { configurable: true, get: () => top },
+    });
+    try {
+      const screen = await render(
+        <Harness
+          body={
+            <>
+              <TextInput aria-label="First field" />
+              <div style={{ height: 400 }} />
+              <TextInput aria-label="Last field" />
+            </>
+          }
+        />,
+      );
+      await screen.getByRole("button", { name: "Open it" }).click();
+      const dialog = screen.getByRole("dialog");
+      const field = dialog.getByRole("textbox", { name: "Last field" });
+      const footer = dialog.getByRole("button", { name: "Save" });
+      await field.click();
+      update(244, 0, "resize");
+      await expect.poll(() => dialog.element().getBoundingClientRect().bottom).toBe(244);
+      await expect
+        .poll(
+          () =>
+            field.element().getBoundingClientRect().bottom <=
+            footer.element().getBoundingClientRect().top,
+        )
+        .toBe(true);
+      expect(footer.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(244);
+      update(244, 35, "scroll");
+      await expect.poll(() => dialog.element().getBoundingClientRect().top).toBe(35);
+      expect(field.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        dialog.element().querySelector(".tm-dialog-main .tm-dialog-head")!.getBoundingClientRect()
+          .bottom - 1,
+      );
+      expect(footer.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(279);
+      update(390, 0, "resize");
+      await expect.poll(() => dialog.element().getBoundingClientRect().height).toBe(390);
+      await expect.element(field).toHaveFocus();
+    } finally {
+      Reflect.deleteProperty(viewport, "height");
+      Reflect.deleteProperty(viewport, "offsetTop");
+    }
+  });
+});
+
 describe("Dialog in both themes", () => {
   for (const theme of THEMES) {
     it(`mounts with the ${theme} class`, async () => {

@@ -467,7 +467,9 @@ export function AddHostDialog({
     body = <FirstKey prompt={verify.prompt} />;
     footer = (
       <>
-        <Button onClick={back}>Back</Button>
+        <Button className="tm-step-back" onClick={back}>
+          Back
+        </Button>
         <Button
           variant="primary"
           data-autofocus
@@ -494,7 +496,12 @@ export function AddHostDialog({
     // Cancel waits too once the try is sent, as it may write the key.
     footer = (
       <>
-        <Button disabled={busy !== undefined} reason="Replacing the saved key" onClick={back}>
+        <Button
+          disabled={busy !== undefined}
+          reason="Replacing the saved key"
+          className="tm-step-back"
+          onClick={back}
+        >
           Back
         </Button>
         <Button
@@ -527,7 +534,7 @@ export function AddHostDialog({
       <output className="block text-sm text-muted">{busy ?? `Signing in to ${target}…`}</output>
     );
     footer = (
-      <Button disabled reason="Signing in" data-autofocus>
+      <Button disabled reason="Signing in" className="tm-step-back" data-autofocus>
         Back
       </Button>
     );
@@ -601,6 +608,15 @@ export function AddHostDialog({
       dismissBlocked={savingImport ? "Waiting for the import result" : undefined}
       leaveRef={leave}
       onClose={close}
+      onBack={environment?.back ?? (step === "verify" ? back : undefined)}
+      backBlocked={
+        environment?.backBlocked ??
+        (step === "verify" && !verify
+          ? "Signing in"
+          : verify?.kind === "changed" && busy !== undefined
+            ? "Replacing the saved key"
+            : undefined)
+      }
       footer={footer}
     >
       <div ref={content} className="relative">

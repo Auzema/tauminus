@@ -6,14 +6,13 @@ import type { AppShell } from "@/app/shell.ts";
 import { Button } from "@/design/Button.tsx";
 import { ruleKey } from "@/features/forwards/forwards-store.ts";
 import { missingRemoteScope } from "@/features/forwards/rules.ts";
+import { endpoint } from "@/features/forwards/tunnels.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { ProjectTree } from "./inspector-store.ts";
 import type { ForwardSpec } from "@/ipc/index.ts";
 import type { ListeningService } from "@/ipc/inspector.ts";
 
-const endpoint = (ip: string, port: number) =>
-  (ip.includes(":") ? "[" + ip + "]" : ip) + ":" + port;
 function destination(ip: string) {
   if (ip === "*" || ip === "0.0.0.0") return "127.0.0.1";
   return ip === "::" ? "::1" : ip;
@@ -59,7 +58,6 @@ export function ProjectPorts({
   const { project, client } = tree;
   const store = shell.forwards;
   const { view } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
-  const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const state = useSyncExternalStore(store?.subscribe ?? (() => () => {}), () =>
     store?.getSnapshot(),
   );
@@ -134,15 +132,6 @@ export function ProjectPorts({
           );
           const dest = endpoint(shape.toHost ?? "localhost", shape.toPort ?? 0);
           const conflict = row?.failure?.kind === "portInUse" ? row.failure : undefined;
-          const preview =
-            running &&
-            tabs.find(
-              (t) =>
-                t.kind === "preview" &&
-                t.project === project.id &&
-                t.host === host!.id &&
-                t.previewRule === id,
-            );
           const error = state?.errors.get(key) ?? row?.failure?.message ?? row?.ended;
           return (
             <li key={id} aria-label={rule.label}>
@@ -165,9 +154,9 @@ export function ProjectPorts({
                         : "Stopped"}
               </span>
               {error && <p role="alert">{error}</p>}
-              {preview && (
-                <Button size="sm" onClick={() => shell.workspace.activateTab(preview.id)}>
-                  Open
+              {shape.kind === "local" && (
+                <Button size="sm" onClick={() => shell.openPreview(project, id)}>
+                  Open preview
                 </Button>
               )}
               <Button
@@ -230,7 +219,7 @@ export function ProjectPorts({
           </ul>
         ))}
       {message && <p role="alert">{message}</p>}
-      {state?.prompt && (
+      {pending && state?.prompt && (
         <PromptDialog prompt={state.prompt.prompt} onAnswer={state.prompt.answer} />
       )}
     </section>

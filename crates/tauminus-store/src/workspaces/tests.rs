@@ -46,6 +46,19 @@ fn every_kind_of_pane_round_trips() {
 }
 
 #[test]
+fn preview_round_trips_only_its_saved_rule() {
+    let tree = PaneTree::Pane(PaneLaunch::Preview {
+        rule: Some("service".into()),
+    });
+    let text = JsonPaneTrees.encode(&tree);
+    assert_eq!(
+        text,
+        r#"{"version":1,"tree":{"pane":{"kind":"preview","rule":"service"}}}"#
+    );
+    assert_eq!(JsonPaneTrees.decode(&text).unwrap(), tree);
+}
+
+#[test]
 fn the_text_is_versioned_and_tagged() {
     let text = JsonPaneTrees.encode(&PaneTree::Pane(PaneLaunch::Host {
         folder: None,

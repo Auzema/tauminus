@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Button } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { connectionOf } from "@/features/hosts/host-status.ts";
 import type { FilesClient, HostView, EntryView, ChangeSpec } from "@/ipc/index.ts";
@@ -46,6 +48,8 @@ function crumbs(path: string) {
 export function FilePane({
   name,
   model,
+  compact,
+  choosingFiles,
   client,
   hosts,
   links,
@@ -56,6 +60,8 @@ export function FilePane({
 }: {
   name: PaneName;
   model: PaneModel;
+  compact: boolean;
+  choosingFiles: boolean;
   client: FilesClient;
   hosts: readonly Pick<HostView, "id" | "label" | "protocol">[];
   links: ReadonlyMap<string, LinkView>;
@@ -68,14 +74,16 @@ export function FilePane({
   const [sort, setSort] = useState<{ key: Column; asc: boolean }>({ key: "name", asc: true });
   const rows = useMemo(() => sortEntries(side.entries, sort.key, sort.asc), [side.entries, sort]);
   const [typed, setTyped] = useState<string>();
-  const [edit, setEdit] = useState<FileEdit & { directory: string }>();
-  const beginEdit = (action: FileEdit) => setEdit({ ...action, directory: side.path });
+  const [edit, setEdit] = useState<FileEdit & { directory: string; originalText: string }>();
+  const beginEdit = (action: FileEdit) =>
+    setEdit({ ...action, directory: side.path, originalText: action.text });
   if (edit && edit.directory !== side.path) setEdit(undefined);
   const anchor = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<string>();
   const grid = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
   const drag = useRef<string[]>([]);
+  const rowHeight = compact ? 44 : 28;
   const select = (index: number, toggle: boolean, range: boolean) => {
     const item = rows[index];
     if (!item) return;
@@ -118,10 +126,10 @@ export function FilePane({
       const container = grid.current;
       if (container) {
         if (
-          next * 28 < container.scrollTop ||
-          next * 28 > container.scrollTop + container.clientHeight - 56
+          next * rowHeight < container.scrollTop ||
+          next * rowHeight > container.scrollTop + container.clientHeight - 2 * rowHeight
         )
-          container.scrollTop = Math.max(0, next * 28 - 56);
+          container.scrollTop = Math.max(0, next * rowHeight - 2 * rowHeight);
         requestAnimationFrame(() =>
           container.querySelector<HTMLElement>('[data-row="' + next + '"]')?.focus(),
         );
@@ -197,8 +205,46 @@ export function FilePane({
       if (current()) store.setPaneError(which, messageOf(error));
     }
   };
+  const editId = useId();
+  const editForm = edit ? (
+    <form
+      id={editId}
+      className="sftp-actions"
+      aria-label={edit.kind === "chmod" ? "Change permissions" : "File action"}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      {edit.kind === "delete" ? (
+        <p>
+          Delete {edit.entry?.kind === "dir" ? "the empty folder" : "the file"}{" "}
+          {joinPath(side.path, edit.entry?.name ?? "")} on {model.host}?
+        </p>
+      ) : (
+        <label>
+          {edit.kind === "chmod"
+            ? "Octal permissions"
+            : edit.kind === "mkdir"
+              ? "New folder name"
+              : "New name"}
+          <input value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} />
+        </label>
+      )}
+      {!compact && (
+        <>
+          <button type="submit" className="btn">
+            {edit.kind === "delete" ? "Confirm delete" : "Apply"}
+          </button>
+          <button type="button" className="btn" onClick={() => setEdit(undefined)}>
+            Cancel
+          </button>
+        </>
+      )}
+    </form>
+  ) : null;
   const one = side.selected.size === 1 ? rows.find((r) => side.selected.has(r.name)) : undefined;
-  const start = Math.min(rows.length, Math.max(0, Math.floor(top / 28) - 8));
+  const start = Math.min(rows.length, Math.max(0, Math.floor(top / rowHeight) - 8));
   const end = Math.min(rows.length, start + 48);
   const tabName = rows.slice(start, end).some((r) => r.name === active)
     ? active
@@ -207,6 +253,7 @@ export function FilePane({
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- pane accepts drops and provides equivalent picker buttons.
     <section
       className="sftp-pane"
+      data-compact={compact || undefined}
       data-sftp-pane={name}
       aria-label={name}
       onDragOver={(e) => {
@@ -214,7 +261,7 @@ export function FilePane({
       }}
       onDrop={(e) => {
         const data = e.dataTransfer.getData("application/x-tauminus-sftp");
-        if (!data) return;
+        if (compact || !data) return;
         e.preventDefault();
         try {
           const moved: unknown = JSON.parse(data);
@@ -343,7 +390,7 @@ export function FilePane({
                 </tr>
               </thead>
               <tbody>
-                {start > 0 && <tr aria-hidden="true" style={{ height: start * 28 }} />}
+                {start > 0 && <tr aria-hidden="true" style={{ height: start * rowHeight }} />}
                 {rows.slice(start, end).map((r, i) => (
                   <tr
                     key={r.name}
@@ -351,7 +398,7 @@ export function FilePane({
                     aria-rowindex={start + i + 2}
                     aria-selected={side.selected.has(r.name)}
                     tabIndex={tabName === r.name ? 0 : -1}
-                    draggable={r.kind === "file" || r.kind === "dir"}
+                    draggable={!compact && (r.kind === "file" || r.kind === "dir")}
                     onDragStart={(e) => {
                       drag.current = side.selected.has(r.name) ? [...side.selected] : [r.name];
                       e.dataTransfer.setData(
@@ -359,7 +406,11 @@ export function FilePane({
                         JSON.stringify({ name, entries: drag.current }),
                       );
                     }}
-                    onClick={(e) => select(start + i, e.ctrlKey || e.metaKey, e.shiftKey)}
+                    onClick={(e) => {
+                      if (compact && !choosingFiles && r.kind === "dir")
+                        go(joinPath(side.path, r.name));
+                      else select(start + i, choosingFiles || e.ctrlKey || e.metaKey, e.shiftKey);
+                    }}
                     onDoubleClick={() => r.kind === "dir" && go(joinPath(side.path, r.name))}
                     onKeyDown={(e) => key(e, start + i)}
                   >
@@ -375,7 +426,7 @@ export function FilePane({
                   </tr>
                 ))}
                 {end < rows.length && (
-                  <tr aria-hidden="true" style={{ height: (rows.length - end) * 28 }} />
+                  <tr aria-hidden="true" style={{ height: (rows.length - end) * rowHeight }} />
                 )}
               </tbody>
             </table>
@@ -389,12 +440,16 @@ export function FilePane({
             >
               New folder
             </button>
-            <button className="btn" type="button" onClick={() => void onPick(false)}>
-              Pick files
-            </button>
-            <button className="btn" type="button" onClick={() => void onPick(true)}>
-              Pick folder
-            </button>
+            {!compact && (
+              <>
+                <button className="btn" type="button" onClick={() => void onPick(false)}>
+                  Pick files
+                </button>
+                <button className="btn" type="button" onClick={() => void onPick(true)}>
+                  Pick folder
+                </button>
+              </>
+            )}
             {one && (
               <details>
                 <summary>Row actions</summary>
@@ -428,40 +483,37 @@ export function FilePane({
               </details>
             )}
           </div>
-          {edit && (
-            <form
-              className="sftp-actions"
-              aria-label={edit.kind === "chmod" ? "Change permissions" : "File action"}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void submit();
-              }}
+          {compact && edit ? (
+            <Dialog
+              title={
+                edit.kind === "mkdir"
+                  ? "New folder"
+                  : edit.kind === "rename"
+                    ? "Rename"
+                    : edit.kind === "chmod"
+                      ? "Change permissions"
+                      : "Delete"
+              }
+              destructive={edit.kind === "delete"}
+              dirty={edit.text !== edit.originalText}
+              onClose={() => setEdit(undefined)}
+              footer={
+                <>
+                  <Button onClick={() => setEdit(undefined)}>Cancel</Button>
+                  <Button
+                    type="submit"
+                    form={editId}
+                    variant={edit.kind === "delete" ? "danger" : "primary"}
+                  >
+                    {edit.kind === "delete" ? "Delete" : "Apply"}
+                  </Button>
+                </>
+              }
             >
-              {edit.kind === "delete" ? (
-                <p>
-                  Delete {edit.entry?.kind === "dir" ? "the empty folder" : "the file"}{" "}
-                  {joinPath(side.path, edit.entry?.name ?? "")} on {model.host}?
-                </p>
-              ) : (
-                <label>
-                  {edit.kind === "chmod"
-                    ? "Octal permissions"
-                    : edit.kind === "mkdir"
-                      ? "New folder name"
-                      : "New name"}
-                  <input
-                    value={edit.text}
-                    onChange={(e) => setEdit({ ...edit, text: e.target.value })}
-                  />
-                </label>
-              )}
-              <button type="submit" className="btn">
-                {edit.kind === "delete" ? "Confirm delete" : "Apply"}
-              </button>
-              <button type="button" className="btn" onClick={() => setEdit(undefined)}>
-                Cancel
-              </button>
-            </form>
+              {editForm}
+            </Dialog>
+          ) : (
+            editForm
           )}
         </>
       )}

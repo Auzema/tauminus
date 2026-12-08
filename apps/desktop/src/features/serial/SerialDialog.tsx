@@ -3,6 +3,8 @@
 
 import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
 
+import { Button } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
 import type {
   EncodingSpec,
   FlowSpec,
@@ -27,10 +29,11 @@ export function SerialDialog({
   onOpen: (port: SerialSpec) => void;
   onClose: () => void;
 }) {
-  const titleId = useId();
+  const formId = useId();
   const [view, setView] = useState<SerialPortsView | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [path, setPath] = useState("");
+  const [changed, setChanged] = useState(false);
   const [baud, setBaud] = useState(CONSOLE_BAUD);
   const [dataBits, setDataBits] = useState(8);
   const [parity, setParity] = useState<ParitySpec>("none");
@@ -54,152 +57,149 @@ export function SerialDialog({
     onOpen({ path: path.trim(), baud, dataBits, parity, stopBits, flow, encoding });
   };
   const listId = useId();
+  const pathId = useId();
   return (
-    <div className="overlay">
-      <dialog
-        open
-        aria-labelledby={titleId}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            onClose();
-          }
-        }}
-        className="panel static m-0 w-[min(480px,92vw)] p-4"
+    <Dialog
+      size="sm"
+      title="Open a serial port"
+      dirty={changed}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={formId} disabled={!path.trim()}>
+            Open
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        onChange={() => setChanged(true)}
+        onSubmit={submit}
+        className="flex flex-col gap-2"
       >
-        <h2 id={titleId} className="mb-3 text-base font-medium">
-          Open a serial port
-        </h2>
-        <form onSubmit={submit} className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1">
+          <label htmlFor={pathId}>Port</label>
+          <div className="flex gap-2">
+            <input
+              className={`${FIELD} font-mono`}
+              value={path}
+              id={pathId}
+              list={listId}
+              required
+              spellCheck={false}
+              placeholder={view?.ports.length === 0 ? "None found; type a path" : "/dev/ttyUSB0"}
+              onChange={(e) => setPath(e.target.value)}
+            />
+            <button type="button" className={BUTTON} onClick={list}>
+              Refresh
+            </button>
+          </div>
+          <datalist id={listId}>
+            {view?.ports.map((port) => (
+              <option key={port.path} value={port.path}>
+                {port.description || port.path}
+              </option>
+            ))}
+          </datalist>
+        </div>
+        {error && (
+          <p role="alert" className="text-xs text-error">
+            {error}
+          </p>
+        )}
+        {view && view.ports.length > 0 && (
+          <ul aria-label="Attached ports" className="text-xs opacity-70">
+            {view.ports.map((port) => (
+              <li key={port.path}>
+                <span className="font-mono">{port.path}</span>
+                {port.description && ` · ${port.description}`}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="grid grid-cols-2 gap-2">
           <label className="flex flex-col gap-1">
-            Port
-            <div className="flex gap-2">
-              <input
-                className={`${FIELD} font-mono`}
-                value={path}
-                list={listId}
-                required
-                spellCheck={false}
-                placeholder={view?.ports.length === 0 ? "None found; type a path" : "/dev/ttyUSB0"}
-                onChange={(e) => setPath(e.target.value)}
-              />
-              <button type="button" className={BUTTON} onClick={list}>
-                Refresh
-              </button>
-            </div>
-            <datalist id={listId}>
-              {view?.ports.map((port) => (
-                <option key={port.path} value={port.path}>
-                  {port.description || port.path}
+            Speed (baud)
+            <select
+              className={FIELD}
+              value={baud}
+              onChange={(e) => setBaud(Number(e.target.value))}
+            >
+              {(view?.baudRates ?? [CONSOLE_BAUD]).map((rate) => (
+                <option key={rate} value={rate}>
+                  {rate}
                 </option>
               ))}
-            </datalist>
+            </select>
           </label>
-          {error && (
-            <p role="alert" className="text-xs text-error">
-              {error}
-            </p>
-          )}
-          {view && view.ports.length > 0 && (
-            <ul aria-label="Attached ports" className="text-xs opacity-70">
-              {view.ports.map((port) => (
-                <li key={port.path}>
-                  <span className="font-mono">{port.path}</span>
-                  {port.description && ` · ${port.description}`}
-                </li>
+          <label className="flex flex-col gap-1">
+            Data bits
+            <select
+              className={FIELD}
+              value={dataBits}
+              onChange={(e) => setDataBits(Number(e.target.value))}
+            >
+              {[8, 7, 6, 5].map((bits) => (
+                <option key={bits} value={bits}>
+                  {bits}
+                </option>
               ))}
-            </ul>
-          )}
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1">
-              Speed (baud)
-              <select
-                className={FIELD}
-                value={baud}
-                onChange={(e) => setBaud(Number(e.target.value))}
-              >
-                {(view?.baudRates ?? [CONSOLE_BAUD]).map((rate) => (
-                  <option key={rate} value={rate}>
-                    {rate}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              Data bits
-              <select
-                className={FIELD}
-                value={dataBits}
-                onChange={(e) => setDataBits(Number(e.target.value))}
-              >
-                {[8, 7, 6, 5].map((bits) => (
-                  <option key={bits} value={bits}>
-                    {bits}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              Parity
-              <select
-                className={FIELD}
-                value={parity}
-                onChange={(e) => setParity(parityChoice(e.target.value))}
-              >
-                <option value="none">None</option>
-                <option value="odd">Odd</option>
-                <option value="even">Even</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              Stop bits
-              <select
-                className={FIELD}
-                value={stopBits}
-                onChange={(e) => setStopBits(Number(e.target.value))}
-              >
-                <option value={1}>1</option>
-                <option value={2}>2</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              Flow control
-              <select
-                className={FIELD}
-                value={flow}
-                onChange={(e) => setFlow(flowChoice(e.target.value))}
-              >
-                <option value="none">None</option>
-                <option value="software">XON/XOFF</option>
-                <option value="hardware">RTS/CTS</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              Character set
-              <select
-                className={FIELD}
-                value={encoding}
-                onChange={(e) => setEncoding(encodingChoice(e.target.value))}
-              >
-                {ENCODINGS.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="mt-2 flex justify-end gap-2">
-            <button type="button" className={BUTTON} onClick={onClose}>
-              Cancel
-            </button>
-            <button type="submit" className={BUTTON} disabled={!path.trim()}>
-              Open
-            </button>
-          </div>
-        </form>
-      </dialog>
-    </div>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            Parity
+            <select
+              className={FIELD}
+              value={parity}
+              onChange={(e) => setParity(parityChoice(e.target.value))}
+            >
+              <option value="none">None</option>
+              <option value="odd">Odd</option>
+              <option value="even">Even</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            Stop bits
+            <select
+              className={FIELD}
+              value={stopBits}
+              onChange={(e) => setStopBits(Number(e.target.value))}
+            >
+              <option value={1}>1</option>
+              <option value={2}>2</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            Flow control
+            <select
+              className={FIELD}
+              value={flow}
+              onChange={(e) => setFlow(flowChoice(e.target.value))}
+            >
+              <option value="none">None</option>
+              <option value="software">XON/XOFF</option>
+              <option value="hardware">RTS/CTS</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            Character set
+            <select
+              className={FIELD}
+              value={encoding}
+              onChange={(e) => setEncoding(encodingChoice(e.target.value))}
+            >
+              {ENCODINGS.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

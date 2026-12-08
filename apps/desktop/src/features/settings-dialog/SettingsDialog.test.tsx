@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import "@/design/tokens.css";
@@ -31,6 +31,26 @@ afterEach(() => {
 function openApp() {
   return render(<SettingsDialog client={fakeSettings()} hosts={HOSTS} onClose={() => undefined} />);
 }
+
+it("opens the group list first on a phone and returns to the chosen group button", async () => {
+  try {
+    await page.viewport(390, 844);
+    const view = await openApp();
+    const dialog = view.getByRole("dialog", { name: "Settings" });
+    const groups = dialog.getByRole("navigation", { name: "Settings groups" });
+    const theme = groups.getByRole("button", { name: "Appearance" });
+    await expect.element(theme).toBeVisible();
+    await expect
+      .element(dialog.getByRole("heading", { name: "Appearance" }))
+      .not.toBeInTheDocument();
+    await theme.click();
+    await expect.element(dialog.getByRole("heading", { name: "Appearance" })).toBeVisible();
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(theme).toHaveFocus();
+  } finally {
+    await page.viewport(1280, 900);
+  }
+});
 
 function openHostable(client = fakeSettings()) {
   return render(<SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />);

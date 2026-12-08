@@ -3,6 +3,7 @@
 
 import type { Action } from "@/features/keymap/keymap.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
+import { PREVIEW_SPLIT_REASON } from "@/features/workspace/workspace.ts";
 import type { ImportKind, RuntimeClient } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
@@ -289,6 +290,7 @@ export function registerCommands(shell: AppShell): void {
 
   const noSplit = () =>
     needTab() ??
+    (w.activeTab?.kind === "preview" ? PREVIEW_SPLIT_REASON : undefined) ??
     (w.activeTab?.diff ? "A diff tab cannot be split." : undefined) ??
     // A session's tab shows its windows itself; a split would attach it twice.
     (w.focusedSpec()?.kind === "runtime" || w.focusedSpec()?.kind === "runtime-new"
