@@ -339,6 +339,51 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(ui.focusedScreen).toContainText("window 0: editor");
     await expect.poll(attached).toEqual(expected);
   });
+  await test.step("Restart the project forward and visit its service from the phone", async () => {
+    const nav = page.getByRole("navigation", { name: "Workspace views" });
+    const tabsButton = ui.header.getByRole("button", { name: /^Show \d+ tabs$/u });
+    const tabs = page.getByRole("dialog", { name: "Tabs in demo" });
+    await tabsButton.tap();
+    const originalTab = await tabs.locator('button[aria-current="page"]').innerText();
+    await tabs.getByRole("button", { name: originalTab, exact: true }).tap();
+
+    await ui.statusBar.getByRole("button", { name: "1 tunnel", exact: true }).tap();
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const service = tools.getByRole("listitem", { name: "Demo service", exact: true });
+    await expect(service.getByText("Running", { exact: true })).toBeVisible();
+    await expect(service.locator("code")).toHaveText("localhost:4310 → dev-box:3000");
+    await expect(service.getByText("Project · demo", { exact: true })).toBeVisible();
+    await service.getByRole("button", { name: "Stop", exact: true }).tap();
+    await expect(service.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+    await service.getByRole("button", { name: "Open preview", exact: true }).tap();
+    await expect(tools).toBeHidden();
+    await nav.getByRole("button", { name: "More", exact: true }).tap();
+    const projectTools = page.getByRole("region", { name: projectPlace, exact: true });
+    await projectTools.getByRole("button", { name: "Preview", exact: true }).tap();
+    const preview = page.getByRole("region", { name: "Web preview for demo" });
+    await expect(preview.getByText("Tunnel not running", { exact: true })).toBeVisible();
+    await expect(preview).toContainText("localhost:3000");
+    await expect(preview).toContainText(host);
+    await preview.getByRole("button", { name: "Start forward", exact: true }).tap();
+    const address = preview.getByRole("textbox", { name: "Preview address" });
+    await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/$/u);
+    const origin = new URL(await address.inputValue()).origin;
+    await address.fill("http://localhost:3000/phone-check");
+    await address.press("Enter");
+    await expect(address).toHaveValue(origin + "/phone-check");
+    await expect(preview.getByLabel("Isolated preview view")).toBeInViewport();
+    await preview.getByRole("button", { name: "Open in external browser" }).tap();
+    await expect
+      .poll(() => page.evaluate(() => window.tauminusOpenedLinks))
+      .toEqual([origin + "/phone-check"]);
+    await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
+    await tabsButton.tap();
+    await tabs.getByRole("button", { name: originalTab, exact: true }).tap();
+    await expectWorkspace();
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
+    await expect(ui.focusedScreen).toContainText("window 0: editor");
+    await expect.poll(attached).toEqual(expected);
+  });
   expect(
     await page.evaluate(() =>
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
