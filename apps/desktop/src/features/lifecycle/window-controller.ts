@@ -137,7 +137,7 @@ export class WindowLifecycle {
 
   #impactWatchers = 0;
 
-  #watchingImpact(): boolean {
+  get watchingImpact(): boolean {
     return this.#state.quitDialogOpen || this.#impactWatchers > 0;
   }
 
@@ -150,6 +150,23 @@ export class WindowLifecycle {
     }
   }
 
+  #startQuitRefresh(quitDialogOpen: boolean): void {
+    this.#stopQuitRefresh();
+    const quitTransfers: QuitTransfersState = this.#app.files
+      ? { kind: "loading" }
+      : { kind: "ready", transfers: [] };
+    this.#app.setState({ ...this.#state, quitDialogOpen, quitTransfers });
+    this.#syncHostLinks();
+    const refresh = () => {
+      void this.#app.forwards?.refresh();
+      this.#refreshQuitTransfers();
+    };
+    refresh();
+    if (this.#app.files || this.#app.forwards) {
+      this.#quitRefreshTimer = setInterval(refresh, 1000);
+    }
+  }
+
   #refreshQuitTransfers(): void {
     if (!this.#app.files || this.#quitTransferInFlight) return;
     const epoch = this.#quitDialogEpoch;
@@ -158,11 +175,11 @@ export class WindowLifecycle {
       .transfers()
       .then(
         (transfers) => {
-          if (epoch !== this.#quitDialogEpoch || !this.#watchingImpact()) return;
+          if (epoch !== this.#quitDialogEpoch || !this.watchingImpact) return;
           this.#app.setState({ ...this.#state, quitTransfers: { kind: "ready", transfers } });
         },
         (error: unknown) => {
-          if (epoch !== this.#quitDialogEpoch || !this.#watchingImpact()) return;
+          if (epoch !== this.#quitDialogEpoch || !this.watchingImpact) return;
           this.#app.setState({
             ...this.#state,
             quitTransfers: { kind: "error", message: messageOf(error) },
@@ -181,31 +198,14 @@ export class WindowLifecycle {
   watchQuitImpact(): () => void {
     this.#impactWatchers += 1;
     if (this.#impactWatchers === 1 && !this.#state.quitDialogOpen) {
-      this.#stopQuitRefresh();
-      const quitTransfers: QuitTransfersState = this.#app.files
-        ? { kind: "loading" }
-        : { kind: "ready", transfers: [] };
-      this.#app.setState({ ...this.#state, quitTransfers });
-      this.#syncHostLinks();
-      void this.#app.forwards?.refresh();
-      this.#refreshQuitTransfers();
-      if (this.#app.files || this.#app.forwards) {
-        this.#quitRefreshTimer = setInterval(() => {
-          if (!this.#watchingImpact()) {
-            this.#stopQuitRefresh();
-            return;
-          }
-          void this.#app.forwards?.refresh();
-          this.#refreshQuitTransfers();
-        }, 1000);
-      }
+      this.#startQuitRefresh(false);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       this.#impactWatchers = Math.max(0, this.#impactWatchers - 1);
-      if (!this.#watchingImpact()) {
+      if (!this.watchingImpact) {
         this.#stopQuitRefresh();
         this.#app.setState({ ...this.#state, quitTransfers: { kind: "ready", transfers: [] } });
       }
@@ -229,44 +229,30 @@ export class WindowLifecycle {
 
   /** Opens the Quit impact confirmation dialog and refreshes active forwards and transfers. */
   openQuitDialog(): void {
-    this.#stopQuitRefresh();
-    const quitTransfers: QuitTransfersState = this.#app.files
-      ? { kind: "loading" }
-      : { kind: "ready", transfers: [] };
-    this.#app.setState({ ...this.#state, quitDialogOpen: true, quitTransfers });
-    this.#syncHostLinks();
-    void this.#app.forwards?.refresh();
-    this.#refreshQuitTransfers();
-    if (this.#app.files || this.#app.forwards) {
-      this.#quitRefreshTimer = setInterval(() => {
-        if (!this.#state.quitDialogOpen) {
-          this.#stopQuitRefresh();
-          return;
-        }
-        void this.#app.forwards?.refresh();
-        this.#refreshQuitTransfers();
-      }, 1000);
+    this.#startQuitRefresh(true);
+  }
+
+  #dismissQuitDialog(): void {
+    if (this.#impactWatchers > 0) {
+      this.#app.setState({ ...this.#state, quitDialogOpen: false });
+    } else {
+      this.#stopQuitRefresh();
+      this.#app.setState({
+        ...this.#state,
+        quitDialogOpen: false,
+        quitTransfers: { kind: "ready", transfers: [] },
+      });
     }
   }
 
   closeQuitDialog(): void {
     if (!this.#state.quitDialogOpen) return;
-    this.#stopQuitRefresh();
-    this.#app.setState({
-      ...this.#state,
-      quitDialogOpen: false,
-      quitTransfers: { kind: "ready", transfers: [] },
-    });
+    this.#dismissQuitDialog();
     this.#app.focusActivePane();
   }
 
   confirmQuit(): void {
-    this.#stopQuitRefresh();
-    this.#app.setState({
-      ...this.#state,
-      quitDialogOpen: false,
-      quitTransfers: { kind: "ready", transfers: [] },
-    });
+    this.#dismissQuitDialog();
     void this.#app.lifecycle?.confirmQuit().catch((error: unknown) => {
       console.warn("quit confirm failed", error);
     });

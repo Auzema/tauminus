@@ -20,6 +20,7 @@ import { fakeFiles } from "@/ipc/fake-files.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
+import { fakeUpdates } from "@/ipc/fake-updates.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type {
   FilesClient,
@@ -31,6 +32,7 @@ import type {
   SettingsClient,
   TerminalSession,
   TransferView,
+  UpdatesClient,
 } from "@/ipc/index.ts";
 
 import { QuitDialog } from "./QuitDialog.tsx";
@@ -95,6 +97,7 @@ function makeShell(
     forwards?: ForwardsClient;
     hosts?: HostView[];
     hostLinks?: HostLinkClient;
+    updates?: UpdatesClient;
   } = {},
 ) {
   const settings = options.settings ?? fakeSettings();
@@ -127,6 +130,7 @@ function makeShell(
     vault: fakeVault(),
     ...(options.files ? { files: options.files } : {}),
     ...(options.forwards ? { forwards: options.forwards } : {}),
+    ...(options.updates ? { updates: options.updates } : {}),
     userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
     storage: undefined,
     root: document.documentElement,
@@ -424,6 +428,41 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
 
     await expect.poll(() => lifecycle.windowState).toBe("open");
     await expect.element(page.getByRole("dialog", { name: "Quit tauminus?" })).toBeVisible();
+  });
+
+  it("keeps refreshing Restart impact when the user cancels a tray Quit", async () => {
+    let queueOffline = false;
+    const { shell, lifecycle } = makeShell({
+      files: {
+        ...fakeFiles(),
+        async transfers() {
+          if (queueOffline) throw new Error("SFTP queue offline");
+          return [];
+        },
+      },
+      updates: {
+        ...fakeUpdates(undefined),
+        version: async () => ({
+          current: "0.1.0",
+          startupError: null,
+          startupUnresolved: false,
+          ready: { current: "0.1.0", version: "0.2.0", postponed: true, error: null },
+        }),
+      },
+    });
+    await render(<Root shell={shell} />);
+    shell.settings.open({ group: "updates" });
+    await page.getByRole("button", { name: "Restart…" }).click();
+    const impact = page.getByRole("group", { name: "Restart impact" });
+    await expect.element(impact.getByRole("button", { name: "Restart now" })).toBeEnabled();
+
+    lifecycle.triggerTrayQuit();
+    const quit = page.getByRole("dialog", { name: "Quit tauminus?" });
+    await quit.getByRole("button", { name: "Keep running" }).click();
+    await expect.element(quit).not.toBeInTheDocument();
+    await expect.element(impact).toBeVisible();
+    queueOffline = true;
+    await expect.element(impact.getByText(/SFTP queue offline/u)).toBeVisible();
   });
 
   it("on Linux without a tray Close falls back to minimize and Settings says so", async () => {

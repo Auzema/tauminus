@@ -146,12 +146,11 @@ export function Root({
     closeBehavior,
     minimizeBehavior,
   } = useSyncExternalStore(shell.subscribe, shell.getState);
-  // Subscribe to forwards & inventory while the Quit dialog is open so counts stay live.
   const forwardsSnapshot = useSyncExternalStore(shell.forwards?.subscribe ?? noSubscribe, () =>
-    quitDialogOpen ? shell.forwards?.getSnapshot() : undefined,
+    shell.windowLifecycle.watchingImpact ? shell.forwards?.getSnapshot() : undefined,
   );
   const inventorySnapshot = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
-    quitDialogOpen ? shell.inventory?.getSnapshot() : undefined,
+    shell.windowLifecycle.watchingImpact ? shell.inventory?.getSnapshot() : undefined,
   );
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const startOpen = useSyncExternalStore(

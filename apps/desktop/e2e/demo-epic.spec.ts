@@ -384,6 +384,44 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(ui.focusedScreen).toContainText("window 0: editor");
     await expect.poll(attached).toEqual(expected);
   });
+  await test.step("Review, cancel and confirm the staged update from phone Settings", async () => {
+    const nav = page.getByRole("navigation", { name: "Workspace views" });
+    const update = prefs.dialog.getByRole("region", { name: "Application update" });
+    const impact = update.getByRole("group", { name: "Restart impact" });
+    const restartReceipt = () =>
+      page.evaluate(() => localStorage.getItem("e2e.tauminus.restarted"));
+    const reviewRestart = async () => {
+      await nav.getByRole("button", { name: "More", exact: true }).tap();
+      await expect(page.getByRole("region", { name: projectPlace, exact: true })).toBeVisible();
+      await page
+        .getByRole("main", { name: "More" })
+        .getByRole("button", { name: "Settings" })
+        .tap();
+      await prefs.dialog.getByRole("button", { name: /Updates & dependencies/u }).tap();
+      await expect(update).toContainText("Ready to restart, postponed.");
+      await update.getByRole("button", { name: "Restart…", exact: true }).tap();
+      await expect(impact).toContainText("1 active port forward stop until restart");
+      // This SSH link has no fresh runtime report. The inventory scan supplies the last-seen time.
+      await expect(
+        impact.getByRole("listitem").filter({ hasText: host + ": last seen " }),
+      ).toHaveText(/last seen \d{2}:\d{2}, state unknown until reconnect$/u);
+      expect(await restartReceipt()).toBeNull();
+    };
+    await reviewRestart();
+    await impact.getByRole("button", { name: "Cancel", exact: true }).tap();
+    await expect(impact).toBeHidden();
+    await expect(update).toContainText("Ready to restart, postponed.");
+    await prefs.dialog.getByRole("button", { name: "Back", exact: true }).tap();
+    await prefs.dialog.getByRole("button", { name: "Back to More", exact: true }).tap();
+    await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
+    await expectWorkspace();
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
+    await expect(ui.focusedScreen).toContainText("window 0: editor");
+    await expect.poll(attached).toEqual(expected);
+    await reviewRestart();
+    await impact.getByRole("button", { name: "Restart now", exact: true }).tap();
+    await expect.poll(restartReceipt).toBe("9.9.9");
+  });
   expect(
     await page.evaluate(() =>
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
