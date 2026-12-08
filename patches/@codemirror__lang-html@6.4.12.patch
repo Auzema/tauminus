@@ -1,0 +1,88 @@
+diff --git a/dist/index.js b/dist/index.js
+index 327b9e6afe7b609c95204792081483addfb083be..fb08806f3557c92d9c23ded1e13264ca336b55f2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,6 +1,6 @@
+ import { parser, configureNesting } from '@lezer/html';
+ import { cssLanguage, css } from '@codemirror/lang-css';
+-import { javascriptLanguage, typescriptLanguage, jsxLanguage, tsxLanguage, javascript } from '@codemirror/lang-javascript';
++import { Parser } from '@lezer/common';
+ import { EditorView } from '@codemirror/view';
+-import { EditorSelection } from '@codemirror/state';
+-import { syntaxTree, LRLanguage, indentNodeProp, foldNodeProp, bracketMatchingHandle, LanguageSupport } from '@codemirror/language';
++import { EditorSelection, EditorState } from '@codemirror/state';
++import { syntaxTree, LRLanguage, indentNodeProp, foldNodeProp, bracketMatchingHandle, LanguageSupport, ParseContext } from '@codemirror/language';
+@@ -501,14 +501,41 @@ function htmlCompletionSourceWith(config) {
+-const jsonParser = /*@__PURE__*/javascriptLanguage.parser.configure({ top: "SingleExpression" });
++// Let CodeMirror reparse the skipped range when a script or event attribute
++// first needs JavaScript. Documents without either never fetch its grammar.
++let jsModule, jsLoading, jsData = [];
++function loadJavaScript() {
++    return jsLoading ??= import('@codemirror/lang-javascript').then(({javascript, javascriptLanguage, typescriptLanguage, jsxLanguage, tsxLanguage}) => {
++        const support = javascript();
++        const data = support.language.data;
++        const base = EditorState.create().facet(data);
++        jsData = EditorState.create({extensions: support.support}).facet(data)
++            .filter(item => !base.includes(item));
++        jsModule = {javascriptLanguage, typescriptLanguage, jsxLanguage, tsxLanguage};
++    }).catch(error => { jsLoading = undefined; throw error; });
++}
++function scriptParser(language, top) {
++    let parser;
++    return new class extends Parser {
++        createParse(input, fragments, ranges) {
++            if (jsModule && !parser) {
++                parser = jsModule[language].parser;
++                if (top) parser = parser.configure({top});
++            }
++            const current = parser ?? ParseContext.getSkippingParser(loadJavaScript());
++            return current.startParse(input, fragments, ranges);
++        }
++    };
++}
++const jsParser = scriptParser("javascriptLanguage");
++const jsonParser = scriptParser("javascriptLanguage", "SingleExpression");
+ const defaultNesting = [
+     { tag: "script",
+         attrs: attrs => attrs.type == "text/typescript" || attrs.lang == "ts",
+-        parser: typescriptLanguage.parser },
++        parser: scriptParser("typescriptLanguage") },
+     { tag: "script",
+         attrs: attrs => attrs.type == "text/babel" || attrs.type == "text/jsx",
+-        parser: jsxLanguage.parser },
++        parser: scriptParser("jsxLanguage") },
+     { tag: "script",
+         attrs: attrs => attrs.type == "text/typescript-jsx",
+-        parser: tsxLanguage.parser },
++        parser: scriptParser("tsxLanguage") },
+     { tag: "script",
+         attrs(attrs) {
+             return /^(importmap|speculationrules|application\/(.+\+)?json)$/i.test(attrs.type);
+@@ -518,7 +545,7 @@ const defaultNesting = [
+         attrs(attrs) {
+             return !attrs.type || /^(?:text|application)\/(?:x-)?(?:java|ecma)script$|^module$|^$/i.test(attrs.type);
+         },
+-        parser: javascriptLanguage.parser },
++        parser: jsParser },
+     { tag: "style",
+         attrs(attrs) {
+             return (!attrs.lang || attrs.lang == "css") && (!attrs.type || /^(text\/)?(x-)?(stylesheet|css)$/i.test(attrs.type));
+@@ -528,7 +555,7 @@ const defaultNesting = [
+ const defaultAttrs = /*@__PURE__*/[
+     { name: "style",
+         parser: /*@__PURE__*/cssLanguage.parser.configure({ top: "Styles" }) }
+-].concat(/*@__PURE__*/eventAttributes.map(name => ({ name, parser: javascriptLanguage.parser })));
++].concat(/*@__PURE__*/eventAttributes.map(name => ({ name, parser: jsParser })));
+ const htmlPlain = /*@__PURE__*/LRLanguage.define({
+     name: "html",
+     parser: /*@__PURE__*/parser.configure({
+@@ -604,7 +631,8 @@ function html(config = {}) {
+     return new LanguageSupport(lang, [
+         htmlLanguage.data.of({ autocomplete: htmlCompletionSourceWith(config) }),
+         config.autoCloseTags !== false ? autoCloseTags : [],
+-        javascript().support,
++        EditorState.languageData.of((state, pos, side) =>
++            jsModule?.javascriptLanguage.isActiveAt(state, pos, side) ? jsData : []),
+         css().support
+     ]);
+ }

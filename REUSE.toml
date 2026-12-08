@@ -4,6 +4,12 @@
 version = 1
 
 [[annotations]]
+path = ["patches/@codemirror__lang-html@6.4.12.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2018-2021 Marijn Haverbeke and others", "2026 Tauminus contributors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = ["vendor/portable-pty/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2018 Wez Furlong", "2026 Tauminus contributors"]

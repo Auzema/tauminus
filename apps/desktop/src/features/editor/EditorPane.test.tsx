@@ -483,6 +483,30 @@ it("a read-only file shows the Read-only pill and its reason, and takes no edit"
   expect(f.client.write).not.toHaveBeenCalled();
 });
 
+it("loads the nested script grammar after editing Markdown and keeps the preview visible", async () => {
+  const f = await fixture();
+  const initial = "# Report\n\n<style>.note { color: red }</style>\n";
+  await f.files.write("p", "note.md", initial);
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("note.md"));
+  const view = await viewOf("note.md");
+  const heading = page.getByRole("heading", { name: "Report" });
+  await expect.element(heading).toBeVisible();
+  const nodeAt = (text: string) => {
+    const pos = view.state.doc.toString().indexOf(text) + 1;
+    return syntaxTree(view.state).resolveInner(pos).name;
+  };
+  await expect.poll(() => nodeAt("color")).toBe("PropertyName");
+  const script =
+    '\n<script>const example = 42</script>\n\n<button onclick="return example">OK</button>';
+  view.dispatch({ changes: { from: view.state.doc.length, insert: script } });
+  await expect.poll(() => nodeAt("const")).toBe("const");
+  await expect.poll(() => nodeAt("return")).toBe("return");
+  const pos = view.state.doc.toString().indexOf("example");
+  expect(view.state.languageDataAt("autocomplete", pos + 1)).toHaveLength(2);
+  await expect.element(heading).toBeVisible();
+});
+
 it("renders table cells as safe inline Markdown", async () => {
   const f = await fixture();
   await f.files.write(

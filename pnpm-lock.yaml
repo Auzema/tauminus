@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@codemirror/lang-html@6.4.12': 12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6
+
 importers:
 
   .:
@@ -183,7 +186,7 @@ importers:
         version: 6.0.1
       '@codemirror/lang-html':
         specifier: 6.4.12
-        version: 6.4.12
+        version: 6.4.12(patch_hash=12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6)
       '@codemirror/lang-javascript':
         specifier: 6.2.5
         version: 6.2.5
@@ -2360,7 +2363,7 @@ snapshots:
       '@lezer/common': 1.5.7
       '@lezer/go': 1.0.1
 
-  '@codemirror/lang-html@6.4.12':
+  '@codemirror/lang-html@6.4.12(patch_hash=12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/lang-css': 6.3.1
@@ -2390,7 +2393,7 @@ snapshots:
   '@codemirror/lang-markdown@6.5.3':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
-      '@codemirror/lang-html': 6.4.12
+      '@codemirror/lang-html': 6.4.12(patch_hash=12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6)
       '@codemirror/language': 6.13.1
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.44.2

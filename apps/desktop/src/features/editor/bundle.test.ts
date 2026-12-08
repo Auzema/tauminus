@@ -66,17 +66,20 @@ function uncachedBytes(
   return bytes;
 }
 
-// #224 still tracks Markdown and its preview. Bench enforces that budget as well.
+// #224 still tracks a Markdown document that actually uses the script grammar.
+const MARKDOWN_WITH_SCRIPT = "Markdown with embedded JavaScript";
+
 function enforceBudget(label: string, bench: boolean): boolean {
-  return bench || label !== "Markdown";
+  return bench || label !== MARKDOWN_WITH_SCRIPT;
 }
 
-test("the editor budget is always enforced and Bench also enforces Markdown", () => {
-  for (const label of ["Editor", "Markdown", "HTML"]) {
+test("ordinary Markdown must fit and Bench also enforces Markdown with a script", () => {
+  for (const label of ["Editor", "Markdown", MARKDOWN_WITH_SCRIPT, "HTML"]) {
     expect(enforceBudget(label, true)).toBe(true);
   }
   expect(enforceBudget("Editor", false)).toBe(true);
-  expect(enforceBudget("Markdown", false)).toBe(false);
+  expect(enforceBudget("Markdown", false)).toBe(true);
+  expect(enforceBudget(MARKDOWN_WITH_SCRIPT, false)).toBe(false);
   expect(enforceBudget("HTML", false)).toBe(true);
 });
 
@@ -206,6 +209,16 @@ test("the editor chunk and each language chunk load only on first use", async ()
     );
     expect(closure.has(language), `${name} loaded by the editor`).toBe(true);
     checkBudget(name, closure, cached, 75_000);
+    if (name !== "Markdown" && name !== "HTML") continue;
+    const scriptModule = /@codemirror\/lang-javascript\//u;
+    expect(closure.has(owner(scriptModule)), `${name} before a script`).toBe(false);
+    const script = importedRoot(closure, scriptModule);
+    checkBudget(
+      name === "Markdown" ? MARKDOWN_WITH_SCRIPT : "HTML with embedded JavaScript",
+      staticClosure([...closure, script], byFile),
+      cached,
+      75_000,
+    );
   }
   expect(languageChunks.size, "one chunk per language").toBe(LANGUAGES.length);
 
