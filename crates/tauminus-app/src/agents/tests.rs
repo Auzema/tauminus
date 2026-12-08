@@ -2734,6 +2734,7 @@ async fn an_agent_whose_reference_is_not_known_at_launch_cannot_resume_until_one
 async fn cancel_goes_to_the_runtime_for_a_known_session_only() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     let key = world.agents.start(request(&web)).await.unwrap();
     world.agents.cancel(&key).await.unwrap();
     assert!(matches!(
@@ -2744,7 +2745,12 @@ async fn cancel_goes_to_the_runtime_for_a_known_session_only() {
     let found = key_on(&web, 50);
     world
         .agents
-        .discovered(found.clone(), Some(token(50)), Some(AgentCli::ClaudeCode), None)
+        .discovered(
+            found.clone(),
+            Some(token(50)),
+            Some(AgentCli::ClaudeCode),
+            None,
+        )
         .unwrap();
     assert!(matches!(
         world.agents.cancel(&found).await,
@@ -2762,19 +2768,30 @@ async fn cancel_goes_to_the_runtime_for_a_known_session_only() {
 async fn runtime_cancel_requires_a_current_active_task() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     let key = world.agents.start(request(&web)).await.unwrap();
+    assert_eq!(
+        row(&world.agents, &key).state.activity(),
+        Activity::Starting
+    );
     world.agents.cancel(&key).await.unwrap();
     world.agents.journal(&web, hook(1, 1, HookReport::Working));
     world.agents.cancel(&key).await.unwrap();
-    world.agents.journal(&web, hook(1, 2, HookReport::NeedsInput(None)));
+    world
+        .agents
+        .journal(&web, hook(1, 2, HookReport::NeedsInput(None)));
     world.agents.cancel(&key).await.unwrap();
     world.agents.journal(&web, hook(1, 3, HookReport::Idle));
-    assert!(matches!(world.agents.cancel(&key).await,
-        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))));
+    assert!(matches!(
+        world.agents.cancel(&key).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
     world.agents.journal(&web, hook(1, 4, HookReport::Working));
     world.agents.link_lost(&web);
-    assert!(matches!(world.agents.cancel(&key).await,
-        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))));
+    assert!(matches!(
+        world.agents.cancel(&key).await,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
     assert_eq!(world.runtime.cancels.lock().unwrap().len(), 3);
 }
 
@@ -2782,13 +2799,17 @@ async fn runtime_cancel_requires_a_current_active_task() {
 async fn runtime_cancel_rechecks_after_looking_up_the_pane() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     world.runtime.no_pane.store(true, Ordering::Relaxed);
     let key = world.agents.start(request(&web)).await.unwrap();
     let (sent, ()) = tokio::join!(biased; world.agents.cancel(&key), async {
         assert_eq!(world.runtime.located.lock().unwrap().as_slice(), std::slice::from_ref(&key));
         world.agents.journal(&web, hook(1, 1, HookReport::Idle));
     });
-    assert!(matches!(sent, Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))));
+    assert!(matches!(
+        sent,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
     assert!(world.runtime.cancels.lock().unwrap().is_empty());
     world.agents.journal(&web, hook(1, 2, HookReport::Working));
     assert_eq!(row(&world.agents, &key).cancel_report, 0);
@@ -2908,6 +2929,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
 async fn a_cancel_finds_the_pane_a_start_could_not_say_and_does_not_keep_it() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     world.runtime.no_pane.store(true, Ordering::Relaxed);
     let key = world.agents.start(request(&web)).await.unwrap();
     assert_eq!(world.runtime.located.lock().unwrap().len(), 0);
@@ -2939,6 +2961,7 @@ async fn a_cancel_finds_the_pane_a_start_could_not_say_and_does_not_keep_it() {
 async fn a_cancel_of_a_known_pane_asks_the_host_nothing() {
     let world = world();
     let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
     let key = world.agents.start(request(&web)).await.unwrap();
     world.agents.cancel(&key).await.unwrap();
     assert_eq!(*world.runtime.located.lock().unwrap(), []);

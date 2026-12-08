@@ -195,9 +195,7 @@ impl Watcher {
                     s.gate.seen(&row.key);
                     return;
                 }
-                if current.activity.is_working()
-                    && last.is_none_or(|l| !l.activity.is_working())
-                {
+                if current.activity.is_working() && last.is_none_or(|l| !l.activity.is_working()) {
                     s.gate.working(&row.key);
                 }
                 let Some(kind) = kind else {

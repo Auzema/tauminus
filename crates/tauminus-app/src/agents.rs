@@ -2753,7 +2753,9 @@ impl AgentSessions {
             let mut book = self.book();
             let record = book.cancellable_record(key)?;
             if record.agent != launch {
-                return Err(AgentRuntimeError::Unavailable("the agent session changed".into()).into());
+                return Err(
+                    AgentRuntimeError::Unavailable("the agent session changed".into()).into(),
+                );
             }
             record.report_after_cancel = true;
             record.cli
