@@ -20,6 +20,7 @@ import {
   sessionKey,
 } from "@/features/hosts/inventory-store.ts";
 
+import { AgentModeInfo } from "./AgentModeInfo.tsx";
 import { type PaneId, paneIds } from "./layout.ts";
 import {
   type RuntimeSessionState,
@@ -271,6 +272,8 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
           </Fragment>
         ))}
       </dl>
+
+      <AgentModeInfo shell={shell} paneId={tab.focused} />
 
       {info.survival.length > 0 && (
         <>

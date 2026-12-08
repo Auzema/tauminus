@@ -110,13 +110,9 @@ describe("SettingsDialog structure", () => {
       .element(screen.getByRole("button", { name: "Appearance" }))
       .toHaveAttribute("aria-current", "page");
     await screen.getByRole("button", { name: "Notifications" }).click();
-    await expect
-      .element(
-        screen.getByText(
-          "Notifications settings arrive with milestone M5 Agents and the Agents list.",
-        ),
-      )
-      .toBeVisible();
+    await expect.element(screen.getByRole("switch", { name: "Needs input" })).toBeChecked();
+    await expect.element(screen.getByRole("switch", { name: "Quiet mode" })).not.toBeChecked();
+    await expect.element(screen.getByRole("switch", { name: "Mute this host" })).toBeDisabled();
     await expect.element(screen.getByText("Language")).not.toBeInTheDocument();
   });
 
@@ -497,6 +493,7 @@ it("reads the host agent inventory and rescans only when requested", async () =>
       id: "custom",
       name: "Custom command",
       launch: { state: "available" },
+      guardedLaunch: { state: "unavailable", reason: "Custom commands cannot be guarded." },
       status: "process",
       statusNote: "fixture status note",
       structured: unavailable,

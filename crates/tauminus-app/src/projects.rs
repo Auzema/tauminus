@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -160,6 +161,23 @@ pub enum PathRefusal {
     Projects(#[from] Box<ProjectsError>),
 }
 
+struct PublishedProjects {
+    list: Arc<ProjectList>,
+    labels: HashMap<ProjectId, Label>,
+}
+
+impl PublishedProjects {
+    fn new(list: &ProjectList) -> Self {
+        Self {
+            list: Arc::new(list.clone()),
+            labels: list
+                .iter()
+                .map(|project| (project.id.clone(), project.name.clone()))
+                .collect(),
+        }
+    }
+}
+
 /// The projects of every host, and This computer's Home project.
 ///
 /// The writer's copy sits behind one async mutex, held for the copy, the save
@@ -180,7 +198,7 @@ pub struct Projects {
     list: Mutex<ProjectList>,
     /// What readers see: the list as last saved. A reader never waits for a
     /// save in flight.
-    published: RwLock<Arc<ProjectList>>,
+    published: RwLock<PublishedProjects>,
     revision: watch::Sender<u64>,
     scope_fence: OnceLock<Arc<dyn ProjectScopeFence>>,
 }
@@ -218,7 +236,7 @@ impl Projects {
                     order: 0,
                 })
             }),
-            published: RwLock::new(Arc::new(list.clone())),
+            published: RwLock::new(PublishedProjects::new(&list)),
             list: Mutex::new(list),
             revision: watch::Sender::new(0),
             scope_fence: OnceLock::new(),
@@ -230,8 +248,22 @@ impl Projects {
             &self
                 .published
                 .read()
-                .unwrap_or_else(PoisonError::into_inner),
+                .unwrap_or_else(PoisonError::into_inner)
+                .list,
         )
+    }
+
+    /// One project name from the last published list. Expected O(1).
+    pub fn label(&self, id: &ProjectId) -> Option<Label> {
+        if id.is_home() {
+            return self.home.as_ref().map(|home| home.name.clone());
+        }
+        self.published
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .labels
+            .get(id)
+            .cloned()
     }
 
     /// Bumped on every change to the list.
@@ -371,7 +403,7 @@ impl Projects {
     }
 
     /// Every project of `host`, Home included, by folder. O(n), n ≤ 2 000.
-    fn by_path(&self, host: &HostRef) -> std::collections::HashMap<HostPath, ProjectMark> {
+    fn by_path(&self, host: &HostRef) -> HashMap<HostPath, ProjectMark> {
         let list = self.snapshot();
         self.home
             .iter()
@@ -765,7 +797,7 @@ impl Projects {
         *self
             .published
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(list.clone());
+            .unwrap_or_else(PoisonError::into_inner) = PublishedProjects::new(list);
     }
 
     /// Two `git -C <folder>` calls run together, so the wait is one

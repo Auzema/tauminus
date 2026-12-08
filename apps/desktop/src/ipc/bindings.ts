@@ -387,6 +387,15 @@ export const commands = {
 	agentInputChanged: (session: SessionHandle, epoch: number) => __TAURI_INVOKE<void>("agent_input_changed", { session, epoch }),
 	/**  This device showed the session's result to the user. */
 	agentSeen: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_seen", { key })),
+	/**  The live agent pane currently selected on this device, if any. */
+	agentNoticePane: (key: {
+	/**  The saved host; `null` for this computer. */
+	hostId: string | null,
+	instance: string,
+	runtimeId: string,
+} | null) => typedError<null, CommandError>(__TAURI_INVOKE("agent_notice_pane", { key })),
+	/**  Read this session's mute state, optionally changing it on this device. */
+	agentNoticeMute: (key: AgentKeyView, muted: boolean | null) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_notice_mute", { key, muted })),
 	/**
 	 *  What the host has of the guard helper and of its broker. Reads the host and
 	 *  changes nothing on it.
@@ -1079,6 +1088,7 @@ export type AgentCapabilitiesView = {
 	id: string,
 	name: string,
 	launch: SupportView,
+	guardedLaunch: SupportView,
 	status: StatusSourceView,
 	/**  What limits the status source. */
 	statusNote: string | null,
@@ -1147,6 +1157,7 @@ export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
 export type AgentRowView_Deserialize = {
 	agent?: string | null,
 	guardHeld?: boolean | null,
+	launchMode?: LaunchModeView | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1195,6 +1206,7 @@ export type AgentRowView_Deserialize = {
 export type AgentRowView_Serialize = {
 	agent?: string | null,
 	guardHeld?: boolean | null,
+	launchMode?: LaunchModeView | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -2670,6 +2682,9 @@ export type KnownHostView = {
 
 export type KnownView = "yes" | "no" | "unknown";
 
+/**  Mode requested by the native launch planner. */
+export type LaunchModeView = "supervised";
+
 /**
  *  A connection typed in by hand that became an unavailable pane. The
  *  endpoint is shown once and not stored.
@@ -2719,6 +2734,8 @@ export type LegacySkipView = {
 export type LifecycleEvent = 
 /**  Open the Quit confirmation dialog (from OS Close when set to Quit, or tray Quit). */
 { kind: "quitRequested" } | 
+/**  The user clicked the native notification for this agent session. */
+{ kind: "agentNoticeOpened"; key: AgentKeyView } | 
 /**  The main window was hidden into the tray. */
 { kind: "hiddenToTray" } | 
 /**  The main window was restored from the tray. */
@@ -3921,6 +3938,7 @@ export type SyncChoiceView = {
 	local: string,
 	remote: string,
 	device: string,
+	held: boolean,
 };
 
 export type SyncPreferencesView = {
@@ -3936,6 +3954,7 @@ export type SyncStatusView = {
 	preferences: SyncPreferencesView,
 	conflicts: SyncChoiceView[],
 	lastSuccess: number | null,
+	pending: boolean,
 	device: string | null,
 	offline: boolean,
 	setup: SetupSpec,

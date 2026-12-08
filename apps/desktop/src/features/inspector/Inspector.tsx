@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useFrame } from "@/app/Frame.tsx";
+import { sharedQueue } from "@/features/files/shared-queue.ts";
 import { Button } from "@/design/Button.tsx";
 import { Menu, type MenuEntry } from "@/design/Menu.tsx";
 import { ChevronRight, File, Folder, FolderOpen, Locked } from "@/design/icons.tsx";
@@ -321,7 +322,13 @@ function TreePane({
                 root: tree.project.path,
                 context: tree.context,
               });
-              if (id != null) shell.toast("Download queued.");
+              if (id != null) {
+                shell.toast("Download queued.");
+                if (shell.files)
+                  void sharedQueue(shell.files, (retry) =>
+                    shell.unlockVaultThen(retry),
+                  ).refreshQueue();
+              }
             },
           }
         : {}),

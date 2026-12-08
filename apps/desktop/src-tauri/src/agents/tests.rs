@@ -17,6 +17,7 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         agent: None,
         guard_held: false,
         cli: None,
+        launch_cli: None,
         project: None,
         state: AgentState::launched(HostTime(1)),
         question: None,
@@ -68,6 +69,13 @@ fn the_matrix_serialises_to_the_ipc_type_the_launcher_and_settings_read() {
     assert_eq!(claude["preToolHook"]["state"], "available");
 
     let codex = &rows[1];
+    assert_eq!(codex["guardedLaunch"]["state"], "unavailable");
+    assert!(
+        codex["guardedLaunch"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Codex")
+    );
     assert_eq!(codex["status"], "osc7501");
     assert_eq!(codex["preToolHook"]["state"], "needsConsent");
     assert_ne!(codex["preToolHook"]["reason"].as_str().unwrap(), "");
@@ -558,6 +566,7 @@ mod runtime {
         for key in [&first, &second] {
             let listed = rows.iter().find(|row| &row["key"] == key).unwrap();
             assert_eq!(listed["cli"], "claude-code");
+            assert_eq!(listed["launchMode"], "supervised");
             assert_eq!(listed["projectId"], "web-app");
             assert_eq!(listed["attached"], false);
         }
@@ -575,6 +584,7 @@ mod runtime {
             .find(|event| event["kind"] == "row" && event["row"]["key"] == third)
             .unwrap();
         assert_eq!(changed["row"]["cli"], "codex");
+        assert_eq!(changed["row"]["launchMode"], "supervised");
 
         // The host saw the plan as words, with the two launch tokens, and
         // each session its own.
@@ -595,6 +605,52 @@ mod runtime {
         assert_ne!(starts[0].1.session, starts[1].1.session);
         assert_ne!(starts[0].1.agent, starts[1].1.agent);
         assert_eq!(starts[0].1.folder.as_deref(), Some("/srv/web"));
+    }
+
+    #[test]
+    fn discovered_cli_metadata_alone_cannot_supply_a_launch_mode() {
+        let (app, _scratch, _, _) = app("agent-restored-mode");
+        let state = tauri::Manager::state::<AgentsState>(&app);
+        let key = SessionKey::new(
+            HostRef::Saved(HostId::parse("web").unwrap()),
+            RuntimeInstance::tmux(41, 23),
+            RuntimeId::parse("$1").unwrap(),
+        );
+        state
+            .sessions
+            .discovered(key, None, Some(AgentCli::Codex), None)
+            .unwrap();
+        let rows = state.sessions.rows();
+        let row = serde_json::to_value(AgentRowView::from(&rows[0])).unwrap();
+        assert_eq!(row["cli"], "codex");
+        assert!(row.get("launchMode").is_none());
+    }
+
+    #[test]
+    fn a_renderer_cannot_select_a_launch_mode_on_either_start_path() {
+        let (app, _scratch, tmux, _) = app("agent-start-mode");
+        for host in ["web", "prod"] {
+            for command in ["agent_start", "agent_open_plain"] {
+                let mut input = start_request("codex", "web-app");
+                input["request"]["hostId"] = json!(host);
+                input["request"]["mode"] = json!("fullAccess");
+                input["size"] = json!({"cols": 80, "rows": 24});
+                input["onOutput"] = json!("__CHANNEL__:1");
+                input["onExit"] = json!("__CHANNEL__:2");
+                let error = call(&app, command, input).unwrap_err();
+                assert!(
+                    error.to_string().contains("unknown field `mode`"),
+                    "{error}"
+                );
+            }
+        }
+        assert!(tmux.starts.lock().unwrap().is_empty());
+        assert!(
+            tauri::Manager::state::<AgentsState>(&app)
+                .sessions
+                .rows()
+                .is_empty()
+        );
     }
 
     #[test]

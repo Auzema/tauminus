@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useCallback, useId, useSyncExternalStore } from "react";
+import type { AppShell } from "@/app/shell.ts";
+import { paneAgent } from "./AgentTabStatus.tsx";
+import type { PaneId } from "./layout.ts";
+
+export function AgentModeInfo({ shell, paneId }: { shell: AppShell; paneId: PaneId }) {
+  const id = useId();
+  const terminal = shell.workspace.terminal(paneId);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = [
+        shell.agentSessions?.subscribe(listener),
+        shell.runtimeTabs.subscribe(listener),
+        terminal?.subscribeSpec(listener),
+        terminal?.subscribe(listener),
+      ];
+      return () => {
+        for (const stop of stops) stop?.();
+      };
+    },
+    [shell, terminal],
+  );
+  const row = useSyncExternalStore(subscribe, () => {
+    const candidate = paneAgent(shell, paneId, true);
+    if (!candidate || terminal?.spec.kind === "plain-agent") return candidate;
+    // A PTY can show any window in its session. Only a bound control pane
+    // identifies which process the launch settings belong to.
+    const boundPane =
+      terminal?.getStatus().kind === "cached" ? terminal.lastAttachedTmuxPane : terminal?.tmuxPane;
+    return boundPane !== undefined && candidate.pane === boundPane ? candidate : undefined;
+  });
+  const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
+  if (!row) return null;
+  const hostId = row.key.hostId;
+  const host = hosts.view.hosts.find((entry) => entry.id === hostId);
+  const supervised = row.launchMode === "supervised";
+  const reason = host?.guarded
+    ? `${host.label} is guarded. Agents can only run supervised here.`
+    : hostId !== null && !host
+      ? "The host's guard setting is unknown."
+      : "Full access is unavailable for agent launches in this version.";
+  return (
+    <fieldset aria-label="Agent mode" className="mt-4 grid gap-2 text-[13px]">
+      <legend className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
+        Launch mode
+      </legend>
+      <label className="flex items-start gap-2">
+        <input
+          type="radio"
+          name={id}
+          disabled
+          checked={supervised}
+          aria-label="Supervised"
+          aria-describedby={`${id}-supervised`}
+        />
+        <span>
+          Supervised
+          <small className="block text-muted" id={`${id}-supervised`}>
+            Actions the agent holds for approval wait for you.
+          </small>
+        </span>
+      </label>
+      <label className="flex items-start gap-2">
+        <input
+          type="radio"
+          name={id}
+          disabled
+          checked={false}
+          aria-label="Full access"
+          aria-describedby={`${id}-full`}
+        />
+        <span>
+          Full access
+          <small className="block text-muted" id={`${id}-full`}>
+            {reason}
+          </small>
+        </span>
+      </label>
+      {!supervised && <p className="text-muted">Launch mode unknown for this session.</p>}
+      {!row.attached && (
+        <p className="text-muted">The mode is locked while the session is detached.</p>
+      )}
+    </fieldset>
+  );
+}

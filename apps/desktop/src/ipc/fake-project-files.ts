@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { notifyGitRefresh } from "./git-refresh.ts";
+import type { FakeGitFixture } from "./fake-git.ts";
 import type {
   BaselineView,
   InspectorAction,
@@ -162,8 +163,13 @@ function entryView(path: string, node: FakeNode): FsEntryView {
 /** In-memory fake for Vitest and Playwright tests. */
 export class FakeProjectFilesClient implements ProjectFilesClient {
   private readonly trees = new Map<string, Map<string, FakeNode>>();
+  private readonly persist: FakeGitFixture["saved"] | undefined;
 
-  constructor(files: readonly { project: string; name: string; bytes: readonly number[] }[] = []) {
+  constructor(
+    files: readonly { project: string; name: string; bytes: readonly number[] }[] = [],
+    persist?: FakeGitFixture["saved"],
+  ) {
+    this.persist = persist;
     for (const file of files) {
       this.tree(file.project).set(normalize(file.name), {
         kind: "file",
@@ -298,6 +304,7 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
     }
     const bytes = encoder.encode(text);
     const node: FakeNode = { kind: "file", bytes };
+    if (this.persist) await this.persist(projectId, key, text);
     t.set(key, node);
     notifyGitRefresh(projectId, "editorSaved");
     return { entry: entryView(key, node), sha256: digest(bytes), bytesWritten: bytes.byteLength };

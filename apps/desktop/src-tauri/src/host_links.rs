@@ -787,7 +787,8 @@ fn runtime_of(snapshot: &HostSnapshot) -> HostRuntime {
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn link_status(
+pub(crate) async fn link_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     hosts: State<'_, Hosts>,
     links: State<'_, Arc<SavedLinks>>,
     id: String,
@@ -817,6 +818,8 @@ pub(crate) async fn link_status(
             CommandError::new(ErrorCode::Internal, "Link status id space exhausted")
         })?;
         let mut link = links.links()?.watch(&id);
+        app.state::<crate::notices::activity::Links>()
+            .follow(&app, &id, &links);
         let channel = on_status.clone();
         let task = tauri::async_runtime::spawn(async move {
             let mut tracker = StatusTracker::new();

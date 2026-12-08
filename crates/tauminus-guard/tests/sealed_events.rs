@@ -138,7 +138,7 @@ impl BrokerTransport for LocalHelper {
             let socket = self
                 .0
                 .join("run/tauminus/guard/1234567890abcdef-1234567890abcdef.sock");
-            let mut child = Command::new(HELPER)
+            let child = Command::new(HELPER)
                 .args(["broker", "--socket"])
                 .arg(&socket)
                 .env_clear()
@@ -148,39 +148,43 @@ impl BrokerTransport for LocalHelper {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let mut stdin = child.stdin.take().unwrap();
-            let mut stdout = child.stdout.take().unwrap();
-            let (input, mut writes) = mpsc::channel(64);
-            let (events, reads) = mpsc::channel(64);
-            let end = Arc::new(Notify::new());
-            let stop = Arc::clone(&end);
-            tokio::spawn(async move {
-                let mut buf = [0; 8192];
-                loop {
-                    tokio::select! {
-                        () = stop.notified() => break,
-                        write = writes.recv() => {
-                            let Some(TerminalInput::Data(bytes)) = write else { break };
-                            if stdin.write_all(&bytes).await.is_err() { break }
-                        }
-                        read = stdout.read(&mut buf) => match read {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => if events.send(TerminalEvent::Output(buf[..n].to_vec())).await.is_err() { break },
-                        }
-                    }
-                }
-                drop(stdin);
-                let _ = child.wait().await;
-            });
-            Ok(Opened {
-                socket: socket.to_str().unwrap().into(),
-                stream: TerminalStream {
-                    input,
-                    events: reads,
-                    terminator: Box::new(End(end)),
-                },
-            })
+            Ok(broker_pipe(child, &socket))
         })
+    }
+}
+
+fn broker_pipe(mut child: tokio::process::Child, socket: &Path) -> Opened {
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (input, mut writes) = mpsc::channel(64);
+    let (events, reads) = mpsc::channel(64);
+    let end = Arc::new(Notify::new());
+    let stop = Arc::clone(&end);
+    tokio::spawn(async move {
+        let mut buf = [0; 8192];
+        loop {
+            tokio::select! {
+                () = stop.notified() => break,
+                write = writes.recv() => {
+                    let Some(TerminalInput::Data(bytes)) = write else { break };
+                    if stdin.write_all(&bytes).await.is_err() { break }
+                }
+                read = stdout.read(&mut buf) => match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => if events.send(TerminalEvent::Output(buf[..n].to_vec())).await.is_err() { break },
+                }
+            }
+        }
+        drop(stdin);
+        let _ = child.wait().await;
+    });
+    Opened {
+        socket: socket.to_str().unwrap().into(),
+        stream: TerminalStream {
+            input,
+            events: reads,
+            terminator: Box::new(End(end)),
+        },
     }
 }
 
@@ -584,3 +588,6 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
     assert!(history[0].command_sha256.is_some());
     fresh.stop(&host, None);
 }
+
+#[path = "sealed_events/demo_m6.rs"]
+mod demo_m6;

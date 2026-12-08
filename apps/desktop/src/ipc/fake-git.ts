@@ -264,6 +264,15 @@ export class FakeGitClient implements GitClient {
 
 const shared = new FakeGitClient();
 
-export function sharedFakeGit(): FakeGitClient {
-  return shared;
+export interface FakeGitFixture extends GitClient {
+  saved(this: void, project: string, path: string, text: string): Promise<void>;
+}
+
+declare global {
+  /** A repository supplied by a browser integration test, including its editor writes. */
+  var tauminusGitFixture: FakeGitFixture | undefined;
+}
+
+export function sharedFakeGit(): GitClient {
+  return globalThis.tauminusGitFixture ?? shared;
 }

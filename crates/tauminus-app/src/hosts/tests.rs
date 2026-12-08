@@ -1042,6 +1042,27 @@ async fn revision(book: &HostBook, id: &HostId) -> u64 {
 }
 
 #[tokio::test]
+async fn notification_host_labels_follow_the_published_inventory() {
+    let (_, book) = book().await;
+    let (id, _) = guarded_host(&book).await;
+    let old = book.label(&id).unwrap();
+    let name = Label::parse("Renamed").unwrap();
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.label = name.clone();
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_ne!(old, name);
+    assert_eq!(book.label(&id), Some(name));
+    book.edit(|inventory| inventory.remove_host(&id).map(drop))
+        .await
+        .unwrap();
+    assert_eq!(book.label(&id), None);
+}
+
+#[tokio::test]
 async fn the_policy_marks_follow_each_published_revision_without_awaiting() {
     let (_store, book) = book().await;
     let marks = book.policy_marks();

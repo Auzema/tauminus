@@ -241,6 +241,7 @@ export class FakeAgents implements AgentsClient {
       made.pane,
       plain,
     );
+    if (["claude-code", "codex", "gemini-cli"].includes(request.cli)) row.launchMode = "supervised";
     this.#rows.set(agentKeyId(made.key), row);
     this.#emit({ kind: "row", row });
     return made.key;

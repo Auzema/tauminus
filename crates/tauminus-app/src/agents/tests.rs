@@ -4065,6 +4065,7 @@ mod discovered_then_started {
         world.agents.journal(&web, hook(1, 1, HookReport::Working));
         let before = row(&world.agents, &key);
         assert_eq!(before.cli, None);
+        assert_eq!(before.launch_cli, None);
         assert_eq!(before.state.activity(), Activity::Working);
 
         let started = world.agents.start(request(&web)).await.unwrap();
@@ -4072,6 +4073,7 @@ mod discovered_then_started {
         assert_eq!(started, key);
         let after = row(&world.agents, &key);
         assert_eq!(after.cli, Some(AgentCli::ClaudeCode));
+        assert_eq!(after.launch_cli, Some(AgentCli::ClaudeCode));
         assert_eq!(after.project, Some(project()));
         assert!(after.conversation.is_some());
         assert_eq!(after.attached, Some(SessionId::new(7)), "its stream stays");

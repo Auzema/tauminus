@@ -79,6 +79,27 @@ fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
 }
 
 #[test]
+fn guarded_support_requires_a_reviewed_golden_launch_for_that_cli() {
+    // No production CLI currently has a verified guarded invocation (ADR 0045).
+    // Adding one requires its argv fixture and an end-to-end guard check.
+    // Each entry must supply both the actual guarded plan and its expected argv.
+    let guarded_golden: &[(AgentCli, LaunchPlan, &[&str])] = &[];
+    for cli in AgentCli::ALL {
+        let fixture = guarded_golden.iter().find(|(agent, _, _)| *agent == cli);
+        assert_eq!(
+            crate::capability::guarded_launch(cli) == Support::Available,
+            fixture.is_some(),
+            "{cli}: update the guarded argv fixtures when launch support changes"
+        );
+        if let Some((_, plan, expected)) = fixture {
+            assert_eq!(plan.cli, cli);
+            assert!(!expected.is_empty(), "{cli}: expected a guarded argv");
+            assert_eq!(argv(plan), *expected, "{cli}: guarded argv changed");
+        }
+    }
+}
+
+#[test]
 fn claude_code_gets_its_hooks_as_inline_settings_with_each_word_quoted() {
     let mut request = request(AgentCli::ClaudeCode, &["fix it"]);
     request.hook = Some(HookCommand::new("/home/me/.local/bin/hook", &["it's", "status"]).unwrap());

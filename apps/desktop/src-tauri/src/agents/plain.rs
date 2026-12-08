@@ -226,7 +226,10 @@ pub(crate) async fn agent_open_plain(
         key: (&key).into(),
         conversation: conversation.as_ref().map(|id| id.as_str().to_owned()),
     };
-    if let Err(error) = agents.sessions.record_plain(request, key.clone(), token, conversation) {
+    if let Err(error) = agents
+        .sessions
+        .record_plain(request, key.clone(), token, conversation)
+    {
         let _ = sessions.close(session);
         return Err(error.into());
     }

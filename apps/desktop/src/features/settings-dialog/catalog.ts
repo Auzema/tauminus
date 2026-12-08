@@ -75,6 +75,72 @@ export function catalogForTray(
 /** The settings this build shows. A group without entries names the milestone that fills it. */
 export const CATALOG: readonly Entry[] = [
   {
+    id: "notify.input",
+    group: "notifications",
+    label: "Needs input",
+    description: "An agent asks a question or requests permission.",
+  },
+  {
+    id: "notify.completed",
+    group: "notifications",
+    label: "Completed",
+    description: "An agent finishes a task.",
+  },
+  {
+    id: "notify.failed",
+    group: "notifications",
+    label: "Failed",
+    description: "An agent reports a confirmed failure.",
+  },
+  {
+    id: "notify.interrupted",
+    group: "notifications",
+    label: "Interrupted",
+    description: "An agent stops unexpectedly during a task.",
+  },
+  {
+    id: "notify.transfer",
+    group: "notifications",
+    label: "Transfers",
+    description: "A file transfer finishes or fails.",
+  },
+  {
+    id: "notify.connection",
+    group: "notifications",
+    label: "Connection",
+    description: "A host disconnects or reconnects.",
+  },
+  {
+    id: "notify.install",
+    group: "notifications",
+    label: "Runtime installs",
+    description: "A runtime installation finishes or fails.",
+  },
+  {
+    id: "notify.sound",
+    group: "notifications",
+    label: "Sound",
+    description: "Play a short sound with notifications.",
+  },
+  {
+    id: "notify.os",
+    group: "notifications",
+    label: "OS notifications",
+    description: "Show notifications in the system notification centre.",
+  },
+  {
+    id: "notify.quiet",
+    group: "notifications",
+    label: "Quiet mode",
+    description: "Silence notifications while activity counts continue to update.",
+  },
+  {
+    id: "notify.mute",
+    group: "notifications",
+    label: "Mute this host",
+    description: "Silence notifications for the selected host.",
+  },
+  {
     id: "agents.defaultRuntime",
     group: "agents",
     label: "Default runtime",

@@ -302,6 +302,21 @@ export class AgentsStore {
     });
   }
 
+  readonly #muted = new Set<string>();
+
+  noticesMuted(key: AgentKeyView): boolean {
+    return this.#muted.has(agentKeyId(key));
+  }
+
+  async muteNotices(key: AgentKeyView, muted: boolean | null): Promise<boolean> {
+    const actual =
+      (await this.#client.muteNotices?.(key, muted)) ?? muted ?? this.noticesMuted(key);
+    const id = agentKeyId(key);
+    if (actual) this.#muted.add(id);
+    else this.#muted.delete(id);
+    return actual;
+  }
+
   isCancelling(id: string): boolean {
     return this.#cancels.has(id);
   }

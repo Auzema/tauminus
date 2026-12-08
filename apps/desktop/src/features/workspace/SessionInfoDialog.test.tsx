@@ -9,6 +9,7 @@ import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -23,6 +24,7 @@ const shells: AppShell[] = [];
 
 beforeEach(() => {
   fakeRuntimeControls.reset();
+  fakeAgents.reset();
 });
 
 afterEach(() => {
@@ -57,6 +59,7 @@ async function setupShell({
   const shell = new AppShell({
     sessions: fakeSessionsOver(projects),
     runtime: fakeRuntimeClient,
+    agentSessions: fakeAgents,
     hosts,
     projects,
     ...(inventory ? { inventory } : {}),
@@ -86,6 +89,7 @@ describe("SessionInfoDialog", () => {
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={onClose} />);
     const dialog = page.getByRole("dialog", { name: "Local work", exact: true });
     await expect.element(dialog).toBeVisible();
+    expect(dialog.getByRole("group", { name: "Agent mode" }).elements()).toHaveLength(0);
     await expect.element(dialog.getByRole("heading", { name: "Local work" })).toBeVisible();
     const close = dialog.getByRole("button", { name: "Close", exact: true }).last();
     await expect.element(close).toHaveClass(/tm-btn-secondary/u);
@@ -103,6 +107,66 @@ describe("SessionInfoDialog", () => {
 
     await close.click();
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports an observed launch and follows changes to the agent's guard and attachment", async () => {
+    const { shell, saved } = await setupShell();
+    shell.agentSessions!.start();
+    const request = {
+      cli: "codex",
+      hostId: saved.id,
+      args: [],
+      folder: null,
+      executable: null,
+      projectId: null,
+    };
+    expect(shell.openPlainAgent(request, "Codex", "web").ok).toBe(true);
+    const tab = shell.workspace.activeTab!;
+    const terminal = shell.workspace.terminal(tab.focused)!;
+    const surface = document.createElement("div");
+    document.body.append(surface);
+    try {
+      terminal.attach(surface);
+      await render(<SessionInfoDialog shell={shell} tab={tab} />);
+      const mode = page.getByRole("group", { name: "Agent mode" });
+      const supervised = mode.getByRole("radio", { name: "Supervised", exact: true });
+      const full = mode.getByRole("radio", { name: "Full access", exact: true });
+      await expect.element(supervised).toBeChecked();
+      await expect.element(full).toBeDisabled();
+      await expect.element(full).toHaveAccessibleDescription(/unavailable for agent launches/u);
+
+      await shell.hosts.saveHost({
+        id: saved.id,
+        label: "web",
+        address: "web.test",
+        tags: ["prod"],
+      });
+      await expect
+        .element(full)
+        .toHaveAccessibleDescription("web is guarded. Agents can only run supervised here.");
+      const spec = terminal.spec;
+      if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing launch key");
+      fakeAgents.detach(spec.key);
+      await expect
+        .element(mode.getByText("The mode is locked while the session is detached."))
+        .toBeVisible();
+      await expect.element(supervised).toBeDisabled();
+
+      fakeAgents.remove(spec.key);
+      fakeAgents.restore(spec.key, "codex");
+      await expect.element(mode.getByText("Launch mode unknown for this session.")).toBeVisible();
+      await expect.element(supervised).not.toBeChecked();
+      await expect.element(full).not.toBeChecked();
+      // A retry that reaches the original launch can confirm its mode later.
+      fakeAgents.report(spec.key, { launchMode: "supervised", attached: true });
+      await expect.element(supervised).toBeChecked();
+      expect(mode.getByText("Launch mode unknown for this session.").elements()).toHaveLength(0);
+      expect(
+        mode.getByText("The mode is locked while the session is detached.").elements(),
+      ).toHaveLength(0);
+    } finally {
+      surface.remove();
+    }
   });
 
   it("shows plain SSH details and connection lifecycle", async () => {
@@ -174,6 +238,20 @@ describe("SessionInfoDialog", () => {
     await expect.element(dialog.getByText("Attached")).toBeVisible();
     await expect.element(dialog.getByText("Window 0").first()).toBeVisible();
     await expect.element(dialog.getByText("editor (active)")).toBeVisible();
+
+    const pane = shell.workspace.terminal(tab.focused)!.tmuxPane;
+    if (pane === undefined) throw new Error("missing attached tmux pane");
+    shell.agentSessions!.start();
+    const rowKey = { ...key, hostId: saved.id };
+    fakeAgents.restore(rowKey, "codex", pane + 1);
+    fakeAgents.report(rowKey, { launchMode: "supervised", attached: true });
+    const mode = dialog.getByRole("group", { name: "Agent mode" });
+    expect(mode.elements()).toHaveLength(0);
+    fakeAgents.report(rowKey, { pane });
+    await expect.element(mode.getByRole("radio", { name: "Supervised" })).toBeChecked();
+    fakeAgents.report(rowKey, { pane: null });
+    await expect.element(mode).not.toBeInTheDocument();
+
     await expect.element(dialog.getByText("Window 1").first()).toBeVisible();
     await expect
       .element(dialog.getByText("Working directory: /srv/demo/src").first())
