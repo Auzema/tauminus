@@ -26,7 +26,7 @@ function* nodes(value: unknown): Generator<ESTree.Node> {
   }
 }
 
-function credentialFields(source: string): string[] {
+function credentialFields(source: string, { requireChannels = true } = {}): string[] {
   const parsed = parseSync("bindings.ts", source);
   expect(parsed.errors).toEqual([]);
   const channelNames = new Set<string>();
@@ -44,6 +44,7 @@ function credentialFields(source: string): string[] {
   }
   const aliases = new Map<string, ESTree.TSType>();
   const results = new Map<string, ESTree.TSType[]>();
+  let sawChannelPayload = false;
   for (const statement of parsed.program.body) {
     if (statement.type !== "ExportNamedDeclaration") continue;
     const decl = statement.declaration;
@@ -79,12 +80,15 @@ function credentialFields(source: string): string[] {
           if (node.typeArguments?.params.length !== 1)
             throw new Error(`Unknown channel payload in ${method.key.name}`);
           responses.push(...node.typeArguments.params);
+          sawChannelPayload = true;
         }
         results.set(method.key.name, responses);
       }
     }
   }
   expect(results.size).toBeGreaterThan(0);
+  if (requireChannels && !sawChannelPayload)
+    throw new Error("Found no Tauri channel payloads in generated command parameters");
 
   const visited = new Set<string>();
   const findings = new Set<string>();
@@ -134,7 +138,7 @@ test("follows recursive aliases, optional union variants and typed errors, exclu
       direct: () => __TAURI_INVOKE<{ passphrase?: string }>("direct")
     };
   `;
-  expect(credentialFields(source)).toEqual([
+  expect(credentialFields(source, { requireChannels: false })).toEqual([
     "Failure.private key",
     "Row.token",
     "direct.passphrase",
@@ -162,4 +166,20 @@ test("rejects a channel whose payload type cannot be resolved", () => {
     };
   `;
   expect(() => credentialFields(source)).toThrow("Unresolved response type UnknownEvent in watch");
+});
+
+test.each([
+  ["namespace import", 'import * as core from "@tauri-apps/api/core";', "core.Channel<string>"],
+  ["missing import", "", "Channel<string>"],
+  ["unused import", 'import { Channel } from "@tauri-apps/api/core";', "string"],
+])("rejects missing channel coverage with a %s", (_name, declaration, parameterType) => {
+  const source = `
+    ${declaration}
+    export const commands = {
+      watch: (event: ${parameterType}) => __TAURI_INVOKE<void>("watch")
+    };
+  `;
+  expect(() => credentialFields(source)).toThrow(
+    "Found no Tauri channel payloads in generated command parameters",
+  );
 });
