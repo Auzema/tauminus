@@ -50,8 +50,6 @@ export {
   type GuardVerdict,
   type HostInput,
   type HostLoginView,
-  type LoginIdentityView,
-  type HostMoveResult,
   type HostMoveTarget,
   type HostTestView,
   type HostView,
@@ -61,149 +59,73 @@ export {
   type SshConfigHost,
   type SshConfigImported,
   type SshConfigPreview,
-  type SshConfigState,
   type ImportResult,
   type KeyReplacementSpec,
   type LinkLimitsSpec,
   type SettingsSpec,
   type CloudAsk,
   type CloudPreview,
-  type CloudResult,
-  tauriHosts,
 } from "./hosts.ts";
-export {
-  type ClipboardAccess,
-  type ClipboardGateClient,
-  type ClipboardHostAllow,
-  type Osc52ReadOutcome,
-  type Osc52WriteOutcome,
-  type TextClipboard,
-  tauriClipboard,
-  tauriClipboardGate,
-} from "./clipboard.ts";
+export { type ClipboardAccess, type ClipboardGateClient, type TextClipboard } from "./clipboard.ts";
 export {
   type HostOverrides,
-  type LegacyEntryInput,
   type LegacyReportView,
   type SettingValue,
   type SettingView,
-  type SettledView,
   type SettingsClient,
   LEGACY_KEYS,
   fromSpec as settingFromSpec,
   toSpec as settingToSpec,
 } from "./settings.ts";
-export type {
-  ReadyUpdateView,
-  UpdateCheckView,
-  UpdatesClient,
-  UpdateStatusView,
-  UpdateView,
-} from "./updates.ts";
+export type { UpdatesClient, UpdateView } from "./updates.ts";
 export {
-  type GitBranchView,
   type GitClient,
-  type GitCommitView,
   type GitDiffContentView,
   type GitDiffHunkView,
-  type GitDiffLineKindSpec,
-  type GitDiffLineView,
   type GitDiffScopeSpec,
-  type GitDiffStatsView,
-  type GitDiffView,
-  type GitFileStateSpec,
-  type GitRefreshTriggerSpec,
-  type GitStatusEntryView,
   type GitStatusView,
-  tauriGit,
 } from "./git.ts";
 export {
-  type CreateKindSpec,
-  type FsEntryView,
-  type FsListingView,
-  type FsRangeResult,
-  type FsRangeView,
-  type FsReadResult,
-  type FsReadView,
-  type FsWriteOptions,
-  type FsWriteView,
-  type LineEndingSpec,
-  type MetadataReasonSpec,
-  type ProjectFilesClient,
-  type SizeClassSpec,
-  tauriProjectFiles,
-} from "./project-files.ts";
-export {
   type ChangeSpec,
-  type DroppedFiles,
   type EntryView,
   type FilesClient,
   type Listing,
-  type ResumeSpec,
-  type SftpHandle,
   type TransferAck,
   type TransferView,
-  tauriFiles,
 } from "./files.ts";
 export {
-  type ForwardFailure,
   type ForwardKindSpec,
-  type ForwardShape,
   type ForwardSpec,
   type ForwardState,
   type ForwardsClient,
-  type ServiceSpec,
-  tauriForwards,
 } from "./forwards.ts";
-export {
-  type PreviewAvailability,
-  type PreviewBounds,
-  type PreviewClient,
-  type PreviewEventSpec,
-  type PreviewFailureClass,
-  type PreviewOpenInput,
-  type PreviewOpenedSpec,
-  tauriPreview,
-} from "./preview.ts";
+export { type PreviewClient, type PreviewEventSpec, type PreviewOpenedSpec } from "./preview.ts";
 export {
   type FlowSpec,
   type ParitySpec,
   type SerialClient,
-  type SerialPortView,
   type SerialPortsView,
   type SerialSpec,
   describePort,
-  tauriSerial,
 } from "./serial.ts";
 export {
-  type AddOrigin,
   type AddedProjectView,
   type ForgeView,
   type BrowseView,
   type CheckFor,
-  type CrumbView,
   type FamilyView,
   type FolderView,
-  type GitView,
   type PathCheckView,
   type PathReason,
-  type ProblemKind,
-  type ProblemView,
   type ProjectAddInput,
   type ProjectCheck,
-  type ProjectMoveResult,
   type ProjectMoveTarget,
   type ProjectForge,
-  type ProjectMarkView,
   type ProjectOriginView,
   type ProjectView,
   type ProjectsClient,
-  BROWSE_LIMIT,
   MAX_PATH_BYTES,
-  MAX_PROJECTS,
-  MAX_PROJECTS_PER_HOST,
   errorField,
-  tauriProjects,
 } from "./projects.ts";
 export {
   type ConversationSpec,
@@ -211,30 +133,16 @@ export {
   type LoadedWorkspaceView,
   type PaneLaunchSpec,
   type PaneTreeSpec,
-  type SavedTabSpec,
   type WorkspaceSpec,
   type WorkspacesClient,
-  tauriWorkspaces,
 } from "./workspaces.ts";
-export {
-  type LayoutClient,
-  type OpenBranchesSpec,
-  type TreeNodeSpec,
-  MAX_FLIPPED,
-  tauriLayout,
-} from "./layout.ts";
-export {
-  type LifecycleClient,
-  type LifecycleEvent,
-  type LifecycleStatus,
-  tauriLifecycle,
-} from "./lifecycle.ts";
+export { type LayoutClient, type OpenBranchesSpec, MAX_FLIPPED } from "./layout.ts";
+export { type LifecycleClient, type LifecycleStatus } from "./lifecycle.ts";
 export {
   type AgentInputConfirmationView,
   type AgentInputGateView,
   type AgentInputGuardView,
   type AgentKeyView,
-  type AgentListEventView,
   type AgentRowView,
   type AgentStartView,
   type AgentsClient,
@@ -243,34 +151,17 @@ export {
   tauriAgents,
 } from "./agents.ts";
 export {
-  type ApprovalView,
   type CheckedLoginView,
-  type GuardApprovalEventView,
   type GuardClient,
-  type GuardDecisionView,
   type GuardHelperStatusView,
   type GuardInstallResultView,
-  type GuardReplyView,
   type HostActionView,
   type InstallOfferView,
-  type InstallRequestView,
   type RemoveStepView,
-  applyApprovalEvent,
-  approvalId,
   installRequest,
-  replyTo,
-  tauriGuard,
 } from "./guard.ts";
-export { type RecentsClient, tauriRecents } from "./recents.ts";
-export {
-  type SkippedView,
-  type SnippetInput,
-  type SnippetView,
-  type SnippetsClient,
-  type StartupView,
-  type VariableView,
-  tauriSnippets,
-} from "./snippets.ts";
+export { type RecentsClient } from "./recents.ts";
+export { type SnippetInput, type SnippetView, type SnippetsClient } from "./snippets.ts";
 export {
   type ActionSpec,
   type FiredView,
@@ -282,76 +173,48 @@ export {
   type TriggerSetView,
   type TriggerView,
   type TriggersClient,
-  tauriTriggers,
 } from "./triggers.ts";
+export { type ExitFilterSpec, type HistoryClient, type HistoryHitSpec } from "./history.ts";
 export {
-  type ExitFilterSpec,
-  type HistoryClient,
-  type HistoryHitSpec,
-  type HistoryQuerySpec,
-  type HistoryRecordSpec,
-  tauriHistory,
-} from "./history.ts";
-export {
-  type ClashView,
-  type ExposedView,
   type ReportView,
   type ReviewView,
-  type ReviewsView,
   type S3Input,
-  type SeenInput,
-  type SetupSpec,
   type SyncClient,
   type SyncStatusView,
   type TargetInput,
   type TargetKind,
-  tauriSync,
 } from "./sync.ts";
 export {
   type IdentityEdit,
   type IdentityView,
-  type KeychainSpec,
   type KeyKindSpec,
   type SecretRefSpec,
   type SecretRefsSpec,
   type VaultClient,
   type VaultStatusSpec,
-  tauriVault,
 } from "./vault.ts";
 export { type LinkOpener, tauriLinks } from "./links.ts";
-export {
-  type ActiveRecording,
-  type BookmarkSpec,
-  type RecordingView,
-  type RecordingsClient,
-  tauriRecordings,
-} from "./recordings.ts";
+export { type BookmarkSpec, type RecordingView, type RecordingsClient } from "./recordings.ts";
 export {
   type AnswerSpec,
   type EndpointSpec,
-  type EndView,
   type ErrorCode,
   type GridSize,
   type LocalShellView,
   type PromptHandler,
   type PromptKind,
-  type RouteSpec,
   type SessionClient,
   SessionCommandError,
   type SessionEvents,
   type SessionSpec,
-  type SshTargetSpec,
   type TabWindowView,
   type TerminalSession,
   type HerdrScreen,
   type RuntimeAttached,
   type RuntimeClient,
-  type WindowPage,
   type RuntimeEvents,
   type SessionKeyView,
   type TopologyView,
-  tauriRuntime,
-  tauriSessions,
 } from "./sessions.ts";
 
 /**
@@ -660,7 +523,7 @@ export async function migrationNoticeClient(): Promise<MigrationNoticeClient> {
   return (await import("./migration-notice.ts")).tauriMigrationNotice;
 }
 
-export { type PreflightClient, type InventoryView, tauriPreflight } from "./preflight.ts";
+export { type PreflightClient, type InventoryView } from "./preflight.ts";
 
 /** OSC 52 clipboard policy gate; undefined in the plain-browser `e2e` build (fails closed). */
 export async function clipboardGateClient(): Promise<ClipboardGateClient | undefined> {
@@ -681,10 +544,7 @@ export {
   type InstallRuntime,
   type InstallStatusView,
   type InterruptedView,
-  type PlanReply,
   type RefusalView,
-  type RunReply,
-  tauriInstalls,
 } from "./runtime-install.ts";
 
 /** Installing a runtime on a host; the `e2e` build keeps an in-memory flow. */
