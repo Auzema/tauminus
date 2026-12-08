@@ -421,7 +421,7 @@ async fn local_pane_owner_can_change_a_mode_zero_file_without_reading_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("private");
     std::fs::write(&file, b"fixture").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     let chmod = |path: &Path| ChangeSpec::Chmod {
         path: path.to_str().unwrap().into(),
         mode: 0o600,
@@ -502,6 +502,21 @@ async fn remote_folder_component_uses_the_download_name_policy() {
 }
 
 #[cfg(unix)]
+async fn wait_for_transfer_status(files: &Files, id: u32, status: TransferStatus) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !files
+            .transfers()
+            .iter()
+            .any(|row| row.id == u64::from(id) && row.status == status)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("waiting for {status:?}: {:?}", files.transfers()));
+}
+
+#[cfg(unix)]
 #[test]
 fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -517,7 +532,7 @@ fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
     let child = source.join(r"work\notes");
     std::fs::write(&child, b"fixture bytes").unwrap();
     let chmod = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     chmod(&child, 0o755);
@@ -572,30 +587,14 @@ fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
         )
         .await
         .unwrap();
-        let wait = |id: u32, status: TransferStatus| {
-            let files = &files;
-            async move {
-                tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                    while !files
-                        .transfers()
-                        .iter()
-                        .any(|row| row.id == u64::from(id) && row.status == status)
-                    {
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                    }
-                })
-                .await
-                .unwrap_or_else(|_| panic!("waiting for {status:?}: {:?}", files.transfers()));
-            }
-        };
-        wait(file, TransferStatus::Failed).await;
+        wait_for_transfer_status(&files, file, TransferStatus::Failed).await;
         assert_eq!(mode(work), 0o700);
         std::fs::remove_file(work.join(r"work\notes")).unwrap();
         files.retry(u64::from(file)).unwrap();
-        wait(file, TransferStatus::Completed).await;
+        wait_for_transfer_status(&files, file, TransferStatus::Completed).await;
         assert_eq!(mode(work), 0o700);
         files.resume(u64::from(folder)).unwrap();
-        wait(folder, TransferStatus::Completed).await;
+        wait_for_transfer_status(&files, folder, TransferStatus::Completed).await;
     });
     assert_eq!(
         std::fs::read(target.join(r"work\notes")).unwrap(),
