@@ -1,7 +1,8 @@
 # Tauminus brand assets
 
 Source artwork for the Tauminus logo. Each logo ships as an SVG (the source
-of truth) and a 2482 × 2481 PNG with a transparent background.
+of truth) and a PNG with a transparent background, cropped to the artwork:
+1600 × 1600 for the icons, 1084 × 1050 for the mark.
 
 | Files | Use |
 | --- | --- |
