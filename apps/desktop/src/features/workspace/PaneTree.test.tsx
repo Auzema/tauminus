@@ -20,7 +20,7 @@ import { type LayoutNode, MIN_PANE_HEIGHT, MIN_PANE_WIDTH, paneIds } from "./lay
 import { PaneTree, SEPARATOR_LABEL, fallbackMinimum, hiddenLabel } from "./PaneTree.tsx";
 
 /** Where the fake workspace keeps its copy in storage. */
-const KEPT = "tauminus.e2e.workspace";
+const KEPT = "e2e.tauminus.workspace";
 
 const shells: Workbench[] = [];
 afterEach(() => {

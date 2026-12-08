@@ -10,7 +10,7 @@ const LAST_KEY = "tauminus.updates.last";
 /** At most one look a day at start. */
 const DAY = 24 * 60 * 60 * 1000;
 
-export type UpdatePhase =
+type UpdatePhase =
   | "idle"
   | "checking"
   | "up-to-date"

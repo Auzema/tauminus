@@ -1585,7 +1585,10 @@ async fn launch_gate(rig: &Rig) -> (Result<(), String>, usize) {
         0,
     );
     let guard = LaunchGuard::new(Arc::clone(&broker), Arc::new(OneLink), true);
-    let admitted = guard.admit(&host()).await.map(drop);
+    let admitted = guard
+        .admit(&host(), tauminus_domain::agent_launch::AgentCli::ClaudeCode)
+        .await
+        .map(drop);
     assert_eq!(
         broker.state(&host()),
         None,

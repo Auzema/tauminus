@@ -23,6 +23,7 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         question: None,
         attached: None,
         unseen: false,
+        phone_unseen: false,
         cancel_report: 0,
         conversation: None,
         tracking: Default::default(),
@@ -67,6 +68,13 @@ fn the_matrix_serialises_to_the_ipc_type_the_launcher_and_settings_read() {
     assert_eq!(claude["status"], "hook");
     assert!(claude["statusNote"].as_str().is_some());
     assert_eq!(claude["preToolHook"]["state"], "available");
+    assert_eq!(
+        claude["guardedLaunch"],
+        serde_json::json!({
+            "state": "unavailable",
+            "reason": tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE
+        })
+    );
 
     let codex = &rows[1];
     assert_eq!(codex["guardedLaunch"]["state"], "unavailable");
@@ -95,9 +103,14 @@ fn the_matrix_follows_the_host_family_it_is_asked_for() {
     let claude = &windows[0];
     assert_eq!(claude["status"], "osc7501");
     assert_eq!(claude["preToolHook"]["state"], "unavailable");
-    assert_ne!(claude["preToolHook"]["reason"].as_str().unwrap(), "");
+    assert!(
+        claude["preToolHook"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Windows")
+    );
 
-    // Before the host's OS is known, the hook is limited to POSIX hosts.
+    // The CLI cannot enforce the guard on any host family.
     let unknown = serde_json::to_value(agent_capabilities(None)).unwrap();
     let claude = &unknown[0];
     assert_eq!(claude["preToolHook"]["state"], "limited");
@@ -106,6 +119,13 @@ fn the_matrix_follows_the_host_family_it_is_asked_for() {
             .as_str()
             .unwrap()
             .contains("POSIX")
+    );
+    assert_eq!(
+        claude["guardedLaunch"],
+        serde_json::json!({
+            "state": "unavailable",
+            "reason": tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE
+        })
     );
 
     let family: HostFamilyView = serde_json::from_str("\"windows\"").unwrap();
@@ -780,7 +800,7 @@ mod runtime {
         assert!(!watching.contains(&HostId::parse("prod").unwrap()));
     }
 
-    /// A guarded Windows host, through `agent_start` as the app composes it:
+    /// A guarded Windows host, through all three Claude launch commands:
     /// the host gate, the launch guard, the broker and the helper installer,
     /// over the production saved hosts on a connection whose SFTP home is a
     /// drive path. The refusal says the helper has no Windows build, the host
@@ -795,7 +815,7 @@ mod runtime {
         let _inside = tauri::async_runtime::handle().inner().enter();
         let mut request = start_request("claude-code", "web-app");
         request["request"]["hostId"] = json!("prod");
-        let error = call(&app, "agent_start", request).unwrap_err();
+        let error = call(&app, "agent_start", request.clone()).unwrap_err();
         assert_eq!(error["code"], "unsupported");
         assert_eq!(
             error["message"],
@@ -804,6 +824,34 @@ mod runtime {
                 Unavailable::WindowsHost.message()
             )
         );
+        request["size"] = json!({"cols": 80, "rows": 24});
+        request["onOutput"] = json!("__CHANNEL__:2");
+        request["onExit"] = json!("__CHANNEL__:3");
+        let plain_error = call(&app, "agent_open_plain", request).unwrap_err();
+        assert_eq!(plain_error, error);
+        let state = tauri::Manager::state::<AgentsState>(&app);
+        assert!(state.sessions.rows().is_empty());
+        // A conversation already on this host reaches the same gate on resume.
+        let key = SessionKey::new(
+            HostRef::Saved(hosts.id.clone()),
+            RuntimeInstance::tmux(1, 1_700_000_000),
+            RuntimeId::parse("$9").unwrap(),
+        );
+        state
+            .sessions
+            .discovered(key.clone(), None, Some(AgentCli::ClaudeCode), None)
+            .unwrap();
+        state
+            .sessions
+            .set_conversation(&key, tauminus_domain::AgentRef::parse("abc").unwrap())
+            .unwrap();
+        let resume_error = call(
+            &app,
+            "agent_resume",
+            json!({ "key": AgentKeyView::from(&key) }),
+        )
+        .unwrap_err();
+        assert_eq!(resume_error, error);
         assert!(
             hosts
                 .host
@@ -812,8 +860,9 @@ mod runtime {
             hosts.host.record(|host| host.execs.clone())
         );
         assert!(tmux.starts.lock().unwrap().is_empty());
-        let state = tauri::Manager::state::<AgentsState>(&app);
-        assert_eq!(state.sessions.rows(), []);
+        let rows = state.sessions.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, key);
         assert!(!state.watching.contains(&hosts.id));
         let guard = tauri::Manager::state::<crate::guard::GuardState>(&app);
         let broker = &guard.0.as_ref().expect("the guard is composed").broker;
@@ -3542,6 +3591,7 @@ mod runtime {
                 journal_retry: JOURNAL_RETRY,
                 watched: watched.clone(),
             },
+            None,
         );
         let web = HostRef::Saved(HostId::parse("web").unwrap());
         let key = SessionKey::new(
@@ -3666,6 +3716,7 @@ mod runtime {
                 journal_retry: JOURNAL_RETRY,
                 watched: Watched::default(),
             },
+            None,
         );
         (state, helper)
     }
@@ -4993,6 +5044,7 @@ mod runtime {
                 journal_retry: JOURNAL_RETRY,
                 watched: Watched::default(),
             },
+            None,
         );
         (manager, state)
     }

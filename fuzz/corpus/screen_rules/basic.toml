@@ -1,0 +1,10 @@
+format = 1
+agent = "demo"
+version = 1
+
+[[rule]]
+name = "ask"
+region = "rows"
+pattern = "Do you want to proceed"
+priority = 1
+activity = "needsInput"

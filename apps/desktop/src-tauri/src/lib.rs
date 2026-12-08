@@ -9,6 +9,7 @@ mod clipboard;
 mod cloud;
 mod commands;
 mod config_import;
+mod diff_notes;
 mod drops;
 mod files;
 mod fill;
@@ -173,6 +174,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         agents::agent_resume,
         agents::agent_gate_input,
         agents::agent_write_input,
+        agents::agent_gate_user_send,
+        agents::agent_write_user_send,
         agents::agent_input_changed,
         agents::agent_seen,
         notices::agents::agent_notice_pane,
@@ -345,6 +348,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         fs::fs_copy,
         git::git_status,
         git::git_diff,
+        diff_notes::git_diff_notes_list,
+        diff_notes::git_diff_notes_save,
+        diff_notes::git_diff_notes_delete,
+        diff_notes::git_diff_notes_prepare_send,
+        diff_notes::git_diff_notes_consume,
         git::git_stage,
         git::git_unstage,
         git::git_commit,
@@ -995,16 +1003,20 @@ fn manage_agents<R: tauri::Runtime>(
         tauri::async_runtime::spawn(guard.broker.follow_permissions(&agent_sessions));
     }
     // The broker of a host stops with the last session that used it.
-    if let Some(launch) = launch {
-        tauri::async_runtime::spawn(launch.follow(agent_sessions.subscribe()));
+    if let Some(launch) = &launch {
+        tauri::async_runtime::spawn(Arc::clone(launch).follow(agent_sessions.subscribe()));
     }
-    app.manage(agents::AgentsState::new(agent_sessions, screens, sources));
+    app.manage(agents::AgentsState::new(
+        agent_sessions,
+        screens,
+        sources,
+        launch,
+    ));
 }
 
 /// What a launch on a guarded host asks of the guard broker. `None` for a build
 /// without the guard (the state database did not open) or without saved links.
-/// The launch plan carries no hook yet (`M6-06`), so the guard admits nothing
-/// and a guarded host stays refused, with the broker's reason.
+/// Each CLI's admission is decided only after the broker reports readiness.
 fn launch_guard<R: tauri::Runtime>(
     app: &tauri::App<R>,
 ) -> Option<Arc<tauminus_app::guard_broker::LaunchGuard>> {

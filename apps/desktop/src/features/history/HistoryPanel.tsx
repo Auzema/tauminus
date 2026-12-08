@@ -14,9 +14,9 @@ import {
 const FIELD = "tm-input";
 
 /** Results asked for per search; the backend allows up to 500. */
-export const PAGE = 50;
+const PAGE = 50;
 /** Typing pauses this long before a search runs. */
-export const DEBOUNCE_MS = 150;
+const DEBOUNCE_MS = 150;
 
 const HOUR = 60 * 60 * 1000;
 const SINCE: readonly { label: string; ms: number | null }[] = [
@@ -448,7 +448,7 @@ function ExitBadge({ exit }: { exit: number | null }) {
 }
 
 /** Text with the backend's match markers (U+0001 … U+0002) shown as marks. */
-export function Marked({ text }: { text: string }) {
+function Marked({ text }: { text: string }) {
   const parts: ReactNode[] = [];
   let rest = text;
   let key = 0;
@@ -472,7 +472,7 @@ export function Marked({ text }: { text: string }) {
 }
 
 /** "3 min ago", "2 h ago", "5 d ago". */
-export function ago(ms: number): string {
+function ago(ms: number): string {
   const minutes = Math.max(0, Math.round(ms / 60_000));
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;

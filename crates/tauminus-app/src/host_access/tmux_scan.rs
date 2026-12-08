@@ -6559,4 +6559,44 @@ mod tests {
         cut.truncated = true;
         assert!(parse(&host, &cut).is_err());
     }
+
+    #[test]
+    fn hostile_tmux_session_id_is_refused_by_verified_tmux_attach() {
+        let valid_nonce = "00112233445566778899aabbccddeeff";
+        for bad_runtime in [
+            "$(id)",
+            ";touch/tmp/pwn",
+            "work';id#",
+            "`whoami`",
+            "$0;rm",
+            "$0'extra",
+        ] {
+            let identity = TmuxSessionIdentity {
+                key: SessionKey::new(
+                    HostRef::Saved(HostId::parse("web").unwrap()),
+                    RuntimeInstance::tmux(4000, 1_700_000_000),
+                    RuntimeId::parse(bad_runtime).unwrap(),
+                ),
+                created_seconds: 1_700_000_101,
+            };
+            assert_eq!(
+                verified_tmux_attach(
+                    &identity,
+                    Attach::Pty {
+                        utf8: true,
+                        nonce: valid_nonce,
+                        sync: true,
+                        agent: true,
+                    },
+                ),
+                None,
+                "{bad_runtime:?}"
+            );
+            assert_eq!(
+                verified_tmux_attach(&identity, Attach::Control { agent: false }),
+                None,
+                "{bad_runtime:?}"
+            );
+        }
+    }
 }

@@ -61,7 +61,7 @@ export interface GuardDelivery {
 
 type GuardSend = (data: string, accepted?: () => void) => Promise<void>;
 
-export interface GuardHost {
+interface GuardHost {
   send(data: string): void;
   screen(): Screen;
   /** Marks the cursor's row. */
@@ -136,7 +136,7 @@ export function atSecretPrompt(screen: Screen): boolean {
 }
 
 /** Most rows read for one line; past `MAX_LINE` the backend refuses it anyway. */
-export const MAX_ROWS = 512;
+const MAX_ROWS = 512;
 /** How long a check may take before the user is asked instead. */
 export const CHECK_TIMEOUT_MS = 3000;
 /** Most texts one check sends; the backend accepts no more. */
@@ -153,7 +153,7 @@ const KILL_WORD = "\u0017";
  */
 export const ECHO_WAIT_MS = 500;
 /** A gap in output this long ends a burst of echo. */
-export const ECHO_QUIET_MS = 30;
+const ECHO_QUIET_MS = 30;
 const PASTE_START = "\u001b[200~";
 const PASTE_END = "\u001b[201~";
 
@@ -278,6 +278,7 @@ export class CommandGuard {
     onSent?: () => void,
     delivery?: GuardDelivery,
     snippetAsk?: GuardHost["ask"],
+    forcePaste = false,
   ): void {
     if (this.#disposed) {
       delivery?.drop();
@@ -317,7 +318,9 @@ export class CommandGuard {
     };
     this.#queued += 1;
     this.#tail = this.#tail
-      .then(() => (epoch === this.#epoch ? this.#handle(data, send, snippetAsk) : undefined))
+      .then(() =>
+        epoch === this.#epoch ? this.#handle(data, send, snippetAsk, forcePaste) : undefined,
+      )
       .catch((error: unknown) => console.error("prod guard failed:", errorKind(error)))
       .finally(() => {
         this.#queued -= 1;
@@ -375,7 +378,12 @@ export class CommandGuard {
     this.#forget();
   }
 
-  async #handle(data: string, send: GuardSend, snippetAsk?: GuardHost["ask"]): Promise<void> {
+  async #handle(
+    data: string,
+    send: GuardSend,
+    snippetAsk?: GuardHost["ask"],
+    forcePaste = false,
+  ): Promise<void> {
     if (this.#disposed) return;
     if (snippetAsk && (this.#source.active() || this.#source.prod())) {
       if (!this.uncheckedLine) await this.#paste(data, send, snippetAsk);
@@ -389,10 +397,10 @@ export class CommandGuard {
       (data === EDIT_KEY && this.#lastKey === EDIT_PREFIX) ||
       (data === VI_EDIT && this.#lastKey === "\u001b") ||
       data === `\u001b${VI_EDIT}`;
-    if (SUBMIT.has(data) || edits || data === COMMENT_AND_RUN) {
+    if (!forcePaste && (SUBMIT.has(data) || edits || data === COMMENT_AND_RUN)) {
       const always = edits ? [EDIT] : data === COMMENT_AND_RUN ? [COMMENTED] : [];
       await this.#submit(data, always, send);
-    } else if (pasted(unbracketed(data))) {
+    } else if (forcePaste || pasted(unbracketed(data))) {
       await this.#paste(data, send);
     } else {
       if (data === INTERRUPT) await send(data, () => this.#forget());

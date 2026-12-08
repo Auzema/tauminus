@@ -1434,7 +1434,7 @@ export function HighlightFields({
 const MAX_STARTUP = 8;
 
 /** The snippets typed into each new shell on the host, in order. */
-export function StartupFields({
+function StartupFields({
   value,
   snippets,
   onChange,

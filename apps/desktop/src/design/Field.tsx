@@ -6,13 +6,13 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import { cx } from "./cx.ts";
 
 /** What a Field hands to its control so the label, hint and error are wired by id. */
-export interface FieldControlProps {
+interface FieldControlProps {
   id: string;
   "aria-describedby": string | undefined;
   "aria-invalid": true | undefined;
 }
 
-export interface FieldProps {
+interface FieldProps {
   label: string;
   hint?: ReactNode;
   /** Shows under the control, announced as an alert, and marks the control invalid. */

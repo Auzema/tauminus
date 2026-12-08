@@ -41,6 +41,74 @@ fn host(id: &str) -> HostId {
     HostId::parse(id).unwrap()
 }
 
+#[tokio::test]
+async fn plaintext_settings_shape_has_only_reviewed_fields() {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+    use tauminus_app::settings::SettingsBook;
+    use tauminus_domain::settings::DefaultValue;
+
+    // A new registered credential setting would otherwise appear in both the writer and its fixture.
+    let reviewed: BTreeSet<_> = "
+        agents.defaultRuntime agents.claudeArgs agents.codexArgs agents.opencodeArgs
+        agents.geminiArgs agents.customArgs agents.customExecutable
+        notify.input notify.completed notify.failed notify.interrupted notify.transfer
+        notify.connection notify.install notify.sound notify.os notify.quiet notify.mute
+        appearance.theme appearance.uiFont appearance.uiSize appearance.density
+        appearance.motion appearance.avatars workspace.onLaunch workspace.railLabels
+        workspace.agentsRegion workspace.closeButton workspace.minimizeButton input.keymap
+        files.hidden files.open files.preview files.wrap files.tabSize files.confirmDuplicate
+        files.destination files.concurrent files.historyKeep files.autoSave
+        history.enabled history.retentionDays layout.sidebarOpen start.hintShown
+        updates.auto updates.lastCheck vault.idleMinutes
+        terminal.font terminal.size terminal.lineHeight terminal.ligatures terminal.scheme
+        terminal.cursor terminal.cursorBlink terminal.scrollback terminal.copyOnSelect
+        terminal.paste terminal.clipboard terminal.bell terminal.historySuggestions
+        terminal.shellIntegration connections.autoReconnect connections.timeout
+        connections.keepalive connections.jump connections.identity
+    "
+    .split_whitespace()
+    .collect();
+    let dir = Dir::new();
+    let state = crate::state::SqliteStateStore::open(&dir.0).unwrap().store;
+    let book = SettingsBook::open(Registry::builtin(), Arc::new(dir.store()), Arc::new(state))
+        .await
+        .unwrap();
+    let scope = Scope::Host(host("fixture-host"));
+    let mut expected = json!({"version": 1, "app": {}, "hosts": {"fixture-host": {}}});
+    for def in book.registry().definitions() {
+        assert!(
+            reviewed.contains(def.id),
+            "review plaintext setting {}",
+            def.id
+        );
+        let value = if def.id == "connections.identity" {
+            DefaultValue::Text("fixture-vault-identity")
+        } else {
+            def.default
+        };
+        let scalar = match value {
+            DefaultValue::Bool(v) => json!(v),
+            DefaultValue::Int(v) => json!(v),
+            DefaultValue::Text(v) => json!(v),
+        };
+        book.write(&Scope::App, def.id, value.value())
+            .await
+            .unwrap();
+        if !def.device {
+            expected["app"][def.id] = scalar.clone();
+        }
+        if def.host {
+            book.write(&scope, def.id, value.value()).await.unwrap();
+            expected["hosts"]["fixture-host"][def.id] = scalar;
+        }
+    }
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path()).unwrap()).unwrap();
+    assert_eq!(written, expected);
+}
+
 fn sample() -> SettingsDoc {
     let mut doc = SettingsDoc::default();
     doc.app

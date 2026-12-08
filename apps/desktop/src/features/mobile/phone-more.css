@@ -1,0 +1,88 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.phone-more {
+  padding: 0 16px 24px;
+}
+.phone-more-group h2 {
+  margin: 14px 4px 6px;
+  color: var(--tm-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.phone-more-group ul {
+  margin: 0;
+  padding: 0;
+  border-radius: var(--tm-phone-radius);
+  background: var(--tm-phone-surface);
+  list-style: none;
+}
+.phone-more-group li {
+  position: relative;
+}
+.phone-more-group li + li::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 56px;
+  border-top: 1px solid var(--tm-phone-hairline);
+}
+.phone-more-group button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 14px;
+  text-align: start;
+  font-size: 15px;
+  border-radius: var(--tm-phone-radius-sm);
+}
+.phone-more-group button:active:not([aria-disabled="true"]) {
+  background: var(--tm-phone-pressed);
+}
+.phone-more-group button:focus-visible {
+  outline-offset: -2px;
+}
+.phone-more-group button[aria-disabled="true"] {
+  color: var(--tm-muted);
+}
+.phone-more-group button > svg {
+  margin-inline-start: auto;
+  color: var(--tm-muted);
+}
+.phone-more-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: var(--tm-phone-raised);
+}
+.phone-more-group li p {
+  padding: 0 14px 10px 56px;
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+.phone-more-foot {
+  margin: 14px 4px 0;
+  color: var(--tm-muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+.phone-more-screen {
+  height: 100%;
+  position: relative;
+}
+.phone-inspector,
+.phone-inspector .inspector {
+  height: 100%;
+}
+.phone-transfer-queue {
+  padding: 12px;
+}
+.phone-transfer-queue > button {
+  margin-top: 12px;
+}

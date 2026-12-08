@@ -102,10 +102,11 @@ impl From<LayoutError> for CommandError {
 #[specta::specta]
 pub(crate) async fn layout_open_branches(
     state: State<'_, LayoutsState>,
+    device: Option<PaneLayoutClass>,
 ) -> Result<OpenBranchesSpec, CommandError> {
     let branches = state
         .layouts()?
-        .open_branches(DeviceClass::Desktop)
+        .open_branches(device.unwrap_or(PaneLayoutClass::Desktop).into())
         .await
         .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))?;
     Ok(spec_of(&branches))
@@ -118,11 +119,12 @@ pub(crate) async fn layout_open_branches(
 pub(crate) async fn layout_save_open_branches(
     state: State<'_, LayoutsState>,
     branches: OpenBranchesSpec,
+    device: Option<PaneLayoutClass>,
 ) -> Result<(), CommandError> {
     let branches = branches_of(branches)?;
     state
         .layouts()?
-        .save_open_branches(DeviceClass::Desktop, &branches)
+        .save_open_branches(device.unwrap_or(PaneLayoutClass::Desktop).into(), &branches)
         .await?;
     Ok(())
 }

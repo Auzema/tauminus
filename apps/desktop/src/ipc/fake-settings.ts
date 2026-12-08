@@ -5,7 +5,7 @@
 // rules: a host overrides only a setting with the host flag, a write in Host
 // scope leaves the App value alone, a reset touches one group in one scope,
 // and the old webview keys import once. Given a storage it keeps its state
-// under `tauminus.e2e.settings`, so a page reload in a browser test finds
+// under `e2e.tauminus.settings`, so a page reload in a browser test finds
 // the values again, as the backend's files would.
 
 import type { LegacyEntryInput, LegacyReportView, SettingView } from "./bindings.ts";
@@ -522,7 +522,7 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
   },
 ];
 
-const STORAGE_KEY = "tauminus.e2e.settings";
+const STORAGE_KEY = "e2e.tauminus.settings";
 
 interface State {
   app: Record<string, SettingValue>;

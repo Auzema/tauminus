@@ -4,6 +4,7 @@
 import type {
   AgentKeyView,
   AgentsClient,
+  DiffNotesClient,
   GuardClient,
   AnswerSpec,
   FilesClient,
@@ -61,7 +62,7 @@ export type PaletteScope = "all" | "projects";
 /** Explicit user answer to the close-tab / close-pane dialog. */
 export type CloseChoice = "cancel" | "detach" | "end" | "close";
 
-export interface ClosePrompt {
+interface ClosePrompt {
   readonly prompt: PromptKind;
   readonly answer: (answer: AnswerSpec) => void;
 }
@@ -218,6 +219,8 @@ export type NewTabTarget =
   | { kind: "local" };
 
 export interface WorkbenchOptions {
+  diffNotes?: DiffNotesClient | undefined;
+  gateUserSend?: AgentsClient["gateUserSend"];
   gateInput?: AgentsClient["gateInput"];
   agents?: () => Promise<AgentsClient>;
   guard?: () => Promise<GuardClient>;
@@ -245,6 +248,7 @@ export interface WorkbenchOptions {
   projects?: ProjectsClient;
   /** The device layout; without it the host tree's open branches are not kept. */
   layout?: LayoutClient;
+  initialLayoutClass?: "desktop" | "phone";
   /** Window lifecycle and system tray; without it Close/Quit run in-page only. */
   lifecycle?: LifecycleClient;
   forwards?: ForwardsClient;

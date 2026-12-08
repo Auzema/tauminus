@@ -19,7 +19,7 @@ export interface SelectOption {
   reason?: string;
 }
 
-export interface SelectProps {
+interface SelectProps {
   value: string | undefined;
   onChange: (value: string) => void;
   options: readonly SelectOption[];

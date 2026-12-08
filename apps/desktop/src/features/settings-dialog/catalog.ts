@@ -44,7 +44,7 @@ export interface Entry {
 
 export const NO_TRAY_CLOSE_REASON =
   "No system tray is available on this desktop. Close falls back to minimizing the window.";
-export const NO_TRAY_MINIMIZE_REASON =
+const NO_TRAY_MINIMIZE_REASON =
   "No system tray is available on this desktop. Minimize goes to the taskbar.";
 
 /** Annotates tray-dependent settings when the OS desktop provides no system tray. */

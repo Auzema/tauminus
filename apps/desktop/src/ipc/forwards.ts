@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
-  type ForwardFailure,
   type ForwardKindSpec,
   type ForwardShape,
   type ForwardSpec,
@@ -12,14 +11,7 @@ import {
 } from "./bindings.ts";
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
-export type {
-  ForwardFailure,
-  ForwardKindSpec,
-  ForwardShape,
-  ForwardSpec,
-  ForwardState,
-  ServiceSpec,
-};
+export type { ForwardKindSpec, ForwardShape, ForwardSpec, ForwardState, ServiceSpec };
 
 /** Saved forwarding rules: start, apply, stop, check, and what runs. */
 export interface ForwardsClient {

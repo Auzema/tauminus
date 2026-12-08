@@ -6,6 +6,7 @@
 @import "tailwindcss";
 @import "../design/tokens.css";
 @import "../design/primitives.css";
+@import "../design/phone.css";
 @import "@xterm/xterm/css/xterm.css";
 /* Bundled, so the app looks the same on every OS and never fetches a font. */
 @import "@fontsource-variable/geist/wght.css";
@@ -385,30 +386,6 @@
   .tm-sidebar-edge:focus-visible,
   .tm-inspector-edge:focus-visible {
     outline: none;
-  }
-
-  /*
-   * An icon drawn by a CSS mask: one empty element instead of an SVG
-   * subtree. For icons that repeat on every host row, where 2000 rows of
-   * inline SVG doubled the sidebar's DOM. The shapes match icons.tsx.
-   */
-  .mask-icon {
-    display: inline-block;
-    flex-shrink: 0;
-    width: 0.875rem;
-    height: 0.875rem;
-    background-color: currentColor;
-    -webkit-mask: var(--icon) center / contain no-repeat;
-    mask: var(--icon) center / contain no-repeat;
-  }
-  .i-pencil {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m10.5 3 2.5 2.5-7 7H3.5V10l7-7Z'/%3E%3C/svg%3E");
-  }
-  .i-files {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 2.5H5A1.5 1.5 0 0 0 3.5 4v8A1.5 1.5 0 0 0 5 13.5h6a1.5 1.5 0 0 0 1.5-1.5V6L9 2.5Z'/%3E%3Cpath d='M9 2.5V6h3.5'/%3E%3C/svg%3E");
-  }
-  .i-chevron {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 4 4 4-4 4'/%3E%3C/svg%3E");
   }
 
   .text-error {

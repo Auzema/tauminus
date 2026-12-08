@@ -15,9 +15,9 @@ import { Button, IconButton } from "./Button.tsx";
 import { cx } from "./cx.ts";
 import { CheckCircle, Close, Info, WarningCircle } from "./icons.tsx";
 
-export type ToastKind = "info" | "ok" | "error";
+type ToastKind = "info" | "ok" | "error";
 
-export interface ToastOptions {
+interface ToastOptions {
   kind?: ToastKind;
   /** One action, such as Undo or Retry. */
   action?: { label: string; run: () => void };
@@ -30,7 +30,7 @@ interface Item extends ToastOptions {
   message: string;
 }
 
-export const TOAST_MS = 5000;
+const TOAST_MS = 5000;
 /** Longest message kept; a toast is a glance, not a log. */
 export const TOAST_MAX_CHARS = 280;
 const MAX_VISIBLE = 4;

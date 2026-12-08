@@ -7,7 +7,7 @@
 // empty start every spec had before.
 
 import type { HostInput, GroupInput } from "./hosts.ts";
-import type { SessionInventoryView } from "./bindings.ts";
+import type { AgentStartView, SessionInventoryView } from "./bindings.ts";
 import type { FakeProjects } from "./fake-projects.ts";
 
 export interface FakeWindow {
@@ -29,7 +29,7 @@ export interface FakeSession {
   placement?: SessionInventoryView["sessions"][number]["placement"];
 }
 
-export interface SeedProject {
+interface SeedProject {
   /** A seeded host's id, or `null` for This computer. */
   host: string | null;
   path: string;
@@ -37,6 +37,8 @@ export interface SeedProject {
 }
 
 export interface Seed {
+  /** A fake CLI that reports idle from its hook after launch. */
+  idleAgent?: Pick<AgentStartView, "hostId" | "projectId" | "cli">;
   /** External tmux servers present before the workspace opens. */
   runtimes?: Record<string, { instance: string; sessions: FakeSession[] }>;
   groups: readonly (GroupInput & { id: string })[];

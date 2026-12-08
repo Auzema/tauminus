@@ -3,6 +3,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
+import { page } from "vitest/browser";
 import { Root } from "./Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import type { HostLinkClient, LinkView, ProjectView, SessionInventoryView } from "@/ipc/index.ts";
@@ -175,6 +176,28 @@ it("keeps a mod-only space when it exists in the desktop but has no labelled ter
   await expect
     .element(screen.getByRole("region", { name: "Restore Reports" }))
     .not.toBeInTheDocument();
+});
+
+it("shows the restored project's recovery actions on a phone after its last tab closes", async () => {
+  try {
+    await page.viewport(390, 844);
+    const { project, screen } = await restored();
+    app.workspace.closeTab(app.workspace.activeTab!.id);
+    app.tabs.selectProject(project);
+    const main = screen.getByRole("main", { name: "Terminal" });
+    await expect
+      .element(main.getByRole("region", { name: "No open tabs in Reports" }))
+      .toBeVisible();
+    const restore = main.getByRole("region", { name: "Restore Reports" });
+    await expect
+      .element(restore.getByRole("button", { name: "Reopen tmux tabs (1)" }))
+      .toBeVisible();
+    await restore.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(restore).not.toBeInTheDocument();
+    expectNoHerdrStart();
+  } finally {
+    await page.viewport(1200, 760);
+  }
 });
 
 it("keeps recovery out of another project's work area and restores it on return", async () => {

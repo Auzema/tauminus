@@ -14,7 +14,7 @@ const key = { kind: "session", hostId: host, instance: original, runtimeId: "$0"
 
 async function savedSessions(page: Page) {
   return page.evaluate(() => {
-    const saved: unknown = JSON.parse(sessionStorage.getItem("tauminus.e2e.workspace") ?? "null");
+    const saved: unknown = JSON.parse(sessionStorage.getItem("e2e.tauminus.workspace") ?? "null");
     if (!saved || typeof saved !== "object" || !("tabs" in saved) || !Array.isArray(saved.tabs))
       return [];
     const tabs: unknown[] = saved.tabs;

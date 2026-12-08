@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
-  type SkippedView,
   type SnippetInput,
   type SnippetView,
   type StartupView,
@@ -11,7 +10,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { SkippedView, SnippetInput, SnippetView, StartupView, VariableView };
+export type { SnippetInput, SnippetView, VariableView };
 
 /** The saved snippets, and the text to type to run one. */
 export interface SnippetsClient {

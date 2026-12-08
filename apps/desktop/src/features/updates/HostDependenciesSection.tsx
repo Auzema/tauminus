@@ -30,11 +30,7 @@ const states: Record<HostDependencyView["status"], string> = {
   checkFailed: "Check failed",
 };
 
-export function canUpdate(
-  row: HostDependencyView,
-  online: boolean,
-  checking: boolean,
-): string | null {
+function canUpdate(row: HostDependencyView, online: boolean, checking: boolean): string | null {
   if (!online) return "Host is offline";
   if (checking) return "A dependency check is running";
   if (row.status === "checkFailed") return row.reason ?? "Check the host again";

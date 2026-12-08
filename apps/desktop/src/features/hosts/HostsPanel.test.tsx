@@ -7,7 +7,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { EditorStore } from "@/features/editor/editor-store.ts";
+import { InspectorStore } from "@/features/inspector/inspector-store.ts";
+import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
+import type { InspectorClient } from "@/ipc/inspector.ts";
 import { Workbench } from "@/app/workbench.ts";
+import { Root } from "@/app/Root.tsx";
+import { FakeGitClient } from "@/ipc/fake-git.ts";
+import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
+import { PhoneTerminalHeader } from "@/features/mobile/PhoneTerminal.tsx";
+import { PhoneFrame } from "@/app/PhoneFrame.tsx";
+import { PhoneScreenHeader } from "@/features/mobile/PhoneScreen.tsx";
 import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import { SyncStore } from "@/features/sync/sync-store.ts";
 import { FAKE_FINGERPRINT, fakeSessionsOver } from "@/ipc/fake.ts";
@@ -29,6 +39,7 @@ import type {
   ProjectView,
   ProjectsClient,
   SessionClient,
+  SessionEvents,
   SessionInventoryClient,
   SessionInventoryView,
   SyncClient,
@@ -39,7 +50,7 @@ import { paneIds } from "@/features/workspace/layout.ts";
 import { PLACE_LABEL } from "./HostTree.tsx";
 import { HostsPanel, NO_OPEN_TAB } from "./HostsPanel.tsx";
 
-const KEPT = "tauminus.e2e.workspace";
+const KEPT = "e2e.tauminus.workspace";
 /** A 1 px PNG. */
 const PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -257,7 +268,580 @@ const scanning = () => page.getByRole("treeitem", { name: "Scanning sessions" })
 
 const deleteItem = () => page.getByRole("menuitem", { name: "Delete host…" });
 
+describe("phone terminal with a saved host", () => {
+  it("refreshes the displayed branch for the same project and ignores an older reply", async () => {
+    const { app } = await setup({ tabs: false });
+    app.workspace.newTab({ host: null, project: "home", kind: "terminal" });
+    const git = new FakeGitClient();
+    const snapshot = await git.status("sample", "openChanges");
+    let name = "main";
+    const read = vi.spyOn(git, "status").mockImplementation(async () => ({
+      ...snapshot,
+      branch: { ...snapshot.branch, name },
+    }));
+    const view = await render(
+      <PhoneFrame
+        active="Terminal"
+        onNavigate={() => {}}
+        needsInput={undefined}
+        header={<PhoneTerminalHeader shell={app} git={git} onSearch={() => {}} />}
+      >
+        <div />
+      </PhoneFrame>,
+    );
+    const header = view.getByRole("banner");
+    await expect.element(header.getByText("main", { exact: true })).toBeVisible();
+    notifyGitRefresh("another-project", "commandEnded");
+    expect(read).toHaveBeenCalledTimes(1);
+    name = "topic/phone";
+    notifyGitRefresh("home", "commandEnded");
+    await expect.element(header.getByText(name, { exact: true })).toBeVisible();
+    let resolveOlder!: (value: typeof snapshot) => void;
+    read.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOlder = resolve;
+      }),
+    );
+    notifyGitRefresh("home", "editorSaved");
+    await expect.poll(() => read.mock.calls.length).toBe(3);
+    name = "latest";
+    notifyGitRefresh("home", "manual", { statusAlreadyRead: true });
+    await expect.element(header.getByText(name, { exact: true })).toBeVisible();
+    resolveOlder(snapshot);
+    await frames(2);
+    await expect.element(header.getByText("latest", { exact: true })).toBeVisible();
+  });
+
+  it("keeps a covered pane's activity unseen until Terminal is visible again", async () => {
+    const { app } = await setup({ tabs: false });
+    app.workspace.newTab({ host: null, project: "home", kind: "terminal" });
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      const pane = app.workspace.activeTab!.focused;
+      const terminal = app.workspace.terminal(pane)!;
+      await expect.poll(() => terminal.getStatus().kind).toBe("running");
+      const header = view.getByRole("banner");
+      await header.getByRole("button", { name: "New tab" }).click();
+      await expect.element(view.getByRole("main", { name: "New tab" })).toBeVisible();
+      terminal.markAgentActivity("waiting");
+      expect(terminal.getActivity()).toBe("waiting");
+      const nav = view.getByRole("navigation", { name: "Workspace views" });
+      await nav.getByRole("button", { name: "More" }).click();
+      await view.getByRole("main", { name: "More" }).getByRole("button", { name: "Start" }).click();
+      await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
+      expect(terminal.getActivity()).toBe("waiting");
+      await header.getByRole("button", { name: "Back to More" }).click();
+      expect(terminal.getActivity()).toBe("waiting");
+      await nav.getByRole("button", { name: "Terminal" }).click();
+      await expect.element(view.getByRole("main", { name: "Terminal" })).toBeVisible();
+      expect(terminal.getActivity()).toBe("idle");
+      app.savedWorkspaces.openStart();
+      await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
+      terminal.markAgentActivity("error");
+      expect(terminal.getActivity()).toBe("error");
+      await header.getByRole("button", { name: "Back to More" }).click();
+      expect(terminal.getActivity()).toBe("error");
+      await nav.getByRole("button", { name: "Terminal" }).click();
+      await expect.element(view.getByRole("main", { name: "Terminal" })).toBeVisible();
+      expect(app.workspace.activeTab?.focused).toBe(pane);
+      expect(terminal.getActivity()).toBe("idle");
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("sends from a local split even when the tab's saved host is disabled", async () => {
+    const links = new DrivenLinks();
+    const received: { kind: string; text: string }[] = [];
+    const { app, api, web } = await setup({
+      tabs: false,
+      links,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          const session = await client.open(spec, size, events);
+          const write = session.write.bind(session);
+          vi.spyOn(session, "write").mockImplementation(async (bytes) => {
+            received.push({ kind: spec.kind, text: bytes });
+            await write(bytes);
+          });
+          return session;
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      { kind: "telnet", hostId: web.id, label: web.label },
+    );
+    const remotePane = app.workspace.activeTab!.focused;
+    app.workspace.split("row", { kind: "local", project: "home" });
+    const localPane = app.workspace.activeTab!.focused;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      const local = app.workspace.terminal(localPane)!;
+      await expect.poll(() => local.getStatus().kind).toBe("running");
+      links.emit(linkStatus({ kind: "disabled" }));
+      local.terminal.input("echo mixed-receiver\r", true);
+      await expect
+        .poll(() =>
+          received
+            .filter((event) => event.kind === "local")
+            .map((event) => event.text)
+            .join(""),
+        )
+        .toContain("mixed-receiver");
+      expect(
+        received
+          .filter((event) => event.kind === "telnet")
+          .map((event) => event.text)
+          .join(""),
+      ).not.toContain("mixed-receiver");
+      const lock = view.getByRole("textbox", { name: "Input locked: web is not connected" });
+      await expect.element(lock).not.toBeInTheDocument();
+      app.workspace.focusPane(remotePane);
+      const remote = app.workspace.terminal(remotePane)!;
+      await expect.poll(() => remote.getStatus().kind).toBe("running");
+      await expect.element(lock).not.toBeInTheDocument();
+      remote.terminal.input("drop\r", true);
+      await expect.poll(() => remote.getStatus().kind).toBe("failed");
+      await expect.element(lock).toBeDisabled();
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("keeps the phone input locked when a restored saved host cannot open", async () => {
+    const { app, api, web } = await setup({ tabs: false });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      {
+        kind: "unavailable",
+        label: web.label,
+        message: "The saved host cannot open.",
+        saved: { kind: "host", hostId: web.id, transport: "ssh" },
+      },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      await expect.poll(() => pane.getStatus().kind).toBe("failed");
+      await expect.element(view.getByRole("textbox", { name: /^Input locked:/u })).toBeDisabled();
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("drops phone typing during the first saved-host open and preserves the terminal's startup reply", async () => {
+    const writes: string[] = [];
+    let startup: SessionEvents | undefined;
+    let finishOpen!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishOpen = resolve;
+    });
+    const { app, api, web } = await setup({
+      tabs: false,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          if (spec.kind !== "telnet") return client.open(spec, size, events);
+          startup = events;
+          await pending;
+          return {
+            id: 1,
+            async write(data) {
+              writes.push(data);
+            },
+            async writeBytes() {},
+            async resize() {},
+            async acknowledge() {},
+            async close() {},
+          };
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      { kind: "telnet", hostId: web.id, label: web.label },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      const lock = view.getByRole("textbox", { name: /^Input locked:/u });
+      await expect.element(lock).toBeDisabled();
+      await expect.poll(() => Boolean(startup)).toBe(true);
+      pane.terminal.focus();
+      await userEvent.keyboard("before-open");
+      const reply = new Promise<string>((resolve) => {
+        const watch = pane.terminal.onData((data) => {
+          watch.dispose();
+          resolve(data);
+        });
+      });
+      startup!.onOutput(new TextEncoder().encode("\u001b[6n"));
+      const cursor = await reply;
+      expect(cursor.slice(1)).toMatch(/^\[\d+;\d+R$/u);
+      expect(writes).toEqual([]);
+      finishOpen();
+      await expect.element(lock).not.toBeInTheDocument();
+      pane.terminal.focus();
+      await userEvent.keyboard("after-open");
+      await expect.poll(() => writes.join("")).toBe(cursor + "after-open");
+    } finally {
+      finishOpen();
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("keeps phone input locked after reconnect until the focused pane receives its fresh screen", async () => {
+    const links = new DrivenLinks();
+    const streams: SessionEvents[] = [];
+    const writes: string[][] = [];
+    const { app, api, web } = await setup({
+      tabs: false,
+      links,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          if (spec.kind !== "runtime") return client.open(spec, size, events);
+          streams.push(events);
+          const received: string[] = [];
+          writes.push(received);
+          return {
+            id: streams.length,
+            async write(data) {
+              received.push(data);
+            },
+            async writeBytes() {},
+            async resize() {},
+            async acknowledge() {},
+            async close() {},
+          };
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      {
+        kind: "runtime",
+        hostId: web.id,
+        label: web.label,
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 3,
+      },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      await expect.poll(() => pane.getStatus().kind).toBe("running");
+      links.emit(linkStatus({ kind: "connected" }));
+      pane.terminal.input("before", true);
+      await expect.poll(() => writes[0]?.join("")).toBe("before");
+      links.emit(linkStatus({ kind: "disabled" }));
+      streams[0]!.onExit(null, true);
+      await expect
+        .element(view.getByRole("textbox", { name: "Input locked: web is not connected" }))
+        .toBeDisabled();
+
+      links.emit(linkStatus({ kind: "connected" }));
+      await expect.poll(() => pane.sessionId).toBe(2);
+      const waiting = view.getByRole("textbox", {
+        name: "Input locked: waiting for a fresh screen from web",
+      });
+      await expect.element(waiting).toBeDisabled();
+      streams[1]!.onOutput(new TextEncoder().encode("Restored session"));
+      pane.terminal.input("before redraw", true);
+      expect(writes).toEqual([["before"], []]);
+      await expect.element(waiting).toBeDisabled();
+      streams[1]!.onOutput(new Uint8Array(0));
+      await expect.element(waiting).not.toBeInTheDocument();
+      pane.terminal.input("after redraw", true);
+      await expect.poll(() => writes[1]?.join("")).toBe("after redraw");
+      expect(writes[0]).toEqual(["before"]);
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+});
+
 describe("HostsPanel", () => {
+  it("uses the same host commands for a phone menu button and long press, while allowing accessible reordering", async () => {
+    const { app } = await setup({ alpha: true });
+    const view = await show(app);
+    const desktop = item("web");
+    await desktop.getByRole("button", { name: "More actions for web" }).click();
+    const rows = page
+      .getByRole("menuitem")
+      .elements()
+      .map((el) => ({
+        label: document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent,
+        reason: el.getAttribute("data-reason"),
+      }));
+    expect(rows.length).toBeGreaterThan(8);
+    await userEvent.keyboard("{Escape}");
+    await view.rerender(<HostsPanel shell={app} phone onConnect={() => {}} />);
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    const sheet = page.getByRole("dialog", { name: "Actions for web" });
+    for (const { label, reason } of rows) {
+      const button = sheet.getByRole("button", {
+        name: label + (reason ? " " + reason : ""),
+        exact: true,
+      });
+      expect(button.elements()).toHaveLength(1);
+      expect(button.element().getAttribute("aria-disabled")).toBe(reason ? "true" : null);
+    }
+    const order = [...app.hosts.getSnapshot().view.order];
+    const last = sheet.getByRole("button", { name: "Move down Already last" });
+    const disabledAction = last.element();
+    if (!(disabledAction instanceof HTMLButtonElement)) throw new Error("Expected a sheet action");
+    disabledAction.focus();
+    await expect.element(last).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(sheet).toBeVisible();
+    expect(app.hosts.getSnapshot().view.order).toEqual(order);
+    const labels = sheet
+      .getByRole("button")
+      .elements()
+      .map((el) => el.textContent);
+    await sheet.getByRole("button", { name: "Close" }).click();
+    const toggle = page.getByRole("button", { name: "Hide projects on web" });
+    toggle.element().dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        button: 0,
+        pointerType: "touch",
+        isPrimary: true,
+      }),
+    );
+    await expect.element(sheet).toBeVisible();
+    expect(
+      sheet
+        .getByRole("button")
+        .elements()
+        .map((el) => el.textContent),
+    ).toEqual(labels);
+    await sheet.getByRole("button", { name: "Move up", exact: true }).click();
+    await expect
+      .poll(() => app.hosts.getSnapshot().view.order[0])
+      .toBe(app.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")?.id);
+  });
+
+  it("explains a failed phone reorder and dismisses the notice without changing the order", async () => {
+    const { app } = await setup({
+      alpha: true,
+      hostsClient: (client) => ({
+        ...client,
+        moveHost: async () => {
+          throw new Error("Saved hosts are read-only");
+        },
+      }),
+    });
+    await render(<HostsPanel phone shell={app} onConnect={() => {}} />);
+    const before = [...app.hosts.getSnapshot().view.order];
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await page.getByRole("button", { name: "Move up", exact: true }).click();
+    const notice = page.getByRole("status").filter({ hasText: "Could not save host order" });
+    await expect
+      .element(notice)
+      .toHaveTextContent("Could not save host order: Saved hosts are read-only");
+    expect(app.hosts.getSnapshot().view.order).toEqual(before);
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(notice).not.toBeInTheDocument();
+    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+  });
+
+  it("shows touch-sized host, project and tab rows, connection actions and the full-screen Add host form", async () => {
+    const links = new DrivenLinks();
+    const { app, web, api } = await setup({ alpha: true, links, prod: true });
+    const done = vi.fn<() => void>();
+    await render(
+      <PhoneFrame
+        active="Hosts"
+        onNavigate={() => {}}
+        needsInput={undefined}
+        header={
+          <PhoneScreenHeader screen="Hosts" shell={app} onBack={() => {}} onSearch={() => {}} />
+        }
+      >
+        <HostsPanel phone shell={app} onDone={done} onConnect={() => {}} />
+      </PhoneFrame>,
+    );
+    const webToggle = page.getByRole("button", { name: "Hide projects on web" });
+    await expect.element(webToggle).toHaveAccessibleDescription(/prod .*web\.test$/u);
+    await expect
+      .element(page.getByRole("button", { name: "Hide projects on alpha" }))
+      .toHaveAccessibleDescription(/alpha\.test$/u);
+    expect(webToggle.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(60);
+    const pick = page.getByRole("button", { name: "api", exact: true });
+    expect(pick.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(48);
+    await pick.click();
+    expect(app.getState().pickedProject).toBe(api.id);
+    expect(done).toHaveBeenCalledOnce();
+    await page.getByRole("button", { name: "Show tabs in Home" }).click();
+    const tab = document.querySelector<HTMLButtonElement>(".tm-phone-host-tab")!;
+    expect(tab.getBoundingClientRect().height).toBeGreaterThanOrEqual(40);
+    tab.click();
+    expect(app.workspace.activeTab?.id).toBeDefined();
+    expect(done).toHaveBeenCalledTimes(2);
+    const card = page.getByRole("region", { name: "web", exact: true });
+    links.emit(linkStatus({ kind: "connected" }));
+    await expect.element(card.getByText("Connected", { exact: true })).toBeInTheDocument();
+    links.emit(linkStatus({ kind: "disabled" }));
+    await expect.element(card.getByText("Disabled", { exact: true })).toBeVisible();
+    links.emit(
+      linkStatus({
+        kind: "unreachable",
+        sinceMs: null,
+        reason: "Test link down",
+        class: "networkOrDns",
+      }),
+    );
+    await card.getByRole("button", { name: /Reconnect web/ }).click();
+    expect(links.reconnected).toEqual([web.id]);
+    links.emit(
+      linkStatus({
+        kind: "needsAttention",
+        reason: "changed key",
+        class: "hostKey",
+        retryAtMs: null,
+      }),
+    );
+    await card.getByRole("button", { name: /Needs attention/ }).click();
+    await expect.element(page.getByRole("dialog", { name: "Review host key: web" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByText("No projects on alpha", { exact: false })).toBeVisible();
+    await page
+      .getByRole("region", { name: "alpha", exact: true })
+      .getByRole("button", { name: "Add project" })
+      .click();
+    await expect.element(page.getByRole("dialog", { name: "Add project" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    const addButtons = page.getByRole("button", { name: "Add host", exact: true });
+    expect(addButtons.elements()).toHaveLength(2);
+    for (const add of addButtons.elements()) {
+      if (!(add instanceof HTMLButtonElement)) throw new Error("Expected Add host button");
+      add.click();
+      const form = page.getByRole("dialog", { name: "Add host" });
+      // oxlint-disable-next-line no-await-in-loop -- each entry point opens and dismisses the same modal
+      await expect.element(form).toBeVisible();
+      const element = form.element();
+      if (!(element instanceof HTMLElement)) throw new Error("Expected full-screen host form");
+      expect(element.offsetWidth).toBe(document.documentElement.clientWidth);
+      expect(element.offsetHeight).toBe(document.documentElement.clientHeight);
+      // oxlint-disable-next-line no-await-in-loop -- the next entry point needs the modal closed
+      await form.getByRole("button", { name: "Back to Hosts" }).click();
+    }
+  });
+
+  it("opens the selected project's Files and Changes and gives its ID to each data source", async () => {
+    const { app, api } = await setup();
+    const initialTab = app.workspace.activeTab?.id;
+    expect(initialTab).toBeDefined();
+    const initialProject = app.getState().pickedProject;
+    const editor = new EditorStore();
+    const done = vi.fn<() => void>();
+    const files = new FakeProjectFilesClient();
+    await files.create(api.id, "phone-only.txt", "file");
+    const client: InspectorClient = {
+      context: vi.fn<InspectorClient["context"]>(async (id) => id),
+      list: vi.fn<InspectorClient["list"]>((id, path) => files.list(id, path)),
+      read: (id, path) => files.read(id, path),
+      readRange: (id, path, offset, length) => files.readRange(id, path, offset, length),
+      mutate: (id, scope, action) => files.mutate(id, scope, action),
+      write: (id, _scope, path, text, options) => files.save(id, path, text, options.expected),
+      status: async () => ({ branch: "main", changes: [], skipped: 0 }),
+      diff: async () => new Uint8Array(),
+      branches: async () => ({
+        paths: [],
+        maxCount: 512,
+        maxPathBytes: 4096,
+        maxPathsBytes: 16000,
+      }),
+      saveBranches: async () => {},
+      linkTarget: async (_id, path) => ({ path, directory: false }),
+      reveal: async () => {},
+    };
+    const git = new FakeGitClient();
+    const status = vi.spyOn(git, "status");
+    await render(
+      <HostsPanel
+        phone
+        shell={app}
+        inspector={new InspectorStore(client, git)}
+        editor={editor}
+        onDone={done}
+        onConnect={() => {}}
+      />,
+    );
+    const open = async (name: "Files" | "Changes") => {
+      await page.getByRole("button", { name: `More actions for ${api.name}` }).click();
+      await page
+        .getByRole("dialog", { name: `Actions for ${api.name}` })
+        .getByRole("button", { name, exact: true })
+        .click();
+      return page.getByRole("dialog", { name, exact: true });
+    };
+    const listing = await open("Files");
+    await expect.element(listing.getByText("phone-only.txt", { exact: true })).toBeVisible();
+    expect(client.list).toHaveBeenCalledWith(api.id, "");
+    await listing.getByRole("button", { name: "Back to Hosts" }).click();
+    status.mockClear();
+    const changes = await open("Changes");
+    await expect.element(changes.getByRole("tabpanel", { name: "Changes" })).toBeVisible();
+    await expect.poll(() => status.mock.calls.some(([id]) => id === api.id)).toBe(true);
+    await changes.getByRole("button", { name: "Back to Hosts" }).click();
+    expect(app.workspace.activeTab?.id).toBe(initialTab);
+    expect(app.getState().pickedProject).toBe(initialProject);
+    expect(done).not.toHaveBeenCalled();
+
+    const reopened = await open("Files");
+    const file = reopened.getByRole("treeitem").filter({ hasText: "phone-only.txt" });
+    await expect.element(file).toBeVisible();
+    const fileRow = file.element();
+    if (!(fileRow instanceof HTMLElement)) throw new Error("Expected a focusable file row");
+    fileRow.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => editor.getSnapshot().docs.get(api.id)?.path).toBe("phone-only.txt");
+    expect(app.getState().pickedProject).toBe(api.id);
+    expect(done).toHaveBeenCalledOnce();
+    await expect.element(reopened).not.toBeInTheDocument();
+  });
+
+  it("updates the phone summary when a saved host's connection changes", async () => {
+    const links = new DrivenLinks();
+    const { app, web } = await setup({ links, alpha: true });
+    await render(
+      <PhoneFrame
+        active="Hosts"
+        onNavigate={() => {}}
+        needsInput={undefined}
+        header={
+          <PhoneScreenHeader screen="Hosts" shell={app} onBack={() => {}} onSearch={() => {}} />
+        }
+      >
+        <HostsPanel shell={app} onConnect={() => {}} />
+      </PhoneFrame>,
+    );
+    const banner = page.getByRole("banner");
+    await expect.element(item("This computer")).toBeVisible();
+    await expect.element(item("web")).toBeVisible();
+    await expect.element(banner.getByText("3 hosts", { exact: true })).toBeVisible();
+    links.emit(linkStatus({ kind: "connected" }));
+    await expect.element(banner.getByText("3 hosts, 3 connected")).toBeVisible();
+    app.tabs.connectHost(web);
+    await app.hosts.deleteHost(web.id);
+    const deletedHost = page.getByRole("treeitem", { name: "web", exact: true, level: 1 });
+    await expect.element(deletedHost).toHaveAccessibleDescription("This saved host was deleted");
+    expect(app.getState().hostLinks.has(web.id)).toBe(false);
+    await expect.element(banner.getByText("3 hosts, 2 connected")).toBeVisible();
+    links.emit(linkStatus({ kind: "connecting", syncing: false }));
+    await expect.element(banner.getByText("3 hosts, 1 connected")).toBeVisible();
+  });
+
   it("collapses everything from the header and closes no tab", async () => {
     const { app } = await setup();
     await show(app);

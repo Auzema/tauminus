@@ -38,6 +38,17 @@ export class AgentActivityController {
 
   /** The shown session key the watcher last saw, so the session becoming shown clears the override once. */
   shownAgent: string | undefined;
+  #phoneTerminalVisible = true;
+  get phoneTerminalVisible(): boolean {
+    return this.#phoneTerminalVisible;
+  }
+
+  setPhoneTerminalVisible(visible: boolean): void {
+    if (this.#phoneTerminalVisible === visible) return;
+    this.#phoneTerminalVisible = visible;
+    this.#app.tabs.syncWatched();
+    this.#app.setState({ ...this.#state });
+  }
 
   #pendingNotices: AgentKeyView[] = [];
 
@@ -156,7 +167,12 @@ export class AgentActivityController {
       // the others when the focused one holds no session.
       const focused = tab.focused;
       const focusedKey = liveKey(focused);
-      if (focusedOnly || focusedKey !== undefined || this.#state.maximized === tab.id)
+      if (
+        focusedOnly ||
+        this.#app.windowLayout.isPhone ||
+        focusedKey !== undefined ||
+        this.#state.maximized === tab.id
+      )
         return focusedKey;
       for (const pane of paneIds(tab.root)) {
         if (pane === focused) continue;
@@ -197,6 +213,7 @@ export class AgentActivityController {
       try {
         followTerminals();
         const visible =
+          this.#phoneTerminalVisible &&
           !this.#app.start.getSnapshot().open &&
           !(typeof document !== "undefined" && document.hidden);
         const selected = visible ? shownKey(true) : undefined;
@@ -229,21 +246,22 @@ export class AgentActivityController {
           if (!row.unseen || (row.result !== "completed" && row.result !== "failed")) continue;
           const id = agentKeyId(row.key);
           if (id !== text) continue;
+          const mark = JSON.stringify([agents.device, id]);
           if (
-            this.#seenPending.has(id) ||
-            (this.#seenBlocked.has(id) && this.#seenBlocked.get(id) === row.resultSerial)
+            this.#seenPending.has(mark) ||
+            (this.#seenBlocked.has(mark) && this.#seenBlocked.get(mark) === row.resultSerial)
           )
             continue;
           const sent = row.resultSerial;
-          this.#seenPending.add(id);
-          void agents.client
-            .seen(row.key)
+          this.#seenPending.add(mark);
+          void agents
+            .markShown(row.key, sent)
             .catch((error: unknown) => {
-              this.#seenBlocked.set(id, sent);
+              this.#seenBlocked.set(mark, sent);
               this.#app.hosts.notify(`Could not mark the result seen: ${messageOf(error)}`);
             })
             .finally(() => {
-              this.#seenPending.delete(id);
+              this.#seenPending.delete(mark);
               // A new result that arrived while this `seen` was in flight was
               // skipped above, so check again. Only check when the row's
               // result serial moved on from the one sent, so it does not loop

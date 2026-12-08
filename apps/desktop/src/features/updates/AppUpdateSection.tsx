@@ -13,7 +13,7 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
-export interface AppUpdateSectionProps {
+interface AppUpdateSectionProps {
   store: UpdatesStore;
   /** Live impact on this computer and remote hosts, reusing the Quit impact query. */
   impact?: QuitImpact | undefined;

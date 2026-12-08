@@ -648,6 +648,14 @@ rebound.
 - Paths, snippets and diffs can be sent to an agent when the user chooses and
   the CLI supports it. Files and images can be uploaded to the host so the
   agent gets their path; the location and result are reported.
+  **Send notes** pastes diff notes without Enter only when Tauminus can verify
+  that the receiving agent pane has enabled bracketed paste. On tmux 3.2 through
+  3.6, a fresh attachment (including after an app restart) or a new screen capture
+  requires Tauminus to observe the pane enable the mode in live control-mode
+  output. On tmux 3.7 and later, control mode can also report an already-enabled
+  mode. An ordinary tmux client attachment cannot verify the pane's mode. If
+  the mode is unknown or off, Tauminus sends no note bytes and keeps the notes
+  saved. See [ADR 0044](adr/0044-runtimes-and-herdr.md).
 - **Attach terminal** and **resume conversation** are separate actions.
 - When the terminal session is gone but the agent's own reference remains,
   **Resume conversation** is offered (for example `claude --resume <id>`). It
@@ -772,8 +780,8 @@ runtime reports):
   offers no Delete; files are deleted from a terminal.
 - Metadata: size, modification time, permissions and owner where the source
   provides them.
-- The tree follows code browsers (GitHub, VS Code): folders first, then files,
-  alphabetical; a single click on a folder expands it and on a file opens it;
+- The tree lists folders first, then files, each in alphabetical order.
+  A single click on a folder expands it and on a file opens it;
   chevrons on folders only; indentation with faint guides; a path at the top
   of the tree for its root. Keyboard: Up and Down move, Right expands or
   enters, Left collapses or goes to the parent, Enter opens. Git letters sit at

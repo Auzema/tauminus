@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use rusqlite::{Connection, ErrorCode};
 use tauminus_app::state::contract::Fixture;
-use tauminus_app::state::{StateError, StateStore, TabRecord, WorkspaceRecord};
+use tauminus_app::state::{
+    DiffNoteRecord, DiffNoteSideRecord, StateError, StateStore, TabRecord, WorkspaceRecord,
+};
 
 use super::files::{self, Cause};
 use super::schema;
@@ -109,6 +111,67 @@ fn tab(id: &str, workspace_id: &str) -> TabRecord {
 
 fn open(dir: &Dir) -> StateOpened {
     SqliteStateStore::open_at(&dir.0, NOW).unwrap()
+}
+
+#[test]
+fn plaintext_state_schema_has_only_reviewed_fields() {
+    use std::collections::BTreeSet;
+
+    let dir = Dir::new("plaintext-schema");
+    drop(SqliteStateStore::open(&dir.0).unwrap());
+    let db =
+        Connection::open_with_flags(dir.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT s.name, c.name FROM main.sqlite_schema AS s
+             CROSS JOIN pragma_table_xinfo(s.name) AS c
+             WHERE s.type IN ('table', 'view') AND s.name NOT GLOB 'sqlite_*'",
+        )
+        .unwrap();
+    let fields: BTreeSet<(String, String)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+
+    // Independent of the migrations. The install step token identifies a process on a host.
+    let reviewed = [
+        ("workspaces", "id name position active_tab"),
+        (
+            "tabs",
+            "id workspace_id position host_id project_id folder title session_id kind",
+        ),
+        ("pane_trees", "tab_id tree"),
+        ("device_layouts", "class layout"),
+        ("device_settings", "id value"),
+        ("sessions", "id host_id kind status created_ms updated_ms"),
+        ("seen_marks", "session_id seq"),
+        ("mappings", "session_id project_id"),
+        ("inventory_cache", "host_id payload fetched_ms"),
+        ("recents", "kind item used_ms"),
+        (
+            "diff_notes",
+            "project_id id path side start_line end_line quoted body created_ms revision",
+        ),
+        ("project_selections", "workspace_id project_id tab_id"),
+        (
+            "install_runs",
+            "id host_id runtime account argv argv_digest binding root started_ms
+            ended_ms phase outcome why inherits_since_ms seq endpoint programs step_token
+            step_sent_ms dispatched_ms recovery",
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(table, columns)| {
+        columns
+            .split_whitespace()
+            .map(move |column| (table.to_owned(), column.to_owned()))
+    })
+    .collect();
+    assert_eq!(
+        fields, reviewed,
+        "review new plaintext state fields for credentials"
+    );
 }
 
 fn open_err(dir: &Dir) -> StateError {
@@ -2439,7 +2502,6 @@ fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
     assert_eq!(schema::version(&conn).unwrap(), schema::latest());
-    assert_eq!(schema::latest(), 14);
 }
 
 #[test]
@@ -2753,7 +2815,7 @@ fn a_version_6_file_gains_inherits_since_ms_and_keeps_its_install_runs() {
     assert!(rows.contains(&retry));
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
-    assert_eq!(schema::version(&conn).unwrap(), 14);
+    assert_eq!(schema::version(&conn).unwrap(), schema::latest());
 }
 
 #[test]
@@ -2924,4 +2986,82 @@ fn a_version_13_file_swaps_elevate_for_recovery_and_old_rows_read_it_empty() {
     let again = open(&dir);
     let rows = futures_block(again.store.open_install_runs()).unwrap();
     assert!(rows.contains(&new));
+}
+
+#[test]
+fn a_version_14_file_gains_project_diff_notes_and_keeps_its_settings() {
+    let dir = Dir::new("v14-to-v15");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..14]).unwrap();
+        conn.execute(
+            "INSERT INTO device_settings (id, value) VALUES ('theme', 'dark')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let opened = open(&dir);
+    assert!(opened.notice.is_none());
+    assert_eq!(
+        futures_block(opened.store.setting("theme".into()))
+            .unwrap()
+            .as_deref(),
+        Some("dark")
+    );
+    assert!(
+        futures_block(opened.store.list_diff_notes("project".into()))
+            .unwrap()
+            .is_empty()
+    );
+    let note = DiffNoteRecord {
+        id: "note".into(),
+        project_id: "project".into(),
+        path: "src/lib.rs".into(),
+        side: DiffNoteSideRecord::Old,
+        start_line: 2,
+        end_line: 3,
+        quoted: "first\nsecond".into(),
+        body: "Keep these lines".into(),
+        created_ms: 42,
+        revision: 1,
+    };
+    futures_block(opened.store.upsert_diff_note(note.clone())).unwrap();
+    drop(opened);
+
+    let reopened = open(&dir);
+    assert_eq!(
+        futures_block(reopened.store.list_diff_notes("project".into())).unwrap(),
+        [note]
+    );
+    drop(reopened);
+    assert_eq!(
+        schema::version(&Connection::open(dir.db()).unwrap()).unwrap(),
+        15
+    );
+}
+
+#[test]
+fn listing_tampered_diff_notes_reports_corruption() {
+    let dir = Dir::new("tampered-diff-notes");
+    let opened = open(&dir);
+    let conn = Connection::open(dir.db()).unwrap();
+    for (project, path, body) in [
+        ("oversized", "src/lib.rs", "é".repeat(2049)),
+        ("combined", "src/lib.rs", "é".repeat(2048)),
+        ("invalid", "src/\nlib.rs", "Review this".into()),
+    ] {
+        conn.execute(
+            "INSERT INTO diff_notes (project_id, id, path, side, start_line, end_line, quoted, body, created_ms)
+             VALUES (?1, 'note', ?2, 0, 1, 1, '', ?3, 0)",
+            [project, path, body.as_str()],
+        )
+        .unwrap();
+        let result = futures_block(opened.store.list_diff_notes(project.into()));
+        assert!(
+            matches!(result, Err(StateError::Corrupt(_))),
+            "{project}: {result:?}"
+        );
+    }
 }

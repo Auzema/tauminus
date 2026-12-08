@@ -24,7 +24,7 @@ const encoder = new TextEncoder();
  * The fake, `seed`, which keeps a recording made elsewhere, and `cut`,
  * which stops every recording as the backend does when the disk fails.
  */
-export type FakeRecordings = RecordingsClient & {
+type FakeRecordings = RecordingsClient & {
   seed(title: string, cast: string): string;
   cut(): void;
 };

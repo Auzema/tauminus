@@ -26,6 +26,26 @@ fn idle_by_hook() -> AgentState {
 }
 
 #[test]
+fn an_explicit_send_only_accepts_current_hook_or_osc_status() {
+    let starting = AgentState::launched(HostTime(0));
+    let idle = idle_by_hook();
+    let waiting = idle.apply(Evidence::Hook(stamp(2), HookReport::NeedsInput(None)));
+    let osc = starting.apply(Evidence::Osc7501(stamp(1), StatusState::Working));
+    let screen = starting.apply(Evidence::Screen(stamp(1), ScreenReport::Idle));
+    for (state, verdict) in [
+        (idle, Ok(())),
+        (osc, Ok(())),
+        (waiting.mark_stale(), Err(Refusal::NeedsInput)),
+        (idle.mark_stale(), Err(Refusal::Stale)),
+        (starting, Err(Refusal::Starting)),
+        (AgentState::discovered(HostTime(0)), Err(Refusal::Unknown)),
+        (screen, Err(Refusal::Inferred)),
+    ] {
+        assert_eq!(check_user_send(&state), verdict);
+    }
+}
+
+#[test]
 fn an_idle_or_working_agent_reported_by_hook_or_osc_requires_confirmation() {
     assert_eq!(check(&idle_by_hook()), Err(Refusal::Advisory));
     let working = idle_by_hook().apply(Evidence::Hook(stamp(2), HookReport::Working));
@@ -129,6 +149,7 @@ fn unknown_starting_stale_and_inferred_have_distinct_reasons() {
         Refusal::Gone,
         Refusal::Changed,
         Refusal::Failed,
+        Refusal::PartialWrite,
         Refusal::SecretPrompt,
         Refusal::SoftwareFlow,
         Refusal::Transferring,

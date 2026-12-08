@@ -104,6 +104,7 @@ export function TerminalView({
         <output className="absolute top-2 right-3 flex items-center gap-2 rounded-full border border-line bg-surface-3 px-3 py-1 text-xs text-muted shadow-lg">
           <span aria-hidden className="size-1.5 rounded-full bg-accent" />
           Connecting to {controller.defaultTitle}…
+          {controller.inputLocked && " Type after the session opens."}
         </output>
       )}
       {status.kind === "cached" && (

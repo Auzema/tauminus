@@ -159,6 +159,7 @@ const TransferRow = memo(function TransferRow({
         <button
           type="button"
           className="tm-btn"
+          data-reveal-transfer={row.id}
           aria-label={"Reveal " + row.name + " in destination"}
           onClick={() => reveal(row)}
         >

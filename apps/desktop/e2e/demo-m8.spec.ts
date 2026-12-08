@@ -4,12 +4,19 @@
 import { expect, test } from "@playwright/test";
 import { frame } from "./pages/index.ts";
 
-test("follow a batch from the status bar and check a service without restarting its tunnel", async ({
+test("follow a batch from the status bar, preview the recovered service and leave its tunnel running", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    window.tauminusSeed = {
+      groups: [],
+      hosts: [{ id: "demo-host", label: "demo-host", address: "demo.internal" }],
+      projects: [{ host: "demo-host", name: "Demo site", path: "/srv/site" }],
+    };
+  });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const ui = frame(page);
-  await ui.addHost({ name: "demo-host", address: "demo.internal" });
+  await ui.ready();
   await ui.hostAction("demo-host", "Files");
   const tools = page.getByRole("dialog", { name: "Host tools" });
   const source = tools.getByRole("region", { name: "Source", exact: true });
@@ -45,6 +52,9 @@ test("follow a batch from the status bar and check a service without restarting 
   await tools.getByRole("button", { name: "New", exact: true }).click();
   const form = tools.getByRole("form", { name: "New tunnel" });
   await form.getByLabel(/^Name/).fill("down");
+  await form
+    .getByRole("combobox", { name: "Project", exact: true })
+    .selectOption({ label: "Demo site" });
   await form.getByLabel(/^Listen port/).fill("4310");
   await form.getByLabel(/^Target/).fill("localhost:3000");
   await form.getByRole("button", { name: "Save", exact: true }).click();
@@ -64,4 +74,19 @@ test("follow a batch from the status bar and check a service without restarting 
   await expect(card.getByText("Service answering")).toBeVisible();
   await expect(card.getByText("No reply from the service")).toHaveCount(0);
   await expect(card.getByText("Running", { exact: true })).toBeVisible();
+
+  await page.clock.resume();
+  await card.getByRole("button", { name: "Open preview" }).click();
+  const preview = page.getByRole("region", { name: "Web preview for Demo site" });
+  const address = preview.getByRole("textbox", { name: "Preview address" });
+  await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/$/u);
+  await address.fill("/index.html");
+  await address.press("Enter");
+  await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/index\.html$/u);
+  await expect(preview.getByLabel("Isolated preview view")).toBeInViewport();
+  await page.getByRole("button", { name: "Close Web preview", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+  await ui.statusBar.getByRole("button", { name: "1 tunnel" }).click();
+  await expect(card.getByText("Running", { exact: true })).toBeVisible();
+  await expect(card.getByText("0 tabs", { exact: true })).toBeVisible();
 });

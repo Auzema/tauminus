@@ -2020,3 +2020,35 @@ async fn replay_records_a_durable_release_and_confirms_delivery_only_on_a_hook_r
         assert!(events.try_recv().is_err());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn helper_binary_swapped_during_session_is_detected_by_checksum_at_next_start() {
+    let rig = rig();
+    let peer = live(&rig).await;
+    // The running helper reports that the on-disk binary changed mid-session.
+    peer.send(r#"{"type":"error","code":"helper-changed"}"#)
+        .await;
+    until(|| peer.terminated()).await;
+    assert!(matches!(
+        rig.broker.availability(&host()),
+        Availability::Unavailable(Unavailable::BrokerLost(_))
+    ));
+    // At the next start after swap, the helper's new SHA-256 differs from the
+    // bundled checksum, so the broker parks rather than letting calls through.
+    let mut next = rig.channels.add(16);
+    rig.broker.retry(&host());
+    tokio::time::advance(Duration::from_millis(1_001)).await;
+    until(|| rig.channels.opens.load(Ordering::SeqCst) == 2).await;
+    next.recv().await;
+    next.recv().await;
+    next.send(&super::support::hello_json(&"d".repeat(64)))
+        .await;
+    until(|| {
+        matches!(
+            rig.broker.availability(&host()),
+            Availability::Unavailable(Unavailable::NeedsAttention("helper binary differs"))
+        )
+    })
+    .await;
+    until(|| next.terminated()).await;
+}

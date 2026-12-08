@@ -489,6 +489,7 @@ async fn hand_off<L: Link>(
     use std::task::Poll;
     if bytes.is_empty() {
         delivery.begin();
+        delivery.finished();
         return Handed::Sent;
     }
     let first = match delivery.first_frame() {
@@ -514,8 +515,10 @@ async fn hand_off<L: Link>(
         Poll::Ready(None) | Poll::Pending => return Handed::Refused,
     }
     if first < bytes.len() && link.send(bytes[first..].to_vec()).await.is_err() {
+        delivery.failed_tail();
         return Handed::Broken;
     }
+    delivery.finished();
     Handed::Sent
 }
 

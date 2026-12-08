@@ -6,7 +6,7 @@
  * nothing was saved, it is held for Restore session, it is open in this
  * window, or it could not be read.
  */
-export type RestoreState =
+type RestoreState =
   | { readonly kind: "none" }
   | { readonly kind: "held" }
   | { readonly kind: "open" }
@@ -18,12 +18,12 @@ export type RestoreState =
   | { readonly kind: "failed"; readonly message: string };
 
 /** The recent projects Start lists: ids, newest first, or why none could be read. */
-export type RecentsState =
+type RecentsState =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly ids: readonly string[] }
   | { readonly kind: "failed"; readonly message: string };
 
-export interface StartState {
+interface StartState {
   /** Whether the Start screen shows in place of the sidebar and the work area. */
   readonly open: boolean;
   readonly restore: RestoreState;

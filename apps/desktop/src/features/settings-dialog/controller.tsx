@@ -14,7 +14,7 @@ import type { GroupId } from "./catalog.ts";
 import { type HostChoice, SettingsDialog } from "./SettingsDialog.tsx";
 import type { ShortcutsSetup } from "./ShortcutsPage.tsx";
 
-export interface SettingsRequest {
+interface SettingsRequest {
   group?: GroupId;
   /** A host id opens Host scope, as Host settings in the launcher does. */
   host?: string;
@@ -54,7 +54,8 @@ export class SettingsController {
   }
 }
 
-export interface SettingsMountProps {
+interface SettingsMountProps {
+  backToMore?: boolean;
   controller: SettingsController;
   client: SettingsClient;
   hosts: readonly HostChoice[];
@@ -84,6 +85,7 @@ export interface SettingsMountProps {
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
 export function SettingsMount({
+  backToMore,
   controller,
   client,
   hosts,
@@ -105,6 +107,7 @@ export function SettingsMount({
   if (!request) return null;
   return (
     <SettingsDialog
+      backToMore={backToMore}
       client={client}
       hosts={hosts}
       group={request.group}

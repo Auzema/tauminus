@@ -15,6 +15,7 @@ use super::{
     check_inventory, check_key, check_layout, check_lookup, check_pane_tree, check_seen, check_set,
     check_setting,
 };
+use super::{DiffNoteRecord, MAX_DIFF_NOTES_PER_PROJECT, check_diff_note};
 use crate::ports::BoxFuture;
 use crate::workspaces::CURRENT_WORKSPACE;
 
@@ -36,6 +37,7 @@ struct Inner {
     mappings: BTreeMap<String, String>,
     inventory: BTreeMap<String, InventoryCacheRecord>,
     recents: BTreeMap<String, Vec<RecentRecord>>,
+    diff_notes: BTreeMap<String, BTreeMap<String, DiffNoteRecord>>,
     install_runs: BTreeMap<String, InstallRunRecord>,
     /// The order each run was first written in, which is the order open runs are read back.
     install_seq: BTreeMap<String, u64>,
@@ -836,6 +838,112 @@ impl StateStore for MemoryStateStore {
             check_lookup("key", &kind)?;
             Ok(s.recents.get(&kind).cloned().unwrap_or_default())
         })
+    }
+
+    fn list_diff_notes(
+        &self,
+        project_id: String,
+    ) -> BoxFuture<'_, Result<Vec<DiffNoteRecord>, StateError>> {
+        let result = check_lookup("project id", &project_id).map(|()| {
+            let mut notes: Vec<_> = self
+                .lock()
+                .diff_notes
+                .get(&project_id)
+                .into_iter()
+                .flat_map(BTreeMap::values)
+                .cloned()
+                .collect();
+            tauminus_domain::diff_notes::sort_notes(&mut notes);
+            notes
+        });
+        Box::pin(async move { result })
+    }
+
+    fn upsert_diff_note(
+        &self,
+        mut note: DiffNoteRecord,
+    ) -> BoxFuture<'_, Result<DiffNoteRecord, StateError>> {
+        let result = check_diff_note(&note).and_then(|()| {
+            let mut inner = self.lock();
+            let notes = inner.diff_notes.entry(note.project_id.clone()).or_default();
+            if let Some(old) = notes.get(&note.id) {
+                note.created_ms = old.created_ms;
+                note.revision = old.revision.checked_add(1).ok_or(StateError::Limit {
+                    what: "diff note revision",
+                    max: u32::MAX as usize,
+                })?;
+            } else if notes.len() >= MAX_DIFF_NOTES_PER_PROJECT {
+                return Err(StateError::Limit {
+                    what: "diff notes per project",
+                    max: MAX_DIFF_NOTES_PER_PROJECT,
+                });
+            } else {
+                note.revision = 1;
+            }
+            notes.insert(note.id.clone(), note.clone());
+            Ok(note)
+        });
+        Box::pin(async move { result })
+    }
+
+    fn delete_diff_note(
+        &self,
+        project_id: String,
+        id: String,
+    ) -> BoxFuture<'_, Result<bool, StateError>> {
+        let result = check_lookup("project id", &project_id)
+            .and_then(|()| check_lookup("diff note id", &id))
+            .map(|()| {
+                let mut inner = self.lock();
+                let Some(notes) = inner.diff_notes.get_mut(&project_id) else {
+                    return false;
+                };
+                let deleted = notes.remove(&id).is_some();
+                if notes.is_empty() {
+                    inner.diff_notes.remove(&project_id);
+                }
+                deleted
+            });
+        Box::pin(async move { result })
+    }
+
+    fn delete_diff_notes_matching(
+        &self,
+        project_id: &str,
+        versions: Vec<(String, u32)>,
+    ) -> BoxFuture<'_, Result<usize, StateError>> {
+        let result = (|| {
+            check_key("project id", project_id)?;
+            for (id, _) in &versions {
+                check_key("diff note id", id)?;
+            }
+            let mut inner = self.lock();
+            let Some(notes) = inner.diff_notes.get_mut(project_id) else {
+                return Ok(0);
+            };
+            let mut count = 0;
+            for (id, revision) in versions {
+                if notes.get(&id).is_some_and(|note| note.revision == revision) {
+                    notes.remove(&id);
+                    count += 1;
+                }
+            }
+            if notes.is_empty() {
+                inner.diff_notes.remove(project_id);
+            }
+            Ok(count)
+        })();
+        Box::pin(async move { result })
+    }
+
+    fn clear_diff_notes(&self, project_id: String) -> BoxFuture<'_, Result<usize, StateError>> {
+        let result = check_lookup("project id", &project_id).map(|()| {
+            self.lock()
+                .diff_notes
+                .remove(&project_id)
+                .map_or(0, |notes| notes.len())
+        });
+        Box::pin(async move { result })
     }
 
     fn pending_notice(&self) -> BoxFuture<'_, Result<Option<QuarantineNotice>, StateError>> {

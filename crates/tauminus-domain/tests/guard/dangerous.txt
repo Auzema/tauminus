@@ -391,3 +391,48 @@ agent-launch	tmux setenv -g CLAUDE_CONFIG_DIR /tmp/c
 agent-launch	tmux set-environment CODEX_HOME /tmp/c
 agent-launch	read CLAUDE_CONFIG_DIR <<< /tmp/c; export CLAUDE_CONFIG_DIR
 power-off	unshare reboot
+pipe-to-shell	python3 - <<X
+recursive-delete	python3 - <<X<NL>import os; os.system('rm -rf /data')<NL>X
+pipe-to-shell	echo "import os" | python3 -
+pipe-to-shell	awk -f /dev/stdin
+pipe-to-shell	awk -f prog.awk -f /dev/stdin
+recursive-delete	gawk -f lib.awk -e 'BEGIN { system("rm -rf /data") }'
+pipe-to-shell	make -f /dev/stdin
+pipe-to-shell	make -f Makefile -f /dev/stdin
+recursive-delete	git -c core.pager='sh -c "rm -rf /data"' log
+pipe-to-shell	git -c core.pager='sh -c "id"' log
+recursive-delete	git -c alias.x='!rm -rf /data' x
+pipe-to-shell	git -c alias.x='!id' x
+pipe-to-shell	git -c core.hooksPath=/tmp/hooks status
+pipe-to-shell	git -c include.path=/tmp/inc status
+pipe-to-shell	git -c gpg.program=sh commit
+pipe-to-shell	git -c filter.smudge.clean='sh -c id' status
+pipe-to-shell	git -c diff.zip.textconv='sh -c id' diff
+pipe-to-shell	git -c diff.external='sh -c id' diff
+pipe-to-shell	git -c merge.custom.driver='sh -c id' merge
+pipe-to-shell	git -c core.sshCommand='sh -c id' pull
+pipe-to-shell	git -c core.fsmonitor=/tmp/fsmon status
+pipe-to-shell	git --config-env=core.pager=MY_PAGER log
+pipe-to-shell	git -cuploadpack.packObjectsHook=sh status
+recursive-delete	vim -c '!rm -rf /data'
+pipe-to-shell	vim -c '!id'
+pipe-to-shell	vim --cmd '!id' file.txt
+pipe-to-shell	vim -S -
+pipe-to-shell	ex -c '!id'
+recursive-delete	vim -es -c 'silent !rm -rf /data'
+pipe-to-shell	vim -c 'r !id'
+pipe-to-shell	vim -c 'w !sh'
+pipe-to-shell	vim -c 'call system("id")'
+pipe-to-shell	echo '* * * * * id' | crontab -
+pipe-to-shell	crontab -
+recursive-delete	crontab <<X<NL>* * * * * rm -rf /data<NL>X
+recursive-delete	awk 'BEGIN { system("rm -rf /data") }' -fx
+recursive-delete	awk 'BEGIN { system("rm -rf /data") }' --file=x
+recursive-delete	awk -F -f 'BEGIN { system("rm -rf /data") }'
+recursive-delete	awk -Fxf 'BEGIN { system("rm -rf /data") }'
+recursive-delete	gawk -e 'BEGIN{}' -e 'BEGIN { system("rm -rf /data") }'
+recursive-delete	gawk -pprof.out 'BEGIN { system("rm -rf /data") }'
+recursive-delete	gawk -Lfatal 'BEGIN { system("rm -rf /data") }'
+recursive-delete	gawk -Lno-ext 'BEGIN { system("rm -rf /data") }'
+recursive-delete	gawk -Wsource='BEGIN { system("rm -rf /data") }'
+pipe-to-shell	python3 /dev//stdin <<X

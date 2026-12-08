@@ -385,6 +385,11 @@ The launch configuration:
   settings", and that "Hook entries merge across settings levels rather than
   replacing each other". A user or project file therefore cannot remove or
   turn off the launch's hooks.
+- The candidate sets `disableAutoMode` and `permissions.disableBypassPermissionsMode`
+  to `"disable"`, and `permissions.defaultMode` to `"default"`. Its
+  `permissions.ask` list contains `Edit`, `Write`, `NotebookEdit` and `mcp__*`.
+  The pinned CLI fixture observes an `Edit` waiting for approval. The other
+  entries are checked in the generated settings.
 - A `PreToolUse` hook with the matcher `Bash|Monitor|PowerShell`. The
   [tools reference](https://code.claude.com/docs/en/tools-reference) lists
   `Bash` and `PowerShell` as shell tools and says Monitor "uses the same
@@ -395,6 +400,8 @@ The launch configuration:
 - A `PreSkillShellCommand` hook with the matcher `Bash|PowerShell`. The hooks
   reference says `PreToolUse` "doesn't fire for injected commands", the shell
   commands a skill runs while it loads, and that this event covers them.
+  The helper expects `tool_input.command` and refuses a missing command. The
+  payload from a real skill invocation still needs vendor-fixture verification.
 - Each hook is a `command` hook in exec form: `command` is the install path
   and `args` is `["check", "--socket", <socket>, "--spool", <spool>]`. In
   exec form Claude Code "spawns it directly with `args` as the argument
@@ -405,6 +412,16 @@ The launch configuration:
 - The CLI is v2.1.332 or later, which `PreSkillShellCommand` needs;
   `onFailure` needs v2.1.295. The launch reads `claude --version` through
   `HostExec` and refuses an older CLI with the reason.
+
+Before enabling guarded starts or resumes, run both manual vendor fixtures
+with the pinned Linux CLI, Python 3 and PowerShell available. Set
+`TAUMINUS_CLAUDE_CLI` to the executable's absolute path. The fixtures use a
+loopback model. Run them again when changing the supported CLI version.
+
+```sh
+cargo test --locked -p tauminus-agents --test guarded_claude_cli -- --ignored
+cargo test --locked -p tauminus-guard --test guard vendor_shell_marker_is_held_by_the_real_guard -- --ignored --exact
+```
 
 What the documents guarantee for that configuration
 ([hooks reference](https://code.claude.com/docs/en/hooks), "Exit code
@@ -888,6 +905,14 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   finding the route, starting with the approval requests of the Codex app
   server, which ADR 0038 lists as a caller. `M6-07` also says "command hook",
   which the amended ADR 0037 rules out on a guarded host.
+  On unguarded hosts, Tauminus passes `--ask-for-approval untrusted` at
+  supervised startup. Codex removed this policy in its 0.149.0 release.
+  The official Windows 0.174.0 executable exits with code 2 on that argument,
+  before it opens a session. Tauminus reports the incompatibility when the
+  host check identifies an affected stable release through 0.174.0. Choosing
+  a replacement policy for supervised launches and testing its precedence
+  over the settings file (27-R7) remain open in #168.
+  [Upstream policy removal](https://github.com/openai/codex/pull/39630)
 - [ADR 0043](0043-host-installs.md#versions-and-sessions-that-are-running)
   says Tauminus does not push a package from this computer over SFTP. The
   helper is the one exception. It is Tauminus's own binary, built and signed

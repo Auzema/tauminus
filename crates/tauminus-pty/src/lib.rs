@@ -499,18 +499,28 @@ fn write_input(
             Poll::Pending => {}
         }
     }
-    while !bytes.is_empty() {
-        match writer.write(bytes) {
-            #[cfg(windows)]
-            Ok(0) if readiness.nonblocking() => readiness.wait(true)?,
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => readiness.wait(true)?,
-            Err(e) => return Err(e),
+    let written = (|| {
+        while !bytes.is_empty() {
+            match writer.write(bytes) {
+                #[cfg(windows)]
+                Ok(0) if readiness.nonblocking() => readiness.wait(true)?,
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => readiness.wait(true)?,
+                Err(e) => return Err(e),
+            }
+        }
+        writer.flush()
+    })();
+    if let Some(delivery) = delivery {
+        if written.is_ok() {
+            delivery.finished();
+        } else {
+            delivery.failed_tail();
         }
     }
-    writer.flush()
+    written
 }
 
 #[cfg(test)]

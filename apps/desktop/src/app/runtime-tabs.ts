@@ -59,7 +59,7 @@ export interface RuntimeBar {
 export type RuntimeBars = ReadonlyMap<string, RuntimeBar>;
 
 /** What ending a runtime session reported. */
-export type EndOutcome =
+type EndOutcome =
   | { readonly kind: "requested" }
   | { readonly kind: "alreadyGone" }
   | { readonly kind: "none" }
@@ -67,7 +67,7 @@ export type EndOutcome =
   | { readonly kind: "failed"; readonly message: string };
 
 /** What the tabs ask of the app around them. */
-export interface RuntimeTabsHost {
+interface RuntimeTabsHost {
   readonly workspace: Workspace_;
   readonly client: RuntimeClient | undefined;
   notify(message: string): void;
@@ -158,7 +158,7 @@ function clientKey(record: Record): string {
 }
 
 /** `host`, instance and id: the identity of a session. */
-export function keyText(hostId: string, key: SessionKeyView): string {
+function keyText(hostId: string, key: SessionKeyView): string {
   return `${hostId}\u0000${key.instance}\u0000${key.runtimeId}`;
 }
 
@@ -521,6 +521,12 @@ export class RuntimeTabs {
   #owns(record: Record): boolean {
     for (const known of this.#byKey.values()) if (known === record) return true;
     return false;
+  }
+
+  /** Whether `paneId` is an extra control-mode window split beside the session's primary pane. */
+  isSecondaryControlPane(paneId: PaneId): boolean {
+    const record = this.#recordOf(paneId);
+    return record !== undefined && record.control !== undefined && record.primary !== paneId;
   }
 
   /** The record a pane opened, found by pane and not by key: the key of a created session is new. */

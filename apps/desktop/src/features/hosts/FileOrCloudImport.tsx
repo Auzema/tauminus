@@ -38,7 +38,7 @@ const PROVIDERS: readonly { value: Provider; label: string; cli: string; scope: 
 ];
 
 /** The other clients' files, in the order the mode lists them. */
-export const FILE_SOURCES: readonly { kind: ImportKind; label: string }[] = [
+const FILE_SOURCES: readonly { kind: ImportKind; label: string }[] = [
   { kind: "putty", label: "PuTTY on this computer" },
   { kind: "puttyExport", label: "A PuTTY .reg export…" },
   { kind: "mobaXterm", label: "MobaXterm (.ini, .mxtsessions)…" },

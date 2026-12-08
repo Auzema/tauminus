@@ -18,7 +18,7 @@ import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
 import { FLYOUT_WIDTH, useFlyout } from "./HostFlyout.tsx";
 
-export interface AgentsFlyoutProps {
+interface AgentsFlyoutProps {
   store: AgentsStore;
   shell: Workbench;
   /** The rail button that opened it: the flyout sits beside it and gives it focus back. */

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-export type InputChunk =
+type InputChunk =
   | { kind: "text"; data: string }
   | { kind: "automatic"; write: () => Promise<boolean>; finish: (sent: boolean) => void }
   | { kind: "bytes"; data: Uint8Array }

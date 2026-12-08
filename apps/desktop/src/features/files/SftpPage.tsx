@@ -95,7 +95,19 @@ function useReplaceConfirmation() {
   return { target, request, answer };
 }
 
+function destinationOf(row: TransferView) {
+  const { host, path } = transferDestination(row);
+  const windows = /^[A-Za-z]:[\\/]|^\\\\/u.test(path);
+  const at = windows
+    ? Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"))
+    : path.lastIndexOf("/");
+  if (at < 0 || at === path.length - 1) return undefined;
+  const folder = path.slice(0, at === 0 || (windows && at === 2) ? at + 1 : at);
+  return { host, folder, name: path.slice(at + 1) };
+}
+
 export function SftpPage({
+  initialReveal,
   client,
   shell,
   target,
@@ -117,13 +129,15 @@ export function SftpPage({
   backRef?: DialogBackRef;
   initialQueueOpen?: boolean;
   footer?: HTMLDivElement | null;
+  initialReveal?: TransferView | undefined;
 }) {
   const queue = useMemo(
     () => sharedQueue(client, (retry) => shell.hostActions.unlockVaultThen(retry)),
     [client, shell],
   );
   const [sourceHost, setSourceHost] = useState("");
-  const [destinationHost, setDestinationHost] = useState(target);
+  const [requested] = useState(() => initialReveal && destinationOf(initialReveal));
+  const [destinationHost, setDestinationHost] = useState(requested?.host ?? target);
   const source = useLocation(
     client,
     shell,
@@ -140,7 +154,7 @@ export function SftpPage({
     queue,
     shell.settings?.fileSettings.destination,
   );
-  const [step, setStep] = useState<(typeof steps)[number]>("Source");
+  const [step, setStep] = useState<(typeof steps)[number]>(requested ? "Destination" : "Source");
   const {
     target: confirmTarget,
     request: askReplace,
@@ -176,18 +190,14 @@ export function SftpPage({
   }, [queue]);
   useEffect(() => (expanded ? queue.watchQueue(true) : undefined), [queue, expanded]);
   const hostNames = useMemo(() => new Map(hosts.map((host) => [host.id, host.label])), [hosts]);
-  const [reveal, setReveal] = useState<{ host: string; folder: string; name: string }>();
+  const [reveal, setReveal] = useState(requested);
   const showDestination = (row: TransferView) => {
-    const { host, path } = transferDestination(row);
-    const windows = /^[A-Za-z]:[\\/]|^\\\\/u.test(path);
-    const at = windows
-      ? Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"))
-      : path.lastIndexOf("/");
-    if (at < 0 || at === path.length - 1) return;
-    const folder = path.slice(0, at === 0 || (windows && at === 2) ? at + 1 : at);
+    const place = destinationOf(row);
+    if (!place) return;
+    const { host } = place;
     setDestinationHost(host);
     setStep("Destination");
-    setReveal({ host, folder, name: path.slice(at + 1) });
+    setReveal(place);
   };
   useEffect(() => {
     if (reveal && reveal.host === destination.host && destination.ready) {

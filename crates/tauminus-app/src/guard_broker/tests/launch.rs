@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use tauminus_domain::agent_launch::LaunchToken;
+use tauminus_domain::agent_launch::{AgentCli, LaunchToken};
 use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
 
 use super::fakes::{Channels, Helper, Peer, Policy};
@@ -115,7 +115,7 @@ async fn accept(peer: &mut Peer, agent: &str) {
 /// A launch that is admitted: the helper answers the handshake.
 async fn admitted(rig: &Rig, peer: &mut Peer) -> crate::guard_broker::Admission {
     let guard = Arc::clone(&rig.guard);
-    let task = tokio::spawn(async move { guard.admit(&host()).await });
+    let task = tokio::spawn(async move { guard.admit(&host(), AgentCli::Codex).await });
     peer.handshake(1).await;
     task.await.unwrap().expect("admitted")
 }
@@ -125,11 +125,8 @@ async fn launch(rig: &Rig, peer: &mut Peer, n: u8) {
     let admission = admitted(rig, peer).await;
     let guard = Arc::clone(&rig.guard);
     let id = agent(n);
-    let task = tokio::spawn(async move {
-        guard
-            .launched(admission, session(n), &id, "Claude Code")
-            .await
-    });
+    let task =
+        tokio::spawn(async move { guard.launched(admission, session(n), &id, "Codex").await });
     accept(peer, &agent(n)).await;
     task.await.unwrap().unwrap();
 }
@@ -149,7 +146,11 @@ async fn a_refusal_carries_the_reason_of_the_broker() {
         let rig = rig(true);
         *rig.helper.0.lock().unwrap_or_else(PoisonError::into_inner) = Err(reason.clone());
         let _peer = rig.channels.add(16);
-        let refused = rig.guard.admit(&host()).await.expect_err("refused");
+        let refused = rig
+            .guard
+            .admit(&host(), AgentCli::Codex)
+            .await
+            .expect_err("refused");
         assert_eq!(refused, reason.message(), "{reason:?}");
         // A refused launch holds nothing: no broker keeps running for it.
         assert_eq!(rig.broker.state(&host()), None, "{reason:?}");
@@ -161,12 +162,47 @@ async fn a_live_broker_without_the_hook_refuses_and_stops() {
     let rig = rig(false);
     let mut peer = rig.channels.add(16);
     let guard = Arc::clone(&rig.guard);
-    let task = tokio::spawn(async move { guard.admit(&host()).await });
+    let task = tokio::spawn(async move { guard.admit(&host(), AgentCli::Codex).await });
     peer.handshake(1).await;
     let refused = task.await.unwrap().expect_err("refused");
     assert!(refused.contains("pre-tool hook"), "{refused}");
     until(|| rig.broker.state(&host()).is_none()).await;
     until(|| peer.terminated()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_never_reaches_the_runtime_even_with_a_live_helper_and_hook() {
+    use crate::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE;
+
+    for (failure, expected) in [
+        (None, CLAUDE_GUARD_UNAVAILABLE.to_owned()),
+        (Some(Unavailable::NotInstalled), Unavailable::NotInstalled.message()),
+        (Some(Unavailable::Unchecked), "The guard on this host could not start (the helper could not be checked). Start the agent again when the host is connected.".to_owned()),
+        (Some(Unavailable::NoLink), "The guard on this host could not start (no link). Start the agent again when the host is connected.".to_owned()),
+    ] {
+        let rig = rig(true);
+        let mut peer = rig.channels.add(16);
+        let live = failure.is_none();
+        if let Some(reason) = failure {
+            *rig.helper.0.lock().unwrap() = Err(reason);
+        }
+        let calls = Arc::new(AtomicU64::new(0));
+        let starts = Arc::clone(&calls);
+        let guard = Arc::clone(&rig.guard);
+        let task = tokio::spawn(async move {
+            guard.start_guarded(&host(), None, AgentCli::ClaudeCode, || {
+                starts.fetch_add(1, Ordering::Relaxed);
+                async { Err(AgentRuntimeError::Failed("unexpected runtime start".into())) }
+            }).await
+        });
+        if live {
+            peer.handshake(1).await;
+        }
+        let error = task.await.unwrap().expect_err("Claude launch must be refused");
+        assert!(matches!(error, AgentRuntimeError::Unavailable(why) if why == expected));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(rig.broker.state(&host()), None);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -177,7 +213,10 @@ async fn a_host_without_a_link_is_refused_before_anything_starts() {
         Arc::new(Links(AtomicU64::new(0))),
         true,
     );
-    let refused = guard.admit(&host()).await.expect_err("refused");
+    let refused = guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("refused");
     assert_eq!(refused, Unavailable::NoLink.message());
     assert_eq!(rig.channels.opens.load(Ordering::SeqCst), 0);
 }
@@ -208,16 +247,13 @@ async fn the_last_session_to_end_stops_the_broker() {
 async fn launch_second(rig: &Rig, peer: &mut Peer, n: u8) {
     let admission = rig
         .guard
-        .admit(&host())
+        .admit(&host(), AgentCli::Codex)
         .await
         .expect("admitted on a live broker");
     let guard = Arc::clone(&rig.guard);
     let id = agent(n);
-    let task = tokio::spawn(async move {
-        guard
-            .launched(admission, session(n), &id, "Claude Code")
-            .await
-    });
+    let task =
+        tokio::spawn(async move { guard.launched(admission, session(n), &id, "Codex").await });
     accept(peer, &agent(n)).await;
     task.await.unwrap().unwrap();
 }
@@ -227,7 +263,11 @@ async fn a_start_in_flight_keeps_the_broker_when_an_older_session_ends() {
     let rig = rig(true);
     let mut peer = rig.channels.add(16);
     launch(&rig, &mut peer, 1).await;
-    let pending = rig.guard.admit(&host()).await.expect("admitted");
+    let pending = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect("admitted");
 
     rig.guard.session_ended(&session(1));
     let frame = peer.recv().await;
@@ -247,7 +287,7 @@ async fn a_failed_start_gives_the_broker_back() {
     let guard = Arc::clone(&rig.guard);
     let task = tokio::spawn(async move {
         guard
-            .start_guarded(&host(), None, "Claude Code", async {
+            .start_guarded(&host(), None, AgentCli::Codex, || async {
                 Err(AgentRuntimeError::Failed("tmux said no".into()))
             })
             .await
@@ -266,7 +306,7 @@ async fn start_guarded_registers_the_agent_it_started() {
     let guard = Arc::clone(&rig.guard);
     let task = tokio::spawn(async move {
         guard
-            .start_guarded(&host(), None, "Claude Code", async { Ok(started(7)) })
+            .start_guarded(&host(), None, AgentCli::Codex, || async { Ok(started(7)) })
             .await
     });
     peer.handshake(1).await;
@@ -314,12 +354,18 @@ async fn past_the_cap_a_launch_is_refused() {
     // so these waits end by their own deadline.
     for _ in 0..crate::guard_broker::launch::MAX_TRACKED {
         let guard = Arc::clone(&rig.guard);
-        held.push(tokio::spawn(async move { guard.admit(&host()).await }));
+        held.push(tokio::spawn(async move {
+            guard.admit(&host(), AgentCli::Codex).await
+        }));
     }
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
-    let refused = rig.guard.admit(&host()).await.expect_err("past the cap");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("past the cap");
     assert!(refused.contains("Too many"), "{refused}");
     drop(held);
 }
@@ -329,7 +375,7 @@ async fn a_broker_slower_than_the_wait_is_kept_and_the_next_launch_is_admitted()
     let rig = rig(true);
     let mut peer = rig.channels.add(16);
     let guard = Arc::clone(&rig.guard);
-    let task = tokio::spawn(async move { guard.admit(&host()).await });
+    let task = tokio::spawn(async move { guard.admit(&host(), AgentCli::Codex).await });
     // The helper takes longer than the wait to say hello.
     tokio::time::sleep(START_WAIT + Duration::from_millis(200)).await;
     let refused = task.await.unwrap().expect_err("still starting");
@@ -341,7 +387,7 @@ async fn a_broker_slower_than_the_wait_is_kept_and_the_next_launch_is_admitted()
     until(|| matches!(rig.broker.availability(&host()), Availability::Live(_))).await;
     let admission = rig
         .guard
-        .admit(&host())
+        .admit(&host(), AgentCli::Codex)
         .await
         .expect("the next launch is admitted on the broker that was kept");
     assert_eq!(rig.channels.opens.load(Ordering::SeqCst), 1);
@@ -356,7 +402,11 @@ async fn a_broker_slower_than_the_wait_is_kept_and_the_next_launch_is_admitted()
 async fn a_kept_broker_that_never_goes_live_is_stopped_and_not_retried() {
     let rig = rig(true);
     let mut peer = rig.channels.add(16);
-    let refused = rig.guard.admit(&host()).await.expect_err("still starting");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("still starting");
     assert_eq!(refused, Unavailable::Starting.message());
     assert!(rig.broker.state(&host()).is_some(), "kept while it starts");
     assert!(!peer.terminated());
@@ -381,7 +431,11 @@ async fn a_kept_broker_that_never_goes_live_is_stopped_and_not_retried() {
 async fn a_kept_broker_no_launch_uses_is_stopped_at_the_deadline_of_the_keep() {
     let rig = rig(true);
     let mut peer = rig.channels.add(16);
-    let refused = rig.guard.admit(&host()).await.expect_err("still starting");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("still starting");
     assert_eq!(refused, Unavailable::Starting.message());
     peer.handshake(1).await;
     until(|| matches!(rig.broker.availability(&host()), Availability::Live(_))).await;
@@ -405,7 +459,11 @@ async fn a_kept_broker_no_launch_uses_is_stopped_at_the_deadline_of_the_keep() {
 async fn a_removed_host_ends_the_keep_of_a_broker_that_starts() {
     let rig = rig(true);
     let peer = rig.channels.add(16);
-    let refused = rig.guard.admit(&host()).await.expect_err("still starting");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("still starting");
     assert_eq!(refused, Unavailable::Starting.message());
     rig.guard.host_removed(&host());
     until(|| rig.broker.state(&host()).is_none()).await;
@@ -436,7 +494,11 @@ async fn stay_live(rig: &Rig, peer: &mut Peer, seconds: u64) -> Option<u64> {
 async fn a_keep_ended_by_a_host_removal_never_ends_the_next_keep() {
     let rig = rig(true);
     let first = rig.channels.add(16);
-    let refused = rig.guard.admit(&host()).await.expect_err("still starting");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("still starting");
     assert_eq!(refused, Unavailable::Starting.message());
     // The keep is between two looks when the host goes.
     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -446,7 +508,11 @@ async fn a_keep_ended_by_a_host_removal_never_ends_the_next_keep() {
     // The host is added again and a launch keeps a new broker, which then
     // goes live. The first keep's deadline passes while it is kept.
     let mut second = rig.channels.add(16);
-    let refused = rig.guard.admit(&host()).await.expect_err("still starting");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("still starting");
     assert_eq!(refused, Unavailable::Starting.message());
     second.handshake(1).await;
     let stopped_at = stay_live(&rig, &mut second, KEEP_STARTING.as_secs() + 5).await;
@@ -465,7 +531,11 @@ async fn a_keep_of_an_older_link_stops_the_newer_broker_after_its_last_session()
     let rig = rig(true);
     // A launch on link 1 keeps a broker slower than the wait.
     let first = rig.channels.add(16);
-    let refused = rig.guard.admit(&host()).await.expect_err("still starting");
+    let refused = rig
+        .guard
+        .admit(&host(), AgentCli::Codex)
+        .await
+        .expect_err("still starting");
     assert_eq!(refused, Unavailable::Starting.message());
 
     // The link reconnects, and a launch on link 2 replaces that broker,
@@ -497,7 +567,7 @@ async fn a_sealed_call_belongs_to_the_launch_project_and_runtime_session_after_t
     let task = tokio::spawn(async move {
         let project = tauminus_domain::ProjectId::parse("example").unwrap();
         guard
-            .start_guarded(&host(), Some(&project), "Claude Code", async {
+            .start_guarded(&host(), Some(&project), AgentCli::Codex, || async {
                 Ok(started(7))
             })
             .await
@@ -549,7 +619,7 @@ async fn replay_and_a_departing_agents_outstanding_denial_keep_their_own_session
         let launch = tokio::spawn(async move {
             let project = tauminus_domain::ProjectId::parse(project).unwrap();
             guard
-                .start_guarded(&host(), Some(&project), "Claude Code", async {
+                .start_guarded(&host(), Some(&project), AgentCli::Codex, || async {
                     Ok(started(n))
                 })
                 .await

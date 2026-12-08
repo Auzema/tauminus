@@ -42,7 +42,7 @@ const noSubscribe = (): (() => void) => () => {};
 
 const HOST = "[data-rail-host]";
 
-export interface RailProps {
+interface RailProps {
   shell: Workbench;
   /** The shortcut that switches between the tree and the rail, as shown. */
   toggleChord?: string;

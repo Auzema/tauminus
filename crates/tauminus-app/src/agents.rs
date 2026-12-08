@@ -302,6 +302,8 @@ pub struct AgentRow {
     pub attached: Option<SessionId>,
     /// The result is Completed or Failed and this device has not shown it.
     pub unseen: bool,
+    /// The same result against the phone layout's seen mark.
+    pub phone_unseen: bool,
     /// Changes on the first status confirmation after a cancel request on this device.
     pub cancel_report: u32,
     /// Stored beside the record to resume it, never its identity (1-R15).
@@ -546,6 +548,12 @@ pub struct InputRefused {
     pub confirmation: Option<InputConfirmation>,
 }
 
+#[derive(Clone, Copy)]
+enum GateMode<'a> {
+    Automatic(Option<&'a InputConfirmation>),
+    UserSend,
+}
+
 /// What to start: an agent CLI on a host, for a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartRequest {
@@ -569,7 +577,7 @@ struct Record {
     folder: Option<String>,
     state: AgentState,
     attached: Option<SessionId>,
-    seen_serial: u64,
+    seen_serial: [u64; 2],
     // Bind display text to the exact observed prompt; gaps, detach and status
     // transitions invalidate it even when another question has the same kind.
     question: Option<(u64, HostTime, String)>,
@@ -873,11 +881,16 @@ impl Book {
         self.tracking.get(host).copied().unwrap_or_default()
     }
 
-    fn row(&self, key: &SessionKey, record: &Record) -> AgentRow {
-        let permission = record.agent.as_ref().and_then(|token| {
+    fn guard_permission_since(&self, key: &SessionKey, record: &Record) -> Option<HostTime> {
+        record.agent.as_ref().and_then(|token| {
             self.guard_permissions
                 .get(&(key.host.clone(), token.clone()))
-        });
+                .copied()
+        })
+    }
+
+    fn row(&self, key: &SessionKey, record: &Record) -> AgentRow {
+        let permission = self.guard_permission_since(key, record);
         AgentRow {
             key: key.clone(),
             agent: record.agent.clone(),
@@ -885,7 +898,7 @@ impl Book {
             launch_cli: record.launch_cli,
             project: record.project.clone(),
             guard_held: permission.is_some(),
-            state: permission.map_or(record.state, |since| record.state.awaiting_guard(*since)),
+            state: permission.map_or(record.state, |since| record.state.awaiting_guard(since)),
             question: record
                 .question
                 .as_ref()
@@ -896,7 +909,8 @@ impl Book {
                     .then(|| (*asked, text.clone()))
                 }),
             attached: record.attached,
-            unseen: record.state.is_unseen(record.seen_serial),
+            unseen: record.state.is_unseen(record.seen_serial[0]),
+            phone_unseen: record.state.is_unseen(record.seen_serial[1]),
             cancel_report: record.cancel_report,
             conversation: record.conversation.clone(),
             tracking: self.tracking_of(key, record),
@@ -1057,7 +1071,7 @@ impl AgentSessions {
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
-                seen_serial: 0,
+                seen_serial: [0; 2],
                 question: None,
                 report_after_cancel: false,
                 cancel_report: 0,
@@ -1096,7 +1110,7 @@ impl AgentSessions {
                             folder: found.folder,
                             state: AgentState::launched(HostTime::default()),
                             attached: None,
-                            seen_serial: 0,
+                            seen_serial: [0; 2],
                             question: None,
                             report_after_cancel: false,
                             cancel_report: 0,
@@ -1172,7 +1186,7 @@ impl AgentSessions {
                 folder: start.folder,
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
-                seen_serial: 0,
+                seen_serial: [0; 2],
                 question: None,
                 report_after_cancel: false,
                 cancel_report: 0,
@@ -1210,7 +1224,7 @@ impl AgentSessions {
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
                 attached: None,
-                seen_serial: 0,
+                seen_serial: [0; 2],
                 question: None,
                 report_after_cancel: false,
                 cancel_report: 0,
@@ -1256,7 +1270,7 @@ impl AgentSessions {
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
                 attached: None,
-                seen_serial: 0,
+                seen_serial: [0; 2],
                 question: None,
                 report_after_cancel: false,
                 cancel_report: 0,
@@ -2224,7 +2238,7 @@ impl AgentSessions {
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
-                seen_serial: 0,
+                seen_serial: [0; 2],
                 question: None,
                 report_after_cancel: false,
                 cancel_report: 0,
@@ -2333,7 +2347,15 @@ impl AgentSessions {
         id: SessionId,
         confirmed: Option<&InputConfirmation>,
     ) -> Result<(), Box<InputRefused>> {
-        self.check_locked(&mut self.book(), id, confirmed)
+        self.check_locked(&mut self.book(), id, GateMode::Automatic(confirmed))
+    }
+
+    /// Checks whether a live agent can receive an explicit user send.
+    ///
+    /// # Errors
+    /// The current refusal, without a confirmation offer.
+    pub fn gate_user_send(&self, id: SessionId) -> Result<(), Box<InputRefused>> {
+        self.check_locked(&mut self.book(), id, GateMode::UserSend)
     }
 
     /// The view's input epoch of `id` is now `epoch`: a write it decided at
@@ -2383,6 +2405,31 @@ impl AgentSessions {
         confirmed: Option<&InputConfirmation>,
         guards: Vec<InputGuard>,
     ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
+        self.write_gated(id, text, GateMode::Automatic(confirmed), guards)
+            .await
+    }
+
+    /// Sends text explicitly requested by the user, with the same handoff
+    /// and pane guards as automatic input. Success waits for every write.
+    ///
+    /// # Errors
+    /// A session error, or the current refusal without a confirmation offer.
+    pub async fn write_user_send(
+        self: &Arc<Self>,
+        id: SessionId,
+        text: String,
+        guards: Vec<InputGuard>,
+    ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
+        self.write_gated(id, text, GateMode::UserSend, guards).await
+    }
+
+    async fn write_gated(
+        self: &Arc<Self>,
+        id: SessionId,
+        text: String,
+        mode: GateMode<'_>,
+        guards: Vec<InputGuard>,
+    ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
         let refused = move |key, refusal| {
             Box::new(InputRefused {
                 skip: GateSkip { id, key, refusal },
@@ -2395,6 +2442,15 @@ impl AgentSessions {
         let nonblocking = text.contains(char::from(3));
         let admitted = Instant::now();
         let (reply, written) = tokio::sync::oneshot::channel();
+        let (complete, completed) = if matches!(mode, GateMode::UserSend) {
+            let (reply, completed) = tokio::sync::oneshot::channel();
+            let complete: crate::ports::ReportComplete = Box::new(move |sent| {
+                let _ = reply.send(sent);
+            });
+            (Some(complete), Some(completed))
+        } else {
+            (None, None)
+        };
         // Held only by the check and the report: once both are gone without
         // answering, the wait below ends.
         let answer = {
@@ -2407,7 +2463,7 @@ impl AgentSessions {
         };
         {
             let mut book = self.book();
-            if let Err(refused) = self.check_locked(&mut book, id, confirmed) {
+            if let Err(refused) = self.check_locked(&mut book, id, mode) {
                 return Ok(Err(refused));
             }
             if let Err(refusal) = self.accept_epochs(&mut book, &guards) {
@@ -2424,7 +2480,13 @@ impl AgentSessions {
                 .iter()
                 .any(|g| g.session != id && g.seen.is_some())
                 .then(|| text.as_bytes().to_vec());
-            let ticket = confirmed.and_then(|_| book.prompt_tickets.get(&id).cloned());
+            let (ticket, handoff_mode) = match mode {
+                GateMode::Automatic(confirmed) => (
+                    confirmed.and_then(|_| book.prompt_tickets.get(&id).cloned()),
+                    GateMode::Automatic(None),
+                ),
+                GateMode::UserSend => (None, GateMode::UserSend),
+            };
             let agents = Arc::downgrade(self);
             let decide = answer.clone();
             let check: crate::ports::BeginWrite =
@@ -2441,7 +2503,7 @@ impl AgentSessions {
                                 refused(Some(ticket.offer.key.clone()), Refusal::Changed)
                             })
                     } else {
-                        agents.check_locked(&mut book, id, None)
+                        agents.check_locked(&mut book, id, handoff_mode)
                     };
                     if let Err(refusal) = result {
                         decide(Err(refusal));
@@ -2486,7 +2548,7 @@ impl AgentSessions {
             });
             match self
                 .sessions
-                .admit_text(id, permit, text, nonblocking, (check, report))
+                .admit_text(id, permit, text, nonblocking, (check, report), complete)
             {
                 Ok(true) => {}
                 Ok(false) => return Ok(Err(refused(None, Refusal::Busy))),
@@ -2496,9 +2558,16 @@ impl AgentSessions {
                 Err(error) => return Err(error),
             }
         }
-        written
+        let first = written
             .await
-            .map_err(|_| crate::session::SessionError::NotFound(id))
+            .map_err(|_| crate::session::SessionError::NotFound(id))?;
+        if first.is_ok()
+            && let Some(completed) = completed
+            && !completed.await.unwrap_or(false)
+        {
+            return Ok(Err(refused(None, Refusal::PartialWrite)));
+        }
+        Ok(first)
     }
 
     /// Whether the prompt a confirmation was offered for still stands: the
@@ -2513,7 +2582,9 @@ impl AgentSessions {
             && self.sessions.meta(id).is_ok()
             && book.records.get(&ticket.offer.key).is_some_and(|record| {
                 let state = record.state;
-                agent_gate::check(&state) == Err(Refusal::NeedsInput)
+                book.guard_permission_since(&ticket.offer.key, record)
+                    .is_none()
+                    && agent_gate::check(&state) == Err(Refusal::NeedsInput)
                     && ticket.revision == state.prompt_revision()
                     && ticket.changed_at == state.changed_at()
                     && ticket.kind == state.input_kind()
@@ -2525,7 +2596,7 @@ impl AgentSessions {
         &self,
         book: &mut Book,
         id: SessionId,
-        confirmed: Option<&InputConfirmation>,
+        mode: GateMode<'_>,
     ) -> Result<(), Box<InputRefused>> {
         let hard = |refusal| {
             Box::new(InputRefused {
@@ -2541,17 +2612,22 @@ impl AgentSessions {
         if meta.software_flow {
             return Err(hard(Refusal::SoftwareFlow));
         }
+        let confirmed = match mode {
+            GateMode::Automatic(confirmed) => confirmed,
+            GateMode::UserSend => None,
+        };
         let key = book.current_stream_key(id);
         let Some(key) = key else {
             return if confirmed.is_some() {
                 Err(hard(Refusal::Changed))
-            } else if meta.agent || meta.tmux_client {
+            } else if matches!(mode, GateMode::UserSend) || meta.agent || meta.tmux_client {
                 Err(hard(Refusal::Unknown))
             } else {
                 Ok(())
             };
         };
-        let state = book.records[&key].state;
+        let record = &book.records[&key];
+        let state = record.state;
         let refused = |refusal, confirmation| {
             Box::new(InputRefused {
                 skip: GateSkip {
@@ -2562,6 +2638,20 @@ impl AgentSessions {
                 confirmation,
             })
         };
+        // A broker permission is resolved through the guard UI. It cannot
+        // use a terminal prompt confirmation, even if one was already offered.
+        if book.guard_permission_since(&key, record).is_some() {
+            book.prompt_tickets.remove(&id);
+            let reason = if confirmed.is_some() {
+                Refusal::Changed
+            } else {
+                Refusal::NeedsInput
+            };
+            return Err(refused(reason, None));
+        }
+        if matches!(mode, GateMode::UserSend) {
+            return agent_gate::check_user_send(&state).map_err(|reason| refused(reason, None));
+        }
         let reason = agent_gate::check(&state).err();
         let prompt_source = state.source().filter(|_| {
             !meta.tmux_client && !state.is_stale() && reason == Some(Refusal::NeedsInput)
@@ -2724,7 +2814,7 @@ impl AgentSessions {
         };
         if !self
             .sessions
-            .admit_text(id, permit, byte.to_string(), true, (check, report))
+            .admit_text(id, permit, byte.to_string(), true, (check, report), None)
             .map_err(failed)?
         {
             return Err(busy().into());
@@ -2740,9 +2830,33 @@ impl AgentSessions {
     /// # Errors
     /// [`AgentError::NotFound`].
     pub fn seen(&self, key: &SessionKey) -> Result<(), AgentError> {
+        self.seen_on(key, crate::state::DeviceClass::Desktop, None)
+            .map(|_| ())
+    }
+
+    /// Marks only the observed result on the device class that displayed it.
+    ///
+    /// # Errors
+    /// [`AgentError::NotFound`].
+    pub fn seen_on(
+        &self,
+        key: &SessionKey,
+        device: crate::state::DeviceClass,
+        observed: Option<u64>,
+    ) -> Result<bool, AgentError> {
+        let mut matched = false;
         self.update(key, |record| {
-            record.seen_serial = record.state.result_serial();
-        })
+            let serial = record.state.result_serial();
+            if observed.is_none_or(|seen| seen == serial) {
+                let index = match device {
+                    crate::state::DeviceClass::Desktop => 0,
+                    crate::state::DeviceClass::Phone => 1,
+                };
+                record.seen_serial[index] = serial;
+                matched = true;
+            }
+        })?;
+        Ok(matched)
     }
 
     /// The record some launch pane of `launches` belongs to, on `key`'s host and

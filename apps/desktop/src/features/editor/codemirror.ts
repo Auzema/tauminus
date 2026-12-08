@@ -115,7 +115,7 @@ const tab: Command = (view) => {
   return true;
 };
 
-export interface DocumentSetup {
+interface DocumentSetup {
   readonly text: string;
   /** The content's accessible name. */
   readonly label: string;

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -72,6 +72,33 @@ function heldLayout() {
 }
 
 describe("Workbench sidebar", () => {
+  it("retries a failed phone tree read on the next visit", async () => {
+    const layout = fakeLayout();
+    await layout.saveOpenBranches({ hostsOpen: false, projectsOpen: false, flipped: [] }, "phone");
+    const reads = vi.spyOn(layout, "openBranches").mockRejectedValueOnce(new Error("unavailable"));
+    const app = shell(layout);
+    app.windowLayout.selectDeviceLayout("phone");
+    await app.windowLayout.loadDeviceTree();
+    expect(app.tree.isOpen(hostKey(null))).toBe(true);
+    app.windowLayout.selectDeviceLayout("desktop");
+    await app.windowLayout.loadDeviceTree();
+    app.windowLayout.selectDeviceLayout("phone");
+    await app.windowLayout.loadDeviceTree();
+    expect(app.tree.isOpen(hostKey(null))).toBe(false);
+    expect(reads.mock.calls).toEqual([["phone"], ["desktop"], ["phone"]]);
+  });
+
+  it("keeps desktop panel settings when resetting the phone layout", async () => {
+    const layout = fakeLayout();
+    await layout.saveSidebar({ form: "rail", width: 350 });
+    await layout.saveInspector({ width: 400 });
+    const app = shell(layout);
+    app.windowLayout.selectDeviceLayout("phone");
+    await app.windowLayout.resetLayout();
+    expect(await layout.sidebar()).toEqual({ form: "rail", width: 350 });
+    expect(await layout.inspector()).toEqual({ width: 400 });
+  });
+
   it("loads this device's sidebar from state.db, clamped", async () => {
     const layout = fakeLayout();
     await layout.saveSidebar({ form: "rail", width: 300 });
@@ -455,8 +482,8 @@ it("isolates both tabs' split sizes by device class through a pending save and r
   ]);
   expect(splitSizes(app.workspace.tab(a.id)!.root)).toEqual([[65, 35]]);
   await app.workspace.drainPaneRatios();
-  storage.removeItem("tauminus.e2e.paneRatios.desktop");
-  storage.removeItem("tauminus.e2e.paneRatios.phone");
+  storage.removeItem("e2e.tauminus.paneRatios.desktop");
+  storage.removeItem("e2e.tauminus.paneRatios.phone");
 });
 
 it("merges pending resizes after a failed ratio read and suppresses a superseded reset", async () => {

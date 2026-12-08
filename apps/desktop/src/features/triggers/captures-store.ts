@@ -58,7 +58,7 @@ export class CapturesStore {
 /** The least time between two sends of one rule in one pane, in ms. */
 export const SEND_EVERY_MS = 2000;
 /** Sends of one rule in one pane in a minute, at most. */
-export const SENDS_PER_MINUTE = 5;
+const SENDS_PER_MINUTE = 5;
 
 /**
  * Keeps send rules from typing in a loop: a rule whose text its own output

@@ -131,10 +131,10 @@ export type Row =
     });
 
 /** A row's height on a coarse pointer, where its buttons are 40 px targets. */
-export const COARSE_ROW = 44;
+const COARSE_ROW = 44;
 
 /** Row heights in pixels by level: host 32, project 30, tab 28. */
-export const ROW_HEIGHT = { 1: 32, 2: 30, 3: 28 } as const;
+const ROW_HEIGHT = { 1: 32, 2: 30, 3: 28 } as const;
 
 /**
  * A row's height in pixels, for the virtual list: by its level, and 44 for
@@ -219,7 +219,7 @@ export function unlistedHosts(saved: ReadonlySet<string>, tabs: readonly TabRef[
   return [...seen];
 }
 
-export interface TreeOptions {
+interface TreeOptions {
   /** Tabs that hold a tmux pane. */
   readonly sessionTabs?: ReadonlySet<string>;
   /**
@@ -446,7 +446,7 @@ export function treeRows(
 }
 
 /** What a key press on a row asks for. */
-export type KeyAction =
+type KeyAction =
   | { readonly kind: "focus"; readonly index: number }
   | { readonly kind: "toggle"; readonly index: number }
   | { readonly kind: "activate"; readonly index: number }

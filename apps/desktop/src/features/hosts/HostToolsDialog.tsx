@@ -179,6 +179,7 @@ function ReconnectHost({
 const sections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"] as const;
 type Section = (typeof sections)[number];
 export function HostToolsDialog({
+  backToMore,
   shell,
   initialHost,
   initialSection,
@@ -203,6 +204,7 @@ export function HostToolsDialog({
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
   onClose: () => void;
+  backToMore?: boolean;
 }) {
   const { view, status, error, pendingDeletes } = useSyncExternalStore(
     shell.hosts.subscribe,
@@ -407,6 +409,7 @@ export function HostToolsDialog({
       size="lg"
       title={compact && level === "page" ? section : "Host tools"}
       label="Host tools"
+      backLabel={backToMore && !editing && level !== "page" ? "Back to More" : "Back"}
       className="tm-host-tools"
       dirty={dirty && !savingTunnel && !snippetSaving}
       dismissBlocked={

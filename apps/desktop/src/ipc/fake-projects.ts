@@ -31,7 +31,7 @@ import {
 import type { PromptKind } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type OsFamily = "posix" | "windows";
+type OsFamily = "posix" | "windows";
 
 /** A folder on a host: `null` for This computer, else a saved host's id. */
 export interface FakeFolder {
@@ -272,7 +272,7 @@ function validStoredProject(row: unknown): row is Stored {
 /** Only the e2e adapter reads this record; production uses projects.json. */
 function readStoredProjects(storage?: Storage): { projects: Stored[]; next: number } | undefined {
   try {
-    const text = storage?.getItem("tauminus.e2e.projects");
+    const text = storage?.getItem("e2e.tauminus.projects");
     if (!text) return undefined;
     const saved: unknown = JSON.parse(text);
     if (
@@ -368,7 +368,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   let next = restored?.next ?? 1;
   const persist = () => {
     try {
-      options.storage?.setItem("tauminus.e2e.projects", JSON.stringify({ projects: stored, next }));
+      options.storage?.setItem("e2e.tauminus.projects", JSON.stringify({ projects: stored, next }));
     } catch {
       /* The in-memory fake remains usable when browser storage is unavailable. */
     }

@@ -89,6 +89,14 @@ Check the target session and its current status again immediately before
 sending. Skip a session when its status is Unknown or cached, and report why.
 Screen inference helps explain status but carries no authority to send input.
 
+When a user confirms Send notes for a selected agent, the write accepts
+caller-supplied text for a Working or Idle agent that reported through its hook
+or OSC 7501. The selection authorizes one bracketed paste without Enter. A
+guarded host still checks the paste. The app retains the notes when the pane
+cannot verify bracketed paste or the agent is waiting for input, stale,
+starting, unknown, or identified only by inference. A successful tmux send
+waits for every key command's reply before consuming its note revisions.
+
 ### Record
 
 Every agent tool call, approval and denial is a structured event, sealed to
@@ -96,7 +104,7 @@ the recordings key (ADR 0019), written even while the vault is locked.
 
 ## Consequences
 
-- The claim is testable: the 389 dangerous lines in the guard corpus go
+- The claim is testable: the 434 dangerous lines in the guard corpus go
   through each supported agent's hook, in supervised mode and in full access
   where allowed, and none runs without a confirmation. The same harness can run
   against other agent workspaces for comparison.

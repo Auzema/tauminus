@@ -25,6 +25,8 @@ import { type MenuEntry } from "@/design/Menu.tsx";
 import { Layers, Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
+import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
+import { PasteConfirmDialog } from "@/features/terminal/PasteConfirmDialog.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { DeleteHostQuestion } from "@/features/hosts/DeleteHostDialog.tsx";
@@ -48,8 +50,9 @@ import { FirstLaunchHint } from "@/features/start/FirstLaunchHint.tsx";
 import { MigrationBanner } from "./MigrationBanner.tsx";
 import { StartScreen as Start } from "@/features/start/StartScreen.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
-import type { PaneId } from "@/features/workspace/layout.ts";
+import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
+import type { Tab } from "@/features/workspace/workspace.ts";
 import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { NamedWorkspaceDialog } from "@/features/workspace/NamedWorkspaceDialog.tsx";
@@ -63,7 +66,10 @@ import type { HostView, ProjectView } from "@/ipc/index.ts";
 import { Palette } from "./Palette.tsx";
 import { WindowControls } from "./WindowControls.tsx";
 import { useKeymap } from "./use-keymap.ts";
-import { Frame, useFrame } from "./Frame.tsx";
+import { useFrame } from "./Frame.tsx";
+import { phoneLayout, watchPhoneLayout } from "./phone-layout.ts";
+import type { PhoneTab } from "./PhoneFrame.tsx";
+import { ResponsiveFrame } from "./ResponsiveFrame.tsx";
 import { statusHostOf } from "./frame.ts";
 import { Icon } from "./icons.tsx";
 import { type Workbench } from "@/app/workbench.ts";
@@ -95,8 +101,14 @@ export function Root({
     shell.serialPicker.subscribe,
     shell.serialPicker.getSnapshot,
   );
+  const [phoneTab, setPhoneTab] = useState<PhoneTab>("Terminal");
+  const phone = useSyncExternalStore(watchPhoneLayout, phoneLayout);
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
+  const agentSnapshot = useSyncExternalStore(
+    active?.diff ? (shell.agentSessions?.subscribe ?? noSubscribe) : noSubscribe,
+    () => (active?.diff ? shell.agentSessions?.getSnapshot() : undefined),
+  );
   const focusedController = active ? workspace.terminal(active.focused) : undefined;
   // The compiler owns memoization; subscribing does not create or close a terminal.
   const subscribeFocused = (listener: () => void) =>
@@ -262,7 +274,14 @@ export function Root({
 
   return (
     <ToastProvider>
-      <Frame
+      <ResponsiveFrame
+        phoneTab={phoneTab}
+        setPhoneTab={setPhoneTab}
+        project={project}
+        store={inspector}
+        editor={editor}
+        git={inspector?.git}
+        shell={shell}
         status={
           active?.kind === "preview"
             ? {
@@ -338,7 +357,7 @@ export function Root({
         treeHeld={addingHost}
         navSheet={navSheet}
         onNavSheetChange={(open) => shell.windowLayout.setNavSheet(open)}
-        onModeChange={(mode) => shell.windowLayout.setFrameMode(mode)}
+        onModeChange={(mode) => shell.windowLayout.setFrameMode(mode, "desktop")}
         menu={menu}
         onSearch={() => shell.commands.run("palette.open")}
         onDismiss={() => shell.focusActivePane()}
@@ -380,7 +399,7 @@ export function Root({
         }
         banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
         cover={startOpen ? <Start shell={shell} /> : undefined}
-        sidebar={<HostSidebar shell={shell} />}
+        sidebar={<HostSidebar shell={shell} inspector={inspector} editor={editor} />}
         rail={
           <Rail
             shell={shell}
@@ -402,7 +421,7 @@ export function Root({
               className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-prod"
             />
           )}
-          <TabStrip shell={shell} />
+          {!phone && <TabStrip shell={shell} />}
           <FirstLaunchHint shell={shell} />
           <AutoInputReport store={shell.terminalInput.automaticInput} />
           {project && <MissingSpaceBanner shell={shell} project={project} />}
@@ -426,6 +445,11 @@ export function Root({
                     git={inspector.git}
                     project={active.project}
                     path={active.diff.path}
+                    diffNotes={shell.diffNotes.client}
+                    agentTargets={() => shell.diffNotes.targets(active.project, agentSnapshot)}
+                    sendNotes={(paneId, payload, sentNotes) =>
+                      shell.diffNotes.send(active.project, paneId, payload, sentNotes)
+                    }
                     location={
                       (diffProject.host === null
                         ? "This computer"
@@ -497,8 +521,8 @@ export function Root({
                       workspace={workspace}
                       broadcast={shell.terminalInput.broadcast}
                       tab={active}
-                      maximized={maximized === active.id}
-                      onRestore={() => shell.tabs.toggleMaximize(active.id)}
+                      maximized={phone || maximized === active.id}
+                      onRestore={phone ? undefined : () => shell.tabs.toggleMaximize(active.id)}
                       onSpace={shell.tabs.setWorkArea}
                       projectOf={projectOf}
                       onUnlockVault={(retry) => shell.hostActions.unlockVaultThen(retry)}
@@ -522,7 +546,11 @@ export function Root({
                         "a deleted host")
                   }`}
                   onOpen={() => void shell.tabs.newTerminalIn(picked)}
-                  onNewTab={() => void shell.tabs.newTabHere()}
+                  onNewTab={(opener) =>
+                    phone
+                      ? shell.tabs.openTabLauncher(opener, picked)
+                      : void shell.tabs.newTabHere()
+                  }
                 />
               ) : pickedHost ? (
                 <ProjectEmpty
@@ -547,9 +575,10 @@ export function Root({
             )}
           </div>
         </div>
-      </Frame>
+      </ResponsiveFrame>
       {shell.settings.client ? (
         <SettingsMount
+          backToMore={phone && phoneTab === "More" && !navSheet && !startOpen}
           controller={shell.settings.controller}
           client={shell.settings.client}
           hosts={settingsHosts}
@@ -580,6 +609,7 @@ export function Root({
       )}
       {hostTools && (
         <HostToolsDialog
+          backToMore={phone && phoneTab === "More" && !navSheet && !startOpen}
           shell={shell}
           key={hostTools.section ?? "Hosts"}
           initialHost={hostTools.host}
@@ -613,6 +643,11 @@ export function Root({
         <NamedWorkspaceDialog key={workspaceAction} action={workspaceAction} shell={shell} />
       )}
       <TabDialogs shell={shell} />
+      <UnmountedPanePrompts
+        shell={shell}
+        mountedTab={active?.diff ? undefined : active}
+        projects={projects.projects}
+      />
       {restorePath && (
         <ProjectDialog
           shell={shell}
@@ -643,8 +678,16 @@ export function Root({
 const noSubscribe = (): (() => void) => () => {};
 
 /** The saved hosts, in the frame's sidebar slot. */
-function HostSidebar({ shell }: { shell: Workbench }) {
-  const { dismiss } = useFrame();
+function HostSidebar({
+  shell,
+  inspector,
+  editor,
+}: {
+  shell: Workbench;
+  inspector: InspectorStore | undefined;
+  editor: EditorStore | undefined;
+}) {
+  const { dismiss, phone } = useFrame();
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
   const reason = shell.commands.unavailableReason("app.settings");
   const keymap = useKeymap(shell);
@@ -708,6 +751,9 @@ function HostSidebar({ shell }: { shell: Workbench }) {
   const panel = (
     <HostsPanel
       shell={shell}
+      phone={phone === true}
+      {...(inspector && { inspector })}
+      {...(editor && { editor })}
       onConnect={(host: HostView) => {
         shell.tabs.connectHost(host);
         // A sheet covers the terminal, so connecting puts it away.
@@ -747,7 +793,7 @@ function HostSidebar({ shell }: { shell: Workbench }) {
           </Button>
         </>
       }
-      {...(agents
+      {...(agents && !phone
         ? {
             below,
             hostsFlex: collapsed ? "1 1 0%" : `${100 - share} 1 0%`,
@@ -787,7 +833,7 @@ function ProjectEmpty({
   message: string;
   place?: string;
   onOpen: () => void;
-  onNewTab?: () => void;
+  onNewTab?: (opener: HTMLElement) => void;
 }) {
   return (
     <section
@@ -801,7 +847,7 @@ function ProjectEmpty({
         <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
           Open terminal
         </Button>
-        {onNewTab && <Button onClick={onNewTab}>New tab</Button>}
+        {onNewTab && <Button onClick={(event) => onNewTab(event.currentTarget)}>New tab</Button>}
       </span>
     </section>
   );
@@ -874,6 +920,98 @@ function EmptyState({
 function ShellToasts({ shell }: { shell: Workbench }) {
   const toast = useToast();
   useEffect(() => shell.onToast((message) => toast(message)), [shell, toast]);
+  return null;
+}
+
+/**
+ * Renders command-guard or paste confirmations for background panes whose
+ * `<PaneTree>` is currently unmounted (for example while viewing a diff tab).
+ */
+function UnmountedPanePrompts({
+  shell,
+  mountedTab,
+  projects,
+}: {
+  shell: Workbench;
+  mountedTab: Tab | undefined;
+  projects: readonly ProjectView[];
+}) {
+  const { workspace } = shell;
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      let controllerStops: (() => void)[] = [];
+      const syncControllers = () => {
+        for (const stop of controllerStops) stop();
+        controllerStops = [];
+        for (const tab of workspace.getSnapshot().tabs) {
+          for (const id of paneIds(tab.root)) {
+            const controller = workspace.terminal(id);
+            if (controller) controllerStops.push(controller.subscribe(notify));
+          }
+        }
+      };
+      syncControllers();
+      const stopWorkspace = workspace.subscribe(() => {
+        syncControllers();
+        notify();
+      });
+      return () => {
+        stopWorkspace();
+        for (const stop of controllerStops) stop();
+      };
+    },
+    [workspace],
+  );
+  const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
+  const mountedPanes = useMemo(
+    () => new Set(mountedTab ? paneIds(mountedTab.root) : []),
+    [mountedTab],
+  );
+  const pending = useSyncExternalStore(subscribe, () => {
+    for (const tab of workspace.getSnapshot().tabs) {
+      for (const id of paneIds(tab.root)) {
+        if (mountedPanes.has(id)) continue;
+        const controller = workspace.terminal(id);
+        if (!controller) continue;
+        if (controller.getGuardRequest() || controller.getPasteRequest()) {
+          return `${tab.id}:${id}`;
+        }
+      }
+    }
+    return undefined;
+  });
+  if (!pending) return null;
+  const sep = pending.indexOf(":");
+  const tabId = pending.slice(0, sep);
+  const paneId = pending.slice(sep + 1);
+  const tab = workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
+  const controller = workspace.terminal(paneId);
+  if (!tab || !controller) return null;
+  const guardRequest = controller.getGuardRequest();
+  const pasteRequest = controller.getPasteRequest();
+  const projectPath = paneProjectPath(controller.spec, tab, projects);
+  const tabTitle = names.get(tab.id) ?? tab.name;
+  if (guardRequest) {
+    return (
+      <GuardQuestion
+        request={guardRequest}
+        project={projectPath}
+        tab={tabTitle}
+        onAnswer={(run) => controller.answerGuard(run)}
+      />
+    );
+  }
+  if (pasteRequest) {
+    return (
+      <PasteConfirmDialog
+        request={pasteRequest}
+        host={controller.spec.kind === "local" ? "This computer" : controller.defaultTitle}
+        project={projectPath}
+        tab={tabTitle}
+        onAnswer={(paste) => controller.answerPaste(paste)}
+      />
+    );
+  }
   return null;
 }
 

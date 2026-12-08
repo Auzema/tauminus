@@ -18,7 +18,7 @@ import type {
 import { SessionCommandError } from "./sessions.ts";
 
 /** Previews open at once. */
-export const MAX_PREVIEWS = 8;
+const MAX_PREVIEWS = 8;
 /** Longest path the view is asked to load, in bytes. */
 export const MAX_PATH = 2048;
 
@@ -36,7 +36,7 @@ export interface FakeRule {
   destination: string;
 }
 
-export interface FakePreviewView {
+interface FakePreviewView {
   id: string;
   rule: string;
   project: string;
@@ -50,7 +50,7 @@ export interface FakePreviewView {
 }
 
 /** The fake, with what a test needs to see and to cause. */
-export interface FakePreview extends PreviewClient {
+interface FakePreview extends PreviewClient {
   views(): readonly FakePreviewView[];
   /** Makes the view report a failed load of `failure`'s class. */
   fail(id: string, failure: PreviewFailureClass, message?: string): void;

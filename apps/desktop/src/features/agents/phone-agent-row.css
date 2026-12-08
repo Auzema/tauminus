@@ -1,0 +1,98 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.tm-phone-agent-group {
+  margin: 0 12px 12px;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+  border-radius: var(--tm-phone-radius-sm);
+  background: var(--tm-phone-surface);
+}
+.tm-phone-agent-row {
+  position: relative;
+  overflow: hidden;
+}
+.tm-phone-agent-row + .tm-phone-agent-row {
+  border-top: 1px solid var(--tm-phone-hairline);
+}
+.tm-agent-row-front {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 12px 4px;
+  background: var(--tm-phone-surface);
+}
+.tm-agent-row-touch {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  touch-action: pan-y;
+  user-select: none;
+}
+.tm-agent-row-touch > button {
+  min-height: 48px;
+  width: 100%;
+}
+.tm-agent-row-front > button,
+.tm-agent-action-sheet button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.tm-agent-row-touch [data-tip] > span[aria-hidden="true"] {
+  display: inline;
+}
+.tm-agent-swipe-read,
+.tm-agent-swipe-cancel {
+  position: absolute;
+  inset-block: 0;
+  display: grid;
+  place-content: center;
+  width: 84px;
+  text-align: center;
+  font-weight: 600;
+}
+.tm-agent-swipe-read {
+  left: 0;
+  background: var(--tm-select);
+}
+.tm-agent-swipe-cancel {
+  right: 0;
+  color: var(--tm-red);
+  background: var(--tm-phone-pressed);
+}
+.tm-sheet.tm-agent-action-sheet {
+  inset: auto env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  width: auto;
+  max-height: 85dvh;
+  border: 0;
+  border-radius: 16px 16px 0 0;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  animation: none;
+}
+.tm-agent-action-sheet h2 {
+  padding-right: 48px;
+  margin: 4px 0 16px;
+  overflow-wrap: anywhere;
+}
+.tm-agent-action-sheet > button:not(.tm-sheet-close) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+}
+.tm-agent-action-sheet small {
+  display: block;
+  color: var(--tm-muted);
+}
+.tm-agent-action-sheet > hr {
+  border: 0;
+  border-top: 1px solid var(--tm-phone-hairline);
+}
+.tm-agent-action-sheet > button[data-danger] {
+  color: var(--tm-red);
+}

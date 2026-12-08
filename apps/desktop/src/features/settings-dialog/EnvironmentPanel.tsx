@@ -50,7 +50,7 @@ const offersTmux = (probe: InventoryView["probes"][number]): boolean =>
  * shown: anything else (control characters, bidi marks, a long string) reads
  * as "the chosen shell".
  */
-export function shellName(name: string | undefined): string {
+function shellName(name: string | undefined): string {
   return name !== undefined && /^[A-Za-z0-9._+-]{1,32}$/u.test(name) ? name : "the chosen shell";
 }
 

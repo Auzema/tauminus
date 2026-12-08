@@ -3,6 +3,48 @@
 Measurements that back performance claims. Each entry records the build, the
 machine, and the exact command, so it can be repeated.
 
+## Large-list budgets
+
+The List performance job runs one Chromium worker against a production build of the desktop
+shell with the in-memory E2E adapters. Each case gets a fresh browser context.
+
+| Interaction | Fixture and measurement | Budget |
+| --- | --- | --- |
+| Host search | 10,000 hosts and 2,000 projects, p95 of 24 searches from input to layout of the matching row | < 60 ms |
+| Host tree scroll | The same tree, 180 animation-frame intervals while scrolling, dropped share at 60 Hz | < 5% |
+| Palette keystroke | Exactly 2,000 commands, p95 of 24 one-character edits alternating broad and narrow matches, through layout of the active option | < 16 ms |
+| Agents regroup | 500 sessions, p95 from delivery of each of 50 status changes scheduled 20 ms apart to the updated group in the DOM | < 16 ms |
+| File tree open | 5,000 entries, from delivery of the directory listing to layout of the first file | < 100 ms |
+| Changes open | 5,000 modified files, from delivery of Git status to layout of the first change | < 100 ms |
+
+The Changes panel uses the file tree's open budget. The checks also exercise the last host,
+file and change, wrap keyboard selection in the palette, and check session identity and order
+during the burst. The Playwright log prints each measured value.
+
+The commands run from `apps/desktop` with the pinned dependencies and Playwright Chromium installed.
+
+```sh
+export TAUMINUS_LIST_BENCH=1
+pnpm exec vite build --mode e2e --config e2e/list-bench.config.ts
+pnpm exec playwright test --workers=1
+```
+
+### Hosted Chromium measurements
+
+Three consecutive GitHub-hosted Ubuntu 24.04 jobs ran all five Playwright cases on 8 December
+2026. Each job used one Chromium worker and zero retries. The source was `c2c7ba78`; the
+verification commit `03ff53b6` changed the workflow’s push branch filter to run the same job
+on three separate branches of the fork.
+
+| Run | Host search p95 (ms) | Tree scroll dropped (%) | Palette p95 (ms) | Agents regroup p95 (ms) | Files open (ms) | Changes open (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [1](https://github.com/hofang42/tauminus/actions/runs/48031577056) | 8.80 | 0.00 | 5.90 | 4.60 | 26.00 | 9.90 |
+| [2](https://github.com/hofang42/tauminus/actions/runs/48032074897) | 11.00 | 0.00 | 7.30 | 5.50 | 28.90 | 12.50 |
+| [3](https://github.com/hofang42/tauminus/actions/runs/48032387472) | 12.00 | 0.00 | 6.80 | 5.70 | 28.40 | 12.40 |
+
+The tree dropped no frames in these samples. The slowest palette p95 was 7.30 ms against
+the 16 ms limit. These runs support keeping the existing budgets and zero retries.
+
 ## Editor and diff budgets
 
 The native Bench workflow opens 50,000 generated lines through the editor store,

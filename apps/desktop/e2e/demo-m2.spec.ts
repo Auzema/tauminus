@@ -66,7 +66,7 @@ function logical(saved: WorkspaceSpec | null) {
 
 async function savedWorkspace(page: Page): Promise<WorkspaceSpec | null> {
   const value: unknown = await page.evaluate(() => {
-    const raw = sessionStorage.getItem("tauminus.e2e.workspace");
+    const raw = sessionStorage.getItem("e2e.tauminus.workspace");
     return raw ? JSON.parse(raw) : null;
   });
   if (value === null) return null;

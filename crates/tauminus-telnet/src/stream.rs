@@ -318,6 +318,7 @@ async fn write_wire<W: AsyncWrite + Unpin>(
         if let Some(delivery) = delivery.as_ref().filter(|d| d.is_conditional()) {
             if rest.is_empty() {
                 delivery.begin();
+                delivery.finished();
                 continue;
             }
             // The decision is made when the socket takes the first bytes,
@@ -337,7 +338,13 @@ async fn write_wire<W: AsyncWrite + Unpin>(
             }
         }
         if writer.write_all(rest).await.is_err() {
+            if let Some(delivery) = &delivery {
+                delivery.failed_tail();
+            }
             return;
+        }
+        if let Some(delivery) = &delivery {
+            delivery.finished();
         }
     }
     let _ = writer.shutdown().await;

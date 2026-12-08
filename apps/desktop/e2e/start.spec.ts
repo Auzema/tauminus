@@ -98,7 +98,7 @@ test("with New local terminal chosen, launch opens one shell and Restore session
   await settings(page).dialog.getByRole("button", { name: "Apply" }).click();
   // The choice is stored before the restart.
   await expect
-    .poll(() => page.evaluate(() => window.localStorage.getItem("tauminus.e2e.settings")))
+    .poll(() => page.evaluate(() => window.localStorage.getItem("e2e.tauminus.settings")))
     .toContain('"workspace.onLaunch":"terminal"');
 
   await page.reload();
@@ -133,7 +133,7 @@ test("the first-launch hint offers three ways on, and a dismissal survives a res
   await expect(hint).toHaveCount(0);
   await expect(frame(page).terminalInput.first()).toBeFocused();
   await expect
-    .poll(() => page.evaluate(() => window.localStorage.getItem("tauminus.e2e.settings")))
+    .poll(() => page.evaluate(() => window.localStorage.getItem("e2e.tauminus.settings")))
     .toContain('"start.hintShown":true');
 
   // A restart with nothing saved is still a first launch; the hint stays closed.
@@ -164,7 +164,7 @@ test("the hint shows once, even when it was never dismissed and nothing was save
   const hint = page.getByRole("region", { name: "Getting started" });
   await expect(hint).toBeVisible();
   await expect
-    .poll(() => page.evaluate(() => window.localStorage.getItem("tauminus.e2e.settings")))
+    .poll(() => page.evaluate(() => window.localStorage.getItem("e2e.tauminus.settings")))
     .toContain('"start.hintShown":true');
   // Nothing saved, as after closing every tab: the launch looks like a first one.
   await page.evaluate(() => window.sessionStorage.clear());

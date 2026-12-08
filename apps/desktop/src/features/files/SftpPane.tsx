@@ -20,7 +20,7 @@ type FileEdit = {
   text: string;
 };
 const labels = { name: "Name", size: "Size", modified: "Modified", mode: "Permissions" };
-export function sortEntries(entries: readonly EntryView[], key: Column, asc: boolean) {
+function sortEntries(entries: readonly EntryView[], key: Column, asc: boolean) {
   return entries.toSorted(
     (a, b) =>
       Number(b.kind === "dir") - Number(a.kind === "dir") ||

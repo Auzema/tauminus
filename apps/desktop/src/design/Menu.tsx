@@ -32,7 +32,7 @@ export interface MenuItem {
   hint?: string;
 }
 /** A group's title. The items after it, up to the next title or separator, are the group. */
-export interface MenuHeading {
+interface MenuHeading {
   heading: string;
 }
 export type MenuEntry = MenuItem | MenuHeading | "sep";

@@ -116,7 +116,7 @@ function subscribeCoarse(listener: () => void): () => void {
 const coarseNow = () => window.matchMedia?.(COARSE_QUERY).matches ?? false;
 
 /** A tab's title as its terminal keeps it. */
-export interface TitleSource {
+interface TitleSource {
   subscribe: (listener: () => void) => () => void;
   readonly title: string;
   readonly defaultTitle: string;
@@ -1064,7 +1064,7 @@ export function OsMark({ host, localOs }: { host: HostNode; localOs: LocalOs }) 
 }
 
 /** A host's tooltip: a saved host names where it connects. */
-export function hostTip(host: HostNode): string {
+function hostTip(host: HostNode): string {
   const saved = host.saved;
   if (!saved) return host.label;
   // The user a connect would sign in as, with the group's applied.

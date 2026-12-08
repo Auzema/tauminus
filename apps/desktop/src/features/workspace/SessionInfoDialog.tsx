@@ -83,7 +83,7 @@ function readRuntime(
   return undefined;
 }
 
-export interface SessionInfoDialogProps {
+interface SessionInfoDialogProps {
   shell: Workbench;
   tab: Tab;
   /** Optional runtime snapshot override for standalone testing. */

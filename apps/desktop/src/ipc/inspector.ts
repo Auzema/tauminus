@@ -43,7 +43,7 @@ export type InspectorExpected =
   | { readonly kind: "missing" };
 
 /** How a save encodes text, as the file was read, and what the backend checks first. */
-export interface InspectorWriteOptions {
+interface InspectorWriteOptions {
   readonly encoding: string | null;
   readonly bom: boolean;
   readonly lineEnding: LineEndingSpec | null;

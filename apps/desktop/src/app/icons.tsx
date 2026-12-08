@@ -7,7 +7,7 @@
 
 import type { ReactNode } from "react";
 
-export type IconName =
+type IconName =
   | "plus"
   | "x"
   | "sidebar"

@@ -94,7 +94,7 @@ export function fakeHostAddress(id: string): string | undefined {
   return addresses.get(id);
 }
 
-const ORDER_KEY = "tauminus.e2e.hostOrder";
+const ORDER_KEY = "e2e.tauminus.hostOrder";
 
 /** Both levels' patterns, sorted and each once, as `GuardSettings::inherit` keeps them. */
 function mergedPatterns(mine: readonly string[], theirs: readonly string[]): string[] {

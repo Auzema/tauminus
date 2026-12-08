@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="Layer_1" data-name="Layer 1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 259.73 251.78">
+  <defs>
+    <style>
+      .cls-1 {
+        fill: url(#linear-gradient-2);
+        filter: url(#drop-shadow-1);
+      }
+
+      .cls-2 {
+        fill: url(#linear-gradient);
+      }
+    </style>
+    <linearGradient id="linear-gradient" x1="-2.29" y1="41.88" x2="256.85" y2="39.97" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#61cae2"/>
+      <stop offset=".5" stop-color="#3a53a4"/>
+      <stop offset="1" stop-color="#51bbd6"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="155.66" y1="24.83" x2="155.66" y2="239.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#52c6db"/>
+      <stop offset="1" stop-color="#3a53a4"/>
+    </linearGradient>
+    <filter id="drop-shadow-1" filterUnits="userSpaceOnUse">
+      <feOffset dx="2" dy="2"/>
+      <feGaussianBlur result="blur" stdDeviation="3"/>
+      <feFlood flood-color="#231f20" flood-opacity=".33"/>
+      <feComposite in2="blur" operator="in"/>
+      <feComposite in="SourceGraphic"/>
+    </filter>
+  </defs>
+  <path class="cls-2" d="M251.93,13.71c-4.17,7.3-11.92,11.81-20.31,11.81H28.11c-8.4,0-16.14-4.51-20.31-11.81L0,0V49.46c0,15.49,14.62,32.59,32.53,32.59H227.19c17.91,0,32.53-17.1,32.53-32.59V0l-7.8,13.71Z"/>
+  <path class="cls-1" d="M164.28,25.55c-62.14,0-63.4,56.39-63.4,56.39v102.68s.02,1.72,.18,2.88c8.59,48.58,58.05,53.26,58.05,53.26V81.63c0-44.71,51.34-56.08,51.34-56.08h-46.16Z"/>
+</svg>

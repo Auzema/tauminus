@@ -15,7 +15,7 @@ import type { SyncStore } from "./sync-store.ts";
 const FIELD = "tm-input";
 
 /** At least this many characters, as the backend checks. */
-export const MIN_PASSPHRASE = 12;
+const MIN_PASSPHRASE = 12;
 
 interface SyncSettingsProps {
   store: SyncStore;

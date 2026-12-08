@@ -32,13 +32,13 @@ export interface TriggerSource {
   fire(handle: number, lines: string[]): Promise<FiredView[] | null>;
 }
 
-export interface WatchLine {
+interface WatchLine {
   readonly isWrapped: boolean;
   translateToString(trimRight?: boolean): string;
 }
 
 /** The parts of a terminal a watcher uses; an xterm.js `Terminal` has them. */
-export interface WatchTerminal {
+interface WatchTerminal {
   readonly buffer: {
     readonly active: {
       readonly type: "normal" | "alternate";
@@ -56,7 +56,7 @@ export interface WatchTerminal {
 /** Rows one scan reads at most. */
 export const MAX_ROWS = 512;
 /** How long output must stop before the cursor's line is read for send rules, in ms. */
-export const IDLE_MS = 300;
+const IDLE_MS = 300;
 /** Length of one line sent, in UTF-16 units. */
 const MAX_LINE = 16 * 1024;
 /** Length of all lines one scan sends, in UTF-16 units: under the backend's limit. */

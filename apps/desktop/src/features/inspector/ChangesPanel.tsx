@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { WindowedRows } from "@/design/WindowedRows.tsx";
 import type {
   GitClient,
   GitDiffScopeSpec,
@@ -58,6 +59,7 @@ export function ChangesPanel({
   const [message, setMessage] = useState("");
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const mounted = useRef(false);
+  const scroller = useRef<HTMLElement>(null);
   const generation = useRef(0);
   const mutation = useRef(false);
   const refresh = useCallback(
@@ -195,7 +197,7 @@ export function ChangesPanel({
     return "+" + additions + " \u2212" + deletions + (partial ? " (partial)" : "");
   };
   return (
-    <section className="changes-panel inspector-scroll" aria-label="Git changes">
+    <section ref={scroller} className="changes-panel inspector-scroll" aria-label="Git changes">
       <header>
         <strong>Changes</strong>
         <button
@@ -260,36 +262,44 @@ export function ChangesPanel({
                     />
                   )}
                 </header>
-                {!closed.has(group) &&
-                  items.map((e) => (
-                    <div key={keyOf(e)} className="change-row">
-                      <button
-                        disabled={!e.exactPath}
-                        onClick={() => open(e.path, scopeOf(e), treePath(e.path))}
-                        title={e.path}
-                      >
-                        <strong>{e.path.split("/").at(-1)}</strong>{" "}
-                        {e.origPath && <small>from {e.origPath} </small>}
-                        <small>{e.path.slice(0, Math.max(0, e.path.lastIndexOf("/")))}</small>{" "}
-                        <span>{totals([e])}</span>{" "}
-                        <span aria-label={e.state}>{stateLetter[e.state]}</span>
-                      </button>
-                      {e.exactPath && treePath(e.path) !== undefined && (
-                        <button onClick={() => reveal(treePath(e.path)!)}>Reveal in tree</button>
-                      )}
-                      {e.state === "conflicted" ? (
-                        <span title="Resolve the conflict markers, then stage">Resolve</span>
-                      ) : (
-                        <input
-                          type="checkbox"
-                          aria-label={(e.staged ? "Unstage " : "Stage ") + e.path}
-                          checked={e.staged}
-                          disabled={locked || !e.exactPath}
-                          onChange={() => update([e], !e.staged)}
-                        />
-                      )}
-                    </div>
-                  ))}
+                {!closed.has(group) && (
+                  <WindowedRows
+                    rows={items}
+                    scroller={scroller}
+                    estimatedRowHeight={28}
+                    renderRow={(e) => (
+                      <div key={keyOf(e)} className="change-row">
+                        <button
+                          disabled={!e.exactPath}
+                          onClick={() => open(e.path, scopeOf(e), treePath(e.path))}
+                          title={e.path}
+                        >
+                          <strong>{e.path.split("/").at(-1)}</strong>{" "}
+                          {e.origPath && <small>from {e.origPath} </small>}
+                          <small>
+                            {e.path.slice(0, Math.max(0, e.path.lastIndexOf("/")))}
+                          </small>{" "}
+                          <span>{totals([e])}</span>{" "}
+                          <span aria-label={e.state}>{stateLetter[e.state]}</span>
+                        </button>
+                        {e.exactPath && treePath(e.path) !== undefined && (
+                          <button onClick={() => reveal(treePath(e.path)!)}>Reveal in tree</button>
+                        )}
+                        {e.state === "conflicted" ? (
+                          <span title="Resolve the conflict markers, then stage">Resolve</span>
+                        ) : (
+                          <input
+                            type="checkbox"
+                            aria-label={(e.staged ? "Unstage " : "Stage ") + e.path}
+                            checked={e.staged}
+                            disabled={locked || !e.exactPath}
+                            onChange={() => update([e], !e.staged)}
+                          />
+                        )}
+                      </div>
+                    )}
+                  />
+                )}
               </section>
             );
           })}

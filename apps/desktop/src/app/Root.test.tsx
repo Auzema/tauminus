@@ -65,6 +65,35 @@ function shell(
 }
 
 describe("Root", () => {
+  it("updates the phone header when a different already-named tab gains focus", async () => {
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    const one = app.workspace.activeTab!.id;
+    app.workspace.renameTab(one, "First terminal");
+    app.workspace.newTab(HOME_TERMINAL);
+    const two = app.workspace.activeTab!.id;
+    app.workspace.renameTab(two, "Second terminal");
+    const labels = app.tabNames.getSnapshot();
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      await expect
+        .element(
+          view.getByRole("banner").getByRole("heading", { name: "Second terminal", exact: true }),
+        )
+        .toBeVisible();
+      app.tabs.showTab(one);
+      await expect
+        .element(
+          view.getByRole("banner").getByRole("heading", { name: "First terminal", exact: true }),
+        )
+        .toBeVisible();
+      expect(app.tabNames.getSnapshot()).toBe(labels);
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
   it("opens no session twice and closes none when StrictMode mounts it again", async () => {
     setTheme("light");
     const opened: TerminalSession[] = [];

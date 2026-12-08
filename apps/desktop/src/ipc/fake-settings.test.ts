@@ -146,7 +146,7 @@ describe("fakeSettings overrides", () => {
   it("leaves out a stored override that no longer fits, as the backend does", async () => {
     const data = new Map<string, string>([
       [
-        "tauminus.e2e.settings",
+        "e2e.tauminus.settings",
         JSON.stringify({
           app: {},
           hosts: { a: { "term.font": 999, "term.bell": true } },

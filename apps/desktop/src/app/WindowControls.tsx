@@ -8,7 +8,7 @@ import type {
   MinimizeBehavior,
 } from "@/features/settings-dialog/readers.ts";
 
-export interface WindowControlsProps {
+interface WindowControlsProps {
   minimizeBehavior: MinimizeBehavior;
   closeBehavior: EffectiveCloseBehavior;
   maximized: boolean;
@@ -18,12 +18,12 @@ export interface WindowControlsProps {
 }
 
 /** Tooltip and accessible label for the Minimize window control. */
-export function minimizeControlLabel(behavior: MinimizeBehavior): string {
+function minimizeControlLabel(behavior: MinimizeBehavior): string {
   return behavior === "tray" ? "Minimize to tray" : "Minimize";
 }
 
 /** Tooltip and accessible label for the Close window control. */
-export function closeControlLabel(behavior: EffectiveCloseBehavior): string {
+function closeControlLabel(behavior: EffectiveCloseBehavior): string {
   if (behavior === "quit") return "Quit Tauminus";
   if (behavior === "minimize") return "Minimize";
   return "Close to tray";

@@ -142,16 +142,22 @@ describe("tauriAgents", () => {
     ).rejects.toMatchObject({ code: "unsupported" });
   });
 
-  it("names the session by its whole key for cancel, resume and seen", async () => {
+  it("names the session by its whole key for cancel and resume", async () => {
     commands.agentCancel.mockResolvedValue({ status: "ok", data: null });
-    commands.agentSeen.mockResolvedValue({ status: "ok", data: null });
     commands.agentResume.mockResolvedValue({ status: "ok", data: { ...key, runtimeId: "$2" } });
     await tauriAgents.cancel(key);
-    await tauriAgents.seen(key);
     await expect(tauriAgents.resume(key)).resolves.toEqual({ ...key, runtimeId: "$2" });
-    for (const call of [commands.agentCancel, commands.agentSeen, commands.agentResume]) {
-      expect(call).toHaveBeenCalledWith(key);
-    }
+    expect(commands.agentCancel).toHaveBeenCalledWith(key);
+    expect(commands.agentResume).toHaveBeenCalledWith(key);
+  });
+
+  it("passes the device and observed result serial to the seen command", async () => {
+    commands.agentSeen.mockResolvedValue({ status: "ok", data: null });
+    await tauriAgents.seen(key);
+    expect(commands.agentSeen).toHaveBeenLastCalledWith(key, null, null);
+
+    await tauriAgents.seen(key, "phone", "9007199254740993");
+    expect(commands.agentSeen).toHaveBeenLastCalledWith(key, "phone", "9007199254740993");
   });
 });
 

@@ -176,7 +176,7 @@ export class BroadcastInput {
       (!source || tab.focused === pane) &&
       controller &&
       this.takesKeys(controller) &&
-      !this.#latched(pane) &&
+      !this.secretLatched(pane) &&
       !controller.atSecretPrompt
     )
       return true;
@@ -202,7 +202,7 @@ export class BroadcastInput {
     } else if (held) {
       // Judged on arrival too: the screen before this key's echo may show a
       // prompt that is gone by the time the hold ends.
-      if (this.#latched(from) || this.#app.workspace.terminal(from)?.atSecretPrompt)
+      if (this.secretLatched(from) || this.#app.workspace.terminal(from)?.atSecretPrompt)
         held.secret = true;
       held.keys.push({ data, route });
       return;
@@ -224,7 +224,7 @@ export class BroadcastInput {
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);
     const source = this.#app.workspace.terminal(from);
-    const secret = this.#latched(from) || source?.atSecretPrompt === true;
+    const secret = this.secretLatched(from) || source?.atSecretPrompt === true;
     if (secret && !ends) this.#latch(from);
     if (ends) this.#secret.delete(from);
     if (secret && targets.length > 0) {
@@ -237,7 +237,7 @@ export class BroadcastInput {
       const controller = this.#app.workspace.terminal(pane);
       if (!controller) {
         this.broadcast.remove(pane);
-      } else if (this.#latched(pane) || controller.atSecretPrompt) {
+      } else if (this.secretLatched(pane) || controller.atSecretPrompt) {
         this.automaticInput.skipped(
           controller.title || controller.defaultTitle,
           controller.sessionId,
@@ -275,9 +275,9 @@ export class BroadcastInput {
           route.sourceMembership === this.broadcast.membership(from) &&
           route.peers.get(pane)?.membership === this.broadcast.membership(pane) &&
           route.peers.get(pane)?.session === controller.sessionId &&
-          !this.#latched(from) &&
+          !this.secretLatched(from) &&
           !source?.atSecretPrompt &&
-          !this.#latched(pane) &&
+          !this.secretLatched(pane) &&
           (interrupt || this.takesKeys(controller)) &&
           (!route.acceptance || this.#acceptTarget(pane, false));
         if (interrupt)
@@ -384,7 +384,7 @@ export class BroadcastInput {
   }
 
   /** Whether `pane` is still in the secret it started: same row, not ended. */
-  #latched(pane: PaneId): boolean {
+  secretLatched(pane: PaneId): boolean {
     const row = this.#secret.get(pane);
     if (row === undefined) return false;
     if (this.#cursorRow(pane) === row) return true;

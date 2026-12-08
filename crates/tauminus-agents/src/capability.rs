@@ -124,7 +124,7 @@ fn claude_code(family: Option<OsFamily>) -> Capabilities {
 #[must_use]
 pub fn guarded_launch(cli: AgentCli) -> Support {
     Support::Unavailable(match cli {
-        AgentCli::ClaudeCode => "Claude Code's hooks cannot yet enforce every guarded call.",
+        AgentCli::ClaudeCode => tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE,
         AgentCli::Codex => "Codex approval requests do not reach the Tauminus guard.",
         AgentCli::OpenCode => "OpenCode has no verified tool-call guard integration.",
         AgentCli::GeminiCli => "Gemini CLI has no verified tool-call guard integration.",

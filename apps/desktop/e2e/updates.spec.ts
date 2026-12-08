@@ -7,7 +7,7 @@ import { frame, palette as palettePage } from "./pages/index.ts";
 test("downloads in Settings, stops at Ready to restart, supports Later and Restart now", async ({
   page,
 }) => {
-  await page.addInitScript(() => window.localStorage.setItem("tauminus.e2e.update", "1"));
+  await page.addInitScript(() => window.localStorage.setItem("e2e.tauminus.update", "1"));
   await page.goto("/");
 
   // Status bar mark replaces the old UpdateBanner.
@@ -28,10 +28,10 @@ test("downloads in Settings, stops at Ready to restart, supports Later and Resta
   // Step 1: Download stops at Ready to restart without restarting.
   await section.getByRole("button", { name: "Download 9.9.9" }).click();
   await expect(section).toContainText("Ready to restart.");
-  expect(await page.evaluate(() => window.localStorage.getItem("tauminus.e2e.installed"))).toBe(
+  expect(await page.evaluate(() => window.localStorage.getItem("e2e.tauminus.installed"))).toBe(
     "9.9.9",
   );
-  expect(await page.evaluate(() => window.localStorage.getItem("tauminus.e2e.restarted"))).toBe(
+  expect(await page.evaluate(() => window.localStorage.getItem("e2e.tauminus.restarted"))).toBe(
     null,
   );
 
@@ -41,10 +41,10 @@ test("downloads in Settings, stops at Ready to restart, supports Later and Resta
   await expect(section).toContainText(
     "Tauminus 9.9.9 will be used on next start. Nothing restarts now.",
   );
-  expect(await page.evaluate(() => window.localStorage.getItem("tauminus.e2e.postponed"))).toBe(
+  expect(await page.evaluate(() => window.localStorage.getItem("e2e.tauminus.postponed"))).toBe(
     "9.9.9",
   );
-  expect(await page.evaluate(() => window.localStorage.getItem("tauminus.e2e.restarted"))).toBe(
+  expect(await page.evaluate(() => window.localStorage.getItem("e2e.tauminus.restarted"))).toBe(
     null,
   );
 
@@ -56,7 +56,7 @@ test("downloads in Settings, stops at Ready to restart, supports Later and Resta
     "Everything listed above stops on this computer; tmux and Herdr sessions on remote hosts are not stopped by this restart.",
   );
   await impact.getByRole("button", { name: "Restart now" }).click();
-  expect(await page.evaluate(() => window.localStorage.getItem("tauminus.e2e.restarted"))).toBe(
+  expect(await page.evaluate(() => window.localStorage.getItem("e2e.tauminus.restarted"))).toBe(
     "9.9.9",
   );
 });
@@ -64,7 +64,7 @@ test("downloads in Settings, stops at Ready to restart, supports Later and Resta
 test("says nothing at start without a new version, and opens Settings when asked", async ({
   page,
 }) => {
-  await page.addInitScript(() => window.localStorage.setItem("tauminus.e2e.version", "1.4.0"));
+  await page.addInitScript(() => window.localStorage.setItem("e2e.tauminus.version", "1.4.0"));
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
   await expect(page.getByTestId("update-status-mark")).toHaveCount(0);
@@ -88,7 +88,7 @@ test("says nothing at start without a new version, and opens Settings when asked
       page.evaluate(() => {
         // The e2e fake keeps the settings store under one key; no
         // `tauminus.updates.*` key is left in the page's storage.
-        const saved = JSON.parse(window.localStorage.getItem("tauminus.e2e.settings") ?? "{}");
+        const saved = JSON.parse(window.localStorage.getItem("e2e.tauminus.settings") ?? "{}");
         return [saved.app?.["updates.auto"], window.localStorage.getItem("tauminus.updates.auto")];
       }),
     )
@@ -96,7 +96,7 @@ test("says nothing at start without a new version, and opens Settings when asked
 });
 
 test("shows Offline and Failed as distinct states with Retry", async ({ page }) => {
-  await page.addInitScript(() => window.localStorage.setItem("tauminus.e2e.update", "offline"));
+  await page.addInitScript(() => window.localStorage.setItem("e2e.tauminus.update", "offline"));
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
 
@@ -109,11 +109,11 @@ test("shows Offline and Failed as distinct states with Retry", async ({ page }) 
   const section = dialog.getByRole("region", { name: "Application update" });
   await expect(section).toContainText("Offline: could not reach the update server.");
 
-  await page.evaluate(() => window.localStorage.setItem("tauminus.e2e.update", "check-failed"));
+  await page.evaluate(() => window.localStorage.setItem("e2e.tauminus.update", "check-failed"));
   await section.getByRole("button", { name: "Retry" }).click();
   await expect(section).toContainText("Release manifest returned HTTP 500");
 
-  await page.evaluate(() => window.localStorage.removeItem("tauminus.e2e.update"));
+  await page.evaluate(() => window.localStorage.removeItem("e2e.tauminus.update"));
   await section.getByRole("button", { name: "Retry" }).click();
   await expect(section).toContainText("Up to date.");
 });
@@ -121,7 +121,7 @@ test("shows Offline and Failed as distinct states with Retry", async ({ page }) 
 test("updates the selected host through Settings and leaves the app update pending", async ({
   page,
 }) => {
-  await page.addInitScript(() => window.localStorage.setItem("tauminus.e2e.update", "1"));
+  await page.addInitScript(() => window.localStorage.setItem("e2e.tauminus.update", "1"));
   await page.goto("/");
   await page.getByTestId("update-status-mark").click();
   const settings = page.getByRole("dialog", { name: "Settings" });

@@ -11,7 +11,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { ExitFilterSpec, HistoryHitSpec, HistoryQuerySpec, HistoryRecordSpec, RecordedSpec };
+export type { ExitFilterSpec, HistoryHitSpec };
 
 /** The command history. Searching needs the vault open (`vault_locked`). */
 export interface HistoryClient {

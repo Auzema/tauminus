@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{host_to_host::job, never, progress, setup};
 
-const PAGE: &str = "<!doctype html><title>M8 demo</title><h1>Copied over SFTP</h1>";
+const PAGE: &str = include_str!("../fixtures/m8-index.html");
 
 async fn serve_page(listener: TcpListener, file: PathBuf) {
     // One request through preview and one through the original forward.

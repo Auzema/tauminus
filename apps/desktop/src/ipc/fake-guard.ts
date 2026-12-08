@@ -66,7 +66,7 @@ export const HELPER_PATH = `${HOME}/.local/share/tauminus/guard/${VERSION}/taumi
 export const ENDPOINT = "dev@web.lan:22";
 
 /** The backend's reason when it has no link to the host. */
-export const NO_LINK_STATUS = "The host is not connected.";
+const NO_LINK_STATUS = "The host is not connected.";
 /** What a host whose system has no helper build says. */
 export const UNSUPPORTED_TARGET_REASON =
   "Agents are unavailable on this guarded host: the guard helper is not built for its system.";
@@ -99,7 +99,7 @@ function failure(code: ErrorCode, message: string): SessionCommandError {
 }
 
 /** The yes the backend records before the first byte reaches a host. */
-export interface FakeConsent {
+interface FakeConsent {
   readonly hostId: string;
   readonly version: string;
   readonly sha256: string;

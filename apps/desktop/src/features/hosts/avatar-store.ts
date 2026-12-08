@@ -42,7 +42,7 @@ export const RETRY_MS = 60_000;
 export const RECHECK_MS = 3_600_000;
 
 /** What a row knows. `undefined` while it is asked or not known yet. */
-export interface AvatarSnapshot {
+interface AvatarSnapshot {
   /** Show repository avatars; `undefined` until the settings are read. */
   readonly enabled: boolean | undefined;
   readonly forge: ProjectForge | undefined;

@@ -6,17 +6,11 @@ import { Channel } from "@tauri-apps/api/core";
 import {
   type ConversationSpec,
   type FailedTabView,
-  type LegacyConversionView,
   type LegacyImportView,
-  type LegacySkipView,
   type LoadedWorkspaceView,
   type PaneLaunchSpec,
   type PaneTreeSpec,
-  type ProjectSelectionSpec,
   type SavedTabSpec,
-  type SplitDirectionSpec,
-  type TransportSpec,
-  type UnavailableReasonSpec,
   type WorkspaceSpec_Deserialize as WorkspaceSpec,
   commands,
 } from "./bindings.ts";
@@ -25,17 +19,11 @@ import { SessionCommandError } from "./sessions.ts";
 export type {
   ConversationSpec,
   FailedTabView,
-  LegacyConversionView,
   LegacyImportView,
-  LegacySkipView,
   LoadedWorkspaceView,
   PaneLaunchSpec,
   PaneTreeSpec,
-  ProjectSelectionSpec,
   SavedTabSpec,
-  SplitDirectionSpec,
-  TransportSpec,
-  UnavailableReasonSpec,
   WorkspaceSpec,
 };
 

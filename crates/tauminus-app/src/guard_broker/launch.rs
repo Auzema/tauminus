@@ -24,9 +24,8 @@
 //!
 //! 1. A guarded launch is admitted only when the broker of the host is
 //!    [`Availability::Live`] on the current policy and the launch plan carries
-//!    the pre-tool hook. Anything else refuses with fixed text: the broker's
-//!    own reason, or the hook's absence. The check is never skipped for a CLI
-//!    that does not need a hook, because nothing else would hold its commands.
+//!    a pre-tool hook whose failures block shell calls. Anything else refuses
+//!    with the broker's own reason or the CLI's limitation.
 //! 2. The broker is started by a launch the user asked for and by nothing else.
 //!    A refused launch that nothing else holds the broker for stops it again,
 //!    except a broker still starting: one keep per host holds it until it
@@ -45,6 +44,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::{HostId, SessionKey};
 
 use super::Unavailable;
@@ -66,8 +66,10 @@ pub const KEEP_STARTING: Duration = Duration::from_secs(40);
 
 const POLL: Duration = Duration::from_millis(50);
 
-/// Why a launch cannot carry the hook yet: the broker is live and the plan has
-/// no hook to give it. Removed with the launch plan's hook (`M6-06`).
+/// ADR 0045 requires all three guarantees before a guarded Claude start or resume.
+pub const CLAUDE_GUARD_UNAVAILABLE: &str = "Claude Code is unavailable on guarded hosts. A signal can interrupt its check, managed settings can disable its hooks, and an installed mod can override a denial.";
+
+/// The broker is live but this CLI's launch plan does not carry a guard hook.
 const NO_HOOK: &str = "The guard is running on this host, but the launch cannot carry its pre-tool hook yet, so agents stay unavailable here.";
 
 const TOO_MANY: &str = "Too many guarded agent sessions are open. End one to start another.";
@@ -171,8 +173,8 @@ impl Drop for Admission {
 }
 
 impl LaunchGuard {
-    /// `hook_in_plan` is false until the launch plan writes the pre-tool hook:
-    /// a live broker is then not enough to start an agent.
+    /// `hook_in_plan` describes the launch plan for other CLIs. Claude Code
+    /// stays unavailable even with a pre-tool hook (ADR 0045).
     #[must_use]
     pub fn new(
         broker: Arc<GuardBroker>,
@@ -197,7 +199,11 @@ impl LaunchGuard {
     ///
     /// # Errors
     /// The sentence to show the user.
-    pub async fn admit(self: &Arc<Self>, host: &HostId) -> Result<Admission, String> {
+    pub async fn admit(
+        self: &Arc<Self>,
+        host: &HostId,
+        cli: AgentCli,
+    ) -> Result<Admission, String> {
         let Some(incarnation) = self.links.incarnation(host) else {
             return Err(Unavailable::NoLink.message());
         };
@@ -237,6 +243,9 @@ impl LaunchGuard {
             }
         };
         match verdict {
+            Availability::Live(_) if cli == AgentCli::ClaudeCode => {
+                Err(CLAUDE_GUARD_UNAVAILABLE.to_owned())
+            }
             Availability::Live(info) if self.hook_in_plan => {
                 admission.info = info;
                 Ok(admission)
@@ -319,24 +328,27 @@ impl LaunchGuard {
     /// # Errors
     /// [`AgentRuntimeError::Unavailable`] with the refusal text, or the error
     /// `start` gave.
-    pub async fn start_guarded(
+    pub async fn start_guarded<F>(
         self: &Arc<Self>,
         host: &HostId,
         project: Option<&tauminus_domain::ProjectId>,
-        name: &str,
-        start: impl Future<Output = Result<AgentStarted, AgentRuntimeError>>,
-    ) -> Result<AgentStarted, AgentRuntimeError> {
+        cli: AgentCli,
+        start: impl FnOnce() -> F,
+    ) -> Result<AgentStarted, AgentRuntimeError>
+    where
+        F: Future<Output = Result<AgentStarted, AgentRuntimeError>>,
+    {
         let admission = self
-            .admit(host)
+            .admit(host, cli)
             .await
             .map_err(AgentRuntimeError::Unavailable)?;
-        let started = start.await?;
+        let started = start().await?;
         let _ = self
             .launched_scoped(
                 admission,
                 started.key.clone(),
                 started.agent.as_str(),
-                name,
+                cli.name(),
                 project,
             )
             .await;

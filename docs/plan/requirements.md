@@ -291,6 +291,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 9.1-R4 Prompts, answers, confirmations and interrupts go straight into the agent's terminal. An answer updates the session and the Needs input count.
 - 9.1-R5 Sign-in, model and execution rights follow what each CLI offers; agents are never assumed alike. Each agent has a capability matrix (launch, status source, structured mode, resume, pre-tool hook). A missing capability shows as unavailable, never as faked.
 - 9.1-R6 Paths, snippets and diffs can be sent to an agent when the user chooses and the CLI supports it. Files and images can be uploaded to the host so the agent gets their path; the location and result are reported.
+  On tmux 3.2 through 3.6, **Send notes** requires Tauminus to see the agent pane enable bracketed paste in control mode on each fresh attachment or screen capture. On tmux 3.7 and later, control mode can also report an already-enabled mode. An ordinary tmux client attachment cannot verify the pane's mode. If the mode is unknown or off, Tauminus sends no note bytes and keeps the notes saved.
 - 9.1-R7 **Attach terminal** and **Resume conversation** are separate actions.
 - 9.1-R8 When the terminal session is gone but the agent's reference remains, Resume conversation is offered (e.g. `claude --resume <id>`). It runs only when the user clicks. A broken reference opens a plain shell and says why.
 - 9.1-R9 No automatic input (snippet, broadcast, a prompt from another device, a startup command) goes into an agent in Needs input without a separate confirmation for that session (ADR 0038).
@@ -346,7 +347,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 11-R3 Search and filter by name, show or hide hidden files, copy relative or absolute path, **Reveal in tree**.
 - 11-R4 Create, rename, move, copy, with name conflicts handled. The file tree offers no Delete; files are deleted from a terminal.
 - 11-R5 Metadata: size, modification time, permissions, owner where the source provides them.
-- 11-R6 Tree follows code browsers (GitHub, VS Code): folders first, then files, alphabetical; single click on a folder expands it, on a file opens it; chevrons on folders only; indentation with faint guides; a path at the top of the tree for its root.
+- 11-R6 The tree lists folders first, then files, each in alphabetical order; single click on a folder expands it, on a file opens it; chevrons on folders only; indentation with faint guides; a path at the top of the tree for its root.
 - 11-R7 Tree keyboard: Up and Down move; Right expands or enters; Left collapses or goes to the parent; Enter opens.
 - 11-R8 Git letters sit at the right edge; a closed folder shows how many files inside changed.
 - 11-R9 Open branches are kept per project. Loading, permission errors, empty folders and retry each have their own state.

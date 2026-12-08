@@ -21,7 +21,7 @@ import { Workbench } from "@/app/workbench.ts";
 const HOME_FOLDER = { host: null, path: "/home/me" };
 
 /** Where the fake workspace keeps its copy in storage. */
-const KEPT = "tauminus.e2e.workspace";
+const KEPT = "e2e.tauminus.workspace";
 
 const shells: Workbench[] = [];
 afterEach(() => {

@@ -15,7 +15,7 @@ import {
 } from "@/ipc/index.ts";
 
 /** One side of the view: a folder here or on the server. */
-export interface Side {
+interface Side {
   readonly path: string;
   readonly parent: string | null;
   readonly entries: readonly EntryView[];

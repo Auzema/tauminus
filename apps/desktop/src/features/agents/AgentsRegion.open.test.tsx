@@ -461,6 +461,20 @@ describe("Needs input", () => {
     await expect.element(dialog).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(document.activeElement).toBe(trigger.element());
+
+    await page.viewport(390, 844);
+    try {
+      const nav = page.getByRole("navigation", { name: "Workspace views" });
+      const badge = nav.getByRole("button", { name: "Agents, 3 need input" });
+      await expect.element(badge).toBeVisible();
+      expect(badge.element().querySelector(".tm-phone-count")?.textContent).toBe("3");
+      for (const key of [a, b, c]) agents.report(key, { activity: "working" });
+      const agentsTab = nav.getByRole("button", { name: "Agents", exact: true });
+      await expect.element(agentsTab).toBeVisible();
+      expect(agentsTab.element().querySelector(".tm-phone-count")).toBeNull();
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 
   it("shows a failed transfer and a lost host with nothing waiting for input", async () => {
@@ -1059,6 +1073,109 @@ describe("opening a plain agent's row", () => {
 });
 
 describe("the seen watcher", () => {
+  it("explains why a second phone row cannot open during another session's scan", async () => {
+    const links = new DrivenLinks();
+    const held = deferredInventory();
+    const { app, agents, host } = await setup({ links, inventory: held.client });
+    links.emit(connectedLink());
+    const first = await agents.start({ ...startRequest, hostId: host.id });
+    const second = await agents.start({ ...startRequest, hostId: host.id });
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: first.runtimeId,
+        name: "Build",
+        witness: 1_700_000_500,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    try {
+      await page.viewport(390, 844);
+      await show(app);
+      await page
+        .getByRole("navigation", { name: "Workspace views" })
+        .getByRole("button", { name: /^Agents/ })
+        .click();
+      const list = page.getByRole("main", { name: "Agents" });
+      const firstButton = list.getByRole("button", { name: first.runtimeId + ".", exact: false });
+      await expect.element(firstButton).not.toHaveAttribute("aria-haspopup");
+      await firstButton.click();
+      await list.getByRole("button", { name: "Actions for " + second.runtimeId }).click();
+      const sheet = page.getByRole("dialog", { name: "Actions for " + second.runtimeId });
+      await expect.element(sheet.getByText("Wait for the current session to open")).toBeVisible();
+      await expect
+        .element(sheet.getByRole("button", { name: /^Open/ }))
+        .toHaveAttribute("aria-disabled", "true");
+      held.release();
+      await waitFor(() => expect(app.runtimeTabs.openTab(host.id, first)).toBeDefined());
+      expect(app.runtimeTabs.openTab(host.id, second)).toBeUndefined();
+      await expect
+        .element(
+          page
+            .getByRole("navigation", { name: "Workspace views" })
+            .getByRole("button", { name: "Terminal" }),
+        )
+        .toHaveAttribute("aria-current", "page");
+      expect(held.scans).toHaveLength(1);
+    } finally {
+      held.release();
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("opens a phone row in Terminal and only marks the result seen on the phone", async () => {
+    const { app, agents, host, key } = await hostRow();
+    const seen = vi.spyOn(agents, "seen");
+    try {
+      await page.viewport(390, 844);
+      await show(app);
+      const nav = page.getByRole("navigation", { name: "Workspace views" });
+      await nav.getByRole("button", { name: /^Agents/ }).click();
+      agents.report(key, { activity: "idle", result: "completed", unseen: true });
+      const list = page.getByRole("main", { name: "Agents" });
+      const target = list.getByRole("button", { name: /^work\./ });
+      await expect.element(target).toBeVisible();
+      expect(seen.mock.calls).toEqual([]);
+      await target.click();
+      await expect
+        .element(nav.getByRole("button", { name: "Terminal" }))
+        .toHaveAttribute("aria-current", "page");
+      await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+      await waitFor(() => expect(seen.mock.calls).toEqual([[key, "phone", expect.any(String)]]));
+      expect(agents.rows().find((entry) => entry.key.runtimeId === key.runtimeId)).toMatchObject({
+        unseen: true,
+        phoneUnseen: false,
+      });
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("records a result behind the phone Agents screen only on the desktop where it becomes visible", async () => {
+    const { app, agents, host, key } = await hostRow();
+    const sent = vi.spyOn(agents, "seen");
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    try {
+      await page.viewport(390, 844);
+      const nav = page.getByRole("navigation", { name: "Workspace views" });
+      await nav.getByRole("button", { name: "Agents", exact: true }).click();
+      agents.report(key, { activity: "idle", result: "completed", unseen: true });
+      const serial = app
+        .agentSessions!.backendRows()
+        .find((row) => row.key.runtimeId === key.runtimeId)!.resultSerial;
+      expect(sent.mock.calls).toEqual([]);
+      await page.viewport(1200, 760);
+      await waitFor(() => expect(sent.mock.calls).toEqual([[key, "desktop", serial]]));
+      expect(
+        app.agentSessions!.backendRows().find((row) => row.key.runtimeId === key.runtimeId)
+          ?.phoneUnseen,
+      ).toBe(true);
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
   it("keeps a result unread behind a maximized shell until the agent's row shows its pane", async () => {
     const { app, agents, key, agentWindow } = await agentWithShells(2);
     await show(app);
@@ -1156,6 +1273,21 @@ describe("the seen watcher", () => {
     await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
     expect(cancel.element().textContent).toContain("no longer attached");
     expect(agents.cancels).toEqual([key]);
+  });
+
+  it("keeps a result unseen in a hidden phone split until that pane receives focus", async () => {
+    const { app, agents, host, key } = await hostRow();
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    const pane = app.workspace.activeTab!.focused;
+    app.windowLayout.setFrameMode("narrow", "phone");
+    app.workspace.split("row", { kind: "local", project: "home" });
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await settle();
+    expect(agents.seenCalls).toEqual([]);
+    app.workspace.focusPane(pane);
+    await waitFor(() => expect(agents.seenCalls).toEqual([key]));
   });
 
   it("keeps the result unread behind Start until its terminal is shown", async () => {
@@ -1435,6 +1567,61 @@ describe("one remote result on two devices", () => {
 });
 
 describe("the row menu", () => {
+  it.each(["desktop", "phone"] as const)(
+    "changes the session mute from the %s row actions",
+    async (device) => {
+      let muted = true;
+      const change = vi.fn<(key: AgentKeyView, value: boolean | null) => Promise<boolean>>(
+        (_key, value) => {
+          if (value !== null) muted = value;
+          return Promise.resolve(muted);
+        },
+      );
+      let releaseRead!: (value: boolean) => void;
+      change.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseRead = resolve;
+          }),
+      );
+      const agents = Object.assign(new FakeAgents(), { muteNotices: change });
+      const { app } = await setup({ agents });
+      const key = await agents.start(startRequest);
+      const original = { width: window.innerWidth, height: window.innerHeight };
+      try {
+        await page.viewport(device === "phone" ? 390 : 1200, 844);
+        await show(app);
+        if (device === "phone") {
+          await page
+            .getByRole("navigation", { name: "Workspace views" })
+            .getByRole("button", { name: /^Agents/u })
+            .click();
+        }
+        const actions = (
+          device === "phone" ? page.getByRole("main", { name: "Agents" }) : region()
+        ).getByRole("button", { name: "Actions for " + key.runtimeId });
+        const role = device === "phone" ? "button" : "menuitem";
+        await actions.click();
+        const pending = page.getByRole(role, { name: /^Session notifications/u });
+        await expect.element(pending).toHaveAttribute("aria-disabled", "true");
+        // A DOM click still reaches an aria-disabled button.
+        pending.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        expect(change.mock.calls).toEqual([[key, null]]);
+        releaseRead(muted);
+        await page.getByRole(role, { name: "Unmute session notifications" }).click();
+        expect(change).toHaveBeenCalledWith(key, null);
+        expect(change).toHaveBeenCalledWith(key, false);
+        expect(muted).toBe(false);
+        await actions.click();
+        await page.getByRole(role, { name: "Mute session notifications" }).click();
+        expect(change).toHaveBeenCalledWith(key, true);
+        expect(muted).toBe(true);
+      } finally {
+        await page.viewport(original.width, original.height);
+      }
+    },
+  );
+
   it("marks a finished result unread then read, and drops unread on a status change", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);

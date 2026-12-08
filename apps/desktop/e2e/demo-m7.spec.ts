@@ -5,9 +5,9 @@ import { expect, test } from "@playwright/test";
 import type { Seed } from "../src/ipc/fake-seed.ts";
 import { GROUPS, HOSTS } from "./fixtures/index.ts";
 import { demoRepository } from "./fixtures/demo-repository.ts";
-import { frame } from "./pages/index.ts";
+import { frame, settings } from "./pages/index.ts";
 
-test("M7 saves README on dev-box, stages its edited line, and commits it", async ({
+test("M7 saves and stages README, sends its line note to the chosen agent, and commits it", async ({
   page,
 }, info) => {
   test.slow();
@@ -17,8 +17,9 @@ test("M7 saves README on dev-box, stages its edited line, and commits it", async
   const message = "Document the editor workflow";
   const repository = await demoRepository(page, info.outputPath("demo"), original);
   const seed: Seed = {
+    idleAgent: { hostId: "dev-box", projectId: "project-1", cli: "codex" },
     groups: GROUPS.slice(0, 1),
-    hosts: HOSTS.slice(0, 1),
+    hosts: [{ ...HOSTS[0]!, address: "reconnect.test" }],
     projects: [{ host: "dev-box", path: folder, name: "demo" }],
     files: [
       { project: "project-1", name: "README.md", bytes: [...new TextEncoder().encode(original)] },
@@ -33,7 +34,27 @@ test("M7 saves README on dev-box, stages its edited line, and commits it", async
   await expect(ui.focusedScreen).toContainText("$", { timeout: 30_000 });
   const host = ui.host("dev-box");
   if ((await host.getAttribute("aria-expanded")) === "false") await host.press("ArrowRight");
+  await ui.connectHost("dev-box");
   await ui.project("demo").click();
+  const options = settings(page);
+  await options.openFromAppMenu();
+  await options.group("Agents & sessions");
+  await options.choose("Default runtime", "Plain PTY");
+  await options.group("Terminal");
+  await options.dialog.getByRole("button", { name: "Settings scope" }).click();
+  await page.getByRole("option", { name: /dev-box/ }).click();
+  await options.dialog.getByRole("button", { name: "Check environment", exact: true }).click();
+  await expect(
+    options.dialog.getByRole("button", { name: "Check environment", exact: true }),
+  ).toBeEnabled();
+  await options.dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page
+    .getByRole("button", { name: "New tab", exact: true })
+    .and(page.locator('[aria-haspopup="menu"]'))
+    .click();
+  await ui.launcher.getByRole("menuitem", { name: /Codex/u }).first().click();
+  const agent = ui.tabs.filter({ hasText: "Codex" });
+  await expect(agent).toHaveAttribute("aria-selected", "true");
   const inspector = page.getByRole("region", { name: "Project Inspector" });
   await inspector.getByRole("tab", { name: "Files" }).click();
   await inspector.locator('[data-file-path="README.md"]').click();
@@ -59,6 +80,27 @@ test("M7 saves README on dev-box, stages its edited line, and commits it", async
   await expect(diff).toContainText("Staged diff");
   await expect(diff.getByText(added, { exact: false })).toBeVisible();
 
+  const note = "Keep this note in the draft.";
+  await diff.getByRole("button", { name: "Add note on line 2" }).click();
+  await diff.getByRole("textbox", { name: "Note", exact: true }).fill(note);
+  await diff.getByRole("button", { name: "Save note", exact: true }).click();
+  await expect(diff.getByTestId("diff-note-count")).toHaveText("1 note");
+  const receive = () => page.evaluate(() => window.tauminusSentToHost ?? []);
+  const before = await receive();
+  await diff.getByRole("button", { name: "Send notes", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Send 1 note" });
+  await expect(review).toContainText("dev-box");
+  await expect(review).toContainText("demo");
+  await expect(review).toContainText("Codex");
+  expect(await receive()).toEqual(before);
+  await review.getByRole("button", { name: "Send notes", exact: true }).click();
+  await expect
+    .poll(async () => (await receive()).slice(before.length))
+    .toEqual(["\u001b[200~README.md:L2\n> " + added + "\n" + note + "\u001b[201~"]);
+  await expect(diff.getByTestId("diff-note-count")).toHaveText("0 notes");
+  await agent.click();
+  await expect(ui.focusedScreen).toContainText("README.md:L2");
+  await expect(ui.focusedScreen).toContainText(note);
   await inspector.getByRole("textbox", { name: "Commit message for main" }).fill(message);
   await inspector.getByRole("button", { name: "Commit (1)" }).click();
   await expect(inspector.getByText("Working tree clean")).toBeVisible();

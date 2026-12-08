@@ -5,10 +5,10 @@ import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { ZmodemClient, ZmodemView } from "@/ipc/zmodem.ts";
 
 /** Which way an offer's files go: `receive` from `sz`, `send` to `rz`. */
-export type Direction = "receive" | "send";
+type Direction = "receive" | "send";
 
 /** The protocol an offer came in: Zmodem (`sz`, `rz`) or trzsz (`tsz`, `trz`). */
-export type Protocol = "zmodem" | "trzsz";
+type Protocol = "zmodem" | "trzsz";
 
 /** What a pane shows of files its host sends or takes. */
 export type ZmodemState =
