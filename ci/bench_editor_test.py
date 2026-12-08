@@ -12,7 +12,7 @@ from bench_editor import main, measure
 
 
 def report():
-    window = {"durationMs": 1000, "frames": 60, "droppedShare": 0}
+    window = {"durationMs": 1000, "frames": 60, "droppedShare": 0, "emptyRefreshSlots": 0}
     return {"editor": {"openMs": 199.99, "unifiedMs": 299.99, "splitMs": 299.99,
                        "keys": {"p95": 15.999, "n": 100},
                        "typing": dict(window), "cat": dict(window)}}
@@ -21,6 +21,22 @@ def report():
 class EditorGate(unittest.TestCase):
     def test_meets_budgets(self):
         self.assertTrue(all(row[-1] for row in measure(report())))
+
+    def test_late_frames_cannot_replace_missed_refreshes_in_either_window(self):
+        for workload in ("typing", "cat"):
+            for empty, passed in [(0, True), (180, True), (181, False), (200, False)]:
+                with self.subTest(workload=workload, empty=empty):
+                    data = report()
+                    data["editor"][workload].update(
+                        durationMs=60_000, frames=3600, emptyRefreshSlots=empty)
+                    self.assertEqual(all(row[-1] for row in measure(data)), passed)
+
+    def test_windows_without_valid_refresh_coverage_cannot_pass(self):
+        for empty in [None, -1, 61, 1.5, True]:
+            with self.subTest(empty=empty):
+                data = report()
+                data["editor"]["typing"]["emptyRefreshSlots"] = empty
+                self.assertFalse(all(row[-1] for row in measure(data)))
 
     def test_frame_control_cannot_change_the_strict_input_gate(self):
         data = report()

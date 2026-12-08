@@ -38,12 +38,17 @@ def measure(report):
     for name, label in [("typing", "Typing"), ("cat", "100 MiB of terminal output")]:
         window = editor.get(name) or {}
         duration, frames = window.get("durationMs"), window.get("frames")
-        valid = all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in (duration, frames))
+        valid = (type(frames) is int and frames > 0 and type(duration) in (int, float)
+                 and math.isfinite(duration) and duration > 0)
         share = window.get("droppedShare")
+        slots = math.floor(duration * 60 / 1000) if valid else 0
+        empty = window.get("emptyRefreshSlots")
+        coverage = (slots > 0 and type(empty) is int and max(0, slots - frames) <= empty <= slots
+                    and type(share) in (int, float) and 0 <= share <= 1)
         metric(f"{label}, frame rate", frames * 1000 / duration if valid else None,
                "fps", "≥ 57", lambda value: value >= 57)
         metric(f"{label}, dropped frames",
-               share * 100 if valid and type(share) in (int, float) else None,
+               max(share, empty / slots) * 100 if coverage else None,
                "%", "≤ 5", lambda value: value <= 5)
     return rows
 

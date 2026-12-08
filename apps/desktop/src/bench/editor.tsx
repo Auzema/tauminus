@@ -56,7 +56,13 @@ export async function frameWindow(work: () => Promise<void>) {
     const end = await new Promise<number>((resolve) => {
       finish = resolve;
     });
-    return { frames: counter.frames, durationMs: end - start, droppedShare: counter.droppedShare };
+    counter.finish(end);
+    return {
+      frames: counter.frames,
+      durationMs: end - start,
+      droppedShare: counter.droppedShare,
+      emptyRefreshSlots: counter.emptyRefreshSlots,
+    };
   } finally {
     cancelAnimationFrame(pending);
   }
