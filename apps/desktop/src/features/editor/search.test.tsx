@@ -231,3 +231,23 @@ it("leaves focus on the next control when a pending Find fails", async () => {
     next.remove();
   }
 });
+
+it("leaves focus on the next control when a pending Find loads successfully", async () => {
+  const { view, ready, errors } = setup();
+  await userEvent.keyboard("{Control>}f{/Control}pear");
+  const early = page.getByRole("textbox", { name: "Find", exact: true }).element();
+  expect(view.root.activeElement).toBe(early);
+  const next = document.createElement("button");
+  view.dom.after(next);
+  try {
+    next.focus();
+    expect(view.root.activeElement).toBe(next);
+    await ready();
+    await expect.poll(() => early.isConnected).toBe(false);
+    expect(view.root.activeElement).toBe(next);
+    expect(view.dom.querySelector('input[name="search"]')).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    next.remove();
+  }
+});
