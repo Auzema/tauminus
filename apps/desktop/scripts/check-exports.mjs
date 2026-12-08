@@ -58,12 +58,14 @@ function scan(project, desktop) {
     const file = path.relative(desktop, source.fileName).split(path.sep).join("/");
     const symbol = checker.getSymbolAtLocation(source);
     if (!symbol) continue;
-    const mod = { file, source, symbol, used: new Set() };
+    const mod = { file, source, symbol, used: new Set(), stars: [] };
     modules.set(symbol.id, mod);
     byPath.set(file, mod);
   }
 
-  function markBinding(mod, binding) {
+  function markBinding(mod, binding, seen = new Set()) {
+    if (seen.has(binding)) return;
+    seen.add(binding);
     if (binding.kind === K.ObjectBindingPattern) {
       for (const element of binding.elements)
         mod.used.add((element.propertyName ?? element.name).text);
@@ -79,21 +81,20 @@ function scan(project, desktop) {
       if (parent.kind === K.ElementAccessExpression && parent.expression === node) {
         for (const name of members(checker, parent.argumentExpression)) mod.used.add(name);
       }
-      if (
-        parent.kind === K.VariableDeclaration &&
-        parent.initializer === node &&
-        parent.name.kind === K.ObjectBindingPattern
-      ) {
-        markBinding(mod, parent.name);
+      if (parent.kind === K.VariableDeclaration && parent.initializer === node) {
+        markBinding(mod, parent.name, seen);
       }
     }
   }
 
   for (const source of sources) {
+    const owner = modules.get(checker.getSymbolAtLocation(source)?.id);
     for (const statement of source.statements) {
       if (!statement.moduleSpecifier) continue;
       const mod = modules.get(checker.getSymbolAtLocation(statement.moduleSpecifier)?.id);
       if (!mod || mod.source === source) continue;
+      if (owner && statement.kind === K.ExportDeclaration && !statement.exportClause)
+        owner.stars.push(mod);
       if (statement.importClause?.name) mod.used.add("default");
       const binding = statement.importClause?.namedBindings ?? statement.exportClause;
       if (binding?.elements) {
@@ -150,6 +151,23 @@ function scan(project, desktop) {
       node.forEachChild(visit);
     }
     source.forEachChild(visit);
+  }
+
+  // TypeScript preserves the export symbol across an export-star edge.
+  function followStars(mod, name, symbol) {
+    for (const target of mod.stars) {
+      if (target.used.has(name)) continue;
+      if (!checker.getExportsOfModule(target.symbol).some((item) => item.id === symbol.id))
+        continue;
+      target.used.add(name);
+      followStars(target, name, symbol);
+    }
+  }
+  for (const mod of byPath.values()) {
+    if (!mod.stars.length) continue;
+    for (const symbol of checker.getExportsOfModule(mod.symbol)) {
+      if (mod.used.has(symbol.name)) followStars(mod, symbol.name, symbol);
+    }
   }
 
   let count = 0;

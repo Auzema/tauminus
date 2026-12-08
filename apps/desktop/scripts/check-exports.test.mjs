@@ -46,4 +46,18 @@ test("reports an orphan even when its barrel and defining module have other cons
   const after = scan();
   assert.equal(after.status, 0, after.stderr);
   assert.match(after.stdout, /3 handwritten exports \(0 unused\)/u);
+  write("src/runtime.ts", 'export { orphan as forwardedValue } from "./values.ts";\n');
+  write("src/outer.ts", 'export * from "./barrel.ts";\nexport * from "./runtime.ts";\n');
+  write(
+    "src/consumer.test.ts",
+    [
+      'import type { PublicRow } from "./outer.ts";',
+      'import * as runtime from "./runtime.ts";',
+      "const alias = runtime;",
+      "void (String(alias.forwardedValue) as PublicRow);",
+    ].join("\n"),
+  );
+  const starred = scan();
+  assert.equal(starred.status, 1, starred.stderr);
+  assert.equal(starred.stderr.trim(), "src/outer.ts forwardedValue");
 });
