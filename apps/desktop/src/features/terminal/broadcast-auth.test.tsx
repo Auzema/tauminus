@@ -90,6 +90,23 @@ const write = (
     pane.terminal.write(text, resolve);
   });
 
+/** These fixtures supply their own host output, so a recorded key must not echo. */
+function recordingSessions() {
+  const writes = new Map<number, string[]>();
+  const sessions: SessionClient = {
+    async open(spec, size, events) {
+      const stream = await fakeSessions.open(spec, size, events);
+      const received: string[] = [];
+      writes.set(stream.id, received);
+      stream.write = async (data) => {
+        received.push(data);
+      };
+      return stream;
+    },
+  };
+  return { sessions, writes };
+}
+
 const identity = (shell: string) => "\x1b]1337;ShellIntegrationVersion=25;shell=" + shell + "\x07";
 const ghost = () => document.querySelector(".terminal-history-suggestion")?.textContent;
 
@@ -210,9 +227,10 @@ describe("broadcast at authentication prompts", () => {
       const recentCommands = vi.fn<(host: string) => Promise<string[]>>(async () => [
         "Password: example",
       ]);
+      const { sessions, writes } = recordingSessions();
       const app = new Workbench({
         gateInput: () => ({ kind: "allowed" }),
-        sessions: fakeSessions,
+        sessions,
         hosts: fakeHosts(),
         vault: fakeVault(),
         history: { ...fakeHistory(), recentCommands },
@@ -259,11 +277,9 @@ describe("broadcast at authentication prompts", () => {
       expect(pane.atSecretPrompt).toBe(true);
       await vi.waitFor(() => expect(live()).toHaveLength(0));
       expect(decorated.mock.calls).toHaveLength(registrations);
-      const sent = vi.spyOn(pane, "type");
       pane.focus();
       await userEvent.keyboard("{End}");
-      expect(sent.mock.calls.map(([key]) => key)).toContain("\x1b[F");
-      expect(sent.mock.calls.map(([key]) => key)).not.toContain(" example");
+      await vi.waitFor(() => expect(writes.get(pane.sessionId!)).toEqual(["\x1b[F"]));
     },
   );
 
@@ -556,7 +572,8 @@ describe("broadcast at authentication prompts", () => {
   });
 
   it("holds keys after a password line, so a retry typed ahead stays local", async () => {
-    const { app, one, two } = await twoPanes();
+    const { sessions, writes } = recordingSessions();
+    const { app, one, two } = await twoPanes(undefined, { sessions });
     await write(one, "\r\n[sudo] password for me: ");
     broadcastTab(app);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -569,18 +586,20 @@ describe("broadcast at authentication prompts", () => {
       });
       // oxlint-disable-next-line no-await-in-loop -- one fake millisecond per step
       for (let i = 0; i < 100 && !pending.done; i++) await vi.advanceTimersByTimeAsync(1);
+      expect(pending.done).toBe(true);
     };
-    // Only the screen speaks for the host here, as sudo would: keep the
-    // fake shell from running the password as a command.
-    vi.spyOn(one, "type").mockImplementation(() => {});
-    const typed = vi.spyOn(two, "typeShared");
     one.terminal.input("wrong\r");
     await step("\r\nSorry, try again.\r\n");
     one.terminal.input("right");
     await step("[sudo] password for me: ");
     await vi.advanceTimersByTimeAsync(600);
     one.terminal.input("\r");
-    expect(typed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(writes.get(one.sessionId!)).toEqual(["wrong\r", "right", "\r"]);
+    expect(writes.get(two.sessionId!)).toEqual([]);
+    await step("\r\n$ ");
+    one.terminal.input("x");
+    await vi.waitFor(() => expect(writes.get(two.sessionId!)).toEqual(["x"]));
   });
 
   it("reports each kind of skip at most every 2 s, each on its own clock", async () => {
