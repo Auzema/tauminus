@@ -51,6 +51,18 @@ function renderQueue(rows: TransferView[]) {
   );
 }
 
+it("shows a mark past 4,000 characters in the route and its tooltip", async () => {
+  const prefix = ("/" + "a".repeat(199)).repeat(20);
+  const source = prefix + "/a\u0007b/report";
+  const destination = prefix + "/a^Gb/report";
+  const route = `web$(uname): ${prefix}/a^Gb/report → This computer: ${prefix}/a<U+005E>Gb/report`;
+  const view = await renderQueue([downloadRow({ source, destination })]);
+  const label = page.getByText(route, { exact: true });
+  await expect.element(label).toBeVisible();
+  await expect.element(label).toHaveAttribute("title", route);
+  await view.unmount();
+});
+
 it("shows the recovery path after publication and offers retry only for the failed replacement", async () => {
   const backup = "/out/.tauminus-replace-123/original/report";
   const note = `Replacement reached /out/report. Saved original: ${backup}`;

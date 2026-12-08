@@ -368,6 +368,64 @@ const hosts = [
 ];
 const shell = { hostActions: { unlockVaultThen: () => {} } };
 
+it.each([
+  [
+    { raw: "/home/ops/a\u0007b", shown: "/home/ops/a^Gb" },
+    { raw: "/home/ops/a^Gb", shown: "/home/ops/a<U+005E>Gb" },
+  ],
+  [
+    { raw: "/home/ops/a b", shown: "/home/ops/a b" },
+    { raw: "/home/ops/a  b", shown: "/home/ops/a<U+0020><U+0020>b" },
+  ],
+])(
+  "distinguishes completed uploads and reveals each original destination (%j and %j)",
+  async (first, second) => {
+    const client = fakeFiles({ tickMs: 10 });
+    const session = (await client.open("db", async () => ({ kind: "cancel" }))).id;
+    const source = "/home/me/report";
+    await client.localChange({ kind: "rename", from: "/home/me/notes.txt", to: source });
+    const upload = async ({ raw }: typeof first) => {
+      await client.change(session, { kind: "mkdir", path: raw });
+      await client.upload(session, source, raw, false);
+    };
+    await Promise.all([upload(first), upload(second)]);
+    await expect
+      .poll(async () => (await client.transfers()).map((row) => row.status.kind))
+      .toEqual(["completed", "completed"]);
+    const page = await render(
+      <SftpPage
+        client={client}
+        shell={shell}
+        hosts={hosts}
+        target="db"
+        links={new Map()}
+        compact={false}
+        initialQueueOpen
+      />,
+    );
+    const queue = page.getByRole("list", { name: "Transfers" });
+    const destination = page.getByRole("region", { name: "Destination", exact: true });
+    await destination.getByRole("button", { name: "Connect to browse" }).click();
+    const checkReveal = async ({ raw, shown }: typeof first) => {
+      const route = `${source} → db: ${shown}/report`;
+      const label = queue.getByText(route, { exact: true });
+      await expect.element(label).toBeVisible();
+      await expect.element(label).toHaveAttribute("title", route);
+      await queue
+        .getByRole("button", { name: `Reveal report in destination, ${route}`, exact: true })
+        .click();
+      await expect.element(destination.getByLabelText("Destination path")).toHaveValue(raw);
+      await expect
+        .element(
+          destination.getByRole("row", { selected: true }).getByText("report", { exact: true }),
+        )
+        .toBeVisible();
+    };
+    await checkReveal(first);
+    await checkReveal(second);
+  },
+);
+
 it("shows how to reselect an agent upload after disconnect and removes its retry action", async () => {
   const client = fakeFiles({ failOnce: ["notes.txt"] });
   const session = await client.open("db", async () => ({ kind: "cancel" }));
@@ -505,13 +563,13 @@ it("identifies the destination beside each queued Replace and resolves the selec
   const third = rows.filter({ hasText: "Build [db] [third]: /home/ops/app.log" });
   const removed = rows.filter({ hasText: "Saved host [Build%20%5Bdb%5D]: /home/ops/app.log" });
   await expect
-    .element(removed.getByRole("button", { name: "Replace app.log" }))
+    .element(removed.getByRole("button", { name: /^Replace app\.log, /u }))
     .toHaveAccessibleDescription(/Saved host \[Build%20%5Bdb%5D\]/);
   await expect
-    .element(third.getByRole("button", { name: "Replace app.log" }))
+    .element(third.getByRole("button", { name: /^Replace app\.log, /u }))
     .toHaveAccessibleDescription(/Build \[db\] \[third\]: \/home\/ops\/app\.log/);
-  await expect.element(db.getByRole("button", { name: "Replace app.log" })).toBeVisible();
-  const replace = idle.getByRole("button", { name: "Replace app.log" });
+  await expect.element(db.getByRole("button", { name: /^Replace app\.log, /u })).toBeVisible();
+  const replace = idle.getByRole("button", { name: /^Replace app\.log, /u });
   await expect
     .element(replace)
     .toHaveAccessibleDescription(/Build \[idle\]: \/home\/ops\/app\.log/);

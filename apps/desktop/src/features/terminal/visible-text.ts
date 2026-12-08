@@ -29,12 +29,48 @@ export function visibleText(text: string, limit = MAX_SHOWN): string {
   return rest > 0 ? `${shown}… ${rest} more characters` : shown;
 }
 
+/** Display a complete transfer route component. Reserve the escape introducers
+ * and route separators so literal path text cannot impersonate their output. */
+export function visibleRouteText(text: string): string {
+  let shown = "";
+  let index = 0;
+  for (const char of text) {
+    // Browsers collapse runs and trim edges when computing accessible names.
+    const ambiguousSpace =
+      char === " "
+        ? index === 0 ||
+          index === text.length - 1 ||
+          text[index - 1] === " " ||
+          text[index + 1] === " "
+        : /\p{Zs}/u.test(char);
+    if (
+      ambiguousSpace ||
+      char === "^" ||
+      char === "→" ||
+      text.startsWith("<U+", index) ||
+      text.startsWith(": ", index)
+    ) {
+      shown += codePointLabel(char.codePointAt(0)!);
+    } else if (char === "\n" || char === "\t") {
+      shown += char === "\n" ? "^J" : "^I";
+    } else {
+      shown += visible(char);
+    }
+    index += char.length;
+  }
+  return shown;
+}
+
+function codePointLabel(code: number): string {
+  return `<U+${code.toString(16).toUpperCase().padStart(4, "0")}>`;
+}
+
 function visible(char: string): string {
   const code = char.codePointAt(0) ?? 0;
   if (char === "\n" || char === "\t") return char;
   if (code < 0x20) return `^${String.fromCodePoint(code + 0x40)}`;
   if (code === 0x7f) return "^?";
-  return hidden(code) ? `<U+${code.toString(16).toUpperCase().padStart(4, "0")}>` : char;
+  return hidden(code) ? codePointLabel(code) : char;
 }
 
 /**
