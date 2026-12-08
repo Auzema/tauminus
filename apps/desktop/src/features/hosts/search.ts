@@ -104,6 +104,36 @@ function fieldScore(token: Token, field: Field): number {
   return 0;
 }
 
+function hostScore(
+  tokens: readonly Token[],
+  literal: Token | undefined,
+  { fields, letters }: Haystack,
+  group: Field,
+): number {
+  // A short word must occur in one field. Reject the host before ranking the other words.
+  if (
+    literal &&
+    !group.text.includes(literal.text) &&
+    ((literal.letters & ~letters) !== 0 ||
+      !fields.some((field) => field.text.includes(literal.text)))
+  ) {
+    return 0;
+  }
+  let score = 0;
+  for (const token of tokens) {
+    let best = fieldScore(token, group);
+    // A missing letter rules out every host field together. The group can still match.
+    if ((token.letters & ~letters) === 0) {
+      for (const field of fields) best = Math.max(best, fieldScore(token, field));
+    }
+    if (best === 0) {
+      return 0;
+    }
+    score += best;
+  }
+  return score;
+}
+
 /**
  * Hosts matching every word of `query`, best first. Each word must match
  * some field, as a substring or, scoring lower and from three characters
@@ -123,23 +153,18 @@ export function searchHosts(
     .filter(Boolean)
     .map((text) => ({ text, codePoints: Array.from(text), letters: lettersOf(text) }));
   if (tokens.length === 0) return hosts.map((host) => ({ host, score: 0 }));
+  const literal =
+    tokens.length > 1 ? tokens.find((token) => token.codePoints.length < MIN_SCATTERED) : undefined;
+  let groupNameBefore = "";
+  let group = fieldOf(groupNameBefore);
   const matches: Match[] = [];
   for (const host of hosts) {
-    const { fields, letters } = haystackOf(host);
-    const group = fieldOf(groupName(host));
-    let score = 0;
-    for (const token of tokens) {
-      let best = fieldScore(token, group);
-      // A missing letter rules out every host field together. The group can still match.
-      if ((token.letters & ~letters) === 0) {
-        for (const field of fields) best = Math.max(best, fieldScore(token, field));
-      }
-      if (best === 0) {
-        score = 0;
-        break;
-      }
-      score += best;
+    const name = groupName(host);
+    if (name !== groupNameBefore) {
+      groupNameBefore = name;
+      group = fieldOf(name);
     }
+    const score = hostScore(tokens, literal, haystackOf(host), group);
     if (score > 0) matches.push({ host, score });
   }
   return matches.toSorted((a, b) => b.score - a.score || a.host.label.localeCompare(b.host.label));

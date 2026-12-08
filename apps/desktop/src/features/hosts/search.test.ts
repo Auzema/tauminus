@@ -103,6 +103,29 @@ describe("searchHosts", () => {
     expect(search("alpha 東京", "東京")).toEqual([12]);
   });
 
+  it("ranks literal words across host fields and changing groups", () => {
+    const saved = [
+      host("prod-a", "east", ["😀9"]),
+      host("prod-b", "split😀", ["9"]),
+      host("prod-c", "east"),
+    ];
+    const groups = ["old", "old", "😀9"];
+    const find = () =>
+      searchHosts(saved, "prod 😀9", (item) => groups[saved.indexOf(item)] ?? "").map((match) => [
+        match.host.label,
+        match.score,
+      ]);
+    expect(find()).toEqual([
+      ["prod-a", 10],
+      ["prod-c", 10],
+    ]);
+    groups.splice(0, groups.length, "old", "region-😀9", "old");
+    expect(find()).toEqual([
+      ["prod-a", 10],
+      ["prod-b", 7],
+    ]);
+  });
+
   it("stays fast when every field is at its longest", () => {
     const many = Array.from({ length: 10_000 }, (_, i) => longest(i));
     searchHosts(many, "warm", () => "group");
