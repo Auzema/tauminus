@@ -1924,15 +1924,20 @@ describe("closing a tab of a session", () => {
     expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
       true,
     );
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    expect(attaches()).toEqual(["attach $0", "attach $0"]);
   });
 
   it("closes the session of a tmux client on a PTY with its terminal", async () => {
     const { app, host } = await setup();
     app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
-    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "pty" }));
-    await settle();
-    app.workspace.closeTab(app.workspace.activeTab!.id);
-    await settle();
+    const tab = app.workspace.activeTab!;
+    const terminal = app.workspace.terminal(tab.focused)!;
+    await waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
+    expect(app.runtimeTabs.focused()).toEqual({ kind: "pty" });
+    expect(attaches()).toEqual(["attach $1"]);
+    app.workspace.closeTab(tab.id);
+    await terminal.closed;
     expect(app.runtimeTabs.openTab(host.id, keyOf(host.id, "$1"))).toBeUndefined();
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$1");
   });
@@ -1959,7 +1964,7 @@ describe("ending a runtime session via RuntimeTabs.end", () => {
     app.workspace.closeTab(app.workspace.activeTab!.id);
     await settle();
     expect(detaches()).toEqual([]);
-    expect(attaches()).toHaveLength(1);
+    expect(attaches()).toEqual(["attach $0"]);
   });
 
   it("reports alreadyGone, failed/unconfirmed, and cancelled outcomes honestly", async () => {
