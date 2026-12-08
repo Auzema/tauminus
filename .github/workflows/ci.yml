@@ -250,6 +250,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check retired desktop and backend APIs
+        run: |
+          python ci/check_retired_test.py
+          python ci/check_retired.py
+
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:

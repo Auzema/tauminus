@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Check the files and IPC names retired by the workspace rebuild (plan §3.11)."""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+# Several §3.11 paths (including icons, styles and the layout specs) were
+# rewritten in place. Only entries whose removal has landed belong here.
+REMOVED = {
+    "crates/tauminus-ai",
+    "crates/tauminus-app/src/ai.rs",
+    "crates/tauminus-app/src/ai",
+    "crates/tauminus-domain/src/ai.rs",
+    "crates/tauminus-domain/src/ai",
+    "crates/tauminus-store/src/ai.rs",
+    "apps/desktop/src-tauri/src/ai.rs",
+    "apps/desktop/src-tauri/src/edit.rs",
+    "apps/desktop/src/features/ai/AiDialog.tsx",
+    "apps/desktop/src/ipc/ai.ts",
+    "apps/desktop/src/ipc/fake-ai.ts",
+    "apps/desktop/e2e/ai.spec.ts",
+    "apps/desktop/src/app/App.tsx",
+    "apps/desktop/src/app/shell.test.tsx",
+    "apps/desktop/src/features/workspace/saved.ts",
+    "apps/desktop/src/features/workspace/saved.test.ts",
+    "apps/desktop/src/features/workspace/WorkspacesDialog.tsx",
+    "apps/desktop/e2e/workspaces.spec.ts",
+    "apps/desktop/src/features/hosts/Sidebar.tsx",
+    "apps/desktop/src/features/workspace/TabBar.tsx",
+    "apps/desktop/e2e/activity.spec.ts",
+    "apps/desktop/src/app/CommandPalette.tsx",
+    "apps/desktop/src/features/terminal/ConnectFailure.tsx",
+    "apps/desktop/src/features/ssh/ConnectDialog.tsx",
+    "apps/desktop/src/features/hosts/HostEditor.tsx",
+    "apps/desktop/src/features/hosts/HostEditor.test.tsx",
+    "apps/desktop/src-tauri/src/tmux.rs",
+    "apps/desktop/e2e/tmux.spec.ts",
+    "apps/desktop/src/features/terminal/GuardDialog.tsx",
+    "apps/desktop/src/features/files/FilesView.tsx",
+    "apps/desktop/src/features/files/FilesView.test.tsx",
+    "apps/desktop/src/features/forwards/ForwardsDialog.tsx",
+    "apps/desktop/src/features/vault/VaultDialog.tsx",
+    "apps/desktop/src/features/snippets/SnippetsDialog.tsx",
+    "apps/desktop/src/features/snippets/SnippetHosts.tsx",
+    "apps/desktop/src/features/history/HistoryDialog.tsx",
+    "apps/desktop/src/features/recording/RecordingsDialog.tsx",
+    "apps/desktop/src/features/sync/SyncDialog.tsx",
+    "apps/desktop/src/features/sync/SyncDialog.test.tsx",
+    "apps/desktop/src/features/triggers/TriggersDialog.tsx",
+    "apps/desktop/src/features/triggers/CapturesDialog.tsx",
+}
+
+# Historical settings and database migrations still read old documents.
+# Check the API identifiers, leaving those stored wire formats readable.
+IDENTIFIERS = re.compile(
+    r"\b(AiSettingsStore|AiTransport|AiKey|session_probe|ssh_open|"
+    r"sftp_edit|edit_done|edits_status|tmux_open|tmux_pane_attach|"
+    r"tmux_new_window|tmux_detach)\b"
+)
+GENERATED_BINDINGS = Path("apps/desktop/src/ipc/bindings.ts")
+AI_INVOKE = re.compile(r'\b__TAURI_INVOKE(?:<[^(\n]+>)?\(\s*"(ai_\w+)"')
+
+
+def findings(root):
+    for name in sorted(REMOVED):
+        if os.path.lexists(root / name):
+            yield f"{name}: retired path is present"
+
+    listed = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+         "--", "apps/desktop/src", "apps/desktop/src-tauri", "crates"],
+        cwd=root,
+    )
+    for raw in listed.split(b"\0"):
+        if not raw:
+            continue
+        path = Path(os.fsdecode(raw))
+        if path.suffix not in {".rs", ".ts", ".tsx", ".json"}:
+            continue
+        file = root / path
+        if not file.is_file() or file.is_symlink():
+            continue
+        for line_no, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+            match = IDENTIFIERS.search(line)
+            if match:
+                yield f"{path.as_posix()}:{line_no}: retired identifier {match[0]}"
+            if path == GENERATED_BINDINGS:
+                for command in AI_INVOKE.findall(line):
+                    yield f"{path.as_posix()}:{line_no}: retired identifier {command}"
+
+
+def main():
+    hits = list(findings(Path(__file__).resolve().parents[1]))
+    for hit in hits:
+        print(hit)
+    print(f"Deletion map: {len(hits)} retired paths or identifiers found.")
+    return int(bool(hits))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
