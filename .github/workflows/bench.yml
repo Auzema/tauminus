@@ -39,12 +39,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
-        renderer: [auto]
-        # macOS uses WebGL by default; the DOM run shows what the VM's GPU costs.
-        include:
-          - os: macos-latest
-            renderer: dom
+        os: [macos-26-intel]
+        renderer: [auto, dom]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     permissions:
