@@ -163,6 +163,7 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // MD5 check with no I/O, for trzsz's lines (ADR 0031). png, zune-jpeg
     // and image-webp: decoders over a byte slice with no I/O, so an avatar
     // is kept only when it decodes (issue #121).
+    // sha2: hash the snippet ID and body in memory for a pinned startup reference.
     (
         "tauminus-domain",
         &[
@@ -174,6 +175,7 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "png",
             "regex",
             "regex-syntax",
+            "sha2",
             "thiserror",
             "zmodem2",
             "zune-jpeg",
@@ -438,7 +440,7 @@ mod tests {
     #[test]
     fn allowed_dependencies_pass() {
         assert_eq!(
-            layer_violations(&metadata(&[("thiserror", None)])),
+            layer_violations(&metadata(&[("thiserror", None), ("sha2", None)])),
             Vec::<String>::new()
         );
     }
