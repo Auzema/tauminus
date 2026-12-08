@@ -107,6 +107,34 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
   return { shell, hostId, view: await open(), open };
 }
 
+it.each(["C:\\work", undefined])("describes the phone launch location for %s", async (path) => {
+  const { shell, hostId, view } = await launcherOn();
+  vi.spyOn(shell.tabs, "launchPlace").mockReturnValue({
+    host: "web",
+    hostId,
+    path,
+    unavailable: undefined,
+  });
+  await view.rerender(
+    <Launcher
+      shell={shell}
+      screen
+      launcher={{
+        at: { x: 0, y: 0, opener: document.body },
+        target: { kind: "host", hostId, hostLabel: "web" },
+        menuId: undefined,
+        fromStrip: true,
+      }}
+    />,
+  );
+  const location = view.getByRole("region", { name: "New tab on web" });
+  await expect.element(location.getByRole("strong").filter({ hasText: "web" })).toBeVisible();
+  await expect.element(location.getByText(path ?? "No project", { exact: true })).toBeVisible();
+  expect(
+    location.element().textContent?.includes("Terminals start in the host's default folder"),
+  ).toBe(path !== undefined);
+});
+
 /** Runs the install the fake offers, as a confirmed click would. */
 async function install(guard: FakeGuard, hostId: string) {
   const status = (await guard.helperStatus(hostId)).helper;

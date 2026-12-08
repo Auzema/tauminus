@@ -59,6 +59,9 @@ export class WindowLayout {
   readonly #layout: LayoutClient | undefined;
   readonly #trees: Record<"desktop" | "phone", TreeState>;
   #layoutClass: "desktop" | "phone";
+  get isPhone(): boolean {
+    return this.#layoutClass === "phone";
+  }
   get tree(): TreeState {
     return this.#trees[this.#layoutClass];
   }
@@ -79,6 +82,7 @@ export class WindowLayout {
     if (this.#layoutClass === device) return;
     this.#layoutClass = device;
     this.#app.workspace.setLayoutClass(device);
+    this.#app.tabs.syncWatched();
     this.#app.agentSessions?.setDevice(device);
     void this.loadDeviceTree();
     this.#app.setState({ ...this.#state });

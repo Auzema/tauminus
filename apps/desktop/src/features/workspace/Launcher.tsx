@@ -19,6 +19,7 @@ import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
 import { AgentMark, Settings, TerminalMark, WebPage } from "@/design/icons.tsx";
 import { type HelperState, helperAction } from "@/features/hosts/GuardHelper.tsx";
+import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
 import type { InventoryView, LocalShellView } from "@/ipc/index.ts";
 
@@ -165,7 +166,15 @@ export function agentRows(
 /** The same launcher opens under the tab strip button or a project row's opener. */
 const unclaimedStarts = new WeakMap<Workbench, Map<string, Promise<AgentKeyView>>>();
 
-export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabLauncher }) {
+export function Launcher({
+  shell,
+  launcher,
+  screen = false,
+}: {
+  shell: Workbench;
+  launcher: TabLauncher;
+  screen?: boolean;
+}) {
   const { at, target, menuId } = launcher;
   useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
@@ -411,6 +420,79 @@ export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabL
     if (!row) return "Guarded launch support has not been verified for this host.";
     return row.guardedLaunch.state === "available" ? undefined : row.guardedLaunch.reason;
   };
+  const items = launcherEntries(
+    place,
+    shells,
+    actions,
+    [
+      ...(inventory?.host === hostId
+        ? agentRows(
+            inventory.value,
+            expanded,
+            () => setExpanded(!expanded),
+            (url) => {
+              void tauriLinks.open(url).catch((error) => shell.hosts.notify(String(error)));
+            },
+            reasonForAgent,
+            (group) => void launch(group),
+          )
+        : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
+      ...(!guarded && customExecutable
+        ? [
+            {
+              label: "Custom command",
+              hint: customExecutable,
+              icon: <AgentMark />,
+              ...(place.unavailable
+                ? { reason: place.unavailable }
+                : { run: () => void launch("custom") }),
+            },
+          ]
+        : []),
+    ],
+    guard.rows,
+  );
+  const head = (
+    <>
+      <strong>{place.host}</strong>
+      <span>{place.path ?? "No project"}</span>
+      {windowsProject && <span>Terminals start in the host's default folder</span>}
+    </>
+  );
+  if (screen) {
+    const keys = uniqueKeys(
+      items.map((item) =>
+        item === "sep" ? "separator" : "heading" in item ? item.heading : item.label,
+      ),
+    );
+    return (
+      <section className="tm-phone-launch" aria-label={`New tab on ${place.host}`}>
+        <div className="grid gap-1">{head}</div>
+        {items.map((item, index) =>
+          item === "sep" ? (
+            <hr key={keys[index]} />
+          ) : "heading" in item ? (
+            <h2 key={keys[index]}>{item.heading}</h2>
+          ) : (
+            <button
+              key={keys[index]}
+              type="button"
+              disabled={!item.run}
+              aria-expanded={item.expanded}
+              onClick={() => {
+                if (item.expanded === undefined) shell.tabs.closeTabLauncher(false);
+                item.run?.();
+              }}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {(item.reason || item.hint) && <small>{item.reason ?? item.hint}</small>}
+            </button>
+          ),
+        )}
+      </section>
+    );
+  }
   return (
     <Menu
       {...(menuId === undefined ? {} : { id: menuId })}
@@ -418,45 +500,8 @@ export function Launcher({ shell, launcher }: { shell: Workbench; launcher: TabL
       y={at.y}
       opener={at.opener}
       label={`New tab on ${place.host}`}
-      head={
-        <>
-          <strong>{place.host}</strong>
-          <span>{place.path ?? "No project"}</span>
-          {windowsProject && <span>Terminals start in the host's default folder</span>}
-        </>
-      }
-      items={launcherEntries(
-        place,
-        shells,
-        actions,
-        [
-          ...(inventory?.host === hostId
-            ? agentRows(
-                inventory.value,
-                expanded,
-                () => setExpanded(!expanded),
-                (url) => {
-                  void tauriLinks.open(url).catch((error) => shell.hosts.notify(String(error)));
-                },
-                reasonForAgent,
-                (group) => void launch(group),
-              )
-            : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
-          ...(!guarded && customExecutable
-            ? [
-                {
-                  label: "Custom command",
-                  hint: customExecutable,
-                  icon: <AgentMark />,
-                  ...(place.unavailable
-                    ? { reason: place.unavailable }
-                    : { run: () => void launch("custom") }),
-                },
-              ]
-            : []),
-        ],
-        guard.rows,
-      )}
+      head={head}
+      items={items}
       focusDisabled
       refocusOnOutside
       onClose={(refocus) => shell.tabs.closeTabLauncher(refocus)}

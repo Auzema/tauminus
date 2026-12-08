@@ -178,8 +178,7 @@ test("closing captured lines on a phone dismisses the sheet and focuses the term
   page,
 }) => {
   await page.setViewportSize({ width: 480, height: 760 });
-  await frame(page).tabs.first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Captured lines" }).click();
+  await palettePage(page).runFromHeader("Captured lines");
   const sheet = frame(page).inspectorSheet;
   const close = sheet
     .getByRole("region", { name: "Captured lines" })

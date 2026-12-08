@@ -10,9 +10,12 @@ import { render } from "vitest-browser-react";
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
-import { FakeGitClient } from "@/ipc/fake-git.ts";
 import type { InspectorClient } from "@/ipc/inspector.ts";
 import { Workbench } from "@/app/workbench.ts";
+import { Root } from "@/app/Root.tsx";
+import { FakeGitClient } from "@/ipc/fake-git.ts";
+import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
+import { PhoneTerminalHeader } from "@/features/mobile/PhoneTerminal.tsx";
 import { PhoneFrame } from "@/app/PhoneFrame.tsx";
 import { PhoneScreenHeader } from "@/features/mobile/PhoneScreen.tsx";
 import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
@@ -36,6 +39,7 @@ import type {
   ProjectView,
   ProjectsClient,
   SessionClient,
+  SessionEvents,
   SessionInventoryClient,
   SessionInventoryView,
   SyncClient,
@@ -264,6 +268,306 @@ const scanning = () => page.getByRole("treeitem", { name: "Scanning sessions" })
 
 const deleteItem = () => page.getByRole("menuitem", { name: "Delete host…" });
 
+describe("phone terminal with a saved host", () => {
+  it("refreshes the displayed branch for the same project and ignores an older reply", async () => {
+    const { app } = await setup({ tabs: false });
+    app.workspace.newTab({ host: null, project: "home", kind: "terminal" });
+    const git = new FakeGitClient();
+    const snapshot = await git.status("sample", "openChanges");
+    let name = "main";
+    const read = vi.spyOn(git, "status").mockImplementation(async () => ({
+      ...snapshot,
+      branch: { ...snapshot.branch, name },
+    }));
+    const view = await render(
+      <PhoneFrame
+        active="Terminal"
+        onNavigate={() => {}}
+        needsInput={undefined}
+        header={<PhoneTerminalHeader shell={app} git={git} onSearch={() => {}} />}
+      >
+        <div />
+      </PhoneFrame>,
+    );
+    const header = view.getByRole("banner");
+    await expect.element(header.getByText("main", { exact: true })).toBeVisible();
+    notifyGitRefresh("another-project", "commandEnded");
+    expect(read).toHaveBeenCalledTimes(1);
+    name = "topic/phone";
+    notifyGitRefresh("home", "commandEnded");
+    await expect.element(header.getByText(name, { exact: true })).toBeVisible();
+    let resolveOlder!: (value: typeof snapshot) => void;
+    read.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOlder = resolve;
+      }),
+    );
+    notifyGitRefresh("home", "editorSaved");
+    await expect.poll(() => read.mock.calls.length).toBe(3);
+    name = "latest";
+    notifyGitRefresh("home", "manual", { statusAlreadyRead: true });
+    await expect.element(header.getByText(name, { exact: true })).toBeVisible();
+    resolveOlder(snapshot);
+    await frames(2);
+    await expect.element(header.getByText("latest", { exact: true })).toBeVisible();
+  });
+
+  it("keeps a covered pane's activity unseen until Terminal is visible again", async () => {
+    const { app } = await setup({ tabs: false });
+    app.workspace.newTab({ host: null, project: "home", kind: "terminal" });
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      const pane = app.workspace.activeTab!.focused;
+      const terminal = app.workspace.terminal(pane)!;
+      await expect.poll(() => terminal.getStatus().kind).toBe("running");
+      const header = view.getByRole("banner");
+      await header.getByRole("button", { name: "New tab" }).click();
+      await expect.element(view.getByRole("main", { name: "New tab" })).toBeVisible();
+      terminal.markAgentActivity("waiting");
+      expect(terminal.getActivity()).toBe("waiting");
+      const nav = view.getByRole("navigation", { name: "Workspace views" });
+      await nav.getByRole("button", { name: "More" }).click();
+      await view.getByRole("main", { name: "More" }).getByRole("button", { name: "Start" }).click();
+      await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
+      expect(terminal.getActivity()).toBe("waiting");
+      await header.getByRole("button", { name: "Back to More" }).click();
+      expect(terminal.getActivity()).toBe("waiting");
+      await nav.getByRole("button", { name: "Terminal" }).click();
+      await expect.element(view.getByRole("main", { name: "Terminal" })).toBeVisible();
+      expect(terminal.getActivity()).toBe("idle");
+      app.savedWorkspaces.openStart();
+      await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
+      terminal.markAgentActivity("error");
+      expect(terminal.getActivity()).toBe("error");
+      await header.getByRole("button", { name: "Back to More" }).click();
+      expect(terminal.getActivity()).toBe("error");
+      await nav.getByRole("button", { name: "Terminal" }).click();
+      await expect.element(view.getByRole("main", { name: "Terminal" })).toBeVisible();
+      expect(app.workspace.activeTab?.focused).toBe(pane);
+      expect(terminal.getActivity()).toBe("idle");
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("sends from a local split even when the tab's saved host is disabled", async () => {
+    const links = new DrivenLinks();
+    const received: { kind: string; text: string }[] = [];
+    const { app, api, web } = await setup({
+      tabs: false,
+      links,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          const session = await client.open(spec, size, events);
+          const write = session.write.bind(session);
+          vi.spyOn(session, "write").mockImplementation(async (bytes) => {
+            received.push({ kind: spec.kind, text: bytes });
+            await write(bytes);
+          });
+          return session;
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      { kind: "telnet", hostId: web.id, label: web.label },
+    );
+    const remotePane = app.workspace.activeTab!.focused;
+    app.workspace.split("row", { kind: "local", project: "home" });
+    const localPane = app.workspace.activeTab!.focused;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      const local = app.workspace.terminal(localPane)!;
+      await expect.poll(() => local.getStatus().kind).toBe("running");
+      links.emit(linkStatus({ kind: "disabled" }));
+      local.terminal.input("echo mixed-receiver\r", true);
+      await expect
+        .poll(() =>
+          received
+            .filter((event) => event.kind === "local")
+            .map((event) => event.text)
+            .join(""),
+        )
+        .toContain("mixed-receiver");
+      expect(
+        received
+          .filter((event) => event.kind === "telnet")
+          .map((event) => event.text)
+          .join(""),
+      ).not.toContain("mixed-receiver");
+      const lock = view.getByRole("textbox", { name: "Input locked: web is not connected" });
+      await expect.element(lock).not.toBeInTheDocument();
+      app.workspace.focusPane(remotePane);
+      const remote = app.workspace.terminal(remotePane)!;
+      await expect.poll(() => remote.getStatus().kind).toBe("running");
+      await expect.element(lock).not.toBeInTheDocument();
+      remote.terminal.input("drop\r", true);
+      await expect.poll(() => remote.getStatus().kind).toBe("failed");
+      await expect.element(lock).toBeDisabled();
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("keeps the phone input locked when a restored saved host cannot open", async () => {
+    const { app, api, web } = await setup({ tabs: false });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      {
+        kind: "unavailable",
+        label: web.label,
+        message: "The saved host cannot open.",
+        saved: { kind: "host", hostId: web.id, transport: "ssh" },
+      },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      await expect.poll(() => pane.getStatus().kind).toBe("failed");
+      await expect.element(view.getByRole("textbox", { name: /^Input locked:/u })).toBeDisabled();
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("drops phone typing during the first saved-host open and preserves the terminal's startup reply", async () => {
+    const writes: string[] = [];
+    let startup: SessionEvents | undefined;
+    let finishOpen!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishOpen = resolve;
+    });
+    const { app, api, web } = await setup({
+      tabs: false,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          if (spec.kind !== "telnet") return client.open(spec, size, events);
+          startup = events;
+          await pending;
+          return {
+            id: 1,
+            async write(data) {
+              writes.push(data);
+            },
+            async writeBytes() {},
+            async resize() {},
+            async acknowledge() {},
+            async close() {},
+          };
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      { kind: "telnet", hostId: web.id, label: web.label },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      const lock = view.getByRole("textbox", { name: /^Input locked:/u });
+      await expect.element(lock).toBeDisabled();
+      await expect.poll(() => Boolean(startup)).toBe(true);
+      pane.terminal.focus();
+      await userEvent.keyboard("before-open");
+      const reply = new Promise<string>((resolve) => {
+        const watch = pane.terminal.onData((data) => {
+          watch.dispose();
+          resolve(data);
+        });
+      });
+      startup!.onOutput(new TextEncoder().encode("\u001b[6n"));
+      const cursor = await reply;
+      expect(cursor.slice(1)).toMatch(/^\[\d+;\d+R$/u);
+      expect(writes).toEqual([]);
+      finishOpen();
+      await expect.element(lock).not.toBeInTheDocument();
+      pane.terminal.focus();
+      await userEvent.keyboard("after-open");
+      await expect.poll(() => writes.join("")).toBe(cursor + "after-open");
+    } finally {
+      finishOpen();
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("keeps phone input locked after reconnect until the focused pane receives its fresh screen", async () => {
+    const links = new DrivenLinks();
+    const streams: SessionEvents[] = [];
+    const writes: string[][] = [];
+    const { app, api, web } = await setup({
+      tabs: false,
+      links,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          if (spec.kind !== "runtime") return client.open(spec, size, events);
+          streams.push(events);
+          const received: string[] = [];
+          writes.push(received);
+          return {
+            id: streams.length,
+            async write(data) {
+              received.push(data);
+            },
+            async writeBytes() {},
+            async resize() {},
+            async acknowledge() {},
+            async close() {},
+          };
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      {
+        kind: "runtime",
+        hostId: web.id,
+        label: web.label,
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 3,
+      },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      await expect.poll(() => pane.getStatus().kind).toBe("running");
+      links.emit(linkStatus({ kind: "connected" }));
+      pane.terminal.input("before", true);
+      await expect.poll(() => writes[0]?.join("")).toBe("before");
+      links.emit(linkStatus({ kind: "disabled" }));
+      streams[0]!.onExit(null, true);
+      await expect
+        .element(view.getByRole("textbox", { name: "Input locked: web is not connected" }))
+        .toBeDisabled();
+
+      links.emit(linkStatus({ kind: "connected" }));
+      await expect.poll(() => pane.sessionId).toBe(2);
+      const waiting = view.getByRole("textbox", {
+        name: "Input locked: waiting for a fresh screen from web",
+      });
+      await expect.element(waiting).toBeDisabled();
+      streams[1]!.onOutput(new TextEncoder().encode("Restored session"));
+      pane.terminal.input("before redraw", true);
+      expect(writes).toEqual([["before"], []]);
+      await expect.element(waiting).toBeDisabled();
+      streams[1]!.onOutput(new Uint8Array(0));
+      await expect.element(waiting).not.toBeInTheDocument();
+      pane.terminal.input("after redraw", true);
+      await expect.poll(() => writes[1]?.join("")).toBe("after redraw");
+      expect(writes[0]).toEqual(["before"]);
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+});
+
 describe("HostsPanel", () => {
   it("uses the same host commands for a phone menu button and long press, while allowing accessible reordering", async () => {
     const { app } = await setup({ alpha: true });
@@ -360,13 +664,7 @@ describe("HostsPanel", () => {
         onNavigate={() => {}}
         needsInput={undefined}
         header={
-          <PhoneScreenHeader
-            screen="Hosts"
-            shell={app}
-            title=""
-            onBack={() => {}}
-            onSearch={() => {}}
-          />
+          <PhoneScreenHeader screen="Hosts" shell={app} onBack={() => {}} onSearch={() => {}} />
         }
       >
         <HostsPanel phone shell={app} onDone={done} onConnect={() => {}} />
@@ -522,13 +820,7 @@ describe("HostsPanel", () => {
         onNavigate={() => {}}
         needsInput={undefined}
         header={
-          <PhoneScreenHeader
-            screen="Hosts"
-            shell={app}
-            title=""
-            onBack={() => {}}
-            onSearch={() => {}}
-          />
+          <PhoneScreenHeader screen="Hosts" shell={app} onBack={() => {}} onSearch={() => {}} />
         }
       >
         <HostsPanel shell={app} onConnect={() => {}} />

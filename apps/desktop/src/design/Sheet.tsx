@@ -10,7 +10,7 @@ import { LAYER_ATTR, useModalFocus } from "./focus.ts";
 import { Close } from "./icons.tsx";
 
 export interface SheetProps {
-  side?: "left" | "right";
+  side?: "left" | "right" | "bottom";
   /** Accessible name. */
   label: string;
   onClose: () => void;

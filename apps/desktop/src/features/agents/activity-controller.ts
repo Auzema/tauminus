@@ -39,9 +39,14 @@ export class AgentActivityController {
   /** The shown session key the watcher last saw, so the session becoming shown clears the override once. */
   shownAgent: string | undefined;
   #phoneTerminalVisible = true;
+  get phoneTerminalVisible(): boolean {
+    return this.#phoneTerminalVisible;
+  }
+
   setPhoneTerminalVisible(visible: boolean): void {
     if (this.#phoneTerminalVisible === visible) return;
     this.#phoneTerminalVisible = visible;
+    this.#app.tabs.syncWatched();
     this.#app.setState({ ...this.#state });
   }
 
@@ -162,7 +167,12 @@ export class AgentActivityController {
       // the others when the focused one holds no session.
       const focused = tab.focused;
       const focusedKey = liveKey(focused);
-      if (focusedOnly || focusedKey !== undefined || this.#state.maximized === tab.id)
+      if (
+        focusedOnly ||
+        this.#app.windowLayout.isPhone ||
+        focusedKey !== undefined ||
+        this.#state.maximized === tab.id
+      )
         return focusedKey;
       for (const pane of paneIds(tab.root)) {
         if (pane === focused) continue;

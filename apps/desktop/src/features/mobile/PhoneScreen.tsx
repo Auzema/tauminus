@@ -49,13 +49,11 @@ function AgentsHeader({ shell }: { shell: Workbench }) {
 export function PhoneScreenHeader({
   screen,
   shell,
-  title,
   onSearch,
   onBack,
 }: {
-  screen: PhoneRoute;
+  screen: Exclude<PhoneRoute, "Terminal">;
   shell: Workbench;
-  title: string;
   onSearch: () => void;
   onBack: (parent: MainScreen) => void;
 }) {
@@ -63,9 +61,5 @@ export function PhoneScreenHeader({
   if (screen === "Agents") return <AgentsHeader shell={shell} />;
   if (screen === "More") return <PhoneHeader screen={screen} />;
   const search = <IconButton label="Search commands" icon={<Search />} onClick={onSearch} />;
-  return screen === "Terminal" ? (
-    <PhoneHeader screen={screen} title={title || screen} trailing={search} />
-  ) : (
-    <PhoneHeader screen={screen} onBack={onBack} trailing={search} />
-  );
+  return <PhoneHeader screen={screen} onBack={onBack} trailing={search} />;
 }

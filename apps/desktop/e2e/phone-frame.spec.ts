@@ -29,6 +29,9 @@ test("keeps the terminal command line across a frame switch and tab navigation",
   const visit = async (name: string) => {
     const button = nav.getByRole("button", { name, exact: true });
     await button.click();
+    await expect(page.getByRole("banner")).toHaveCount(1);
+    await expect(page.getByRole("main")).toHaveCount(1);
+    await expect(page.getByRole("main", { name, exact: true })).toBeVisible();
     await expect(button).toHaveAttribute("aria-current", "page");
     await expect(nav.locator("[aria-current=page]")).toHaveCount(1);
     expect(await button.evaluate((el) => getComputedStyle(el).fontWeight)).toBe("700");

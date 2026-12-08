@@ -43,7 +43,7 @@ function PhoneContent({
         {header}
       </header>
       <main
-        className="tm-phone-main"
+        className={screen === "Terminal" ? "tm-phone-main tm-phone-terminal" : "tm-phone-main"}
         aria-label={screen}
         style={reserve ? { paddingTop: reserve } : undefined}
         onScroll={

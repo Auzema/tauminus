@@ -131,8 +131,13 @@ it.each(["echo", "wrong", "silent", "overwritten"] as const)(
     const pane = await readyPane();
     pane.terminal.onData((key) => {
       if (key === "\u007f" || reply === "silent") return;
-      output(pane, reply === "wrong" ? "!" : key);
-      if (reply === "overwritten") output(pane, "\b!");
+      if (reply === "overwritten") {
+        // Parse the echo and overwrite separately, with both inside one paint.
+        output(pane, "\x1b[?2026h" + key);
+        output(pane, "\b!\x1b[?2026l");
+      } else {
+        output(pane, reply === "wrong" ? "!" : key);
+      }
     });
     const timing = await probe(pane);
     const matched = reply === "echo" || reply === "overwritten";

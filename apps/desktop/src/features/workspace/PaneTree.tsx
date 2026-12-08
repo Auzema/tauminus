@@ -176,19 +176,25 @@ function HiddenMark({
   const count = list.filter((activity) =>
     most === "unread" ? activity !== "idle" : activity === "waiting" || activity === "error",
   ).length;
-  return (
+  const badge = cx(
+    "absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border px-2 py-0.5 text-[length:var(--tm-fs-xs)] font-medium",
+    HIDDEN_TONE[most],
+  );
+  const label = hiddenLabel(most, count);
+  return onRestore ? (
     <button
       type="button"
       data-hidden-mark={most}
       data-tip="Restore panes"
-      className={cx(
-        "absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border px-2 py-0.5 text-[length:var(--tm-fs-xs)] font-medium",
-        HIDDEN_TONE[most],
-      )}
+      className={badge}
       onClick={onRestore}
     >
-      {hiddenLabel(most, count)}
+      {label}
     </button>
+  ) : (
+    <output data-hidden-mark={most} className={badge}>
+      {label}
+    </output>
   );
 }
 

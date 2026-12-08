@@ -520,9 +520,11 @@ mod tests {
         let serial = agents.sessions.row(&key).unwrap().state.result_serial();
         assert!(serial > 0);
         let notices = app.state::<AgentNotices>();
-        for (at, observed, expected) in
-            [(0, serial - 1, Some(Notice::Completed)), (10, serial, None)]
-        {
+        for (at, observed, expected) in [
+            (0, Some(serial - 1), Some(Notice::Completed)),
+            (10, Some(serial), None),
+            (20, None, None),
+        ] {
             let due = notices
                 .lock()
                 .gate
@@ -533,7 +535,7 @@ mod tests {
                 app.state(),
                 AgentKeyView::from(&key),
                 Some(crate::layout::PaneLayoutClass::Phone),
-                Some(observed.to_string()),
+                observed.map(|value| value.to_string()),
             )
             .unwrap();
             assert_eq!(

@@ -77,9 +77,17 @@ describe("Root", () => {
     try {
       await page.viewport(390, 844);
       const view = await render(<Root shell={app} />);
-      await expect.element(view.getByRole("banner")).toHaveTextContent("Second terminal");
+      await expect
+        .element(
+          view.getByRole("banner").getByRole("heading", { name: "Second terminal", exact: true }),
+        )
+        .toBeVisible();
       app.tabs.showTab(one);
-      await expect.element(view.getByRole("banner")).toHaveTextContent("First terminal");
+      await expect
+        .element(
+          view.getByRole("banner").getByRole("heading", { name: "First terminal", exact: true }),
+        )
+        .toBeVisible();
       expect(app.tabNames.getSnapshot()).toBe(labels);
     } finally {
       await page.viewport(1200, 760);

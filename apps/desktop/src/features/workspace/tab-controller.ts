@@ -708,6 +708,7 @@ export class TabController {
     const target = project ? ({ kind: "project", project } as const) : this.#newTabTarget();
     this.#app.setState({
       ...this.#state,
+      navSheet: this.#app.windowLayout.isPhone ? false : this.#state.navSheet,
       tabLauncher: { at, target, menuId, fromStrip: !project },
     });
   }
@@ -898,7 +899,12 @@ export class TabController {
       for (const pane of paneIds(tab.root)) {
         this.#app.workspace
           .terminal(pane)
-          ?.setWatched(tab.id === activeTabId && (maximized !== tab.id || pane === tab.focused));
+          ?.setWatched(
+            tab.id === activeTabId &&
+              (this.#app.windowLayout.isPhone
+                ? this.#app.agentActivity.phoneTerminalVisible && pane === tab.focused
+                : maximized !== tab.id || pane === tab.focused),
+          );
       }
     }
   }

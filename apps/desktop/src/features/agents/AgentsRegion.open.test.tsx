@@ -1275,6 +1275,21 @@ describe("the seen watcher", () => {
     expect(agents.cancels).toEqual([key]);
   });
 
+  it("keeps a result unseen in a hidden phone split until that pane receives focus", async () => {
+    const { app, agents, host, key } = await hostRow();
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    const pane = app.workspace.activeTab!.focused;
+    app.windowLayout.setFrameMode("narrow", "phone");
+    app.workspace.split("row", { kind: "local", project: "home" });
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await settle();
+    expect(agents.seenCalls).toEqual([]);
+    app.workspace.focusPane(pane);
+    await waitFor(() => expect(agents.seenCalls).toEqual([key]));
+  });
+
   it("keeps the result unread behind Start until its terminal is shown", async () => {
     const { app, agents, host, key } = await hostRow();
     await show(app);
