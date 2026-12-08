@@ -14,7 +14,7 @@ use tauri::test::{MockRuntime, mock_builder};
 use tauri::{App, Manager as _};
 use tokio::sync::mpsc;
 
-use super::{app_with_builder, call};
+use super::{SecretFlowCanaries, app_with_builder, call};
 use crate::ipc::ChannelSink;
 
 const PRIVATE: &str = "fixture-228-private-playback-input";
@@ -82,6 +82,7 @@ async fn completed_recording(app: &App<MockRuntime>) -> String {
 
 #[test]
 fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
+    const MASTER: &str = "fixture vault password";
     let (send, chunks) = std::sync::mpsc::channel();
     let builder = mock_builder().channel_interceptor(move |_, CallbackFn(id), _, body| {
         let raw = if let InvokeResponseBody::Raw(bytes) = body {
@@ -93,12 +94,8 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
         true
     });
     let (app, _dir) = app_with_builder("recording-playback", |_| {}, builder);
-    call(
-        &app,
-        "vault_create",
-        json!({"password": "fixture vault password"}),
-    )
-    .unwrap();
+    app.manage(SecretFlowCanaries(vec![MASTER, PRIVATE]));
+    call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let id = tauri::async_runtime::block_on(async {
         tokio::time::timeout(Duration::from_secs(15), completed_recording(&app))
             .await
@@ -118,8 +115,9 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
         assert_eq!(callback, 41);
         bytes.extend(chunk.expect("recording_read must send raw bytes"));
     }
+    app.state::<SecretFlowCanaries>()
+        .check("recording_read", &bytes);
     let cast = std::str::from_utf8(&bytes).unwrap();
-    assert!(!cast.contains(PRIVATE), "private input reached playback");
     let mut lines = cast.lines();
     let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     assert_eq!(header["version"], 2);
@@ -131,7 +129,41 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
     }
     assert_eq!(output, VISIBLE);
 
+    let checkpoints = |callback: u32| {
+        call(
+            &app,
+            "recording_checkpoints",
+            json!({"id": id, "onCheckpoints": format!("__CHANNEL__:{callback}")}),
+        )
+    };
+    let bookmarks = || call(&app, "recording_bookmarks", json!({"id": id}));
+    assert_eq!(checkpoints(43).unwrap(), json!(false));
+    assert_eq!(chunks.try_iter().count(), 0);
+    let marks = json!([{"atMs": 10.0, "label": "deploy", "comment": "ordinary note"}]);
     call(&app, "vault_lock", json!({})).unwrap();
+    // These writes seal to the recording's public key while the vault is locked.
+    call(
+        &app,
+        "recording_save_checkpoints",
+        json!({"id": id, "checkpoints": output}),
+    )
+    .unwrap();
+    call(
+        &app,
+        "recording_save_bookmarks",
+        json!({"id": id, "bookmarks": marks}),
+    )
+    .unwrap();
     assert_eq!(read(42).unwrap_err()["code"], "vault_locked");
+    assert_eq!(checkpoints(44).unwrap_err()["code"], "vault_locked");
+    assert_eq!(bookmarks().unwrap_err()["code"], "vault_locked");
     assert_eq!(chunks.try_iter().count(), 0, "locked playback sent a chunk");
+
+    call(&app, "vault_unlock", json!({"password": MASTER})).unwrap();
+    assert_eq!(checkpoints(45).unwrap(), json!(true));
+    assert_eq!(
+        chunks.try_iter().collect::<Vec<_>>(),
+        [(45, Some(VISIBLE.as_bytes().to_vec()))]
+    );
+    assert_eq!(bookmarks().unwrap(), marks);
 }

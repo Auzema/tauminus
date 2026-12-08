@@ -117,7 +117,7 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
 
     const MASTER: &str = "fixture-228-sync-master";
     const TOKEN: &str = "fixture-228-saved-git-token";
-    let (app, dir) = app("sync-status-token");
+    let (app, dir, events) = status_subscriptions::app_with_events("sync-status-token");
     app.manage(SecretFlowCanaries(vec![MASTER, TOKEN]));
     call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let mut prefs = call(&app, "sync_status", json!({})).unwrap()["preferences"].clone();
@@ -171,6 +171,22 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
         assert!(message.contains("git init"));
         assert!(message.contains(shown));
     }
+
+    call(&app, "sync_listen", json!({"onStatus": "__CHANNEL__:27"})).unwrap();
+    // A local edit makes even a manually scheduled sync publish its pending status.
+    call(
+        &app,
+        "snippet_save",
+        json!({"snippet": {"name": "pending edit", "body": "echo pending"}}),
+    )
+    .unwrap();
+    let canaries = app.state::<SecretFlowCanaries>();
+    status_subscriptions::expect_delivery(&events, [27], |event| {
+        canaries.check("sync_listen", &serde_json::to_vec(event).unwrap());
+        event["pending"] == true
+            && event["setup"] == status["setup"]
+            && event["last"]["error"] == after["last"]["error"]
+    });
 }
 
 #[test]
@@ -5299,6 +5315,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         forge,
         json!({"forge":"gitlab","owner":null,"reachable":true})
     );
+    let recent = || call(&app, "history_recent_commands", json!({"host":""}));
+    assert_eq!(recent().unwrap(), json!([]));
     let rotate = |current: &str| {
         call(
             &app,
@@ -5317,6 +5335,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     call(&app, "vault_lock", json!({})).unwrap();
     call(&app, "vault_unlock", json!({"password":REPLACEMENT})).unwrap();
     assert_eq!(call(&app, "identities_list", json!({})).unwrap(), rows);
+    // The history receiver opens the database under the rotated vault before the file scan.
+    assert_eq!(recent().unwrap(), json!([]));
     let mut files = std::collections::BTreeMap::new();
     let mut directories = vec![config.clone()];
     while let Some(directory) = directories.pop() {
@@ -5341,6 +5361,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         assert_eq!(row["path"].as_str(), Some(submitted_path.as_str()));
     }
     assert!(!files[&config.join("vault.json")].is_empty());
+    assert!(!files[&config.join("history.db")].is_empty());
     assert!(files[&config.join("state.db")].starts_with(b"SQLite format 3\0"));
     let contains =
         |bytes: &[u8], marker: &str| bytes.windows(marker.len()).any(|w| w == marker.as_bytes());
@@ -5356,4 +5377,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     for (path, bytes) in files {
         canaries.check(path.display(), &bytes);
     }
+
+    call(&app, "vault_lock", json!({})).unwrap();
+    assert_eq!(recent().unwrap_err()["code"], "vault_locked");
+    drop(app);
 }
