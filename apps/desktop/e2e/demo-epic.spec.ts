@@ -72,6 +72,8 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     );
   const expected = [{ instance: "tmux:4242:1700000000", runtimeId: "$0", witness: 1700000020 }];
   await expect.poll(attached).toEqual(expected);
+  const attachedPane = await ui.focusedPane.getAttribute("data-pane-id");
+  if (!attachedPane) throw new Error("The attached tmux pane has no ID");
   const terminalTab = ui.tabs.filter({
     has: page.getByRole("img", { name: "tmux session on dev-box" }),
   });
@@ -207,6 +209,26 @@ test("the project keeps its tmux session through a guard review, commit, transfe
       restarted: localStorage.getItem("e2e.tauminus.restarted"),
     }));
     expect(receipt).toEqual({ postponed: "9.9.9", restarted: null });
+    await expect.poll(attached).toEqual(expected);
+  });
+  await test.step("Return to the same project terminal through the phone navigation", async () => {
+    await page.keyboard.press("Escape");
+    await expect(prefs.dialog).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const nav = page.getByRole("navigation", { name: "Workspace views" });
+    await nav.getByRole("button", { name: "More", exact: true }).click();
+    await expect(nav.getByRole("button", { name: "More", exact: true })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await nav.getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(
+      page.getByRole("banner").getByText(`demo on ${host}`, { exact: true }),
+    ).toBeVisible();
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
+    await expect(ui.focusedPane).toBeInViewport();
+    await expect(ui.focusedScreen).toBeVisible();
+    await expect(ui.focusedScreen).toContainText("window 0: editor");
     await expect.poll(attached).toEqual(expected);
   });
   expect(
