@@ -335,11 +335,23 @@ For a repeat macOS run, `display-power.txt` records the display mode reported
 by macOS and the active power policies. A runner can omit the display refresh
 rate. The blank-page frame count measures WebKit's actual callback cadence.
 
-The timing entries in `report.json.log` use the same clock as the frame
-timestamps in `report.json`. Each flood records the last probe and the probe
-at the reported p99, including input, first nonempty output at the desktop
-IPC callback, matched echo after parsing, and render or timeout. The first
-output can include bytes from an earlier input. Read it alongside the matched
-echo. The completion timestamp is when the benchmark observed the marker
-condition. Comparing it with the last probe and last frame locates long gaps
-at the end of a scenario.
+Each flood logs the last probe and the actual nearest-rank p99 sample, with
+zero-based input indices. Equal durations retain input order. Stage times use
+the page's `performance.timeOrigin + performance.now()` clock. Frame times
+use the same origin and the animation frame's timestamp.
+
+`firstOutputAt` is the first nonempty IPC message on the quiet pane after
+input. It can belong to an earlier key or its backspace. `echoOutputAt` is the
+arrival of the IPC message that wrote the expected key into the target cell.
+`echoParsedAt` records the write callback that changed that cell. The probe
+confirms the echo when the cursor is just past the key, even if a later
+write moved it there. A missing stage is null. `finishedAt` is the matching
+row render when `rendered` is true, or the timeout callback otherwise. Both
+outcomes count toward p99.
+The completion timestamp is when the benchmark observes the flood marker.
+
+Probes alternate two ASCII letters and erase each with a backspace. A
+delayed echo of one letter cannot satisfy a probe for the other. If both
+letters are outstanding, the probe repeats the latest one and counts a
+timeout. Seeing that repeat allows the next probe to use the other letter
+again because the quiet shell processes input in order.

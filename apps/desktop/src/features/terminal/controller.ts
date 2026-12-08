@@ -294,7 +294,9 @@ function plainModes(terminal: Terminal): string {
 export class TerminalController {
   readonly terminal: Terminal;
   /** Set only on the quiet pane while the terminal benchmark measures a probe. */
-  benchmarkOutput: (() => void) | undefined;
+  benchmarkOutput:
+    | { received: (data: Uint8Array) => void; parsed: (chunk: Uint8Array) => void }
+    | undefined;
   /** What the session opens: the runtime spec of a created session once it is attached. */
   #spec: SessionSpec;
   readonly #sessions: SessionClient;
@@ -706,7 +708,13 @@ export class TerminalController {
           source.bytes -= chunk.byteLength;
           if (!source.bytes) this.#submissionEpochs.shift();
         }
-        this.terminal.write(chunk, parsed);
+        if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && this.benchmarkOutput) {
+          const trace = this.benchmarkOutput;
+          this.terminal.write(chunk, () => {
+            if (this.benchmarkOutput === trace) trace.parsed(chunk);
+            parsed();
+          });
+        } else this.terminal.write(chunk, parsed);
       },
       (bytes) => {
         const first = this.#outputEpochs[0];
@@ -3074,7 +3082,7 @@ export class TerminalController {
         onOutput: (data) => {
           if (current()) {
             if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && data.byteLength)
-              this.benchmarkOutput?.();
+              this.benchmarkOutput?.received(data);
             this.#write(data);
           }
         },
