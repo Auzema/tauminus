@@ -29,7 +29,7 @@ import type {
 
 const MAX_PANES = 64;
 const MAX_PANES_PER_TAB = 16;
-const KEY = "tauminus.e2e.workspace";
+const KEY = "e2e.tauminus.workspace";
 const KINDS: ReadonlySet<unknown> = new Set(["terminal", "agent", "preview", "diff"]);
 
 export interface FakeWorkspaceOptions {

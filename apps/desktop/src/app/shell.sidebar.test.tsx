@@ -455,8 +455,8 @@ it("isolates both tabs' split sizes by device class through a pending save and r
   ]);
   expect(splitSizes(app.workspace.tab(a.id)!.root)).toEqual([[65, 35]]);
   await app.workspace.drainPaneRatios();
-  storage.removeItem("tauminus.e2e.paneRatios.desktop");
-  storage.removeItem("tauminus.e2e.paneRatios.phone");
+  storage.removeItem("e2e.tauminus.paneRatios.desktop");
+  storage.removeItem("e2e.tauminus.paneRatios.phone");
 });
 
 it("merges pending resizes after a failed ratio read and suppresses a superseded reset", async () => {

@@ -9,7 +9,7 @@
 import type { RecentsClient } from "./recents.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-const KEY = "tauminus.e2e.recents";
+const KEY = "e2e.tauminus.recents";
 const MAX = 50;
 /** Ids as `ProjectId::parse` takes them. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/u;

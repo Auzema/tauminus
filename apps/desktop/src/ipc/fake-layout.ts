@@ -19,9 +19,9 @@ import {
 } from "./layout.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-const KEY = "tauminus.e2e.layout";
-const SIDEBAR_KEY = "tauminus.e2e.sidebar";
-const INSPECTOR_KEY = "tauminus.e2e.inspector";
+const KEY = "e2e.tauminus.layout";
+const SIDEBAR_KEY = "e2e.tauminus.sidebar";
+const INSPECTOR_KEY = "e2e.tauminus.inspector";
 /** The backend's bounds for the tree's width (`tauminus_domain::sidebar`). */
 const MIN_WIDTH = 184;
 const MAX_WIDTH = 420;
@@ -152,7 +152,7 @@ export function fakeLayout(options: { storage?: Storage } = {}): FakeLayout {
   const ratiosFor = (device: LayoutClass): ClassRatios => {
     let result = byClass.get(device);
     if (result) return result;
-    const text = options.storage?.getItem(`tauminus.e2e.paneRatios.${device}`);
+    const text = options.storage?.getItem(`e2e.tauminus.paneRatios.${device}`);
     try {
       const stored: unknown = text ? JSON.parse(text) : {};
       result = {};
@@ -188,7 +188,7 @@ export function fakeLayout(options: { storage?: Storage } = {}): FakeLayout {
       const current = ratiosFor(device);
       if (Object.keys(ratios).length) current[tab] = structuredClone(ratios);
       else delete current[tab];
-      options.storage?.setItem(`tauminus.e2e.paneRatios.${device}`, JSON.stringify(current));
+      options.storage?.setItem(`e2e.tauminus.paneRatios.${device}`, JSON.stringify(current));
     },
     get saves() {
       return saves;

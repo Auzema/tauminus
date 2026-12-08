@@ -119,11 +119,11 @@ describe("fakeLayout", () => {
 
   it("clamps or drops a corrupt sidebar in storage", async () => {
     const storage = new MemoryStorage();
-    storage.setItem("tauminus.e2e.sidebar", JSON.stringify({ form: "rail", width: 5 }));
+    storage.setItem("e2e.tauminus.sidebar", JSON.stringify({ form: "rail", width: 5 }));
     expect(await fakeLayout({ storage }).sidebar()).toEqual({ form: "rail", width: 184 });
-    storage.setItem("tauminus.e2e.sidebar", JSON.stringify({ form: "hidden", width: 200 }));
+    storage.setItem("e2e.tauminus.sidebar", JSON.stringify({ form: "hidden", width: 200 }));
     expect(await fakeLayout({ storage }).sidebar()).toBeNull();
-    storage.setItem("tauminus.e2e.sidebar", "{not json");
+    storage.setItem("e2e.tauminus.sidebar", "{not json");
     expect(await fakeLayout({ storage }).sidebar()).toBeNull();
   });
 
@@ -146,7 +146,7 @@ describe("fakeLayout", () => {
     await expect(layout.saveInspector({ width: 250.6 })).rejects.toMatchObject({
       code: "invalid_argument",
     });
-    storage.setItem("tauminus.e2e.inspector", "{not json");
+    storage.setItem("e2e.tauminus.inspector", "{not json");
     expect(await fakeLayout({ storage }).inspector()).toBeNull();
   });
 

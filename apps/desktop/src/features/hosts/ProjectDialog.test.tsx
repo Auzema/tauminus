@@ -25,7 +25,7 @@ import { hostKey } from "./tree-state.ts";
 const shells: Workbench[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
-  localStorage.removeItem("tauminus.e2e.workspace");
+  localStorage.removeItem("e2e.tauminus.workspace");
 });
 
 interface Options {

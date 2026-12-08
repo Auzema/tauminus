@@ -50,7 +50,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
   };
   await page.addInitScript((fixture) => {
     window.tauminusSeed = fixture;
-    localStorage.setItem("tauminus.e2e.update", "1");
+    localStorage.setItem("e2e.tauminus.update", "1");
   }, seed);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const ui = frame(page);
@@ -153,7 +153,11 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await expect(update).toContainText("Ready to restart.");
     await update.getByRole("button", { name: "Later", exact: true }).click();
     await expect(update).toContainText("Ready to restart, postponed.");
-    expect(await page.evaluate(() => localStorage.getItem("tauminus.e2e.restarted"))).toBeNull();
+    const receipt = await page.evaluate(() => ({
+      postponed: localStorage.getItem("e2e.tauminus.postponed"),
+      restarted: localStorage.getItem("e2e.tauminus.restarted"),
+    }));
+    expect(receipt).toEqual({ postponed: "9.9.9", restarted: null });
     await expect.poll(attached).toEqual(expected);
   });
   expect(
@@ -161,5 +165,10 @@ test("the project keeps its tmux session through a commit, transfer, preview and
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
     ),
   ).toEqual(["attach $0"]);
+  const storedKeys = await page.evaluate(() => ({
+    local: Object.keys(localStorage).filter((key) => key.startsWith("tauminus.")),
+    session: Object.keys(sessionStorage).filter((key) => key.startsWith("tauminus.")),
+  }));
+  expect(storedKeys).toEqual({ local: [], session: [] });
   expect(external).toEqual([]);
 });

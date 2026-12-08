@@ -10,7 +10,7 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
   page,
 }) => {
   test.setTimeout(120_000);
-  await page.addInitScript(() => localStorage.setItem("tauminus.e2e.update", "1"));
+  await page.addInitScript(() => localStorage.setItem("e2e.tauminus.update", "1"));
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const app = frame(page);
   const prefs = settings(page);
@@ -159,9 +159,9 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
     await expect(update).toContainText("Ready to restart, postponed.");
     expect(
       await page.evaluate(() => [
-        localStorage.getItem("tauminus.e2e.installed"),
-        localStorage.getItem("tauminus.e2e.postponed"),
-        localStorage.getItem("tauminus.e2e.restarted"),
+        localStorage.getItem("e2e.tauminus.installed"),
+        localStorage.getItem("e2e.tauminus.postponed"),
+        localStorage.getItem("e2e.tauminus.restarted"),
       ]),
     ).toEqual(["9.9.9", "9.9.9", null]);
   });

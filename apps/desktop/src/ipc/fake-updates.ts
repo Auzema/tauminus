@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Updates for end-to-end tests. Only the `e2e` build loads it. A test sets
-// `tauminus.e2e.update` in local storage before the page loads:
+// `e2e.tauminus.update` in local storage before the page loads:
 // - `"1"`: an update (9.9.9) is available and downloads cleanly.
 // - `"offline"`: `check` fails with `connect_failed` (Offline).
 // - `"check-failed"`: `check` fails with `protocol_error` (Failed).
 // - `"install-failed"`: `check` finds 9.9.9, `install` fails with a signature error.
-// Without it this version is the newest. `tauminus.e2e.version` overrides the
+// Without it this version is the newest. `e2e.tauminus.version` overrides the
 // running app version (defaults to `"0.0.0"`).
 
 import { SessionCommandError } from "./sessions.ts";
 import type { UpdatesClient } from "./updates.ts";
 
 function runningVersion(storage: Storage | undefined): string {
-  return storage?.getItem("tauminus.e2e.version") || "0.0.0";
+  return storage?.getItem("e2e.tauminus.version") || "0.0.0";
 }
 
 export function fakeUpdates(storage: Storage | undefined): UpdatesClient {
@@ -27,7 +27,7 @@ export function fakeUpdates(storage: Storage | undefined): UpdatesClient {
     }),
     check: async () => {
       const current = runningVersion(storage);
-      const mode = storage?.getItem("tauminus.e2e.update");
+      const mode = storage?.getItem("e2e.tauminus.update");
       if (mode === "offline") {
         throw new SessionCommandError({
           code: "connect_failed",
@@ -54,7 +54,7 @@ export function fakeUpdates(storage: Storage | undefined): UpdatesClient {
       };
     },
     install: async (progress) => {
-      const mode = storage?.getItem("tauminus.e2e.update");
+      const mode = storage?.getItem("e2e.tauminus.update");
       progress(40);
       if (mode === "install-failed") {
         throw new SessionCommandError({
@@ -63,13 +63,13 @@ export function fakeUpdates(storage: Storage | undefined): UpdatesClient {
         });
       }
       progress(100);
-      storage?.setItem("tauminus.e2e.installed", "9.9.9");
+      storage?.setItem("e2e.tauminus.installed", "9.9.9");
     },
     postpone: async () => {
-      storage?.setItem("tauminus.e2e.postponed", "9.9.9");
+      storage?.setItem("e2e.tauminus.postponed", "9.9.9");
     },
     restart: async () => {
-      storage?.setItem("tauminus.e2e.restarted", "9.9.9");
+      storage?.setItem("e2e.tauminus.restarted", "9.9.9");
     },
   };
 }

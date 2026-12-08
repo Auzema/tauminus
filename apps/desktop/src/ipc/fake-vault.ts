@@ -28,7 +28,7 @@ let shared: FakeVault | undefined;
 
 export function sharedFakeVault(): FakeVault {
   shared ??= fakeVault(() => {
-    const raw = globalThis.localStorage?.getItem("tauminus.e2e.settings");
+    const raw = globalThis.localStorage?.getItem("e2e.tauminus.settings");
     const value: unknown = raw && JSON.parse(raw).app?.["vault.idleMinutes"];
     return typeof value === "number" ? value : 15;
   });

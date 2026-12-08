@@ -1225,7 +1225,7 @@ describe("Workbench restore outcome", () => {
   it("saves nothing while every saved tab fails to load, and keeps the rejected row until a restore works", async () => {
     // One row the store would refuse (an empty kind), one it would not load.
     localStorage.setItem(
-      "tauminus.e2e.workspace",
+      "e2e.tauminus.workspace",
       JSON.stringify({
         tabs: [row("empty-kind", ""), row("no-kind", null)],
         activeTab: "empty-kind",
@@ -1280,13 +1280,13 @@ describe("Workbench restore outcome", () => {
       await settle();
       expect(store.saves).toBeGreaterThan(0);
     } finally {
-      localStorage.removeItem("tauminus.e2e.workspace");
+      localStorage.removeItem("e2e.tauminus.workspace");
     }
   });
 
   it("does not save before the outcome is known when launch chose a terminal and the tabs fail to load", async () => {
     localStorage.setItem(
-      "tauminus.e2e.workspace",
+      "e2e.tauminus.workspace",
       JSON.stringify({
         tabs: [
           {
@@ -1314,7 +1314,7 @@ describe("Workbench restore outcome", () => {
       expect(store.saves).toBe(0);
       expect(store.saved).toEqual(kept);
     } finally {
-      localStorage.removeItem("tauminus.e2e.workspace");
+      localStorage.removeItem("e2e.tauminus.workspace");
     }
   });
 
@@ -1324,7 +1324,7 @@ describe("Workbench restore outcome", () => {
   ])("one valid tab and one the store would drop (%s)", (_name, held) => {
     it("pauses saving, keeps the snapshot with the rejected row, and saves again after a repaired restore", async () => {
       localStorage.setItem(
-        "tauminus.e2e.workspace",
+        "e2e.tauminus.workspace",
         JSON.stringify({
           tabs: [row("good", "terminal"), row("bad", "")],
           activeTab: "good",
@@ -1366,14 +1366,14 @@ describe("Workbench restore outcome", () => {
         await settle();
         expect(repaired.saves).toBeGreaterThan(saves);
       } finally {
-        localStorage.removeItem("tauminus.e2e.workspace");
+        localStorage.removeItem("e2e.tauminus.workspace");
       }
     });
   });
 
   it("keeps saving when the failed tabs are ones the store can hold", async () => {
     localStorage.setItem(
-      "tauminus.e2e.workspace",
+      "e2e.tauminus.workspace",
       JSON.stringify({
         tabs: [row("good", "terminal"), row("no-kind", null)],
         activeTab: "good",
@@ -1393,7 +1393,7 @@ describe("Workbench restore outcome", () => {
       // The tab that did not load is written back after the open ones.
       expect(store.saved?.tabs.map((t) => t.id).at(-1)).toBe("no-kind");
     } finally {
-      localStorage.removeItem("tauminus.e2e.workspace");
+      localStorage.removeItem("e2e.tauminus.workspace");
     }
   });
 

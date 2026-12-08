@@ -39,7 +39,7 @@ import { paneIds } from "@/features/workspace/layout.ts";
 import { PLACE_LABEL } from "./HostTree.tsx";
 import { HostsPanel, NO_OPEN_TAB } from "./HostsPanel.tsx";
 
-const KEPT = "tauminus.e2e.workspace";
+const KEPT = "e2e.tauminus.workspace";
 /** A 1 px PNG. */
 const PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
