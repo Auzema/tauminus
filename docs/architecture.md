@@ -642,7 +642,7 @@ In two paired Linux release trials, the forwarding status watcher waited for
 the first rule in an empty table. Full-load CPU was 2.33% and 1.98% with the
 wait, against 2.42% and 2.25% with one-second polling. The second pair ran
 in reverse order. All four retained 64 streams, rejected the 65th, and
-delivered the status event in 12.91–22.64 ms p95. The two CPU comparisons
+delivered the status event in 12.91–22.63 ms p95. The two CPU comparisons
 favored the wait, but all four runs exceeded both resource budgets.
 
 A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
