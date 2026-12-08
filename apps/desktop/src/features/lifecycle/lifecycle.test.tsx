@@ -3,7 +3,7 @@
 
 import "@/app/styles.css";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -141,6 +141,14 @@ function makeShell(
   });
   shells.push(shell);
   return { shell, lifecycle, settings, closed };
+}
+
+function pendingTransfers() {
+  let resolve!: (rows: TransferView[]) => void;
+  const promise = new Promise<TransferView[]>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 function asHtml(el: Element): HTMLElement {
@@ -448,7 +456,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await expect.element(page.getByText(new RegExp(NO_TRAY_CLOSE_REASON))).toBeVisible();
   });
 
-  it("shows loading, failure, and live updates for SFTP transfers while Quit is open", async () => {
+  describe("SFTP transfers at Quit", () => {
     const activeTransfer: TransferView = {
       id: 1,
       session: 1,
@@ -478,52 +486,87 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
       revision: 2,
     };
 
-    let resolveFirst: ((list: TransferView[]) => void) | undefined;
-    let call = 0;
-    const files: FilesClient = {
-      ...fakeFiles(),
-      transfers: () => {
-        call += 1;
-        if (call === 1) {
-          return new Promise<TransferView[]>((resolve) => {
-            resolveFirst = resolve;
-          });
-        }
-        if (call === 2) return Promise.resolve([completedTransfer]);
-        return Promise.reject(new Error("SFTP queue offline"));
-      },
-    };
+    it("shows loading, live completion and lookup errors with the status bar mounted", async () => {
+      const files = fakeFiles();
+      const reads = vi.spyOn(files, "transfers").mockResolvedValue([activeTransfer]);
+      const { shell, lifecycle } = makeShell({ files });
+      await shell.settings.load();
+      await render(<Root shell={shell} />);
+      const bar = page.getByRole("contentinfo", { name: "Status bar" });
+      await expect
+        .element(bar.getByRole("button", { name: "1 transfer", exact: true }))
+        .toBeVisible();
 
-    const { shell } = makeShell({ files });
-    await shell.settings.load();
-    await render(<Root shell={shell} />);
+      const pending = pendingTransfers();
+      reads.mockReturnValue(pending.promise);
+      lifecycle.triggerTrayQuit();
+      const dialog = page.getByRole("dialog", { name: "Quit tauminus?" });
+      const quit = dialog.getByRole("button", { name: "Quit tauminus" });
+      const checking = dialog.getByText("Checking active SFTP transfers…");
+      const running = dialog.getByText("1 running SFTP transfer");
+      await expect.element(checking).toBeVisible();
+      await expect.element(quit).toHaveAttribute("aria-disabled", "true");
 
-    // Delayed lookup: shows loading state and disables Quit until transfers are known.
-    shell.windowLifecycle.openQuitDialog();
-    await expect.element(page.getByText("Checking active SFTP transfers…")).toBeVisible();
-    const quitWhileLoading = page.getByRole("button", { name: "Quit tauminus" });
-    await expect.element(quitWhileLoading).toHaveAttribute("aria-disabled", "true");
+      pending.resolve([activeTransfer]);
+      await expect.element(running).toBeVisible();
+      await expect.element(checking).not.toBeInTheDocument();
+      await expect.element(quit).not.toHaveAttribute("aria-disabled", "true");
 
-    resolveFirst?.([activeTransfer]);
-    await expect.element(page.getByText("1 running SFTP transfer")).toBeVisible();
-    await expect.element(quitWhileLoading).not.toHaveAttribute("aria-disabled", "true");
+      reads.mockResolvedValue([completedTransfer]);
+      await expect.element(running).not.toBeInTheDocument();
+      await expect
+        .element(dialog.getByText(/Could not check active SFTP transfers/u))
+        .not.toBeInTheDocument();
+      await dialog.getByRole("button", { name: "Keep running" }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
 
-    // Live refresh while dialog remains open: completed transfer drops the count.
-    await expect.poll(() => call, { timeout: 2500 }).toBeGreaterThanOrEqual(2);
-    await expect.poll(() => shell.windowLifecycle.quitImpact().activeTransfers).toBe(0);
+      reads.mockRejectedValue(new Error("SFTP queue offline"));
+      lifecycle.triggerTrayQuit();
+      await expect
+        .element(
+          dialog.getByText(
+            "Could not check active SFTP transfers: SFTP queue offline. Quitting may stop active transfers.",
+          ),
+        )
+        .toBeVisible();
+      await expect.element(quit).not.toHaveAttribute("aria-disabled", "true");
+      await quit.click();
+      expect(lifecycle.quitConfirmedCount).toBe(1);
+    });
 
-    // Re-opening resets state, reports lookup errors with warning, and allows deliberate Quit.
-    shell.windowLifecycle.closeQuitDialog();
-    shell.windowLifecycle.openQuitDialog();
-    await expect
-      .element(
-        page.getByText(
-          "Could not check active SFTP transfers: SFTP queue offline. Quitting may stop active transfers.",
-        ),
-      )
-      .toBeVisible();
-    const quitOnError = page.getByRole("button", { name: "Quit tauminus" });
-    await expect.element(quitOnError).not.toHaveAttribute("aria-disabled", "true");
+    it("keeps one Quit lookup in flight across poll ticks and applies its slow response", async () => {
+      const files = fakeFiles();
+      const pending = pendingTransfers();
+      const reads = vi.spyOn(files, "transfers").mockReturnValue(pending.promise);
+      const { shell } = makeShell({ files });
+      const controller = shell.windowLifecycle;
+      vi.useFakeTimers();
+      try {
+        controller.openQuitDialog();
+        expect(reads).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect(controller.quitImpact().transfersStatus.kind).toBe("loading");
+
+        reads.mockResolvedValue([completedTransfer]);
+        pending.resolve([activeTransfer]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(controller.quitImpact()).toMatchObject({
+          transfersStatus: { kind: "ready" },
+          activeTransfers: 1,
+        });
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(reads).toHaveBeenCalledTimes(2);
+        expect(controller.quitImpact()).toMatchObject({
+          transfersStatus: { kind: "ready" },
+          activeTransfers: 0,
+        });
+      } finally {
+        controller.closeQuitDialog();
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("classifies runtime sessions vs plain SSH and requires confirmed runtime evidence", async () => {
@@ -720,69 +763,6 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     // Opening Settings now explains the Linux minimize fallback.
     shell.settings.open({ group: "workspace" });
     await expect.element(page.getByText(new RegExp(NO_TRAY_CLOSE_REASON))).toBeVisible();
-  });
-
-  it("keeps one transfer lookup in flight so slow (>1s) lookups are never discarded by polling", async () => {
-    const activeTransfer: TransferView = {
-      id: 9,
-      session: 1,
-      direction: "download",
-      name: "backup.sql",
-      source: "/srv/backup.sql",
-      destination: "/tmp/backup.sql",
-      hosts: [],
-      done: 10,
-      total: 100,
-      resumedFrom: null,
-      status: { kind: "transferring" },
-      note: null,
-      stopping: false,
-      resume: null,
-      speed: 10,
-      secondsLeft: 9,
-      leftover: null,
-      publicationPending: false,
-      cleaning: false,
-      revision: 1,
-    };
-
-    let calls = 0;
-    let resolveFirst: ((list: TransferView[]) => void) | undefined;
-    let resolveSecond: ((list: TransferView[]) => void) | undefined;
-    const files: FilesClient = {
-      ...fakeFiles(),
-      transfers: () => {
-        calls += 1;
-        if (calls === 1) {
-          return new Promise<TransferView[]>((resolve) => {
-            resolveFirst = resolve;
-          });
-        }
-        return new Promise<TransferView[]>((resolve) => {
-          resolveSecond = resolve;
-        });
-      },
-    };
-
-    const { shell } = makeShell({ files });
-    await shell.settings.load();
-    await render(<Root shell={shell} />);
-
-    shell.windowLifecycle.openQuitDialog();
-    await expect.element(page.getByText("Checking active SFTP transfers…")).toBeVisible();
-
-    // Wait past the 1s poll tick while the first lookup is still in flight.
-    await new Promise((r) => setTimeout(r, 1150));
-    expect(calls).toBe(1);
-
-    // First slow response lands instead of being discarded.
-    resolveFirst?.([activeTransfer]);
-    await expect.element(page.getByText("1 running SFTP transfer")).toBeVisible();
-
-    // Next poll starts a second lookup; when it finishes with 0 active transfers, count updates.
-    await expect.poll(() => calls, { timeout: 2000 }).toBe(2);
-    resolveSecond?.([{ ...activeTransfer, status: { kind: "completed" }, revision: 2 }]);
-    await expect.poll(() => shell.windowLifecycle.quitImpact().activeTransfers).toBe(0);
   });
 
   it("counts specFor(host) as plain SSH, rejects stale rescanning inventory, and lists Herdr-only hosts", async () => {
