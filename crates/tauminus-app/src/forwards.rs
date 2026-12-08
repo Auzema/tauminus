@@ -468,6 +468,7 @@ pub trait RuleSource: Send + Sync {
 pub struct Forwards {
     connections: Arc<Connections>,
     shared: Arc<Shared>,
+    started: tokio::sync::Notify,
 }
 
 impl fmt::Debug for Forwards {
@@ -518,6 +519,7 @@ impl Forwards {
     ) -> Self {
         Self {
             connections,
+            started: tokio::sync::Notify::new(),
             shared: Arc::new(Shared {
                 table: Mutex::default(),
                 ports,
@@ -839,6 +841,8 @@ impl Forwards {
         launch: Launch,
         prompter: Arc<dyn Prompter>,
     ) -> Result<u16, StartError> {
+        // Both start and apply have published Starting before entering this path.
+        self.started.notify_waiters();
         // An older run lets go of its port before the new one binds. If the
         // new one cannot bind, the old rule is listened for again.
         let mut previous = None;
@@ -1099,6 +1103,15 @@ impl Forwards {
         let mut table = self.lock();
         *table.host_stops.entry(host.clone()).or_default() += 1;
         table.entries.retain(|(h, _), _| h != host);
+    }
+
+    /// Waits up to ten seconds for an empty status table to gain an entry.
+    pub async fn wait_while_empty(&self) {
+        // Capture notify_waiters' generation before checking for an existing entry.
+        let started = self.started.notified();
+        if self.lock().entries.is_empty() {
+            let _ = tokio::time::timeout(Duration::from_secs(10), started).await;
+        }
     }
 
     /// Every rule that runs, starts, ran, or failed, sorted by host then

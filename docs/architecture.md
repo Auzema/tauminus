@@ -638,6 +638,13 @@ both 60-second windows. The loaded backend used 0.72%, bringing the total
 to 2.75%. Backend peak RSS was 200.95 MiB and status p95 was 24.28 ms.
 Linux truncates process names, and entries with the same name are summed.
 
+In two paired Linux release trials, the forwarding status watcher waited for
+the first rule in an empty table. Full-load CPU was 2.33% and 1.98% with the
+wait, against 2.42% and 2.25% with one-second polling. The second pair ran
+in reverse order. All four retained 64 streams, rejected the 65th, and
+delivered the status event in 12.91–22.63 ms p95. The two CPU comparisons
+favored the wait, but all four runs exceeded both resource budgets.
+
 A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
 one WebKitGTK webview displaying a single paragraph. The sample came from
 `/proc/<pid>/status` three seconds after `WEBKIT_LOAD_FINISHED`, at a

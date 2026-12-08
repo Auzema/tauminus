@@ -15,8 +15,8 @@ export type { ForwardKindSpec, ForwardShape, ForwardSpec, ForwardState, ServiceS
 
 /** Saved forwarding rules: start, apply, stop, check, and what runs. */
 export interface ForwardsClient {
-  /** Every rule that ran or failed since the app started. */
-  status(): Promise<ForwardState[]>;
+  /** Lists rules. A watcher may wait up to ten seconds for an empty table to change. */
+  status(waitIfEmpty?: boolean): Promise<ForwardState[]>;
   /**
    * Starts a saved rule and returns the port it listens on. A rule already
    * running keeps running as it started, whatever was saved since.
@@ -61,7 +61,7 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriForwards: ForwardsClient = {
-  status: () => commands.forwardsStatus(),
+  status: (waitIfEmpty = false) => commands.forwardsStatus(waitIfEmpty),
   start: (host, rule, onPrompt) => {
     const prompts = promptChannel(onPrompt);
     return unwrap(commands.forwardStart(host, rule, prompts));

@@ -200,6 +200,50 @@ describe("ForwardsStore", () => {
     expect(store.getSnapshot().errors.size).toBe(0);
   });
 
+  it("waits on one empty read, recovers status errors promptly, and ignores an obsolete reply", async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = fakeForwards(label);
+      type Rows = Awaited<ReturnType<ForwardsClient["status"]>>;
+      let deliver!: (rows: Rows) => void;
+      let unavailable = false;
+      const status = vi.fn<ForwardsClient["status"]>(async (waitIfEmpty = false) => {
+        if (unavailable) throw new Error("status unavailable");
+        const rows = await backend.status();
+        if (waitIfEmpty && rows.length === 0) return new Promise<Rows>((done) => (deliver = done));
+        return rows;
+      });
+      const store = new ForwardsStore({ ...backend, status }, () => {});
+      const stop = store.watch();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(status).toHaveBeenLastCalledWith(true);
+      expect(vi.getTimerCount()).toBe(0);
+
+      unavailable = true;
+      await store.refresh();
+      expect(store.getSnapshot().statusError).toBe("status unavailable");
+      unavailable = false;
+      await backend.start("db", "pg", async () => ({ kind: "cancel" }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(status).toHaveBeenLastCalledWith(false);
+      expect(store.getSnapshot().statusError).toBeUndefined();
+      expect(store.isRunning("db", "pg")).toBe(true);
+      deliver([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.isRunning("db", "pg")).toBe(true);
+      await backend.stop("db", "pg");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.isRunning("db", "pg")).toBe(false);
+      stop();
+      const seen = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(status).toHaveBeenCalledTimes(seen);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads status only while watched", async () => {
     vi.useFakeTimers();
     try {
