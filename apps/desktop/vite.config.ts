@@ -6,6 +6,7 @@ import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { grammarTables } from "./scripts/grammar-tables.ts";
 
 // Port and watch settings follow the Tauri Vite template: the Tauri CLI
 // expects a fixed dev server port and rebuilds Rust on its own.
@@ -22,8 +23,10 @@ function revision(): string {
 
 export default defineConfig({
   define: { TAUMINUS_BUILD_REVISION: JSON.stringify(revision()) },
-  plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
-  resolve: { tsconfigPaths: true },
+  plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss(), grammarTables()],
+  resolve: {
+    tsconfigPaths: true,
+  },
   clearScreen: false,
   // The player worker's packages, and the editor's, which load on first use,
   // bundled when the dev server starts: found later, when a worker first loads

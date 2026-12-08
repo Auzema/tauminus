@@ -1,0 +1,39 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -4 +3,0 @@
+-import { CompletionContext } from '@codemirror/autocomplete';
+@@ -6 +5 @@
+-import { html, htmlCompletionSource } from '@codemirror/lang-html';
++import { html } from '@codemirror/lang-html';
+@@ -207 +206 @@
+-        if (!range.empty || !markdownLanguage.isActiveAt(state, range.from, -1) && !markdownLanguage.isActiveAt(state, range.from, 1))
++        if (!range.empty || !commonmarkLanguage.isActiveAt(state, range.from, -1) && !commonmarkLanguage.isActiveAt(state, range.from, 1))
+@@ -354 +353 @@
+-        if (range.empty && markdownLanguage.isActiveAt(state, range.from)) {
++        if (range.empty && commonmarkLanguage.isActiveAt(state, range.from)) {
+@@ -430 +429 @@
+-function htmlTagCompletion(context) {
++async function htmlTagCompletion(context) {
+@@ -443 +442 @@
+-        options: htmlTagCompletions(),
++        options: await htmlTagCompletions(),
+@@ -448 +447 @@
+-function htmlTagCompletions() {
++async function htmlTagCompletions() {
+@@ -451 +450,2 @@
+-    let result = htmlCompletionSource(new CompletionContext(EditorState.create({ extensions: htmlNoMatch }), 0, true));
++    const {completeTags} = await import('./completion.js');
++    let result = completeTags(htmlNoMatch);
+@@ -483 +483 @@
+-        if (!markdownLanguage.isActiveAt(view.state, main.from, 1))
++        if (!commonmarkLanguage.isActiveAt(view.state, main.from, 1))
+diff --git a/dist/completion.js b/dist/completion.js
+new file mode 100644
+--- /dev/null
++++ b/dist/completion.js
+@@ -0,0 +1,4 @@
++import {EditorState} from '@codemirror/state';
++import {CompletionContext} from '@codemirror/autocomplete';
++import {htmlCompletionSource} from '@codemirror/lang-html/dist-completion';
++export function completeTags(language) {return htmlCompletionSource(new CompletionContext(EditorState.create({extensions: language}),0,true));}

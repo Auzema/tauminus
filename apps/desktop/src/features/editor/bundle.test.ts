@@ -12,8 +12,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { type Rolldown, build } from "vite";
+import { type Rolldown, build, normalizePath } from "vite";
 import { expect, test } from "vitest";
+import { grammarTables } from "../../../scripts/grammar-tables.ts";
 import { compareGrants, shippedCommands } from "../../../scripts/bundle-grants.ts";
 
 type Chunk = Rolldown.OutputChunk;
@@ -22,15 +23,15 @@ const desktop = join(import.meta.dirname, "../../..");
 
 /** The language packages and the module of each that only its file type needs. */
 const LANGUAGES: readonly [string, RegExp][] = [
-  ["JavaScript and TypeScript", /@codemirror\/lang-javascript\//u],
+  ["JavaScript and TypeScript", /@codemirror\/lang-javascript\/dist\/grammar\.js$/u],
   ["Python", /@codemirror\/lang-python\//u],
   ["Rust", /@codemirror\/lang-rust\//u],
   ["Go", /@codemirror\/lang-go\//u],
   ["JSON", /@codemirror\/lang-json\//u],
   ["YAML", /@codemirror\/lang-yaml\//u],
-  ["Markdown", /@codemirror\/lang-markdown\//u],
-  ["CSS", /@codemirror\/lang-css\//u],
-  ["HTML", /@codemirror\/lang-html\//u],
+  ["Markdown", /@codemirror\/lang-markdown\/dist\/index\.js$/u],
+  ["CSS", /@codemirror\/lang-css\/dist\/index\.js$/u],
+  ["HTML", /@codemirror\/lang-html\/dist\/index\.js$/u],
   ["SQL", /@codemirror\/lang-sql\//u],
   ["Shell", /@codemirror\/legacy-modes\/mode\/shell\./u],
   ["TOML", /@codemirror\/legacy-modes\/mode\/toml\./u],
@@ -66,23 +67,6 @@ function uncachedBytes(
   return bytes;
 }
 
-// #224 still tracks a Markdown document that actually uses the script grammar.
-const MARKDOWN_WITH_SCRIPT = "Markdown with embedded JavaScript";
-
-function enforceBudget(label: string, bench: boolean): boolean {
-  return bench || label !== MARKDOWN_WITH_SCRIPT;
-}
-
-test("ordinary Markdown must fit and Bench also enforces Markdown with a script", () => {
-  for (const label of ["Editor", "Markdown", MARKDOWN_WITH_SCRIPT, "HTML"]) {
-    expect(enforceBudget(label, true)).toBe(true);
-  }
-  expect(enforceBudget("Editor", false)).toBe(true);
-  expect(enforceBudget("Markdown", false)).toBe(true);
-  expect(enforceBudget(MARKDOWN_WITH_SCRIPT, false)).toBe(false);
-  expect(enforceBudget("HTML", false)).toBe(true);
-});
-
 test("a cold open can exceed the budget even when both assets fit individually", () => {
   const facade = { code: "export { editor } from './editor.js';" };
   const shared = { code: "export const editor = 'document';" };
@@ -94,6 +78,46 @@ test("a cold open can exceed the budget even when both assets fit individually",
   const closure = new Set([facade, shared]);
   expect(uncachedBytes(closure, empty)).toBeGreaterThan(limit);
   expect(uncachedBytes(closure, new Set([shared]))).toBe(uncachedBytes(new Set([facade]), empty));
+});
+
+test("other production consumers retain the public JavaScript completion exports", async () => {
+  // A real package-local importer lets Vite resolve the unmodified dependency.
+  const entry = normalizePath(join(desktop, "completion-export-check.ts"));
+  const names = [
+    "completionPath",
+    "localCompletionSource",
+    "scopeCompletionSource",
+    "snippets",
+    "typescriptSnippets",
+  ];
+  const result = await build({
+    configFile: false,
+    root: desktop,
+    logLevel: "silent",
+    plugins: [
+      grammarTables(),
+      {
+        name: "completion-export-check",
+        enforce: "pre",
+        resolveId(id) {
+          return normalizePath(id) === entry ? entry : null;
+        },
+        load(id) {
+          return id === entry
+            ? "export {" + names.join(",") + "} from '@codemirror/lang-javascript';"
+            : null;
+        },
+      },
+    ],
+    build: { write: false, lib: { entry, formats: ["es"] } },
+  });
+  const outputs = Array.isArray(result) ? result : [result];
+  const exported = outputs.flatMap((output) =>
+    "output" in output
+      ? output.output.flatMap((item) => (item.type === "chunk" && item.isEntry ? item.exports : []))
+      : [],
+  );
+  expect(exported.toSorted()).toEqual(names);
 });
 
 // Both the editor budget and the capability inventory use the same production build.
@@ -178,8 +202,7 @@ test("the editor chunk and each language chunk load only on first use", async ()
     const passed = bytes < limit;
     const status = passed ? "passed" : "missed";
     process.stdout.write(`${label}: ${bytes} uncached gzip bytes, budget < ${limit} (${status})\n`);
-    const required = enforceBudget(label, process.env["TAUMINUS_BENCH_BUNDLE"] === "1");
-    expect.soft(passed || !required, `${label}: ${bytes} gzip bytes, budget < ${limit}`).toBe(true);
+    expect.soft(passed, `${label}: ${bytes} gzip bytes, budget < ${limit}`).toBe(true);
   }
 
   const store = owner(/\/src\/features\/editor\/editor-store\.ts$/u);
@@ -210,11 +233,11 @@ test("the editor chunk and each language chunk load only on first use", async ()
     expect(closure.has(language), `${name} loaded by the editor`).toBe(true);
     checkBudget(name, closure, cached, 75_000);
     if (name !== "Markdown" && name !== "HTML") continue;
-    const scriptModule = /@codemirror\/lang-javascript\//u;
+    const scriptModule = /@codemirror\/lang-javascript\/dist\/grammar\.js$/u;
     expect(closure.has(owner(scriptModule)), `${name} before a script`).toBe(false);
     const script = importedRoot(closure, scriptModule);
     checkBudget(
-      name === "Markdown" ? MARKDOWN_WITH_SCRIPT : "HTML with embedded JavaScript",
+      name === "Markdown" ? "Markdown with embedded JavaScript" : "HTML with embedded JavaScript",
       staticClosure([...closure, script], byFile),
       cached,
       75_000,

@@ -21,6 +21,7 @@
   },
   "include": [
     "vite.config.ts",
+    "scripts/grammar-tables.ts",
     "vitest.config.ts",
     "oxlint.config.ts",
     "playwright.config.ts",

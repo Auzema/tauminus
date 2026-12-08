@@ -163,7 +163,11 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@codemirror/lang-html@6.4.12': 12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6
+  '@codemirror/lang-css@6.3.1': dda5808ad1d0bebc4e4986b1c5f7222a6be9fc5c4cc20f815bd3ee149335ed87
+  '@codemirror/lang-html@6.4.12': 355fceaff86bb0472c235c9417d7a3037d7e0d0dc58c21f8f7f52aa831074add
+  '@codemirror/lang-javascript@6.2.5': cda24c22b22f8c66d0fc05e573ee21ae13c682f0fd46396e46057505992b4230
+  '@codemirror/lang-markdown@6.5.3': 843ed43679a4519211f35a5b35f3c8ebf763a30ff0b6f03890dae7c5439bfec2
+  marked@17.0.4: 517655fbe41bd9bd0b9ca26dc23c441256343cfe53852a58c5d1b67c23b5032d
 
 importers:
 
@@ -180,22 +184,22 @@ importers:
         version: 6.11.2
       '@codemirror/lang-css':
         specifier: 6.3.1
-        version: 6.3.1
+        version: 6.3.1(patch_hash=dda5808ad1d0bebc4e4986b1c5f7222a6be9fc5c4cc20f815bd3ee149335ed87)
       '@codemirror/lang-go':
         specifier: 6.0.1
         version: 6.0.1
       '@codemirror/lang-html':
         specifier: 6.4.12
-        version: 6.4.12(patch_hash=12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6)
+        version: 6.4.12(patch_hash=355fceaff86bb0472c235c9417d7a3037d7e0d0dc58c21f8f7f52aa831074add)
       '@codemirror/lang-javascript':
         specifier: 6.2.5
-        version: 6.2.5
+        version: 6.2.5(patch_hash=cda24c22b22f8c66d0fc05e573ee21ae13c682f0fd46396e46057505992b4230)
       '@codemirror/lang-json':
         specifier: 6.0.2
         version: 6.0.2
       '@codemirror/lang-markdown':
         specifier: 6.5.3
-        version: 6.5.3
+        version: 6.5.3(patch_hash=843ed43679a4519211f35a5b35f3c8ebf763a30ff0b6f03890dae7c5439bfec2)
       '@codemirror/lang-python':
         specifier: 6.2.1
         version: 6.2.1
@@ -267,7 +271,7 @@ importers:
         version: 6.0.0
       marked:
         specifier: 17.0.4
-        version: 17.0.4
+        version: 17.0.4(patch_hash=517655fbe41bd9bd0b9ca26dc23c441256343cfe53852a58c5d1b67c23b5032d)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -278,6 +282,9 @@ importers:
         specifier: 4.24.2
         version: 4.24.2(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
+      '@codemirror/autocomplete':
+        specifier: 6.20.4
+        version: 6.20.4
       '@jridgewell/sourcemap-codec':
         specifier: 1.6.0
         version: 1.6.0
@@ -314,6 +321,9 @@ importers:
       eslint-plugin-react-hooks:
         specifier: 7.1.1
         version: 7.1.1(eslint@10.13.0(jiti@2.7.0))
+      magic-string:
+        specifier: 1.4.5
+        version: 1.4.5
       oxfmt:
         specifier: 0.80.0
         version: 0.80.0
@@ -2347,7 +2357,7 @@ snapshots:
       '@codemirror/view': 6.44.2
       '@lezer/common': 1.5.7
 
-  '@codemirror/lang-css@6.3.1':
+  '@codemirror/lang-css@6.3.1(patch_hash=dda5808ad1d0bebc4e4986b1c5f7222a6be9fc5c4cc20f815bd3ee149335ed87)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/language': 6.13.1
@@ -2363,11 +2373,11 @@ snapshots:
       '@lezer/common': 1.5.7
       '@lezer/go': 1.0.1
 
-  '@codemirror/lang-html@6.4.12(patch_hash=12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6)':
+  '@codemirror/lang-html@6.4.12(patch_hash=355fceaff86bb0472c235c9417d7a3037d7e0d0dc58c21f8f7f52aa831074add)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
-      '@codemirror/lang-css': 6.3.1
-      '@codemirror/lang-javascript': 6.2.5
+      '@codemirror/lang-css': 6.3.1(patch_hash=dda5808ad1d0bebc4e4986b1c5f7222a6be9fc5c4cc20f815bd3ee149335ed87)
+      '@codemirror/lang-javascript': 6.2.5(patch_hash=cda24c22b22f8c66d0fc05e573ee21ae13c682f0fd46396e46057505992b4230)
       '@codemirror/language': 6.13.1
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.44.2
@@ -2375,7 +2385,7 @@ snapshots:
       '@lezer/css': 1.3.9
       '@lezer/html': 1.3.13
 
-  '@codemirror/lang-javascript@6.2.5':
+  '@codemirror/lang-javascript@6.2.5(patch_hash=cda24c22b22f8c66d0fc05e573ee21ae13c682f0fd46396e46057505992b4230)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/language': 6.13.1
@@ -2390,10 +2400,10 @@ snapshots:
       '@codemirror/language': 6.13.1
       '@lezer/json': 1.0.3
 
-  '@codemirror/lang-markdown@6.5.3':
+  '@codemirror/lang-markdown@6.5.3(patch_hash=843ed43679a4519211f35a5b35f3c8ebf763a30ff0b6f03890dae7c5439bfec2)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
-      '@codemirror/lang-html': 6.4.12(patch_hash=12389a842965b9cbdcb460a9657c597dc4000993025d3c928e216ca7b3e487d6)
+      '@codemirror/lang-html': 6.4.12(patch_hash=355fceaff86bb0472c235c9417d7a3037d7e0d0dc58c21f8f7f52aa831074add)
       '@codemirror/language': 6.13.1
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.44.2
@@ -3509,7 +3519,7 @@ snapshots:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  marked@17.0.4: {}
+  marked@17.0.4(patch_hash=517655fbe41bd9bd0b9ca26dc23c441256343cfe53852a58c5d1b67c23b5032d): {}
 
   minimatch@10.2.6:
     dependencies:

@@ -33,3 +33,7 @@ minimumReleaseAgeExclude:
   - react-resizable-panels@4.14.8
 patchedDependencies:
   '@codemirror/lang-html@6.4.12': patches/@codemirror__lang-html@6.4.12.patch
+  '@codemirror/lang-css@6.3.1': patches/@codemirror__lang-css@6.3.1.patch
+  '@codemirror/lang-javascript@6.2.5': patches/@codemirror__lang-javascript@6.2.5.patch
+  '@codemirror/lang-markdown@6.5.3': patches/@codemirror__lang-markdown@6.5.3.patch
+  marked@17.0.4: patches/marked@17.0.4.patch
