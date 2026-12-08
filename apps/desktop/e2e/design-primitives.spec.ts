@@ -6,7 +6,7 @@
 // the real media query, which a Vitest component test cannot switch.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { dialogs } from "./pages/index.ts";
+import { dialogs, frame, palette } from "./pages/index.ts";
 
 const GALLERY = "/design-gallery.html";
 
@@ -451,7 +451,7 @@ for (const [name, viewport] of [
   ["a phone in portrait", { width: 390, height: 844 }],
   ["a short landscape window", { width: 900, height: 500 }],
 ] as const) {
-  test(`a Dialog is full screen on ${name}, with Close at the top`, async ({ page }) => {
+  test(`a Dialog is full screen on ${name}, with Back at the top`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto(GALLERY);
     await page.getByRole("button", { name: "Open md" }).click();
@@ -462,11 +462,179 @@ for (const [name, viewport] of [
     expect(box).toEqual({ x: 0, y: 0, width: viewport.width, height: viewport.height });
     const radius = await dialog.evaluate((el) => getComputedStyle(el).borderTopLeftRadius);
     expect(radius).toBe("0px");
-    const close = await dialog.getByRole("button", { name: "Close" }).boundingBox();
-    expect(close?.y ?? 99).toBeLessThan(60);
-    expect((close?.x ?? 0) + (close?.width ?? 0)).toBeLessThanOrEqual(viewport.width);
+    const back = await dialog.getByRole("button", { name: "Back" }).boundingBox();
+    expect(back?.y ?? 99).toBeLessThan(60);
+    expect(back?.width).toBeGreaterThanOrEqual(44);
+    expect(back?.height).toBeGreaterThanOrEqual(44);
   });
 }
+
+/** Compare every action in the current view with and without hover, including hidden ancestors. */
+async function auditPhoneControls(dialog: Locator) {
+  const problems = await dialog.evaluate((root) => {
+    const controls = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        "button, input:not([type=hidden]), select, textarea, summary, [role=tab], [role=option], [role=row][data-row]",
+      ),
+    );
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- evaluated inside the browser
+    const visible = (el: HTMLElement) => {
+      if (!el.getClientRects().length || getComputedStyle(el).visibility !== "visible")
+        return false;
+      for (let p: HTMLElement | null = el; p; p = p.parentElement)
+        if (Number(getComputedStyle(p).opacity) === 0) return false;
+      return true;
+    };
+    const shown = controls.filter(visible);
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- evaluated inside the browser
+    const name = (el: HTMLElement) =>
+      el.getAttribute("aria-label") ?? (el.textContent?.trim() || el.tagName);
+    const tooSmall = shown.flatMap((el) => {
+      const target = el.matches('input[type="checkbox"],input[type="radio"]')
+        ? (el.closest("label") ?? el)
+        : el;
+      const bounds = target.getBoundingClientRect();
+      if (el.matches(".tm-switch")) {
+        const hit = getComputedStyle(el, "::before");
+        if (Number.parseFloat(hit.width) >= 44 && Number.parseFloat(hit.height) >= 44) return [];
+      }
+      return bounds.width < 44 || bounds.height < 44 ? [name(el)] : [];
+    });
+    const changed = new Map<CSSStyleRule, string>();
+    const apply = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if (rule instanceof CSSStyleRule && rule.selectorText.includes(":hover")) {
+          changed.set(rule, rule.selectorText);
+          rule.selectorText = rule.selectorText.replaceAll(":hover", ":where(*)");
+        }
+        if (rule instanceof CSSGroupingRule) apply(rule.cssRules);
+      }
+    };
+    try {
+      for (const sheet of document.styleSheets) apply(sheet.cssRules);
+      return {
+        tooSmall,
+        hoverOnly: controls.filter((el) => !shown.includes(el) && visible(el)).map(name),
+      };
+    } finally {
+      for (const [rule, selector] of changed) rule.selectorText = selector;
+    }
+  });
+  expect(problems).toEqual({ tooSmall: [], hoverOnly: [] });
+}
+
+test.describe("phone dialogs", () => {
+  test.use({ hasTouch: true });
+  const hostSections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"];
+  test("Add host, Settings and Host tools fill the phone screen with a reachable Back action", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await expect(frame(page).tabs.first()).toBeVisible();
+    const check = async (title: string, pageBack = false) => {
+      const dialog = dialogs(page).named(title);
+      await expect(dialog).toBeVisible();
+      await settled(dialog);
+      expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+      const back = dialog.getByRole("button", { name: "Back", exact: true });
+      const box = await back.boundingBox();
+      expect(box?.width).toBeGreaterThanOrEqual(44);
+      expect(box?.height).toBeGreaterThanOrEqual(44);
+      await auditPhoneControls(dialog);
+      if (title === "Settings") {
+        await dialog
+          .getByRole("navigation", { name: "Settings groups" })
+          .getByRole("button", { name: "Appearance" })
+          .click();
+        await auditPhoneControls(dialog);
+        await back.click();
+      }
+      if (pageBack) {
+        await back.click();
+        const sections = dialog.getByRole("navigation", { name: "Host tools sections" });
+        await expect(sections.getByRole("button")).toHaveText(hostSections);
+      }
+      if (pageBack) await auditPhoneControls(dialog);
+      await back.click();
+      await expect(dialog).toHaveCount(0);
+    };
+    await palette(page).run("Add host");
+    await check("Add host");
+    const sidebar = page.getByRole("dialog", { name: "Sidebar" });
+    await sidebar.getByRole("button", { name: /Settings/ }).click();
+    await check("Settings");
+    await palette(page).run("Port forwarding");
+    await check("Host tools", true);
+  });
+  for (const section of hostSections) {
+    test(`audits the phone controls in ${section}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/");
+      await expect(frame(page).tabs.first()).toBeVisible();
+      await palette(page).run("Port forwarding");
+      const tools = dialogs(page).named("Host tools");
+      const back = tools.getByRole("button", { name: "Back", exact: true });
+      await back.click();
+      const nav = tools.getByRole("navigation", { name: "Host tools sections" });
+      await nav.getByRole("button", { name: section, exact: true }).click();
+      await expect(tools.getByRole("region", { name: section, exact: true })).toBeVisible();
+      await expect(
+        tools.getByRole("heading", { name: section, exact: true }).first(),
+      ).toBeVisible();
+      await auditPhoneControls(tools);
+      if (section === "SFTP") {
+        const step = (name: string) =>
+          expect(tools.locator('[aria-current="step"]')).toHaveText(name);
+        await step("Source");
+        await expect(tools.getByRole("row").filter({ hasText: "notes.txt" })).toBeVisible();
+        await auditPhoneControls(tools);
+        await tools.getByRole("button", { name: "Next: destination" }).click();
+        await step("Destination");
+        await tools.getByRole("row").filter({ hasText: "photos" }).click();
+        await auditPhoneControls(tools);
+        await tools.getByRole("button", { name: "New folder" }).click();
+        const folder = dialogs(page).named("New folder");
+        await settled(folder);
+        await auditPhoneControls(folder);
+        await folder.getByRole("button", { name: "Back", exact: true }).click();
+        await tools.getByRole("button", { name: "Next: files" }).click();
+        await step("Files");
+        await tools.getByRole("row").filter({ hasText: "notes.txt" }).click();
+        await auditPhoneControls(tools);
+        await tools.getByRole("button", { name: "Next: review" }).click();
+        await step("Review");
+        await auditPhoneControls(tools);
+        await back.click();
+        await back.click();
+        await back.click();
+      }
+      if (section === "Keys & vaults") {
+        await tools.getByLabel("Master password").fill("phone audit fixture");
+        await tools.getByLabel("Repeat it").fill("phone audit fixture");
+        await tools.getByRole("button", { name: "Create vault" }).click();
+        await tools.getByRole("button", { name: "Generate key" }).click();
+        const identity = dialogs(page).named("New identity");
+        await settled(identity);
+        await auditPhoneControls(identity);
+        await identity.getByRole("button", { name: "Back", exact: true }).click();
+        await auditPhoneControls(tools);
+      }
+      await back.click();
+      await expect(nav).toBeVisible();
+    });
+  }
+
+  test("audits the Serial form on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await expect(frame(page).tabs.first()).toBeVisible();
+    await palette(page).run("Open a serial port");
+    const serial = dialogs(page).named("Open a serial port");
+    await settled(serial);
+    await auditPhoneControls(serial);
+  });
+});
 
 test("a Dialog stays a centred box on a roomy window", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 760 });

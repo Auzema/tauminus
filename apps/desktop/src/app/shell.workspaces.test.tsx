@@ -1851,6 +1851,24 @@ describe("Workbench workspaces", () => {
     },
   );
 
+  it("restores the preview rule without a terminal or a saved device address", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.savedWorkspaces.restoreWorkspace(store);
+    app.workspace.openPreview(HOME_TERMINAL, "service");
+    await settle();
+    const saved = (await store.load()).workspace.tabs.find((tab) => tab.kind === "preview");
+    expect(saved?.tree).toEqual({ kind: "pane", launch: { kind: "preview", rule: "service" } });
+    const fresh = shell();
+    await fresh.savedWorkspaces.restoreWorkspace(store);
+    expect(fresh.workspace.activeTab).toMatchObject({
+      id: saved!.id,
+      kind: "preview",
+      previewRule: "service",
+    });
+    expect(fresh.workspace.terminal(fresh.workspace.activeTab!.focused)).toBeUndefined();
+  });
+
   it("restores one diff per project file and returns to the invoking tab", async () => {
     const store = fakeWorkspace();
     const app = shell();

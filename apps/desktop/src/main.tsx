@@ -20,6 +20,7 @@ import {
   runtimeClient,
   migrationNoticeClient,
   forwardsClient,
+  previewClient,
   historyClient,
   hostsClient,
   hostLinksClient,
@@ -72,7 +73,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const inspector = new InspectorStore(await inspectorClient(), await gitClient());
-const shell = new Workbench({
+const shell: Workbench = new Workbench({
   sessions: await sessionClient(),
   gateInput: (await agentsClient()).gateInput,
   preflight: await preflightClient(),
@@ -92,6 +93,7 @@ const shell = new Workbench({
     list: (host) => shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.forwards ?? [],
     save: (host, forwards) => saveRules(host, forwards),
   }),
+  preview: await previewClient((rule, project) => shell.preview.sourceFor(rule, project)),
   files: await filesClient(),
   serial: await serialClient(),
   recordings: await recordingsClient(),

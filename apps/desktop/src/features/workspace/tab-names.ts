@@ -49,7 +49,12 @@ export function dedupeNames(names: readonly string[]): string[] {
 
 /** A tab's own name before repeats are numbered. */
 function baseName(tab: Tab, terminal: TitledTerminal | undefined): string {
-  return tab.name ?? (terminal?.title || terminal?.defaultTitle || "Terminal");
+  return (
+    tab.name ??
+    (tab.kind === "preview"
+      ? "Web preview"
+      : terminal?.title || terminal?.defaultTitle || "Terminal")
+  );
 }
 
 /**

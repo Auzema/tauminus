@@ -32,6 +32,7 @@ import {
   SplitPane,
   TerminalMark,
   Warning,
+  WebPage,
 } from "@/design/icons.tsx";
 import { Menu, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
@@ -174,9 +175,9 @@ export function TabStrip({ shell }: TabStripProps) {
   };
 
   const newTabHint = keymap.chords("tab.new")[0];
-  const splitReason = active?.diff
-    ? "A diff tab cannot be split."
-    : shell.commands.unavailableReason("pane.splitRight");
+  const splitReason = useSyncExternalStore(workspace.subscribe, () =>
+    shell.commands.unavailableReason("pane.splitRight"),
+  );
   const splitChord = keymap.chords("pane.splitRight")[0];
   return (
     <div className="flex h-10 min-w-0 shrink-0 items-stretch border-b border-line bg-background pr-1.5 pl-1.5 text-[13px] select-none">
@@ -493,9 +494,13 @@ function TabItem({
             }
           }}
         >
-          <TerminalMark
-            className={cx("size-3.5 shrink-0", selected ? "text-accent" : "text-faint")}
-          />
+          {tab.kind === "preview" ? (
+            <WebPage className="size-3.5 shrink-0" />
+          ) : (
+            <TerminalMark
+              className={cx("size-3.5 shrink-0", selected ? "text-accent" : "text-faint")}
+            />
+          )}
           <span className="min-w-0 flex-1 truncate">{name}</span>
           {recording && (
             <span id={recordingId} className="text-xs text-error">

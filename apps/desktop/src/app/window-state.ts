@@ -24,6 +24,7 @@ import type {
   InstallClient,
   HostDependenciesClient,
   PreflightClient,
+  PreviewClient,
   SessionClient,
   RecordingsClient,
   SerialClient,
@@ -247,6 +248,7 @@ export interface WorkbenchOptions {
   /** Window lifecycle and system tray; without it Close/Quit run in-page only. */
   lifecycle?: LifecycleClient;
   forwards?: ForwardsClient;
+  preview?: PreviewClient;
   files?: FilesClient;
   snippets?: SnippetsClient;
   sync?: SyncClient;

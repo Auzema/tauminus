@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import type { HostView, ForwardSpec, ForwardState, ProjectView } from "@/ipc/index.ts";
@@ -8,10 +9,9 @@ import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { sshConnectionText } from "@/features/hosts/host-axes.ts";
 import type { LinkView } from "@/ipc/index.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
-import { NO_PREVIEW } from "@/features/workspace/Launcher.tsx";
 import { ruleKey, type ForwardsStore } from "./forwards-store.ts";
 import { opensToNetwork } from "./rules.ts";
-import { pendingChanges, tunnelRoute, tunnelUrl, validPort } from "./tunnels.ts";
+import { pendingChanges, previewTabIds, tunnelRoute, tunnelUrl, validPort } from "./tunnels.ts";
 import { TunnelForm } from "./TunnelForm.tsx";
 import "./tunnels.css";
 
@@ -128,10 +128,9 @@ function TunnelCard({
               ? "Project unavailable"
               : "No project"}
         </small>
-        {previews.length > 0 && (
+        {shape.kind === "local" && (
           <small>
-            {previews.length} {previews.length === 1 ? "preview tab uses" : "preview tabs use"} this
-            service.
+            {previews.length} {previews.length === 1 ? "tab" : "tabs"}
           </small>
         )}
         {serviceHint(state) && <small>{serviceHint(state)}</small>}
@@ -183,16 +182,17 @@ function TunnelCard({
         {shape.kind === "local" && (
           <button
             className="tm-btn"
-            disabled={!active || previews.length === 0}
+            disabled={!previews.length && project?.host !== host.id}
             title={
-              !active ? "Start the tunnel first" : previews.length === 0 ? NO_PREVIEW : undefined
+              !previews.length && project?.host !== host.id
+                ? "Choose a project for this tunnel"
+                : undefined
             }
             onClick={() => {
               const tab = previews[0];
-              if (tab) {
-                shell.workspace.activateTab(tab);
-                shell.hostActions.closeHostTools();
-              }
+              if (project?.host === host.id) shell.tabs.openPreview(project, rule.id);
+              else if (tab) shell.tabs.showTab(tab);
+              shell.hostActions.closeHostTools();
             }}
           >
             Open preview
@@ -297,6 +297,7 @@ function TunnelCard({
 }
 
 export function TunnelsPage({
+  backRef,
   initialProject,
   shell,
   store,
@@ -313,6 +314,7 @@ export function TunnelsPage({
 }: {
   shell: Workbench;
   store: ForwardsStore;
+  backRef?: DialogBackRef;
   initialProject?: string | undefined;
   host: HostView | undefined;
   hosts: readonly HostView[];
@@ -355,6 +357,7 @@ export function TunnelsPage({
       onDirty(false);
     };
   }, [editing, onEditing, onDirty]);
+  useDialogBack(backRef, editing ? () => leave(() => setEditor(undefined)) : undefined);
   const cards = selected.flatMap((item) =>
     item.forwards.filter(identified).map((rule) => ({ host: item, rule })),
   );
@@ -416,12 +419,7 @@ export function TunnelsPage({
             host={item}
             owner={ownerText(item)}
             project={rule.project ? projectsById.get(rule.project) : undefined}
-            previews={tabs
-              .filter(
-                (tab) =>
-                  tab.kind === "preview" && tab.host === item.id && tab.previewRule === rule.id,
-              )
-              .map((tab) => tab.id)}
+            previews={previewTabIds(tabs, item.id, rule)}
             rule={rule}
             state={state.running.get(ruleKey(item.id, rule.id))}
             store={store}

@@ -47,6 +47,8 @@ export type TabKind = "terminal" | "agent" | "preview" | "diff";
 /** The project every shell of This computer opens in unless one is chosen. */
 export const HOME_PROJECT = "home";
 
+export const PREVIEW_SPLIT_REASON = "A web preview tab cannot be split.";
+
 /** Where a tab belongs: a host (`null` for This computer), a project and a kind. */
 export interface Placement {
   readonly host: string | null;
@@ -60,6 +62,8 @@ export const HOME_TERMINAL: Placement = { host: null, project: HOME_PROJECT, kin
 export interface Tab extends Placement {
   /** Saved tunnel this preview tab uses. */
   readonly previewRule?: string;
+  /** Changes on an explicit reopen so a covering editor gives way to the tab. */
+  readonly previewRevision?: number;
   readonly folder?: string;
   readonly diff?: {
     revision: number;
@@ -105,18 +109,7 @@ export function tabName(name: string): string {
 
 /** `tab` with `name`, or with none when it is blank. O(1). */
 function withName(tab: Tab, name: string): Tab {
-  const next: Tab = {
-    ...(tab.diff ? { diff: tab.diff } : {}),
-    ...(tab.previewRule ? { previewRule: tab.previewRule } : {}),
-    id: tab.id,
-    ...(tab.folder !== undefined ? { folder: tab.folder } : {}),
-    host: tab.host,
-    project: tab.project,
-    kind: tab.kind,
-    root: tab.root,
-    focused: tab.focused,
-    ...(tab.opener === undefined ? {} : { opener: tab.opener }),
-  };
+  const { name: _previous, ...next } = tab;
   return name ? { ...next, name } : next;
 }
 
@@ -351,8 +344,41 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (previous !== opener) this.#replaceTab(opener === undefined ? rest : { ...rest, opener });
   }
 
+  /** One preview per project. Its pane is a layout slot for the native view. */
+  openPreview(place: Pick<Placement, "host" | "project">, rule?: string, options?: TabOptions) {
+    if (this.#disposed) return undefined;
+    const existing = this.#snapshot.tabs.find(
+      (tab) => tab.kind === "preview" && tab.host === place.host && tab.project === place.project,
+    );
+    if (existing) {
+      this.#replaceTab({
+        ...existing,
+        ...(rule !== undefined && { previewRule: rule }),
+        previewRevision: (existing.previewRevision ?? 0) + 1,
+      });
+      this.activateTab(existing.id);
+      return existing.id;
+    }
+    const slot = this.#id("preview");
+    return this.#add({ ...place, kind: "preview" }, pane(slot), slot, {
+      ...options,
+      ...(rule !== undefined && { previewRule: rule }),
+    });
+  }
+
+  setPreviewRule(tabId: string, rule: string | undefined): void {
+    const tab = this.#byId.get(tabId);
+    if (tab?.kind !== "preview" || tab.previewRule === rule) return;
+    const { previewRule: _previous, ...rest } = tab;
+    this.#replaceTab(rule === undefined ? rest : { ...rest, previewRule: rule });
+  }
+
   newTab(placement: Placement, spec?: S, options?: TabOptions): Opened {
     if (this.#disposed) return CLOSED;
+    if (placement.kind === "preview") {
+      this.openPreview(placement, options?.previewRule, options);
+      return OPENED;
+    }
     if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
     this.#add(placement, pane(paneId), paneId, options);
@@ -510,6 +536,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const tab = this.#byId.get(this.#snapshot.activeTabId ?? "");
     if (!tab) return NO_TAB;
     if (tab.diff) return { ok: false, reason: "A diff tab cannot be split." };
+    if (tab.kind === "preview") return { ok: false, reason: PREVIEW_SPLIT_REASON };
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
     if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec ?? this.#terminals.get(tab.focused)?.spec);
@@ -530,6 +557,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   ): Opened & { pane?: PaneId } {
     const tab = this.#byId.get(tabId);
     if (!tab || !paneIds(tab.root).includes(target)) return NO_TAB;
+    if (tab.kind === "preview") return { ok: false, reason: PREVIEW_SPLIT_REASON };
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
     if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);

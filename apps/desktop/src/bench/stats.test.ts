@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { FRAME_MS, FrameCounter, summarize, toHex } from "./stats.ts";
+import { FRAME_MS, FrameCounter, summarize, summarizeProbes, toHex } from "./stats.ts";
 
 describe("FrameCounter", () => {
   it("counts the frames a long gap stands for as dropped", () => {
@@ -25,17 +25,34 @@ describe("FrameCounter", () => {
   });
 });
 
-describe("summarize", () => {
+it("summarizes readonly numeric samples and returns NaN for empty ranks", () => {
+  const samples = Object.freeze([4, Number.NaN, 1, Number.POSITIVE_INFINITY, 2, 2]);
+  expect(summarize(samples)).toEqual({ n: 4, p50: 2, p95: 4, p99: 4, max: 4 });
+  expect(summarize([])).toEqual({ n: 0, p50: NaN, p95: NaN, p99: NaN, max: NaN });
+});
+
+describe("summarizeProbes", () => {
   it("takes nearest-rank percentiles and skips failed probes", () => {
-    const samples = Array.from({ length: 100 }, (_, i) => i + 1);
-    expect(summarize([...samples, Number.NaN])).toEqual({
+    const samples = Array.from({ length: 100 }, (_, i) => ({ latencyMs: i + 1 }));
+    expect(summarizeProbes([...samples, { latencyMs: Number.NaN }]).latencyMs).toEqual({
       n: 100,
       p50: 50,
       p95: 95,
       p99: 99,
       max: 100,
     });
-    expect(summarize([]).n).toBe(0);
+    expect(summarizeProbes([]).latencyMs.n).toBe(0);
+  });
+
+  it("returns the actual ranked sample and the chronological last sample when latencies tie", () => {
+    const samples = Array.from({ length: 100 }, (_, index) => ({
+      index,
+      latencyMs: index === 99 ? 1 : 10,
+    }));
+    const { latencyMs, p99Probe, lastProbe } = summarizeProbes(samples);
+    expect(latencyMs.p99).toBe(10);
+    expect(p99Probe).toBe(samples[97]);
+    expect(lastProbe).toBe(samples[99]);
   });
 });
 

@@ -498,7 +498,7 @@ export class SavedWorkspaces {
    */
   #roomForSaved(held: HeldWorkspace, loaded: LoadedWorkspaceView): string | undefined {
     const need = loaded.workspace.tabs
-      .map((tab) => (tab.kind === "diff" ? 0 : paneCountOf(tab.tree)))
+      .map((tab) => (tab.kind === "diff" || tab.kind === "preview" ? 0 : paneCountOf(tab.tree)))
       .filter((count) => count <= MAX_PANES_PER_TAB)
       .reduce((sum, count) => sum + count, 0);
     const tab = this.#app.workspace.getSnapshot().tabs.find((t) => t.id === held.launched);
@@ -560,6 +560,8 @@ export class SavedWorkspaces {
       tabFolder: string | null | undefined,
     ): SessionSpec => {
       switch (launch.kind) {
+        case "preview":
+          return unavailablePane("Web preview", "A preview opens in its own tab.", launch);
         case "diff":
           return unavailablePane("Diff", "A diff opens in its own tab.", launch);
         case "local": {
@@ -690,6 +692,25 @@ export class SavedWorkspaces {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
       if (!this.#restoredProjects.has(tab.projectId)) {
         this.#restoredProjects.set(tab.projectId, { host: tab.hostId, tmux: new Map() });
+      }
+      if (tab.kind === "preview") {
+        const rule =
+          tab.tree.kind === "pane" && tab.tree.launch.kind === "preview"
+            ? tab.tree.launch.rule
+            : undefined;
+        const id = this.#app.workspace.openPreview(placement, rule ?? undefined, {
+          restored: true,
+          savedId: tab.id,
+          name: tab.title,
+        });
+        if (id) {
+          restoredIds.set(tab.id, id);
+          opened.push(id);
+          if (unreadableIds.has(tab.id)) notBack.push(tab.id);
+          else usable.push(id);
+          if (tab.id === loaded?.workspace.activeTab) active = id;
+        }
+        continue;
       }
       if (tab.kind === "diff") {
         if (tab.tree.kind !== "pane" || tab.tree.launch.kind !== "diff") {
@@ -1003,7 +1024,8 @@ export class SavedWorkspaces {
       }
       reuse.set(device, existing.id);
     };
-    for (const tab of loaded.workspace.tabs) if (tab.kind !== "diff") visit(tab.tree);
+    for (const tab of loaded.workspace.tabs)
+      if (tab.kind !== "diff" && tab.kind !== "preview") visit(tab.tree);
     if (need - reuse.size + this.#app.workspace.retainedCount(keepTerminalOnSwitch) > MAX_PANES) {
       throw new Error(
         "The saved workspace and the running terminals exceed the pane limit. Close a terminal before opening this workspace.",

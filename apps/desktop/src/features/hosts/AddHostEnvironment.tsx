@@ -71,6 +71,8 @@ export interface EnvironmentView {
   step: EnvironmentStep;
   body: ReactNode;
   footer: ReactNode;
+  back: () => void;
+  backBlocked: string | undefined;
   /** The step on screen stopped at a failure. */
   failed: boolean;
 }
@@ -331,6 +333,17 @@ export function useEnvironmentSteps({
   };
   const ready = canBeReady(state);
 
+  const back = () => {
+    if (step === "preflight") leave();
+    else if (step === "environment") {
+      installIntent.current = undefined;
+      setFailure(undefined);
+      setStep("preflight");
+    } else {
+      setOpenError(undefined);
+      setStep("environment");
+    }
+  };
   let body: ReactNode;
   let footer: ReactNode;
   if (step === "preflight") {
@@ -354,7 +367,12 @@ export function useEnvironmentSteps({
       facts.failed.length === 0;
     footer = (
       <>
-        <Button disabled={busy !== undefined} reason="Preflight is running" onClick={leave}>
+        <Button
+          disabled={busy !== undefined}
+          reason="Preflight is running"
+          className="tm-step-back"
+          onClick={back}
+        >
           Back
         </Button>
         <Button
@@ -458,11 +476,8 @@ export function useEnvironmentSteps({
         <Button
           disabled={busy !== undefined}
           reason={busy ?? ""}
-          onClick={() => {
-            installIntent.current = undefined;
-            setFailure(undefined);
-            setStep("preflight");
-          }}
+          className="tm-step-back"
+          onClick={back}
         >
           Back
         </Button>
@@ -557,10 +572,8 @@ export function useEnvironmentSteps({
         <Button
           disabled={busy !== undefined}
           reason={busy ?? ""}
-          onClick={() => {
-            setOpenError(undefined);
-            setStep("environment");
-          }}
+          className="tm-step-back"
+          onClick={back}
         >
           Back
         </Button>
@@ -580,6 +593,8 @@ export function useEnvironmentSteps({
 
   return {
     step,
+    back,
+    backBlocked: busy,
     // The install dialog stays over every step until it is closed, so its
     // result shows even once a re-check moved the steps on to Ready.
     body: (

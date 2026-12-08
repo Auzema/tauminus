@@ -7,7 +7,8 @@ import { createPortal } from "react-dom";
 import { IconButton, Button } from "./Button.tsx";
 import { cx } from "./cx.ts";
 import { initialFocusTarget, LAYER_ATTR, useModalFocus } from "./focus.ts";
-import { Close } from "./icons.tsx";
+import { ArrowLeft, Close } from "./icons.tsx";
+import { useDialogViewport } from "./dialog-viewport.ts";
 
 /** Widths in px: sm 440, md 540, lg 900, palette 600. The sizes live in primitives.css. */
 export type DialogSize = "sm" | "md" | "lg" | "palette";
@@ -19,6 +20,10 @@ export interface DialogProps {
   description?: ReactNode;
   size?: DialogSize;
   onClose: () => void;
+  /** Mobile Back may return to a previous view inside this dialog. */
+  onBack?: (() => void) | undefined;
+  backBlocked?: string | undefined;
+  onCompactChange?: (compact: boolean) => void;
   footer?: ReactNode;
   children?: ReactNode;
   /** Accessible name. Defaults to the title when it is a string. */
@@ -59,6 +64,9 @@ export function Dialog({
   description,
   size = "md",
   onClose,
+  onBack,
+  backBlocked,
+  onCompactChange,
   footer,
   children,
   label,
@@ -71,6 +79,8 @@ export function Dialog({
   anchor = "center",
 }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const scrim = useRef<HTMLDivElement>(null);
+  useDialogViewport(scrim, onCompactChange);
   const confirmRef = useRef<HTMLDivElement>(null);
   const resume = useRef<HTMLElement | null>(null);
   const [asking, setAsking] = useState(false);
@@ -107,6 +117,7 @@ export function Dialog({
       leaveRef.current = null;
     };
   });
+  const backReason = backBlocked ?? dismissBlocked;
   const tryClose = () => {
     if (dirty || !dismissBlocked) leave(onClose);
   };
@@ -121,7 +132,16 @@ export function Dialog({
     then();
   };
   useModalFocus(ref, {
-    onEscape: () => (asking ? keepEditing() : tryClose()),
+    onEscape: () => {
+      if (asking) keepEditing();
+      else if (
+        onBack &&
+        scrim.current &&
+        (scrim.current.clientWidth < 640 || scrim.current.clientHeight < 560)
+      ) {
+        if (!backReason) onBack();
+      } else tryClose();
+    },
     destructive,
   });
 
@@ -142,6 +162,7 @@ export function Dialog({
 
   return createPortal(
     <div
+      ref={scrim}
       className={cx("tm-scrim", anchor === "top" && "tm-anchor-top")}
       role="presentation"
       {...{ [LAYER_ATTR]: "" }}
@@ -169,6 +190,12 @@ export function Dialog({
           {asking ? (
             <>
               <div className="tm-dialog-head">
+                <IconButton
+                  className="tm-dialog-back"
+                  label="Back"
+                  icon={<ArrowLeft />}
+                  onClick={keepEditing}
+                />
                 <div className="tm-dialog-titles">
                   <h2>Discard unsaved input?</h2>
                 </div>
@@ -195,11 +222,20 @@ export function Dialog({
         <div className="tm-dialog-main" hidden={asking}>
           {bare ? null : (
             <div className="tm-dialog-head">
+              <IconButton
+                className="tm-dialog-back"
+                label="Back"
+                icon={<ArrowLeft />}
+                disabled={Boolean(backBlocked) || (!dirty && Boolean(dismissBlocked))}
+                {...(backReason && { reason: backReason })}
+                onClick={onBack ?? tryClose}
+              />
               <div className="tm-dialog-titles">
                 <h2 id={titleId}>{title}</h2>
                 {description ? <p id={descId}>{description}</p> : null}
               </div>
               <IconButton
+                className="tm-dialog-close"
                 label="Close"
                 icon={<Close />}
                 disabled={!dirty && Boolean(dismissBlocked)}

@@ -49,6 +49,7 @@ import { StartStore } from "@/features/start/start-store.ts";
 import type { PaletteScope, WindowState, LocalOs, WorkbenchOptions } from "@/app/window-state.ts";
 import { legacySidebar, WindowLayout } from "@/features/sidebar/window-layout.ts";
 import { TabController } from "@/features/workspace/tab-controller.ts";
+import { PreviewController } from "@/features/preview/preview-controller.ts";
 import { SavedWorkspaces } from "@/features/workspace/saved-workspaces.ts";
 import { HostActions } from "@/features/hosts/host-actions.ts";
 import { BroadcastInput } from "@/features/terminal/broadcast-input.ts";
@@ -71,6 +72,7 @@ const TOASTS_HELD = 4;
 /** The dependencies and shared view state of one desktop window. */
 export class Workbench {
   readonly tabs: TabController;
+  readonly preview: PreviewController;
   readonly savedWorkspaces: SavedWorkspaces;
   readonly hostActions: HostActions;
   readonly terminalInput: BroadcastInput;
@@ -82,6 +84,7 @@ export class Workbench {
 
   constructor(options: WorkbenchOptions) {
     this.tabs = new TabController(this, options);
+    this.preview = new PreviewController(this, options);
     this.savedWorkspaces = new SavedWorkspaces(this, options);
     this.hostActions = new HostActions(this);
     this.terminalInput = new BroadcastInput(this, options);

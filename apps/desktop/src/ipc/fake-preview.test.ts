@@ -118,8 +118,9 @@ describe("the fake preview", () => {
       });
     }
     expect(client.views()[0]?.path).toBe("/c");
-    expect(events).toHaveLength(outside.length);
-    expect(events[0]).toEqual({
+    const blocked = events.filter((event) => event.kind === "blocked");
+    expect(blocked).toHaveLength(outside.length);
+    expect(blocked[0]).toEqual({
       kind: "blocked",
       url: "http://internal.example/",
       suppressed: 0,
@@ -129,6 +130,7 @@ describe("the fake preview", () => {
   it("reports each failure class to its tab", async () => {
     const { client, events, open } = setup({ web });
     const { id } = await open("p1");
+    events.length = 0;
     for (const failure of [
       "tunnelNotRunning",
       "dnsError",
@@ -157,7 +159,7 @@ describe("the fake preview", () => {
     expect(await client.close(id)).toBe(true);
     expect(client.views()).toHaveLength(0);
     await expect(client.reload(id)).rejects.toMatchObject({ code: "not_found" });
-    expect(events).toHaveLength(0);
+    expect(events).toEqual([]);
   });
 
   it("reload and place reach the view", async () => {

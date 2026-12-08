@@ -152,24 +152,27 @@ export function workspaceSpecOf(
         projectId: tab.project,
         kind: tab.kind,
         folder: tab.folder ?? null,
-        tree: tab.diff
-          ? {
-              kind: "pane" as const,
-              launch: {
-                kind: "diff" as const,
-                path: tab.diff.path,
-                root: tab.diff.root,
-                scope: tab.diff.scope,
-                opener: tab.opener ?? null,
-                editorPath: tab.diff.editorPath ?? null,
-              },
-            }
-          : (treeOf(
-              tab.root,
-              (pane) => launchOf(specOf(pane), detachedOf(pane)),
-              (pane) => sessionOf(specOf(pane)),
-              new Map(),
-            ) ?? { kind: "pane", launch: { kind: "local" } }),
+        tree:
+          tab.kind === "preview"
+            ? { kind: "pane", launch: { kind: "preview", rule: tab.previewRule ?? null } }
+            : tab.diff
+              ? {
+                  kind: "pane" as const,
+                  launch: {
+                    kind: "diff" as const,
+                    path: tab.diff.path,
+                    root: tab.diff.root,
+                    scope: tab.diff.scope,
+                    opener: tab.opener ?? null,
+                    editorPath: tab.diff.editorPath ?? null,
+                  },
+                }
+              : (treeOf(
+                  tab.root,
+                  (pane) => launchOf(specOf(pane), detachedOf(pane)),
+                  (pane) => sessionOf(specOf(pane)),
+                  new Map(),
+                ) ?? { kind: "pane", launch: { kind: "local" } }),
       };
     }),
     activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,

@@ -347,6 +347,14 @@ export class TabController {
     return true;
   }
 
+  openPreview(project: Pick<ProjectView, "id" | "host">, rule?: string): void {
+    const id = this.#app.workspace.openPreview({ project: project.id, host: project.host }, rule);
+    if (id) {
+      this.#app.savedWorkspaces.closeStart(false);
+      this.showTab(id);
+    }
+  }
+
   showTabFromPalette(tabId: string): void {
     this.showTab(tabId);
     if (this.#app.workspace.activeTab?.id !== tabId) return;
@@ -389,6 +397,14 @@ export class TabController {
   requestCloseTab(tabId: string): void {
     const tab = this.#app.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
     if (!tab) return;
+    if (tab.kind === "preview") {
+      const running =
+        tab.host && tab.previewRule && this.#app.forwards?.isRunning(tab.host, tab.previewRule);
+      this.#app.workspace.closeTab(tabId);
+      this.#app.toast(running ? "Preview closed. The tunnel is still running." : "Preview closed.");
+      this.#app.focusActivePane();
+      return;
+    }
     const impact = this.tabCloseImpact(tab);
     if (!impact.ask) {
       this.#app.workspace.closeTab(tabId);
