@@ -86,7 +86,9 @@ it("renders hostile file names and transfer routes as plain text without HTML in
 
   const section = page.getByRole("region", { name: "Transfer queue" }).element();
   expect(section.querySelectorAll("script, img, iframe, b")).toHaveLength(0);
-  expect(section.querySelector("ul strong")?.textContent).toBe(hostileName);
+  expect(section.querySelector("ul strong")?.textContent).toBe(
+    hostileName.replace("\u202e", "<U+202E>"),
+  );
   expect(section.querySelector(".transfer-route")?.textContent).toContain(hostilePath);
   expect(section.querySelector("ul .transfer-failed")?.textContent).toContain(
     "<b>Permission denied</b> $(rm -rf /)",

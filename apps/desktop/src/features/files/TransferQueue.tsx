@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { memo, useId } from "react";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { TransferView } from "@/ipc/index.ts";
 import type { FilesState, FilesStore } from "./files-store.ts";
 import { TransferRecovery } from "./TransferRecovery.tsx";
@@ -132,19 +133,21 @@ const TransferRow = memo(function TransferRow({
   hostNames: ReadonlyMap<string, string>;
 }) {
   const routeId = useId();
+  const name = visibleText(row.name);
   const dest = transferDestination(row);
   const srcHost = row.direction === "download" ? row.hosts[0] : undefined;
-  const source = srcHost ? transferHostName(hostNames, srcHost) + ": " + row.source : row.source;
-  const route = `${source} → ${transferHostName(hostNames, dest.host)}: ${dest.path}`;
+  const source = visibleText(row.source);
+  const from = srcHost ? transferHostName(hostNames, srcHost) + ": " + source : source;
+  const route = `${from} → ${transferHostName(hostNames, dest.host)}: ${visibleText(dest.path)}`;
   return (
     <li>
-      <strong>{row.name}</strong>
+      <strong>{name}</strong>
       <span id={routeId} className="transfer-route" title={route}>
         {route}
       </span>
       <span>{row.total === null ? "Size unknown" : sizeText(row.total)}</span>
       <progress
-        aria-label={row.name + " progress"}
+        aria-label={name + " progress"}
         max={row.total || 1}
         value={
           row.status.kind === "completed"
@@ -170,7 +173,7 @@ const TransferRow = memo(function TransferRow({
               row.cleaning ||
               (choice === "replace" && row.status.kind === "conflict" && !row.status.can_replace)
             }
-            aria-label={label + " " + row.name}
+            aria-label={label + " " + name}
             aria-describedby={routeId}
             onClick={() => void store.resolve(row.id, row.revision, choice)}
           >
@@ -182,7 +185,7 @@ const TransferRow = memo(function TransferRow({
           type="button"
           className="tm-btn"
           key={action}
-          aria-label={LABELS[action] + " " + row.name}
+          aria-label={LABELS[action] + " " + name}
           onClick={() => void store[action](row.id)}
         >
           {LABELS[action]}
@@ -193,7 +196,7 @@ const TransferRow = memo(function TransferRow({
           type="button"
           className="tm-btn"
           data-reveal-transfer={row.id}
-          aria-label={"Reveal " + row.name + " in destination"}
+          aria-label={"Reveal " + name + " in destination"}
           onClick={() => reveal(row)}
         >
           Reveal in destination

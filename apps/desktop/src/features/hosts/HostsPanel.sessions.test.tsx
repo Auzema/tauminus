@@ -230,28 +230,36 @@ it("displays host text with control and direction marks without writing to the t
   await app.inventory!.scan(host.id);
   const row = item(`tmux session ${shownName}, 1 window, waiting: ${OUTSIDE}`);
   await expect.element(row.getByText(shownName, { exact: true })).toBeVisible();
+  await attach(shownName).click();
+  await expect.poll(() => fakeRuntimeControls.commands()).toContain("attach $1");
+  await expect.poll(() => app.workspace.activeTab?.id).not.toBe(tab.id);
+  const sessionTab = app.workspace.activeTab!;
+  app.tabs.showTab(tab.id);
+  expect(app.workspace.activeTab?.id).toBe(tab.id);
 
   const question = "Choisir « Été\u0007\u200e & 秋 » ?";
+  const shownQuestion = "Choisir « Été^G<U+200E> & 秋 » ?";
   agents.trackHooks(host.id);
-  const agent = await agents.start({
-    cli: "codex",
+  const agent = {
     hostId: host.id,
-    projectId: null,
-    folder: null,
-    executable: null,
-    args: [],
-  });
+    instance: fakeRuntimeControls.instance(host.id),
+    runtimeId: "$1",
+  };
+  agents.restore(agent, "codex");
   agents.report(agent, { activity: "needsInput", inputKind: "question", question });
   await page.getByRole("button", { name: "1 need input", exact: true }).click();
   const attention = page.getByRole("dialog", { name: "Needs input" });
-  // The literal words must survive whether the renderer marks or removes the controls.
-  const questionWords = /Choisir « Été.* & 秋 » \?/u;
-  const questionLabel = attention.getByText(questionWords);
+  const questionLabel = attention.getByText(
+    `${shownQuestion} · Café & Thé — 早番^G<U+200E>${"x".repeat(64)}`,
+    { exact: true },
+  );
   await expect.element(questionLabel).toBeVisible();
-  expect(questionLabel.element().getAttribute("title")).toMatch(questionWords);
-  await userEvent.keyboard("{Escape}");
+  await expect.element(questionLabel).toHaveAttribute("title", shownQuestion);
+  await questionLabel.click();
+  await expect.poll(() => app.workspace.activeTab?.id).toBe(sessionTab.id);
 
   const file = "résumé 研究\u0007\u200e & notes.txt";
+  const shownFile = "résumé 研究^G<U+200E> & notes.txt";
   const source = `/home/ops/${file}`;
   const sftp = await files.open(host.id, async () => {
     throw new Error("unexpected SFTP prompt");
@@ -261,8 +269,22 @@ it("displays host text with control and direction marks without writing to the t
   await files.close(sftp.id);
   app.hostActions.openTransferQueue();
   const queue = page.getByRole("list", { name: "Transfers" });
-  await expect.element(queue.getByText(/^résumé 研究.* & notes\.txt$/u)).toBeVisible();
-  await expect.element(queue.getByText(/\/home\/ops\/résumé 研究.* & notes\.txt/u)).toBeVisible();
+  await expect.element(queue.getByText(shownFile, { exact: true })).toBeVisible();
+  const route = `dev: /home/ops/${shownFile} → This computer: /home/me/${shownFile}`;
+  const routeLabel = queue.getByText(route, { exact: true });
+  await expect.element(routeLabel).toBeVisible();
+  await expect.element(routeLabel).toHaveAttribute("title", route);
+  await expect
+    .element(queue.getByRole("progressbar", { name: `${shownFile} progress` }))
+    .toBeVisible();
+  await queue
+    .getByRole("button", { name: `Reveal ${shownFile} in destination`, exact: true })
+    .click();
+  const destination = page.getByRole("region", { name: "Destination", exact: true });
+  // The fake directory contains the original filename, including its two raw marks.
+  await expect
+    .element(destination.getByRole("row", { selected: true }).filter({ hasText: "résumé 研究" }))
+    .toBeVisible();
   expect(receivedWrites()).toEqual(before);
 
   terminal.type("display check");

@@ -9,6 +9,7 @@ import { AgentMark, AsksInput } from "@/design/icons.tsx";
 import { connectionDetail, connectionOf } from "@/features/hosts/host-status.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { useFlyout } from "@/features/sidebar/HostFlyout.tsx";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import { agentKeyId, type FilesClient, type TransferView } from "@/ipc/index.ts";
 
 import type { Tab } from "@/features/workspace/workspace.ts";
@@ -158,6 +159,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
           {rows.map((row) => {
             const id = agentKeyId(row.key);
             const { session, place } = describe(row);
+            const question = row.question === null ? undefined : visibleText(row.question);
             const asked = questionTime(row);
             const time = asked === null ? undefined : new Date(asked);
             return (
@@ -170,8 +172,8 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                 >
                   <AgentMark aria-hidden className="size-4 shrink-0" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate" title={row.question ?? undefined}>
-                      {row.question ?? cliName(row.cli)} · {session}
+                    <span className="block truncate" title={question}>
+                      {question ?? cliName(row.cli)} · {visibleText(session)}
                     </span>
                     <span className="block truncate text-xs text-muted">
                       {row.question && `${cliName(row.cli)} · `}
