@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Check vault receiver teardown
+on:
+  push:
+    branches: [qa/228-history-teardown]
+permissions:
+  contents: read
+jobs:
+  receivers:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install desktop test libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh zlib1g-dev
+      - name: Build the pinned desktop test binary
+        run: |
+          cargo test --locked -p tauminus-desktop --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/desktop-build.jsonl"
+      - name: Check recording delivery and process exit after vault rotation
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "tauminus_desktop_lib" and .executable != null) | .executable' "$RUNNER_TEMP/desktop-build.jsonl" | tail -1)
+          test -x "$binary"
+          for case in ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc; do
+            "$binary" --list | grep -Fx "$case: test"
+            for round in 1 2 3; do
+              log="$RUNNER_TEMP/receiver-$round.log"
+              "$binary" --exact "$case" | tee "$log"
+              grep -Fx "test $case ... ok" "$log"
+            done
+          done
