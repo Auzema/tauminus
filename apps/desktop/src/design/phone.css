@@ -3,6 +3,17 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+/* Sheets render under document.body, outside the phone frame. */
+:root:has(.tm-phone-frame) {
+  --tm-touch-target: 44px;
+}
+
+:where(.tm-phone-frame, :root:has(.tm-phone-frame) .tm-sheet)
+  :where(button:not(.tm-switch), [role="button"], [role="tab"]) {
+  min-width: var(--tm-touch-target);
+  min-height: var(--tm-touch-target);
+}
+
 .tm-phone-frame {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
