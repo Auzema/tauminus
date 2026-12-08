@@ -115,9 +115,17 @@ fn rust(root: &Path) -> Result<()> {
     Ok(())
 }
 
+const WEB_STEPS: &[&[&str]] = &[
+    &["format:check"],
+    &["lint"],
+    &["typecheck"],
+    &["--filter", "@tauminus/desktop", "test:exports"],
+    &["test"],
+];
+
 fn web(root: &Path) -> Result<()> {
-    for script in ["format:check", "lint", "typecheck", "test"] {
-        run_command(pnpm(root).arg(script).env_remove("VITE_TAUMINUS_BENCH"))?;
+    for step in WEB_STEPS {
+        run_command(pnpm(root).args(*step).env_remove("VITE_TAUMINUS_BENCH"))?;
     }
     run_command(
         pnpm(root)
@@ -402,7 +410,7 @@ fn run_command(command: &mut Command) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ADAPTERS, RUST_STEPS, adapter_violations, layer_violations};
+    use super::{ADAPTERS, RUST_STEPS, WEB_STEPS, adapter_violations, layer_violations};
 
     fn metadata(domain_deps: &[(&str, Option<&str>)]) -> serde_json::Value {
         let deps: Vec<_> = domain_deps
@@ -435,6 +443,24 @@ mod tests {
             .iter()
             .position(|step| step == &["test", "--workspace", "--locked"]);
         assert!(debug < release);
+    }
+
+    #[test]
+    fn the_web_check_runs_the_export_gate_in_ci_order() {
+        let local: Vec<_> = WEB_STEPS.iter().map(|args| args.join(" ")).collect();
+        assert!(
+            local
+                .iter()
+                .any(|step| step == "--filter @tauminus/desktop test:exports")
+        );
+        let ci: Vec<_> = include_str!("../../.github/workflows/ci.yml")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- run: pnpm "))
+            .collect();
+        assert!(
+            ci.windows(local.len())
+                .any(|steps| steps == local.as_slice())
+        );
     }
 
     #[test]

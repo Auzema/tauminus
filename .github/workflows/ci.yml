@@ -249,6 +249,7 @@ jobs:
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm --filter @tauminus/desktop test:exports
       - run: pnpm test
       - name: Test the benchmark build
         env:
