@@ -5,6 +5,48 @@ import { expect, test } from "@playwright/test";
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
+function visibleAboveKeyboard(element: Element): boolean {
+  const { top, bottom, left, width } = element.getBoundingClientRect();
+  const viewport = window.visualViewport!;
+  const x = left + width / 2;
+  return (
+    top >= viewport.offsetTop &&
+    bottom <= viewport.offsetTop + viewport.height &&
+    element.contains(document.elementFromPoint(x, top + 1)) &&
+    element.contains(document.elementFromPoint(x, bottom - 1))
+  );
+}
+
+test("keeps the focused Add host field and Connect action above the phone keyboard", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "Workspace views" })
+    .getByRole("button", { name: "Hosts" })
+    .tap();
+  await page.getByRole("banner").getByRole("button", { name: "Add host" }).tap();
+  const form = page.getByRole("dialog", { name: "Add host" });
+  await form.getByRole("textbox", { name: "Quick connect" }).fill("alice@prompt.test");
+  const field = form.getByRole("textbox", { name: "User name" });
+  const connect = form.getByRole("button", { name: "Connect & check environment" });
+  await field.tap();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: 470 });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+
+  await expect
+    .poll(() => form.evaluate((el) => Math.round(el.getBoundingClientRect().bottom)))
+    .toBe(470);
+  await expect(field).toBeFocused();
+  await expect.poll(() => field.evaluate(visibleAboveKeyboard)).toBe(true);
+  await expect.poll(() => connect.evaluate(visibleAboveKeyboard)).toBe(true);
+  await connect.tap();
+  await expect(form.getByTestId("host-key-fingerprint")).toBeVisible();
+});
+
 test("opens project screens and both Add host entry points from the phone frame", async ({
   page,
 }) => {
