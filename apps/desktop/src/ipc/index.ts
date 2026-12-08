@@ -387,7 +387,9 @@ export async function agentsClient(): Promise<AgentsClient> {
 /** The guard client for this build; the `e2e` build keeps the guard in memory. */
 export async function guardClient(): Promise<GuardClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-guard.ts")).fakeGuard;
+    const { fakeGuard } = await import("./fake-guard.ts");
+    globalThis.tauminusFakeGuard = fakeGuard;
+    return fakeGuard;
   }
   return (await import("./guard.ts")).tauriGuard;
 }
