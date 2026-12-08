@@ -83,8 +83,9 @@ after the components layer.
 ## Primitives
 
 `apps/desktop/src/design` holds the components new screens use, styled by
-`design/primitives.css` (classes `tm-*`, in the `components` layer). Import
-them from `@/design/index.ts`; icons come from `@/design/icons.tsx`, the only
+`design/primitives.css` (classes `tm-*`, in the `components` layer). Import shared
+primitives from `@/design/index.ts` or their component modules. For example,
+`Textarea` comes from `@/design/Field.tsx`. Icons come from `@/design/icons.tsx`, the only
 file that imports the icon package (`@phosphor-icons/react`, regular weight,
 16 px), enforced by oxlint and `primitives-rules.test.ts`.
 
