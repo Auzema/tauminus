@@ -24,7 +24,7 @@ const PASSPHRASE: &str = "passphrase-swordfish-4";
 /// A private key body: any part of it showing would be a leak.
 const KEY_BODY: &str = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUtUFJJVkFURS1LRVktNQ";
 const COMMAND: &str = "mysql --password=command-secret-6";
-const OUTPUT: &str = "output-secret-7 printed by the server";
+const OUTPUT: &str = r#"fixture reply {"password":"output-secret-7"}"#;
 
 /// Log lines, captured.
 #[derive(Clone, Default)]
@@ -162,7 +162,9 @@ async fn no_secret_reaches_a_file_or_a_log() {
             "a password reached the history: {}",
             hit.command
         );
-        let output = history.output(hit.id).await.unwrap().unwrap_or_default();
+        let output = history.output(hit.id).await.unwrap().expect("saved output");
+        assert!(output.contains("fixture reply"));
+        assert!(!output.contains("output-secret-7"));
         assert!(!output.contains("command-secret-6"));
     }
     let keys = vault.history_keys().await.unwrap();

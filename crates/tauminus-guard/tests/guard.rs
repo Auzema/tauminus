@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use tauminus_agents::launch::{LaunchPlan, LaunchRequest, plan_guarded_claude};
 use tauminus_app::ports::FoundAgent;
 use tauminus_domain::OsFamily;
-use tauminus_domain::agent_launch::{AgentCli, LaunchToken};
+use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_tauminus-guard");
 const STEM: &str = "0011223344556677-8899aabbccddeeff";
@@ -375,6 +375,7 @@ fn guarded_claude_plan(broker: &Broker) -> LaunchPlan {
 fn guarded_claude_executable(broker: &Broker, cli: &str) -> LaunchPlan {
     let request = LaunchRequest {
         cli: AgentCli::ClaudeCode,
+        mode: AgentMode::Supervised,
         args: vec![],
         agent: LaunchToken::parse(&key(1)).unwrap(),
         session: None,

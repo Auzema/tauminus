@@ -5074,7 +5074,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     const PUBLIC: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDTxw/dPXDs9FLA1tJRe1h9U9nE2bND4rytNwO50DyHQ";
     const PASSPHRASE: &str = "fixture-228-import-passphrase";
-    let (app, _dir) = app("imported-identity-metadata");
+    let (app, dir) = app("imported-identity-metadata");
     call(
         &app,
         "vault_create",
@@ -5091,10 +5091,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
             }}),
         )
     };
-    assert_eq!(
-        save("wrong-fixture-phrase").unwrap_err()["code"],
-        "invalid_argument"
-    );
+    let rejected = save("wrong-fixture-phrase").unwrap_err();
+    assert_eq!(rejected["code"], "invalid_argument");
     let id = save(PASSPHRASE).unwrap();
     assert!(id.is_string());
     let rows = call(&app, "identities_list", json!({})).unwrap();
@@ -5106,12 +5104,48 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
             "references":{"passwordRef":null,"privateKeyRef":null,"passphraseRef":null}
         }])
     );
-    let wire = rows.to_string();
-    for secret in [
-        "fixture-228-password",
-        PASSPHRASE,
-        "BEGIN ENCRYPTED PRIVATE KEY",
-    ] {
-        assert!(!wire.contains(secret));
+    // Save the public reference and a device preference while the populated vault is open.
+    call(
+        &app,
+        "settings_set",
+        json!({"id":"connections.identity","value":{"text":id}}),
+    )
+    .unwrap();
+    let sidebar = json!({"form":"rail","width":333});
+    call(&app, "layout_save_sidebar", json!({"sidebar":sidebar})).unwrap();
+    assert_eq!(call(&app, "layout_sidebar", json!({})).unwrap(), sidebar);
+    let config = dir.0.join("config");
+    let settings = std::fs::read(config.join("settings.json")).unwrap();
+    let document: Value = serde_json::from_slice(&settings).unwrap();
+    assert_eq!(document["app"]["connections.identity"], id);
+    let db = std::fs::read(config.join("state.db")).unwrap();
+    assert!(db.starts_with(b"SQLite format 3\0"));
+    let mut places = vec![
+        ("settings.json", settings),
+        ("state.db", db),
+        ("identities_list", rows.to_string().into_bytes()),
+        ("identity_save error", rejected.to_string().into_bytes()),
+    ];
+    for name in ["state.db-wal", "state.db-shm", "state.db-journal"] {
+        match std::fs::read(config.join(name)) {
+            Ok(bytes) => places.push((name, bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("reading {name}: {e}"),
+        }
+    }
+    for (place, bytes) in places {
+        for marker in [
+            "fixture-228-master",
+            "fixture-228-password",
+            "wrong-fixture-phrase",
+            PASSPHRASE,
+            "BEGIN ENCRYPTED PRIVATE KEY",
+            PRIVATE.lines().nth(1).unwrap(),
+        ] {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "secret in {place}"
+            );
+        }
     }
 }
