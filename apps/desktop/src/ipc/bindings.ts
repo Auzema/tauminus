@@ -359,6 +359,8 @@ export const commands = {
 	 *  the turn.
 	 */
 	agentCancel: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_cancel", { key })),
+	/**  Delivers one answer key to its exact live question. */
+	agentAnswer: (key: AgentKeyView, session: SessionHandle, revision: string, hotkey: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_answer", { key, session, revision, hotkey })),
 	/**
 	 *  Starts the session's conversation again in a new session; the old row
 	 *  stays.
@@ -1094,6 +1096,13 @@ export type AddedProjectView = {
 	git: GitView | null,
 };
 
+/**  Answer keys belong to one live input stream and one prompt revision. */
+export type AgentAnswersView = {
+	session: string,
+	revision: string,
+	keys: ([string, string])[],
+};
+
 export type AgentAttentionView = "needsInput" | "failed" | "interrupted" | "completed";
 
 /**  One agent CLI's row of the matrix. */
@@ -1194,6 +1203,8 @@ export type AgentRowView_Deserialize = {
 	inputKind: InputKindView | null,
 	/**  Display text supplied by the current request, when available. */
 	question: string | null,
+	/**  Single-key answers explicitly supplied by this question. */
+	answers?: AgentAnswersView | null,
 	/**  When this question text first appeared, on the host's clock. */
 	askedMs: number | null,
 	result: TurnResultView | null,
@@ -1246,6 +1257,8 @@ export type AgentRowView_Serialize = {
 	inputKind: InputKindView | null,
 	/**  Display text supplied by the current request, when available. */
 	question: string | null,
+	/**  Single-key answers explicitly supplied by this question. */
+	answers?: AgentAnswersView | null,
 	/**  When this question text first appeared, on the host's clock. */
 	askedMs: number | null,
 	result: TurnResultView | null,

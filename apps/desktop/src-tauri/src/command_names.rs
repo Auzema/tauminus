@@ -90,6 +90,7 @@ const COMMANDS: &[&str] = &[
     "agent_open_plain",
     "agent_list",
     "agent_cancel",
+    "agent_answer",
     "agent_resume",
     "agent_gate_input",
     "agent_write_input",

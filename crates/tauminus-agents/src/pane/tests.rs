@@ -528,9 +528,11 @@ fn a_root_question_from_the_panes_own_agent_reaches_the_list() {
     let mut pane = pane();
     let out = feed(
         &mut pane,
-        b"\x1b]7501;app=demo:state=blocked:msg=Q29udGludWU/\x07",
+        b"\x1b]7501;app=demo:state=blocked:kind=question:msg=Q29udGludWU/:tauminuskeys=y.WWVz,n.Tm8\x07",
     );
-    assert!(matches!(out.as_slice(), [PaneSignal::Question { text, .. }] if text == "Continue?"));
+    assert!(
+        matches!(out.as_slice(), [PaneSignal::Question { question, .. }] if question.text == "Continue?" && question.keys == [('y', "Yes".into()), ('n', "No".into())])
+    );
     let other = feed(
         &mut pane,
         b"\x1b]7501;app=other:state=blocked:msg=Q29udGludWU/\x07",

@@ -76,6 +76,19 @@ export function PhoneFrame({
   needsInput,
   onNavigate,
 }: PhoneFrameProps) {
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return undefined;
+    const fit = () => {
+      if (viewport.scale === 1)
+        frame.current?.style.setProperty("--tm-visible-height", viewport.height + "px");
+      else frame.current?.style.removeProperty("--tm-visible-height");
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    return () => viewport.removeEventListener("resize", fit);
+  }, []);
   const footer = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const statusBar = footer.current;
@@ -97,7 +110,7 @@ export function PhoneFrame({
     };
   }, []);
   return (
-    <div className="tm-phone-frame">
+    <div className="tm-phone-frame" ref={frame}>
       <PhoneContent key={screen} screen={screen} header={header}>
         {children}
       </PhoneContent>

@@ -296,6 +296,8 @@ export interface TerminalSession {
   readonly tmuxPane?: number;
   readonly id: number;
   write(data: string): Promise<void>;
+  /** Validates the reported agent question again at the receiving writer. */
+  answerQuestion?(key: AgentKeyView, revision: string, hotkey: string): Promise<void>;
   /**
    * Checks the current prompt and admits automatic input in one native
    * operation. It is sent only if its transport takes it at once and each
@@ -514,6 +516,8 @@ export const tauriSessions: SessionClient = {
     return {
       ...session,
       write: (data) => done(commands.sessionWrite(id, data)),
+      answerQuestion: (key, revision, hotkey) =>
+        done(commands.agentAnswer(key, id, revision, hotkey)),
       writeAutomatic: (data, confirmed, guards) =>
         unwrap(commands.agentWriteInput(id, data, confirmed, [...guards])),
       writeUserSend: (data, guards) => unwrap(commands.agentWriteUserSend(id, data, [...guards])),

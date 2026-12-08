@@ -131,7 +131,7 @@ impl PaneScreen {
         for report in [end, last].into_iter().flatten() {
             let evidence = Evidence::Osc7501(self.stamp(at), report.state);
             out.push(match report.question {
-                Some(text) => PaneSignal::Question { evidence, text },
+                Some(question) => PaneSignal::Question { evidence, question },
                 None => PaneSignal::Evidence {
                     evidence,
                     rule: None,

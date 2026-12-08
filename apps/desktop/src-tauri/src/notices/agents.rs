@@ -102,7 +102,8 @@ struct Observation {
     activity: Activity,
     serial: u64,
     input: Option<tauminus_domain::agent_status::InputKind>,
-    question: Option<(tauminus_domain::agent_status::HostTime, String)>,
+    /// Identifies the question and offered keys observed by the pending delivery.
+    question: Option<(tauminus_domain::agent_status::HostTime, u64)>,
     stale: bool,
 }
 
@@ -112,7 +113,10 @@ impl From<&AgentRow> for Observation {
             activity: row.state.activity(),
             serial: row.state.result_serial(),
             input: row.state.input_kind(),
-            question: row.question.clone(),
+            question: row
+                .question
+                .as_ref()
+                .map(|(at, _)| (*at, row.state.prompt_revision())),
             stale: row.state.is_stale(),
         }
     }
@@ -346,6 +350,77 @@ pub(crate) fn activate_session<R: Runtime>(app: &AppHandle<R>, key: AgentKeyView
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delayed_notice_cannot_consume_a_replacement_questions_delivery() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauminus_app::ports::PaneSignal;
+        use tauminus_domain::agent_status::{Evidence, HostTime, InputKind, Stamp};
+        use tauminus_domain::osc_status::{AgentQuestion, StatusState};
+        use tauminus_domain::{RuntimeId, RuntimeInstance, SessionId};
+
+        let (app, _scratch) = crate::ipc_tests::app("agent-notice-question-revision");
+        let agents = app.state::<AgentsState>();
+        let key = SessionKey::new(
+            HostRef::Local,
+            RuntimeInstance::tmux(42, 1000),
+            RuntimeId::parse("$1").unwrap(),
+        );
+        agents
+            .sessions
+            .discovered(key.clone(), None, None, None)
+            .unwrap();
+        let stream = SessionId::new(1);
+        let slot = agents.sessions.reserve(&key).unwrap();
+        agents.sessions.attach(slot, stream).unwrap();
+        let report = |seq, choice| {
+            agents
+                .sessions
+                .pane(
+                    stream,
+                    &PaneSignal::Question {
+                        evidence: Evidence::Osc7501(
+                            Stamp {
+                                seq,
+                                at: HostTime(100),
+                            },
+                            StatusState::Blocked(Some(InputKind::Question)),
+                        ),
+                        question: AgentQuestion {
+                            text: "Choose".into(),
+                            keys: vec![(choice, "Select".into())],
+                        },
+                    },
+                )
+                .unwrap();
+            Observation::from(&agents.sessions.row(&key).unwrap())
+        };
+        let first = report(1, 'y');
+        let current = report(2, 'n');
+        let notices = app.state::<AgentNotices>();
+        let due = notices
+            .lock()
+            .gate
+            .report(Duration::ZERO, &key, Notice::NeedsInput)
+            .unwrap();
+        std::thread::sleep(due.saturating_sub(notices.started.elapsed()));
+        let (shown, displays) = mpsc::channel();
+        for (witness, expected) in [(first, None), (current, Some(Notice::NeedsInput))] {
+            let shown = shown.clone();
+            tauri::async_runtime::block_on(deliver(
+                app.handle().clone(),
+                key.clone(),
+                None,
+                witness,
+                move |_, notice| {
+                    shown.send(notice.kind).unwrap();
+                },
+            ));
+            assert_eq!(displays.try_recv().ok(), expected);
+        }
+    }
+
     #[test]
     fn quiet_mode_keeps_the_needs_input_mark_and_only_suppresses_native_display() {
         use std::sync::{Arc, mpsc};

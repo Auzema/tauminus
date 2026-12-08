@@ -162,3 +162,98 @@
 .tm-phone-launch button:disabled {
   color: var(--tm-muted);
 }
+
+.tm-phone-keys,
+.tm-phone-command {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 4px 8px;
+  background: var(--tm-phone-surface);
+  border-top: 1px solid var(--tm-phone-hairline);
+}
+.tm-phone-key-scroll {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tm-phone-key-scroll {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+.tm-phone-keys button,
+.tm-phone-command button {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+}
+.tm-phone-keys button:active,
+.tm-phone-keys [aria-pressed="mixed"] {
+  background: var(--tm-phone-pressed);
+}
+.tm-phone-keys [aria-pressed="true"] {
+  background: var(--tm-text);
+  color: var(--tm-phone-base);
+}
+.tm-phone-keys .expand {
+  display: grid;
+  place-items: center;
+  background: var(--tm-phone-surface);
+  border-inline-start: 1px solid var(--tm-phone-hairline);
+}
+.tm-phone-keys.smart {
+  flex-wrap: wrap;
+}
+.tm-phone-question {
+  flex: 0 0 100%;
+  max-height: 3lh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.tm-phone-keys.smart button {
+  padding-inline: 10px;
+}
+.tm-phone-keys.smart .tm-phone-key-scroll button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.tm-phone-keys.smart .tm-phone-key-scroll span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-phone-command input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tm-touch-target);
+  padding: 8px;
+  font-size: 16px;
+}
+.tm-phone-command button {
+  display: grid;
+  place-items: center;
+}
+.tm-phone-compose {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 12px;
+  padding: 12px;
+}
+.tm-phone-compose textarea {
+  min-height: 44px;
+  flex: 1;
+  padding: 10px;
+  font-size: 16px;
+  resize: none;
+}
+.tm-phone-compose button {
+  min-height: 44px;
+}

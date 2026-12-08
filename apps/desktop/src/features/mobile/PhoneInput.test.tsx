@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import "@/app/styles.css";
+import { afterEach, expect, it, vi } from "vitest";
+import { render } from "vitest-browser-react";
+import { page, userEvent } from "vitest/browser";
+import { Root } from "@/app/Root.tsx";
+import { Workbench } from "@/app/workbench.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import type { SessionEvents } from "@/ipc/sessions.ts";
+
+let shell: Workbench;
+afterEach(async () => {
+  shell?.dispose();
+  await page.viewport(1200, 760);
+});
+
+async function phone(beforeAnswer?: () => Promise<void>, guarded = false) {
+  await page.viewport(320, 640);
+  const received: string[] = [];
+  let events: SessionEvents | undefined;
+  const agents = new FakeAgents();
+  const hosts = fakeHosts();
+  const check = vi.spyOn(hosts, "checkCommand");
+  shell = new Workbench({
+    hosts,
+    vault: fakeVault(),
+    agentSessions: agents,
+    userAgent: "test",
+    root: document.documentElement,
+    storage: localStorage,
+    clipboard: undefined,
+    sessions: {
+      async open(spec, size, callbacks) {
+        events = callbacks;
+        const session = await fakeSessions.open(spec, size, callbacks);
+        return {
+          id: session.id,
+          answerQuestion: async (key, revision, hotkey) => {
+            await beforeAnswer?.();
+            const answers = agents.rows().find((row) => row.key.instance === key.instance)?.answers;
+            if (
+              answers?.session !== String(session.id) ||
+              answers.revision !== revision ||
+              !answers.keys.some(([k]) => k === hotkey)
+            )
+              throw new Error("Question changed");
+            received.push(hotkey);
+            await session.write(hotkey);
+          },
+          write: async (data: string) => {
+            received.push(data);
+            await session.write(data);
+          },
+          writeBytes: session.writeBytes.bind(session),
+          resize: session.resize.bind(session),
+          acknowledge: session.acknowledge.bind(session),
+          close: session.close.bind(session),
+        };
+      },
+    },
+  });
+  if (guarded) {
+    const saved = await hosts.saveHost({
+      label: "Phone fixture",
+      address: "reconnect.test",
+      tags: ["prod"],
+    });
+    const host = saved.hosts.find((item) => item.label === "Phone fixture")!;
+    await shell.hosts.load();
+    shell.workspace.newTab(
+      { ...HOME_TERMINAL, host: host.id },
+      { kind: "host", hostId: host.id, label: host.label, target: host.target! },
+    );
+  } else {
+    shell.workspace.newTab(HOME_TERMINAL, { kind: "local", project: "home" });
+  }
+  const view = await render(<Root shell={shell} />);
+  const command = view.getByRole("textbox", { name: "Command" });
+  await expect.element(command).toBeEnabled();
+  const terminal = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
+  return {
+    view,
+    command,
+    terminal,
+    received,
+    check,
+    agents,
+    output: (text: string) => events!.onOutput(new TextEncoder().encode(text)),
+  };
+}
+
+it("writes the selected control key once and uses the pane's current cursor mode", async () => {
+  const { view, command, received, output, terminal } = await phone();
+  const ctrl = view.getByRole("button", { name: /^Ctrl/u });
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "false");
+  const toggle = ctrl.element();
+  if (!(toggle instanceof HTMLButtonElement)) throw new Error("Expected Ctrl button");
+  toggle.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(ctrl).toHaveFocus();
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "mixed");
+  await userEvent.keyboard("{Enter}{Enter}");
+  const sendButton = view.getByRole("button", { name: "Send", exact: true });
+  await command.fill("echo discarded");
+  await view.getByRole("button", { name: "Esc", exact: true }).click();
+  await expect.element(command).toHaveValue("");
+  await expect.element(sendButton).toBeDisabled();
+  await command.fill("echo interrupted");
+  await ctrl.click();
+  await expect.element(ctrl).toHaveAccessibleName("Ctrl, held for the next key");
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "mixed");
+  await userEvent.keyboard("c");
+  await expect.poll(() => received.join("")).toBe("\u001b\u0003");
+  await expect.element(command).toHaveValue("");
+  await expect.element(sendButton).toBeDisabled();
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "false");
+  await ctrl.click();
+  await ctrl.click();
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "true");
+  await expect.element(ctrl).toHaveAccessibleName("Ctrl, locked");
+  await userEvent.keyboard("ad");
+  await ctrl.click();
+  const up = view.getByRole("button", { name: "Up", exact: true });
+  await up.click();
+  output("\u001b[?1h");
+  await expect.poll(() => terminal.terminal.modes.applicationCursorKeysMode).toBe(true);
+  await up.click();
+  await command.fill("echo phone");
+  await view.getByRole("button", { name: "Send", exact: true }).click();
+  await expect
+    .poll(() => received.join(""))
+    .toBe("\u001b\u0003\u0001\u0004\u001b[A\u001bOAecho phone\r");
+  const toolbar = view.getByRole("toolbar", { name: "Terminal keys" }).element();
+  expect(
+    [...toolbar.querySelectorAll("button")].every((b) => b.getBoundingClientRect().width >= 44),
+  ).toBe(true);
+  expect(
+    view.getByRole("button", { name: "Expand input" }).element().getBoundingClientRect().right,
+  ).toBeLessThanOrEqual(320);
+});
+
+it("exposes the full Left key for touch after tabbing from Down at 320 pixels", async () => {
+  const { view, received } = await phone();
+  const down = view.getByRole("button", { name: "Down", exact: true }).element();
+  if (!(down instanceof HTMLButtonElement)) throw new Error("Expected the Down key");
+  down.focus();
+  await userEvent.keyboard("{Tab}");
+  const left = view.getByRole("button", { name: "Left", exact: true });
+  await expect.element(left).toHaveFocus();
+  const rect = left.element().getBoundingClientRect();
+  const y = rect.top + rect.height / 2;
+  for (const offset of [1, rect.width / 2, rect.width - 1]) {
+    expect(document.elementFromPoint(rect.left + offset, y)).toBe(left.element());
+  }
+  const touched = document.elementFromPoint(rect.left + rect.width / 2, y);
+  if (!(touched instanceof HTMLElement)) throw new Error("Expected a touch target");
+  await userEvent.click(touched);
+  await expect.poll(() => received).toEqual(["\u001b[D"]);
+});
+
+it("keeps provisional IME text out of the receiving pane while Ctrl is held", async () => {
+  const { view, command, received } = await phone();
+  const ctrl = view.getByRole("button", { name: /^Ctrl/u });
+  await ctrl.click();
+  const input = command.element();
+  if (!(input instanceof HTMLInputElement)) throw new Error("Expected the command field");
+  for (const text of ["c", ""]) {
+    Reflect.set(HTMLInputElement.prototype, "value", text, input);
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        data: text,
+        inputType: "insertCompositionText",
+        isComposing: true,
+      }),
+    );
+  }
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "mixed");
+  expect(received).toEqual([]);
+  await userEvent.keyboard("c");
+  await expect.poll(() => received).toEqual(["\u0003"]);
+  await expect.element(ctrl).toHaveAttribute("aria-pressed", "false");
+});
+
+it("submits the composer as a paste to the named pane after confirmation", async () => {
+  const { view, received, output, terminal } = await phone();
+  output("\u001b[?2004h");
+  await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+  await view.getByRole("button", { name: "Expand input" }).click();
+  const editor = view.getByRole("textbox", { name: "Home on This computer" });
+  await editor.fill("echo first\necho second");
+  await view.getByRole("button", { name: "Send to terminal" }).click();
+  const ask = view.getByRole("dialog");
+  await expect.element(ask).toBeVisible();
+  expect(received).toEqual([]);
+  await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(editor).toHaveValue("echo first\necho second");
+  await expect.element(editor).toHaveFocus();
+  expect(received).toEqual([]);
+  await view.getByRole("button", { name: "Send to terminal" }).click();
+  await ask.getByRole("button", { name: "Paste", exact: true }).click();
+  await expect.poll(() => received.join("")).toBe("\u001b[200~echo first\recho second\u001b[201~");
+});
+
+it("takes smart keys only from the live pane's current reported question", async () => {
+  const { view, agents, received, terminal } = await phone();
+  const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
+  agents.restore(key, "codex");
+  const session = String(terminal.sessionId);
+  const answers = {
+    session,
+    revision: "1",
+    keys: [
+      ["y", "Yes"],
+      ["n", "No"],
+      ["3", "Later"],
+    ] as [string, string][],
+  };
+  agents.report(key, {
+    attached: true,
+    activity: "needsInput",
+    inputKind: "question",
+    source: "osc7501",
+    question: "Continue?",
+  });
+  const normal = view.getByRole("toolbar", { name: "Terminal keys" });
+  await expect.element(normal).toBeVisible();
+  agents.report(key, { answers: { ...answers, session: "another-stream" } });
+  await expect.element(normal).toBeVisible();
+  agents.report(key, { answers, source: "screen" });
+  await expect.element(normal).toBeVisible();
+  agents.report(key, { source: "osc7501" });
+  const smart = view.getByRole("toolbar", { name: "Agent answers" });
+  await expect.element(smart).toBeVisible();
+  await expect.element(smart.getByText("Continue?", { exact: true })).toBeVisible();
+  expect(smart.getByRole("button").all()).toHaveLength(4);
+  const no = smart.getByRole("button", { name: "n No, answer" });
+  await no.click();
+  await expect.element(no).toBeDisabled();
+  await expect.poll(() => received.join("")).toBe("n");
+  await view.getByRole("button", { name: "More", exact: true }).click();
+  await view.getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect.element(no).toBeDisabled();
+  agents.report(key, { answers: { ...answers, revision: "2" } });
+  await expect.element(no).toBeEnabled();
+  await smart.getByRole("button", { name: "Stop" }).click();
+  await expect.poll(() => agents.cancels).toEqual([key]);
+  await expect.element(normal).toBeVisible();
+});
+
+it("keeps Stop reachable beside nine answers at 320 pixels", async () => {
+  const { view, agents, terminal } = await phone();
+  const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
+  agents.restore(key, "codex");
+  const keys: [string, string][] = Array.from({ length: 9 }, (_, i) => [
+    String(i + 1),
+    i === 0 ? "Long ".repeat(36).trim() : "Continue",
+  ]);
+  agents.report(key, {
+    attached: true,
+    activity: "needsInput",
+    inputKind: "question",
+    source: "osc7501",
+    question: "Choose",
+    answers: { session: String(terminal.sessionId), revision: "9", keys },
+  });
+  const toolbar = view.getByRole("toolbar", { name: "Agent answers" });
+  const stop = toolbar.getByRole("button", { name: "Stop" });
+  await expect.element(stop).toBeVisible();
+  const rect = stop.element().getBoundingClientRect();
+  expect(rect.right).toBeLessThanOrEqual(320);
+  for (const x of [rect.left + 1, rect.right - 1]) {
+    expect(stop.element().contains(document.elementFromPoint(x, rect.top + rect.height / 2))).toBe(
+      true,
+    );
+  }
+  await expect
+    .element(toolbar.getByRole("button", { name: `1 ${keys[0]![1]}, answer` }))
+    .toBeVisible();
+  await stop.click();
+  await expect.poll(() => agents.cancels).toEqual([key]);
+});
+
+it("reenables a refused answer on the current screen after returning from More", async () => {
+  let refuse: (() => void) | undefined;
+  const beforeAnswer = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  beforeAnswer.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        refuse = () => reject(new Error("Terminal busy"));
+      }),
+  );
+  const { view, agents, received, terminal } = await phone(beforeAnswer);
+  const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
+  agents.restore(key, "codex");
+  agents.report(key, {
+    attached: true,
+    activity: "needsInput",
+    inputKind: "question",
+    source: "osc7501",
+    question: "Continue?",
+    answers: { session: String(terminal.sessionId), revision: "1", keys: [["y", "Yes"]] },
+  });
+  const yes = view.getByRole("button", { name: "y Yes, answer" });
+  await yes.click();
+  await expect.poll(() => typeof refuse).toBe("function");
+  await view.getByRole("button", { name: "More", exact: true }).click();
+  await view.getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect.element(yes).toBeDisabled();
+  refuse!();
+  await expect.element(yes).toBeEnabled();
+  expect(received).toEqual([]);
+  await yes.click();
+  await expect.poll(() => received).toEqual(["y"]);
+  await expect.element(yes).toBeDisabled();
+});
+
+it("keeps Send above a shortened visual viewport and hides inputs on document tabs", async () => {
+  const { view, command } = await phone();
+  const viewport = window.visualViewport!;
+  const height = vi.spyOn(viewport, "height", "get").mockReturnValue(348);
+  try {
+    viewport.dispatchEvent(new Event("resize"));
+    await command.fill("echo hello");
+    const send = view.getByRole("button", { name: "Send", exact: true });
+    expect(command.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(348);
+    expect(send.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(348);
+    await view.getByRole("button", { name: "Expand input" }).click();
+    expect(
+      view.getByRole("button", { name: "Send to terminal" }).element().getBoundingClientRect()
+        .bottom,
+    ).toBeLessThanOrEqual(348);
+    await view.getByRole("button", { name: "Back to Terminal" }).click();
+    shell.workspace.openDiff({ id: "home", host: null, path: "/tmp" }, "notes.txt");
+    await expect.element(command).not.toBeInTheDocument();
+    const keys = view.getByRole("toolbar", { name: "Terminal keys" });
+    await expect.element(keys).not.toBeInTheDocument();
+    shell.workspace.newTab({ ...HOME_TERMINAL, kind: "preview" });
+    await expect.element(keys).not.toBeInTheDocument();
+  } finally {
+    height.mockRestore();
+    viewport.dispatchEvent(new Event("resize"));
+  }
+});
+
+it("checks a guarded command and sends masked input as keys without a check or dialog", async () => {
+  const { view, command, received, check, terminal } = await phone(undefined, true);
+  expect(terminal.guarded).toBe(true);
+  const commandBounds = command.element().getBoundingClientRect();
+  expect(Math.min(commandBounds.width, commandBounds.height)).toBeGreaterThanOrEqual(44);
+  await command.fill("sudo demo");
+  await userEvent.keyboard("{Enter}");
+  const password = view.getByLabelText("Password", { exact: true });
+  await expect.element(password).toHaveAttribute("type", "password");
+  const passwordBounds = password.element().getBoundingClientRect();
+  expect(Math.min(passwordBounds.width, passwordBounds.height)).toBeGreaterThanOrEqual(44);
+  expect(check).toHaveBeenCalled();
+  expect(received).toEqual(["sudo demo", "\r"]);
+  check.mockClear();
+  await expect.element(view.getByRole("button", { name: "Expand input" })).toBeDisabled();
+  await password.fill("fixture");
+  await view.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => received).toEqual(["sudo demo", "\r", "fixture", "\r"]);
+  await expect.element(command).toHaveValue("");
+  expect(check).not.toHaveBeenCalled();
+  await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
+});
+
+it.each(["echo fixture", "echo one\necho two"])(
+  "keeps the composer draft %j and its focus when the host guard refuses it",
+  async (draft) => {
+    const { view, received, terminal } = await phone(undefined, true);
+    expect(terminal.guarded).toBe(true);
+    await view.getByRole("button", { name: "Expand input" }).click();
+    const editor = view.getByPlaceholder("Type a command");
+    await editor.fill(draft);
+    await view.getByRole("button", { name: "Send to terminal" }).click();
+    const dialog = view.getByRole("dialog", { name: /Paste .* into Phone fixture/ });
+    await expect.element(dialog).toBeVisible();
+    expect(terminal.getGuardRequest()?.kind).toBe("paste");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(editor).toHaveValue(draft);
+    await expect.element(editor).toHaveFocus();
+    expect(received).toEqual([]);
+  },
+);

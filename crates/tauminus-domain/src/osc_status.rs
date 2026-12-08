@@ -71,12 +71,19 @@ pub enum StatusState {
     Clear,
 }
 
+/// Display text and optional single-key answers supplied by the status source.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentQuestion {
+    pub text: String,
+    pub keys: Vec<(char, String)>,
+}
+
 /// A parsed OSC 7501 report.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StatusReport {
     pub state: StatusState,
     /// Display text explicitly supplied by a blocked, named root record.
-    pub question: Option<String>,
+    pub question: Option<AgentQuestion>,
     /// The program's name, 1 to 32 letters, digits or `_ . + -`; `None` when
     /// absent or outside that set.
     pub app: Option<String>,
@@ -329,6 +336,7 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
     let mut id: Option<&[u8]> = None;
     let mut title = None;
     let mut message = None;
+    let mut keys = None;
     for pair in rest.split(|&byte| byte == b':') {
         let Some(eq) = memchr(b'=', pair) else {
             continue;
@@ -343,6 +351,7 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
         }
         let legal = value.iter().all(|&byte| is_value_byte(byte));
         match key {
+            b"tauminuskeys" => keys = Some(value),
             b"id" => {
                 if !legal || !is_id(value) {
                     return None;
@@ -379,7 +388,14 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
     let app = app.filter(|app| is_app(app)).map(text);
     let id = id.filter(|id| !id.is_empty()).map(text);
     let question = if app.is_some() && id.is_none() && matches!(state, StatusState::Blocked(_)) {
-        message.or(title)
+        message.or(title).map(|text| AgentQuestion {
+            text,
+            keys: if state == StatusState::Blocked(Some(InputKind::Question)) {
+                keys.and_then(answer_keys).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+        })
     } else {
         None
     };
@@ -389,6 +405,30 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
         id,
         question,
     })
+}
+
+/// Optional Tauminus extension: up to nine distinct, explicitly supplied ASCII
+/// hotkeys paired with base64 display labels. A malformed list offers no keys.
+fn answer_keys(value: &[u8]) -> Option<Vec<(char, String)>> {
+    let mut keys = Vec::new();
+    static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\p{Cf}").expect("Unicode format character category")
+    });
+    for choice in value.split(|&b| b == b',') {
+        let [key, b'.', label @ ..] = choice else {
+            return None;
+        };
+        let key = char::from(*key);
+        if keys.len() == 9 || !key.is_ascii_alphanumeric() || keys.iter().any(|(k, _)| *k == key) {
+            return None;
+        }
+        let label = decode_text(label, MAX_TITLE)?;
+        if label.trim().is_empty() || FORMAT.is_match(&label) {
+            return None;
+        }
+        keys.push((key, label));
+    }
+    Some(keys)
 }
 
 fn input_kind(value: &[u8]) -> Option<InputKind> {

@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Workbench } from "@/app/workbench.ts";
+import { ArrowUp, Maximize } from "@/design/icons.tsx";
+import type { ListedAgent } from "@/features/agents/agents-list.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
+import type { Tab } from "@/features/workspace/workspace.ts";
+
+const noSubscribe = () => () => {};
+
+type Latch = "off" | "once" | "locked";
+const arrows = [
+  ["Up", "↑", "A"],
+  ["Down", "↓", "B"],
+  ["Left", "←", "D"],
+  ["Right", "→", "C"],
+] as const;
+
+function controlByte(key: string): string | undefined {
+  if (key === " " || key === "@") return "\u0000";
+  if (key === "?") return "\u007f";
+  if (key.length !== 1 || key.charCodeAt(0) > 127) return undefined;
+  const code = key.toUpperCase().charCodeAt(0);
+  return code >= 65 && code <= 95 ? String.fromCharCode(code - 64) : undefined;
+}
+
+function questionFor(rows: readonly ListedAgent[] | undefined, session: number | undefined) {
+  if (session === undefined) return undefined;
+  return rows?.find(
+    (row) =>
+      row.attached &&
+      !row.stale &&
+      !row.cancelling &&
+      !row.guardHeld &&
+      row.activity === "needsInput" &&
+      row.inputKind === "question" &&
+      (row.source === "osc7501" || row.source === "hook") &&
+      row.answers?.session === String(session) &&
+      row.answers.keys.length > 0,
+  );
+}
+
+export function PhoneInput({
+  shell,
+  terminal,
+  tab,
+  project,
+  host,
+  branch,
+  composing,
+  secret,
+  compose,
+}: {
+  shell: Workbench;
+  terminal: TerminalController;
+  tab: Tab;
+  project: string;
+  host: string;
+  branch: string | null | undefined;
+  composing: boolean;
+  secret: boolean;
+  compose: (open: boolean) => void;
+}) {
+  const [ctrl, setCtrl] = useState<Latch>("off");
+  const [text, setText] = useState("");
+  const [hasPassword, setHasPassword] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const expandedBefore = useRef(false);
+  useLayoutEffect(() => {
+    if (composing) editor.current?.focus();
+    else if (expandedBefore.current) field.current?.focus();
+    expandedBefore.current = composing;
+  }, [composing]);
+  const session = useSyncExternalStore(terminal.subscribe, () => terminal.sessionId);
+  const store = shell.agentSessions;
+  const agents = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.getSnapshot());
+  const row = questionFor(agents?.error ? undefined : agents?.rows, session);
+  const answers = row?.answers;
+  const answered = useSyncExternalStore(terminal.subscribe, () =>
+    Boolean(row && answers && terminal.hasAnsweredQuestion(row.key, answers.revision)),
+  );
+  const status = useSyncExternalStore(terminal.subscribe, terminal.getStatus);
+  const fresh = useSyncExternalStore(terminal.subscribe, () => !terminal.awaitingFreshScreen);
+  const disabled = !fresh || status.kind !== "running" || session === undefined;
+  const live = () =>
+    !disabled &&
+    shell.workspace.activeTab?.focused === tab.focused &&
+    shell.workspace.terminal(tab.focused) === terminal &&
+    terminal.sessionId === session &&
+    terminal.getStatus().kind === "running" &&
+    !terminal.awaitingFreshScreen;
+  const send = (data: string, paste = false) => {
+    if (live()) terminal.inputToPane(data, paste);
+  };
+  const release = () => {
+    if (ctrl === "once") setCtrl("off");
+  };
+  const key = (data: string) => {
+    if (!secret && (data === "\u001b" || data === "\u0003")) setText("");
+    send(data);
+    release();
+    field.current?.focus();
+  };
+  const applyCtrl = (value: string) => {
+    const byte = ctrl !== "off" ? controlByte(value) : undefined;
+    if (byte === undefined) return false;
+    key(byte);
+    return true;
+  };
+  const submit = () => {
+    if (!live()) return;
+    if (secret) {
+      const password = field.current;
+      if (password?.value && terminal.atSecretPrompt) {
+        send(password.value);
+        send("\r");
+        password.value = "";
+        setHasPassword(false);
+      }
+      return;
+    }
+    if (!text.trim() || terminal.atSecretPrompt) return;
+    if (composing) {
+      // Cancel returns to the multiline draft that opened the confirmation.
+      editor.current?.focus();
+      terminal.inputToPane(text, true, () => {
+        if (editor.current?.value !== text) return;
+        setText("");
+        compose(false);
+      });
+      return;
+    }
+    send(text);
+    send("\r");
+    setText("");
+  };
+  const spec = terminal.spec;
+  const agent = spec.kind === "plain-agent" || tab.kind === "agent";
+  const hostName =
+    spec.kind === "serial" ? spec.port.path : spec.kind === "plain-agent" ? spec.hostLabel : host;
+  const context = project + " on " + hostName + (branch ? ", " + branch : "");
+
+  if (composing)
+    return (
+      <form
+        className="tm-phone-compose"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <label htmlFor="phone-compose-text">{context}</label>
+        <textarea
+          id="phone-compose-text"
+          ref={editor}
+          placeholder={agent ? "Message the agent" : "Type a command"}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <button className="btn btn-primary" disabled={disabled || !text.trim()}>
+          Send to terminal <ArrowUp size={18} />
+        </button>
+      </form>
+    );
+  if (!secret && row && answers) {
+    const current = () => {
+      const snapshot = store?.getSnapshot();
+      const now = questionFor(snapshot?.error ? undefined : snapshot?.rows, terminal.sessionId);
+      return live() && now?.answers?.revision === answers.revision;
+    };
+    return (
+      <div className="tm-phone-keys smart" role="toolbar" aria-label="Agent answers">
+        {row.question && (
+          <p className="tm-phone-question" dir="auto">
+            {row.question}
+          </p>
+        )}
+        <div className="tm-phone-key-scroll">
+          {answers.keys.map(([hotkey, label]) => (
+            <button
+              type="button"
+              key={hotkey}
+              disabled={disabled || answered}
+              aria-label={`${hotkey} ${label}, answer`}
+              onClick={() => {
+                if (!current() || terminal.hasAnsweredQuestion(row.key, answers.revision)) return;
+                void terminal.answerQuestion(row.key, answers.revision, hotkey).then((sent) => {
+                  if (!sent) {
+                    shell.toast("The question changed or its terminal is unavailable");
+                  }
+                });
+              }}
+            >
+              <b>{hotkey}</b> <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => {
+            if (current()) void store?.cancel(row.key, (reason) => shell.toast(reason));
+          }}
+        >
+          Stop
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="tm-phone-keys" role="toolbar" aria-label="Terminal keys">
+        <div
+          className="tm-phone-key-scroll"
+          onFocus={(event) => {
+            event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }}
+        >
+          <button type="button" disabled={disabled} onClick={() => key("\u001b")}>
+            Esc
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={
+              ctrl === "off"
+                ? "Ctrl"
+                : ctrl === "once"
+                  ? "Ctrl, held for the next key"
+                  : "Ctrl, locked"
+            }
+            aria-pressed={ctrl === "off" ? false : ctrl === "once" ? "mixed" : true}
+            onKeyDown={(event) => {
+              if (
+                !event.nativeEvent.isComposing &&
+                event.key !== " " &&
+                ctrl !== "off" &&
+                applyCtrl(event.key)
+              ) {
+                event.preventDefault();
+              }
+            }}
+            onClick={(event) => {
+              setCtrl(ctrl === "off" ? "once" : ctrl === "once" ? "locked" : "off");
+              if (event.detail > 0) field.current?.focus();
+            }}
+          >
+            Ctrl
+          </button>
+          <button type="button" disabled={disabled} onClick={() => key("\t")}>
+            Tab
+          </button>
+          {arrows.map(([name, symbol, final]) => (
+            <button
+              type="button"
+              key={name}
+              disabled={disabled}
+              aria-label={name}
+              onClick={() =>
+                key(
+                  (ctrl !== "off"
+                    ? "\u001b[1;5"
+                    : terminal.terminal.modes.applicationCursorKeysMode
+                      ? "\u001bO"
+                      : "\u001b[") + final,
+                )
+              }
+            >
+              {symbol}
+            </button>
+          ))}
+        </div>
+        <button
+          className="expand"
+          type="button"
+          aria-label="Expand input"
+          disabled={disabled || secret}
+          onClick={() => compose(true)}
+        >
+          <Maximize size={18} />
+        </button>
+      </div>
+      <form
+        className="tm-phone-command"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <input
+          ref={field}
+          aria-label={secret ? "Password" : "Command"}
+          type={secret ? "password" : "text"}
+          disabled={disabled}
+          placeholder={agent ? "Message the agent" : "Type a command"}
+          value={secret ? undefined : text}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          onKeyDown={(event) => {
+            if (
+              !event.nativeEvent.isComposing &&
+              event.keyCode !== 229 &&
+              ctrl !== "off" &&
+              applyCtrl(event.key)
+            )
+              event.preventDefault();
+          }}
+          onChange={(event) => {
+            if (secret) {
+              setHasPassword(event.target.value.length > 0);
+              return;
+            }
+            const input = event.nativeEvent;
+            const inserted =
+              input instanceof InputEvent && !input.isComposing && input.inputType === "insertText"
+                ? input.data
+                : null;
+            if (typeof inserted !== "string" || !applyCtrl(inserted)) setText(event.target.value);
+          }}
+        />
+        <button
+          type="submit"
+          aria-label="Send"
+          disabled={disabled || (secret ? !hasPassword : !text.trim())}
+        >
+          <ArrowUp size={18} />
+        </button>
+      </form>
+    </>
+  );
+}

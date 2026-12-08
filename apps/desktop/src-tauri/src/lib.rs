@@ -171,6 +171,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         agents::plain::agent_open_plain,
         agents::agent_list,
         agents::agent_cancel,
+        agents::agent_answer,
         agents::agent_resume,
         agents::agent_gate_input,
         agents::agent_write_input,

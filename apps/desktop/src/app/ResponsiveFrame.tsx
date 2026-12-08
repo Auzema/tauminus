@@ -8,7 +8,11 @@ import { Sheet } from "@/design/Sheet.tsx";
 import { PhoneMore, type PhoneMoreContext } from "@/features/mobile/PhoneMore.tsx";
 import type { GitClient } from "@/ipc/git.ts";
 import { PhoneScreenHeader } from "@/features/mobile/PhoneScreen.tsx";
-import { PhoneTerminalHeader, PhoneTerminalBody } from "@/features/mobile/PhoneTerminal.tsx";
+import {
+  PhoneTerminalHeader,
+  PhoneTerminalBody,
+  usePhoneComposer,
+} from "@/features/mobile/PhoneTerminal.tsx";
 import { Launcher } from "@/features/workspace/Launcher.tsx";
 import { AgentsList, useOpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { Frame, FrameContext, Mount, slotHost, type FrameProps } from "./Frame.tsx";
@@ -100,7 +104,11 @@ function PhoneWorkspace({
   setTab: (tab: PhoneTab) => void;
 } & PhoneMoreContext) {
   const active = frame.navSheet ? "Hosts" : tab === "Hosts" ? "Terminal" : tab;
+  const launcher = useSyncExternalStore(shell.subscribe, () => shell.getState().tabLauncher);
+  const screen = frame.cover ? "Start" : active === "Terminal" && launcher ? "New tab" : active;
+  const composer = usePhoneComposer(shell, screen === "Terminal");
   const go = (next: PhoneTab) => {
+    composer.compose(false);
     if (shell.getState().tabLauncher) shell.tabs.closeTabLauncher(false);
     if (next !== "Terminal") shell.agentActivity.setPhoneTerminalVisible(false);
     frame.onNavSheetChange(next === "Hosts");
@@ -111,8 +119,6 @@ function PhoneWorkspace({
     const list = shell.agentSessions?.getSnapshot();
     return list?.loaded && !list.error ? list.needsInput : undefined;
   });
-  const launcher = useSyncExternalStore(shell.subscribe, () => shell.getState().tabLauncher);
-  const screen = frame.cover ? "Start" : active === "Terminal" && launcher ? "New tab" : active;
   useLayoutEffect(() => {
     shell.windowLayout.setFrameMode("narrow", "phone");
     if (hostSlot.querySelector("dialog[open]")) shell.windowLayout.setNavSheet(true);
@@ -145,7 +151,11 @@ function PhoneWorkspace({
   else if (screen === "New tab" && launcher)
     body = <Launcher shell={shell} launcher={launcher} screen />;
   else if (screen === "Terminal")
-    body = <PhoneTerminalBody shell={shell}>{frame.children}</PhoneTerminalBody>;
+    body = (
+      <PhoneTerminalBody shell={shell} git={git} composer={composer}>
+        {frame.children}
+      </PhoneTerminalBody>
+    );
   else if (active === "Hosts") body = hosts;
   else if (active === "Agents")
     body = shell.agentSessions ? (
@@ -188,7 +198,14 @@ function PhoneWorkspace({
         needsInput={needsInput}
         onNavigate={go}
         header={
-          screen === "Terminal" ? (
+          screen === "Terminal" && composer.composing ? (
+            <PhoneScreenHeader
+              screen="Compose"
+              shell={shell}
+              onSearch={frame.onSearch}
+              onBack={() => composer.compose(false)}
+            />
+          ) : screen === "Terminal" ? (
             <PhoneTerminalHeader shell={shell} git={git} onSearch={frame.onSearch} />
           ) : (
             <PhoneScreenHeader

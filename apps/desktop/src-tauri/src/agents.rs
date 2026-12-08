@@ -1387,6 +1387,15 @@ pub(crate) enum LaunchModeView {
     Supervised,
 }
 
+/// Answer keys belong to one live input stream and one prompt revision.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentAnswersView {
+    session: String,
+    revision: String,
+    keys: Vec<(char, String)>,
+}
+
 /// One agent session of the Agents list.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1405,6 +1414,9 @@ pub(crate) struct AgentRowView {
     pub(crate) input_kind: Option<InputKindView>,
     /// Display text supplied by the current request, when available.
     pub(crate) question: Option<String>,
+    /// Single-key answers explicitly supplied by this question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answers: Option<AgentAnswersView>,
     /// When this question text first appeared, on the host's clock.
     pub(crate) asked_ms: Option<f64>,
     pub(crate) result: Option<TurnResultView>,
@@ -1469,7 +1481,15 @@ impl From<&AgentRow> for AgentRowView {
                 Activity::Idle => ActivityView::Idle,
                 Activity::Unknown => ActivityView::Unknown,
             },
-            question: row.question.as_ref().map(|(_, text)| text.clone()),
+            question: row.question.as_ref().map(|(_, q)| q.text.clone()),
+            answers: row.question.as_ref().and_then(|(_, q)| {
+                let session = row.attached?;
+                (!q.keys.is_empty()).then(|| AgentAnswersView {
+                    session: session.get().to_string(),
+                    revision: state.prompt_revision().to_string(),
+                    keys: q.keys.clone(),
+                })
+            }),
             asked_ms,
             input_kind: state.input_kind().map(|kind| match kind {
                 InputKind::Permission => InputKindView::Permission,
@@ -1703,6 +1723,28 @@ pub(crate) async fn agent_cancel(
         notices.cancel(&key);
     }
     Ok(agents.sessions.cancel(&key).await?)
+}
+
+/// Delivers one answer key to its exact live question.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_answer(
+    agents: State<'_, AgentsState>,
+    key: AgentKeyView,
+    session: SessionHandle,
+    revision: String,
+    hotkey: char,
+) -> Result<(), CommandError> {
+    let revision = revision.parse().map_err(|_| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            "Invalid question revision".to_owned(),
+        )
+    })?;
+    Ok(agents
+        .sessions
+        .answer_question(key.try_into()?, session.into(), revision, hotkey)
+        .await?)
 }
 
 /// Starts the session's conversation again in a new session; the old row

@@ -1,8 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { flushSync } from "react-dom";
 import type { GitClient, GitRefreshTriggerSpec } from "@/ipc/git.ts";
+import type { ProjectView } from "@/ipc/projects.ts";
+import { PhoneInput } from "./PhoneInput.tsx";
 import { onGitRefresh } from "@/ipc/git-refresh.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import { IconButton } from "@/design/Button.tsx";
@@ -21,12 +31,53 @@ import { connectionName, connectionOf } from "@/features/hosts/host-status.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
 import { TAB_ACTIVITY_LABEL } from "@/features/workspace/tab-activity.ts";
-import { type Tab } from "@/features/workspace/workspace.ts";
+import { HOME_PROJECT, type Tab } from "@/features/workspace/workspace.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import "./phone-terminal.css";
 
 const noSubscribe = () => () => {};
 const icons = { terminal: TerminalMark, agent: AgentMark, preview: WebPage, diff: File };
+
+function useProjectBranch(
+  git: GitClient | undefined,
+  project: ProjectView | undefined,
+  canReadBranch: boolean,
+) {
+  const [repository, setRepository] = useState<{
+    project: typeof project;
+    branch: string | null;
+  }>();
+  useEffect(() => {
+    if (!git || !project || !canReadBranch) return undefined;
+    let revision = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = (trigger: GitRefreshTriggerSpec, ticket: number) => {
+      // Saved-host reads use an existing lease. An offline cache cannot confirm the branch.
+      void git.status(project.id, trigger, false).then(
+        (result) => {
+          if (ticket === revision)
+            setRepository({ project, branch: result.stale ? null : result.branch.name });
+        },
+        () => {
+          if (ticket === revision) setRepository({ project, branch: null });
+        },
+      );
+    };
+    read("openChanges", ++revision);
+    const unsubscribe = onGitRefresh((id, trigger) => {
+      if (id !== project.id) return;
+      const ticket = ++revision;
+      clearTimeout(timer);
+      timer = setTimeout(() => read(trigger, ticket), 100);
+    });
+    return () => {
+      ++revision;
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [canReadBranch, git, project]);
+  return canReadBranch && repository?.project === project ? repository?.branch : undefined;
+}
 
 function PaneName({
   terminal,
@@ -107,7 +158,7 @@ function usePhoneTerminalPlace(shell: Workbench) {
       lockReason = `Input locked: waiting for a fresh screen from ${inputHost}`;
     else lockReason = `Input locked: the session on ${inputHost} is not ready`;
   }
-  return { active, tabs, project, host, tabHost, state, lockReason };
+  return { active, tabs, project, projects, host, tabHost, state, lockReason, inputHost, terminal };
 }
 
 export function PhoneTerminalHeader({
@@ -127,50 +178,20 @@ export function PhoneTerminalHeader({
   const [sheet, setSheet] = useState(false);
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const swiped = useRef(false);
-  const [repository, setRepository] = useState<{
-    project: typeof project;
-    branch: string | null;
-  }>();
   const canReadBranch =
     !!project?.path &&
     (project.host === null || (project.host === tabHost && state === "Connected"));
-  useEffect(() => {
-    if (!git || !project || !canReadBranch) return undefined;
-    let revision = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const read = (trigger: GitRefreshTriggerSpec, ticket: number) => {
-      // Saved-host reads use an existing lease. An offline cache cannot confirm the branch.
-      void git.status(project.id, trigger, false).then(
-        (result) => {
-          if (ticket === revision)
-            setRepository({ project, branch: result.stale ? null : result.branch.name });
-        },
-        () => {
-          if (ticket === revision) setRepository({ project, branch: null });
-        },
-      );
-    };
-    read("openChanges", ++revision);
-    const unsubscribe = onGitRefresh((id, trigger) => {
-      if (id !== project.id) return;
-      const ticket = ++revision;
-      clearTimeout(timer);
-      timer = setTimeout(() => read(trigger, ticket), 100);
-    });
-    return () => {
-      ++revision;
-      clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [canReadBranch, git, project]);
-  const branch = canReadBranch && repository?.project === project ? repository?.branch : undefined;
+  const branch = useProjectBranch(git, project, canReadBranch);
   const title = active ? names.get(active.id) || "Terminal" : "Terminal";
   const Icon = icons[active?.kind ?? "terminal"];
   const choose = (tab: Tab, pane?: string) => {
-    workspace.activateTab(tab.id);
-    if (pane) workspace.focusPane(pane);
-    setSheet(false);
-    requestAnimationFrame(() => shell.focusActivePane());
+    // Closing the sheet restores its opener. Focus the chosen pane after that cleanup.
+    flushSync(() => {
+      workspace.activateTab(tab.id);
+      if (pane) workspace.focusPane(pane);
+      setSheet(false);
+    });
+    shell.focusShownPane();
   };
   return (
     <>
@@ -307,11 +328,88 @@ export function PhoneTerminalHeader({
   );
 }
 
-export function PhoneTerminalBody({ shell, children }: { shell: Workbench; children: ReactNode }) {
-  const { lockReason } = usePhoneTerminalPlace(shell);
+/** A composer belongs to the pane and live session that opened it. */
+export function usePhoneComposer(shell: Workbench, visible: boolean) {
+  const { active, terminal, lockReason } = usePhoneTerminalPlace(shell);
+  const session = useSyncExternalStore(
+    terminal?.subscribe ?? noSubscribe,
+    () => terminal?.sessionId,
+  );
+  const input =
+    visible && !lockReason && (active?.kind === "terminal" || active?.kind === "agent")
+      ? terminal
+      : undefined;
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const subscription = input?.terminal.onWriteParsed(listener);
+      return () => subscription?.dispose();
+    },
+    [input],
+  );
+  const secret = useSyncExternalStore(subscribe, () => input?.atSecretPrompt ?? false);
+  const recipient =
+    session === undefined || !input || secret
+      ? undefined
+      : JSON.stringify([active?.focused, session]);
+  const [open, setOpen] = useState<string>();
+  return {
+    composing: !!recipient && open === recipient,
+    secret,
+    session,
+    compose: (show: boolean) => setOpen(show ? recipient : undefined),
+  };
+}
+
+export function PhoneTerminalBody({
+  shell,
+  children,
+  git,
+  composer,
+}: {
+  shell: Workbench;
+  children: ReactNode;
+  git?: GitClient | undefined;
+  composer: ReturnType<typeof usePhoneComposer>;
+}) {
+  const { active, lockReason, inputHost, projects, terminal } = usePhoneTerminalPlace(shell);
+  const spec = terminal?.spec;
+  const hostId = sessionHost(spec)?.id ?? null;
+  const projectId =
+    spec?.kind === "local"
+      ? spec.project
+      : spec && "project" in spec && spec.project
+        ? spec.project
+        : active?.host === hostId && spec?.kind !== "serial"
+          ? active.project
+          : undefined;
+  const project = projects.projects.find((p) => p.id === projectId && p.host === hostId);
+  const branch = useProjectBranch(
+    git,
+    project,
+    composer.composing && !lockReason && !!project?.path,
+  );
   return (
     <>
-      <div className="tm-phone-pane-slot">{children}</div>
+      <div className="tm-phone-pane-slot" hidden={composer.composing} inert={composer.composing}>
+        {children}
+      </div>
+      {terminal &&
+        active &&
+        !lockReason &&
+        (active.kind === "terminal" || active.kind === "agent") && (
+          <PhoneInput
+            key={JSON.stringify([active.focused, composer.session, composer.secret])}
+            shell={shell}
+            terminal={terminal}
+            tab={active}
+            project={project?.name ?? (projectId === HOME_PROJECT ? "Home" : "No project")}
+            host={inputHost ?? "This computer"}
+            branch={branch}
+            composing={composer.composing}
+            secret={composer.secret}
+            compose={composer.compose}
+          />
+        )}
       {lockReason && (
         <input
           aria-label={lockReason}
