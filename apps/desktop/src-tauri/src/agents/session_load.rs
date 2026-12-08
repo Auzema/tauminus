@@ -263,6 +263,10 @@ fn rss_kib() -> Result<u64> {
         .parse()?)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered fixture keeps the original sessions alive"
+)]
 async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
     ensure!(
         app.state::<crate::Paths>().home.as_deref() == Some(dir.join("home").as_path()),
