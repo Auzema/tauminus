@@ -181,6 +181,23 @@ pub struct LaunchPlan {
     pub status: Source,
 }
 
+/// Approval arguments this adapter supplies at launch. An empty slice means
+/// that Tauminus passes no approval setting to this CLI.
+#[must_use]
+pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
+    match cli {
+        AgentCli::ClaudeCode => &["--permission-mode", "default"],
+        AgentCli::Codex => &[
+            "--ask-for-approval",
+            "untrusted",
+            "--sandbox",
+            "workspace-write",
+        ],
+        AgentCli::GeminiCli => &["--approval-mode", "default"],
+        AgentCli::OpenCode | AgentCli::Custom => &[],
+    }
+}
+
 /// Builds the plan for an agent found at `executable`. Pure; O(n) in the
 /// arguments.
 ///
@@ -200,29 +217,24 @@ pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, Lau
     }
     let mut argv = vec![executable.to_owned()];
     let mut status = capabilities(request.cli, Some(request.family)).status;
-    match request.cli {
-        AgentCli::ClaudeCode => {
-            argv.extend(["--permission-mode".into(), "default".into()]);
-            if let Some(id) = &request.conversation {
-                argv.extend(["--session-id".into(), id.clone()]);
-            }
-            match (&request.hook, request.family) {
-                (Some(hook), OsFamily::Posix) => {
-                    argv.extend(["--settings".into(), claude_settings(hook)]);
-                }
-                // Hooks on a Windows host are not measured: OSC 7501 and
-                // the screen rules remain.
-                _ => status = Source::Osc7501,
-            }
+    argv.extend(
+        supervised_args(request.cli)
+            .iter()
+            .copied()
+            .map(str::to_owned),
+    );
+    if request.cli == AgentCli::ClaudeCode {
+        if let Some(id) = &request.conversation {
+            argv.extend(["--session-id".into(), id.clone()]);
         }
-        AgentCli::Codex => argv.extend([
-            "--ask-for-approval".into(),
-            "untrusted".into(),
-            "--sandbox".into(),
-            "workspace-write".into(),
-        ]),
-        AgentCli::GeminiCli => argv.extend(["--approval-mode".into(), "default".into()]),
-        AgentCli::OpenCode | AgentCli::Custom => {}
+        match (&request.hook, request.family) {
+            (Some(hook), OsFamily::Posix) => {
+                argv.extend(["--settings".into(), claude_settings(hook)]);
+            }
+            // Hooks on a Windows host are not measured: OSC 7501 and
+            // the screen rules remain.
+            _ => status = Source::Osc7501,
+        }
     }
     argv.extend(request.args.iter().cloned());
     let mut env = vec![("TAUMINUS_AGENT", request.agent.to_string())];

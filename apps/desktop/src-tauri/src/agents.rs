@@ -1379,6 +1379,13 @@ pub(crate) enum EvidenceSourceView {
     Process,
 }
 
+/// Mode requested by the native launch planner.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LaunchModeView {
+    Supervised,
+}
+
 /// One agent session of the Agents list.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1387,6 +1394,8 @@ pub(crate) struct AgentRowView {
     agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guard_held: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch_mode: Option<LaunchModeView>,
     pub(crate) key: AgentKeyView,
     /// The agent CLI's id; `null` for a session found without a launch.
     pub(crate) cli: Option<String>,
@@ -1439,6 +1448,10 @@ impl From<&AgentRow> for AgentRowView {
         );
         Self {
             guard_held: row.guard_held.then_some(true),
+            launch_mode: row.launch_cli.and_then(|cli| {
+                (!tauminus_agents::launch::supervised_args(cli).is_empty())
+                    .then_some(LaunchModeView::Supervised)
+            }),
             agent: row.agent.as_ref().map(|token| token.as_str().to_owned()),
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1512,7 +1525,7 @@ impl From<ListEvent> for AgentListEventView {
 
 /// What to start.
 #[derive(Debug, Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentStartView {
     /// The saved host; `null` for this computer.
     pub(crate) host_id: Option<String>,
