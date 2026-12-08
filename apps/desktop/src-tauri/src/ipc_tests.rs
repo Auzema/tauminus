@@ -5277,7 +5277,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     let sidebar = json!({"form":"rail","width":333});
     call(&app, "layout_save_sidebar", json!({"sidebar":sidebar})).unwrap();
     assert_eq!(call(&app, "layout_sidebar", json!({})).unwrap(), sidebar);
-    let folder = dir.0.join("home").join("repo");
+    let folder = dir.0.join("home").join(".").join("repo");
     let origin = format!("https://{GIT_TOKEN}@gitlab.com/acme/api.git");
     let added = add_project_in_repo(
         &app,
@@ -5333,11 +5333,11 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     let document: Value = serde_json::from_slice(&files[&config.join("settings.json")]).unwrap();
     assert_eq!(document["app"]["connections.identity"], id);
     let projects: Value = serde_json::from_slice(&files[&config.join("projects.json")]).unwrap();
-    let submitted_path = folder.to_str().unwrap();
+    let submitted_path = tauminus_domain::HostPath::parse_stored(folder.to_str().unwrap()).unwrap();
     for row in [&added["added"], listed_project, &projects["local"][0]] {
         assert_eq!(row["id"], project);
         assert_eq!(row["name"], "repo");
-        assert_eq!(row["path"].as_str(), Some(submitted_path));
+        assert_eq!(row["path"].as_str(), Some(submitted_path.as_str()));
     }
     assert!(!files[&config.join("vault.json")].is_empty());
     assert!(files[&config.join("state.db")].starts_with(b"SQLite format 3\0"));
