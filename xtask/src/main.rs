@@ -193,6 +193,7 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // sha2: SHA-256 with no I/O, for the fingerprint another device must
     // not be able to match with a different host (ADR 0030). serde,
     // serde_json and toml parse bounded read-only host snapshot data.
+    // url parses Git addresses without I/O so sync diagnostics can hide credentials.
     (
         "tauminus-app",
         &[
@@ -204,6 +205,7 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "tokio",
             "toml",
             "tracing",
+            "url",
             "zeroize",
         ],
     ),
@@ -422,6 +424,7 @@ mod tests {
             { "name": "tauminus-app", "dependencies": [
                 { "name": "tauminus-domain", "kind": null },
                 { "name": "tokio", "kind": null },
+                { "name": "url", "kind": null },
             ] },
             { "name": "tauminus-guard", "dependencies": [
                 { "name": "tauminus-domain", "kind": null },
