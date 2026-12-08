@@ -469,14 +469,65 @@ pub fn shown(target: &SyncTarget) -> String {
 /// The public Git address used by sync status and transport diagnostics.
 #[must_use]
 pub fn shown_git_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        // `user@host:path`: ssh, with no password in it.
-        return url.to_owned();
+    public_git_address(url).unwrap_or_else(|| "Git remote".to_owned())
+}
+
+fn public_git_address(remote: &str) -> Option<String> {
+    if remote.trim() != remote || remote.chars().any(char::is_control) {
+        return None;
+    }
+    let Some((scheme, rest)) = remote.split_once("://") else {
+        // The colon in [user@]host:path starts the SSH path; @ and : may occur in it.
+        let (head, _) = remote.split_once(':')?;
+        let colon = if head.contains('[') {
+            remote.find("]:")? + 1
+        } else {
+            head.len()
+        };
+        let authority = &remote[..colon];
+        let path = &remote[colon + 1..];
+        let hop = tauminus_domain::Hop::parse(authority).ok()?;
+        let first = path.split('/').next()?;
+        if authority.len() < 2
+            || path.is_empty()
+            || path.starts_with(':')
+            || ["https", "http", "ssh"]
+                .iter()
+                .any(|s| authority.eq_ignore_ascii_case(s))
+            || (hop.user.is_none() && first.contains('@'))
+        {
+            return None;
+        }
+        return Some(remote.to_owned());
     };
-    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{scheme}://{host}{path}")
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("ssh") {
+        return None;
+    }
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let path = tail.split(['?', '#']).next()?;
+    // A raw delimiter in pasted credentials can put their final @ past the authority.
+    let ambiguous = tail.contains('@')
+        && (path.is_empty() || (https && (path.contains('@') || !authority.contains('@'))));
+    if authority.is_empty() || ambiguous {
+        return None;
+    }
+    let repaired = std::cell::Cell::new(false);
+    let parsed = url::Url::options()
+        .syntax_violation_callback(Some(&|v| {
+            if v != url::SyntaxViolation::EmbeddedCredentials {
+                repaired.set(true);
+            }
+        }))
+        .parse(remote)
+        .ok()?;
+    if !parsed.has_host() || repaired.get() {
+        return None;
+    }
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    Some(format!("{scheme}://{host}{path}"))
 }
 
 #[cfg(test)]

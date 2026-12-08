@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use tauminus_app::history::History;
+use tauminus_app::history::{History, Recorded};
 use tauminus_app::ports::Secret;
 use tauminus_app::vault::{DEFAULT_IDLE, IdentityInput, Vault};
 use tauminus_domain::{HistoryEntry, HistoryQuery, Retention};
@@ -24,7 +24,8 @@ const PASSPHRASE: &str = "passphrase-swordfish-4";
 /// A private key body: any part of it showing would be a leak.
 const KEY_BODY: &str = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUtUFJJVkFURS1LRVktNQ";
 const COMMAND: &str = "mysql --password=command-secret-6";
-const OUTPUT: &str = r#"fixture reply {"password":"output-secret-7"}"#;
+const PLAIN_OUTPUT: &str = "fixture-228-preserved-history-output";
+const OUTPUT: &str = r#"{"password":"output-secret-7"}"#;
 
 /// Log lines, captured.
 #[derive(Clone, Default)]
@@ -139,7 +140,7 @@ async fn no_secret_reaches_a_file_or_a_log() {
         label: "db".into(),
         at_ms: i64::try_from(now).unwrap(),
         command: COMMAND.into(),
-        output: OUTPUT.into(),
+        output: format!("{PLAIN_OUTPUT} {OUTPUT}"),
         exit: Some(0),
     };
     let all = HistoryQuery {
@@ -147,9 +148,23 @@ async fn no_secret_reaches_a_file_or_a_log() {
         ..HistoryQuery::default()
     };
     history.search(all.clone()).await.unwrap();
-    history.record(entry.clone()).await.unwrap();
+    assert_eq!(
+        history.record(entry.clone()).await.unwrap(),
+        Recorded::Stored
+    );
+    // Check the ordinary write while the database and its live journal are on disk.
+    assert!(dir.join("history.db").metadata().unwrap().len() > 0);
+    scan(&dir, &logs, shown.clone(), &[]);
     vault.lock().await;
-    history.record(entry).await.unwrap();
+    assert_eq!(history.record(entry).await.unwrap(), Recorded::Sealed);
+    // Unlock imports and consumes the pending log.
+    let pending = std::fs::read(dir.join("history.pending")).unwrap();
+    assert!(!pending.is_empty());
+    assert!(
+        !pending
+            .windows(PLAIN_OUTPUT.len())
+            .any(|w| w == PLAIN_OUTPUT.as_bytes())
+    );
     assert!(vault.unlock(secret("not the password")).await.is_err());
     vault.unlock_with_keychain().await.unwrap();
     let hits = history.search(all).await.unwrap();
@@ -163,7 +178,7 @@ async fn no_secret_reaches_a_file_or_a_log() {
             hit.command
         );
         let output = history.output(hit.id).await.unwrap().expect("saved output");
-        assert!(output.contains("fixture reply"));
+        assert!(output.contains(PLAIN_OUTPUT));
         assert!(!output.contains("output-secret-7"));
         assert!(!output.contains("command-secret-6"));
     }
@@ -182,6 +197,10 @@ async fn no_secret_reaches_a_file_or_a_log() {
     vault.lock().await;
     drop(history);
 
+    assert!(
+        !logs.0.lock().unwrap().is_empty(),
+        "the run logged something to scan"
+    );
     scan(&dir, &logs, shown, &key_texts);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -189,7 +208,6 @@ async fn no_secret_reaches_a_file_or_a_log() {
 /// Fails on any secret in the logs, in `shown`, or in a file in `dir`.
 fn scan(dir: &std::path::Path, logs: &Captured, shown: String, keys: &[String]) {
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(!logs.is_empty(), "the run logged something to scan");
     let mut places = vec![
         ("the logs".to_owned(), logs.into_bytes()),
         ("Debug of credentials".to_owned(), shown.into_bytes()),
@@ -210,6 +228,7 @@ fn scan(dir: &std::path::Path, logs: &Captured, shown: String, keys: &[String]) 
             PASSWORD,
             PASSPHRASE,
             KEY_BODY,
+            PLAIN_OUTPUT,
             "command-secret-6",
             "output-secret-7",
         ] {
