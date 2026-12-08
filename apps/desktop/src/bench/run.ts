@@ -179,14 +179,16 @@ export async function scenario(
 }
 
 export async function runBenchmark(shell: AppShell): Promise<void> {
+  let reporter: TerminalController | undefined;
   try {
-    await measure(shell);
+    await measure(shell, (pane) => {
+      reporter = pane;
+    });
   } catch (error) {
-    const tab = shell.workspace.activeTab;
-    const pane = tab && shell.workspace.terminal(tab.focused);
-    if (!pane || pane.spec.kind !== "local") throw error;
+    if (!reporter) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    type(pane, `xtask flood report ${toHex(JSON.stringify({ error: message }))}`);
+    note(reporter, `Benchmark stopped: ${message}`);
+    type(reporter, `xtask flood report ${toHex(JSON.stringify({ error: message }))}`);
   }
 }
 
@@ -228,7 +230,10 @@ export async function withAnimatedSpinner(inspector: Element, workload: () => Pr
   }
 }
 
-async function measure(shell: AppShell): Promise<void> {
+async function measure(
+  shell: AppShell,
+  setReporter: (pane: TerminalController) => void,
+): Promise<void> {
   shell.closeStart(false);
   shell.setSidebarForm("tree");
   shell.agentSessions?.setCollapsed(false);
@@ -246,6 +251,7 @@ async function measure(shell: AppShell): Promise<void> {
   const firstPane = first();
   if (!firstPane || firstPane.spec.kind !== "local")
     throw new Error("The benchmark needs a local shell");
+  setReporter(firstPane);
   const stamp = firstPane.terminal.onWriteParsed(() => {
     firstOutputAt = epoch();
     stamp.dispose();
@@ -269,11 +275,9 @@ async function measure(shell: AppShell): Promise<void> {
       5000,
     ))
   ) {
-    note(
-      firstPane,
+    throw new Error(
       "Full shell unavailable: Hosts, expanded Agents and docked Inspector must be visible",
     );
-    throw new Error("Full shell unavailable");
   }
   // Idle time for the CI script's memory sample.
   await sleep(30_000);
@@ -286,7 +290,6 @@ async function measure(shell: AppShell): Promise<void> {
   shell.commands.run("pane.splitDown");
   const ids = paneIds(workspace.activeTab!.root);
   if (ids.length !== 4) {
-    note(firstPane, "The benchmark needs four terminal panes");
     throw new Error("The benchmark needs four terminal panes");
   }
   const panes = ids.map((id) => workspace.terminal(id)!);
@@ -296,9 +299,12 @@ async function measure(shell: AppShell): Promise<void> {
   workspace.focusPane(ids.at(-1)!);
   // Every shell prints its prompt before anything is typed.
   if (!(await waitFor(() => panes.every((pane) => tail(pane).trim() !== ""), 30_000))) {
-    note(firstPane, "A terminal did not produce its initial prompt");
-    throw new Error("The benchmark needs four ready terminals");
+    throw new Error(
+      "The benchmark needs four ready terminals: a pane did not produce its initial prompt",
+    );
   }
+  // The other three panes may be busy running flood commands from here on.
+  setReporter(quiet);
   await sleep(3000);
   note(
     quiet,
