@@ -162,8 +162,8 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // data-encoding, flate2 (Rust backend) and md5: base64, zlib and the
     // MD5 check with no I/O, for trzsz's lines (ADR 0031). png, zune-jpeg
     // and image-webp: decoders over a byte slice with no I/O, so an avatar
-    // is kept only when it decodes (issue #121). sha2 hashes snippet references
-    // in memory so changes to their saved content can be detected.
+    // is kept only when it decodes (issue #121).
+    // sha2: hash the snippet ID and body in memory for a pinned startup reference.
     (
         "tauminus-domain",
         &[
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn allowed_dependencies_pass() {
         assert_eq!(
-            layer_violations(&metadata(&[("thiserror", None)])),
+            layer_violations(&metadata(&[("thiserror", None), ("sha2", None)])),
             Vec::<String>::new()
         );
     }
