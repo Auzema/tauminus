@@ -5,6 +5,7 @@
 //! and the transfers between them.
 
 pub(crate) mod local;
+pub(crate) mod recovery;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

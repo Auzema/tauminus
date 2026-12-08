@@ -15,6 +15,7 @@ mod copy_directory;
 mod project_fs;
 mod sftp_directory;
 mod transfer;
+pub use transfer::{RemoteSwapInfo, read_remote_swap_info};
 
 pub use project_fs::SftpProjectFs;
 

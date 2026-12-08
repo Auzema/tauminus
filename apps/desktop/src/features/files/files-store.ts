@@ -223,6 +223,10 @@ export class FilesStore {
     await this.refreshQueue();
   }
 
+  transferRecovery() {
+    return this.#client.transferRecovery();
+  }
+
   refreshQueue(): Promise<void> {
     return this.#afterAction();
   }

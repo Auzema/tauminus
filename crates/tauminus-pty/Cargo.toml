@@ -13,6 +13,11 @@ publish.workspace = true
 
 [dependencies]
 portable-pty.workspace = true
+# The local recovery journal uses Serde JSON and SHA-256 to preserve its existing on-disk format.
+# Maintained by Serde and RustCrypto; MIT OR Apache-2.0 and already locked in the workspace.
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { version = "0.11.1", default-features = false }
 # Project downloads already stage with tempfile (MIT OR Apache-2.0, maintained by the Rust tempfile project).
 tempfile = "3"
 tauminus-app.workspace = true

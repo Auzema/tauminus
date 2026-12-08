@@ -802,6 +802,11 @@ export const commands = {
 	transferResolve: (id: number, revision: number, choice: ConflictChoiceSpec, prompts: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resolve", { id, revision, choice, prompts })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
 	/**
+	 *  Lists device-local evidence after a restart. Opening the transfer queue never
+	 *  logs in to a host, restores a file, removes a backup or modifies a journal.
+	 */
+	transferRecovery: () => typedError<TransferRecoveryView[], CommandError>(__TAURI_INVOKE("transfer_recovery")),
+	/**
 	 *  Stops a transfer for good and removes its part files. False when it
 	 *  had ended already.
 	 */
@@ -4176,6 +4181,8 @@ export type TopologyView = {
 export type TransferProtocolView = "zmodem" | 
 /**  trzsz (ADR 0031). */
 "trzsz";
+
+export type TransferRecoveryView = { kind: "local"; record: string; destination: string; original: string; published: boolean } | { kind: "remote"; record: string; host: string; destination: string; original: string; published: boolean } | { kind: "unavailableHost"; host: string | null; destination: string; original: string; record: string; published: boolean } | { kind: "unreadable"; record: string } | { kind: "more"; directory: string };
 
 export type TransferStatusSpec = { kind: "queued" } | { kind: "transferring" } | { kind: "paused" } | { kind: "completed" } | { kind: "cancelled" } | { kind: "skipped" } | { kind: "conflict"; reason: string; can_replace: boolean } | 
 /**  With the cause, for the row and its tooltip. */

@@ -2112,6 +2112,8 @@ pub struct TransferProgress {
 /// copy waits beside it until it is complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Download {
+    /// App-private directory for reporting an interrupted approved replacement.
+    pub recovery: Option<std::path::PathBuf>,
     pub remote: String,
     pub local: std::path::PathBuf,
     /// The saved host, recorded with a partial copy so it only resumes

@@ -303,7 +303,7 @@ async fn resolve_preview_in_scope<R: tauri::Runtime>(
                     shared.captured(lease.key, lease.epoch, lease.connection),
                     Arc::new(fs::CharsetFileCodec),
                 )
-                .with_local_replacement(tauminus_pty::publish_local_replacement)
+                .with_local_replacement(tauminus_pty::publish_recorded_local_replacement)
                 .with_new_local_file(tauminus_pty::publish_new_local_file),
             )
         }
@@ -1178,7 +1178,7 @@ mod tests {
                     Arc::new(crate::LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
                     Arc::new(fs::CharsetFileCodec),
                 )
-                .with_local_replacement(tauminus_pty::publish_local_replacement)
+                .with_local_replacement(tauminus_pty::publish_recorded_local_replacement)
                 .with_new_local_file(tauminus_pty::publish_new_local_file),
             )
         }

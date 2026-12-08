@@ -4,6 +4,7 @@
 import { memo, useId } from "react";
 import type { TransferView } from "@/ipc/index.ts";
 import type { FilesState, FilesStore } from "./files-store.ts";
+import { TransferRecovery } from "./TransferRecovery.tsx";
 import {
   type TransferAction,
   actionsFor,
@@ -73,6 +74,14 @@ export function Transfers({
           <span className="transfer-failed">{summary.failed} failed</span>
         )}
       </button>
+      <TransferRecovery
+        store={store}
+        hostNames={hostNames}
+        queueState={JSON.stringify([
+          expanded,
+          transfers.map((row) => [row.id, row.status.kind, row.cleaning]),
+        ])}
+      />
       <div id={listId} hidden={!expanded}>
         {typeof queueRead === "object" && <p role="alert">{queueRead.error}</p>}
         {cancellable.length > 1 && (

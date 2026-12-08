@@ -588,6 +588,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
         run();
       }),
     // A read alone delivers nothing: a finished row stays until acknowledged.
+    transferRecovery: () => Promise.resolve([]),
     transfers: () => Promise.resolve([...jobs.values()].map((j) => j.view)),
     ackTransfers: (acks) => {
       for (const { id, revision } of acks) {

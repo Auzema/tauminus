@@ -186,7 +186,18 @@ pub fn publish_local_replacement(
     approval: FileVersion,
     baseline: &std::fs::Metadata,
 ) -> Result<(), SftpError> {
-    publish_local_replacement_with(stage, destination, approval, baseline, || {})
+    publish_recorded_local_replacement(stage, destination, approval, baseline, None)
+}
+
+/// Journal an approved transfer before moving the original out of its public name.
+pub fn publish_recorded_local_replacement(
+    stage: (&mut tempfile::TempPath, &std::fs::Metadata),
+    destination: &Path,
+    approval: FileVersion,
+    baseline: &std::fs::Metadata,
+    state: Option<&Path>,
+) -> Result<(), SftpError> {
+    publish_local_replacement_with(stage, destination, approval, baseline, state, || {})
 }
 
 /// Publishes a resumable download whose partial path is owned by its transfer record.
@@ -199,10 +210,11 @@ pub fn publish_download_replacement(
     destination: &Path,
     approval: FileVersion,
     baseline: &std::fs::Metadata,
+    state: Option<&Path>,
 ) -> Result<(), SftpError> {
     let mut path = tempfile::TempPath::try_from_path(stage)?;
     path.disable_cleanup(true);
-    publish_local_replacement((&mut path, staged), destination, approval, baseline)
+    publish_recorded_local_replacement((&mut path, staged), destination, approval, baseline, state)
 }
 
 fn publish_local_replacement_with(
@@ -210,6 +222,7 @@ fn publish_local_replacement_with(
     destination: &Path,
     approval: FileVersion,
     baseline: &std::fs::Metadata,
+    state: Option<&Path>,
     after_capture: impl FnOnce(),
 ) -> Result<(), SftpError> {
     use std::{fs, io::ErrorKind};
@@ -254,6 +267,8 @@ fn publish_local_replacement_with(
     let original = backup.join(name);
     let replacement = workspace.join("replacement");
     let mut captured = false;
+    let mut published = false;
+    let mut journal = None;
     let publish = || -> Result<(), SftpError> {
         move_local_exclusive(stage, &replacement)?;
         captured = true;
@@ -271,6 +286,9 @@ fn publish_local_replacement_with(
                 path.keep().map_err(|error| error.error)?;
             }
         }
+        journal = state
+            .map(|dir| crate::transfer_recovery::LocalJournal::begin(dir, destination, &original))
+            .transpose()?;
         fs::rename(destination, &original).map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
                 exists()
@@ -317,16 +335,27 @@ fn publish_local_replacement_with(
                     original.display()
                 )))
             })?;
-            let _ = fs::remove_file(&original);
             return Err(error);
         }
-        let _ = fs::remove_file(&original);
+        published = true;
+        if let Some(journal) = &mut journal {
+            crate::transfer_recovery::sync_directory(parent)?;
+            journal.confirm()?;
+        }
+        fs::remove_file(&original)?;
+        if journal.is_some() {
+            crate::transfer_recovery::sync_directory(&backup)?;
+        }
         Ok(())
     };
     let result = publish();
     // A retry may reuse the partial file. Restore it exclusively on failure.
     // If its former name was taken, its old cleanup guard no longer owns it.
     let result = match (captured, result) {
+        (true, Err(error)) if published => {
+            stage.disable_cleanup(true);
+            Err(error)
+        }
         (true, Err(error)) => match move_local_exclusive(&replacement, stage) {
             Ok(()) => Err(error),
             Err(restore) => {
@@ -344,6 +373,12 @@ fn publish_local_replacement_with(
         }
         (false, result) => result,
     };
+    if let Some(journal) = journal
+        && matches!(fs::symlink_metadata(&original), Err(ref error) if error.kind() == ErrorKind::NotFound)
+    {
+        crate::transfer_recovery::sync_directory(parent)?;
+        journal.clear()?;
+    }
     let _ = fs::remove_dir(&backup);
     let _ = fs::remove_dir(&workspace);
     result
@@ -419,6 +454,7 @@ mod tests {
             &destination,
             approval,
             &baseline,
+            None,
             || {
                 fs::write(&old_path, b"next transfer").unwrap();
             },
@@ -453,6 +489,47 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_reader_finds_the_interrupted_original_without_touching_a_late_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("notes");
+        let mut stage = stage_in(folder.path());
+        fs::write(&destination, b"original").unwrap();
+        fs::write(&stage, b"incoming").unwrap();
+        let approved = FileVersion::read_local(&destination).unwrap().unwrap();
+        let baseline = fs::metadata(&destination).unwrap();
+        let staged = fs::metadata(&stage).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            publish_local_replacement_with(
+                (&mut stage, &staged),
+                &destination,
+                approved,
+                &baseline,
+                Some(state.path()),
+                || {
+                    assert!(!destination.exists());
+                    panic!("stop after capture");
+                },
+            )
+        }));
+        assert!(result.is_err());
+        let journal = fs::read_dir(state.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let first = crate::transfer_recovery::LocalSwap::read(&journal).unwrap();
+        assert_eq!(first.destination, destination);
+        assert!(!first.published);
+        assert_eq!(fs::read(&first.original).unwrap(), b"original");
+        fs::write(&destination, b"new arrival").unwrap();
+        let again = crate::transfer_recovery::LocalSwap::read(&journal).unwrap();
+        assert_eq!(fs::read(&again.original).unwrap(), b"original");
+        assert_eq!(fs::read(&destination).unwrap(), b"new arrival");
+    }
+
+    #[test]
     fn a_late_entry_is_kept_and_the_original_can_be_recovered() {
         let folder = tempfile::tempdir().unwrap();
         let destination = folder.path().join("report.txt");
@@ -468,6 +545,7 @@ mod tests {
             &destination,
             approval,
             &baseline,
+            None,
             || fs::write(&destination, "another copy").unwrap(),
         )
         .unwrap_err();

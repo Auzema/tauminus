@@ -287,6 +287,7 @@ pub type PublishLocalReplacement = fn(
     &std::path::Path,
     crate::FileVersion,
     &std::fs::Metadata,
+    Option<&std::path::Path>,
 ) -> Result<(), crate::ports::SftpError>;
 
 /// Native publication of a free destination. An exclusive-create fallback
@@ -782,7 +783,7 @@ impl ProjectFiles {
         progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
         cancel: &mut tokio::sync::watch::Receiver<()>,
     ) -> Result<(), String> {
-        self.download_to_with_options(scope, path, destination, None, progress, cancel)
+        self.download_to_with_options(scope, path, destination, None, None, progress, cancel)
             .await
             .map_err(|error| error.to_string())
     }
@@ -793,6 +794,7 @@ impl ProjectFiles {
         path: &str,
         destination: &std::path::Path,
         approval: Option<crate::FileVersion>,
+        recovery: Option<&std::path::Path>,
         progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
         cancel: &mut tokio::sync::watch::Receiver<()>,
     ) -> Result<(), DownloadError> {
@@ -934,6 +936,7 @@ impl ProjectFiles {
         closed.map_err(|e| e.to_string())?;
         let publish_replacement = self.publish_replacement;
         let publish_new = self.publish_new;
+        let recovery = recovery.map(std::path::Path::to_owned);
         let destination = destination.to_owned();
         let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
@@ -943,12 +946,17 @@ impl ProjectFiles {
             if let (Some(approval), Some(existing)) = (approval, existing.as_ref()) {
                 let publish =
                     publish_replacement.ok_or("Local replacement is unavailable".to_owned())?;
-                publish((&mut stage, &staged), &destination, approval, existing).map_err(
-                    |error| match error {
-                        crate::ports::SftpError::Exists(_) => DownloadError::Exists,
-                        error => error.to_string().into(),
-                    },
-                )?;
+                publish(
+                    (&mut stage, &staged),
+                    &destination,
+                    approval,
+                    existing,
+                    recovery.as_deref(),
+                )
+                .map_err(|error| match error {
+                    crate::ports::SftpError::Exists(_) => DownloadError::Exists,
+                    error => error.to_string().into(),
+                })?;
             } else if let Some(publish) = publish_new {
                 match publish(&stage, &destination, &staged, publication_mode, &|| {
                     cancel.has_changed().unwrap_or(true)

@@ -20,6 +20,63 @@ function latch() {
   return { wait, release };
 }
 
+it("shows the recorded original on the standalone phone transfer queue while offline", async () => {
+  const files = fakeFiles();
+  const opens = vi.spyOn(files, "open");
+  const hosts = fakeHosts();
+  const saved = await hosts.saveHost({ label: "Archive", address: "archive.test" });
+  const host = saved.hosts[0]!.id;
+  const original = "/srv/report.tauminus-old-0000000000000001";
+  const localRow = {
+    kind: "local" as const,
+    record: "/state/old.local-swap",
+    destination: "/saved/report",
+    original: "/saved/.tauminus-replace-abc/original/report",
+    published: false,
+  };
+  const remoteRow = {
+    kind: "remote" as const,
+    record: "/state/remote.copy.swap",
+    host,
+    destination: "/srv/report",
+    original,
+    published: false,
+  };
+  const report = vi.spyOn(files, "transferRecovery").mockResolvedValue([remoteRow, localRow]);
+  const shell = new Workbench({
+    sessions: fakeSessions,
+    hosts,
+    vault: fakeVault(),
+    files,
+    userAgent: "test",
+    storage: undefined,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    await shell.hosts.load();
+    const phone = await render(<PhoneTransfers shell={shell} host={host} />);
+    const recovery = phone.getByRole("region", { name: "Interrupted replacements" });
+    await expect.element(recovery.getByText(original, { exact: true })).toBeVisible();
+    await expect.element(recovery.getByText("/srv/report", { exact: true })).toBeVisible();
+    await expect.element(recovery.getByText(remoteRow.record, { exact: true })).toBeVisible();
+    await expect.element(recovery.getByText(localRow.original, { exact: true })).toBeVisible();
+    report.mockResolvedValue([remoteRow]);
+    await recovery.getByRole("button", { name: "Refresh recovery records" }).click();
+    await expect
+      .element(recovery.getByText(localRow.original, { exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(recovery.getByText(original, { exact: true })).toBeVisible();
+    expect(recovery.element().textContent).toContain("Archive");
+    expect(recovery.element().textContent).toContain("Publication was not confirmed.");
+    await expect.element(phone.getByRole("button", { name: "New transfer" })).toBeVisible();
+    expect(opens).not.toHaveBeenCalled();
+    await phone.unmount();
+  } finally {
+    shell.dispose();
+  }
+});
+
 it("restarts with the phone's chosen name and omits a file skipped while the restart form is open", async () => {
   const files = fakeFiles({ tickMs: 10, steps: 1, failOnce: ["retry.log"] });
   const hosts = fakeHosts();

@@ -473,15 +473,42 @@ type IdleSession = (Arc<dyn SftpPort>, u64, Login);
 /// [`same_login`], made storable. It changes when the host is edited to
 /// another endpoint, route or identity.
 fn login_fingerprint(login: &Login) -> String {
+    replacement_account(&login.target, &login.identity)
+}
+
+/// Fingerprint for comparing a recovery record with a saved host without reading vault credentials.
+fn replacement_account(
+    target: &tauminus_domain::SshTarget,
+    identity: &Option<tauminus_domain::IdentityId>,
+) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
     let digest = Sha256::new()
-        .chain_update(format!("{:?}\n{:?}", login.target, login.identity).as_bytes())
+        .chain_update(format!("{target:?}\n{identity:?}").as_bytes())
         .finalize();
     digest.iter().take(16).fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");
         out
     })
+}
+
+/// Compare the transport, session options and identity from the saved host with the
+/// login that created a transfer journal. This never opens the vault or a connection.
+pub async fn saved_replacement_account(
+    book: &crate::HostBook,
+    host: &HostId,
+    user: &tauminus_domain::UserName,
+) -> Option<String> {
+    let inventory = book.reading().await;
+    let mut target = inventory.resolve(host, user).ok()?;
+    book.tune(&inventory, &mut target, host, user).ok()?;
+    let identity = book.identity_in(&inventory, host).ok()?;
+    // The vault identity may override the inventory username. Only the
+    // fingerprint from an effective login identifies that account.
+    if identity.is_some() {
+        return None;
+    }
+    Some(replacement_account(&target, &identity))
 }
 
 /// Whether two logins reach the same server as the same account: the same
@@ -535,6 +562,7 @@ struct State {
 
 struct Inner {
     local_replacement_supported: fn(&Path) -> bool,
+    recovery: std::sync::OnceLock<PathBuf>,
     fingerprints: Arc<tokio::sync::Semaphore>,
     retirements: watch::Sender<()>,
     connections: Arc<Connections>,
@@ -607,6 +635,7 @@ impl Files {
         Self {
             inner: Arc::new(Inner {
                 local_replacement_supported,
+                recovery: std::sync::OnceLock::new(),
                 retirements: watch::channel(()).0,
                 connections,
                 state: Mutex::default(),
@@ -617,6 +646,13 @@ impl Files {
                     .map_or(1, |d| d.as_secs().max(1)),
             }),
         }
+    }
+
+    /// Set the private directory used by this installation before scheduling transfers.
+    #[must_use]
+    pub fn with_recovery_directory(self, state: PathBuf) -> Self {
+        self.inner.recovery.get_or_init(|| state);
+        self
     }
 
     /// Completed and failed transfers, for this device's notifications. No path or output leaves the queue.
@@ -986,6 +1022,7 @@ impl Files {
         let local = into.join(&name);
         let key = target_key(&local.display().to_string());
         let job = Download {
+            recovery: self.inner.recovery.get().cloned(),
             remote: remote.to_owned(),
             local: local.clone(),
             host: host.to_string(),
@@ -2449,6 +2486,7 @@ fn start_project_transfer(
         }
         _ => None,
     };
+    let recovery = inner.recovery.get().cloned();
     let worker = tokio::spawn(async move {
         match project {
             ProjectTransfer::Upload { handle: None, .. } => Err(
@@ -2466,6 +2504,7 @@ fn start_project_transfer(
                         &project.path,
                         &project.destination,
                         project.approval,
+                        recovery.as_deref(),
                         &progress,
                         &mut cancel,
                     )

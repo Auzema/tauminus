@@ -12,11 +12,12 @@ import {
   type SftpHandle,
   type SftpCopySpec,
   type TransferView,
+  type TransferRecoveryView,
   commands,
 } from "./bindings.ts";
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
-export type { ChangeSpec, DroppedFiles, EntryView, Listing, TransferView };
+export type { ChangeSpec, DroppedFiles, EntryView, Listing, TransferRecoveryView, TransferView };
 
 /** A finished transfer the view handled, as the revision of it that was applied. */
 export interface TransferAck {
@@ -58,6 +59,7 @@ export interface FilesClient {
     choice: ConflictChoiceSpec,
     onPrompt: PromptHandler,
   ): Promise<void>;
+  transferRecovery(): Promise<TransferRecoveryView[]>;
   transfers(): Promise<TransferView[]>;
   /** Stops a transfer for good and removes its part files; false once it ended. */
   cancel(transfer: number): Promise<boolean>;
@@ -122,6 +124,7 @@ export const tauriFiles: FilesClient = {
   copyFile: (spec) => unwrap(commands.transferSftpFile(spec)),
   resolve: (id, revision, choice, onPrompt) =>
     unwrap(commands.transferResolve(id, revision, choice, promptChannel(onPrompt))).then(() => {}),
+  transferRecovery: () => unwrap(commands.transferRecovery()),
   transfers: () => commands.transfersStatus(),
   cancel: (transfer) => commands.transferCancel(transfer),
   cancelGroup: (transfers) => commands.transferCancelGroup([...transfers]),

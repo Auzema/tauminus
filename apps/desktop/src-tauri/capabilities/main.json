@@ -200,6 +200,7 @@
     "allow-transfer-sftp-file",
     "allow-transfer-resolve",
     "allow-transfers-status",
+    "allow-transfer-recovery",
     "allow-transfer-cancel",
     "allow-transfer-cancel-group",
     "allow-transfer-pause",

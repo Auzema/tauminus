@@ -96,6 +96,7 @@ export {
   type FilesClient,
   type Listing,
   type TransferAck,
+  type TransferRecoveryView,
   type TransferView,
 } from "./files.ts";
 export {

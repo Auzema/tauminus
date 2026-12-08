@@ -202,6 +202,7 @@ const COMMANDS: &[&str] = &[
     "transfer_sftp_file",
     "transfer_resolve",
     "transfers_status",
+    "transfer_recovery",
     "transfer_cancel",
     "transfer_cancel_group",
     "transfer_pause",

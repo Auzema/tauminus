@@ -63,7 +63,7 @@ pub use connections::{
 };
 pub use files::{
     ConflictChoice, Direction, FileVersion, Files, FilesError, MAX_QUEUED, MAX_SESSIONS,
-    TransferEffect, TransferState, TransferStatus,
+    TransferEffect, TransferState, TransferStatus, saved_replacement_account,
 };
 pub use fill::{Fill, FillError, Offer};
 pub use forwards::{

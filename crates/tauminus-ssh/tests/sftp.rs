@@ -527,6 +527,7 @@ fn never() -> watch::Receiver<()> {
 
 fn download(setup: &Setup, remote: &str, local: &str) -> Download {
     Download {
+        recovery: None,
         remote: setup.remote(remote),
         local: setup.scratch.path(local),
         host: "test".into(),
@@ -3011,11 +3012,20 @@ mod host_to_host {
             return;
         };
         write_pattern(&a.scratch.path("source"), MIB).await;
-        let Some((aside, _record)) = cut_to_aside(&a, &b).await else {
+        let Some((aside, record)) = cut_to_aside(&a, &b).await else {
             panic!("no delay cut the swap between its two renames");
         };
         // A foreign file takes the empty target; the part file still waits.
         std::fs::write(b.scratch.path("target"), b"foreign").unwrap();
+        let recovery = tauminus_ssh::read_remote_swap_info(&record, &[])
+            .unwrap()
+            .unwrap();
+        assert!(!recovery.published);
+        assert_eq!(recovery.host.as_deref(), Some("b"));
+        assert_eq!(recovery.destination, b.remote("target"));
+        assert_eq!(Path::new(&recovery.original), aside);
+        assert_eq!(std::fs::read(&recovery.original).unwrap(), b"original");
+        assert_eq!(std::fs::read(&recovery.destination).unwrap(), b"foreign");
         let result = copy(
             &*a.sftp,
             &*b.sftp,
@@ -3233,6 +3243,15 @@ mod host_to_host {
             .unwrap()
             .replacen("moved", "published", 1);
         std::fs::write(&record, text).unwrap();
+        let recovery = tauminus_ssh::read_remote_swap_info(&record, &[])
+            .unwrap()
+            .unwrap();
+        assert!(recovery.published);
+        assert_eq!(std::fs::read(&recovery.original).unwrap(), b"original");
+        assert_eq!(
+            sha256(Path::new(&recovery.destination)).await,
+            sha256(&a.scratch.path("source")).await
+        );
         copy(
             &*a.sftp,
             &*b.sftp,

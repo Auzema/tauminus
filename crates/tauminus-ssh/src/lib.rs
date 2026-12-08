@@ -56,7 +56,7 @@ pub use host_fs::SshHostFs;
 pub use host_keys::HostKeyStore;
 pub use ports::OsPorts;
 pub use preview::start_local_preview;
-pub use sftp::SftpProjectFs;
+pub use sftp::{RemoteSwapInfo, SftpProjectFs, read_remote_swap_info};
 
 use crate::connection::{Alarm, Connection};
 use crate::known_hosts::KnownHosts;

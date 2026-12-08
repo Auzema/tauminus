@@ -29,6 +29,7 @@ use tokio::sync::watch;
 use super::{InFlight, Sftp, is_eof, server_error};
 
 mod relay;
+pub use relay::{RemoteSwapInfo, read_remote_swap_info};
 
 pub(super) use relay::{open_read, open_write};
 
@@ -153,6 +154,7 @@ pub(super) async fn download(
         return Err(SftpError::Cancelled);
     }
     let fresh = if let (Some(approval), Some(baseline)) = (approval, baseline) {
+        let recovery = job.recovery.clone();
         let stage = part.clone();
         let destination = job.local.clone();
         tokio::task::spawn_blocking(move || {
@@ -165,6 +167,7 @@ pub(super) async fn download(
                 &destination,
                 approval,
                 &baseline,
+                recovery.as_deref(),
             )
         })
         .await
@@ -1753,6 +1756,7 @@ mod tests {
             modified: 1,
         };
         let down = Download {
+            recovery: None,
             remote: "/a/x.txt".into(),
             local: "/home/me/x.txt".into(),
             host: "db".into(),

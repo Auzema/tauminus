@@ -24,9 +24,9 @@ use tauminus_domain::{Source, Start, copy_mode, plan, remote_join, remote_parent
 
 use super::{
     OpenGuard, PartRecord, Recorded, approval_matches, copy_hosts, copy_record_name,
-    create_private, fresh_part, is_part_name, may_discard, open_private, open_resumable,
-    owner_path, read_owner, read_part_record, read_record, read_remote, remove_if_file,
-    remove_part, resumable, target_state, with_suffix, write_owner,
+    create_private, fresh_part, is_part_name, may_discard, open_resumable, owner_path, read_owner,
+    read_part_record, read_record, read_remote, remove_if_file, remove_part, resumable,
+    target_state, with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
 
@@ -462,6 +462,7 @@ impl Writer {
                 exclusive: self.interactive,
                 state: SwapState::Published,
                 proof: None,
+                host: Some(self.job.to_host.clone()),
                 login: self.job.to_login.clone(),
                 target: self.job.to.clone(),
                 aside: old.to_owned(),
@@ -604,6 +605,7 @@ impl Writer {
                 exclusive: self.interactive,
                 state: SwapState::Moved,
                 proof,
+                host: Some(self.job.to_host.clone()),
                 login: self.job.to_login.clone(),
                 target: self.job.to.clone(),
                 aside: old.to_owned(),
@@ -851,6 +853,7 @@ impl RemoteWrite for Writer {
                         // Written again with the proof once the part file
                         // has its final mode and time.
                         proof: None,
+                        host: Some(self.job.to_host.clone()),
                         login: self.job.to_login.clone(),
                         target: self.job.to.clone(),
                         aside: name.clone(),
@@ -943,7 +946,10 @@ const MAX_NAME: usize = 255;
 /// and a tag, or, when that would be too long a name, a short one in the
 /// same folder.
 fn aside_name(target: &str) -> String {
-    let tag = tag();
+    aside_with_tag(target, tag())
+}
+
+fn aside_with_tag(target: &str, tag: u64) -> String {
     let (folder, base) = target.rsplit_once('/').unwrap_or((".", target));
     let suffix = format!("{OLD}-{tag:016x}");
     if base.len() + suffix.len() > MAX_NAME {
@@ -978,6 +984,7 @@ struct Swap {
     /// attribute.
     proof: Option<Proof>,
     /// The destination's login fingerprint: a swap of another is not ours.
+    host: Option<String>,
     login: String,
     target: String,
     aside: String,
@@ -1064,10 +1071,11 @@ async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
     let hex = |text: &str| data_encoding::HEXLOWER.encode(text.as_bytes());
     let text = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n",
-        if swap.exclusive {
-            EXCLUSIVE_SWAP
-        } else {
-            STANDARD_SWAP
+        match (swap.exclusive, swap.host.is_some()) {
+            (true, true) => "tauminus-exclusive-swap 7",
+            (false, true) => "tauminus-swap 7",
+            (true, false) => EXCLUSIVE_SWAP,
+            (false, false) => STANDARD_SWAP,
         },
         match swap.state {
             SwapState::Moved => "moved",
@@ -1078,6 +1086,11 @@ async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
         hex(&swap.target),
         hex(&swap.aside),
     );
+    let text = if let Some(host) = &swap.host {
+        format!("{}{}\n", text, hex(host))
+    } else {
+        text
+    };
     let next = with_suffix(path, ".next");
     remove_if_file(&next).await?;
     let mut file = create_private(&next).await?;
@@ -1085,6 +1098,10 @@ async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
     file.sync_all().await?;
     drop(file);
     tokio::fs::rename(&next, path).await?;
+    let dir = path.parent().ok_or(SftpError::Changed)?.to_owned();
+    tokio::task::spawn_blocking(move || tauminus_pty::transfer_recovery::sync_directory(&dir))
+        .await
+        .map_err(std::io::Error::other)??;
     Ok(())
 }
 
@@ -1098,34 +1115,113 @@ fn bad_swap(path: &Path, why: &str) -> SftpError {
     ))
 }
 
+/// Both names must belong to the same directory and the saved original must
+/// have the exact generated prefix and random suffix of this destination.
+fn valid_aside(target: &str, aside: &str) -> bool {
+    let Some((_, suffix)) = aside.rsplit_once('-') else {
+        return false;
+    };
+    if target.is_empty() || target.ends_with('/') || target.contains('\0') || suffix.len() != 16 {
+        return false;
+    }
+    u64::from_str_radix(suffix, 16).is_ok_and(|tag| aside_with_tag(target, tag) == aside)
+}
+
+/// An offline display of a recorded swap. No remote path has been opened or verified by this read.
+#[derive(Debug)]
+pub struct RemoteSwapInfo {
+    pub host: Option<String>,
+    pub login: String,
+    pub destination: String,
+    pub original: String,
+    pub published: bool,
+}
+
+/// Reads a journal made by this adapter. A legacy journal can be attributed
+/// only by matching the hash of its destination and a known saved host.
+pub fn read_remote_swap_info(
+    path: &Path,
+    known_hosts: &[String],
+) -> Result<Option<RemoteSwapInfo>, SftpError> {
+    let Some(swap) = read_swap_file(path)? else {
+        return Ok(None);
+    };
+    if !valid_aside(&swap.target, &swap.aside) {
+        return Err(bad_swap(
+            path,
+            "has inconsistent original and destination paths",
+        ));
+    }
+    let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(hash) = filename.strip_suffix(".copy.swap") else {
+        return Err(bad_swap(path, "has an unexpected filename"));
+    };
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad_swap(path, "has an unexpected filename"));
+    }
+    let matches = |host: &str| {
+        filename.strip_suffix(".swap") == Some(copy_record_name(host, &swap.target).as_str())
+    };
+    let host = match swap.host {
+        Some(host) if matches(&host) => Some(host),
+        Some(_) => {
+            return Err(bad_swap(
+                path,
+                "does not match its saved host and destination",
+            ));
+        }
+        None => {
+            // Older records lack the host ID. Bound the work of identifying one,
+            // even with many saved hosts and a long UTF-8 path. The historical
+            // recovery paths can still be displayed when the host is unknown.
+            let mut remaining = 512_usize * 1024;
+            known_hosts
+                .iter()
+                .take_while(|host| {
+                    let Some(next) = remaining.checked_sub(host.len() + swap.target.len() + 6)
+                    else {
+                        return false;
+                    };
+                    remaining = next;
+                    true
+                })
+                .find(|host| matches(host))
+                .cloned()
+        }
+    };
+    Ok(Some(RemoteSwapInfo {
+        host,
+        login: swap.login,
+        destination: swap.target,
+        original: swap.aside,
+        published: matches!(swap.state, SwapState::Published),
+    }))
+}
+
 /// The record, or `None` only when it is confirmed missing. Every other
 /// failure to open, read, parse or accept it is an error.
 async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
-    use tokio::io::AsyncReadExt;
-    let mut file = match open_private(path).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(bad_swap(path, &format!("cannot be opened ({error})"))),
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || read_swap_file(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn read_swap_file(path: &Path) -> Result<Option<Swap>, SftpError> {
+    let bytes = match tauminus_pty::transfer_recovery::read_journal(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(bad_swap(path, &format!("cannot be read ({e})"))),
     };
-    if file
-        .metadata()
-        .await
-        .map_err(|e| bad_swap(path, &e.to_string()))?
-        .len()
-        > 64 * 1024
-    {
-        return Err(bad_swap(path, "is too large"));
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)
-        .await
-        .map_err(|e| bad_swap(path, &format!("cannot be read ({e})")))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| bad_swap(path, "is not valid UTF-8"))?;
     let mut lines = text.lines();
     // Previous records did not distinguish interactive swaps. Recovery must
     // protect a late arrival when settling one, including through Discard.
-    let exclusive = match lines.next() {
-        Some(EXCLUSIVE_SWAP | SWAP_VERSION) => true,
-        Some(STANDARD_SWAP) => false,
+    let (exclusive, has_host) = match lines.next() {
+        Some("tauminus-exclusive-swap 7") => (true, true),
+        Some("tauminus-swap 7") => (false, true),
+        Some(EXCLUSIVE_SWAP | SWAP_VERSION) => (true, false),
+        Some(STANDARD_SWAP) => (false, false),
         _ => return Err(bad_swap(path, "is of an unknown version or damaged")),
     };
     let state = match lines.next() {
@@ -1152,6 +1248,15 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
     let (Some(login), Some(target), Some(aside)) = (field(), field(), field()) else {
         return Err(bad_swap(path, "is damaged"));
     };
+    let host = if has_host {
+        Some(
+            field()
+                .filter(|h| !h.is_empty())
+                .ok_or_else(|| bad_swap(path, "has no saved host"))?,
+        )
+    } else {
+        None
+    };
     if lines.next().is_some() {
         return Err(bad_swap(path, "has unexpected fields"));
     }
@@ -1159,6 +1264,7 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
         exclusive,
         state,
         proof,
+        host,
         login,
         target,
         aside,
@@ -1201,7 +1307,11 @@ pub(super) async fn reconcile_swap(
     };
     // A record of another account's swap, or one whose aside name is not
     // one a copy gives, is not acted on, and not dropped either.
-    if swap.target != job.to || swap.login != job.to_login || !swap.aside.contains(OLD) {
+    if swap.target != job.to
+        || swap.login != job.to_login
+        || swap.host.as_ref().is_some_and(|h| *h != job.to_host)
+        || !valid_aside(&swap.target, &swap.aside)
+    {
         return Err(bad_swap(&path, "is not for this destination"));
     }
     let look = |name: String| async move {
@@ -1809,5 +1919,75 @@ mod tests {
             panic!("an omitted mode must fail");
         };
         assert!(why.contains("did not confirm"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod startup_recovery {
+    use super::*;
+
+    #[tokio::test]
+    async fn startup_reads_confirmed_and_unconfirmed_legacy_and_current_swaps_without_a_server() {
+        let state =
+            std::env::temp_dir().join(format!("tauminus-recovery-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&state).unwrap();
+        let to = "/home/dev/report";
+        let host = "saved-host";
+        let original = aside_name(to);
+        let path = state.join(format!("{}.swap", copy_record_name(host, to)));
+        for (state, confirmed) in [(SwapState::Moved, false), (SwapState::Published, true)] {
+            for recorded_host in [None, Some(host.to_owned())] {
+                let swap = Swap {
+                    exclusive: true,
+                    state,
+                    proof: None,
+                    host: recorded_host,
+                    login: "original-account".into(),
+                    target: to.into(),
+                    aside: original.clone(),
+                };
+                write_swap(&path, &swap).await.unwrap();
+                let found = read_remote_swap_info(&path, &[host.into()])
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(found.host.as_deref(), Some(host));
+                assert_eq!(found.login, "original-account");
+                assert_eq!(found.destination, to);
+                assert_eq!(found.original, original);
+                assert_eq!(found.published, confirmed);
+                let without_host = read_remote_swap_info(&path, &[]).unwrap().unwrap();
+                assert_eq!(without_host.host, swap.host);
+            }
+        }
+        // Read the prior on-disk formats without using today's writer to create them.
+        let hex = |value: &str| data_encoding::HEXLOWER.encode(value.as_bytes());
+        for version in [
+            "tauminus-swap 5",
+            "tauminus-swap 6",
+            "tauminus-exclusive-swap 6",
+        ] {
+            let bytes = format!(
+                "{version}\npublished\n-\n{}\n{}\n{}\n",
+                hex("original-account"),
+                hex(to),
+                hex(&original)
+            );
+            std::fs::write(&path, &bytes).unwrap();
+            let report = read_remote_swap_info(&path, &[host.into()])
+                .unwrap()
+                .unwrap();
+            assert_eq!(report.host.as_deref(), Some(host));
+            assert_eq!(report.original, original);
+            assert_eq!(report.destination, to);
+            assert!(report.published);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        }
+        let mut record = read_swap(&path).await.unwrap().unwrap();
+        record.aside = aside_name("/other/report");
+        write_swap(&path, &record).await.unwrap();
+        assert!(read_remote_swap_info(&path, &[host.into()]).is_err());
+        assert!(path.exists());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(state).unwrap();
     }
 }
