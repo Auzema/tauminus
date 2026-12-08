@@ -1230,6 +1230,9 @@ impl Analysis<'_> {
             if text == "--" {
                 break;
             }
+            // Include the option's value below, even when it is a separate
+            // word. Expansion may change how many arguments the editor sees.
+            let begin = at;
             let (option, value) = text
                 .split_once('=')
                 .map_or((text, None), |(option, value)| (option, Some(value)));
@@ -1237,31 +1240,32 @@ impl Analysis<'_> {
                 if let Some(value) = value {
                     self.editor_command(word, value, depth);
                     at += 1;
-                    continue;
+                } else {
+                    if let Some(cmd_word) = args.get(at + 1) {
+                        self.editor_command(cmd_word, &cmd_word.text, depth);
+                    }
+                    at += 2;
                 }
-                if let Some(cmd_word) = args.get(at + 1) {
-                    self.editor_command(cmd_word, &cmd_word.text, depth);
-                }
-                at += 2;
-                continue;
-            }
-            if value.is_none()
+            } else if value.is_none()
                 && LONG_VALUES
                     .iter()
                     .any(|name| option.eq_ignore_ascii_case(name))
             {
                 at += 2;
-                continue;
-            }
-            if let Some(val) = text.strip_prefix('+')
+            } else if let Some(val) = text.strip_prefix('+')
                 && !val.is_empty()
                 && !val.bytes().all(|b| b.is_ascii_digit())
             {
                 self.editor_command(word, val, depth);
                 at += 1;
-                continue;
+            } else {
+                at += self.editor_short_options(word, args.get(at + 1), &mut ex_mode, depth);
             }
-            at += self.editor_short_options(word, args.get(at + 1), &mut ex_mode, depth);
+            for consumed in &args[begin..at.min(args.len())] {
+                if consumed.opaque() {
+                    self.flag(Rule::Opaque, &consumed.text);
+                }
+            }
         }
     }
 

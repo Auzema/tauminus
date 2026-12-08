@@ -263,6 +263,48 @@ fn a_clean_command_is_allowed_after_its_recording_ack() {
 }
 
 #[test]
+fn an_editor_argument_with_an_unknown_value_waits_for_confirmation() {
+    let mut rig = Rig::new();
+    for ordinary in [
+        "vim notes.txt",
+        "vim --log session.log notes.txt",
+        "vim -S session.vim",
+    ] {
+        let (plain, outputs) = rig.call(ordinary);
+        assert_eq!(reply(&outputs, plain), Some(Reply::allow()), "{ordinary}");
+        assert_eq!(held(&outputs), None, "{ordinary}");
+    }
+
+    for line in [
+        r#"vim "$NOTE""#,
+        "vim --log $SESSION_LOG notes.txt",
+        "vim -S $SESSION_FILE notes.txt",
+    ] {
+        let (pending, outputs) = rig.call(line);
+        let fields = outputs.iter().find_map(|output| match output {
+            Output::Desktop(ToDesktop::Held(fields)) => Some(fields),
+            _ => None,
+        });
+        let fields = fields.expect("the desktop received a request for confirmation");
+        assert_eq!(fields.command, line);
+        assert_eq!(fields.revision, 1);
+        assert!(
+            fields
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "opaque")
+        );
+        assert_eq!(reply(&outputs, pending), None);
+        let answer = rig.desktop(FromDesktop::Answer {
+            id: Num(fields.id),
+            revision: Num(fields.revision),
+            decision: Choice::Deny,
+        });
+        assert_eq!(reply(&answer, pending), denied(Reason::DeniedByUser));
+    }
+}
+
+#[test]
 fn a_pending_allow_revoked_by_policy_requires_its_own_denial_receipt() {
     let mut rig = Rig::new();
     let (conn, work) = rig.request(check(&key(1), CLEAN));
