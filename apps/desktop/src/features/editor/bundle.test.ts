@@ -8,11 +8,13 @@
 // of its own that the editor chunk loads with `import()` on first use. The
 // merge view that Compare shows loads with `import()` on the first Compare.
 
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { type Rolldown, build } from "vite";
 import { expect, test } from "vitest";
+import { compareGrants, shippedCommands } from "../../../scripts/bundle-grants.ts";
 
 type Chunk = Rolldown.OutputChunk;
 
@@ -91,7 +93,8 @@ test("a cold open can exceed the budget even when both assets fit individually",
   expect(uncachedBytes(closure, new Set([shared]))).toBe(uncachedBytes(new Set([facade]), empty));
 });
 
-test("the editor chunk and each language chunk load only on first use", async () => {
+// Both the editor budget and the capability inventory use the same production build.
+async function buildChunks(): Promise<Chunk[]> {
   const result = await build({
     root: desktop,
     configFile: join(desktop, "vite.config.ts"),
@@ -99,9 +102,45 @@ test("the editor chunk and each language chunk load only on first use", async ()
     build: { write: false },
   });
   const outputs = Array.isArray(result) ? result : [result];
-  const chunks = outputs
+  return outputs
     .flatMap((output) => ("output" in output ? output.output : []))
     .filter((item): item is Chunk => item.type === "chunk");
+}
+
+let bundle: Promise<Chunk[]> | undefined;
+function productionChunks() {
+  return (bundle ??= buildChunks());
+}
+
+test("the main capability covers shipped command consumers and records known gaps", async () => {
+  const chunks = await productionChunks();
+  const maps = chunks.flatMap((chunk) => (chunk.map ? [chunk.map] : []));
+  const bindings = readFileSync(join(desktop, "src/ipc/bindings.ts"), "utf8");
+  const capability: unknown = JSON.parse(
+    readFileSync(join(desktop, "src-tauri/capabilities/main.json"), "utf8"),
+  );
+  if (!capability || typeof capability !== "object" || !("permissions" in capability))
+    throw new Error("Missing main capability permissions");
+  const commands = shippedCommands(bindings, maps);
+  expect(compareGrants(commands, capability.permissions)).toEqual({
+    withoutGrant: [],
+    // #226: native project-file contracts still exercise these seven commands.
+    // Runtime rename is registered, but has no shipped adapter call site yet.
+    withoutBundledConsumer: [
+      "fs_copy",
+      "fs_create",
+      "fs_read",
+      "fs_read_range",
+      "fs_rename",
+      "fs_stat",
+      "fs_write",
+      "runtime_rename",
+    ],
+  });
+}, 600_000);
+
+test("the editor chunk and each language chunk load only on first use", async () => {
+  const chunks = await productionChunks();
   const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const owner = (module: RegExp): Chunk => {
     const found = chunks.filter((chunk) => chunk.moduleIds.some((id) => module.test(id)));
