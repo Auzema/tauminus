@@ -23,8 +23,8 @@
 //! # Invariants
 //!
 //! 1. A guarded launch is admitted only when the broker of the host is
-//!    [`Availability::Live`] on the current policy and the launch plan carries
-//!    a pre-tool hook whose failures block shell calls. Anything else refuses
+//!    [`Availability::Live`] on the current policy and the launch plan routes
+//!    shell tools through the broker's fail-closed check. Anything else refuses
 //!    with the broker's own reason or the CLI's limitation.
 //! 2. The broker is started by a launch the user asked for and by nothing else.
 //!    A refused launch that nothing else holds the broker for stops it again,
@@ -129,7 +129,7 @@ impl Ledger {
 pub struct LaunchGuard {
     broker: Arc<GuardBroker>,
     links: Arc<dyn LinkIncarnations>,
-    hook_in_plan: bool,
+    admits: fn(AgentCli) -> bool,
     ledger: Mutex<Ledger>,
 }
 
@@ -175,18 +175,18 @@ impl Drop for Admission {
 }
 
 impl LaunchGuard {
-    /// `hook_in_plan` describes the launch plan for other CLIs. Claude Code
+    /// `admits` reports which CLIs have a guarded launch plan. Claude Code
     /// stays unavailable even with a pre-tool hook (ADR 0045).
     #[must_use]
     pub fn new(
         broker: Arc<GuardBroker>,
         links: Arc<dyn LinkIncarnations>,
-        hook_in_plan: bool,
+        admits: fn(AgentCli) -> bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             broker,
             links,
-            hook_in_plan,
+            admits,
             ledger: Mutex::default(),
         })
     }
@@ -248,7 +248,7 @@ impl LaunchGuard {
             Availability::Live(_) if cli == AgentCli::ClaudeCode => {
                 Err(CLAUDE_GUARD_UNAVAILABLE.to_owned())
             }
-            Availability::Live(info) if self.hook_in_plan => {
+            Availability::Live(info) if (self.admits)(cli) => {
                 admission.info = info;
                 Ok(admission)
             }
@@ -335,7 +335,7 @@ impl LaunchGuard {
         host: &HostId,
         project: Option<&tauminus_domain::ProjectId>,
         cli: AgentCli,
-        start: impl FnOnce() -> F,
+        start: impl FnOnce(&LiveInfo) -> F,
     ) -> Result<AgentStarted, AgentRuntimeError>
     where
         F: Future<Output = Result<AgentStarted, AgentRuntimeError>>,
@@ -344,12 +344,18 @@ impl LaunchGuard {
             .admit(host, cli)
             .await
             .map_err(AgentRuntimeError::Unavailable)?;
-        let started = start().await?;
+        let started = start(admission.info()).await?;
         let _ = self
             .launched_scoped(
                 admission,
                 started.key.clone(),
-                started.agent.as_str(),
+                (
+                    started.agent.as_str(),
+                    started
+                        .session
+                        .as_ref()
+                        .map(tauminus_domain::agent_launch::LaunchToken::as_str),
+                ),
                 cli.name(),
                 project,
             )
@@ -371,7 +377,7 @@ impl LaunchGuard {
         agent: &str,
         name: &str,
     ) -> Result<(), RegisterError> {
-        self.launched_scoped(admission, session, agent, name, None)
+        self.launched_scoped(admission, session, (agent, None), name, None)
             .await
     }
 
@@ -379,7 +385,7 @@ impl LaunchGuard {
         &self,
         mut admission: Admission,
         session: SessionKey,
-        agent: &str,
+        (agent, token): (&str, Option<&str>),
         name: &str,
         project: Option<&tauminus_domain::ProjectId>,
     ) -> Result<(), RegisterError> {
@@ -410,7 +416,7 @@ impl LaunchGuard {
         admission.open = false;
         let registered_run = self
             .broker
-            .register_scoped(&admission.host, agent, None, name, Some(scope))
+            .register_scoped(&admission.host, agent, token, name, Some(scope))
             .await?;
         if registered_run == admission.info.run
             && let Some(tracked) = self.ledger().sessions.get_mut(&session)

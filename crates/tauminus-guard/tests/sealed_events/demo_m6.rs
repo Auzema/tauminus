@@ -231,9 +231,10 @@ async fn demo(binary: &Path) {
     let host = HostId::parse(PROD).unwrap();
     broker.start(&host, 1);
     let live = wait_live(&broker, &host).await;
-    let launch = LaunchGuard::new(broker.clone(), fixture.clone(), true);
+    let launch = LaunchGuard::new(broker.clone(), fixture.clone(), |_| true);
     let started = AgentStarted {
         mode: None,
+        session: None,
         key: SessionKey::new(
             HostRef::Saved(host.clone()),
             RuntimeInstance::tmux(123, 234),
@@ -249,8 +250,8 @@ async fn demo(binary: &Path) {
         .start_guarded(
             &host,
             Some(&ProjectId::parse(PROJECT).unwrap()),
-            "demo-agent",
-            async { Ok(started) },
+            tauminus_domain::agent_launch::AgentCli::Codex,
+            |_| async { Ok(started) },
         )
         .await
         .unwrap();

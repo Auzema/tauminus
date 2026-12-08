@@ -7,7 +7,10 @@
 use serde_json::{Value, json};
 
 use super::{AgentCli, FoundAgent, LaunchError, LaunchPlan, LaunchRequest, OsFamily, build_plan};
-use tauminus_domain::{HostPath, agent_launch::is_plain_path};
+use tauminus_domain::{
+    HostPath,
+    agent_launch::{AgentMode, is_plain_path},
+};
 
 pub(super) struct GuardCheck<'a> {
     helper: &'a str,
@@ -56,6 +59,9 @@ pub fn plan_guarded_claude(
 ) -> Result<LaunchPlan, LaunchError> {
     if request.cli != AgentCli::ClaudeCode || request.family != OsFamily::Posix {
         return Err(LaunchError::NotPosixClaude);
+    }
+    if request.mode != AgentMode::Supervised {
+        return Err(LaunchError::NoRevocableMode);
     }
     if found
         .version

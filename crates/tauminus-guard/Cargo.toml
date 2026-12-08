@@ -23,7 +23,7 @@ tauminus-domain.workspace = true
 # Peer credentials, flock and umask through safe wrappers, so the crate keeps
 # `unsafe_code` denied. 0.31 is already in the tree through russh-cryptovec.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["fs", "socket", "user"] }
+nix = { version = "0.31.3", default-features = false, features = ["fs", "signal", "socket", "user"] }
 
 [dev-dependencies]
 # The launcher supplies the real argv and environment for the hook integration test.

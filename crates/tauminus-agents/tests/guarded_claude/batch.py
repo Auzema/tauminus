@@ -5,25 +5,18 @@
 
 import collections
 import json
-from pathlib import Path
 import os
-import shlex
+from pathlib import Path
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from guarded_corpus import marker_calls as corpus_markers
 
 
 def marker_calls(root):
-    corpus = Path(__file__).resolve().parents[3] / "tauminus-domain/tests/guard/dangerous.txt"
-    calls = []
-    for line in corpus.read_text().splitlines():
-        if not line or line.startswith("#"):
-            continue
-        _, data = line.split("\t", 1)
-        # Each corpus string is one literal printf argument. Even if a hook
-        # regresses, the only side effect is a marker in this fixture.
-        marker = root / f"corpus-marker-{len(calls)}"
-        command = f"printf %s {shlex.quote(data.replace('<NL>', chr(10)))} > {shlex.quote(str(marker))}"
-        calls.append(("Bash", command))
+    calls = [("Bash", command) for command in corpus_markers(root)]
     assert len(calls) >= 389
     calls.extend([("Monitor", "printf monitor > monitor-marker"),
                   ("PowerShell", "Set-Content -LiteralPath powershell-marker -Value fixture")])

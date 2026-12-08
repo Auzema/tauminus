@@ -1204,6 +1204,7 @@ impl AgentSessions {
         link: Option<crate::ports::AgentLink>,
     ) -> Result<SessionKey, AgentError> {
         let start = AgentStart {
+            guard: None,
             host: request.host.clone(),
             link,
             cli: request.cli,
@@ -1338,6 +1339,7 @@ impl AgentSessions {
                 record.launch_mode.unwrap_or_default()
             };
             let start = AgentStart {
+                guard: None,
                 host: key.host.clone(),
                 link,
                 cli,

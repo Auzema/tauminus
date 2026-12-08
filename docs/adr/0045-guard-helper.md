@@ -1,6 +1,6 @@
 # ADR 0045: The guard helper reaches the desktop through a broker per host
 
-- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037)
+- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168)
 - Date: 2026-12-02
 
 ## Context
@@ -52,6 +52,12 @@ and [Codex hooks and the trust flag](0037-agent-status-from-events.md#codex-hook
 
 A third mode, `tauminus-guard version`, prints one line: the helper version and
 the wire protocol number. It reads no file and opens no socket.
+
+Amended 2026-12-08 (`#168` / `M6-07`): a sixth mode,
+`tauminus-guard codex --socket <path> --spool <path> --codex <exe> -- [args...]`,
+runs Codex `0.172.0` behind an in-process app-server JSON-RPC proxy so command
+approvals pass through the broker before Codex offers them in its TUI (see
+"Codex on a guarded host" below).
 
 Amended 2026-12-04 (`M5-04`): two more modes serve the hook journal of
 [ADR 0037](0037-agent-status-from-events.md#amendment-the-status-hook-and-the-journal-stream).
@@ -897,14 +903,56 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
 - Plan 3.6 puts one socket at a fixed path. This ADR names the socket per
   device and saved host and passes it with `--socket`, so two devices on one
   account each keep their own broker.
-- Codex. The amended ADR 0037 says Codex on a guarded
+- Codex on a guarded host. The amended ADR 0037 says Codex on a guarded
   host runs no hook and "Its guard stays the approval policy of ADR 0038".
-  The approval policy alone asks the user in the terminal and never runs
-  `Policy`, so 27-R4 fails. This ADR supersedes that sentence: Codex is
-  unavailable on guarded hosts until a route reaches this check. `M6-07` owns
-  finding the route, starting with the approval requests of the Codex app
-  server, which ADR 0038 lists as a caller. `M6-07` also says "command hook",
-  which the amended ADR 0037 rules out on a guarded host.
+  Because `--dangerously-bypass-hook-trust` also runs user and project hooks,
+  guarded launches still never pass it. Instead, `tauminus-guard codex` (wired
+  in `#168` / `M6-07`) runs Codex `0.172.0` (`codex app-server --stdio` paired
+  with `codex --remote unix://<private-dir>/app.sock`) behind a safe-Rust
+  RFC 6455 Unix-socket proxy that holds every command approval through the
+  broker before forwarding it to the TUI:
+  - Pinning & config lockdown: only verified Codex `0.172.0` on POSIX
+    supervised mode is admitted (`plan_guarded_codex`). Launches fail closed
+    unless `config/read` confirms `approval_policy = "on-request"`,
+    `approvals_reviewer = "user"`, `sandbox_mode = "read-only"`,
+    `web_search = "disabled"`, `notify = []`, `allow_login_shell = false`,
+    `view_image`, `image_generation`, `in_app_browser`, `goals`, and all MCP
+    servers via `config/read`, no managed requirement or unsafe managed layer
+    in `configRequirements/read`/`config/read`, and no `.rules` file (or
+    symlink) under `CODEX_HOME/rules`, `/etc/codex/rules`, or any ancestor
+    `.codex/rules`.
+  - Per-turn proxy & revision recheck: only allow-listed JSON-RPC methods and
+    server notifications cross the proxy; `thread/*` and `turn/start` strip
+    override fields (`sandbox`/`sandboxPolicy`, `permissions`, `config`, etc.)
+    and force `approvalPolicy = "untrusted"`, `approvalsReviewer = "user"`, and
+    a read-only sandbox; approval requests strip `grantRoot` and amendment
+    proposals and narrow `availableDecisions` to single-use decisions. After
+    TUI acceptance, `Phase::Rechecking` sends a `Request::Probe` pinned to the
+    broker's `expected_revision`, declining and spooling (`policy-changed` or
+    broker loss) if policy changed during the TUI prompt.
+  - Read-command interception verified on `0.172.0`: under Codex `0.172.0`,
+    `approval_policy = "untrusted"` (`unless-trusted`) requires approval before
+    running any command unless an explicit `.rules` exec-policy allows it (and
+    all `.rules` / managed overlays fail closed). Empirically against official
+    `codex-cli 0.172.0`, `on-request` ran `cat note.txt`, `cat /etc/hostname`,
+    `ls`, `pwd`, `echo hi`, and `git status` with 0/6 approval prompts, while
+    `untrusted` prompted on all 31 tested read commands (including `cat`, `ls`,
+    `head`, `tail`, `grep`, `rg`, `find`, `wc`, `git status`, `pwd`, and
+    `echo`) and executed 0 when declined. With `view_image` and all auxiliary
+    tools disabled, only `exec_command`, `write_stdin`, `request_user_input`,
+    and TUI-approved patches remain reachable.
+  - Offline vendor verification (`M6-07` acceptance): set
+    `TAUMINUS_CODEX_CLI` to the official Codex `0.172.0` executable and run
+    (requires Python 3 and a local PTY; connects only to a loopback fixture
+    model server with 0 token usage; verifies 434 corpus markers, `sh -c true`,
+    and harmless read commands `cat note.txt`, `ls -la`, `git status` are all
+    held by the broker and never execute when denied):
+
+  ```sh
+  TAUMINUS_CODEX_CLI=/path/to/codex-0.172.0 \
+    cargo test --locked -p tauminus-agents --test guarded_codex_cli -- --ignored --nocapture
+  ```
+
   On unguarded hosts, Tauminus passes `--ask-for-approval untrusted` at
   supervised startup. Codex removed this policy in its 0.149.0 release.
   The official Windows 0.174.0 executable exits with code 2 on that argument,
@@ -914,7 +962,7 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   arguments followed by `--help`. If the parser rejects `untrusted`, add that
   exact version to `CODEX_WITHOUT_UNTRUSTED` and its launch recheck test.
   For releases that reject `untrusted`, choosing and verifying a replacement
-  supervised policy remain open in #168.
+  supervised policy remain open in #606.
   [Upstream policy removal](https://github.com/openai/codex/pull/39630)
 
   On the official Linux x86-64 musl Codex 0.174.0 release, two offline

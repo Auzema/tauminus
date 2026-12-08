@@ -225,14 +225,40 @@ fn reserved_approval_flags_stay_refused_in_full_access_mode() {
 
 #[test]
 fn guarded_support_requires_a_reviewed_golden_launch_for_that_cli() {
-    // No production CLI currently has a verified guarded invocation (ADR 0045).
-    // Adding one requires its argv fixture and an end-to-end guard check.
-    // Each entry must supply both the actual guarded plan and its expected argv.
-    let guarded_golden: &[(AgentCli, LaunchPlan, &[&str])] = &[];
+    let codex = plan_guarded_codex(
+        &FoundAgent {
+            executable: "/bin/codex".into(),
+            version: Some("0.172.0".into()),
+        },
+        &request(AgentCli::Codex, &["resume", "thread", "--model", "opus"]),
+        "/bin/guard",
+        "/guard/broker.sock",
+        "/guard/spool.jsonl",
+    )
+    .unwrap();
+    let guarded_golden: &[(AgentCli, LaunchPlan, &[&str])] = &[(
+        AgentCli::Codex,
+        codex,
+        &[
+            "/bin/guard",
+            "codex",
+            "--socket",
+            "/guard/broker.sock",
+            "--spool",
+            "/guard/spool.jsonl",
+            "--codex",
+            "/bin/codex",
+            "--",
+            "resume",
+            "thread",
+            "--model",
+            "opus",
+        ],
+    )];
     for cli in AgentCli::ALL {
         let fixture = guarded_golden.iter().find(|(agent, _, _)| *agent == cli);
         assert_eq!(
-            crate::capability::guarded_launch(cli) == Support::Available,
+            crate::capability::guarded_launch(cli, Some(OsFamily::Posix)) == Support::Available,
             fixture.is_some(),
             "{cli}: update the guarded argv fixtures when launch support changes"
         );
@@ -521,7 +547,7 @@ fn the_matrix_marks_what_each_agent_lacks_with_a_reason() {
 #[test]
 fn the_matrix_follows_the_host_os_for_claude_code_hooks() {
     assert_eq!(
-        crate::capability::guarded_launch(AgentCli::ClaudeCode),
+        crate::capability::guarded_launch(AgentCli::ClaudeCode, Some(OsFamily::Posix)),
         Support::Unavailable(tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE)
     );
     let posix = capabilities(AgentCli::ClaudeCode, Some(OsFamily::Posix));

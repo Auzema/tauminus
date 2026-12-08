@@ -119,13 +119,13 @@ pub(crate) struct AgentCapabilitiesView {
     pub(crate) pre_tool_hook: SupportView,
 }
 
-impl From<Capabilities> for AgentCapabilitiesView {
-    fn from(caps: Capabilities) -> Self {
+impl AgentCapabilitiesView {
+    fn from_capabilities(caps: Capabilities, family: Option<tauminus_domain::OsFamily>) -> Self {
         Self {
             id: caps.cli.id().to_owned(),
             name: caps.cli.name().to_owned(),
             launch: caps.launch.into(),
-            guarded_launch: tauminus_agents::capability::guarded_launch(caps.cli).into(),
+            guarded_launch: tauminus_agents::capability::guarded_launch(caps.cli, family).into(),
             status: caps.status.into(),
             status_note: caps.status_note.map(str::to_owned),
             structured: caps.structured.into(),
@@ -158,9 +158,10 @@ impl From<HostFamilyView> for OsFamily {
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn agent_capabilities(family: Option<HostFamilyView>) -> Vec<AgentCapabilitiesView> {
-    matrix(family.map(Into::into))
+    let family = family.map(Into::into);
+    matrix(family)
         .into_iter()
-        .map(Into::into)
+        .map(|caps| AgentCapabilitiesView::from_capabilities(caps, family))
         .collect()
 }
 
@@ -1234,8 +1235,13 @@ impl AgentRuntime for GuardedHostGate {
                 Ok(true) => match &self.launch {
                     Some(launch) => {
                         launch
-                            .start_guarded(id, start.project.as_ref(), start.cli, || {
-                                self.inner.start(start)
+                            .start_guarded(id, start.project.as_ref(), start.cli, |info| {
+                                let mut guarded = start.clone();
+                                guarded.guard = Some(tauminus_app::ports::GuardSession {
+                                    socket: info.socket.clone(),
+                                    spool: info.spool.clone(),
+                                });
+                                async move { self.inner.start(&guarded).await }
                             })
                             .await
                     }

@@ -34,26 +34,6 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
   const preflight = new FakeInventory();
   const settings = fakeSettings();
   const agents = new FakeAgents();
-  agents.capabilityRows = ["codex", "opencode"].map((id) => ({
-    id,
-    name: id,
-    launch: { state: "available" },
-    guardedLaunch: { state: "unavailable", reason: id + " has no verified guard integration." },
-    status: "process",
-    statusNote: null,
-    structured: { state: "available" },
-    resume: { state: "available" },
-    preToolHook:
-      id === "codex"
-        ? { state: "available" }
-        : { state: "unavailable", reason: "No verified tool-call hook." },
-  }));
-  agents.capabilityRows.push({
-    ...agents.capabilityRows[0]!,
-    id: "claude-code",
-    name: "Claude Code",
-    guardedLaunch: { state: "unavailable", reason: "Claude cannot enforce the guard hook." },
-  });
   await hosts.saveHost({ label: "web", address: "web.lan", tags });
   const shell = new Workbench({
     settings,
@@ -75,15 +55,14 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
   if (custom) await settings.override(hostId, "agents.customExecutable", custom);
   // The host's agents are found, so only the guard can make them unavailable.
   const inventory = await preflight.run(hostId);
-  const claude = inventory.probes.find((p) => p.group === "claude")!;
-  claude.status = "found";
-  claude.data = [
-    {
-      ...inventory.probes.find((p) => p.group === "codex")!.data[0]!,
-      name: "claude",
-      path: "/usr/bin/claude",
-    },
-  ];
+  const codexProbe = inventory.probes.find((p) => p.group === "codex")!;
+  const installedAgent = codexProbe.data[0]!;
+  codexProbe.data = [{ ...installedAgent, version: "0.172.0" }];
+  for (const name of ["claude", "gemini"]) {
+    const probe = inventory.probes.find((p) => p.group === name)!;
+    probe.status = "found";
+    probe.data = [{ ...installedAgent, name, path: "/usr/bin/" + name }];
+  }
   vi.spyOn(preflight, "get").mockResolvedValue(inventory);
   await prepare(guard, hostId);
   vi.spyOn(shell.tabs, "launchPlace").mockReturnValue({
@@ -156,6 +135,7 @@ it("offers Install helper beside agents the missing helper makes unavailable, an
   await expect
     .element(codex(view))
     .toHaveAttribute("data-reason", expect.stringContaining("not installed"));
+  await expect.element(codex(view)).toHaveAttribute("aria-disabled", "true");
   expect(view.getByRole("menuitem", { name: "Update helper" }).elements()).toHaveLength(0);
   await view.getByRole("menuitem", { name: "Install helper" }).click();
   expect(shell.getState().guardHelper).toBe(hostId);
@@ -170,14 +150,16 @@ it("offers Update helper for an older helper", async () => {
   await expect
     .element(codex(view))
     .toHaveAttribute("data-reason", expect.stringContaining("0.4.0"));
+  await expect.element(codex(view)).toHaveAttribute("aria-disabled", "true");
   expect(view.getByRole("menuitem", { name: "Install helper" }).elements()).toHaveLength(0);
   await view.getByRole("menuitem", { name: "Update helper" }).click();
   expect(shell.getState().guardHelper).toBe(hostId);
 });
 
-it("gives agents the reason only on a Windows host and a noexec home", async () => {
+it("disables Codex with the host reason on Windows and with a noexec home", async () => {
   const windows = await launcherOn((guard, id) => guard.setHost(id, { windows: true }));
   await expect.element(codex(windows.view)).toHaveAttribute("data-reason", WINDOWS_REASON);
+  await expect.element(codex(windows.view)).toHaveAttribute("aria-disabled", "true");
   expect(windows.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
   await windows.view.unmount();
   // A noexec home is found by an install; the status names it after that.
@@ -186,40 +168,47 @@ it("gives agents the reason only on a Windows host and a noexec home", async () 
     await install(guard, id);
   });
   await expect.element(codex(noExec.view)).toHaveAttribute("data-reason", NOEXEC_REASON);
+  await expect.element(codex(noExec.view)).toHaveAttribute("aria-disabled", "true");
   expect(noExec.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
 });
 
-it("explains each guarded refusal after helper installation and permits ordinary launches", async () => {
-  const installed = await launcherOn(install);
-  await expect
-    .element(claude(installed.view))
-    .toHaveAttribute("data-reason", "Claude cannot enforce the guard hook.");
-  await expect.element(claude(installed.view)).toHaveAttribute("aria-disabled", "true");
-  await expect.element(codex(installed.view)).toBeInTheDocument();
-  await expect
-    .element(codex(installed.view))
-    .toHaveAttribute("data-reason", "codex has no verified guard integration.");
-  await expect
-    .element(installed.view.getByRole("menuitem", { name: "OpenCode", exact: true }))
-    .toHaveAttribute("data-reason", "opencode has no verified guard integration.");
-  expect(installed.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
-  await installed.view.unmount();
-  const plain = await launcherOn(() => {}, []);
+it.each([
+  ["Claude Code", /^Claude Code is unavailable on guarded hosts\./],
+  ["OpenCode", /^OpenCode has no verified tool-call guard integration\./],
+  ["Gemini CLI", /^Gemini CLI has no verified tool-call guard integration\./],
+] as const)(
+  "explains why %s is disabled on a guarded host with the helper installed",
+  async (name, reason) => {
+    const { view } = await launcherOn(install);
+    const item = view.getByRole("menuitem", { name, exact: true });
+    await expect.element(item).toHaveAttribute("data-reason", expect.stringMatching(reason));
+    await expect.element(item).toHaveAttribute("aria-disabled", "true");
+  },
+);
+
+it.each([
+  { name: "Codex", cli: "codex", host: "guarded with the helper installed", guarded: true },
+  { name: "Claude Code", cli: "claude-code", host: "unguarded", guarded: false },
+  { name: "Codex", cli: "codex", host: "unguarded", guarded: false },
+  { name: "OpenCode", cli: "opencode", host: "unguarded", guarded: false },
+  { name: "Gemini CLI", cli: "gemini-cli", host: "unguarded", guarded: false },
+])("launches $name on a host that is $host", async ({ name, cli, guarded }) => {
+  const { shell, hostId, view } = guarded
+    ? await launcherOn(install)
+    : await launcherOn(() => {}, []);
   const firstStart = fakeAgents.starts.length;
-  await render(<Root shell={plain.shell} />);
-  await expect.element(claude(plain.view)).not.toHaveAttribute("data-reason");
-  await expect.element(codex(plain.view)).toBeInTheDocument();
-  await expect.element(codex(plain.view)).not.toHaveAttribute("data-reason");
-  expect(plain.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
-  await plain.view.getByRole("menuitem", { name: "OpenCode", exact: true }).click();
+  await render(<Root shell={shell} />);
+  const item = view.getByRole("menuitem", { name, exact: true });
+  await expect.element(item).not.toHaveAttribute("data-reason");
+  await expect.element(item).not.toHaveAttribute("aria-disabled", "true");
+  expect(view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
+  await item.click();
   await vi.waitFor(() => {
     expect(fakeAgents.starts.slice(firstStart)).toEqual([
-      expect.objectContaining({ cli: "opencode", hostId: plain.hostId, args: [] }),
+      expect.objectContaining({ cli, hostId, args: [] }),
     ]);
-    const active = plain.shell.workspace.activeTab;
-    expect(active && plain.shell.workspace.terminal(active.focused)?.getStatus().kind).toBe(
-      "running",
-    );
+    const active = shell.workspace.activeTab;
+    expect(active && shell.workspace.terminal(active.focused)?.getStatus().kind).toBe("running");
   });
 });
 
@@ -236,9 +225,7 @@ it("keeps agents unavailable after a failed capability read and retries on reope
     await expect.element(codex(first.view)).toHaveAttribute("aria-disabled", "true");
     await first.view.unmount();
     const reopened = await first.open();
-    await expect
-      .element(codex(reopened))
-      .toHaveAttribute("data-reason", "codex has no verified guard integration.");
+    await expect.element(codex(reopened)).not.toHaveAttribute("data-reason");
   } finally {
     read.mockRestore();
   }
@@ -257,6 +244,22 @@ it.each([
     ).toHaveLength(0);
   },
 );
+
+it("disables Codex on a guarded host when an unverified version is installed", async () => {
+  const { shell, hostId, view, open } = await launcherOn(install);
+  await view.unmount();
+  const inventory = await shell.preflight!.get(hostId);
+  const codexProbe = inventory.probes.find((p) => p.group === "codex")!;
+  codexProbe.data = [{ ...codexProbe.data[0]!, version: "0.174.0" }];
+  const reopened = await open();
+  await expect
+    .element(codex(reopened))
+    .toHaveAttribute(
+      "data-reason",
+      "Guarded Codex requires the verified Codex CLI version 0.172.0.",
+    );
+  await expect.element(codex(reopened)).toHaveAttribute("aria-disabled", "true");
+});
 
 it("offers the configured custom command on an ordinary host", async () => {
   const { view } = await launcherOn(() => {}, [], "/tools/test agent");

@@ -239,6 +239,7 @@ impl Pair {
         self.next_conn += 1;
         let now = self.helper_now();
         let request = Request::Check {
+            expected_revision: None,
             request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
             protocol: Num(PROTOCOL),
             agent: Key::new(AGENT).unwrap(),

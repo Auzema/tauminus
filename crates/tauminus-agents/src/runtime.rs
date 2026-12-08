@@ -90,6 +90,7 @@ struct AttemptKey {
     folder: Option<String>,
     executable: Option<String>,
     resume: Option<AgentRef>,
+    guard: Option<tauminus_app::ports::GuardSession>,
 }
 
 impl AttemptKey {
@@ -103,6 +104,7 @@ impl AttemptKey {
             folder: start.folder.clone(),
             executable: start.executable.clone(),
             resume: start.resume.clone(),
+            guard: start.guard.clone(),
         }
     }
 }
@@ -450,6 +452,7 @@ impl TmuxAgentRuntime {
                     return Ok(Some(AgentStarted {
                         mode: attempt.applied_mode,
                         key: created.key,
+                        session: Some(attempt.tokens.session),
                         agent: attempt.tokens.agent,
                         conversation: attempt.tokens.conversation.reference(),
                         pane: created.pane,
@@ -526,6 +529,7 @@ impl TmuxAgentRuntime {
                         started: AgentStarted {
                             mode: attempt.applied_mode,
                             key: created.key,
+                            session: Some(attempt.tokens.session),
                             agent: attempt.tokens.agent,
                             conversation: attempt.tokens.conversation.reference(),
                             pane: created.pane,
@@ -666,17 +670,39 @@ impl TmuxAgentRuntime {
             session: Some(session.clone()),
             // A hook is planned where the host's helper is known, and only
             // there: status comes from the other sources elsewhere.
-            hook: self.status_hook(&start.host, &agent).await?,
+            hook: if start.guard.is_none() {
+                self.status_hook(&start.host, &agent).await?
+            } else {
+                None
+            },
             // tmux runs on POSIX hosts only.
             family: OsFamily::Posix,
             executable: start.executable.clone(),
             conversation: conversation.new_id(),
         };
-        let plan = self
-            .launcher
-            .plan(&start.host, &host_name(&start.host), &request)
-            .await
-            .map_err(launch_error)?;
+        let name = host_name(&start.host);
+        let plan = if let Some(guard) = &start.guard {
+            if start.cli != AgentCli::Codex {
+                return Err(AgentRuntimeError::Unavailable(
+                    "This CLI cannot launch with the host guard.".into(),
+                ));
+            }
+            let helper = match &self.journal {
+                Some(journal) => journal.helper.path(&start.host).await,
+                None => None,
+            }
+            .ok_or_else(|| {
+                AgentRuntimeError::Unavailable(
+                    "The verified guard helper is missing on this host.".into(),
+                )
+            })?;
+            self.launcher
+                .plan_guarded(&start.host, &name, &request, &helper, guard)
+                .await
+        } else {
+            self.launcher.plan(&start.host, &name, &request).await
+        }
+        .map_err(launch_error)?;
         let expected = [
             ("TAUMINUS_AGENT", agent.to_string()),
             ("TAUMINUS_SESSION", session.to_string()),
@@ -727,6 +753,7 @@ impl TmuxAgentRuntime {
         Ok(AgentStarted {
             mode: plan.mode,
             key: created.key,
+            session: Some(session),
             agent,
             conversation: conversation.reference(),
             pane: created.pane,
@@ -860,7 +887,7 @@ fn launch_error(error: LaunchError) -> AgentRuntimeError {
             AgentRuntimeError::Unavailable(format!("{cli} is not installed on {host}"))
         }
         LaunchError::Inventory(error) => AgentRuntimeError::Unavailable(error.to_string()),
-        LaunchError::UnsupportedCodexApproval(_) => {
+        LaunchError::UnsupportedCodexApproval(_) | LaunchError::UnsupportedCodexVersion => {
             AgentRuntimeError::Unavailable(error.to_string())
         }
         other => AgentRuntimeError::Failed(other.to_string()),

@@ -1852,6 +1852,7 @@ impl crate::ports::AgentRuntime for Sessions {
         Box::pin(async move {
             Ok(crate::ports::AgentStarted {
                 mode: None,
+                session: None,
                 key: SessionKey::new(
                     start.host.clone(),
                     tauminus_domain::RuntimeInstance::tmux(4242, 1_700_000_000),

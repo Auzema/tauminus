@@ -68,6 +68,7 @@ impl AgentRuntime for FakeRuntime {
             let agent = self.same_agent.lock().unwrap().clone();
             Ok(crate::ports::AgentStarted {
                 mode: Some(start.mode),
+                session: None,
                 key: key_on(&start.host, n),
                 agent: agent.unwrap_or_else(|| token(n)),
                 // As the real runtime: Claude Code's new conversation gets an id.
@@ -408,6 +409,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
             project: Some(project()),
             started: crate::ports::AgentStarted {
                 mode: None,
+                session: None,
                 key: found.clone(),
                 agent: token(50),
                 conversation: None,
@@ -2813,6 +2815,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     reply_younger
         .send(crate::ports::AgentStarted {
             mode: None,
+            session: None,
             key: key_on(&web, 2),
             agent: token(2),
             conversation: None,
@@ -2825,6 +2828,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     reply_older
         .send(crate::ports::AgentStarted {
             mode: None,
+            session: None,
             key: key_on(&web, 1),
             agent: token(1),
             conversation: None,
@@ -3240,6 +3244,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
         Box::pin(async move {
             Ok(crate::ports::AgentStarted {
                 mode: None,
+                session: None,
                 key,
                 agent: token(n),
                 conversation: None,

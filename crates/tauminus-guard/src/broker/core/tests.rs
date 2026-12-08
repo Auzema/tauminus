@@ -47,6 +47,7 @@ fn register(agent: &Key) -> FromDesktop {
 
 fn check(agent: &Key, command: &str) -> Request {
     Request::Check {
+        expected_revision: None,
         request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
         protocol: Num(PROTOCOL),
         agent: agent.clone(),
@@ -538,6 +539,7 @@ fn a_probe_at_the_loss_deadline_gives_no_allow() {
         protocol: Num(PROTOCOL),
         agent: key(1),
         session: None,
+        expected_revision: None,
     });
     assert_eq!(exit(&outputs), Some(Exit::Error("heartbeat-lost")));
     assert_eq!(reply(&outputs, conn), None);
@@ -804,6 +806,7 @@ fn a_probe_answers_for_a_registered_agent() {
         protocol: Num(PROTOCOL),
         agent,
         session: None,
+        expected_revision: None,
     };
     let (conn, outputs) = rig.request(probe(key(1)));
     assert_eq!(reply(&outputs, conn), Some(Reply::allow()));
@@ -814,6 +817,41 @@ fn a_probe_answers_for_a_registered_agent() {
     );
     let (conn, outputs) = rig.request(probe(key(2)));
     assert_eq!(reply(&outputs, conn), denied(Reason::UnknownAgent));
+}
+
+#[test]
+fn a_probe_with_expected_revision_checks_policy_without_desktop_events() {
+    let mut core = Core::new(Instant::now(), hello());
+    let now = Instant::now() + Duration::from_secs(1);
+    core.desktop(
+        now,
+        FromDesktop::Hello {
+            protocol: Num(PROTOCOL),
+        },
+    );
+    core.desktop(now, register(&key(1)));
+    core.take();
+    let probe = |expected: u64| Request::Probe {
+        protocol: Num(PROTOCOL),
+        agent: key(1),
+        session: None,
+        expected_revision: Some(Num(expected)),
+    };
+    core.request(now, now, 1, probe(1));
+    assert_eq!(reply(&core.take(), 1), denied(Reason::PolicyUnavailable));
+    core.desktop(now, policy(2));
+    core.take();
+    core.request(now, now, 2, probe(2));
+    let outputs = core.take();
+    assert_eq!(
+        reply(&outputs, 2),
+        Some(Reply::allow().at_revision(Some(Num(2))))
+    );
+    assert!(outputs.iter().all(|o| !matches!(o, Output::Desktop(_))));
+    core.request(now, now, 3, probe(1));
+    let outputs = core.take();
+    assert_eq!(reply(&outputs, 3), denied(Reason::PolicyChanged));
+    assert!(outputs.iter().all(|o| !matches!(o, Output::Desktop(_))));
 }
 
 #[test]

@@ -475,12 +475,18 @@ pub(crate) enum Request {
         session: Option<Key>,
         cwd: Text<MAX_CWD>,
         command: Text<MAX_COMMAND>,
+        /// Absent for legacy hooks, zero to request the revision used, and
+        /// nonzero to require an exact revision for this check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<Num>,
     },
     Probe {
         protocol: Num,
         agent: Key,
         #[serde(deserialize_with = "nullable")]
         session: Option<Key>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<Num>,
     },
 }
 
@@ -501,6 +507,8 @@ pub(crate) struct ReceiptReady {
     pub(crate) stage: ReceiptStage,
     pub(crate) request: Key,
     pub(crate) ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<Num>,
 }
 
 /// The hook's explicit response to its synced receipt candidate.
@@ -521,6 +529,8 @@ pub(crate) enum Reply {
         broker_spooling: bool,
         decision: Choice,
         reason: Text<MAX_REASON>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<Num>,
     },
 }
 
@@ -529,14 +539,24 @@ impl Reply {
         Self::Verdict {
             broker_spooling: false,
             decision: Choice::Allow,
+            revision: None,
             reason: Text(String::new()),
         }
+    }
+
+    pub(crate) fn at_revision(mut self, revision: Option<Num>) -> Self {
+        let Self::Verdict {
+            revision: field, ..
+        } = &mut self;
+        *field = revision;
+        self
     }
 
     pub(crate) fn spooled_deny(reason: crate::reason::Reason) -> Self {
         Self::Verdict {
             broker_spooling: true,
             decision: Choice::Deny,
+            revision: None,
             reason: Text(reason.id().to_owned()),
         }
     }
@@ -545,6 +565,7 @@ impl Reply {
         Self::Verdict {
             broker_spooling: false,
             decision: Choice::Deny,
+            revision: None,
             reason: Text(reason.id().to_owned()),
         }
     }

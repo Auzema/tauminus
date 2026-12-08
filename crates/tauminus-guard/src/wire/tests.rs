@@ -276,6 +276,7 @@ fn the_writer_escapes_only_control_characters() {
         text.push(char::from_u32(code).unwrap());
     }
     let reply = Request::Check {
+        expected_revision: None,
         request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
         protocol: Num(1),
         agent: Key::new(AGENT).unwrap(),
@@ -319,6 +320,7 @@ fn property_requests_round_trip() {
             .map(|_| alphabet[rng.below(alphabet.len())])
             .collect();
         let request = Request::Check {
+            expected_revision: None,
             request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
             protocol: Num(rng.next() & MAX_NUMBER),
             agent: Key::new(&format!("{:016x}{:016x}", rng.next(), rng.next())).unwrap(),

@@ -39,6 +39,30 @@ const STEM: &str = "0011223344556677-8899aabbccddeeff";
 const FLAGGED: &str = "rm -rf /srv/app";
 const CLEAN: &str = "git status";
 
+#[path = "guard/codex.rs"]
+mod codex;
+#[path = "guard/codex_fixture.rs"]
+mod codex_fixture;
+
+#[test]
+fn codex_mode_fails_closed_without_agent_identity() {
+    let result = Command::new(HELPER)
+        .args([
+            "codex",
+            "--socket",
+            "/missing.sock",
+            "--spool",
+            "/missing.jsonl",
+            "--codex",
+            "/missing-codex",
+        ])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).starts_with("no-agent:"));
+}
+
 fn key(n: usize) -> String {
     format!("{n:032x}")
 }

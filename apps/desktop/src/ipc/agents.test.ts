@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
+import { FakeAgents } from "./fake-agents.ts";
 import type {
   AgentCapabilitiesView,
   AgentListEventView,
@@ -44,6 +45,25 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("./bindings.ts", () => ({ commands }));
 
 const { agentKeyId, applyAgentEvent, tauriAgents } = await import("./agents.ts");
+
+describe("FakeAgents", () => {
+  it.each([
+    ["posix", { state: "available" }],
+    ["windows", { state: "unavailable", reason: expect.stringMatching(/Windows/) }],
+    [undefined, { state: "limited", reason: expect.stringMatching(/POSIX/) }],
+  ] as const)("reports Codex guarded support for %s hosts", async (family, support) => {
+    const caps = await new FakeAgents().capabilities(family);
+    expect(caps.find((entry) => entry.id === "codex")?.guardedLaunch).toEqual(support);
+  });
+
+  it("allows a test to supply its own capability rows, including an empty matrix", async () => {
+    const agents = new FakeAgents();
+    agents.capabilityRows = [...rows];
+    await expect(agents.capabilities("posix")).resolves.toEqual(rows);
+    agents.capabilityRows.length = 0;
+    await expect(agents.capabilities("posix")).resolves.toEqual([]);
+  });
+});
 
 const key = { hostId: "web", instance: "tmux:4242:1700000000", runtimeId: "$1" };
 

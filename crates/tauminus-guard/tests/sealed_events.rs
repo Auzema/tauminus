@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tauminus_app::guard_broker::audit::{AuditError, GuardAudit, GuardBatch, GuardEventPhase};
+use tauminus_app::guard_broker::audit::{
+    AuditError, GuardAudit, GuardBatch, GuardEvent, GuardEventPhase,
+};
 use tauminus_app::guard_broker::{
     Availability, BrokerTransport, Expected, ExpectedHelper, GuardBroker, GuardDeps, LiveInfo,
     OpenError, Opened, PolicyError, PolicySource, Snapshot, Unavailable,
@@ -30,6 +32,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
+
+#[path = "guard/codex_fixture.rs"]
+mod codex_fixture;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_tauminus-guard");
 const SESSION: &str = "10000000000000000000000000000001";
@@ -200,6 +205,116 @@ fn fixture_broker(remote: &Arc<LocalHelper>, audit: Arc<dyn GuardAudit>) -> Arc<
         },
         0,
     )
+}
+
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<GuardEvent>>);
+
+impl GuardAudit for Recorded {
+    fn append(&self, batch: GuardBatch) -> BoxFuture<'_, Result<(), AuditError>> {
+        Box::pin(async move {
+            if let GuardBatch::Call(event) = batch {
+                self.0.lock().unwrap().push(event);
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn desktop_broker_records_the_codex_corpus_denials() {
+    use tauminus_app::guard_broker::{ApprovalEvent, wire::Choice};
+
+    let root = Path::new("/tmp").join(format!("tgc-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let remote = Arc::new(LocalHelper(root.clone()));
+    let (exe, codex_home) = codex_fixture::prepare(&root, &root);
+    let corpus = codex_fixture::corpus(&root);
+    let audit = Arc::new(Recorded::default());
+    let broker = fixture_broker(&remote, Arc::clone(&audit) as _);
+    let host = HostId::parse("codex-fixture").unwrap();
+    let live = registered(&broker, &host, 1).await;
+    let mut approvals = broker.subscribe();
+    let mut fixture = Command::new(HELPER);
+    fixture
+        .args([
+            "codex",
+            "--socket",
+            &live.socket,
+            "--spool",
+            &live.spool,
+            "--codex",
+        ])
+        .arg(exe)
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &root)
+        .env("CODEX_HOME", codex_home)
+        .env("TAUMINUS_AGENT", AGENT)
+        .env("TAUMINUS_SESSION", SESSION)
+        .env("FIXTURE_ROOT", &root)
+        .env("FIXTURE_SCENARIO", "corpus")
+        .kill_on_drop(true);
+    let outcome = fixture.output();
+    let output = timeout(Duration::from_secs(40), async {
+        tokio::pin!(outcome);
+        loop {
+            tokio::select! {
+                output = &mut outcome => break output.unwrap(),
+                approval = approvals.next() => {
+                    if let Some(ApprovalEvent::Request { approval, .. }) = approval {
+                        broker.reply(&host, approval.id, approval.revision, Choice::Deny, None)
+                            .await.unwrap();
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        fs::read_to_string(root.join("fixture-errors")).unwrap_or_default()
+    );
+    timeout(Duration::from_secs(10), async {
+        while audit
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.phase == GuardEventPhase::Final)
+            .count()
+            < corpus.len()
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let events = audit.0.lock().unwrap();
+    let proposals: Vec<_> = events
+        .iter()
+        .filter(|event| event.phase == GuardEventPhase::Proposal)
+        .collect();
+    let finals: std::collections::HashMap<_, _> = events
+        .iter()
+        .filter(|event| event.phase == GuardEventPhase::Final)
+        .map(|event| (event.call_id.as_ref().unwrap(), event))
+        .collect();
+    assert_eq!(proposals.len(), corpus.len());
+    assert_eq!(finals.len(), corpus.len());
+    for ((rule, command), proposal) in corpus.iter().zip(proposals) {
+        assert_eq!(proposal.command.as_ref(), Some(command));
+        assert!(proposal.command_class.iter().any(|finding| finding == rule));
+        assert_eq!(
+            finals[proposal.call_id.as_ref().unwrap()].decision,
+            "denied"
+        );
+    }
+    broker.stop(&host, None);
 }
 
 async fn registered(broker: &Arc<GuardBroker>, host: &HostId, incarnation: u64) -> LiveInfo {
@@ -524,9 +639,10 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
     };
     let live = {
         let broker = start(vault, Arc::new(FileGuardEventStore::new(store_dir.clone())));
-        let launch = LaunchGuard::new(Arc::clone(&broker), Arc::new(Link), true);
+        let launch = LaunchGuard::new(Arc::clone(&broker), Arc::new(Link), |_| true);
         let started = AgentStarted {
             mode: None,
+            session: None,
             key: SessionKey::new(
                 HostRef::Saved(host.clone()),
                 RuntimeInstance::tmux(123, 234),
@@ -543,7 +659,7 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
                 &host,
                 Some(&project),
                 tauminus_domain::agent_launch::AgentCli::Codex,
-                || async { Ok(started) },
+                |_| async { Ok(started) },
             )
             .await
             .unwrap();

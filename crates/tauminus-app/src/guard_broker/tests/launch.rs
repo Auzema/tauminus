@@ -60,7 +60,11 @@ fn rig_with_audit(hook_in_plan: bool, audit: Arc<dyn super::super::audit::GuardA
         0,
     );
     let links = Arc::new(Links(AtomicU64::new(1)));
-    let guard = LaunchGuard::new(Arc::clone(&broker), Arc::clone(&links) as _, hook_in_plan);
+    let guard = LaunchGuard::new(
+        Arc::clone(&broker),
+        Arc::clone(&links) as _,
+        if hook_in_plan { |_| true } else { |_| false },
+    );
     Rig {
         broker,
         channels,
@@ -85,6 +89,7 @@ fn agent(n: u8) -> String {
 fn started(n: u8) -> AgentStarted {
     AgentStarted {
         mode: None,
+        session: None,
         key: session(n),
         agent: LaunchToken::from_bytes([n; 16]),
         conversation: None,
@@ -191,7 +196,7 @@ async fn claude_never_reaches_the_runtime_even_with_a_live_helper_and_hook() {
         let starts = Arc::clone(&calls);
         let guard = Arc::clone(&rig.guard);
         let task = tokio::spawn(async move {
-            guard.start_guarded(&host(), None, AgentCli::ClaudeCode, || {
+            guard.start_guarded(&host(), None, AgentCli::ClaudeCode, |_| {
                 starts.fetch_add(1, Ordering::Relaxed);
                 async { Err(AgentRuntimeError::Failed("unexpected runtime start".into())) }
             }).await
@@ -212,7 +217,7 @@ async fn a_host_without_a_link_is_refused_before_anything_starts() {
     let guard = LaunchGuard::new(
         Arc::clone(&rig.broker),
         Arc::new(Links(AtomicU64::new(0))),
-        true,
+        |_| true,
     );
     let refused = guard
         .admit(&host(), AgentCli::Codex)
@@ -288,7 +293,7 @@ async fn a_failed_start_gives_the_broker_back() {
     let guard = Arc::clone(&rig.guard);
     let task = tokio::spawn(async move {
         guard
-            .start_guarded(&host(), None, AgentCli::Codex, || async {
+            .start_guarded(&host(), None, AgentCli::Codex, |_| async {
                 Err(AgentRuntimeError::Failed("tmux said no".into()))
             })
             .await
@@ -307,11 +312,25 @@ async fn start_guarded_registers_the_agent_it_started() {
     let guard = Arc::clone(&rig.guard);
     let task = tokio::spawn(async move {
         guard
-            .start_guarded(&host(), None, AgentCli::Codex, || async { Ok(started(7)) })
+            .start_guarded(&host(), None, AgentCli::Codex, |info| {
+                assert_eq!(info.socket, super::support::SOCKET);
+                assert_eq!(info.spool, super::support::SPOOL);
+                let mut start = started(7);
+                start.session = Some(LaunchToken::from_bytes([42; 16]));
+                async { Ok(start) }
+            })
             .await
     });
     peer.handshake(1).await;
-    accept(&mut peer, &agent(7)).await;
+    let register = peer.recv().await;
+    assert_eq!(register["type"], "register");
+    assert_eq!(register["agent"], agent(7));
+    assert_eq!(register["session"], agent(42));
+    peer.send(&format!(
+        r#"{{"type":"registered","agent":"{}"}}"#,
+        agent(7)
+    ))
+    .await;
     let got = task.await.unwrap().expect("started");
     assert_eq!(got.key, session(7));
     assert!(
@@ -333,7 +352,7 @@ async fn declined_registration_keeps_the_session_visible_without_confirmation() 
     let guard = Arc::clone(&rig.guard);
     let task = tokio::spawn(async move {
         guard
-            .start_guarded(&host(), None, AgentCli::Codex, || async { Ok(started(7)) })
+            .start_guarded(&host(), None, AgentCli::Codex, |_| async { Ok(started(7)) })
             .await
     });
     peer.handshake(1).await;
@@ -421,6 +440,27 @@ async fn losing_the_acknowledging_run_refreshes_the_same_list_row_without_attent
             .registration_confirmed(&updated.key, token.as_str())
     );
     follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_broker_admits_only_the_configured_cli() {
+    for cli in AgentCli::ALL {
+        let mut rig = rig(true);
+        rig.guard = LaunchGuard::new(
+            Arc::clone(&rig.broker),
+            Arc::clone(&rig.links) as _,
+            |cli| cli == AgentCli::Codex,
+        );
+        let mut peer = rig.channels.add(16);
+        let guard = Arc::clone(&rig.guard);
+        let verdict = tokio::spawn(async move { guard.admit(&host(), cli).await });
+        peer.handshake(1).await;
+        assert_eq!(
+            verdict.await.unwrap().is_ok(),
+            cli == AgentCli::Codex,
+            "{cli}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -678,7 +718,7 @@ async fn a_sealed_call_belongs_to_the_launch_project_and_runtime_session_after_t
     let task = tokio::spawn(async move {
         let project = tauminus_domain::ProjectId::parse("example").unwrap();
         guard
-            .start_guarded(&host(), Some(&project), AgentCli::Codex, || async {
+            .start_guarded(&host(), Some(&project), AgentCli::Codex, |_| async {
                 Ok(started(7))
             })
             .await
@@ -730,7 +770,7 @@ async fn replay_and_a_departing_agents_outstanding_denial_keep_their_own_session
         let launch = tokio::spawn(async move {
             let project = tauminus_domain::ProjectId::parse(project).unwrap();
             guard
-                .start_guarded(&host(), Some(&project), AgentCli::Codex, || async {
+                .start_guarded(&host(), Some(&project), AgentCli::Codex, |_| async {
                     Ok(started(n))
                 })
                 .await

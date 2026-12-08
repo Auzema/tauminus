@@ -61,6 +61,8 @@ pub const MAX_HOOK_BYTES: usize = 1024;
 mod guarded_claude;
 use guarded_claude::GuardCheck;
 pub use guarded_claude::plan_guarded_claude;
+mod guarded_codex;
+pub use guarded_codex::plan_guarded_codex;
 
 /// The hook events a Claude Code launch reports to the journal (ADR 0037,
 /// spike `M5-01`).
@@ -100,6 +102,10 @@ pub enum LaunchError {
     NotPosixClaude,
     #[error("guarded shell hooks require Claude Code 2.1.332 or later on this host")]
     UnsupportedClaudeVersion,
+    #[error("guarded Codex can only launch on a POSIX host")]
+    NotPosixCodex,
+    #[error("guarded Codex requires the verified Codex CLI version 0.172.0")]
+    UnsupportedCodexVersion,
     #[error(
         "The host check found Codex {0}, which does not accept the required supervised approval policy 'untrusted'. Choose another agent, or run the host check again if Codex has changed."
     )]
@@ -581,6 +587,26 @@ impl Launcher {
             Some(found) => plan_installed(&found, request),
             None => Err(not_installed(request.cli, host_name)),
         }
+    }
+
+    /// Plans the guarded invocation from the host's stored Codex inventory.
+    ///
+    /// # Errors
+    /// Refuses missing inventory and any invocation `plan_guarded_codex` refuses.
+    pub async fn plan_guarded(
+        &self,
+        host: &HostRef,
+        host_name: &str,
+        request: &LaunchRequest,
+        helper: &str,
+        guard: &tauminus_app::ports::GuardSession,
+    ) -> Result<LaunchPlan, LaunchError> {
+        let found = self
+            .inventory
+            .find(host, request.cli)
+            .await?
+            .ok_or_else(|| not_installed(request.cli, host_name))?;
+        plan_guarded_codex(&found, request, helper, &guard.socket, &guard.spool)
     }
 
     /// After a launch of `request` failed with not found: checks that one

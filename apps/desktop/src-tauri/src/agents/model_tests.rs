@@ -85,6 +85,7 @@ impl AgentRuntime for Fixed {
         Box::pin(async {
             Ok(AgentStarted {
                 mode: None,
+                session: None,
                 key: key_b(),
                 agent: token_b(),
                 conversation: None,

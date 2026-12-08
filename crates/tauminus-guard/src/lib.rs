@@ -3,13 +3,15 @@
 
 //! `tauminus-guard`: the helper that guards agent tool calls on a host
 //! (ADR 0045), and writes and streams the hook journal of agent status
-//! (ADR 0037). One binary with five modes:
+//! (ADR 0037).
 //!
 //! - `broker --socket <path>`: started by the desktop over SSH, holds the
 //!   policy snapshot and answers checks on a Unix socket.
 //! - `check --socket <path> --spool <path> [--probe]`: what a pre-tool hook
 //!   runs. Exit 0 allows and prints nothing; exit 2 denies and prints
 //!   `<code>: <sentence>` on stderr.
+//! - `codex --socket P --spool P --codex P [-- ARGS]`: mediates the
+//!   guarded Codex session through its app server.
 //! - `status`: what the status hook runs on each agent event. It appends one
 //!   line to the journal, always exits 0 and prints nothing.
 //! - `journal [--generation <n> --offset <n>]`: started by the desktop over
@@ -22,6 +24,8 @@
 mod broker;
 #[cfg(unix)]
 mod check;
+#[cfg(unix)]
+mod codex;
 #[cfg(all(unix, feature = "fuzzing"))]
 pub mod fuzz;
 #[cfg(unix)]
@@ -70,6 +74,12 @@ enum Mode {
         spool: PathBuf,
         probe: bool,
     },
+    Codex {
+        socket: PathBuf,
+        spool: PathBuf,
+        executable: PathBuf,
+        args: Vec<OsString>,
+    },
     Status,
     /// `from` is the reader's stored position, `None` to read from the start.
     Journal {
@@ -85,6 +95,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
     let mode = args.next()?;
     let mut socket = None;
     let mut spool = None;
+    let mut executable = None;
+    let mut codex_args = Vec::new();
     let mut probe = false;
     let mut generation = None;
     let mut offset = None;
@@ -92,6 +104,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
         match flag.to_str()? {
             "--socket" if socket.is_none() => socket = Some(PathBuf::from(args.next()?)),
             "--spool" if spool.is_none() => spool = Some(PathBuf::from(args.next()?)),
+            "--codex" if mode == "codex" && executable.is_none() => {
+                executable = Some(PathBuf::from(args.next()?));
+            }
+            "--" if mode == "codex" => {
+                codex_args.extend(args);
+                break;
+            }
             "--probe" if !probe => probe = true,
             "--generation" if generation.is_none() => generation = Some(number(&args.next()?)?),
             "--offset" if offset.is_none() => offset = Some(number(&args.next()?)?),
@@ -101,6 +120,12 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
     let position = generation.is_some() || offset.is_some();
     let guard_flags = socket.is_some() || spool.is_some() || probe;
     match mode.to_str()? {
+        "codex" if !probe && !position => Some(Mode::Codex {
+            socket: socket?,
+            spool: spool?,
+            executable: executable?,
+            args: codex_args,
+        }),
         "broker" if spool.is_none() && !probe && !position => {
             Some(Mode::Broker { socket: socket? })
         }
@@ -152,13 +177,16 @@ pub fn main_entry() -> ExitCode {
         say(
             io::stderr(),
             format_args!(
-                "usage: tauminus-guard <broker --socket P | check --socket P --spool P [--probe] | status | journal [--generation N --offset N] | version>"
+                "usage: tauminus-guard <broker --socket P | check --socket P --spool P [--probe] | codex --socket P --spool P --codex P [-- ARGS] | status | journal [--generation N --offset N] | version>"
             ),
         );
         return ExitCode::from(USAGE);
     };
     #[cfg(not(unix))]
-    if matches!(mode, Mode::Broker { .. } | Mode::Journal { .. }) {
+    if matches!(
+        mode,
+        Mode::Broker { .. } | Mode::Journal { .. } | Mode::Codex { .. }
+    ) {
         say(
             io::stderr(),
             format_args!("platform-unsupported: tauminus-guard runs on Linux and macOS"),
@@ -185,26 +213,34 @@ fn run(mode: Mode) -> ExitCode {
             let code = broker::run(&socket);
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
+        Mode::Codex {
+            socket,
+            spool,
+            executable,
+            args,
+        } => match codex::run(socket, spool, &executable, &args, check_env()) {
+            Ok(status) => status,
+            Err(reason) => {
+                say(
+                    io::stderr(),
+                    format_args!("{}: {}", reason.id(), reason.sentence()),
+                );
+                ExitCode::from(DENY)
+            }
+        },
         Mode::Check {
             socket,
             spool,
             probe,
         } => {
-            let env = check::Env {
-                agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
-                session: match std::env::var_os("TAUMINUS_SESSION").map(OsString::into_string) {
-                    None => check::Session::Unset,
-                    Some(Ok(text)) => check::Session::Set(text),
-                    Some(Err(_)) => check::Session::NotText,
-                },
-            };
             let args = check::Args {
                 socket,
                 spool,
                 probe,
+                revision: None,
             };
-            match check::run(&args, io::stdin(), &env) {
-                check::Outcome::Allow => ExitCode::SUCCESS,
+            match check::run(&args, io::stdin(), &check_env()) {
+                check::Outcome::Allow | check::Outcome::AllowAt(_) => ExitCode::SUCCESS,
                 check::Outcome::Deny(reason) => {
                     say(
                         io::stderr(),
@@ -225,6 +261,18 @@ fn run(mode: Mode) -> ExitCode {
             ExitCode::SUCCESS
         }
         Mode::Journal { from } => run_journal(from),
+    }
+}
+
+#[cfg(unix)]
+fn check_env() -> check::Env {
+    check::Env {
+        agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
+        session: match std::env::var_os("TAUMINUS_SESSION").map(OsString::into_string) {
+            None => check::Session::Unset,
+            Some(Ok(text)) => check::Session::Set(text),
+            Some(Err(_)) => check::Session::NotText,
+        },
     }
 }
 
@@ -287,7 +335,7 @@ fn run(mode: Mode) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::Broker { .. } | Mode::Journal { .. } => ExitCode::from(1),
+        Mode::Broker { .. } | Mode::Journal { .. } | Mode::Codex { .. } => ExitCode::from(1),
         // The status hook never fails a CLI, also where it cannot write.
         Mode::Status => ExitCode::SUCCESS,
         Mode::Check { .. } => {

@@ -1134,7 +1134,7 @@ fn launch_guard<R: tauri::Runtime>(
     Some(tauminus_app::guard_broker::LaunchGuard::new(
         broker,
         links,
-        guard::HOOK_IN_PLAN,
+        guard::hook_in_plan,
     ))
 }
 

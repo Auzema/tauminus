@@ -228,6 +228,7 @@ fn web() -> HostRef {
 
 fn start(cli: AgentCli, args: &[&str]) -> AgentStart {
     AgentStart {
+        guard: None,
         link: None,
         host: web(),
         cli,
@@ -418,6 +419,46 @@ async fn codex_with_a_retired_approval_policy_is_refused_before_tmux_starts() {
         "{result:?}"
     );
     assert!(world.tmux.starts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_guarded_runtime_requires_codex_and_a_verified_helper() {
+    let world = world();
+    let paths = tauminus_app::ports::GuardSession {
+        socket: "/guard/broker.sock".into(),
+        spool: "/guard/denials.jsonl".into(),
+    };
+    let mut request = start(AgentCli::Codex, &[]);
+    request.guard = Some(paths);
+    let error = world.runtime.start(&request).await.unwrap_err();
+    assert!(matches!(error, AgentRuntimeError::Unavailable(reason) if reason.contains("helper")));
+    let runtime = world.runtime.with_journal(
+        Arc::new(Helpers(Mutex::new(Some("/usr/bin/tauminus-guard".into())))),
+        Watched::default(),
+    );
+    request.cli = AgentCli::OpenCode;
+    assert!(matches!(
+        runtime.start(&request).await,
+        Err(AgentRuntimeError::Unavailable(_))
+    ));
+    assert!(world.tmux.starts.lock().unwrap().is_empty());
+
+    request.cli = AgentCli::Codex;
+    world
+        .inventory
+        .found
+        .lock()
+        .unwrap()
+        .get_mut(&AgentCli::Codex)
+        .unwrap()
+        .version = Some("0.172.0".into());
+    let started = runtime.start(&request).await.unwrap();
+    let starts = world.tmux.starts.lock().unwrap();
+    assert_eq!(
+        starts[0].1.argv[0..3],
+        ["/usr/bin/tauminus-guard", "codex", "--socket"]
+    );
+    assert_eq!(started.session.as_ref(), Some(&starts[0].1.session));
 }
 
 #[tokio::test]

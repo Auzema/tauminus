@@ -802,7 +802,10 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: O
                     )
                     .is_ok();
                 let Reply::Verdict {
-                    decision, reason, ..
+                    decision,
+                    reason,
+                    revision,
+                    ..
                 } = reply;
                 let report = if !written {
                     DeliveryReport::ClientGone
@@ -815,7 +818,7 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: O
                             spool,
                             agent,
                             session.as_ref(),
-                            request,
+                            (request, revision),
                             crate::spool::persist_stage,
                         ),
                         None => DeliveryReport::RecordingFailed,
@@ -876,7 +879,7 @@ pub(crate) fn confirm_allow(
     spool: &Spool,
     agent: &Key,
     session: Option<&Key>,
-    request: &Key,
+    (request, revision): (&Key, Option<wire::Num>),
     mut persist: impl FnMut(wire::ReceiptStage, &mut fs::File, u64) -> io::Result<()>,
 ) -> DeliveryReport {
     use wire::ReceiptStage::{Candidate, Release};
@@ -888,7 +891,7 @@ pub(crate) fn confirm_allow(
         persist: &mut persist,
         confirm: &mut |stage| {
             if Instant::now() >= deadline { return false; }
-            let ready = wire::ReceiptReady { request: request.clone(), stage, ready: true };
+            let ready = wire::ReceiptReady { request: request.clone(), stage, ready: true, revision };
             if wire::write_frame(&mut Deadline::new(stream, deadline), &ready, SOCKET_FRAME).is_err() { return false; }
             if stage == Release { release_offered = true; }
             // The hook uses one absolute deadline for both stages. After
@@ -919,6 +922,7 @@ pub(crate) fn confirm_allow(
         request: request.clone(),
         stage: expected,
         ready: false,
+        revision,
     };
     let _ = wire::write_frame(
         &mut Deadline::new(stream, Instant::now() + POLL),

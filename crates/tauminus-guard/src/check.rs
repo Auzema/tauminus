@@ -45,6 +45,7 @@ pub(crate) struct Args {
     pub(crate) socket: PathBuf,
     pub(crate) spool: PathBuf,
     pub(crate) probe: bool,
+    pub(crate) revision: Option<Num>,
 }
 
 /// What the check read from its environment.
@@ -68,6 +69,7 @@ pub(crate) enum Session {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Allow,
+    AllowAt(u64),
     Deny(Reason),
 }
 
@@ -132,7 +134,8 @@ fn run_with(
 ) -> Outcome {
     let start = Instant::now();
     let agent = env.agent.as_deref().and_then(Key::new);
-    let request = if args.probe {
+    let probe_only = args.probe && args.revision.is_none();
+    let request = if probe_only {
         None
     } else {
         sys::random_hex(16).ok().and_then(|value| Key::new(&value))
@@ -140,7 +143,7 @@ fn run_with(
     let mut budget = SpoolBudget::default();
     let (outcome, command) = decide(args, stdin, env, request.as_ref(), start, &mut budget, find);
     if let Outcome::Deny(reason) = outcome
-        && !args.probe
+        && !probe_only
         && !budget.broker_spooling
         && let Some(spool) = Spool::new(&args.spool)
     {
@@ -190,13 +193,14 @@ fn decide(
     budget: &mut SpoolBudget,
     find: Lookup,
 ) -> (Outcome, Option<String>) {
-    let total = start + TOTAL;
+    let probe_only = args.probe && args.revision.is_none();
+    let total = start + if args.probe { CONNECT } else { TOTAL };
     let Some(input) = read_input(stdin, total) else {
         return (Outcome::Deny(Reason::BadInput), None);
     };
     let connect = Instant::now() + CONNECT.saturating_sub(EXIT_MARGIN);
     budget.write_by = Some(connect);
-    let call = if args.probe {
+    let call = if probe_only {
         None
     } else {
         match serde_json::from_slice::<HookInput>(&input) {
@@ -229,25 +233,28 @@ fn decide(
         },
         Session::NotText => return deny(Reason::BadSession),
     };
-    let request = match fields {
-        Some((cwd, command)) => {
-            let Some(request) = request_key.cloned() else {
-                return deny(Reason::RecordingFailed);
-            };
-            Request::Check {
-                protocol: Num(PROTOCOL),
-                request,
-                agent,
-                session,
-                cwd,
-                command,
-            }
-        }
-        None => Request::Probe {
+    let request = if args.probe {
+        Request::Probe {
             protocol: Num(PROTOCOL),
             agent,
             session,
-        },
+            expected_revision: args.revision,
+        }
+    } else if let Some((cwd, command)) = fields {
+        let Some(request) = request_key.cloned() else {
+            return deny(Reason::RecordingFailed);
+        };
+        Request::Check {
+            protocol: Num(PROTOCOL),
+            expected_revision: args.revision,
+            request,
+            agent,
+            session,
+            cwd,
+            command,
+        }
+    } else {
+        return deny(Reason::BadInput);
     };
     let asked = ask(&args.socket, &request, connect, total, find, budget);
     // Anything that came from the verdict wait, a broker's verdict or none,
@@ -338,10 +345,37 @@ fn ask(
             decision: Choice::Allow,
             reason,
             broker_spooling: false,
+            revision,
         } if reason.as_str().is_empty() => {
-            let Request::Check { request, .. } = request else {
+            let Request::Check {
+                request,
+                expected_revision,
+                ..
+            } = request
+            else {
+                if let Request::Probe {
+                    expected_revision: Some(Num(expected)),
+                    ..
+                } = request
+                {
+                    let Some(Num(current)) = revision.filter(|r| r.0 != 0) else {
+                        return Err(Reason::NoVerdict);
+                    };
+                    if *expected != current {
+                        return Ok(Outcome::Deny(Reason::PolicyChanged));
+                    }
+                    return Ok(Outcome::AllowAt(current));
+                }
                 return Ok(Outcome::Allow);
             };
+            if let Some(Num(expected)) = expected_revision {
+                let Some(Num(current)) = revision.filter(|r| r.0 != 0) else {
+                    return Err(Reason::NoVerdict);
+                };
+                if *expected != 0 && *expected != current {
+                    return Ok(Outcome::Deny(Reason::PolicyChanged));
+                }
+            }
             let deadline = (Instant::now() + SPOOL_WRITE).min(total);
             budget.receipt_by = Some(deadline);
             let mut socket = Deadline::new(&stream, deadline);
@@ -349,7 +383,11 @@ fn ask(
                 let ready = wire::read_frame(&mut socket, SOCKET_FRAME)
                     .and_then(|body| wire::parse::<wire::ReceiptReady>(&body));
                 match ready {
-                    Ok(ready) if ready.request == *request && ready.stage == stage => {
+                    Ok(ready)
+                        if ready.request == *request
+                            && ready.stage == stage
+                            && ready.revision == revision =>
+                    {
                         if !ready.ready {
                             budget.broker_spooling = true;
                             return Ok(Outcome::Deny(Reason::RecordingFailed));
@@ -368,12 +406,13 @@ fn ask(
                     return Ok(Outcome::Deny(Reason::RecordingFailed));
                 }
             }
-            Ok(Outcome::Allow)
+            Ok(revision.map_or(Outcome::Allow, |Num(revision)| Outcome::AllowAt(revision)))
         }
         Reply::Verdict {
             decision: Choice::Deny,
             reason,
             broker_spooling: owned,
+            ..
         } => match Reason::from_id(reason.as_str()) {
             Some(reason) if reason.broker_sends() => {
                 budget.broker_spooling = owned;

@@ -241,5 +241,51 @@ impl fmt::Display for LaunchToken {
     }
 }
 
+/// First interactive Codex TUI argument (before `--`) rejected by the pinned
+/// guarded allow-list. Shared between launch planning and the helper so any
+/// unsupported option (such as `--add-dir`) is refused before tmux starts.
+#[must_use]
+pub fn first_disallowed_guarded_codex_arg<'a, I>(args: I) -> Option<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut words = args.into_iter().peekable();
+    while let Some(word) = words.next() {
+        let (name, inline) = word
+            .split_once('=')
+            .map_or((word, false), |(name, _)| (name, true));
+        match name {
+            "--" if !inline => return None,
+            "--model" | "--image" | "--cd" | "--local-provider" | "-m" | "-i" | "-C" => {
+                if !inline && words.next_if(|arg| !arg.starts_with('-')).is_none() {
+                    return Some(word);
+                }
+            }
+            "--no-alt-screen"
+            | "--no-daemon"
+            | "--strict-config"
+            | "--last"
+            | "--all"
+            | "--include-non-interactive"
+            | "--oss"
+            | "resume"
+                if !inline => {}
+            word if ["-m", "-i", "-C"].into_iter().any(|prefix| {
+                word.strip_prefix(prefix)
+                    .is_some_and(|value| !value.is_empty())
+            }) => {}
+            _ if name.starts_with('-') => return Some(word),
+            // The pinned parser also recognizes these wherever an operand could begin.
+            "agents" | "exec" | "e" | "app-server" | "mcp" | "plugin" | "sandbox" | "debug"
+            | "cloud" | "fork" | "review" | "apply" | "a" | "login" | "logout"
+            | "remote-control" | "exec-server" | "archive" | "unarchive" | "completion"
+            | "delete" | "doctor" | "features" | "help" | "migrate-rollouts" | "migrate-nfs-db"
+            | "queue" | "update" => return Some(word),
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests;

@@ -20,8 +20,8 @@ fn launcher_and_native_admission_agree_for_every_cli() {
 
     for cli in AgentCli::ALL {
         assert_eq!(
-            guarded_launch(cli) == Support::Available,
-            HOOK_IN_PLAN,
+            guarded_launch(cli, Some(tauminus_domain::OsFamily::Posix)) == Support::Available,
+            hook_in_plan(cli),
             "{cli}"
         );
     }

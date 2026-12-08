@@ -20,7 +20,7 @@ import {
   type LaunchModeView,
   agentKeyId,
 } from "./agents.ts";
-import type { AgentCapabilitiesView, ErrorCode, HostFamilyView } from "./bindings.ts";
+import type { AgentCapabilitiesView, ErrorCode, HostFamilyView, SupportView } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 import { createFakeAgentSession } from "./fake-runtime.ts";
 import { readSeed, type SeedAgentQuestion } from "./fake-seed.ts";
@@ -42,6 +42,83 @@ function failure(code: ErrorCode, message: string): SessionCommandError {
 
 function skipUserSend(reason: string): AgentInputGateView {
   return { kind: "skipped", reason, confirmation: null, busy: false };
+}
+
+function unavailable(reason: string): SupportView {
+  return { state: "unavailable", reason };
+}
+
+function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
+  const available: SupportView = { state: "available" };
+  const notMeasured = unavailable("not measured for this agent yet");
+  const custom = unavailable("a custom command is not a known agent");
+  const codexGuard: SupportView = family
+    ? family === "posix"
+      ? available
+      : unavailable("Codex guarded launch is not supported on Windows hosts yet.")
+    : { state: "limited", reason: "POSIX guarded hosts only; not measured on Windows hosts yet." };
+  const claudeHook: SupportView = family
+    ? family === "posix"
+      ? available
+      : unavailable("not measured on a Windows host yet")
+    : { state: "limited", reason: "POSIX hosts only; not measured on a Windows host yet" };
+  return [
+    {
+      id: "claude-code",
+      name: "Claude Code",
+      launch: available,
+      guardedLaunch: unavailable(
+        "Claude Code is unavailable on guarded hosts. A signal can interrupt its check, managed settings can disable its hooks, and an installed mod can override a denial.",
+      ),
+      status: family === "windows" ? "osc7501" : "hook",
+      statusNote:
+        family === "windows"
+          ? "hooks on a Windows host are not measured yet, so OSC 7501 and screen rules report"
+          : "hooks report on a POSIX host only, once the status hook is installed there; otherwise OSC 7501 and screen rules",
+      structured: available,
+      resume: available,
+      preToolHook: claudeHook,
+    },
+    {
+      id: "codex",
+      name: "Codex",
+      launch: available,
+      guardedLaunch: codexGuard,
+      status: "osc7501",
+      statusNote:
+        "Codex runs per-run hooks only with a flag that needs your yes for this host and folder",
+      structured: available,
+      resume: available,
+      preToolHook: { state: "needsConsent", reason: "Codex per-run hooks require your consent." },
+    },
+    ...(
+      [
+        ["opencode", "OpenCode"],
+        ["gemini-cli", "Gemini CLI"],
+      ] as const
+    ).map(([id, name]): AgentCapabilitiesView => ({
+      id,
+      name,
+      launch: available,
+      guardedLaunch: unavailable(name + " has no verified tool-call guard integration."),
+      status: "process",
+      statusNote: "no hook, status report or screen rule is known for this agent yet",
+      structured: notMeasured,
+      resume: notMeasured,
+      preToolHook: notMeasured,
+    })),
+    {
+      id: "custom",
+      name: "Custom command",
+      launch: available,
+      guardedLaunch: unavailable("A custom command cannot enforce the host's guard policy."),
+      status: "process",
+      statusNote: "a custom command reports nothing but its process",
+      structured: custom,
+      resume: custom,
+      preToolHook: custom,
+    },
+  ];
 }
 
 export class FakeAgents implements AgentsClient {
@@ -70,7 +147,7 @@ export class FakeAgents implements AgentsClient {
   readonly #awaitingReport = new Set<string>();
   /** Every key this device was told it showed, in order. */
   readonly seenCalls: AgentKeyView[] = [];
-  capabilityRows: AgentCapabilitiesView[] = [];
+  capabilityRows?: AgentCapabilitiesView[];
   readonly #hostModes = new Map<string | null, LaunchModeView>();
   readonly #guardedHosts = new Set<string>();
   /** Optional test hook for native full-access consent; defaults to approved. */
@@ -205,8 +282,8 @@ export class FakeAgents implements AgentsClient {
     throw failure("not_allowed", "The running process's launch mode is fixed.");
   }
 
-  capabilities(_family?: HostFamilyView): Promise<AgentCapabilitiesView[]> {
-    return Promise.resolve(this.capabilityRows);
+  capabilities(family?: HostFamilyView): Promise<AgentCapabilitiesView[]> {
+    return Promise.resolve(this.capabilityRows ?? defaultCapabilities(family));
   }
 
   async start(request: AgentStartView): Promise<AgentKeyView> {

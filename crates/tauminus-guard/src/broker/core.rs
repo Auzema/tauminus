@@ -26,7 +26,7 @@ use tauminus_domain::{CheckFailure, Decision, Policy, PolicyRevision, Verdict, a
 use crate::reason::Reason;
 use crate::spool::Batch;
 use crate::wire::{
-    CallFields, Choice, FromDesktop, Key, Outcome, PROTOCOL, RecordStatus, Reply, Request,
+    CallFields, Choice, FromDesktop, Key, Num, Outcome, PROTOCOL, RecordStatus, Reply, Request,
     ToDesktop, WireFinding,
 };
 
@@ -129,6 +129,7 @@ struct Call {
     cwd: Arc<str>,
     command: Arc<str>,
     read_at: Instant,
+    expected_revision: Option<Num>,
     state: State,
     /// The revision of the snapshot its verdict used, 0 before one.
     revision: u64,
@@ -359,7 +360,10 @@ impl Core {
                 matches!(
                     call.state,
                     State::Held { .. } | State::Recording { reason: None, .. }
-                )
+                ) || (matches!(call.state, State::Queued | State::Evaluating)
+                    && call
+                        .expected_revision
+                        .is_some_and(|r| r.0 != 0 && r.0 != self.revision))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -430,14 +434,23 @@ impl Core {
                 protocol,
                 agent,
                 session,
+                expected_revision,
             } => {
                 let reply = if protocol.0 != PROTOCOL {
                     Reply::deny(Reason::ProtocolMismatch)
-                } else if self.agents.get(&agent) == Some(&session) {
+                } else if self.agents.get(&agent) != Some(&session) {
+                    Reply::deny(Reason::UnknownAgent)
+                } else if let Some(expected) = expected_revision {
+                    if self.snapshot.is_none() || self.revision == 0 {
+                        Reply::deny(Reason::PolicyUnavailable)
+                    } else if expected.0 != self.revision {
+                        Reply::deny(Reason::PolicyChanged)
+                    } else {
+                        Reply::allow().at_revision(Some(Num(self.revision)))
+                    }
+                } else {
                     self.out.push(Output::Desktop(ToDesktop::Probe { agent }));
                     Reply::allow()
-                } else {
-                    Reply::deny(Reason::UnknownAgent)
                 };
                 self.out.push(Output::Reply(conn, reply));
             }
@@ -448,6 +461,7 @@ impl Core {
                 session,
                 cwd,
                 command,
+                expected_revision,
             } => {
                 let id = self.next_id;
                 self.next_id += 1;
@@ -462,6 +476,7 @@ impl Core {
                         cwd: cwd.into_string().into(),
                         command: command.into_string().into(),
                         read_at,
+                        expected_revision,
                         state: State::New,
                         revision: self.revision,
                         findings: Vec::new(),
@@ -474,6 +489,8 @@ impl Core {
                     Some(Reason::UnknownAgent)
                 } else if self.snapshot.is_none() {
                     Some(Reason::PolicyUnavailable)
+                } else if expected_revision.is_some_and(|r| r.0 != 0 && r.0 != self.revision) {
+                    Some(Reason::PolicyChanged)
                 } else if self.busy.get(&agent).copied().unwrap_or(0) >= MAX_PER_AGENT {
                     Some(Reason::AgentBusy)
                 } else {
@@ -789,13 +806,16 @@ impl Core {
         );
         self.out.push(Output::Reply(
             conn,
-            reason.map_or_else(Reply::allow, |reason| {
-                if broker_spooling {
-                    Reply::spooled_deny(reason)
-                } else {
-                    Reply::deny(reason)
-                }
-            }),
+            reason.map_or_else(
+                || Reply::allow().at_revision(call.expected_revision.map(|_| Num(call.revision))),
+                |reason| {
+                    if broker_spooling {
+                        Reply::spooled_deny(reason)
+                    } else {
+                        Reply::deny(reason)
+                    }
+                },
+            ),
         ));
     }
 
