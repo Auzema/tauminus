@@ -630,6 +630,14 @@ Two earlier full-load runs reproduced both misses at 202.16–204.30 MiB
 backend RSS and 2.05–2.17% combined CPU. Both met the latency budget
 (20.65 and 22.74 ms p95).
 
+The sampler also groups WebKit CPU ticks by Linux process name in
+`webview_cpu_pct_by_comm`. In a repeat on the same host with the release
+from `00f6b7a2`, web content used 0.68% of one core with one tab and 2.03%
+with the full fixture. The WebKit network process accumulated zero ticks in
+both 60-second windows. The loaded backend used 0.72%, bringing the total
+to 2.75%. Backend peak RSS was 200.95 MiB and status p95 was 24.28 ms.
+Linux truncates process names, and entries with the same name are summed.
+
 A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
 one WebKitGTK webview displaying a single paragraph. The sample came from
 `/proc/<pid>/status` three seconds after `WEBKIT_LOAD_FINISHED`, at a

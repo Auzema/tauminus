@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from bench_session_load import check, cpu_percent, main
+from bench_session_load import check, cpu_percent, idle_window, main
 
 
 RSS = "backend RSS < 128 MiB"
@@ -159,6 +159,31 @@ class LoadBudgetTest(unittest.TestCase):
         self.assertEqual(saved["failed"], ["desktop exited 1"])
         self.assertIn("could not read native.json", saved["native"]["error"])
         self.assertNotIn("expected_misses", saved)
+
+    def test_idle_window_reports_cpu_by_webkit_process_name(self):
+        web = (101, 800)
+        second_web = (102, 801)
+        network = (103, 802)
+        samples = [
+            ({(100, 799): (20, 10, "tauminus")},
+             {web: (5, 20, "WebKitWebProces"), second_web: (9, 12, "WebKitWebProces"),
+              network: (3, 5, "WebKitNetworkPr")}),
+            ({(100, 799): (38, 10, "tauminus")},
+             {web: (35, 20, "WebKitWebProces"), second_web: (39, 12, "WebKitWebProces"),
+              network: (18, 5, "WebKitNetworkPr")}),
+        ]
+        with (
+            patch("bench_session_load.process_sample", side_effect=samples),
+            patch("bench_session_load.time.monotonic", side_effect=[0, 59, 60, 60]),
+            patch("bench_session_load.time.sleep"),
+            patch("bench_session_load.os.sysconf", create=True, return_value=100),
+            patch.object(Path, "read_text", return_value=""),
+        ):
+            result = idle_window(100)
+        self.assertEqual(result["webview_cpu_pct_by_comm"],
+                         {"WebKitWebProces": 1.0, "WebKitNetworkPr": 0.25})
+        self.assertEqual(result["webview_cpu_pct"], 1.25)
+        self.assertEqual(result["idle_cpu_pct"], 1.55)
 
     def test_one_core_and_pid_reuse(self):
         self.assertEqual(cpu_percent({(1, 8): (5, 1)}, {(1, 8): (65, 1)}, 60, 100), 1)
