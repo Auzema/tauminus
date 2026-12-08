@@ -211,7 +211,7 @@ const labels = () =>
     .elements()
     .map((el) => el.getAttribute("aria-label"));
 
-it("displays Unicode session names, transfer paths and agent questions without writing to the terminal", async () => {
+it("displays host text with control and direction marks without writing to the terminal", async () => {
   const agents = new FakeAgents();
   const files = fakeFiles();
   const { app, host, inventory } = await setup({ agentSessions: agents, files });
@@ -222,15 +222,16 @@ it("displays Unicode session names, transfer paths and agent questions without w
   await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
   const before = [...receivedWrites()];
 
-  const sessionName = "Café & Thé — 早番";
+  const sessionName = `Café & Thé — 早番\u0007\u200e${"x".repeat(64)}`;
+  const shownName = `Café & Thé — 早番^G<U+200E>${"x".repeat(47)}… 17 more characters`;
   inventory.sessions = [
     { ...listed(host.id, "$1", { kind: "unassigned", reason: OUTSIDE }), name: sessionName },
   ];
   await app.inventory!.scan(host.id);
-  const row = item(`tmux session ${sessionName}, 1 window, waiting: ${OUTSIDE}`);
-  await expect.element(row.getByText(sessionName, { exact: true })).toBeVisible();
+  const row = item(`tmux session ${shownName}, 1 window, waiting: ${OUTSIDE}`);
+  await expect.element(row.getByText(shownName, { exact: true })).toBeVisible();
 
-  const question = "Choisir « Été & 秋 » ?";
+  const question = "Choisir « Été\u0007\u200e & 秋 » ?";
   agents.trackHooks(host.id);
   const agent = await agents.start({
     cli: "codex",
@@ -243,11 +244,14 @@ it("displays Unicode session names, transfer paths and agent questions without w
   agents.report(agent, { activity: "needsInput", inputKind: "question", question });
   await page.getByRole("button", { name: "1 need input", exact: true }).click();
   const attention = page.getByRole("dialog", { name: "Needs input" });
-  await expect.element(attention.getByTitle(question)).toBeVisible();
-  expect(attention.getByTitle(question).element().textContent).toContain(question);
+  // The literal words must survive whether the renderer marks or removes the controls.
+  const questionWords = /Choisir « Été.* & 秋 » \?/u;
+  const questionLabel = attention.getByText(questionWords);
+  await expect.element(questionLabel).toBeVisible();
+  expect(questionLabel.element().getAttribute("title")).toMatch(questionWords);
   await userEvent.keyboard("{Escape}");
 
-  const file = "résumé 研究 & notes.txt";
+  const file = "résumé 研究\u0007\u200e & notes.txt";
   const source = `/home/ops/${file}`;
   const sftp = await files.open(host.id, async () => {
     throw new Error("unexpected SFTP prompt");
@@ -257,8 +261,8 @@ it("displays Unicode session names, transfer paths and agent questions without w
   await files.close(sftp.id);
   app.hostActions.openTransferQueue();
   const queue = page.getByRole("list", { name: "Transfers" });
-  await expect.element(queue.getByText(file, { exact: true })).toBeVisible();
-  await expect.element(queue.getByText(source, { exact: false })).toBeVisible();
+  await expect.element(queue.getByText(/^résumé 研究.* & notes\.txt$/u)).toBeVisible();
+  await expect.element(queue.getByText(/\/home\/ops\/résumé 研究.* & notes\.txt/u)).toBeVisible();
   expect(receivedWrites()).toEqual(before);
 
   terminal.type("display check");
