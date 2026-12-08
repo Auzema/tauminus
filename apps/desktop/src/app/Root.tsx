@@ -172,7 +172,8 @@ export function Root({
       : undefined;
   const [fileOverView, setFileOverView] = useState<string>();
   if (fileOverView && fileOverView !== viewKey) setFileOverView(undefined);
-  const suspended = viewKey !== undefined && fileOverView !== viewKey;
+  // On phones the project editor lives in More > Files. A diff can still open its file here.
+  const suspended = viewKey === undefined ? phone : fileOverView !== viewKey;
   const diffProject = active?.diff
     ? projects.projects.find((p) => p.id === active.project)
     : undefined;
@@ -609,7 +610,7 @@ export function Root({
                 <EmptyState shell={shell} chord={chord} />
               )}
             </div>
-            {editor && (
+            {editor && !(phone && suspended) && (
               <EditorPane
                 suspended={suspended}
                 store={editor}

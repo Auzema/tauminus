@@ -147,7 +147,7 @@ export function PhoneMore({
       return;
     }
     if (row === "Preview" && project) shell.tabs.openPreview(project);
-    setOpeningFile(undefined);
+    setOpeningFile(row === "Files" ? doc?.projectId : undefined);
     setScreen(row);
   };
   const frame = { active: "More" as const, status, needsInput, onNavigate };

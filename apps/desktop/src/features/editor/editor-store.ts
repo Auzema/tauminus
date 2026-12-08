@@ -677,6 +677,7 @@ export class EditorStore {
     parent: HTMLElement,
     caret: (position: { line: number; column: number }) => void,
     preview?: HTMLElement,
+    focusOnAttach = false,
   ): () => void {
     const state = this.#states.get(projectId);
     const editor = this.#editor;
@@ -707,7 +708,7 @@ export class EditorStore {
       this.#views.set(projectId, view);
       caret(cm.caretOf(state));
       updatePreview();
-      if (this.#focus.delete(projectId)) view.focus();
+      if (this.#focus.delete(projectId) || focusOnAttach) view.focus();
     });
     return () => {
       detached = true;

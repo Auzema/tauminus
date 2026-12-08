@@ -120,8 +120,8 @@ function DocumentView({
   useEffect(() => {
     const parent = body.current;
     if (!ready || !parent) return undefined;
-    return store.attach(projectId, parent, setCaret, preview.current ?? undefined);
-  }, [store, projectId, ready]);
+    return store.attach(projectId, parent, setCaret, preview.current ?? undefined, phoneFiles);
+  }, [store, projectId, ready, phoneFiles]);
   useEffect(() => {
     const parent = comparison.current;
     if (!comparing || !parent) return undefined;

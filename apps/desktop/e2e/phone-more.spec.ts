@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test, type Page } from "@playwright/test";
-import { frame, palette } from "./pages/index.ts";
+import { frame, palette, settings } from "./pages/index.ts";
 
 const phone = { width: 390, height: 844 };
 const nav = (page: Page) => page.getByRole("navigation", { name: "Workspace views" });
@@ -108,7 +108,15 @@ test("opens an editor from Files and a Terminal diff from Changes", async ({ pag
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const ui = frame(page);
   await ui.ready();
+  await settings(page).openFromAppMenu();
+  await settings(page).group("Files & transfers");
+  await settings(page).choose("Auto save", "Off");
+  await page.keyboard.press("Escape");
   await ui.project("Phone demo").click();
+  await page.getByLabel("New tab", { exact: true }).click();
+  await ui.launcher.getByRole("menuitem").filter({ hasText: "default" }).first().click();
+  await expect(ui.terminalInput).toBeFocused();
+  const session = await ui.focusedPaneId();
   const list = await more(page);
   await expect(list.getByRole("heading", { name: "Phone demo on This computer" })).toBeVisible();
   await list.getByRole("button", { name: "Files", exact: true }).click();
@@ -124,6 +132,15 @@ test("opens an editor from Files and a Terminal diff from Changes", async ({ pag
   await expect(page.getByRole("region", { name: "Editor: phone-note.txt" })).toBeVisible();
   const doc = page.getByRole("region", { name: "Editor: phone-note.txt" });
   await doc.locator(".cm-content").fill("unsaved phone edit");
+  await nav(page).getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect(doc).toBeHidden();
+  expect(await ui.focusedPaneId()).toBe(session);
+  await ui.run("echo phone-terminal");
+  await nav(page).getByRole("button", { name: "More" }).click();
+  await list.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(doc.locator(".cm-content")).toBeFocused();
+  await expect(doc.locator(".cm-content")).toHaveText("unsaved phone edit");
+  await expect(doc.getByText("Unsaved", { exact: true })).toBeVisible();
   const backToFiles = page.getByRole("button", { name: "Back to Files", exact: true });
   await backToFiles.click();
   await page.getByRole("dialog").getByRole("button", { name: "Keep editing" }).click();
