@@ -91,7 +91,7 @@ async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
         r#"set -eu
 stty -echo
 [ -z "${SSH_AUTH_SOCK:-}" ]
-if env | grep -Fq 'm5-vault-fixture-42'; then exit 1; fi
+if env | grep -Fq -e 'm5-vault-fixture-42' -e 'fixture-228-fill'; then exit 1; fi
 for phase in first second; do
     IFS= read -r -t 30 ready
     [ "$ready" = "ready" ]
