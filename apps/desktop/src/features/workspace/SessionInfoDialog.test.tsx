@@ -120,7 +120,7 @@ describe("SessionInfoDialog", () => {
       executable: null,
       projectId: null,
     };
-    expect(shell.openPlainAgent(request, "Codex", "web").ok).toBe(true);
+    expect(shell.tabs.openPlainAgent(request, "Codex", "web").ok).toBe(true);
     const tab = shell.workspace.activeTab!;
     const terminal = shell.workspace.terminal(tab.focused)!;
     const surface = document.createElement("div");

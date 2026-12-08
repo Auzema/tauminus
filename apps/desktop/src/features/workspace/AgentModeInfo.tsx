@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useId, useSyncExternalStore } from "react";
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { paneAgent } from "./AgentTabStatus.tsx";
 import type { PaneId } from "./layout.ts";
 
-export function AgentModeInfo({ shell, paneId }: { shell: AppShell; paneId: PaneId }) {
+export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: PaneId }) {
   const id = useId();
   const terminal = shell.workspace.terminal(paneId);
   const subscribe = useCallback(
