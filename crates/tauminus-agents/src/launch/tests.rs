@@ -13,6 +13,7 @@ use tauminus_domain::agent_status::{
 use super::*;
 use crate::capability::{Support, matrix};
 
+mod codex;
 mod guarded_claude;
 
 const AGENT: &str = "0123456789abcdef0123456789abcdef";

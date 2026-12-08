@@ -838,6 +838,9 @@ fn launch_error(error: LaunchError) -> AgentRuntimeError {
             AgentRuntimeError::Unavailable(format!("{cli} is not installed on {host}"))
         }
         LaunchError::Inventory(error) => AgentRuntimeError::Unavailable(error.to_string()),
+        LaunchError::UnsupportedCodexApproval(_) => {
+            AgentRuntimeError::Unavailable(error.to_string())
+        }
         other => AgentRuntimeError::Failed(other.to_string()),
     }
 }

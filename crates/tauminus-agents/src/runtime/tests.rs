@@ -401,6 +401,25 @@ async fn a_start_passes_the_plan_as_words_and_answers_with_the_key_the_host_gave
 }
 
 #[tokio::test]
+async fn codex_with_a_retired_approval_policy_is_refused_before_tmux_starts() {
+    let world = world();
+    world
+        .inventory
+        .found
+        .lock()
+        .unwrap()
+        .get_mut(&AgentCli::Codex)
+        .unwrap()
+        .version = Some("0.174.0".into());
+    let result = world.runtime.start(&start(AgentCli::Codex, &[])).await;
+    assert!(
+        matches!(&result, Err(AgentRuntimeError::Unavailable(why)) if why.contains("0.174.0") && why.contains("untrusted")),
+        "{result:?}"
+    );
+    assert!(world.tmux.starts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn two_starts_of_one_agent_are_two_sessions_with_their_own_tokens() {
     let world = world();
     let first = world
