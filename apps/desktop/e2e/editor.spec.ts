@@ -171,3 +171,53 @@ test("opens a PNG from project bytes without requesting an image over HTTP", asy
   ).toEqual([1, 1]);
   expect(imageRequests).toEqual([]);
 });
+
+test("retries the embedded JavaScript grammar after a failed request and another Markdown edit", async ({
+  page,
+}) => {
+  const scriptChunk = /\/@codemirror_lang-javascript\.js(?:\?|$)/u;
+  let available = false;
+  let failures = 0;
+  let retries = 0;
+  await page.route(scriptChunk, async (route) => {
+    if (available) {
+      retries++;
+      await route.continue();
+    } else {
+      failures++;
+      await route.fulfill({ status: 503, contentType: "text/javascript", body: "" });
+    }
+  });
+  await page.goto("/");
+  await newFile(page, "retry.md");
+  await row(page, "retry.md").click();
+  const source = text(page, "retry.md");
+  await expect(source).toBeFocused();
+  await page.keyboard.insertText("# Original heading\n\n");
+  const preview = editor(page, "retry.md").getByLabel("Markdown preview");
+  const heading = preview.getByRole("heading", { name: "Original heading" });
+  await expect(heading).toBeVisible();
+  expect(failures).toBe(0);
+
+  const rejected = page.waitForEvent(
+    "console",
+    (message) =>
+      message.type() === "error" &&
+      message.text().includes("Failed to fetch dynamically imported module") &&
+      scriptChunk.test(message.text()),
+  );
+  await page.keyboard.insertText("<script>const original = 1;</script>");
+  await rejected;
+  expect(failures).toBeGreaterThan(0);
+  await expect(source).toContainText("const original = 1");
+  const originalKeyword = source.locator("span").filter({ hasText: /^const$/u });
+  await expect(originalKeyword).toHaveCount(0);
+  await expect(heading).toBeVisible();
+
+  available = true;
+  await page.keyboard.insertText("\n\n## Edited heading\n\n<script>let recovered = 2;</script>");
+  await expect(preview.getByRole("heading", { name: "Edited heading" })).toBeVisible();
+  await expect(originalKeyword).toBeVisible();
+  await expect(source.locator("span").filter({ hasText: /^let$/u })).toBeVisible();
+  expect(retries).toBeGreaterThan(0);
+});

@@ -129,12 +129,15 @@ already loaded at startup and, for languages, by the editor.
 
 | First use | Uncached gzip bytes | Budget | Result |
 | --- | ---: | ---: | --- |
-| Editor | 109,844 | < 110,000 | Passed |
-| Markdown with its automatic preview, after editor startup | 97,817 | < 75,000 | Missed |
-| Largest other language (HTML) | 69,991 | < 75,000 | Passed |
+| Editor | 109,837 | < 110,000 | Passed |
+| Plain Markdown with its automatic preview | 64,828 | < 75,000 | Passed |
+| Markdown with its automatic preview and embedded JavaScript | 98,216 | < 75,000 | Missed (#224) |
+| HTML without embedded JavaScript | 33,396 | < 75,000 | Passed |
+| HTML with embedded JavaScript | 70,390 | < 75,000 | Passed |
 
-On 8 December 2026 the build at `7d7bbf30` left 156 B of editor headroom.
-Markdown exceeded its budget by 22,817 B. [Production bundle results](https://github.com/hofang42/tauminus/actions/runs/48053832248)
+These measurements are from `bf6ff4f7`. The earlier build at `7d7bbf30`
+left 156 B of editor headroom and exceeded the plain Markdown budget by
+22,817 B. [Earlier production bundle results](https://github.com/hofang42/tauminus/actions/runs/48053832248)
 
 Run `pnpm exec vitest run --project build src/features/editor/bundle.test.ts`
 from `apps/desktop` to reproduce the totals. Opening Find or selecting text
