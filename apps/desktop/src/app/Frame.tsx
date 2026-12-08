@@ -61,6 +61,21 @@ export function useFrame(): FrameApi {
   return use(FrameContext);
 }
 
+export function StatusLocation({
+  status,
+  project,
+}: {
+  status: StatusHost;
+  project?: string | undefined;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="truncate">{statusText(status)}</span>
+      {project && <span className="truncate">{project}</span>}
+    </span>
+  );
+}
+
 export interface FrameProps {
   /** The tree's content. It reads `useFrame()` to put a narrow window's sheet away. */
   sidebar: ReactNode;
@@ -88,6 +103,8 @@ export interface FrameProps {
    */
   cover?: ReactNode;
   status: StatusHost;
+  workspaceLabel?: string | undefined;
+  statusProject?: string | undefined;
   /** Quiet controls or marks shown on the right of the status bar. */
   statusExtra?: ReactNode;
   /** The sidebar's form and the tree's width. A narrow window docks the rail and leaves this alone. */
@@ -131,6 +148,8 @@ export function Frame({
   banner,
   cover,
   status,
+  workspaceLabel,
+  statusProject,
   statusExtra,
   sidebarLayout,
   onSidebarLayoutChange,
@@ -281,7 +300,9 @@ export function Frame({
             }
           />
           <AppMenu entries={menu} />
-          <div className="min-w-0 flex-1" aria-hidden="true" />
+          <div className="min-w-0 flex-1 truncate text-center text-sm" title={workspaceLabel}>
+            {workspaceLabel}
+          </div>
           {mode === "narrow" ? (
             <IconButton label="Search commands" icon={<Search />} onClick={onSearch} />
           ) : (
@@ -360,7 +381,7 @@ export function Frame({
           aria-label="Status bar"
           className="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-background px-3 text-[12px] text-muted"
         >
-          <span className="truncate">{statusText(status)}</span>
+          <StatusLocation status={status} project={statusProject} />
           {statusExtra ? (
             <div className="ml-auto flex shrink-0 items-center gap-2">{statusExtra}</div>
           ) : null}

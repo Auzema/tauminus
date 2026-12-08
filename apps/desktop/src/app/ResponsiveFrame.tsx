@@ -15,7 +15,7 @@ import {
 } from "@/features/mobile/PhoneTerminal.tsx";
 import { Launcher } from "@/features/workspace/Launcher.tsx";
 import { AgentsList, useOpenRow } from "@/features/agents/AgentsRegion.tsx";
-import { Frame, FrameContext, Mount, slotHost, type FrameProps } from "./Frame.tsx";
+import { Frame, FrameContext, Mount, StatusLocation, slotHost, type FrameProps } from "./Frame.tsx";
 import { PhoneFrame, type PhoneTab } from "./PhoneFrame.tsx";
 import { phoneLayout, watchPhoneLayout } from "./phone-layout.ts";
 import type { Workbench } from "./workbench.ts";
@@ -194,7 +194,14 @@ function PhoneWorkspace({
       <PhoneFrame
         active={active}
         screen={screen}
-        status={frame.statusExtra}
+        status={
+          <>
+            {screen === "Terminal" && (
+              <StatusLocation status={frame.status} project={frame.statusProject} />
+            )}
+            {frame.statusExtra}
+          </>
+        }
         needsInput={needsInput}
         onNavigate={go}
         header={

@@ -54,8 +54,16 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   }, seed);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const ui = frame(page);
+  const projectPlace = `demo on ${host}`;
+  const expectWorkspace = async (statusHost = host) => {
+    await expect(ui.header.getByText(projectPlace, { exact: true })).toBeVisible();
+    await expect(ui.statusBar.getByText(statusHost, { exact: true })).toBeVisible();
+    await expect(ui.statusBar.getByText("demo", { exact: true })).toBeVisible();
+  };
   await ui.connectHost(host);
   await expect(ui.focusedScreen).toContainText("Welcome to reconnect.test");
+  await expect(ui.header.getByText(host, { exact: true })).toBeVisible();
+  await expect(ui.statusBar.getByText(host, { exact: true })).toBeVisible();
   await ui.project("demo").getByRole("button", { name: "Show tabs in demo" }).click();
   await ui.hostAction(host, "Rescan sessions");
   await ui.hostTree.getByRole("button", { name: "Attach tmux session build" }).click();
@@ -72,6 +80,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     );
   const expected = [{ instance: "tmux:4242:1700000000", runtimeId: "$0", witness: 1700000020 }];
   await expect.poll(attached).toEqual(expected);
+  await expectWorkspace();
   const attachedPane = await ui.focusedPane.getAttribute("data-pane-id");
   if (!attachedPane) throw new Error("The attached tmux pane has no ID");
   const terminalTab = ui.tabs.filter({
@@ -111,6 +120,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await review.getByRole("button", { name: "Deny", exact: true }).click();
     await expect(review).toBeHidden();
     await expect(held).toBeHidden();
+    await expectWorkspace();
     expect(await page.evaluate(() => window.tauminusFakeGuard?.answers)).toEqual([
       {
         hostId: host,
@@ -132,6 +142,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await inspector.locator('[data-file-path="README.md"]').click();
     const editor = page.getByRole("textbox", { name: "Edit README.md" });
     await expect(editor).toHaveText("# Demo");
+    await expectWorkspace();
     await editor.press("ControlOrMeta+End");
     const line = "Checked the project session.";
     await page.keyboard.insertText(line + "\n");
@@ -145,6 +156,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(inspector.getByText("Working tree clean")).toBeVisible();
     expect(await repository.git("show", "HEAD:README.md")).toBe(readme + line + "\n");
     expect(await repository.git("log", "-1", "--format=%s")).toBe("Record session check\n");
+    await expectWorkspace();
     await expect.poll(attached).toEqual(expected);
   });
 
@@ -153,6 +165,12 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const source = tools.getByRole("region", { name: "Source", exact: true });
     const destination = tools.getByRole("region", { name: "Destination", exact: true });
+    const sourceHost = source.getByRole("combobox", { name: "Source host" });
+    const destinationHost = destination.getByRole("combobox", { name: "Destination host" });
+    await expect(sourceHost).toBeVisible();
+    await expect(sourceHost.locator("option:checked")).toHaveText("This computer");
+    await expect(destinationHost).toBeVisible();
+    await expect(destinationHost.locator("option:checked")).toHaveText(`${host} (connected)`);
     const connect = destination.getByRole("button", { name: "Connect to browse" });
     if (await connect.isVisible()) await connect.click();
     await expect(destination.getByText("app.log", { exact: true })).toBeVisible();
@@ -161,6 +179,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await tools.getByRole("button", { name: "Copy selected to Destination" }).click();
     await expect(destination.getByRole("row").filter({ hasText: "notes.txt" })).toBeVisible();
     await tools.getByRole("button", { name: "Close", exact: true }).click();
+    await expectWorkspace();
     await expect.poll(attached).toEqual(expected);
   });
 
@@ -184,7 +203,9 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(preview.getByRole("textbox", { name: "Preview address" })).toHaveValue(
       /^http:\/\/127\.0\.0\.1:\d+\/$/u,
     );
+    await expectWorkspace(`Web preview on ${host}`);
     await terminalTab.click();
+    await expectWorkspace();
     await expect(ui.focusedScreen).toContainText("window 0: editor");
     await expect.poll(attached).toEqual(expected);
   });
@@ -195,6 +216,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   await expect.poll(attached).toEqual(expected);
   await page.keyboard.press("Escape");
   await expect(prefs.dialog).toHaveCount(0);
+  await expectWorkspace();
   await expect(ui.focusedScreen).toContainText("window 0: editor");
   await expect.poll(attached).toEqual(expected);
   await test.step("Postpone the fixture update with the project still open", async () => {
@@ -214,6 +236,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   await test.step("Return to the same project terminal through the phone navigation", async () => {
     await page.keyboard.press("Escape");
     await expect(prefs.dialog).toHaveCount(0);
+    await expectWorkspace();
     await page.setViewportSize({ width: 390, height: 844 });
     const nav = page.getByRole("navigation", { name: "Workspace views" });
     await nav.getByRole("button", { name: "More", exact: true }).click();
@@ -221,10 +244,14 @@ test("the project keeps its tmux session through a guard review, commit, transfe
       "aria-current",
       "page",
     );
+    await expect(ui.header.getByRole("heading", { name: "More", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: projectPlace, exact: true })).toBeVisible();
     await nav.getByRole("button", { name: "Terminal", exact: true }).click();
     await expect(
       page.getByRole("banner").getByText(`demo on ${host}`, { exact: true }),
     ).toBeVisible();
+    await expect(ui.statusBar.getByText(host, { exact: true })).toBeVisible();
+    await expect(ui.statusBar.getByText("demo", { exact: true })).toBeVisible();
     await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
     await expect(ui.focusedPane).toBeInViewport();
     await expect(ui.focusedScreen).toBeVisible();

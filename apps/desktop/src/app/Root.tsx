@@ -159,12 +159,9 @@ export function Root({
     () => shell.start.getSnapshot().open,
   );
   const picked = projects.projects.find((p) => p.id === pickedProject);
+  const place = active && shell.tabs.tabPlace(active);
   // The project the Inspector shows, and whose open file covers the work area.
-  const project =
-    picked ??
-    projects.projects.find(
-      (p) => p.id === (active ? shell.tabs.tabPlace(active).project : undefined),
-    );
+  const project = picked ?? projects.projects.find((p) => p.id === place?.project);
   const editing = useSyncExternalStore(
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
@@ -219,8 +216,50 @@ export function Root({
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
   // The production cue follows the host list: the focused pane's saved host
   // carries the prod tag (ADR 0006, D30). O(H).
-  const focusedHost = active?.kind === "preview" ? active.host : sessionHost(focusedSpec)?.id;
+  const session = sessionHost(focusedSpec);
+  const focusedHost = active?.kind === "preview" ? active.host : session?.id;
   const currentHost = hostSnapshot.view.hosts.find((h) => h.id === focusedHost);
+  const workspaceHost = project ? project.host : place ? place.host : pickedHost?.id;
+  const workspaceHostLabel =
+    workspaceHost === null
+      ? "This computer"
+      : (hostSnapshot.view.hosts.find((h) => h.id === workspaceHost)?.label ??
+        (place?.host === workspaceHost ? place?.hostLabel : undefined) ??
+        (pickedHost?.id === workspaceHost ? pickedHost?.label : undefined) ??
+        (workspaceHost ? "Saved host" : undefined));
+  const workspaceLabel =
+    !startOpen && workspaceHostLabel
+      ? project
+        ? `${project.name} on ${workspaceHostLabel}`
+        : workspaceHostLabel
+      : undefined;
+  // The work area can show a project file or a preview instead of the focused pane.
+  // In a split the pane can have its own project, even on the same host as the tab.
+  const showingFile = editing && !suspended;
+  const showsProject =
+    showingFile || active?.kind === "diff" || active?.kind === "preview" || !active;
+  const paneHost =
+    focusedSpec?.kind === "local" ||
+    (focusedSpec?.kind === "plain-agent" && focusedSpec.hostId === null)
+      ? null
+      : session?.id;
+  const statusProject = showsProject
+    ? project
+    : focusedSpec && "project" in focusedSpec && focusedSpec.project
+      ? projects.projects.find((p) => p.id === focusedSpec.project && p.host === paneHost)
+      : project?.host === paneHost
+        ? project
+        : undefined;
+  const status =
+    showsProject && workspaceHostLabel
+      ? {
+          kind: "view" as const,
+          name:
+            active?.kind === "preview" && !showingFile
+              ? `Web preview on ${workspaceHostLabel}`
+              : workspaceHostLabel,
+        }
+      : statusHostOf(focusedSpec);
   const prod = currentHost !== undefined && isProd(currentHost);
   // Each pane names its own project in the guard's question: a split can
   // hold panes of other projects. O(P) per pane that renders.
@@ -285,14 +324,9 @@ export function Root({
         editor={editor}
         git={inspector?.git}
         shell={shell}
-        status={
-          active?.kind === "preview"
-            ? {
-                kind: "preview",
-                name: currentHost ? "Web preview on " + currentHost.label : "Web preview",
-              }
-            : statusHostOf(focusedSpec)
-        }
+        workspaceLabel={workspaceLabel}
+        statusProject={startOpen ? undefined : statusProject?.name}
+        status={status}
         statusExtra={
           <>
             {shell.updates && (

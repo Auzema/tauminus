@@ -74,7 +74,7 @@ export function frameMode(
 }
 
 /** What the status bar names for a pane, given its saved label if it opened a host. */
-export type StatusHost = { kind: "local" } | { kind: "remote" | "preview"; name: string };
+export type StatusHost = { kind: "local" } | { kind: "remote" | "view"; name: string };
 
 /** The status bar's text: "Local shell" for This computer, else the host's name. */
 export function statusText(host: StatusHost): string {
