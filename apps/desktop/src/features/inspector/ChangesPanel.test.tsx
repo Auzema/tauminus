@@ -100,6 +100,32 @@ it("refreshes for a successful project file save and project command end", async
   await vi.waitFor(() => expect(status).toHaveBeenCalledWith("p", "commandEnded", true));
   expect(status).toHaveBeenCalledTimes(2);
 });
+it("keeps a focused control mounted while scrolling to the last file in a large group", async () => {
+  const git = new FakeGitClient();
+  const status = await git.status("p", "manual");
+  status.entries = Array.from({ length: 500 }, (_, i) => ({
+    path: "file-" + i,
+    state: "modified",
+    staged: false,
+    exactPath: true,
+    origPath: null,
+  }));
+  vi.spyOn(git, "status").mockResolvedValue(status);
+  const { view, open } = await setup(git);
+  const panel = view.getByRole("region", { name: "Git changes" }).element();
+  Object.assign(panel.style, { height: "220px", overflow: "auto" });
+  const first = view.getByTitle("file-0", { exact: true });
+  await expect.element(first).toBeVisible();
+  first.element().focus();
+  panel.scrollTop = panel.scrollHeight;
+  const last = view.getByTitle("file-499", { exact: true });
+  await expect.element(last).toBeVisible();
+  expect(document.activeElement).toBe(first.element());
+  expect(panel.querySelectorAll(".change-row").length).toBeLessThan(500);
+  await last.click();
+  expect(open).toHaveBeenCalledWith("file-499", "unstaged", "file-499");
+  await vi.waitFor(() => expect(first.elements()).toHaveLength(0));
+});
 it.each([false, true])(
   "automatically totals 33 text files with binary present = %s",
   async (binary) => {

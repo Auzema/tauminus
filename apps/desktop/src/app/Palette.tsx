@@ -14,6 +14,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { Dialog } from "@/design/Dialog.tsx";
+import { WindowedRows } from "@/design/WindowedRows.tsx";
 import { IconButton } from "@/design/Button.tsx";
 import { ArrowLeft, Close, Search, Settings } from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
@@ -69,11 +70,6 @@ function PaletteDialog({
   recent: readonly string[];
   noteRecent: (id: string) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string>();
-  const [reason, setReason] = useState<string>();
-  const listId = useId();
-  const selectedRef = useRef<HTMLButtonElement>(null);
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const { view } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const snippets = useSyncExternalStore(shell.snippets?.subscribe ?? noSubscribe, () =>
@@ -91,14 +87,12 @@ function PaletteDialog({
   useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
     shell.inventory?.getSnapshot(),
   );
-  const keymap = useKeymap(shell);
   const projectStatus =
     projects.status === "loading"
       ? "Loading projects…"
       : projects.status === "failed"
         ? "Saved projects could not be loaded."
         : undefined;
-  const status = reason ?? projectStatus;
   const scoped = scope === "projects";
   const commands = paletteCommands(
     shell,
@@ -111,16 +105,47 @@ function PaletteDialog({
     openAgent,
     agentList,
   );
-  const groups = groupCommands(commands, query, scoped ? [] : recent).map(
-    ({ group, rows }, index) => ({
+  return <PaletteSearch {...{ shell, scoped, recent, noteRecent, commands, projectStatus }} />;
+}
+
+function PaletteSearch({
+  shell,
+  scoped,
+  recent,
+  noteRecent,
+  commands,
+  projectStatus,
+}: {
+  shell: Workbench;
+  scoped: boolean;
+  recent: readonly string[];
+  noteRecent: (id: string) => void;
+  commands: readonly Command[];
+  projectStatus: string | undefined;
+}) {
+  const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string>();
+  const [reason, setReason] = useState<string>();
+  const listId = useId();
+  const scroller = useRef<HTMLDivElement>(null);
+  const selectedRef = useRef<HTMLButtonElement>(null);
+  const keymap = useKeymap(shell);
+  const status = reason ?? projectStatus;
+  const ranked = groupCommands(commands, query, scoped ? [] : recent);
+  const groups = ranked.map(({ group, rows }, index) => {
+    const offset = ranked
+      .slice(0, index)
+      .reduce((count, section) => count + section.rows.length, 0);
+    return {
       group,
       headingId: `${listId}-group-${index}`,
-      rows: rows.map((row) => ({
+      rows: rows.map((row, i) => ({
         ...row,
+        position: offset + i + 1,
         id: `${listId}-${group === "Recent" ? "recent-" : ""}${encodeURIComponent(row.command.id)}`,
       })),
-    }),
-  );
+    };
+  });
   const rows = groups.flatMap((section) => section.rows);
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0];
 
@@ -219,6 +244,7 @@ function PaletteDialog({
         <IconButton className="tm-palette-close" label="Close" icon={<Close />} onClick={close} />
       </div>
       <div
+        ref={scroller}
         id={listId}
         role="listbox"
         aria-label={scoped ? "Projects and tabs" : "Commands"}
@@ -229,52 +255,60 @@ function PaletteDialog({
             <div id={headingId} className="px-3 pt-1.5 pb-0.5 text-[11px] font-semibold text-muted">
               {group}
             </div>
-            {items.map(({ command, id, reason: unavailable }) => {
-              const chord = keymap.chords(command.id)[0];
-              const active = id === selected?.id;
-              return (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  key={id}
-                  id={id}
-                  ref={active ? selectedRef : undefined}
-                  role="option"
-                  aria-selected={active}
-                  aria-disabled={unavailable !== undefined ? true : undefined}
-                  className="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-1 text-left text-[13px] text-foreground aria-disabled:text-muted aria-selected:bg-accent-soft pointer-coarse:min-h-[var(--tm-touch-target)]"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onPointerMove={() => {
-                    if (!active) {
+            <WindowedRows
+              rows={items}
+              scroller={scroller}
+              estimatedRowHeight={36}
+              activeIndex={selected ? items.indexOf(selected) : -1}
+              renderRow={({ command, id, position, reason: unavailable }) => {
+                const chord = keymap.chords(command.id)[0];
+                const active = id === selected?.id;
+                return (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    key={id}
+                    id={id}
+                    ref={active ? selectedRef : undefined}
+                    role="option"
+                    aria-setsize={rows.length}
+                    aria-posinset={position}
+                    aria-selected={active}
+                    aria-disabled={unavailable !== undefined ? true : undefined}
+                    className="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-1 text-left text-[13px] text-foreground aria-disabled:text-muted aria-selected:bg-accent-soft pointer-coarse:min-h-[var(--tm-touch-target)]"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onPointerMove={() => {
+                      if (!active) {
+                        setSelectedId(id);
+                        setReason(undefined);
+                      }
+                    }}
+                    onClick={() => {
                       setSelectedId(id);
-                      setReason(undefined);
-                    }
-                  }}
-                  onClick={() => {
-                    setSelectedId(id);
-                    run(command);
-                  }}
-                >
-                  <CommandIcon command={command} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{command.label}</span>
-                    {unavailable && (
-                      <span className="block text-[11px] text-muted italic">{unavailable}</span>
-                    )}
-                  </span>
-                  {command.target && (
-                    <span className="max-w-[40%] truncate text-[11px] text-muted">
-                      {command.target}
+                      run(command);
+                    }}
+                  >
+                    <CommandIcon command={command} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{command.label}</span>
+                      {unavailable && (
+                        <span className="block text-[11px] text-muted italic">{unavailable}</span>
+                      )}
                     </span>
-                  )}
-                  {chord && (
-                    <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted shrink-0">
-                      {displayChord(chord, shell.platform)}
-                    </kbd>
-                  )}
-                </button>
-              );
-            })}
+                    {command.target && (
+                      <span className="max-w-[40%] truncate text-[11px] text-muted">
+                        {command.target}
+                      </span>
+                    )}
+                    {chord && (
+                      <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted shrink-0">
+                        {displayChord(chord, shell.platform)}
+                      </kbd>
+                    )}
+                  </button>
+                );
+              }}
+            />
           </div>
         ))}
       </div>
