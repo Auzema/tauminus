@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, PoisonError};
 
+use tauminus_app::sync::shown_git_url;
+
 use crate::target::{Folder, KEY, MAX_KEY_FILE, MAX_OBJECT, Target, valid_name};
 
 /// The branch the objects live on.
@@ -61,7 +63,7 @@ impl std::fmt::Debug for Git {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The address may hold a token.
         f.debug_struct("Git")
-            .field("url", &self.redact(&self.url))
+            .field("url", &shown_git_url(&self.url))
             .field("dir", &self.dir)
             .finish_non_exhaustive()
     }
@@ -213,17 +215,6 @@ impl Git {
         command
     }
 
-    /// `text` with any `user:secret@` of the remote's address hidden.
-    fn redact(&self, text: &str) -> String {
-        let Some((scheme, rest)) = self.url.split_once("://") else {
-            return text.to_owned();
-        };
-        let Some((_, host)) = rest.split_once('@') else {
-            return text.to_owned();
-        };
-        text.replace(&self.url, &format!("{scheme}://…@{host}"))
-    }
-
     fn failure(&self, operation: &str, stderr: &[u8]) -> io::Error {
         // Git and its transports report network failures on stderr in the C locale.
         let stderr = String::from_utf8_lossy(stderr);
@@ -243,10 +234,16 @@ impl Git {
         } else {
             io::ErrorKind::Other
         };
-        io::Error::new(
-            kind,
-            self.redact(&format!("git {operation}: {}", stderr.trim())),
-        )
+        let shown = shown_git_url(&self.url);
+        // A transport can print just part of a credential-bearing URL.
+        let message = if shown == self.url {
+            format!("git {operation}: {}", stderr.trim())
+        } else if offline {
+            format!("git {operation}: could not connect to {shown}")
+        } else {
+            format!("git {operation} failed for {shown}")
+        };
+        io::Error::new(kind, message)
     }
 
     fn run(&self, args: &[&str]) -> io::Result<String> {

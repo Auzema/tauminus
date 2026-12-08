@@ -75,6 +75,85 @@ pub(crate) fn app_with_builder(
 }
 
 #[test]
+fn history_ipc_hides_a_token_in_search_output_and_recent_commands() {
+    const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let (app, _dir) = app("history-token");
+    call(
+        &app,
+        "vault_create",
+        json!({"password": "fixture vault password"}),
+    )
+    .unwrap();
+    let stored = call(
+        &app,
+        "history_record",
+        json!({"entry": {
+            "label": "Local", "command": format!("fixture status {TOKEN}"),
+            "output": format!("matched response {TOKEN}")
+        }}),
+    )
+    .unwrap();
+    assert_eq!(stored, "stored");
+    let hits = call(
+        &app,
+        "history_search",
+        json!({"query": {"text": "matched", "limit": 2}}),
+    )
+    .unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert!(
+        hits[0]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("fixture status")
+    );
+    assert!(hits[0]["snippet"].as_str().unwrap().contains("matched"));
+    let output = call(&app, "history_output", json!({"id": hits[0]["id"]})).unwrap();
+    assert!(output.as_str().unwrap().starts_with("matched response"));
+    let recent = call(&app, "history_recent_commands", json!({"host": ""})).unwrap();
+    assert_eq!(recent, json!([hits[0]["command"]]));
+    for reply in [hits, output, recent] {
+        assert!(!reply.to_string().contains(TOKEN));
+    }
+}
+
+#[test]
+fn sync_status_hides_the_token_of_a_saved_git_remote() {
+    use tauminus_app::ports::{Secret, SyncTarget};
+    use tauminus_app::vault::{SyncSetup, Vault};
+
+    const TOKEN: &str = "fixture-228-saved-git-token";
+    let (app, dir) = app("sync-status-token");
+    call(
+        &app,
+        "vault_create",
+        json!({"password": "fixture vault password"}),
+    )
+    .unwrap();
+    let mut prefs = call(&app, "sync_status", json!({})).unwrap()["preferences"].clone();
+    prefs["automatic"] = false.into();
+    call(&app, "sync_preferences", json!({"preferences": prefs})).unwrap();
+
+    // Seed the saved setup that sync_status reads, without using a remote.
+    let vault = app.state::<Arc<Vault>>();
+    let setup = SyncSetup {
+        target: SyncTarget::Git(Secret::new(format!(
+            "https://127.0.0.1/team.git?private_token={TOKEN}"
+        ))),
+        key: zeroize::Zeroizing::new([7; 32]),
+    };
+    tauri::async_runtime::block_on(vault.save_sync_setup(Some(setup))).unwrap();
+    let status = call(&app, "sync_status", json!({})).unwrap();
+    assert_eq!(
+        status["setup"],
+        json!({"kind":"on","through":"git","shown":"https://127.0.0.1/team.git"})
+    );
+    assert!(!status.to_string().contains(TOKEN));
+    let file = std::fs::read_to_string(dir.0.join("config/vault.json")).unwrap();
+    assert!(!file.contains(TOKEN));
+}
+
+#[test]
 fn history_storage_returns_the_configured_directory_after_install() {
     let (app, scratch) = app("about-data-folder");
     assert_eq!(

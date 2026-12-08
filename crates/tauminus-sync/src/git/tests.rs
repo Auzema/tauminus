@@ -193,13 +193,33 @@ fn an_address_git_would_read_as_an_option_is_refused() {
 
 #[test]
 fn a_token_in_the_address_is_hidden_in_errors() {
-    let git = Git::new(
-        "https://me:s3cret@example.com/sync.git",
-        std::env::temp_dir(),
-    )
-    .unwrap();
-    let shown = git.redact("fatal: unable to access 'https://me:s3cret@example.com/sync.git/'");
-    assert!(!shown.contains("s3cret"), "{shown}");
+    const TOKEN: &str = "fixture-228-sync-token";
+    for url in [
+        format!("https://me:{TOKEN}@sync.example.test/team.git"),
+        format!("https://sync.example.test/team.git?private_token={TOKEN}"),
+        format!("https://sync.example.test/team.git#{TOKEN}"),
+    ] {
+        let git = Git::new(&url, std::env::temp_dir()).unwrap();
+        let diagnostic = format!("could not resolve host for '{url}/'");
+        let error = git.failure("fetch", diagnostic.as_bytes());
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+        assert!(error.to_string().contains("fetch"));
+        assert!(
+            error
+                .to_string()
+                .contains("https://sync.example.test/team.git")
+        );
+        assert!(!error.to_string().contains(TOKEN), "token in git error");
+        assert!(!format!("{git:?}").contains(TOKEN), "token in Git Debug");
+        let partial = git.failure("push", format!("denied: {TOKEN}").as_bytes());
+        assert_eq!(partial.kind(), io::ErrorKind::Other);
+        assert!(!partial.to_string().contains(TOKEN));
+    }
+    let plain = Git::new("https://sync.example.test/team.git", std::env::temp_dir()).unwrap();
+    assert_eq!(
+        plain.failure("fetch", b"invalid ref").to_string(),
+        "git fetch: invalid ref"
+    );
 }
 
 /// Runs `git` in `dir` as a third party would, for the hostile remote.
