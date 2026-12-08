@@ -113,6 +113,34 @@ fn the_grid_shows_what_tmux_showed() {
 }
 
 #[test]
+fn a_five_column_prompt_matches_its_single_row_rule() {
+    let rule = tauminus_agents::rules::RuleSet::parse(
+        r#"
+format = 1
+agent = "codex"
+version = 1
+[[rule]]
+name = "prompt"
+region = "rows"
+rows = 2
+pattern = '^abc☰x$'
+priority = 1
+activity = "working"
+"#,
+    )
+    .unwrap();
+    let mut screen = Screen::new(TerminalSize::new(5, 2).unwrap());
+    screen.feed("abc☰x".as_bytes());
+    let mut tail = Tail::default();
+    screen.tail(MAX_ROWS, &mut tail);
+    let Verdict::Matched(found) = rule.evaluate(screen.title(), &tail) else {
+        panic!("expected the five-column prompt on one row");
+    };
+    assert_eq!(found.name(), "prompt");
+    assert_eq!(found.report(), ScreenReport::Working);
+}
+
+#[test]
 fn saved_screens_match_the_expected_rule_and_activity() {
     let book = RuleBook::built_in();
     let mut tail = Tail::default();

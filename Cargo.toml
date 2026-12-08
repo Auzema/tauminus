@@ -96,8 +96,8 @@ toml = { version = "1.1.8", default-features = false, features = ["parse", "serd
 tokio = { version = "1.54.0", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-# Cell widths for the agent screen model; already in the tree.
-unicode-width = "0.1.14"
+# The agent screen's xterm Unicode 11 deltas depend on this exact release.
+unicode-width = "=0.2.3"
 # The escape sequence parser under the agent screen model, without its `std`
 # feature so an OSC string is held in a fixed 1 KiB buffer. Apache-2.0 OR MIT.
 vte = { version = "0.15.0", default-features = false }

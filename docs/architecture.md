@@ -168,8 +168,10 @@ Sizes measure the compressed Cargo archive or the unpacked npm release, includin
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
+The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
+
 <details>
-<summary>Rust packages (106)</summary>
+<summary>Rust packages (107)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
 | --- | --- | --- | --- | ---: |
@@ -269,6 +271,7 @@ Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pn
 | `toml@1.1.8+spec-1.1.0` | A native Rust encoder and decoder of TOML-formatted files and streams. Provides implementations of the standard Serialize/Deserialize traits for TOML data to facilitate deserializing and serializing Rust structures | MIT OR Apache-2.0 | Active · 2026-12-01 | 56,518 |
 | `tray-icon@0.27.0` | Create tray icons for desktop applications | MIT OR Apache-2.0 | Active · 2026-12-03 | 68,911 |
 | `unicode-width@0.1.14` | Determine displayed width of `char` and `str` types according to Unicode Standard Annex #11 rules | MIT OR Apache-2.0 | Active · 2026-10-28 | 271,615 |
+| `unicode-width@0.2.3` | Agent screen cell widths, adjusted to match the desktop's xterm Unicode 11 provider | MIT OR Apache-2.0 | Active · 2026-10-28 | 209,503 |
 | `vte@0.15.0` | Parser for implementing terminal emulators | Apache-2.0 OR MIT | Active · 2026-12-02 | 57,487 |
 | `web_atoms@0.3.0` | Atoms for xml5ever and html5ever | MIT OR Apache-2.0 | Active · 2026-11-17 | 27,901 |
 | `webkit2gtk@3.0.0` | Rust bindings for webkit-gtk library | MIT | Active · 2026-12-02 | 79,584 |

@@ -76,8 +76,10 @@
 //! which repeats at most one row of characters.
 
 use tauminus_domain::TerminalSize;
-use unicode_width::UnicodeWidthChar;
 use vte::{Params, Parser, Perform};
+
+mod width;
+use width::cell_width;
 
 /// Bytes of one OSC string the parser keeps; the rest is dropped.
 pub const OSC_BUFFER: usize = 1024;
@@ -578,10 +580,8 @@ impl Term {
     fn print_char(&mut self, c: char) {
         let c = self.charsets[self.shift].map(c);
         // Zero width (combining marks, joiners) and controls: dropped.
-        let Some(width @ 1..=2) = c.width() else {
-            return;
-        };
-        if width > self.cols {
+        let width = cell_width(c);
+        if width == 0 || width > self.cols {
             return;
         }
         if self.cursor.wrap || self.cursor.col + width >= self.cols {
@@ -1029,7 +1029,7 @@ impl Term {
 }
 
 fn is_wide_head(line: &[char], col: usize) -> bool {
-    line.get(col).is_some_and(|c| c.width() == Some(2))
+    line.get(col).is_some_and(|&c| cell_width(c) == 2)
 }
 
 fn default_tabs(cols: usize) -> Vec<bool> {

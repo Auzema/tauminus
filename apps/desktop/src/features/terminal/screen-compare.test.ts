@@ -23,8 +23,8 @@ function paint(body: string, modes = ""): string {
 const ROWS_DRAWN = "$ top\r\n\u001b[1mload 3\u001b[0m\r\n\u001b[32mok\u001b[0m\u001b[2;1H";
 
 /** The pane's own terminal, after the reset that discarded the cached screen. */
-async function shown(...writes: string[]): Promise<Terminal> {
-  const term = new Terminal({ cols: COLS, rows: ROWS, scrollback: 100, allowProposedApi: true });
+async function shown(cols: number, ...writes: string[]): Promise<Terminal> {
+  const term = new Terminal({ cols, rows: ROWS, scrollback: 100, allowProposedApi: true });
   term.loadAddon(new Unicode11Addon());
   term.unicode.activeVersion = "11";
   for (const data of ["\u001bc\u001b[3J", ...writes]) {
@@ -40,7 +40,7 @@ async function compare(authority: string, ...writes: string[]): Promise<boolean>
     rows: ROWS,
     paint: new TextEncoder().encode(authority),
   });
-  const term = await shown(...writes);
+  const term = await shown(COLS, ...writes);
   try {
     const same = sameScreen(painted, term);
     // The keys agree with the comparison, case by case, with any seed.
@@ -55,6 +55,23 @@ async function compare(authority: string, ...writes: string[]): Promise<boolean>
 }
 
 describe("sameScreen", () => {
+  it.each([
+    ["abc☰x", "abc☰x", "x", 4],
+    ["abc☰\r\u001b[@", " abc☰", "☰", 4],
+    ["a\u0301漢x", "a\u0301漢x", "x", 3],
+    ["ab\u17d8yx", "ab\u17d8yx", "x", 4],
+  ] as const)("lays out the five-column agent fixture %j", async (input, row, last, column) => {
+    const term = await shown(5, input);
+    try {
+      const buffer = term.buffer.active;
+      expect(buffer.getLine(0)?.translateToString(true)).toBe(row);
+      expect(buffer.getLine(0)?.getCell(column)?.getChars()).toBe(last);
+      expect(buffer.getLine(1)?.translateToString(true)).toBe("");
+    } finally {
+      term.dispose();
+    }
+  });
+
   it("matches a live screen that got the whole redraw", async () => {
     // What `hc attach` wrote to the pane: its acknowledgement, then the paint
     // with the mode that ends it stripped.
@@ -110,7 +127,7 @@ describe("sameScreen", () => {
       rows: ROWS,
       paint: new TextEncoder().encode(paint("")),
     });
-    const term = await shown();
+    const term = await shown(COLS);
     expect(sameScreen(painted, term)).toBe(false);
     expect(screenKey(painted, 7)).not.toBe(screenKey(term, 7));
     painted.dispose();
@@ -120,7 +137,7 @@ describe("sameScreen", () => {
 
 describe("screenKey", () => {
   it("changes with the seed, so output cannot know the key of a screen", async () => {
-    const term = await shown(ROWS_DRAWN);
+    const term = await shown(COLS, ROWS_DRAWN);
     expect(screenKey(term, 1)).toBe(screenKey(term, 1));
     expect(screenKey(term, 1)).not.toBe(screenKey(term, 2));
     term.dispose();

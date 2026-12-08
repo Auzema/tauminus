@@ -49,6 +49,21 @@ fn an_escape_sequence_split_across_feeds_is_joined() {
 }
 
 #[test]
+fn five_columns_follow_the_desktop_unicode_11_cells() {
+    for (input, row, last, column) in [
+        ("abc☰x", "abc☰x", 'x', 4),
+        ("abc☰\r\x1b[@", " abc☰", '☰', 4),
+        // The text-only model drops the combining mark, which occupies no cell.
+        ("a\u{301}漢x", "a漢x", 'x', 3),
+        ("ab\u{17d8}yx", "ab\u{17d8}yx", 'x', 4),
+    ] {
+        let s = screen(5, 2, input.as_bytes());
+        assert_eq!(rows(&s), [row, ""], "{input:?}");
+        assert_eq!(s.term.row(0)[column], last, "{input:?}");
+    }
+}
+
+#[test]
 fn a_wide_character_takes_two_cells() {
     let s = screen(6, 1, "漢字x".as_bytes());
     assert_eq!(s.row_text(0), "漢字x");
