@@ -520,6 +520,16 @@ export const fakeSessions: SessionClient = {
       if (!request) throw fail("not_allowed", "Start this agent again from New tab.");
       const { fakeAgents } = await import("./fake-agents.ts");
       const key = fakeAgents.openPlain(request);
+      const ready = globalThis.tauminusSeed?.idleAgent;
+      if (
+        ready &&
+        ready.hostId === request.hostId &&
+        ready.projectId === request.projectId &&
+        ready.cli === request.cli
+      ) {
+        fakeAgents.trackHooks(key.hostId);
+        fakeAgents.report(key, { activity: "idle", source: "hook" });
+      }
       const id = nextId++;
       fakeAgents.bindSession(id, key);
       const session = new FakeShell(
