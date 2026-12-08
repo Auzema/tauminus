@@ -83,10 +83,6 @@ jobs:
           VITE_TAUMINUS_RENDERER: ${{ matrix.renderer }}
         run: cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build
 
-      - name: Check shipped editor and language chunk sizes
-        working-directory: apps/desktop
-        run: pnpm exec vitest run --project build src/features/editor/bundle.test.ts
-
       - name: Test the editor budget boundaries
         run: python -B -m unittest discover -s ci -p bench_editor_test.py
 
@@ -134,6 +130,11 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python ci/bench_editor.py bench-out
+
+      - name: Check cold editor and language bundle costs
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop
+        run: pnpm exec vitest run --project build src/features/editor/bundle.test.ts
 
       - name: Keep the results
         if: always()

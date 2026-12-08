@@ -230,6 +230,12 @@ export async function withAnimatedSpinner(inspector: Element, workload: () => Pr
   }
 }
 
+function finished(pane: TerminalController, marker: string): boolean {
+  return tail(pane)
+    .split("\n")
+    .some((line) => line.trim().startsWith(`flood-done ${marker} `));
+}
+
 async function measure(
   shell: AppShell,
   setReporter: (pane: TerminalController) => void,
@@ -353,10 +359,6 @@ async function measure(
       12_000,
     ),
   );
-  const finished = (pane: TerminalController, marker: string) =>
-    tail(pane)
-      .split("\n")
-      .some((line) => line.trim().startsWith(`flood-done ${marker} `));
   for (const counter of counters) counter.dispose();
   note(quiet, `idle redraws per pane: ${JSON.stringify(counts)}`);
   await sleep(1000);
@@ -415,25 +417,47 @@ async function measure(
     await sleep(30_000);
   }
 
-  const { editorBenchmark } = await import("./editor.tsx");
-  const slot = quiet.terminal.element;
-  if (!slot) throw new Error("The editor benchmark needs a visible terminal");
-  const neighbour = floods[0]!;
-  const editor = await editorBenchmark(shell, slot, neighbour, async () => {
-    type(neighbour, "xtask flood text 100 editor");
-    if (!(await waitFor(() => finished(neighbour, "editor"), 300_000)))
-      throw new Error("The editor's 100 MiB flood did not finish");
-  });
-  const report = {
-    editor,
-    userAgent: navigator.userAgent,
+  await finishBenchmark(shell, quiet, floods[0]!, {
     firstOutputAt,
     idleUntil,
     textSeconds: textSeconds ? Number(textSeconds) : null,
-    grid: { cols: quiet.terminal.cols, rows: quiet.terminal.rows },
-    spinnerMode: "animated",
     reducedMotionRequested,
     scenarios: results,
+  });
+}
+
+/** Publish the completed terminal scenarios even when the editor workload fails. */
+export async function finishBenchmark(
+  shell: AppShell,
+  quiet: TerminalController,
+  neighbour: TerminalController,
+  terminal: {
+    firstOutputAt: number;
+    idleUntil: number;
+    textSeconds: number | null;
+    reducedMotionRequested: boolean;
+    scenarios: ScenarioResult[];
+  },
+) {
+  let editor;
+  try {
+    const { editorBenchmark } = await import("./editor.tsx");
+    const slot = quiet.terminal.element;
+    if (!slot) throw new Error("The editor benchmark needs a visible terminal");
+    editor = await editorBenchmark(shell, slot, neighbour, async () => {
+      type(neighbour, "xtask flood text 100 editor");
+      if (!(await waitFor(() => finished(neighbour, "editor"), 300_000)))
+        throw new Error("The editor's 100 MiB flood did not finish");
+    });
+  } catch (error) {
+    editor = { error: error instanceof Error ? error.message : String(error) };
+  }
+  const report = {
+    ...terminal,
+    editor,
+    userAgent: navigator.userAgent,
+    grid: { cols: quiet.terminal.cols, rows: quiet.terminal.rows },
+    spinnerMode: "animated",
     finishedAt: epoch(),
   };
   type(quiet, `xtask flood report ${toHex(JSON.stringify(report))}`);

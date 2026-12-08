@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import json
 import os
 import tempfile
 import unittest
@@ -42,6 +43,17 @@ class EditorGate(unittest.TestCase):
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
                 self.assertEqual(main(out), 1)
             self.assertIn("Missing or invalid native editor measurements", summary.read_text())
+            self.assertEqual(summary.read_bytes(), (out / "editor.md").read_bytes())
+
+    def test_report_preserves_the_editor_failure_in_both_summaries(self):
+        reason = "The editor's 100 MiB flood did not finish"
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "report.json").write_text(json.dumps({"editor": {"error": reason}}))
+            summary = out / "step-summary.md"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                self.assertEqual(main(out), 1)
+            self.assertIn(reason, (out / "editor.md").read_text(encoding="utf-8"))
             self.assertEqual(summary.read_bytes(), (out / "editor.md").read_bytes())
 
     def test_missing_or_empty_workload(self):

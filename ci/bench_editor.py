@@ -11,6 +11,8 @@ from pathlib import Path
 
 def measure(report):
     editor = report["editor"]
+    if "error" in editor:
+        raise ValueError(editor["error"])
     rows = []
     def metric(label, value, unit, limit, passed):
         if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:

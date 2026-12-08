@@ -16,7 +16,7 @@ writes its measurements and budget verdicts to `bench-out/editor.md`.
 
 ### Release measurements on the hosted runners
 
-Linux and Windows ran commit `7352b919`. GitHub could not allocate either hosted macOS arm64 runner. The macOS 26 Intel build used the same application code at `23c9657d`, with a change to the runner matrix. [Linux and Windows run](https://github.com/hofang42/tauminus/actions/runs/47955106713) ? [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/47958169429)
+Linux and Windows ran commit `7352b919`. GitHub could not allocate either hosted macOS arm64 runner. The macOS 26 Intel build used the same application code at `23c9657d`, with a change to the runner matrix. [Linux and Windows run](https://github.com/hofang42/tauminus/actions/runs/47955106713) / [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/47958169429)
 
 | Runner | Open 50k lines (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | 100 MiB fps / dropped |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -25,14 +25,7 @@ Linux and Windows ran commit `7352b919`. GitHub could not allocate either hosted
 | macOS Intel, auto | 1437.0 | 32.0 | 508.0 / 474.0 | 29.98 / 50.37% | 29.58 / 50.70% |
 | macOS Intel, DOM | 476.0 | 29.0 | 188.0 / 439.0 | 29.60 / 50.86% | 30.00 / 50.00% |
 
-Linux met every editor budget. Windows missed only the key p95 target of under 16 ms. The Intel auto renderer missed every editor budget. The Intel DOM renderer met the unified diff budget and missed the others. Linux, Windows and macOS DOM published downloadable artifacts. The Intel auto job printed the measurements before its artifact upload failed with `ENOTFOUND`. These runs establish the missed budgets. The native cause of the latency remains open. [macOS auto job log](https://github.com/hofang42/tauminus/actions/runs/47958169429/job/147113354782)
-
-Linux WebKitGTK in the native release run opened the file in 110 ms, rendered
-100 edits with a 5 ms p95, and opened unified and side-by-side diffs in 133
-and 207 ms. The frame counter observed 110.25 callbacks/s during typing and
-64.06 during the 100 MiB flood, with 0% dropped in both windows. Windows
-completed the first 500 MiB terminal flood but produced no final report. Both
-macOS jobs were cancelled. [Run 47904010888 at 4ff1bf87](https://github.com/hofang42/tauminus/actions/runs/47904010888)
+Linux met every editor runtime budget. Windows missed only the key p95 target of under 16 ms. The Intel auto renderer missed every editor runtime budget. The Intel DOM renderer met the unified diff budget and missed the others. Linux, Windows and macOS DOM published downloadable artifacts. The Intel auto job printed the measurements before its artifact upload failed with `ENOTFOUND`. These runs establish the missed budgets. The native cause of the latency remains open. [macOS auto job log](https://github.com/hofang42/tauminus/actions/runs/47958169429/job/147113354782)
 
 Local comparison on Windows build 26300, Ryzen 5 6600H, Playwright 1.65.1
 headless Chromium, using the development frontend and a 32 × 12 xterm.
@@ -48,10 +41,23 @@ The browser fixture sent the 100 MiB directly to xterm in 54,272-byte writes.
 
 The local p95 exceeded the budget by 3.3 ms. WebView2, WKWebView and
 WebKitGTK measurements use the release build and the native terminal path.
-The bundle check uses gzip level 9 on each emitted JavaScript file. The
-largest editor asset was 97,690 bytes. A cold editor open fetched 114,103
-compressed bytes across three assets. Markdown fetched 85,043 bytes across
-its dependencies. Each emitted language asset was below 75,000 bytes.
+
+### Cold JavaScript downloads
+
+The production bundle test starts at the dynamic import used to open the editor
+or select a language. It sums the gzip level 9 sizes of the files reached by
+static imports, including any facade. It counts each file once, excluding files
+already loaded at startup and, for languages, by the editor.
+
+| First use | Uncached gzip bytes | Budget | Result |
+| --- | ---: | ---: | --- |
+| Editor | 114,218 | < 110,000 | Missed |
+| Markdown after editor startup | 85,254 | < 75,000 | Missed |
+| Largest other language (HTML) | 69,960 | < 75,000 | Passed |
+
+Run `pnpm exec vitest run --project build src/features/editor/bundle.test.ts`
+from `apps/desktop` to reproduce the totals. The native Bench jobs publish
+runtime measurements even when these bundle budgets fail.
 
 ## 2026-10-21: local shell output through the full pipeline
 
