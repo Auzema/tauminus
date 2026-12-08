@@ -662,6 +662,12 @@ RSS. Combined idle CPU was higher in the candidate samples (4.58% and
 4.60%) than in the controls (2.27% and 2.97%). All four samples exceeded
 both resource budgets.
 
+A GitHub-hosted Ubuntu 22.04 run of the earlier PR code at `282cb792`
+retained all 64 streams and met the latency limit at 41.09 ms p95. Full-load
+backend RSS was 193.99 MiB, WebKit RSS was 633.01 MiB and combined idle
+CPU was 1.87% of one core. The same job measured 174.62 MiB of backend
+RSS with a single quiet PTY. [Linux report and raw artifact](https://github.com/hofang42/tauminus/actions/runs/48033323749)
+
 **Keep the cap at 64 attached streams.** Even one tab exceeded both
 budgets on this runner. Lowering the cap would restrict sessions while
 leaving the measured baseline over budget. On all three runs the 65th
