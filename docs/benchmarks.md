@@ -330,3 +330,16 @@ The hidden-root baseline on Intel macOS ran at 30.0 fps (auto) and 30.2 fps
 the input-latency limit in all three simultaneous flood rounds. Post-round RSS
 stayed within 50 MiB on all four jobs. The macOS result blocks the M11-11
 sign-off. [Performance follow-up #429](https://github.com/KKloudTarus/tauminus/issues/429)
+
+For a repeat macOS run, `display-power.txt` records the display mode reported
+by macOS and the active power policies. A runner can omit the display refresh
+rate. The blank-page frame count measures WebKit's actual callback cadence.
+
+The timing entries in `report.json.log` use the same clock as the frame
+timestamps in `report.json`. Each flood records the last probe and the probe
+at the reported p99, including input, first nonempty output at the desktop
+IPC callback, matched echo after parsing, and render or timeout. The first
+output can include bytes from an earlier input. Read it alongside the matched
+echo. The completion timestamp is when the benchmark observed the marker
+condition. Comparing it with the last probe and last frame locates long gaps
+at the end of a scenario.

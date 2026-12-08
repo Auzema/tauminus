@@ -44,6 +44,15 @@ interface ScenarioResult {
   completed: boolean;
 }
 
+interface ProbeTiming {
+  inputAt: number;
+  firstOutputAt: number | null;
+  echoParsedAt: number | null;
+  finishedAt: number;
+  rendered: boolean;
+  latencyMs: number;
+}
+
 const epoch = () => performance.timeOrigin + performance.now();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -79,7 +88,10 @@ async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean
  * erases it with a backspace, which every shell takes; cmd.exe has no
  * Ctrl+U to clear a line.
  */
-export function probe(terminal: TerminalController["terminal"]): Promise<number> {
+export function probe(
+  pane: Pick<TerminalController, "terminal" | "benchmarkOutput">,
+): Promise<ProbeTiming> {
+  const { terminal } = pane;
   const buffer = terminal.buffer.active;
   const wrap = buffer.cursorX >= terminal.cols;
   const x = wrap ? 0 : buffer.cursorX;
@@ -87,25 +99,40 @@ export function probe(terminal: TerminalController["terminal"]): Promise<number>
   return new Promise((resolve) => {
     const started = performance.now();
     let parsed = false;
-    const finish = (value: number) => {
+    let firstOutputAt: number | null = null;
+    let echoParsedAt: number | null = null;
+    pane.benchmarkOutput = () => {
+      firstOutputAt ??= epoch();
+    };
+    const finish = (painted: boolean) => {
+      const finished = performance.now();
+      pane.benchmarkOutput = undefined;
       written.dispose();
       rendered.dispose();
       clearTimeout(timer);
       terminal.input("\u007f");
-      resolve(value);
+      resolve({
+        inputAt: performance.timeOrigin + started,
+        firstOutputAt,
+        echoParsedAt,
+        finishedAt: performance.timeOrigin + finished,
+        rendered: painted,
+        latencyMs: finished - started,
+      });
     };
     const written = terminal.onWriteParsed(() => {
       parsed =
         buffer.getLine(y)?.getCell(x)?.getChars() === "x" &&
         buffer.baseY + buffer.cursorY === y &&
         buffer.cursorX === x + 1;
+      if (parsed) echoParsedAt ??= epoch();
     });
     const rendered = terminal.onRender(({ start, end }) => {
       const row = y - buffer.viewportY;
-      if (parsed && start <= row && row <= end) finish(performance.now() - started);
+      if (parsed && start <= row && row <= end) finish(true);
     });
     // A missed echo still counts against the latency budget.
-    const timer = setTimeout(() => finish(performance.now() - started), 2000);
+    const timer = setTimeout(() => finish(false), 2000);
     terminal.input("x");
   });
 }
@@ -141,7 +168,7 @@ export async function scenario(
   });
   const startedAt = performance.timeOrigin + firstFrame;
   start();
-  const latencies: number[] = [];
+  const probes: ProbeTiming[] = [];
   const until = performance.now() + timeoutMs;
   let completed = false;
   let nextNote = performance.now() + 60_000;
@@ -151,11 +178,11 @@ export async function scenario(
       const last = tail(watched, 1).slice(0, 60);
       note(
         quiet,
-        `${name}: ${latencies.length} probes, ${counter.frames} frames, last line ${JSON.stringify(last)}`,
+        `${name}: ${probes.length} probes, ${counter.frames} frames, last line ${JSON.stringify(last)}`,
       );
     }
     // oxlint-disable-next-line no-await-in-loop -- one probe at a time, 250 ms apart
-    if (quiet) latencies.push(await probe(quiet.terminal));
+    if (quiet) probes.push(await probe(quiet));
     if (done()) {
       completed = true;
       break;
@@ -166,14 +193,25 @@ export async function scenario(
   // A frame already queued before completion can carry an earlier timestamp.
   workFinished = performance.now();
   const lastFrame = await finalFrame;
+  const latencyMs = summarize(probes.map((sample) => sample.latencyMs));
+  const endedAt = performance.timeOrigin + lastFrame;
+  if (quiet && probes.length) {
+    const timing = {
+      completionObservedAt: completed ? performance.timeOrigin + workFinished : null,
+      lastFrameAt: endedAt,
+      p99Probe: probes.find((sample) => sample.latencyMs === latencyMs.p99),
+      lastProbe: probes.at(-1),
+    };
+    note(quiet, `${name} timing: ${JSON.stringify(timing)}`);
+  }
   return {
     name,
     startedAt,
-    endedAt: performance.timeOrigin + lastFrame,
+    endedAt,
     frames: counter.frames,
     droppedShare: counter.droppedShare,
     maxGapMs: counter.maxGapMs,
-    latencyMs: summarize(latencies),
+    latencyMs,
     completed,
   };
 }

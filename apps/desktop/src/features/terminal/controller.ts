@@ -293,6 +293,8 @@ function plainModes(terminal: Terminal): string {
 
 export class TerminalController {
   readonly terminal: Terminal;
+  /** Set only on the quiet pane while the terminal benchmark measures a probe. */
+  benchmarkOutput: (() => void) | undefined;
   /** What the session opens: the runtime spec of a created session once it is attached. */
   #spec: SessionSpec;
   readonly #sessions: SessionClient;
@@ -3070,7 +3072,11 @@ export class TerminalController {
         onPrompt: (prompt, withdrawn) =>
           current() ? this.#ask(prompt, withdrawn) : Promise.resolve(CANCEL),
         onOutput: (data) => {
-          if (current()) this.#write(data);
+          if (current()) {
+            if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && data.byteLength)
+              this.benchmarkOutput?.();
+            this.#write(data);
+          }
         },
         onExit: (code, lost) => {
           ended = true;

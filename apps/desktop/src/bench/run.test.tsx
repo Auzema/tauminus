@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Terminal } from "@xterm/xterm";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { expect, it } from "vitest";
 import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
@@ -49,12 +50,30 @@ it.each([
   try {
     term.open(host);
     await new Promise<void>((resolve) => term.write("ready> ", resolve));
+    const pane: Pick<TerminalController, "terminal" | "benchmarkOutput"> = {
+      terminal: term,
+      benchmarkOutput: undefined,
+    };
     term.onData((data) => {
-      if (data === "x") term.write(reply);
+      if (data === "x") {
+        pane.benchmarkOutput?.();
+        term.write(reply);
+      }
     });
-    const latency = await probe(term);
+    const timing = await probe(pane);
     expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("ready> " + reply);
-    expect(latency < 1990).toBe(matches);
+    expect(timing.latencyMs < 1990).toBe(matches);
+    expect(timing.rendered).toBe(matches);
+    expect(timing.firstOutputAt).toBeGreaterThanOrEqual(timing.inputAt);
+    expect(timing.echoParsedAt !== null).toBe(matches);
+    const timestamps = [
+      timing.inputAt,
+      timing.firstOutputAt,
+      timing.echoParsedAt,
+      timing.finishedAt,
+    ].filter((at) => at !== null);
+    expect(timestamps).toEqual(timestamps.toSorted((a, b) => a - b));
+    expect(pane.benchmarkOutput).toBeUndefined();
   } finally {
     term.dispose();
     host.remove();
