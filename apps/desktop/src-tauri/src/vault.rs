@@ -110,7 +110,7 @@ pub(crate) struct IdentityView {
     /// This device shares it through sync.
     pub(crate) sync: bool,
     /// Where a password manager holds a secret: names only.
-    pub(crate) references: crate::secrets::SecretRefsSpec,
+    pub(crate) references: crate::secrets::SecretRefsView,
 }
 
 impl From<IdentitySummary> for IdentityView {
@@ -280,6 +280,7 @@ pub(crate) struct KnownHostView {
     source: String,
     status: String,
     line: u32,
+    #[serde(rename = "lineDigest")]
     token: Option<String>,
 }
 

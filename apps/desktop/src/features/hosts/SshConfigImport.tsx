@@ -117,7 +117,7 @@ export function useSshConfigImport({
     const mine = asked.current;
     setImporting(true);
     try {
-      const done = await shell.hosts.importSshConfig(preview.token, picked, () => {
+      const done = await shell.hosts.importSshConfig(preview.previewId, picked, () => {
         background = true;
       });
       if (background) {

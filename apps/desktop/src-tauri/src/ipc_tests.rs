@@ -506,7 +506,7 @@ fn hosts_commands_run_against_the_managed_state() {
     let imported = call(
         &app,
         "hosts_import_ssh_config_chosen",
-        json!({"token": shown["token"], "chosen": [], "onSettled": "__CHANNEL__:9"}),
+        json!({"token": shown["previewId"], "chosen": [], "onSettled": "__CHANNEL__:9"}),
     )
     .unwrap();
     assert_eq!(imported["result"]["added"], 0);
@@ -1893,7 +1893,7 @@ fn a_password_manager_reference_needs_the_user_s_own_yes() {
     let listed = call(&app, "identities_list", json!({})).unwrap();
     assert_eq!(listed[0]["hasPassword"], true);
     assert_eq!(
-        listed[0]["references"]["password"]["reference"],
+        listed[0]["references"]["passwordRef"]["reference"],
         "op://Ops/db/password"
     );
 

@@ -256,7 +256,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     return same ? { kind: "added", label: same.label } : { kind: "new" };
   };
   const configPreview = (token: number): SshConfigPreview => ({
-    token,
+    previewId: token,
     total: CONFIG.length,
     // As ssh -G resolves them: the local user and OpenSSH's default keys
     // when the config names none.
@@ -543,7 +543,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       ].filter((p) => !hosts.some((h) => h.label === p.label));
       cloudToken += 1;
       return {
-        token: cloudToken,
+        previewId: cloudToken,
         program: "/usr/local/bin/doctl",
         account: "b6fc48a1",
         add: listed,

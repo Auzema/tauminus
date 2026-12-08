@@ -3,7 +3,7 @@
 
 import {
   type IdentityEdit,
-  type IdentityView,
+  type IdentityView as WireIdentity,
   type KnownHostView,
   type KeyKindSpec,
   type SecretRefSpec,
@@ -13,10 +13,12 @@ import {
 } from "./bindings.ts";
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
+// The editor uses the same slot names for displaying and saving references.
+export type IdentityView = Omit<WireIdentity, "references"> & { references: SecretRefsSpec };
+
 export type {
   KnownHostView,
   IdentityEdit,
-  IdentityView,
   KeyKindSpec,
   SecretRefSpec,
   SecretRefsSpec,
@@ -78,7 +80,16 @@ export const tauriVault: VaultClient = {
   setPresence: (on) => done(commands.vaultSetPresence(on)),
   knownHosts: () => unwrap(commands.knownHostsList()),
   removeKnownHost: (line, token) => done(commands.knownHostRemove(line, token)),
-  identities: () => unwrap(commands.identitiesList()),
+  identities: async () =>
+    (await unwrap(commands.identitiesList())).map(({ references, ...identity }) =>
+      Object.assign(identity, {
+        references: {
+          password: references.passwordRef,
+          privateKey: references.privateKeyRef,
+          passphrase: references.passphraseRef,
+        },
+      }),
+    ),
   saveIdentity: (identity) => unwrap(commands.identitySave(identity)),
   deleteIdentity: (id, expectedHosts) => done(commands.identityDelete(id, expectedHosts)),
   installKey: (identity, host, onPrompt) => {

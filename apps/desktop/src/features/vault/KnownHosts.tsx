@@ -27,11 +27,11 @@ export function KnownHosts({ store }: { store: VaultStore }) {
     };
   }, [store]);
   async function remove(row: KnownHostView) {
-    if (!row.token) return;
+    if (!row.lineDigest) return;
     setBusy(true);
     setError("");
     try {
-      await store.removeKnownHost(row.line, row.token);
+      await store.removeKnownHost(row.line, row.lineDigest);
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -86,8 +86,8 @@ export function KnownHosts({ store }: { store: VaultStore }) {
                 <button
                   type="button"
                   className="tm-btn"
-                  disabled={!row.token || busy}
-                  title={!row.token ? "Managed by OpenSSH" : undefined}
+                  disabled={!row.lineDigest || busy}
+                  title={!row.lineDigest ? "Managed by OpenSSH" : undefined}
                   onClick={() => setSelected(row)}
                 >
                   Remove

@@ -54,7 +54,7 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
       source: "Tauminus known_hosts:1",
       status: "Trusted",
       line: 1,
-      token: "fixture",
+      lineDigest: "fixture",
     },
     {
       host: "old.test",
@@ -63,7 +63,7 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
       source: "OpenSSH known_hosts:1",
       status: "Revoked",
       line: 1,
-      token: null,
+      lineDigest: null,
     },
   ];
   const installed: string[] = [];
@@ -143,9 +143,9 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
       return [...records];
     },
     async removeKnownHost(line, token) {
-      if (!records.some((r) => r.line === line && r.token === token))
+      if (!records.some((r) => r.line === line && r.lineDigest === token))
         fail("not_found", "Known host changed");
-      records = records.filter((r) => r.line !== line || r.token !== token);
+      records = records.filter((r) => r.line !== line || r.lineDigest !== token);
     },
     async identities() {
       open();

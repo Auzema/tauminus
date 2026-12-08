@@ -97,6 +97,7 @@ pub(crate) enum SshConfigState {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SshConfigPreview {
+    #[serde(rename = "previewId")]
     pub(crate) token: u32,
     /// The first 10 000 aliases, in the config's order.
     pub(crate) hosts: Vec<SshConfigHost>,

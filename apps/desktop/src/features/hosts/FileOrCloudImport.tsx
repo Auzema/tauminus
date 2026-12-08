@@ -144,7 +144,7 @@ export function useFileOrCloudImport({
     store
       // Detached, as a file import is: Done, Close and Escape work while the
       // save runs, and its result reaches the notice (#130).
-      .cloudImport(preview.token, chosen.label, true)
+      .cloudImport(preview.previewId, chosen.label, true)
       .then(() => {
         if (!alive.current) return;
         // Its token is spent: a dialog kept open for a draft lists again.

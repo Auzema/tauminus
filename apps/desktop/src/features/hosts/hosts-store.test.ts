@@ -261,7 +261,7 @@ describe("HostsStore", () => {
       await store.load();
       const preview = await store.sshConfigPreview();
       const selected = preview.hosts.findIndex((h) => h.state.kind === "new");
-      const saving = store.importSshConfig(preview.token, [selected]);
+      const saving = store.importSshConfig(preview.previewId, [selected]);
       await written;
       if (mutation === "save") await store.saveHost({ label: "later", address: "later.test" });
       else await store.deleteHost(existing.id);
@@ -312,7 +312,7 @@ describe("HostsStore", () => {
         ? store.importFrom("mobaXterm", true)
         : store
             .cloudPreview({ provider: "digitalOcean", scope: null, address: "public" })
-            .then((preview) => store.cloudImport(preview.token, "DigitalOcean", true));
+            .then((preview) => store.cloudImport(preview.previewId, "DigitalOcean", true));
     await written;
     if (mutation === "save") await store.saveHost({ label: "later", address: "later.test" });
     else await store.deleteHost(existing.id);
@@ -377,7 +377,7 @@ describe("HostsStore", () => {
           scope: null,
           address: "public",
         });
-        await store.cloudImport(preview.token, "DigitalOcean", true);
+        await store.cloudImport(preview.previewId, "DigitalOcean", true);
       }
       const imported = store.getSnapshot().view;
       release();
@@ -414,7 +414,7 @@ describe("HostsStore", () => {
     });
     const loading = store.load();
     const preview = await store.sshConfigPreview();
-    await store.importSshConfig(preview.token, [
+    await store.importSshConfig(preview.previewId, [
       preview.hosts.findIndex((h) => h.state.kind === "new"),
     ]);
     expect(probes).toBe(1);
@@ -474,7 +474,7 @@ describe("HostsStore", () => {
     });
     await store.load();
     const preview = await store.sshConfigPreview();
-    await store.importSshConfig(preview.token, [
+    await store.importSshConfig(preview.previewId, [
       preview.hosts.findIndex((h) => h.state.kind === "new"),
     ]);
     expect(store.getSnapshot().sshImport?.kind).toBe("complete");
@@ -532,7 +532,7 @@ describe("HostsStore", () => {
       ["changed", "new"],
       ["legacy", "problem"],
     ]);
-    const done = await store.importSshConfig(preview.token, [1, 0]);
+    const done = await store.importSshConfig(preview.previewId, [1, 0]);
     expect(done.result).toMatchObject({ added: 2, skippedCount: 0 });
     expect(
       store
@@ -544,7 +544,7 @@ describe("HostsStore", () => {
       { kind: "added", label: "prompt" },
       { kind: "added", label: "kbd" },
     ]);
-    const again = await store.importSshConfig(preview.token, [0, 3]);
+    const again = await store.importSshConfig(preview.previewId, [0, 3]);
     expect(again.result).toMatchObject({
       added: 0,
       skippedCount: 2,

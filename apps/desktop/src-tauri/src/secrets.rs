@@ -94,12 +94,21 @@ impl From<SecretRefsSpec> for SecretRefs {
     }
 }
 
-impl From<SecretRefs> for SecretRefsSpec {
+/// The locations returned by identities_list. Write requests keep their existing slot names.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecretRefsView {
+    password_ref: Option<SecretRefSpec>,
+    private_key_ref: Option<SecretRefSpec>,
+    passphrase_ref: Option<SecretRefSpec>,
+}
+
+impl From<SecretRefs> for SecretRefsView {
     fn from(refs: SecretRefs) -> Self {
         Self {
-            password: refs.password.map(Into::into),
-            private_key: refs.private_key.map(Into::into),
-            passphrase: refs.passphrase.map(Into::into),
+            password_ref: refs.password.map(Into::into),
+            private_key_ref: refs.private_key.map(Into::into),
+            passphrase_ref: refs.passphrase.map(Into::into),
         }
     }
 }

@@ -78,6 +78,7 @@ pub(crate) struct CloudSkipped {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CloudPreview {
+    #[serde(rename = "previewId")]
     pub(crate) token: u32,
     /// The program that ran, so the user sees which.
     pub(crate) program: String,

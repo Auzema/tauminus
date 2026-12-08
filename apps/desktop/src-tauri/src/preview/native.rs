@@ -79,6 +79,10 @@ use tauri::{App, Manager, Wry};
 use super::*;
 use crate::{Paths, install, specta_builder};
 
+// Tauri only serves the packaged document when custom-protocol is enabled.
+#[cfg(not(dev))]
+mod main_csp;
+
 include!("../command_names.rs");
 
 /// The plugin commands the isolation test also calls from the page.
