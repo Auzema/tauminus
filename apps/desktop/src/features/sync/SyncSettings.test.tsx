@@ -22,6 +22,7 @@ describe("Sync settings", () => {
   it.each([
     ["Syncing", { running: true }, "Syncing…"],
     ["Up to date", { lastSuccess: 1000 }, "Sync now"],
+    ["Changes pending", { lastSuccess: 1000, pending: true }, "Sync now"],
     ["Offline", { offline: true }, "Retry"],
     [
       "Error",
@@ -43,15 +44,16 @@ describe("Sync settings", () => {
         conflicts: [
           {
             id: "one",
-            record: "settings",
+            record: "setting:app",
             field: "terminal.font",
             local: "A",
             remote: "B",
             device: "laptop",
+            held: false,
           },
         ],
       },
-      "Use laptop",
+      "Use laptop for Terminal font (app settings)",
     ],
   ] satisfies [string, Partial<SyncStatusView>, string][])(
     "shows %s with its action",
@@ -71,6 +73,48 @@ describe("Sync settings", () => {
       await expect.element(screen.getByRole("button", { name: action, exact: true })).toBeVisible();
     },
   );
+
+  it("distinguishes a held host setting from the same field in app settings", async () => {
+    await unlocked();
+    const client = fakeSync();
+    const choice = {
+      id: "app",
+      record: "setting:app",
+      field: "terminal.clipboard",
+      local: "deny",
+      remote: "write",
+      device: "laptop",
+      held: false,
+    };
+    const status: SyncStatusView = {
+      ...(await client.status()),
+      setup: { kind: "on", through: "folder", shown: "/sync" },
+      conflicts: [choice, { ...choice, record: "setting:host/work", id: "host", held: true }],
+    };
+    const screen = await render(
+      <SyncSettings
+        store={new SyncStore({ ...client, status: async () => status })}
+        onOpenVault={() => {}}
+      />,
+    );
+    const host = screen.getByRole("listitem").filter({ hasText: "Held for review" });
+    await expect
+      .element(
+        host.getByRole("button", {
+          name: "Use laptop for Terminal clipboard (host work)",
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+    await expect
+      .element(
+        screen.getByRole("button", {
+          name: "Keep this device for Terminal clipboard (app settings)",
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+  });
 
   it("joins, syncs, and lets a reviewed host through once accepted", async () => {
     await unlocked();

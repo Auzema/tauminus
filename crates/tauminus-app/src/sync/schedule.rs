@@ -42,15 +42,16 @@ impl SyncService {
                     None => std::future::pending().await,
                 }
             };
-            tokio::select! {
-                _ = every.tick() => {}
-                () = kick.notified() => {}
+            let edited = tokio::select! {
+                _ = every.tick() => false,
+                () = kick.notified() => false,
                 () = settle => {
                     // A run since the edit, as Sync now, took it.
                     if self.revisions() == *self.settled.lock().unwrap_or_else(PoisonError::into_inner) {
                         due = None;
                         continue;
                     }
+                    false
                 }
                 changed = open.changed() => {
                     if changed.is_err() {
@@ -60,26 +61,21 @@ impl SyncService {
                         self.close();
                         continue;
                     }
+                    false
                 }
                 changed = hosts.changed() => {
                     if changed.is_err() {
                         return;
                     }
                     hosts.borrow_and_update();
-                    if self.revisions() != *self.settled.lock().unwrap_or_else(PoisonError::into_inner) {
-                        due = Some(Instant::now() + SETTLE);
-                    }
-                    continue;
+                    true
                 }
                 changed = snippets.changed() => {
                     if changed.is_err() {
                         return;
                     }
                     snippets.borrow_and_update();
-                    if self.revisions() != *self.settled.lock().unwrap_or_else(PoisonError::into_inner) {
-                        due = Some(Instant::now() + SETTLE);
-                    }
-                    continue;
+                    true
                 }
                 changed = async {
                     match &mut settings {
@@ -88,10 +84,7 @@ impl SyncService {
                     }
                 } => {
                     if changed.is_err() { return; }
-                    if self.revisions() != *self.settled.lock().unwrap_or_else(PoisonError::into_inner) {
-                        due = Some(Instant::now() + SETTLE);
-                    }
-                    continue;
+                    true
                 }
                 changed = async {
                     match &mut projects {
@@ -102,11 +95,19 @@ impl SyncService {
                     if changed.is_err() {
                         return;
                     }
-                    if self.revisions() != *self.settled.lock().unwrap_or_else(PoisonError::into_inner) {
-                        due = Some(Instant::now() + SETTLE);
-                    }
-                    continue;
+                    true
                 }
+            };
+            if edited {
+                if self.revisions() != *self.settled.lock().unwrap_or_else(PoisonError::into_inner)
+                {
+                    due = Some(Instant::now() + SETTLE);
+                    // Manual sync still shows edits while they wait for the user's next run.
+                    if *open.borrow() {
+                        report(self.status().await);
+                    }
+                }
+                continue;
             }
             due = None;
             if !self

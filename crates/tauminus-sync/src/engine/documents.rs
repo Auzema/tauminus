@@ -352,14 +352,11 @@ impl Read {
                 && let Ok(mut part) = serde_json::from_str::<Part>(raw.get())
             {
                 kind.retain_records(&mut part.doc);
-                if matches!(kind, Kind::Settings) {
-                    let registry = tauminus_domain::settings::Registry::builtin();
-                    for record in part.doc.records.values_mut() {
-                        record.fields.retain(|id, _| {
-                            settings::policy(&registry, id)
-                                != tauminus_domain::settings::SyncPolicy::Local
-                        });
-                    }
+                if matches!(kind, Kind::Settings) && settings::filter_incoming(&mut part.doc) {
+                    self.notices.push(format!(
+                        "ignored invalid settings entries from device {}",
+                        short(device)
+                    ));
                 }
                 incoming.doc.merge(&part.doc);
                 incoming.sources.insert(device.to_owned());

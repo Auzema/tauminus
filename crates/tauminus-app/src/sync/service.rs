@@ -172,8 +172,24 @@ impl SyncService {
             Err(_) => Setup::Locked,
             Ok(None) => Setup::Off,
             Ok(Some(setup)) => {
-                match self.connector.history(&setup.key).await {
-                    Ok(saved) => history = saved,
+                match self
+                    .syncer
+                    .snapshot(
+                        &self.hosts,
+                        &self.snippets,
+                        self.projects.as_deref().ok(),
+                        Some(&self.vault),
+                        preferences,
+                    )
+                    .await
+                {
+                    Ok((local, notice)) => match self.connector.history(&setup.key, local).await {
+                        Ok(saved) => {
+                            history = saved;
+                            status_error = notice;
+                        }
+                        Err(error) => status_error = Some(error.to_string()),
+                    },
                     Err(error) => status_error = Some(error.to_string()),
                 }
                 Setup::On {
