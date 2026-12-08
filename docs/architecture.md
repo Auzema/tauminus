@@ -618,10 +618,41 @@ through the journal reader, list subscription and React row. The clock
 stops when the native webview reports the expected row label after layout,
 so it includes the return trip to Rust. The 38th sorted value is p95.
 
-The report is `bench-out/session-load.json`. The workflow also checks the
-832 KiB bound from the production PTY queue and flow-control limits and
-measures the screen model separately at 200 columns by 50 rows. The
-agent tap can queue another 256 KiB of output per attached screen.
+The report is `bench-out/session-load.json`. The production PTY and
+flow-control constants give 832 KiB per stream and 52 MiB across 64 streams.
+The Linux release screen test at 200 columns by 50 rows measured 81,800 B
+peak heap and 1,736 B inline per model, below its 200 KiB limit. It
+exercised the alternate grid, 10,000 scrolling lines and a long OSC title.
+The agent tap can queue another 256 KiB of output per attached screen.
+
+On 2026-12-08, the release desktop ran on Ubuntu 24.04.5 under WSL2
+(Linux 6.18.58.1, Intel i5-14600KF), with WebKitGTK 2.52.6 on Xvfb.
+The one-tab and full-load samples came from the same process at
+`0f4dc909`. Each idle window exceeded 60 seconds with zero PTY output.
+
+| Measurement | One local tab | 64 tabs, 500 detached records | Full-load budget |
+| --- | ---: | ---: | ---: |
+| Backend peak RSS | 181.79 MiB | 202.09 MiB | <128 MiB, missed |
+| WebKit peak RSS | 269.68 MiB | 459.06 MiB | Report only |
+| Backend idle CPU | 0.47% | 0.60% | |
+| WebKit idle CPU | 0.57% | 1.48% | |
+| Combined idle CPU, one core | 1.03% | 2.08% | <1%, missed |
+| Status event to Agents row, p95 | — | 19.86 ms | <100 ms, passed |
+
+Backend RSS read 194.47 MiB after all 64 tabs opened and 198.55 MiB
+after the 20 links and journal channels connected. File-backed pages alone
+accounted for 147.34 MiB at the end of the one-tab sample. WebKit accounted
+for 0.92 percentage points of the 1.05-point increase in combined idle CPU.
+Two earlier full-load runs reproduced both misses at 202.16–204.30 MiB
+backend RSS and 2.05–2.17% combined CPU. Both met the latency budget
+(20.65 and 22.74 ms p95).
+
+**Keep the cap at 64 attached streams.** Even one tab exceeded both
+budgets on this runner. Lowering the cap would restrict sessions while
+leaving the measured baseline over budget. On all three runs the 65th
+agent attachment and PTY open returned their cap reasons, all original
+stream IDs survived, and all 500 detached records stayed in the list.
+The workflow continues to fail on either resource-budget miss.
 
 ### Ending a session
 
