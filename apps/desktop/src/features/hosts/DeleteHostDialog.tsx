@@ -53,7 +53,7 @@ function notes(impact: HostImpact, host: string): readonly string[] {
  * on the host's machine is deleted. Cancel has the focus and End them is the
  * danger button.
  */
-export function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView }) {
+function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView }) {
   // Re-read as tabs, tunnels and transfers come and go while it is open.
   useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);

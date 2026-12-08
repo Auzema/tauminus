@@ -30,7 +30,7 @@ import { savePill } from "./save-state.ts";
 import "./editor.css";
 
 /** The header's save state (spec 11-R14), or none before there is text. */
-export function saveState(doc: EditorDoc): { tone: PillTone; text: string } | undefined {
+function saveState(doc: EditorDoc): { tone: PillTone; text: string } | undefined {
   if (doc.body.kind !== "text") return undefined;
   return savePill({
     readOnly: doc.body.readOnly !== undefined,

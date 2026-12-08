@@ -15,7 +15,7 @@ import { paneIds } from "@/features/workspace/layout.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import type { HostView, LinkView, SessionSpec, TransferView } from "@/ipc/index.ts";
 
-export type PersistentRuntime = "tmux" | "herdr";
+type PersistentRuntime = "tmux" | "herdr";
 
 export interface LastConfirmedRuntime {
   readonly runtime: PersistentRuntime;
@@ -27,19 +27,19 @@ export type QuitTransfersState =
   | { readonly kind: "ready"; readonly transfers: readonly TransferView[] }
   | { readonly kind: "error"; readonly message: string };
 
-export interface PlainSshHostImpact {
+interface PlainSshHostImpact {
   readonly hostId: string;
   readonly hostName: string;
   readonly count: number;
 }
 
-export interface KeepingHostImpact {
+interface KeepingHostImpact {
   readonly hostId: string;
   readonly hostName: string;
   readonly runtime: PersistentRuntime;
 }
 
-export interface UnknownHostImpact {
+interface UnknownHostImpact {
   readonly hostId: string;
   readonly hostName: string;
   readonly runtime: PersistentRuntime;
@@ -60,7 +60,7 @@ export interface QuitImpact {
   readonly unknown: readonly UnknownHostImpact[];
 }
 
-export interface QuitImpactInput {
+interface QuitImpactInput {
   readonly tabs: readonly Tab[];
   readonly specOf: (paneId: string) => SessionSpec | undefined;
   /** Live processes whose tabs were detached during a workspace switch. */
@@ -77,7 +77,7 @@ export interface QuitImpactInput {
 }
 
 /** Formats a Unix millisecond timestamp as 24-hour `HH:MM` in local time. */
-export function formatLastSeenTime(ms: number): string {
+function formatLastSeenTime(ms: number): string {
   const date = new Date(ms);
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
@@ -88,7 +88,7 @@ export function formatLastSeenTime(ms: number): string {
  * Formats the honest offline message for a host with a persistent runtime.
  * Never claims sessions kept running when the host cannot confirm them.
  */
-export function formatOfflineHostText(
+function formatOfflineHostText(
   lastSeenMs: number | null | undefined,
   formatTime: (ms: number) => string = formatLastSeenTime,
 ): string {

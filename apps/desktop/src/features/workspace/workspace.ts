@@ -42,7 +42,7 @@ export interface PaneTerminal {
 }
 
 /** What a tab shows. */
-export type TabKind = "terminal" | "agent" | "preview" | "diff";
+type TabKind = "terminal" | "agent" | "preview" | "diff";
 
 /** The project every shell of This computer opens in unless one is chosen. */
 export const HOME_PROJECT = "home";
@@ -82,7 +82,7 @@ export interface Tab extends Placement {
 }
 
 /** Tabs a strip shows together: the same host and project. O(1). */
-export function placeGroup(tab: Placement): string {
+function placeGroup(tab: Placement): string {
   return `${tab.host === null ? "local" : `host:${tab.host}`}\u0000${tab.project}`;
 }
 
@@ -96,7 +96,7 @@ const UTF8 = new TextEncoder();
  * A name as a tab keeps it: trimmed, cut at a character boundary to at most
  * `MAX_TAB_NAME_BYTES` bytes of UTF-8. O(n).
  */
-export function tabName(name: string): string {
+function tabName(name: string): string {
   let kept = "";
   let bytes = 0;
   for (const { segment } of GRAPHEMES.segment(name.trim())) {
@@ -114,7 +114,7 @@ function withName(tab: Tab, name: string): Tab {
 }
 
 /** What a new tab starts with besides its placement. */
-export interface TabOptions {
+interface TabOptions {
   readonly previewRule?: string;
   readonly folder?: string;
   readonly diff?: Tab["diff"];

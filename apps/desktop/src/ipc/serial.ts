@@ -4,13 +4,12 @@
 import {
   type FlowSpec,
   type ParitySpec,
-  type SerialPortView,
   type SerialPortsView,
   type SerialSpec,
   commands,
 } from "./bindings.ts";
 
-export type { FlowSpec, ParitySpec, SerialPortView, SerialPortsView, SerialSpec };
+export type { FlowSpec, ParitySpec, SerialPortsView, SerialSpec };
 
 /** The serial ports attached now. Opening one is a session, through `SessionClient`. */
 export interface SerialClient {

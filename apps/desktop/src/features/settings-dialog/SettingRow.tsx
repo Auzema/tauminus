@@ -19,7 +19,7 @@ const EFFECT: Record<SettingView["apply"], string> = {
 };
 
 /** Where the shown value comes from, in words (spec 22.2-R3). */
-export function sourceNote(view: SettingView, hostName: string | undefined): string {
+function sourceNote(view: SettingView, hostName: string | undefined): string {
   if (hostName !== undefined) {
     if (view.source === "host") return `Overridden for ${hostName}`;
     return view.source === "default" ? "Inherited from App (default)" : "Inherited from App";
@@ -28,7 +28,7 @@ export function sourceNote(view: SettingView, hostName: string | undefined): str
   return view.source === "device" ? "Set on this device" : "Set in App";
 }
 
-export interface RowProps {
+interface RowProps {
   entry: Entry;
   /** `undefined` when the store has no such setting. */
   view: SettingView | undefined;

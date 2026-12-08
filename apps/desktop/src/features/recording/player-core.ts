@@ -23,20 +23,20 @@ import { hardenParser } from "@/features/terminal/repeat-guard.ts";
 import { Cast, OUTPUT, RESIZE, parseSize } from "./cast.ts";
 import { CHECKPOINT_SCROLLBACK, SNAPSHOT_FORMAT, atRest, snapshot } from "./snapshot.ts";
 
-export const CHECKPOINT_PARSE_MS = 20;
-export const CHECKPOINT_MAX_BYTES = 1024 * 1024;
+const CHECKPOINT_PARSE_MS = 20;
+const CHECKPOINT_MAX_BYTES = 1024 * 1024;
 /** Output between checkpoints, at least, as a multiple of the last one's size. */
-export const CHECKPOINT_WEIGHT = 4;
+const CHECKPOINT_WEIGHT = 4;
 /** Output per playback request at most, in characters. */
-export const EVENTS_MAX_CHARS = 1024 * 1024;
+const EVENTS_MAX_CHARS = 1024 * 1024;
 /** Below this much output, a seek replays from the start: still fast. */
-export const SMALL_CAST_BYTES = 3 * 1024 * 1024;
+const SMALL_CAST_BYTES = 3 * 1024 * 1024;
 /** Characters of text shown around a search match. */
 const CONTEXT = 40;
 /** Output written per call while replaying. */
 const BATCH = 16 * 1024;
 
-export interface Checkpoint {
+interface Checkpoint {
   /** The first event not in the snapshot. */
   readonly event: number;
   readonly cols: number;
@@ -64,7 +64,7 @@ export interface SearchResult {
   total: number;
 }
 
-export interface Hit {
+interface Hit {
   readonly line: number;
   readonly event: number;
   readonly time: number;

@@ -19,7 +19,7 @@ export interface MigrationNoticeClient {
 }
 
 /** Which notice a reply holds: its identity and generation, sent back to dismiss it. */
-export interface NoticeRef {
+interface NoticeRef {
   identity: string;
   generation: string;
 }

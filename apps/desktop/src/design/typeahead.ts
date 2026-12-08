@@ -3,7 +3,7 @@
 
 // Type-to-select for a listbox. Pure, so the timing is testable.
 
-export interface TypeaheadState {
+interface TypeaheadState {
   text: string;
   at: number;
 }

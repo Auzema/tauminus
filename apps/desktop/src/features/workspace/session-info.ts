@@ -18,9 +18,9 @@ import type { PaneId } from "./layout.ts";
 import { LIFECYCLE_LABEL, tabLifecycleOf, tabOriginOf } from "./origin.ts";
 
 /** The four runtime columns of the spec 10 survival table. */
-export type SurvivalKind = "plain-local" | "plain-ssh" | "tmux" | "herdr";
+type SurvivalKind = "plain-local" | "plain-ssh" | "tmux" | "herdr";
 
-export interface SurvivalRow {
+interface SurvivalRow {
   readonly event: string;
   readonly outcome: string;
 }
@@ -123,7 +123,7 @@ export interface SessionPaneInput {
   readonly cwd?: string | undefined;
 }
 
-export interface SessionInfoInput {
+interface SessionInfoInput {
   readonly tabName: string;
   readonly hostId: string | null;
   readonly hostLabel: string;
@@ -135,14 +135,14 @@ export interface SessionInfoInput {
   readonly inventory?: SessionInventoryView | undefined;
 }
 
-export interface SessionWindowInfo {
+interface SessionWindowInfo {
   readonly id: number;
   readonly name: string;
   readonly active: boolean;
   readonly cwd: string | undefined;
 }
 
-export interface SessionPaneInfo {
+interface SessionPaneInfo {
   readonly id: PaneId;
   readonly number: number;
   readonly label: string;
@@ -153,7 +153,7 @@ export interface SessionPaneInfo {
   readonly startDir: string | undefined;
 }
 
-export interface SessionInfoModel {
+interface SessionInfoModel {
   readonly title: string;
   readonly host: string;
   readonly project: string;

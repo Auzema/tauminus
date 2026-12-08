@@ -19,7 +19,7 @@ import type { HostRuntimeView, LinkView } from "@/ipc/index.ts";
 import { liveState } from "./host-status.ts";
 import type { HostInventory } from "./inventory-store.ts";
 
-export interface HostAxes {
+interface HostAxes {
   readonly connection: string;
   readonly runtime: string;
   readonly freshness: string;
@@ -27,7 +27,7 @@ export interface HostAxes {
   readonly state?: string;
 }
 
-export interface HostAxesInput {
+interface HostAxesInput {
   /** `null` for This computer. */
   readonly protocol: string | null;
   readonly link: LinkView | undefined;

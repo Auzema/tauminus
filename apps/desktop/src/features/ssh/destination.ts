@@ -3,7 +3,7 @@
 
 import type { EndpointSpec } from "@/ipc/index.ts";
 
-export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const USER = /^[A-Za-z0-9._@-]{1,64}$/;
 

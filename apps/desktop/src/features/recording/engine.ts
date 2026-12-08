@@ -15,7 +15,7 @@ export interface Loaded {
 }
 
 /** What the engine needs of a worker, so tests can give it another. */
-export interface WorkerLike {
+interface WorkerLike {
   postMessage(message: unknown, transfer?: Transferable[]): void;
   addEventListener(type: "message", listener: (event: MessageEvent<Reply>) => void): void;
   addEventListener(type: "error", listener: (event: ErrorEvent) => void): void;

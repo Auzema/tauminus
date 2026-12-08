@@ -11,7 +11,7 @@ import { type AgentRowView, agentKeyId } from "@/ipc/agents.ts";
 export type AgentGroupId = "attention" | "progress" | "completed" | "idle" | "unknown";
 
 /** One group's heading and the colour token its heading uses (9.2-R3). */
-export interface AgentGroup {
+interface AgentGroup {
   readonly id: AgentGroupId;
   readonly heading: string;
   /** A design token name; the view resolves it, so no colour is chosen here. */
@@ -175,7 +175,7 @@ export function groupRows(rows: readonly ListedAgent[]): AgentGroupRows[] {
 }
 
 /** Only sessions whose current status is Needs input enter the shared count and list. */
-export function waitingForInput(row: ListedAgent): boolean {
+function waitingForInput(row: ListedAgent): boolean {
   return row.activity === "needsInput";
 }
 

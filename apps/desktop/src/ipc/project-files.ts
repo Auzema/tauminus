@@ -15,7 +15,6 @@ import {
   type FsWriteView,
   type LineEndingSpec,
   type MetadataReasonSpec,
-  type SizeClassSpec,
   commands,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
@@ -24,12 +23,9 @@ export type {
   CreateKindSpec,
   FsEntryView,
   FsListingView,
-  FsRangeView,
-  FsReadView,
   FsWriteView,
   LineEndingSpec,
   MetadataReasonSpec,
-  SizeClassSpec,
 };
 
 export type FsReadResult =

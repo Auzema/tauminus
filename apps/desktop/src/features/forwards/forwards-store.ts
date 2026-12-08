@@ -16,7 +16,7 @@ export interface PendingPrompt {
   readonly answer: (answer: AnswerSpec) => void;
 }
 
-export interface ForwardsState {
+interface ForwardsState {
   /** By `host` and `rule`; see {@link ruleKey}. */
   readonly running: ReadonlyMap<string, ForwardState>;
   /** Why the most recent status read failed. The last observed rules remain cached. */

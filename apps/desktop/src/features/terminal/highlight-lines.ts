@@ -15,18 +15,18 @@ export interface GridBuffer {
   getLine(y: number): GridLine | undefined;
 }
 
-export interface GridLine {
+interface GridLine {
   readonly isWrapped: boolean;
   getCell(x: number): GridCell | undefined;
 }
 
-export interface GridCell {
+interface GridCell {
   getChars(): string;
   getWidth(): number;
 }
 
 /** Where one code point of a line sits: buffer row, column, cell width. */
-export interface Place {
+interface Place {
   readonly row: number;
   readonly col: number;
   readonly width: number;
@@ -133,7 +133,7 @@ export function visibleLines(buffer: GridBuffer, cols: number, rows: number): Sc
 }
 
 /** A run of cells on one row. */
-export interface Segment {
+interface Segment {
   readonly row: number;
   readonly x: number;
   readonly width: number;

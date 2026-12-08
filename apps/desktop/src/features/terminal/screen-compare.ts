@@ -11,7 +11,7 @@ import { hardenParser } from "./repeat-guard.ts";
  * A terminal as far as the comparison reads it: `@xterm/xterm`'s and
  * `@xterm/headless`'s both are one.
  */
-export interface ComparedScreen {
+interface ComparedScreen {
   readonly cols: number;
   readonly rows: number;
   readonly buffer: { readonly active: ComparedBuffer };

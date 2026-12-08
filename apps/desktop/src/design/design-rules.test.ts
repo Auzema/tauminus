@@ -66,7 +66,7 @@ function bare(css: string): string {
 const FUNCTIONS = /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\(/iu;
 
 /** What a stylesheet writes as a color value: a hex, a color function, or a named color. */
-export function rawColors(css: string): string[] {
+function rawColors(css: string): string[] {
   const found: string[] = [];
   const text = bare(css);
   const hit = FUNCTIONS.exec(text);

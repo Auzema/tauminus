@@ -90,7 +90,7 @@ import type { PathCheckView } from "@/ipc/index.ts";
 
 export type Answer = { readonly view: PathCheckView } | { readonly failed: string };
 
-export type Source = "field" | "row" | "listing";
+type Source = "field" | "row" | "listing";
 
 export interface Token {
   readonly source: Source;
@@ -111,7 +111,7 @@ export type ListingResult =
   | { readonly listing: "offline"; readonly message: string }
   | { readonly listing: "failed" };
 
-export type Result = Answer | ListingResult;
+type Result = Answer | ListingResult;
 
 /**
  * Whether the host took part in a reply. A relative path, an empty one or bad
@@ -120,7 +120,7 @@ export type Result = Answer | ListingResult;
  * known about the connection or a folder. Everything else came from the host,
  * including "not found", "denied", "taken" (which probes first) and a listing.
  */
-export type Evidence = "host" | "local";
+type Evidence = "host" | "local";
 
 export function evidenceOf(result: Result): Evidence {
   if ("failed" in result) return "local";
@@ -128,7 +128,7 @@ export function evidenceOf(result: Result): Evidence {
   return "host";
 }
 
-export type HostChange =
+type HostChange =
   | { readonly kind: "changed"; readonly host: string | null }
   | { readonly kind: "dropped" }
   | { readonly kind: "reconnected" };
@@ -148,12 +148,12 @@ export type Effect =
   | { readonly kind: "list"; readonly token: Token };
 
 /** An answer about the field's folder, and when the request that gave it was issued. */
-export interface Given {
+interface Given {
   readonly answer: Answer;
   readonly at: number;
 }
 
-export interface Navigation {
+interface Navigation {
   readonly path: string;
   readonly action: number;
   /** The row check that allowed it, applied when the listing lands. */
@@ -279,7 +279,7 @@ export function shownOf(state: PickState): Answer | "checking" | undefined {
 }
 
 /** A row of the folder browser as the dialog renders it. */
-export interface RowState {
+interface RowState {
   readonly path: string;
   readonly disabled: boolean;
   /** Why it is disabled: shown on the row and given to assistive technology. */

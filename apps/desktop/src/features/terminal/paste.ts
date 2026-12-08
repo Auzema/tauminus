@@ -72,7 +72,7 @@ export function isMultiLinePaste(data: string): boolean {
 }
 
 /** Parsed OSC 52 payload (`<selection>;<base64-or-?>`). */
-export interface Osc52Sequence {
+interface Osc52Sequence {
   readonly selection: string;
   readonly payload: string;
 }

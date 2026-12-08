@@ -13,7 +13,7 @@ import {
 } from "@/ipc/index.ts";
 
 /** How long the shell waits for the settings store at start before it renders with defaults. */
-export const SETTINGS_WAIT_MS = 3000;
+const SETTINGS_WAIT_MS = 3000;
 
 /** The most the shim waits for a pending write in all, across `settled` calls of about 30 s each. */
 export const SETTLE_TOTAL_MS = 5 * 60 * 1000;
@@ -50,7 +50,7 @@ export function decodeLegacy(kind: SettingView["kind"], raw: string): SettingVal
 }
 
 /** Stops a migration that the shell stopped waiting for from deleting keys later. */
-export interface Abandon {
+interface Abandon {
   abandoned: boolean;
 }
 

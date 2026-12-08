@@ -12,7 +12,7 @@ import { syntaxHighlighting } from "@codemirror/language";
 
 import { editorTheme, highlightStyle } from "./theme.ts";
 
-export interface CompareSides {
+interface CompareSides {
   /** The file as the host holds it now. */
   readonly host: string;
   /** The text in the editor. */

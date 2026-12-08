@@ -19,10 +19,10 @@ export interface ClosingPane {
 }
 
 /** What the question closes: a whole tab, or one pane of it. */
-export type Closing = "tab" | "pane";
+type Closing = "tab" | "pane";
 
 /** Which button starts focused when the close dialog opens. */
-export type CloseDefault = "cancel" | "detach";
+type CloseDefault = "cancel" | "detach";
 
 /**
  * Whether a pane in `status` still holds a session the close would end or

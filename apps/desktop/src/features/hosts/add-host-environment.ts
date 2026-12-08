@@ -15,12 +15,12 @@ export type RuntimeChoice = "reuse" | "tmux" | "herdr-core" | "none";
 type InstallChoice = Extract<RuntimeChoice, "tmux" | "herdr-core">;
 
 /** One check's name with why it failed or does not apply. */
-export interface CheckNote {
+interface CheckNote {
   check: string;
   reason: string;
 }
 
-export interface AgentFound {
+interface AgentFound {
   name: string;
   version: string | null;
   signedIn: string;
@@ -131,7 +131,7 @@ function reusableRuntime(facts: PreflightFacts): Fact | undefined {
   return installedNow(facts, "tmux") ?? installedNow(facts, "herdr-core");
 }
 
-export interface RuntimeOption {
+interface RuntimeOption {
   value: RuntimeChoice;
   label: string;
   /** What it is or does, in a few words. */

@@ -37,7 +37,7 @@ export interface HostImpactInput {
 }
 
 /** Runtimes that keep a session running on the host after a detach. */
-export type KeptRuntime = "tmux" | "Herdr";
+type KeptRuntime = "tmux" | "Herdr";
 
 export interface HostImpact {
   /** Names of the tabs that close. */

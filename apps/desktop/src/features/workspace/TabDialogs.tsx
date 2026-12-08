@@ -18,8 +18,6 @@ import type { Workbench } from "@/app/workbench.ts";
 import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
 import "./workspace-dialogs.css";
 
-export { statusText } from "./session-info.ts";
-
 export function TabDialogs({ shell }: { shell: Workbench }) {
   const { closing, sessionInfo } = useSyncExternalStore(shell.subscribe, shell.getState);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);

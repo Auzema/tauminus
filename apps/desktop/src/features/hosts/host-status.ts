@@ -45,7 +45,7 @@ export function liveState(link: LinkView | undefined): LiveState | undefined {
 }
 
 /** What the user can do about a failure. */
-export type FixAction =
+type FixAction =
   | "reconnect"
   | "editJumpHosts"
   | "reviewSignIn"
@@ -104,7 +104,7 @@ export const ERROR_CLASSES: Readonly<Record<ErrorClassView, ClassCopy>> = {
   },
 };
 
-export type ConnectionName =
+type ConnectionName =
   | "Connecting"
   | "Connected"
   | "Reconnecting"
@@ -170,7 +170,7 @@ export function runtimeText(runtime: HostRuntimeView): string {
 }
 
 /** What the runtime axis offers to fix its issue. */
-export interface RuntimeFix {
+interface RuntimeFix {
   readonly heading: string;
   readonly message: string;
   readonly action: "openUpdates";
@@ -261,7 +261,7 @@ export interface RowFix {
 }
 
 /** What the host row shows (spec 2.4-R1 to 2.4-R3). */
-export type RowStatus =
+type RowStatus =
   | {
       kind: "dot";
       name: ConnectionName;
@@ -315,7 +315,7 @@ export function rowStatus(status: HostStatusView): RowStatus {
 }
 
 /** The status bar's connection counts with the names for its tooltip. */
-export interface ConnectionIssues {
+interface ConnectionIssues {
   offline: string[];
   reconnecting: string[];
 }

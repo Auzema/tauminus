@@ -11,7 +11,7 @@ import type { PillTone } from "@/design/Pill.tsx";
 export const AUTO_SAVE_DELAY_MS = 900;
 
 /** What the save state depends on. None of it is text. */
-export interface SaveFacts {
+interface SaveFacts {
   /** The file can only be saved to a new path, or not at all. */
   readonly readOnly: boolean;
   /** The text differs from what was opened or last saved. */

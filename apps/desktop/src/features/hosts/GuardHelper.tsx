@@ -47,7 +47,7 @@ import "./guard-helper.css";
 export type HelperState = GuardHelperStatusView["helper"];
 
 /** What the user can do about a helper, and the label of its button. */
-export type HelperAction =
+type HelperAction =
   | { readonly kind: "offer"; readonly label: string; readonly offer: InstallOfferView }
   | { readonly kind: "check"; readonly label: string }
   | null;
@@ -111,7 +111,7 @@ const UNBOUND: HelperState = { ...RETARGETED, reason: UNBOUND_REASON };
  * what the server is (a Windows host, a system without a build, noexec, an
  * installed helper, the no-link status) and carries no command.
  */
-export function actionable(helper: HelperState): boolean {
+function actionable(helper: HelperState): boolean {
   return helperAction(helper)?.kind === "offer" || removeStep(helper) !== null;
 }
 
@@ -124,10 +124,7 @@ export function actionable(helper: HelperState): boolean {
  * binding is about another server (the host's login changed), and one read
  * without a login is not bound to any. Both show Check again in its place.
  */
-export function helperFor(
-  status: GuardHelperStatusView,
-  current: CheckedLoginView | null,
-): HelperState {
+function helperFor(status: GuardHelperStatusView, current: CheckedLoginView | null): HelperState {
   if (!actionable(status.helper)) return status.helper;
   if (status.login === null) return UNBOUND;
   return status.login.binding === current?.binding ? status.helper : RETARGETED;
@@ -162,7 +159,7 @@ export function loginWatch(
  * is `pending`, the link is `disconnected`, or the login is `known` (`null`:
  * the host resolves to no login, or the lookup failed).
  */
-export type LoginGate =
+type LoginGate =
   | { readonly kind: "pending" }
   | { readonly kind: "disconnected" }
   | {
@@ -180,7 +177,7 @@ export type LoginGate =
  * the latest revision answered, and `pending` until then, never the login an
  * earlier lookup read.
  */
-export function useHostLogin(
+function useHostLogin(
   client: () => Promise<GuardClient>,
   hostId: string,
   watch: LoginWatch,
@@ -214,13 +211,13 @@ export function useHostLogin(
 }
 
 /** A status read, with the login revision it was read under. */
-export interface StatusRead {
+interface StatusRead {
   readonly revision: number;
   readonly status: GuardHelperStatusView;
 }
 
 /** What a status read gave: the status, or the error it failed with. */
-export type StatusAnswer = StatusRead | { readonly revision: number; readonly error: unknown };
+type StatusAnswer = StatusRead | { readonly revision: number; readonly error: unknown };
 
 /**
  * Reads the host's status under the latest known login of `gate`: once for
@@ -229,7 +226,7 @@ export type StatusAnswer = StatusRead | { readonly revision: number; readonly er
  * the login is not known. Only the newest read answers: a read that a newer
  * one, or a new login, overtook is dropped.
  */
-export function useStatusReads(
+function useStatusReads(
   client: () => Promise<GuardClient>,
   hostId: string,
   gate: LoginGate,
@@ -274,10 +271,7 @@ export function useStatusReads(
  * link is down, nothing (`undefined`) while the login is looked up or the
  * status was read under an earlier login, and [`helperFor`] otherwise.
  */
-export function helperUnder(
-  read: StatusAnswer | undefined,
-  gate: LoginGate,
-): HelperState | undefined {
+function helperUnder(read: StatusAnswer | undefined, gate: LoginGate): HelperState | undefined {
   if (gate.kind === "disconnected") return NO_LINK;
   if (gate.kind === "pending" || read === undefined || read.revision !== gate.revision) {
     return undefined;
@@ -289,7 +283,7 @@ export function helperUnder(
 export const CHECKING_LOGIN = "Checking the current login...";
 
 /** The step that clears the helper's path, when a file there fails its check. */
-export function removeStep(helper: HelperState | undefined): RemoveStepView | null {
+function removeStep(helper: HelperState | undefined): RemoveStepView | null {
   return helper?.state === "unavailable" ? helper.remove : null;
 }
 
@@ -356,7 +350,7 @@ export function ManualStep({
 }
 
 /** A status in one line. */
-export function helperText(helper: HelperState): string {
+function helperText(helper: HelperState): string {
   return helper.state === "installed"
     ? `Version ${helper.version} is installed at ${helper.path}.`
     : helper.reason;
@@ -432,7 +426,7 @@ function shownUnder(view: View, gate: LoginGate): Shown {
  * for it. After the run it reads the host again: the helper shows as
  * installed, or the dialog offers Review again with the new offer.
  */
-export function GuardHelperDialog({
+function GuardHelperDialog({
   client,
   hostId,
   current,
@@ -623,7 +617,7 @@ export function GuardHelperDialog({
 }
 
 /** How a transport is named in the dialog. */
-export function transportText(transport: HostActionView["transport"]): string {
+function transportText(transport: HostActionView["transport"]): string {
   return transport === "sftp" ? "SFTP" : "SSH exec";
 }
 

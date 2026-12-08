@@ -19,7 +19,7 @@ export interface RecordedCommand {
   startedMs: number;
 }
 
-export interface RecorderHost {
+interface RecorderHost {
   screen(): Screen;
   /** Marks the cursor's row. */
   mark(): Marker | undefined;
@@ -29,12 +29,12 @@ export interface RecorderHost {
 }
 
 /** Most output rows kept per command. */
-export const MAX_OUTPUT_ROWS = 2000;
+const MAX_OUTPUT_ROWS = 2000;
 /**
  * Most output characters sent per command: the backend keeps 64 KiB, and
  * reads 4 KiB past it to hide a secret the cut would end short.
  */
-export const MAX_OUTPUT_CHARS = 68 * 1024;
+const MAX_OUTPUT_CHARS = 68 * 1024;
 /** Printable keys kept to tell whether they echoed: the last word's worth. */
 const MAX_TYPED = 256;
 

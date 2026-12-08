@@ -32,7 +32,7 @@ export type LayoutNode =
 
 export type Side = "left" | "right" | "up" | "down";
 
-export interface Rect {
+interface Rect {
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -200,7 +200,7 @@ export const MIN_PANE_WIDTH = 260;
 /** The lowest a pane gets above or below another, in CSS px. */
 export const MIN_PANE_HEIGHT = 120;
 /** Width of the line between two panes, in CSS px. */
-export const SEPARATOR_PX = 1;
+const SEPARATOR_PX = 1;
 
 /**
  * The least space `node` needs along `direction` (`row` measures width,

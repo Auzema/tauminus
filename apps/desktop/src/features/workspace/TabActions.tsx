@@ -15,8 +15,8 @@ import { MAX_TAB_NAME_BYTES, type Tab } from "./workspace.ts";
 
 /** Why Share session is unavailable (D23). */
 export const NO_RELAY = "Sharing needs a relay, which this build does not have";
-export const ONE_PANE = "Only one pane in this tab";
-export const ONE_PANE_CLOSE = "Only one pane; close the tab instead";
+const ONE_PANE = "Only one pane in this tab";
+const ONE_PANE_CLOSE = "Only one pane; close the tab instead";
 
 const withHint = (hint: string | undefined) => (hint ? { hint } : {});
 

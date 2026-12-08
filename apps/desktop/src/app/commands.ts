@@ -30,7 +30,7 @@ export interface Command {
   run: () => void | Promise<void>;
 }
 
-export type CommandResult =
+type CommandResult =
   | { status: "ran" }
   | { status: "unavailable"; reason: string }
   | { status: "unknown" };

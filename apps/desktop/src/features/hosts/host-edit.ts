@@ -39,7 +39,7 @@ export function list(text: string): string[] | undefined {
   return items.length > 0 ? items : undefined;
 }
 
-export function port(text: string): number | null | undefined {
+function port(text: string): number | null | undefined {
   if (text.trim() === "") return undefined;
   const value = Number(text);
   return Number.isInteger(value) ? value : null;
@@ -74,7 +74,7 @@ export function withEdits(
   return settings;
 }
 
-export type GuardChoice = "inherit" | "on" | "off";
+type GuardChoice = "inherit" | "on" | "off";
 
 export interface GuardFieldsState {
   enabled: GuardChoice;
@@ -248,7 +248,7 @@ const MAX_PATTERNS = 100;
 const MAX_PATTERN = 256;
 const MAX_STARS = 16;
 
-export function portProblem(text: string): string | undefined {
+function portProblem(text: string): string | undefined {
   const number = port(text);
   return number === null || (number !== undefined && (number < 1 || number > 65_535))
     ? "Port must be 1 to 65535"
@@ -326,7 +326,7 @@ export function patternsProblem(text: string, allow: boolean): string | undefine
  * What a host or group form sends, as text. A field left out (hidden by the
  * protocol, or not on the form) is not checked.
  */
-export interface CheckedFields {
+interface CheckedFields {
   readonly label: string;
   /** The message for a blank name. */
   readonly emptyLabel: string;
@@ -572,7 +572,7 @@ export function inheritedHighlightSets(
 }
 
 /** An environment variable a host gets from a group, and that group's name. */
-export interface InheritedEnv {
+interface InheritedEnv {
   readonly name: string;
   readonly value: string;
   readonly group: string;

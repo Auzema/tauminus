@@ -25,13 +25,13 @@ const IDLE_CAP = 1;
 /** Events asked for at a time while playing, in seconds of recording. */
 const AHEAD = 2;
 
-export type PlayerStatus =
+type PlayerStatus =
   | { kind: "loading" }
   | { kind: "locked" }
   | { kind: "failed"; text: string }
   | { kind: "ready"; duration: number };
 
-export interface PlayerState {
+interface PlayerState {
   readonly status: PlayerStatus;
   /** How far seek checkpoints reach, 0 to 1. */
   readonly built: number;

@@ -26,10 +26,10 @@ import type { InventoryView, LocalShellView } from "@/ipc/index.ts";
 /** Why the Coding agents rows wait: agents start from New tab with M5-07 (#154). */
 export const NO_AGENTS = "Agent inventory has not been checked";
 /** Why Host settings waits in a window without the settings store. */
-export const NO_SETTINGS = "Settings are not available in this window";
+const NO_SETTINGS = "Settings are not available in this window";
 
 /** What the launcher's rows do. */
-export interface LaunchActions {
+interface LaunchActions {
   preview: MenuItem;
   /** Opens a terminal tab with the shell at `path`, or the default shell for `undefined`. */
   openShell(path: string | undefined): void;
@@ -45,7 +45,7 @@ export interface LaunchActions {
  * lists its shells (M3-04). When nothing can open at the place, its
  * terminal rows say why. O(s) for s shells.
  */
-export function launcherEntries(
+function launcherEntries(
   place: LaunchPlace,
   shells: readonly LocalShellView[],
   actions: LaunchActions,

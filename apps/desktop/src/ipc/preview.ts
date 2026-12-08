@@ -13,13 +13,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type {
-  PreviewAvailability,
-  PreviewBounds,
-  PreviewEventSpec,
-  PreviewFailureClass,
-  PreviewOpenedSpec,
-};
+export type { PreviewBounds, PreviewEventSpec, PreviewFailureClass, PreviewOpenedSpec };
 
 /** What the tab passes to open a preview. */
 export interface PreviewOpenInput {

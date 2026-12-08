@@ -4,7 +4,7 @@
 import type { ReviewView, SyncClient, SyncStatusView, TargetInput } from "@/ipc/index.ts";
 import type { SyncPreferencesView } from "@/ipc/sync.ts";
 
-export interface SyncState {
+interface SyncState {
   /** `undefined` until the first status arrives. */
   readonly status: SyncStatusView | undefined;
   /** The first hosts another device changed, waiting for the user. */

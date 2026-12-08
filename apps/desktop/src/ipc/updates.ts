@@ -4,7 +4,6 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
-  type ReadyUpdateView,
   type UpdateCheckView,
   type UpdateStatusView,
   type UpdateView,
@@ -12,7 +11,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { ReadyUpdateView, UpdateCheckView, UpdateStatusView, UpdateView };
+export type { UpdateView };
 
 /** New versions from the project's releases, signed with its key (ADR 0033). */
 export interface UpdatesClient {

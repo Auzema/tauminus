@@ -23,7 +23,7 @@ export function isStale(error: unknown): boolean {
  * then reads the scope, so the caller sees what was committed and nothing
  * else. O(1) calls in the common case.
  */
-export async function settleThenRead(
+async function settleThenRead(
   client: SettingsClient,
   host: string | undefined,
 ): Promise<SettingView[]> {

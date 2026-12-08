@@ -22,7 +22,7 @@
 // a change notifies each subscriber once, so a login costs O(subscribers),
 // which is the mounted browser and the dialog.
 
-export interface HostLink {
+interface HostLink {
   readonly epoch: number;
   readonly attempt: number | undefined;
   readonly failure: string | undefined;
@@ -36,7 +36,7 @@ export function relistFor(listedUnder: number, epoch: number): boolean {
 }
 
 /** What a listing that failed leaves on show. */
-export type FailedListing = "offline" | "parent" | "keep" | "failed";
+type FailedListing = "offline" | "parent" | "keep" | "failed";
 
 /**
  * The failure of a listing, as the browser shows it. Rows stay only for a

@@ -14,9 +14,9 @@ import { SessionCommandError } from "./sessions.ts";
 export type TextClipboard = Pick<Clipboard, "readText" | "writeText">;
 
 export type ClipboardAccess = ClipboardAccessSpec;
-export type Osc52WriteOutcome = Osc52WriteOutcomeSpec;
-export type Osc52ReadOutcome = Osc52ReadOutcomeSpec;
-export type ClipboardHostAllow = ClipboardHostAllowView;
+type Osc52WriteOutcome = Osc52WriteOutcomeSpec;
+type Osc52ReadOutcome = Osc52ReadOutcomeSpec;
+type ClipboardHostAllow = ClipboardHostAllowView;
 
 /** Backend-enforced OSC 52 clipboard policy gate (spec 8-R5). */
 export interface ClipboardGateClient {

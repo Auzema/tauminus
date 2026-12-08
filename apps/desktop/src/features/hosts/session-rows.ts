@@ -62,7 +62,7 @@ export interface SessionRef {
 export type SessionList = "proposed" | "unassigned";
 
 /** How many pages of each list a host shows; a host with no entry shows the first. */
-export interface Pages {
+interface Pages {
   readonly proposed: number;
   readonly unassigned: number;
 }
@@ -227,7 +227,7 @@ export function isSpaceProject(id: string): boolean {
  * is part of it: two saved hosts that reach one core show the space under
  * each, and each is its own row.
  */
-export function spaceProjectId(host: string, spaceId: string): string {
+function spaceProjectId(host: string, spaceId: string): string {
   return `${host}/${spaceId}`;
 }
 
@@ -288,7 +288,7 @@ export const HERDR_ATTACH_NOTICE =
  * has: the row offers both.
  */
 export const HERDR_CLIENTS = ["herdr-core", "hc"] as const;
-export type HerdrClient = (typeof HERDR_CLIENTS)[number];
+type HerdrClient = (typeof HERDR_CLIENTS)[number];
 
 /**
  * The command that attaches a Herdr session by hand on its host with `client`

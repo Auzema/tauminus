@@ -23,7 +23,7 @@ const REMOTE_SHELLS: readonly { path: string; name: string }[] = [
 ];
 
 /** One terminal the fake opened, and the shell it started. `undefined` is the host's own default. */
-export interface FakeLaunch {
+interface FakeLaunch {
   host: string | null;
   shell: string | undefined;
 }

@@ -4,7 +4,7 @@
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { TriggerSetInput, TriggerSetView, TriggersClient } from "@/ipc/index.ts";
 
-export interface TriggersState {
+interface TriggersState {
   /** By name. */
   readonly sets: readonly TriggerSetView[];
   readonly loaded: boolean;

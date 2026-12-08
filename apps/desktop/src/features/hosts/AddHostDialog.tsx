@@ -107,7 +107,7 @@ interface Asking {
   answer: (answer: AnswerSpec) => void;
 }
 
-export interface AddHostDialogProps {
+interface AddHostDialogProps {
   shell: Workbench;
   /** Vault identities; empty while the vault is locked. */
   identities: readonly IdentityView[];

@@ -61,7 +61,7 @@ export interface GuardDelivery {
 
 type GuardSend = (data: string, accepted?: () => void) => Promise<void>;
 
-export interface GuardHost {
+interface GuardHost {
   send(data: string): void;
   screen(): Screen;
   /** Marks the cursor's row. */
@@ -136,7 +136,7 @@ export function atSecretPrompt(screen: Screen): boolean {
 }
 
 /** Most rows read for one line; past `MAX_LINE` the backend refuses it anyway. */
-export const MAX_ROWS = 512;
+const MAX_ROWS = 512;
 /** How long a check may take before the user is asked instead. */
 export const CHECK_TIMEOUT_MS = 3000;
 /** Most texts one check sends; the backend accepts no more. */
@@ -153,7 +153,7 @@ const KILL_WORD = "\u0017";
  */
 export const ECHO_WAIT_MS = 500;
 /** A gap in output this long ends a burst of echo. */
-export const ECHO_QUIET_MS = 30;
+const ECHO_QUIET_MS = 30;
 const PASTE_START = "\u001b[200~";
 const PASTE_END = "\u001b[201~";
 

@@ -67,8 +67,8 @@ export const TERMINAL_READS = [
 ] as const;
 
 /** Where the terminal limits are, as the backend registry has them. */
-export const SIZE_RANGE = { min: 10, max: 20 } as const;
-export const SCROLLBACK_RANGE = { min: 1_000, max: 100_000 } as const;
+const SIZE_RANGE = { min: 10, max: 20 } as const;
+const SCROLLBACK_RANGE = { min: 1_000, max: 100_000 } as const;
 
 const FONTS = ["JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas"] as const;
 const LINE_HEIGHTS = ["1.0", "1.2", "1.4", "1.6", "1.75", "2.0"] as const;
@@ -172,7 +172,7 @@ export function takeConfig(
 }
 
 /** What a change of settings does to a running terminal. */
-export interface ConfigPlan {
+interface ConfigPlan {
   /** Options to set; empty when nothing a terminal shows changed. */
   options: ITerminalOptions;
   /** The cell size may have changed: fit once and tell the session. */
