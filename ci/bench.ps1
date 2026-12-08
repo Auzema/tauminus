@@ -22,7 +22,7 @@ $Out = (Resolve-Path $Out).Path
 if (-not $env:TAUMINUS_LOG) { $env:TAUMINUS_LOG = 'debug,russh=info' }
 $report = Join-Path $Out 'report.json'
 $samples = Join-Path $Out 'samples.csv'
-Remove-Item -ErrorAction Ignore $report, $samples
+Remove-Item -ErrorAction Ignore $report, "$report.log", $samples
 
 function Now-Ms { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 
