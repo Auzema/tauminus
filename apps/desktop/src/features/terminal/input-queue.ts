@@ -18,18 +18,69 @@ export interface InputSink {
 }
 
 /**
+ * Maximum UTF-8 bytes sent in a single `writeText` sink call. Kept well under
+ * the 1 MiB backend IPC string cap while amortizing round trips for large
+ * pastes.
+ */
+export const MAX_CHUNK_BYTES = 256 * 1024;
+
+/**
+ * Maximum raw bytes sent in a single `writeBytes` sink call, matching the
+ * backend IPC JSON array element cap (`MAX_ARRAY_ITEMS = 65_536`) since
+ * `session_write_bytes` serializes bytes as `number[]`.
+ */
+export const MAX_BYTE_CHUNK = 65_536;
+
+/**
+ * Finds the longest UTF-16 prefix of `text` whose UTF-8 encoding fits within
+ * `maxBytes`, without splitting a UTF-16 surrogate pair.
+ */
+function utf8Prefix(text: string, maxBytes: number): { index: number; bytes: number } {
+  let bytes = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      if (bytes + 1 > maxBytes) break;
+      bytes += 1;
+      i += 1;
+      continue;
+    }
+    if (code < 0x800) {
+      if (bytes + 2 > maxBytes) break;
+      bytes += 2;
+      i += 1;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        if (bytes + 4 > maxBytes) break;
+        bytes += 4;
+        i += 2;
+        continue;
+      }
+    }
+    if (bytes + 3 > maxBytes) break;
+    bytes += 3;
+    i += 1;
+  }
+  return { index: i, bytes };
+}
+
+/**
  * Sends terminal input in order, with at most one IPC call in flight.
  *
  * Each `session_write` runs as its own task on the backend, so two calls in
  * flight can reach the shell in either order. This queue sends one call at a
- * time and merges everything typed meanwhile into the next call: a fast typist
- * or a paste costs one round trip per burst, not one per key.
+ * time and merges everything typed meanwhile into the next call, splitting
+ * bursts larger than `MAX_CHUNK_BYTES` so every call stays under the backend
+ * IPC size limit without breaking UTF-16 surrogate pairs.
  *
- * Adjacent chunks of the same kind merge; text and bytes keep their relative
- * order. The queue is an array with a head index, compacted once the consumed
- * prefix is at least half the array, so `push` and taking a chunk are O(1)
- * amortized. Merging copies each queued byte once: a burst of n bytes in m
- * chunks costs O(n + m) time and O(n) space until it is sent.
+ * Adjacent chunks of the same kind merge up to `MAX_CHUNK_BYTES`; text and
+ * bytes keep their relative order. The queue is an array with a head index,
+ * compacted once the consumed prefix is at least half the array, so `push` and
+ * taking a chunk are O(1) amortized.
  */
 export class InputQueue {
   readonly #sink: InputSink;
@@ -123,7 +174,21 @@ export class InputQueue {
     }
   }
 
-  /** Removes the leading run of same-kind chunks and returns it as one chunk. */
+  #compact(): void {
+    if (this.#head === this.#pending.length) {
+      this.#pending = [];
+      this.#head = 0;
+    } else if (this.#head * 2 >= this.#pending.length) {
+      // Each element moves at most once per halving: O(1) amortized.
+      this.#pending = this.#pending.slice(this.#head);
+      this.#head = 0;
+    }
+  }
+
+  /**
+   * Removes the leading run of same-kind chunks, bounded by `MAX_CHUNK_BYTES`,
+   * and returns it as one chunk. Any overflow remains at the head of the queue.
+   */
   #takeMerged(): InputChunk | undefined {
     const first = this.#pending[this.#head];
     if (!first) {
@@ -131,41 +196,62 @@ export class InputQueue {
     }
     if (first.kind === "secret" || first.kind === "automatic") {
       this.#head += 1;
-      if (this.#head === this.#pending.length) {
-        this.#pending = [];
-        this.#head = 0;
-      }
+      this.#compact();
       return first;
-    }
-    let end = this.#head + 1;
-    while (end < this.#pending.length && this.#pending[end]?.kind === first.kind) {
-      end += 1;
-    }
-    const taken = this.#pending.slice(this.#head, end);
-    this.#head = end;
-    if (this.#head * 2 >= this.#pending.length) {
-      // Each element moves at most once per halving: O(1) amortized.
-      this.#pending = this.#pending.slice(this.#head);
-      this.#head = 0;
     }
     if (first.kind === "text") {
       let text = "";
-      for (const chunk of taken) {
-        if (chunk.kind === "text") text += chunk.data;
+      let remaining = MAX_CHUNK_BYTES;
+      while (this.#head < this.#pending.length && remaining > 0) {
+        const chunk = this.#pending[this.#head];
+        if (chunk?.kind !== "text") {
+          break;
+        }
+        const { index, bytes } = utf8Prefix(chunk.data, remaining);
+        if (index === 0) {
+          break;
+        }
+        if (index === chunk.data.length) {
+          text += chunk.data;
+          remaining -= bytes;
+          this.#head += 1;
+        } else {
+          text += chunk.data.slice(0, index);
+          this.#pending[this.#head] = { kind: "text", data: chunk.data.slice(index) };
+          break;
+        }
       }
+      this.#compact();
       return { kind: "text", data: text };
     }
+    const parts: Uint8Array[] = [];
     let total = 0;
-    for (const chunk of taken) {
-      if (chunk.kind === "bytes") total += chunk.data.length;
+    while (this.#head < this.#pending.length && total < MAX_BYTE_CHUNK) {
+      const chunk = this.#pending[this.#head];
+      if (chunk?.kind !== "bytes") {
+        break;
+      }
+      const remaining = MAX_BYTE_CHUNK - total;
+      if (chunk.data.length <= remaining) {
+        parts.push(chunk.data);
+        total += chunk.data.length;
+        this.#head += 1;
+      } else {
+        parts.push(chunk.data.subarray(0, remaining));
+        total += remaining;
+        this.#pending[this.#head] = { kind: "bytes", data: chunk.data.subarray(remaining) };
+        break;
+      }
+    }
+    this.#compact();
+    if (parts.length === 1 && parts[0]) {
+      return { kind: "bytes", data: parts[0] };
     }
     const bytes = new Uint8Array(total);
     let offset = 0;
-    for (const chunk of taken) {
-      if (chunk.kind === "bytes") {
-        bytes.set(chunk.data, offset);
-        offset += chunk.data.length;
-      }
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
     }
     return { kind: "bytes", data: bytes };
   }

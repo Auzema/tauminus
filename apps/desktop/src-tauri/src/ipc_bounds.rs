@@ -1,0 +1,406 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Universal pre-dispatch IPC payload bounds.
+//!
+//! Every IPC invocation passes through [`check_invoke_body`] before Tauri or
+//! Specta deserializes command arguments, so oversized strings, raw binary
+//! bodies, and deeply nested JSON payloads are rejected uniformly at the
+//! boundary without echoing attacker-controlled input.
+
+use serde_json::Value;
+use tauri::ipc::InvokeBody;
+
+use crate::ipc::{CommandError, ErrorCode};
+
+/// Maximum nesting depth for JSON objects and arrays in an IPC payload.
+pub(crate) const MAX_JSON_DEPTH: usize = 64;
+
+/// Default maximum byte length for any JSON string (or object key) in an IPC
+/// payload. Strictly below 10 MiB.
+pub(crate) const MAX_STRING_BYTES: usize = 1024 * 1024;
+
+/// Maximum byte length for strings sent to `clipboard_write_text`, matching
+/// its documented ceiling (`clipboard::MAX_TEXT`, 8 MiB, strictly below 10 MiB).
+pub(crate) const MAX_CLIPBOARD_STRING_BYTES: usize = crate::clipboard::MAX_TEXT;
+
+/// Maximum byte length for strings sent to `recording_save_checkpoints`,
+/// matching its documented ceiling (`recordings::MAX_CHECKPOINTS`, 64 MiB).
+pub(crate) const MAX_RECORDING_CHECKPOINTS_STRING_BYTES: usize = crate::recordings::MAX_CHECKPOINTS;
+
+/// Maximum byte length for the serialized start screen sent to
+/// `recording_start`, matching `tauminus_app::recording::MAX_INITIAL` (4 MiB,
+/// strictly below 10 MiB).
+pub(crate) const MAX_RECORDING_INITIAL_STRING_BYTES: usize = tauminus_app::recording::MAX_INITIAL;
+
+/// Default maximum total byte length across all JSON strings and object keys
+/// in an IPC payload (2 MiB).
+pub(crate) const MAX_TOTAL_STRING_BYTES: usize = 2 * 1024 * 1024;
+
+/// Total string byte ceiling for `git_stage` and `git_unstage`: `git_changes`
+/// accepts up to 20,000 paths and 8 MiB of path bytes (plus JSON keys).
+pub(crate) const MAX_GIT_STAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
+
+/// Total string byte ceiling for `recording_save_bookmarks`: the domain allows
+/// up to 1,000 bookmarks of up to 4,096 bytes each (plus JSON keys).
+pub(crate) const MAX_RECORDING_BOOKMARKS_TOTAL_BYTES: usize = 4 * 1024 * 1024 + 256 * 1024;
+
+/// Maximum total number of elements across all JSON arrays in an IPC payload.
+pub(crate) const MAX_ARRAY_ITEMS: usize = 65_536;
+
+/// Universal ceiling for raw binary IPC bodies (`InvokeBody::Raw`).
+pub(crate) const MAX_RAW_BYTES: usize = 10 * 1024 * 1024;
+
+/// Raw binary ceiling for `fs_write` and `inspector_write` (matching their
+/// `MAX_EDIT_BYTES * 3` file-edit ceiling).
+const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
+
+/// Per-command single-string limits for handlers whose documented contracts
+/// legitimately exceed the 1 MiB default:
+/// - `clipboard_write_text`: 8 MiB (`clipboard::MAX_TEXT`, < 10 MiB).
+/// - `recording_start`: 4 MiB (`tauminus_app::recording::MAX_INITIAL`, < 10 MiB).
+/// - `recording_save_checkpoints`: 64 MiB (`recordings::MAX_CHECKPOINTS`).
+fn max_string_bytes(command: &str) -> usize {
+    match command {
+        "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES,
+        "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES,
+        "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES,
+        _ => MAX_STRING_BYTES,
+    }
+}
+
+/// Per-command total string byte limits matching handler contracts that can
+/// legitimately exceed the 2 MiB default:
+/// - `clipboard_write_text`: 8 MiB + 64 KiB for JSON keys.
+/// - `recording_start`: 4 MiB + 64 KiB for title/keys.
+/// - `recording_save_checkpoints`: 64 MiB + 64 KiB for JSON keys.
+/// - `recording_save_bookmarks`: 1,000 × 4 KiB labels + 256 KiB for keys.
+/// - `git_stage` / `git_unstage`: 8 MiB of path bytes (`git_changes`) + 64 KiB.
+fn max_total_string_bytes(command: &str) -> usize {
+    match command {
+        "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES + 64 * 1024,
+        "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES + 64 * 1024,
+        "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES + 64 * 1024,
+        "recording_save_bookmarks" => MAX_RECORDING_BOOKMARKS_TOTAL_BYTES,
+        "git_stage" | "git_unstage" => MAX_GIT_STAGE_TOTAL_BYTES,
+        _ => MAX_TOTAL_STRING_BYTES,
+    }
+}
+
+fn max_raw_bytes(command: &str) -> usize {
+    match command {
+        "fs_write" | "inspector_write" => MAX_EDIT_RAW_BYTES,
+        _ => MAX_RAW_BYTES,
+    }
+}
+
+/// Validates an IPC request body against universal size and nesting bounds
+/// before command argument deserialization.
+pub(crate) fn check_invoke_body(command: &str, body: &InvokeBody) -> Result<(), CommandError> {
+    match body {
+        InvokeBody::Json(value) => check_json_value(
+            value,
+            max_string_bytes(command),
+            max_total_string_bytes(command),
+        ),
+        InvokeBody::Raw(bytes) => {
+            let limit = max_raw_bytes(command);
+            if bytes.len() > limit {
+                return Err(CommandError::new(
+                    ErrorCode::LimitReached,
+                    format!("IPC raw payload exceeds {limit} bytes"),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_json_value(
+    root: &Value,
+    max_string: usize,
+    max_total_string: usize,
+) -> Result<(), CommandError> {
+    // Iterative traversal avoids blowing the call stack on pathological input.
+    let mut stack: Vec<(&Value, usize)> = vec![(root, 0)];
+    let mut total_string_bytes: usize = 0;
+    let mut total_array_items: usize = 0;
+    while let Some((value, depth)) = stack.pop() {
+        match value {
+            Value::String(text) => {
+                if text.len() > max_string {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("IPC payload string exceeds {max_string} bytes"),
+                    ));
+                }
+                total_string_bytes = total_string_bytes.saturating_add(text.len());
+                if total_string_bytes > max_total_string {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("IPC payload total string size exceeds {max_total_string} bytes"),
+                    ));
+                }
+            }
+            Value::Array(items) => {
+                let next_depth = depth + 1;
+                if next_depth > MAX_JSON_DEPTH {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "IPC JSON payload exceeds maximum nesting depth of {MAX_JSON_DEPTH}"
+                        ),
+                    ));
+                }
+                total_array_items = total_array_items.saturating_add(items.len());
+                if total_array_items > MAX_ARRAY_ITEMS {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("IPC payload array item count exceeds {MAX_ARRAY_ITEMS}"),
+                    ));
+                }
+                for item in items {
+                    stack.push((item, next_depth));
+                }
+            }
+            Value::Object(map) => {
+                let next_depth = depth + 1;
+                if next_depth > MAX_JSON_DEPTH {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "IPC JSON payload exceeds maximum nesting depth of {MAX_JSON_DEPTH}"
+                        ),
+                    ));
+                }
+                for (key, item) in map {
+                    if key.len() > max_string {
+                        return Err(CommandError::new(
+                            ErrorCode::InvalidArgument,
+                            format!("IPC payload key exceeds {max_string} bytes"),
+                        ));
+                    }
+                    total_string_bytes = total_string_bytes.saturating_add(key.len());
+                    if total_string_bytes > max_total_string {
+                        return Err(CommandError::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "IPC payload total string size exceeds {max_total_string} bytes"
+                            ),
+                        ));
+                    }
+                    stack.push((item, next_depth));
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn nested_array(depth: usize) -> Value {
+        let mut value = Value::Null;
+        for _ in 0..depth {
+            value = Value::Array(vec![value]);
+        }
+        value
+    }
+
+    fn nested_object(depth: usize) -> Value {
+        let mut value = Value::Null;
+        for _ in 0..depth {
+            let mut map = serde_json::Map::new();
+            map.insert("n".to_owned(), value);
+            value = Value::Object(map);
+        }
+        value
+    }
+
+    #[test]
+    fn accepts_small_json_and_raw_payloads() {
+        let body =
+            InvokeBody::Json(json!({ "id": "host-1", "data": "hello", "nested": [1, true] }));
+        assert!(check_invoke_body("session_write", &body).is_ok());
+        assert!(check_invoke_body("fs_write", &InvokeBody::Raw(vec![0u8; 1024])).is_ok());
+    }
+
+    #[test]
+    fn enforces_json_nesting_depth_limit() {
+        let at_limit = InvokeBody::Json(nested_array(MAX_JSON_DEPTH));
+        assert!(check_invoke_body("hosts_list", &at_limit).is_ok());
+
+        let over_array = InvokeBody::Json(nested_array(MAX_JSON_DEPTH + 1));
+        let err = check_invoke_body("hosts_list", &over_array).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message.contains(&MAX_JSON_DEPTH.to_string()),
+            "{}",
+            err.message
+        );
+
+        let over_object = InvokeBody::Json(nested_object(MAX_JSON_DEPTH + 1));
+        let err = check_invoke_body("hosts_list", &over_object).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message.contains(&MAX_JSON_DEPTH.to_string()),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn enforces_default_string_limit_without_echoing_input() {
+        let at_limit = InvokeBody::Json(json!({ "data": "a".repeat(MAX_STRING_BYTES) }));
+        assert!(check_invoke_body("session_write", &at_limit).is_ok());
+
+        let sentinel = "SECRET_SENTINEL_MARKER";
+        let mut oversized = String::with_capacity(MAX_STRING_BYTES + 1);
+        oversized.push_str(sentinel);
+        oversized.extend(std::iter::repeat_n(
+            'x',
+            MAX_STRING_BYTES + 1 - sentinel.len(),
+        ));
+        let over_limit = InvokeBody::Json(json!({ "data": oversized }));
+        let err = check_invoke_body("session_write", &over_limit).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message.contains(&MAX_STRING_BYTES.to_string()),
+            "{}",
+            err.message
+        );
+        assert!(
+            !err.message.contains(sentinel),
+            "error must not echo oversized input"
+        );
+    }
+
+    #[test]
+    fn allows_clipboard_write_text_up_to_8_mib_and_rejects_10_mib() {
+        let eight_mib = InvokeBody::Json(json!({ "text": "c".repeat(MAX_CLIPBOARD_STRING_BYTES) }));
+        assert!(check_invoke_body("clipboard_write_text", &eight_mib).is_ok());
+
+        let over_eight =
+            InvokeBody::Json(json!({ "text": "c".repeat(MAX_CLIPBOARD_STRING_BYTES + 1) }));
+        let err = check_invoke_body("clipboard_write_text", &over_eight).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message
+                .contains(&MAX_CLIPBOARD_STRING_BYTES.to_string()),
+            "{}",
+            err.message
+        );
+
+        let ten_mib = InvokeBody::Json(json!({ "text": "c".repeat(10 * 1024 * 1024) }));
+        let err = check_invoke_body("clipboard_write_text", &ten_mib).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn allows_recording_save_checkpoints_up_to_max_checkpoints() {
+        let two_mib = InvokeBody::Json(json!({ "checkpoints": "r".repeat(2 * 1024 * 1024) }));
+        assert!(check_invoke_body("recording_save_checkpoints", &two_mib).is_ok());
+
+        let over_limit = InvokeBody::Json(json!({
+            "checkpoints": "r".repeat(crate::recordings::MAX_CHECKPOINTS + 1)
+        }));
+        let err = check_invoke_body("recording_save_checkpoints", &over_limit).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message
+                .contains(&crate::recordings::MAX_CHECKPOINTS.to_string()),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn allows_recording_start_initial_up_to_max_initial() {
+        let two_mib = InvokeBody::Json(json!({ "initial": "r".repeat(2 * 1024 * 1024) }));
+        assert!(check_invoke_body("recording_start", &two_mib).is_ok());
+
+        let over_limit = InvokeBody::Json(json!({
+            "initial": "r".repeat(MAX_RECORDING_INITIAL_STRING_BYTES + 1)
+        }));
+        let err = check_invoke_body("recording_start", &over_limit).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message
+                .contains(&MAX_RECORDING_INITIAL_STRING_BYTES.to_string()),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn allows_large_git_stage_and_bookmarks_totals_up_to_their_caps() {
+        let one_mib = "p".repeat(MAX_STRING_BYTES);
+        let stage_ok = InvokeBody::Json(json!({ "paths": vec![one_mib.clone(); 3] }));
+        assert!(check_invoke_body("git_stage", &stage_ok).is_ok());
+        assert!(check_invoke_body("git_unstage", &stage_ok).is_ok());
+
+        let stage_over = InvokeBody::Json(json!({ "paths": vec![one_mib.clone(); 9] }));
+        let err = check_invoke_body("git_stage", &stage_over).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+        let bookmarks_ok = InvokeBody::Json(json!({ "bookmarks": vec![one_mib.clone(); 3] }));
+        assert!(check_invoke_body("recording_save_bookmarks", &bookmarks_ok).is_ok());
+
+        let bookmarks_over = InvokeBody::Json(json!({ "bookmarks": vec![one_mib; 5] }));
+        let err = check_invoke_body("recording_save_bookmarks", &bookmarks_over).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn enforces_total_string_bytes_limit_across_array_elements() {
+        let one_mib = "s".repeat(MAX_STRING_BYTES);
+        let body = InvokeBody::Json(json!({
+            "items": vec![one_mib; 9]
+        }));
+        let err = check_invoke_body("guard_check", &body).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message.contains(&MAX_TOTAL_STRING_BYTES.to_string()),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn enforces_total_array_items_limit() {
+        let body = InvokeBody::Json(json!({
+            "data": vec![0u8; MAX_ARRAY_ITEMS + 1]
+        }));
+        let err = check_invoke_body("session_write_bytes", &body).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(
+            err.message.contains(&MAX_ARRAY_ITEMS.to_string()),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn enforces_raw_body_limit() {
+        let at_limit = InvokeBody::Raw(vec![0u8; MAX_RAW_BYTES]);
+        assert!(check_invoke_body("session_write_bytes", &at_limit).is_ok());
+
+        let over_limit = InvokeBody::Raw(vec![0u8; MAX_RAW_BYTES + 1]);
+        let err = check_invoke_body("session_write_bytes", &over_limit).unwrap_err();
+        assert_eq!(err.code, ErrorCode::LimitReached);
+        assert!(
+            err.message.contains(&MAX_RAW_BYTES.to_string()),
+            "{}",
+            err.message
+        );
+
+        let over_edit = InvokeBody::Raw(vec![0u8; MAX_EDIT_RAW_BYTES + 1]);
+        let edit_err = check_invoke_body("fs_write", &over_edit).unwrap_err();
+        assert_eq!(edit_err.code, ErrorCode::LimitReached);
+    }
+}

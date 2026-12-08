@@ -16,6 +16,8 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 use crate::{Paths, install, specta_builder};
 
 mod identity_delete;
+mod oversized_inputs;
+mod path_confinement;
 mod status_subscriptions;
 mod transfer_recovery;
 
@@ -50,7 +52,9 @@ pub(crate) fn app_with_builder(
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
     let app = builder
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(crate::bounded_invoke_handler(
+            specta_builder().invoke_handler(),
+        ))
         .build(mock_context(noop_assets()))
         .unwrap();
     // In place of the system's dialog, which the mock runtime has not.

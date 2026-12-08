@@ -151,7 +151,9 @@ pub(crate) enum TransferStatusSpec {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ResumeSpec {
     /// Continue the part file from this byte.
-    From { offset: f64 },
+    From {
+        offset: f64,
+    },
     /// It must transfer again from the start.
     Again,
     ChooseFile,
@@ -288,10 +290,14 @@ fn invalid(error: impl std::fmt::Display) -> CommandError {
     CommandError::new(ErrorCode::InvalidArgument, error.to_string())
 }
 
-/// A path from the view: not empty, not huge, no NUL.
+/// A path from the view: not empty, not huge, no NUL, and no `..` traversal
+/// segments on either POSIX or Windows separators.
 pub(crate) fn checked(path: &str) -> Result<&str, CommandError> {
     if path.is_empty() || path.len() > MAX_PATH || path.contains('\0') {
         return Err(invalid("the path is empty, too long, or holds a NUL"));
+    }
+    if path.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(invalid("the path must not contain '..' segments"));
     }
     Ok(path)
 }
@@ -354,11 +360,9 @@ pub(crate) async fn sftp_list(
     id: u32,
     path: String,
 ) -> Result<Listing, CommandError> {
+    let path = checked(&path)?;
     let sftp = files.sftp(session(id))?;
-    let path = sftp
-        .canonicalize(checked(&path)?)
-        .await
-        .map_err(sftp_failed)?;
+    let path = sftp.canonicalize(path).await.map_err(sftp_failed)?;
     let entries = sftp.list(&path).await.map_err(sftp_failed)?;
     Ok(Listing {
         parent: tauminus_domain::remote_parent(&path)
@@ -425,7 +429,10 @@ pub(crate) async fn sftp_change(
 ) -> Result<Option<DirectoryWork>, CommandError> {
     let sftp = || files.sftp(session(id));
     let result = match &change {
-        ChangeSpec::Mkdir { path } => sftp()?.mkdir(checked(path)?).await,
+        ChangeSpec::Mkdir { path } => {
+            let path = checked(path)?;
+            sftp()?.mkdir(path).await
+        }
         ChangeSpec::TransferMkdir {
             interactive,
             parent,
@@ -460,14 +467,25 @@ pub(crate) async fn sftp_change(
         ChangeSpec::SealDirectory { .. } => {
             return Err(invalid("Seal the copy through the transfer queue"));
         }
-        ChangeSpec::RemoveFile { path } => sftp()?.remove_file(checked(path)?).await,
-        ChangeSpec::RemoveDir { path } => sftp()?.remove_dir(checked(path)?).await,
-        ChangeSpec::Rename { from, to } => sftp()?.rename(checked(from)?, checked(to)?).await,
+        ChangeSpec::RemoveFile { path } => {
+            let path = checked(path)?;
+            sftp()?.remove_file(path).await
+        }
+        ChangeSpec::RemoveDir { path } => {
+            let path = checked(path)?;
+            sftp()?.remove_dir(path).await
+        }
+        ChangeSpec::Rename { from, to } => {
+            let from = checked(from)?;
+            let to = checked(to)?;
+            sftp()?.rename(from, to).await
+        }
         ChangeSpec::Chmod { path, mode } => {
+            let path = checked(path)?;
             if *mode > 0o7777 {
                 return Err(invalid("the mode must be at most 7777 in octal"));
             }
-            sftp()?.chmod(checked(path)?, *mode).await
+            sftp()?.chmod(path, *mode).await
         }
     };
     result.map(|()| None).map_err(sftp_failed)

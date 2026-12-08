@@ -26,6 +26,7 @@ mod import;
 mod inspector;
 mod inventory;
 mod ipc;
+mod ipc_bounds;
 mod layout;
 mod lifecycle;
 mod links;
@@ -374,6 +375,22 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         lifecycle::app_quit_request::<tauri::Wry>,
         lifecycle::app_quit_confirm::<tauri::Wry>,
     ])
+}
+
+/// Wraps a Tauri/Specta invoke handler with universal pre-dispatch payload
+/// bounds so every IPC call is checked before command argument deserialization.
+pub(crate) fn bounded_invoke_handler<R: tauri::Runtime>(
+    inner: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if let Err(error) =
+            ipc_bounds::check_invoke_body(invoke.message.command(), invoke.message.payload())
+        {
+            invoke.resolver.reject(error);
+            return true;
+        }
+        inner(invoke)
+    }
 }
 
 /// Where the app keeps its files and finds the user's.
@@ -1446,7 +1463,7 @@ pub fn run() -> anyhow::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Updates::default())
-        .invoke_handler(builder.invoke_handler())
+        .invoke_handler(bounded_invoke_handler(builder.invoke_handler()))
         .setup(|app| {
             let paths = Paths {
                 config_dir: app.path().app_config_dir()?,

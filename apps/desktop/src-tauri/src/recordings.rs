@@ -84,7 +84,7 @@ pub(crate) struct ReadDone {
 const MAX_TITLE: usize = 200;
 /// Largest set of checkpoints the player may store: an hour of heavy output
 /// needs about 13 MiB of them.
-const MAX_CHECKPOINTS: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_CHECKPOINTS: usize = 64 * 1024 * 1024;
 /// Plain bytes per message sent to the view while playing back: fewer,
 /// larger messages share the IPC queue with live panes better.
 const READ_CHUNK: usize = 4 * 1024 * 1024;
