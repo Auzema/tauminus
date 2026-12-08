@@ -1066,6 +1066,33 @@ describe("TerminalController with TerminalView", () => {
       .toEqual([expect.stringMatching(/^ESC\[\d+;\d+R$/)]);
   });
 
+  it.each([
+    sshTo("web"),
+    { kind: "telnet", hostId: "web", label: "web" },
+    { kind: "mosh", hostId: "web", label: "web" },
+  ] satisfies SessionSpec[])(
+    "discards desktop typing while a saved $kind session opens",
+    async (spec) => {
+      const { sessions, controller } = setup({ spec });
+      const view = await mount(controller);
+      const connecting = view
+        .getByRole("status")
+        .filter({ hasText: "Type after the session opens." });
+      await expect.element(connecting).toBeVisible();
+      await view.getByTestId("terminal-host").click();
+      await userEvent.keyboard("early{Enter}");
+      expect(sessions.session.write).not.toHaveBeenCalled();
+
+      sessions.resolveOpen();
+      await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+      await expect.element(connecting).not.toBeInTheDocument();
+      await userEvent.keyboard("ready{Enter}");
+      await expect
+        .poll(() => sessions.session.write.mock.calls.map(([data]) => data).join(""))
+        .toBe("ready\r");
+    },
+  );
+
   it("drops input typed before a session that fails to open", async () => {
     const { sessions, controller } = setup();
     await mount(controller);

@@ -84,6 +84,15 @@ lost session is withdrawn, and keys typed while it is gone are dropped,
 since they were meant for it. A broadcast secret latched to the pane is
 forgotten.
 
+### Input while a saved host first connects
+
+On both desktop and phone, the pane discards keys typed before the saved
+host session opens. The first input a user sends must go to a session that
+is ready to receive it. Resizing between layouts does not change that
+rule. A peer that is still opening also misses broadcast input. A terminal
+device query is separate from typing: the emulator may answer a query that
+arrived from that opening session, and the reply goes to that session.
+
 ### tmux keeps the work
 
 Superseded 2026-12-01 by [ADR 0044](0044-runtimes-and-herdr.md) (see the last

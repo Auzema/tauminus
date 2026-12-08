@@ -81,7 +81,7 @@ async function heldSplit() {
 }
 
 describe("Workbench broadcast", () => {
-  it("types into panes that run, in the same tab, and not into one still opening", async () => {
+  it("types into running peers in the same tab", async () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL);
     app.commands.run("pane.splitRight");
@@ -110,6 +110,43 @@ describe("Workbench broadcast", () => {
     // A closed pane leaves at once.
     app.workspace.closePane(right);
     expect(app.terminalInput.broadcast.has(right!)).toBe(false);
+  });
+
+  it("sends broadcast input only after a saved peer finishes opening", async () => {
+    let finishOpen!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      finishOpen = resolve;
+    });
+    const writes: string[] = [];
+    const app = shell(undefined, {
+      ...fakeSessions,
+      open: async (spec, size, events) => {
+        if (spec.kind !== "telnet") return fakeSessions.open(spec, size, events);
+        await ready;
+        const session = await fakeSessions.open(spec, size, events);
+        const write = session.write.bind(session);
+        vi.spyOn(session, "write").mockImplementation((data) => {
+          writes.push(data);
+          return write(data);
+        });
+        return session;
+      },
+    });
+    app.workspace.newTab(HOME_TERMINAL);
+    app.workspace.split("row", { kind: "telnet", hostId: "web", label: "web" });
+    const [left, right] = paneIds(app.workspace.activeTab!.root);
+    await show(app);
+    const source = app.workspace.terminal(left!)!;
+    const peer = app.workspace.terminal(right!)!;
+    await vi.waitFor(() => expect(source.status.kind).toBe("running"));
+    expect(peer.status.kind).toBe("starting");
+    app.commands.run("broadcast.tab");
+    expect(app.terminalInput.broadcast.getSnapshot().size).toBe(2);
+    source.terminal.input("early", true);
+    finishOpen();
+    await vi.waitFor(() => expect(peer.status.kind).toBe("running"));
+    source.terminal.input("ready", true);
+    await expect.poll(() => writes.join("")).toBe("ready");
   });
 
   it("drops held and new broadcast input from a lost saved pane", async () => {
