@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, type invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commands } from "./bindings.ts";
 import { tauriInspector } from "./inspector.ts";
+import { onGitRefresh } from "./git-refresh.ts";
 import { FakeProjectFilesClient } from "./fake-project-files.ts";
-import { asciiJsonHeader, createByteCollector, tauriProjectFiles } from "./project-files.ts";
+import { asciiJsonHeader, createByteCollector } from "./project-files.ts";
 
 const chunk = (...bytes: number[]) => Uint8Array.from(bytes).buffer;
 
@@ -34,40 +35,35 @@ describe("project file byte channel", () => {
   it("carries the preview scope and collects raw bytes through both inspector commands", async () => {
     const scope = { host: "saved", root: "/work", context: "effective-target" };
     const files = new FakeProjectFilesClient();
-    await files.write("project", "notes", "hello");
-    const entry = await files.stat("project", "notes");
+    await files.write("project", "note.txt", "hi");
+    const note = await files.read("project", "note.txt");
+    if (note.kind !== "text") throw new Error("Expected a text fixture");
+    const { bytes, ...metadata } = note;
     const received: string[] = [];
     mockIPC((command, args) => {
       received.push(command);
-      expect(args).toMatchObject({ projectId: "project", scope, path: "notes" });
+      expect(args).toMatchObject({ projectId: "project", scope, path: "note.txt" });
       if (!args || !("onData" in args) || !(args["onData"] instanceof Channel)) {
         throw new Error("Missing preview output channel");
       }
       const { onData } = args;
       if (command === "inspector_read") {
-        onData.onmessage(chunk(10, 11));
-        return {
-          kind: "text",
-          entry,
-          byteLength: 2,
-          encoding: "utf-8",
-          bom: false,
-          lineEnding: "lf",
-          mixedLineEndings: false,
-          sha256: "test",
-        };
+        onData.onmessage(bytes.slice().buffer);
+        return metadata;
       }
       expect(command).toBe("inspector_read_range");
       expect(args).toHaveProperty("range", { offset: 1, length: 1 });
-      onData.onmessage(chunk(11));
-      return { entry, offset: 1, length: 1, eof: true, bom: "utf16Be" };
+      onData.onmessage(bytes.slice(1, 2).buffer);
+      return { entry: note.entry, offset: 1, length: 1, eof: true, bom: "utf16Be" };
     });
-    await expect(tauriInspector.read("project", "notes", scope)).resolves.toMatchObject({
-      bytes: Uint8Array.of(10, 11),
+    await expect(tauriInspector.read("project", "note.txt", scope)).resolves.toMatchObject({
+      bytes: new TextEncoder().encode("hi"),
     });
-    await expect(tauriInspector.readRange("project", "notes", 1, 1, scope)).resolves.toMatchObject({
+    await expect(
+      tauriInspector.readRange("project", "note.txt", 1, 1, scope),
+    ).resolves.toMatchObject({
       bom: "utf16Be",
-      bytes: Uint8Array.of(11),
+      bytes: new TextEncoder().encode("i"),
     });
     expect(received).toEqual(["inspector_read", "inspector_read_range"]);
   });
@@ -109,18 +105,54 @@ describe("project file byte channel", () => {
     let observed:
       | { channel: Channel<ArrayBuffer>; receiver: (bytes: ArrayBuffer) => void }
       | undefined;
-    const invoke = vi.spyOn(commands, "fsRead");
-    invoke.mockImplementation((_id, _path, _encoding, channel) => {
+    const invoke = vi.spyOn(commands, "inspectorRead");
+    invoke.mockImplementation((_id, _scope, _path, channel) => {
       observed = { channel, receiver: channel.onmessage };
       return Promise.resolve({
         status: "error",
         error: { code: "not_found", message: "gone" },
       });
     });
-    await expect(tauriProjectFiles.read("project", "missing.txt")).rejects.toThrow("gone");
+    const scope = { host: "saved", root: "/work", context: "effective-target" };
+    await expect(tauriInspector.read("project", "missing.txt", scope)).rejects.toThrow("gone");
     expect(observed).toBeDefined();
     expect(observed?.channel.onmessage).not.toBe(observed?.receiver);
   });
+});
+
+it("saves note.txt through Inspector with the scoped header and UTF-8 body", async () => {
+  const project = "project";
+  const path = "note.txt";
+  const text = "café\n";
+  const scope = { host: "saved", root: "/work", context: "effective-target" };
+  const options = {
+    encoding: "utf-8",
+    bom: false,
+    lineEnding: "lf",
+    auto: false,
+    expected: { kind: "missing" },
+  } as const;
+  const files = new FakeProjectFilesClient();
+  const saved = { kind: "saved", ...(await files.write(project, path, text)) } as const;
+  const receive = vi.fn<typeof invoke>().mockResolvedValue(saved);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke: receive } });
+  const refreshed = vi.fn<Parameters<typeof onGitRefresh>[0]>();
+  const stop = onGitRefresh(refreshed);
+  try {
+    await expect(tauriInspector.write(project, scope, path, text, options)).resolves.toEqual(saved);
+    expect(receive).toHaveBeenCalledExactlyOnceWith(
+      "inspector_write",
+      new TextEncoder().encode(text),
+      {
+        headers: {
+          "x-tauminus-fs-write": JSON.stringify({ projectId: project, scope, path, ...options }),
+        },
+      },
+    );
+    expect(refreshed).toHaveBeenCalledWith(project, "editorSaved", undefined);
+  } finally {
+    stop();
+  }
 });
 
 it("escapes supplementary Unicode, Vietnamese, and controls in the ASCII header", () => {

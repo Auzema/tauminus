@@ -13,9 +13,9 @@ import {
   type FsRangeView,
   type FsReadView,
   type FsWriteView,
+  type InspectorSaveView,
   type LineEndingSpec,
   type MetadataReasonSpec,
-  commands,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
@@ -64,17 +64,6 @@ export interface ProjectFilesClient {
   create(projectId: string, path: string, kind: CreateKindSpec): Promise<FsEntryView>;
   rename(projectId: string, from: string, to: string, replace: boolean): Promise<FsEntryView>;
   copy(projectId: string, from: string, to: string, replace: boolean): Promise<FsEntryView>;
-}
-
-type Result<T> = Promise<
-  | { status: "ok"; data: T }
-  | { status: "error"; error: { code: SessionCommandError["code"]; message: string } }
->;
-
-async function unwrap<T>(result: Result<T>): Promise<T> {
-  const outcome = await result;
-  if (outcome.status === "error") throw new SessionCommandError(outcome.error);
-  return outcome.data;
 }
 
 function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
@@ -208,18 +197,13 @@ export function createByteCollector(): {
 
 const textEncoder = new TextEncoder();
 
-/**
- * Sends text as a raw request body with its metadata in the
- * `x-tauminus-fs-write` header: `fs_write`'s form, which `inspector_write`
- * shares.
- */
-export async function rawWrite<T = FsWriteView>(
-  command: "fs_write" | "inspector_write",
+/** Inspector sends UTF-8 text in the body and the selected file's scope in the header. */
+export async function writeInspectorFile(
   meta: { projectId: string } & Record<string, unknown>,
   text: string,
-): Promise<T> {
+): Promise<InspectorSaveView> {
   try {
-    const written = await invoke<T>(command, textEncoder.encode(text), {
+    const written = await invoke<InspectorSaveView>("inspector_write", textEncoder.encode(text), {
       headers: { "x-tauminus-fs-write": asciiJsonHeader(meta) },
     });
     notifyGitRefresh(meta.projectId, "editorSaved");
@@ -231,51 +215,3 @@ export async function rawWrite<T = FsWriteView>(
     throw error;
   }
 }
-
-export const tauriProjectFiles: ProjectFilesClient = {
-  list: (projectId, path) => unwrap(commands.fsList(projectId, path, null)),
-  stat: (projectId, path) => unwrap(commands.fsStat(projectId, path, null)),
-  read: async (projectId, path, encoding) => {
-    const collector = createByteCollector();
-    try {
-      const meta = await unwrap(
-        commands.fsRead(projectId, path, encoding ?? null, collector.channel, null),
-      );
-      if (meta.kind === "text" || meta.kind === "image") {
-        const bytes = await collector.collect(meta.byteLength);
-        return { ...meta, bytes };
-      }
-      return meta;
-    } finally {
-      collector.dispose();
-    }
-  },
-  readRange: async (projectId, path, offset, length) => {
-    const collector = createByteCollector();
-    try {
-      const meta = await unwrap(
-        commands.fsReadRange(projectId, path, offset, length, collector.channel, null),
-      );
-      const bytes = await collector.collect(meta.length);
-      return { ...meta, bytes };
-    } finally {
-      collector.dispose();
-    }
-  },
-  write: (projectId, path, text, options) =>
-    rawWrite(
-      "fs_write",
-      {
-        projectId,
-        path,
-        encoding: options?.encoding ?? null,
-        bom: options?.bom ?? false,
-        lineEnding: options?.lineEnding ?? null,
-        replace: options?.replace ?? true,
-      },
-      text,
-    ),
-  create: (projectId, path, kind) => unwrap(commands.fsCreate(projectId, path, kind)),
-  rename: (projectId, from, to, replace) => unwrap(commands.fsRename(projectId, from, to, replace)),
-  copy: (projectId, from, to, replace) => unwrap(commands.fsCopy(projectId, from, to, replace)),
-};

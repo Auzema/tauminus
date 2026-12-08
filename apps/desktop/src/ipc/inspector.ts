@@ -22,7 +22,7 @@ export type {
 export type RangeVersion = Omit<SearchVersion, "encoding">;
 import {
   createByteCollector,
-  rawWrite,
+  writeInspectorFile,
   type FsReadResult,
   type FsRangeResult,
   type FsListingView,
@@ -165,11 +165,7 @@ export const tauriInspector: InspectorClient = {
       commands.inspectorSearchRange(project, scope, path, offset, query, { ...version, encoding }),
     ),
   write: (project, scope, path, text, options) =>
-    rawWrite<InspectorSaveView>(
-      "inspector_write",
-      { projectId: project, scope, path, ...options },
-      text,
-    ),
+    writeInspectorFile({ projectId: project, scope, path, ...options }, text),
   status: (project) => unwrap(commands.inspectorGitStatus(project)),
   diff: async (project, path, staged) => {
     const collector = createByteCollector();
