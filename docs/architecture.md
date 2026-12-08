@@ -647,6 +647,13 @@ Two earlier full-load runs reproduced both misses at 202.16–204.30 MiB
 backend RSS and 2.05–2.17% combined CPU. Both met the latency budget
 (20.65 and 22.74 ms p95).
 
+A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
+one WebKitGTK webview displaying a single paragraph. The sample came from
+`/proc/<pid>/status` three seconds after `WEBKIT_LOAD_FINISHED`, at a
+1,100 × 720 window size with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The LLVM
+mapping alone occupied 44.30 MiB. This measures the native host process,
+before adding the desktop shell, PTYs or agent records.
+
 **Keep the cap at 64 attached streams.** Even one tab exceeded both
 budgets on this runner. Lowering the cap would restrict sessions while
 leaving the measured baseline over budget. On all three runs the 65th

@@ -208,8 +208,9 @@ async fn evaluate(view: &Webview, expression: &str) -> Result<Value> {
         let _ = send.try_send(value);
     })?;
     let raw = timeout(Duration::from_secs(10), receive.recv())
-        .await?
-        .context("webview evaluation dropped")?;
+        .await
+        .with_context(|| format!("webview callback timed out for {expression}"))?
+        .with_context(|| format!("webview evaluation dropped for {expression}"))?;
     Ok(serde_json::from_str(&raw)?)
 }
 
@@ -303,6 +304,7 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
     );
     let state = app.state::<AgentsState>();
     let terminals_rss = rss_kib()?;
+    tracing::info!(tabs = ids.len(), "terminal tabs ready");
     let connections = app.state::<Arc<Connections>>();
     let endpoint = Endpoint::new(
         UserName::parse(std::env::var("USER")?.as_str())?,
@@ -330,6 +332,7 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
         hosts.push(connect(&connections, &links, &source, &state, &watched, n).await?);
     }
     let links_rss = rss_kib()?;
+    tracing::info!(channels = hosts.len(), "SSH journal channels open");
     let mut keys = Vec::new();
     for n in 0..ATTACHED + DETACHED {
         let number = u32::try_from(n)?;
@@ -398,7 +401,9 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
         "document.querySelectorAll('{ROWS}').length === {}",
         keys.len()
     );
+    tracing::info!(records = keys.len(), "agent records restored");
     until(view, &row_count, Duration::from_secs(90)).await?;
+    tracing::info!(rows = keys.len(), "Agents rows present");
     let cap = state
         .sessions
         .reserve(&keys[ATTACHED])
