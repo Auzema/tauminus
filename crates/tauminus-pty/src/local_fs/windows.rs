@@ -662,6 +662,27 @@ impl Located<'_> {
             .map(drop)
     }
 
+    pub(super) fn mkdir_mode(&self, mode: u32) -> Result<(), FsError> {
+        if mode != 0o700 {
+            return Err(FsError::Unsupported(
+                "Windows supports owner-private directory creation".into(),
+            ));
+        }
+        let sd = restrictive_security_descriptor(&self.path)?;
+        let name = self.leaf.as_deref().ok_or(FsError::EscapesRoot)?;
+        relative_open_with_sd(
+            &self.parent,
+            name,
+            0,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+            FILE_SHARE_ALL,
+            sd.0,
+            &self.path,
+        )
+        .map(drop)
+    }
+
     pub(super) fn remove_git_entry(&self, kind: EntryKind) -> Result<(), FsError> {
         let file = self.open(DELETE, FILE_OPEN, 0, FILE_SHARE_ALL)?;
         if file_stat(&file, &self.path)?.entry.kind != kind {

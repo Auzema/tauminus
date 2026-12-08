@@ -314,7 +314,12 @@ export interface TerminalSession {
    * write in one native operation if its transport takes it at once and each
    * of `guards` still holds there.
    */
-  writeUserSend?(data: string, guards: readonly AgentInputGuardView[]): Promise<AgentInputGateView>;
+  writeUserSend?(
+    data: string,
+    guards: readonly AgentInputGuardView[],
+    confirmed?: AgentInputConfirmationView,
+    offerConfirmation?: boolean,
+  ): Promise<AgentInputGateView>;
   /**
    * The pane's input epoch is now `epoch`: a write decided at an older one
    * is refused where its transport takes it.
@@ -520,7 +525,16 @@ export const tauriSessions: SessionClient = {
         done(commands.agentAnswer(key, id, revision, hotkey)),
       writeAutomatic: (data, confirmed, guards) =>
         unwrap(commands.agentWriteInput(id, data, confirmed, [...guards])),
-      writeUserSend: (data, guards) => unwrap(commands.agentWriteUserSend(id, data, [...guards])),
+      writeUserSend: (data, guards, confirmed, offerConfirmation) =>
+        unwrap(
+          commands.agentWriteUserSend(
+            id,
+            data,
+            [...guards],
+            confirmed ?? null,
+            offerConfirmation ?? null,
+          ),
+        ),
       inputChanged: (epoch) => commands.agentInputChanged(id, epoch),
       writeBytes: (data) => done(commands.sessionWriteBytes(id, [...data])),
       resize: (next) => done(commands.sessionResize(id, next)),

@@ -1611,6 +1611,30 @@ impl ProjectFs for SftpProjectFs {
         })
     }
 
+    fn write_staged_until<'a>(
+        &'a self,
+        path: &'a str,
+        data: &'a [u8],
+        mode: Option<u32>,
+        mut stop: tokio::sync::watch::Receiver<()>,
+    ) -> BoxFuture<'a, Result<Box<dyn ProjectStage>, FsError>> {
+        Box::pin(async move {
+            self.ensure_supported()?;
+            if stop.has_changed().unwrap_or(true) {
+                return Err(FsError::NotAdmitted("Upload stopped".into()));
+            }
+            // Finish exclusive creation so an interrupted request cannot lose the stage handle.
+            let mut stage = self.new_stage(path, mode).await?;
+            let written = tokio::select! {
+                biased;
+                _ = stop.changed() => Err(FsError::NotAdmitted("Upload stopped".into())),
+                result = self.write_chunks(&mut stage, data) => result,
+            };
+            stage.seal(written).await?;
+            Ok(stage as Box<dyn ProjectStage>)
+        })
+    }
+
     fn copy_to_staged<'a>(
         &'a self,
         from: &'a str,

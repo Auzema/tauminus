@@ -74,6 +74,14 @@ it("never holds the text in a store snapshot or in React state", async () => {
   expect(held.filter((s) => s.includes(typed) || s.includes("if (b)"))).toEqual([]);
 });
 
+it("offers the project-relative editor path to the chosen agent", async () => {
+  const f = await fixture();
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("src/app.ts"));
+  await page.getByRole("button", { name: "Send path to agent" }).click();
+  expect(f.shell.getState().agentContext?.payload).toBe("src/app.ts");
+});
+
 it("Enter keeps the indent and adds a level after an opener, by the file's language", async () => {
   const f = await fixture();
   await render(<Mounted f={f} />);

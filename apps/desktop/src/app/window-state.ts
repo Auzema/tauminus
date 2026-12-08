@@ -40,6 +40,7 @@ import type {
   VaultClient,
   SettingsClient,
 } from "@/ipc/index.ts";
+import type { ProjectAgentTarget } from "@/features/inspector/diff-note-delivery.ts";
 import type { Keymap } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import type { PaneAttention } from "@/features/terminal/activity.ts";
@@ -161,6 +162,15 @@ export interface WindowState {
   maximized: string | undefined;
   /** The tab whose Session info shows. */
   sessionInfo: string | undefined;
+  agentContext?:
+    | {
+        project: string;
+        title: string;
+        payload: string;
+        targets: readonly ProjectAgentTarget[];
+        upload?: { host: string | null; root: string };
+      }
+    | undefined;
   /**
    * The key bindings in effect: the defaults with the overrides saved in
    * the settings store. A new object after each change, so a view that

@@ -317,6 +317,30 @@ impl ProjectFs for LocalProjectFs {
         })
     }
 
+    fn write_staged_until<'a>(
+        &'a self,
+        staged_path: &'a str,
+        data: &'a [u8],
+        mode: Option<u32>,
+        stop: tokio::sync::watch::Receiver<()>,
+    ) -> BoxFuture<'a, Result<Box<dyn ProjectStage>, FsError>> {
+        let staged = PathBuf::from(staged_path);
+        let data = data.to_vec();
+        self.rooted(move |root| {
+            let staged = root.locate(&staged)?;
+            write_staged_file(root, &staged, mode, |file| {
+                for chunk in data.chunks(COPY_CHUNK) {
+                    if stop.has_changed().unwrap_or(true) {
+                        return Err(FsError::NotAdmitted("Upload stopped".into()));
+                    }
+                    file.write_all(chunk)
+                        .map_err(|e| map_io(e, staged.path()))?;
+                }
+                Ok(())
+            })
+        })
+    }
+
     fn copy_to_staged<'a>(
         &'a self,
         from: &'a str,
@@ -369,6 +393,15 @@ impl ProjectFs for LocalProjectFs {
     fn mkdir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), FsError>> {
         let path = PathBuf::from(path);
         self.rooted(move |root| root.locate(&path)?.mkdir())
+    }
+
+    fn mkdir_with_mode<'a>(
+        &'a self,
+        path: &'a str,
+        mode: u32,
+    ) -> BoxFuture<'a, Result<(), FsError>> {
+        let path = PathBuf::from(path);
+        self.rooted(move |root| root.locate(&path)?.mkdir_mode(mode))
     }
 
     fn create_empty_file<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), FsError>> {
@@ -1087,6 +1120,102 @@ mod tests {
         assert_eq!(std::fs::read(dest_dir.join("marker")).unwrap(), b"source");
         drop(fs);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_upload_queue_publishes_only_the_private_sanitized_file() {
+        use tauminus_app::ports::{
+            BoxFuture, ConnectError, Credentials, Prompter, ScriptOutcome, SshConnection,
+            SshConnector,
+        };
+        use tauminus_app::project_files::contract::project_files_for_test;
+        use tauminus_app::{Connections, Files, ProjectScope, TransferStatus};
+        use tauminus_domain::{HostRef, OsFamily, SshTarget};
+
+        struct NoDial;
+        impl SshConnector for NoDial {
+            fn connection<'a>(
+                &'a self,
+                _: &'a SshTarget,
+                _: Arc<dyn Prompter>,
+                _: Arc<Credentials>,
+                _: bool,
+            ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
+                panic!("local upload must not connect")
+            }
+            fn run_script<'a>(
+                &'a self,
+                _: &'a SshTarget,
+                _: Arc<dyn Prompter>,
+                _: Arc<Credentials>,
+                _: &'a str,
+            ) -> BoxFuture<'a, Result<ScriptOutcome, ConnectError>> {
+                panic!("local upload must not run a script")
+            }
+        }
+        let root = temp_dir("agent-upload");
+        let source = root.join("flight plan.txt");
+        std::fs::write(&source, b"flight").unwrap();
+        let files = project_files_for_test(Arc::new(LocalProjectFs::new()));
+        let scope = ProjectScope {
+            host: HostRef::Local,
+            root: HostPath::parse(
+                if cfg!(windows) {
+                    OsFamily::Windows
+                } else {
+                    OsFamily::Posix
+                },
+                root.to_str().unwrap(),
+            )
+            .unwrap(),
+        };
+        let queue = Files::new(Arc::new(Connections::new(Arc::new(NoDial))));
+        let (id, path) = queue
+            .upload_for_agent(
+                &files,
+                &scope,
+                std::fs::File::open(&source).unwrap(),
+                "flight plan.txt",
+                root.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let row = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let row = queue.transfers().into_iter().find(|r| r.id == id).unwrap();
+                if !matches!(
+                    row.status,
+                    TransferStatus::Queued | TransferStatus::Transferring
+                ) {
+                    break row;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(row.status, TransferStatus::Completed, "{:?}", row.cause);
+        assert_eq!(row.destination, path);
+        assert_eq!(row.source, "flight_plan.txt");
+        assert_eq!(std::fs::read(&path).unwrap(), b"flight");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(std::path::Path::new(&path).parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+        drop(queue);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

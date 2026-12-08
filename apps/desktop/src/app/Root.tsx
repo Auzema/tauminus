@@ -57,6 +57,8 @@ import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { NamedWorkspaceDialog } from "@/features/workspace/NamedWorkspaceDialog.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
+import { SendNotesDialog } from "@/features/inspector/SendNotesDialog.tsx";
+import { AgentUploadDialog } from "@/features/agents/AgentUploadDialog.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { QuitDialog } from "@/features/lifecycle/QuitDialog.tsx";
 import { computeQuitImpact } from "@/features/lifecycle/quit-impact.ts";
@@ -134,6 +136,7 @@ export function Root({
     workspaceAction,
     hostTools,
     guardHelper,
+    agentContext,
     quitDialogOpen,
     quitTransfers,
     hostLinks,
@@ -446,6 +449,13 @@ export function Root({
                     project={active.project}
                     path={active.diff.path}
                     diffNotes={shell.diffNotes.client}
+                    sendSelection={(text) =>
+                      shell.agentContext.showAgentContext(
+                        active.project,
+                        "Send selection to agent",
+                        text,
+                      )
+                    }
                     agentTargets={() => shell.diffNotes.targets(active.project, agentSnapshot)}
                     sendNotes={(paneId, payload, sentNotes) =>
                       shell.diffNotes.send(active.project, paneId, payload, sentNotes)
@@ -643,6 +653,35 @@ export function Root({
         <NamedWorkspaceDialog key={workspaceAction} action={workspaceAction} shell={shell} />
       )}
       <TabDialogs shell={shell} />
+      {agentContext?.upload && agentContext.targets[0] ? (
+        <AgentUploadDialog
+          shell={shell}
+          project={agentContext.project}
+          destination={agentContext.upload}
+          target={agentContext.targets[0]}
+        />
+      ) : (
+        agentContext && (
+          <SendNotesDialog
+            title={agentContext.title}
+            targets={agentContext.targets}
+            formatted={agentContext.payload}
+            onClose={() => shell.agentContext.closeAgentContext()}
+            onSent={() => shell.agentContext.closeAgentContext()}
+            onSend={(paneId, confirmation) => {
+              const target = agentContext.targets.find((candidate) => candidate.paneId === paneId);
+              return target
+                ? shell.agentContext.sendAgentContext(
+                    agentContext.project,
+                    target,
+                    agentContext.payload,
+                    confirmation,
+                  )
+                : Promise.resolve({ ok: false, reason: "The selected agent session changed." });
+            }}
+          />
+        )
+      )}
       <UnmountedPanePrompts
         shell={shell}
         mountedTab={active?.diff ? undefined : active}

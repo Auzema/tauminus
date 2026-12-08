@@ -11,6 +11,7 @@
 import {
   type AgentAttentionView,
   type AgentInputGateView,
+  type AgentInputConfirmationView,
   type AgentKeyView,
   type AgentListEventView,
   type AgentRowView,
@@ -55,6 +56,8 @@ export class FakeAgents implements AgentsClient {
   }
   readonly #rows = new Map<string, AgentRowView>();
   readonly #sessions = new Map<number, AgentKeyView>();
+  readonly #offers = new Map<number, AgentInputConfirmationView>();
+  #nextOffer = 0;
   readonly #listeners = new Set<(event: AgentListEventView) => void>();
   /** Hosts whose hooks report; `null` is this computer. */
   readonly #hooks = new Set<string | null>();
@@ -68,29 +71,70 @@ export class FakeAgents implements AgentsClient {
   readonly seenCalls: AgentKeyView[] = [];
   capabilityRows: AgentCapabilitiesView[] = [];
 
-  /** Fake terminal streams have no native agent attachment. */
-  gateInput() {
-    return { kind: "allowed" } as const;
+  gateInput(session?: number, confirmed?: AgentInputConfirmationView | null): AgentInputGateView {
+    if (!confirmed || session === undefined) return { kind: "allowed" };
+    const current = this.gateUserSend(session, true);
+    const offer = current.kind === "skipped" ? current.confirmation : null;
+    if (
+      !offer ||
+      offer.stamp !== confirmed.stamp ||
+      agentKeyId(offer.key) !== agentKeyId(confirmed.key)
+    ) {
+      return {
+        kind: "skipped",
+        reason: "status changed since confirmation",
+        confirmation: offer,
+        busy: false,
+      };
+    }
+    return { kind: "allowed" };
+  }
+
+  receiveUserSend(
+    session: number,
+    confirmed?: AgentInputConfirmationView,
+    offerConfirmation = false,
+  ): AgentInputGateView {
+    if (!confirmed) return this.gateUserSend(session, offerConfirmation);
+    const decision = this.gateInput(session, confirmed);
+    if (decision.kind === "allowed") this.#offers.delete(session);
+    return decision;
   }
 
   /** Associates a fake terminal session id with its agent record for user-send checks. */
   bindSession(session: number, key: AgentKeyView): void {
+    this.#offers.delete(session);
     this.#sessions.set(session, key);
   }
 
   unbindSession(session: number): void {
+    this.#offers.delete(session);
     this.#sessions.delete(session);
   }
 
-  gateUserSend = (session: number): AgentInputGateView => {
+  gateUserSend = (session: number, offerConfirmation = false): AgentInputGateView => {
     const key = this.#sessions.get(session);
     if (!key) return skipUserSend("the agent's status is unknown");
     const row = this.#rows.get(agentKeyId(key));
     if (!row) return skipUserSend("the terminal session is no longer open");
 
     // The broker reservation takes priority, then agent_gate::check_user_send applies.
-    if (row.guardHeld || row.activity === "needsInput") {
+    if (row.guardHeld) {
+      this.#offers.delete(session);
       return skipUserSend("the agent is waiting for your input");
+    }
+    if (row.activity === "needsInput") {
+      let confirmation: AgentInputConfirmationView | null = null;
+      if (offerConfirmation && !row.stale && row.source && key.instance.startsWith("plain:")) {
+        confirmation = this.#offers.get(session) ?? { key, stamp: String(++this.#nextOffer) };
+        this.#offers.set(session, confirmation);
+      }
+      return {
+        kind: "skipped",
+        reason: "the agent is waiting for your input",
+        confirmation,
+        busy: false,
+      };
     }
     if (row.stale) return skipUserSend("the agent's status may be out of date");
     if (row.activity === "starting") return skipUserSend("the agent has not confirmed it is ready");
@@ -102,6 +146,7 @@ export class FakeAgents implements AgentsClient {
   reset(): void {
     this.#rows.clear();
     this.#sessions.clear();
+    this.#offers.clear();
     this.#listeners.clear();
     this.#hooks.clear();
     this.#next = 0;
@@ -331,6 +376,11 @@ export class FakeAgents implements AgentsClient {
   }
 
   #change(key: AgentKeyView, patch: Partial<AgentRowView>, attention?: AgentAttentionView): void {
+    if (patch.changedMs !== undefined || patch.stale) {
+      for (const [session, offer] of this.#offers) {
+        if (agentKeyId(offer.key) === agentKeyId(key)) this.#offers.delete(session);
+      }
+    }
     const row = { ...this.#row(key), ...patch, key: this.#row(key).key };
     this.#rows.set(agentKeyId(key), row);
     this.#emit({ kind: "row", row, ...(attention && { attention }) });

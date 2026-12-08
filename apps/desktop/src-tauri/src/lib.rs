@@ -335,6 +335,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         inspector::inspector_read_range::<tauri::Wry>,
         inspector::inspector_search_range::<tauri::Wry>,
         inspector::inspector_download::<tauri::Wry>,
+        inspector::agent_upload_file::<tauri::Wry>,
         inspector::pager::inspector_prepare_pager::<tauri::Wry>,
         inspector::inspector_git_status,
         inspector::inspector_git_diff,
@@ -1105,6 +1106,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         Arc::clone(&connections),
         tauminus_pty::local_replacement_supported,
     )));
+    app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     drops::install(app);

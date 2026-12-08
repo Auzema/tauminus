@@ -267,6 +267,7 @@ const COMMANDS: &[&str] = &[
     "inspector_read_range",
     "inspector_search_range",
     "inspector_download",
+    "agent_upload_file",
     "inspector_prepare_pager",
     "inspector_git_status",
     "inspector_git_diff",

@@ -81,8 +81,11 @@ export function isFinished(kind: TransferKind): boolean {
 export type TransferAction = "pause" | "resume" | "retry" | "cancel";
 
 /** What the user may do to an item in each state (spec 13.2-R2, 13.2-R3). */
-export function actionsFor(view: Pick<TransferView, "status" | "stopping">): TransferAction[] {
+export function actionsFor(
+  view: Pick<TransferView, "status" | "stopping" | "resume">,
+): TransferAction[] {
   if (view.stopping) return [];
+  if (view.resume?.kind === "chooseFile") return ["cancel"];
   switch (view.status.kind) {
     case "queued":
     case "transferring":
@@ -125,7 +128,8 @@ export function queueSummary(rows: readonly TransferView[]) {
 }
 
 export function transferDestination(row: TransferView) {
-  const host = row.direction === "download" || row.session === 0 ? "" : (row.hosts[0] ?? "");
+  const local = row.direction === "download" || (row.direction === "copy" && row.session === 0);
+  const host = local ? "" : (row.hosts[0] ?? "");
   const prefix = host + ":";
   const path =
     host && row.direction === "copy" && row.destination.startsWith(prefix)
@@ -137,6 +141,7 @@ export function transferDestination(row: TransferView) {
 function resumeText(view: Pick<TransferView, "resume">): string {
   const resume = view.resume;
   if (resume === null) return "";
+  if (resume.kind === "chooseFile") return "choose the file again in Upload file for agent";
   if (resume.kind === "again") return "will transfer again";
   return `resumes from ${sizeText(resume.offset ?? 0)}`;
 }

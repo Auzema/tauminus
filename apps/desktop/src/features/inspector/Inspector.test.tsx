@@ -249,6 +249,11 @@ it("does no hidden Inspector I/O and uses keyboard, filter Escape, menus and rea
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   await expect.element(view.getByRole("menu", { name: "Actions for a.txt" })).toBeVisible();
   expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Delete");
+  await view.getByRole("menuitem", { name: "Send path to agent" }).click();
+  expect(f.shell.getState().agentContext?.payload).toBe("src/a.txt");
+  f.shell.agentContext.closeAgentContext();
+  row("src/a.txt").focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   await view.getByRole("menuitem", { name: "Open", exact: true }).click();
   await vi.waitFor(() =>
     expect(

@@ -1635,12 +1635,17 @@ export class TerminalController {
     return acknowledgement;
   }
 
-  /** Why multiline diff notes cannot safely be inserted into this agent. */
-  get diffNotePasteProblem(): string | undefined {
+  /** Why a context paste cannot safely be inserted into this agent. */
+  agentPasteProblem(savedNotes: boolean): string | undefined {
     const tmux = this.#spec.kind === "runtime" && this.#spec.key.instance.startsWith("tmux:");
     if (tmux && !this.#controlPane) {
       // The ordinary tmux client enables paste on its outer PTY independently of the pane.
-      return "This tmux attachment cannot verify the agent pane’s paste mode. Your notes are saved. Copy the preview or choose another agent.";
+      return (
+        "This tmux attachment cannot verify the agent pane’s paste mode. " +
+        (savedNotes
+          ? "Your notes are saved. Copy the preview or choose another agent."
+          : "Choose another agent.")
+      );
     }
     if (
       this.terminal.modes.bracketedPasteMode &&
@@ -1652,7 +1657,9 @@ export class TerminalController {
       ? " Stock tmux 3.7 or later can report the pane’s existing mode on reattach."
       : "";
     return (
-      "Could not verify bracketed paste. Your notes are saved. Enable bracketed paste in this agent while the tab is open, or choose another agent." +
+      "Could not verify bracketed paste. " +
+      (savedNotes ? "Your notes are saved. " : "") +
+      "Enable bracketed paste in this agent while the tab is open, or choose another agent." +
       hint
     );
   }

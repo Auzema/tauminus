@@ -11,6 +11,7 @@ import { asPaste, defusePaste } from "@/features/terminal/paste.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, type Tab } from "@/features/workspace/workspace.ts";
 import {
+  type AgentInputConfirmationView,
   type AgentInputGuardView,
   type AgentsClient,
   type DiffNotesClient,
@@ -36,7 +37,9 @@ export class DiffNoteDelivery {
   constructor(app: Workbench, options: WorkbenchOptions) {
     this.#app = app;
     this.client = options.diffNotes;
-    this.#gate = options.gateUserSend ?? (async (id) => (await app.agents()).gateUserSend(id));
+    this.#gate =
+      options.gateUserSend ??
+      (async (id, offerConfirmation) => (await app.agents()).gateUserSend(id, offerConfirmation));
   }
 
   /**
@@ -49,7 +52,7 @@ export class DiffNoteDelivery {
     projectId: string,
     snapshot = this.#app.agentSessions?.getSnapshot(),
   ): ProjectAgentTarget[] {
-    const targetProject = this.#resolveTargetProject(projectId);
+    const targetProject = this.resolveTargetProject(projectId);
     if (!targetProject) return [];
     const hosts = this.#app.hosts.getSnapshot().view.hosts;
     const names = this.#app.tabNames.getSnapshot();
@@ -115,6 +118,8 @@ export class DiffNoteDelivery {
     targetPaneId: string,
     payload: string,
     sentNotes: readonly DiffNoteVersionSpec[],
+    confirmed?: AgentInputConfirmationView,
+    offerConfirmation = false,
   ): Promise<UserSendOutcome> {
     if (payload.length === 0) {
       return { ok: false, reason: "No notes to send" };
@@ -125,7 +130,7 @@ export class DiffNoteDelivery {
       return { ok: false, reason: "No notes to send" };
     }
     const verifyTarget = (): string | undefined => {
-      const targetProject = this.#resolveTargetProject(projectId);
+      const targetProject = this.resolveTargetProject(projectId);
       if (!targetProject) {
         return "Target session is not an agent in this project";
       }
@@ -155,7 +160,7 @@ export class DiffNoteDelivery {
       if (this.#app.terminalInput.secretLatched(targetPaneId)) {
         return AUTHENTICATION_PROMPT;
       }
-      return paneController.diffNotePasteProblem;
+      return paneController.agentPasteProblem(sentNotes.length > 0);
     };
     const controller = this.#app.workspace.terminal(targetPaneId);
     const session = controller?.sessionId;
@@ -165,13 +170,18 @@ export class DiffNoteDelivery {
     const guards: AgentInputGuardView[] = [{ session, epoch: controller.inputEpoch, seen: null }];
     const outcome = await this.#app.terminalInput.automaticInput.sendUser(
       controller,
-      (sessionId) => this.#gate(sessionId),
+      (sessionId) =>
+        confirmed
+          ? this.#app.agents().then((agents) => agents.gateInput(sessionId, confirmed))
+          : this.#gate(sessionId, offerConfirmation),
       () => {
         const pasted = defusePaste(asPaste(cleanPayload, true));
         controller.type(pasted, { paste: true, pasteConfirmed: true });
       },
       () => (controller.sessionId === session ? verifyTarget() : "Session unavailable"),
       guards,
+      confirmed,
+      offerConfirmation,
     );
     if (outcome.ok && this.client && sentNotes.length > 0) {
       try {
@@ -187,7 +197,7 @@ export class DiffNoteDelivery {
     return outcome;
   }
 
-  #resolveTargetProject(
+  resolveTargetProject(
     projectId: string,
   ):
     | { readonly host: string | null; readonly path: string | undefined; readonly name: string }

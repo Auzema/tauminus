@@ -250,6 +250,7 @@ fn state(status: TransferStatus) -> TransferState {
         note: None,
         stopping: false,
         resume: None,
+        reselect_upload: false,
         speed: None,
         seconds_left: None,
         leftover: None,
@@ -287,6 +288,13 @@ fn a_failed_row_carries_its_cause_and_the_resume_note() {
     paused.resume = Some(Start::Fresh);
     let view = serde_json::to_value(TransferView::from(paused)).unwrap();
     assert_eq!(view["resume"]["kind"], "again");
+    let mut disconnected = state(TransferStatus::Failed);
+    disconnected.cause = Some("connection closed".into());
+    disconnected.resume = Some(Start::Fresh);
+    disconnected.reselect_upload = true;
+    let view = serde_json::to_value(TransferView::from(disconnected)).unwrap();
+    assert_eq!(view["status"]["reason"], "connection closed");
+    assert_eq!(view["resume"]["kind"], "chooseFile");
 }
 
 #[test]

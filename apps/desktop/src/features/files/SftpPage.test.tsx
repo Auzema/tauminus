@@ -249,6 +249,36 @@ const hosts = [
 ];
 const shell = { hostActions: { unlockVaultThen: () => {} } };
 
+it("shows how to reselect an agent upload after disconnect and removes its retry action", async () => {
+  const client = fakeFiles({ failOnce: ["notes.txt"] });
+  const session = await client.open("db", async () => ({ kind: "cancel" }));
+  await client.upload(session.id, "/home/me/notes.txt", "/home/ops", false);
+  await expect.poll(async () => (await client.transfers())[0]?.status.kind).toBe("failed");
+  const [failed] = await client.transfers();
+  vi.spyOn(client, "transfers").mockResolvedValue([
+    { ...failed!, session: 0, source: "notes.txt", resume: { kind: "chooseFile" } },
+  ]);
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={hosts}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  await page.getByRole("button", { name: /^Transfers / }).click();
+  await expect.element(page.getByText(/^notes\.txt → db:/u)).toBeVisible();
+  await expect
+    .element(page.getByText(/choose the file again in Upload file for agent/))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Cancel notes.txt" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Retry notes.txt" }))
+    .not.toBeInTheDocument();
+});
+
 it("holds a group until every conflict is decided, then replaces and skips the chosen files", async () => {
   const client = fakeFiles({ tickMs: 10 });
   const remote = (await client.open("db", () => Promise.resolve({ kind: "cancel" }))).id;

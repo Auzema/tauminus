@@ -220,6 +220,9 @@ function DocumentView({
           </span>
         )}
         <span className="tm-editor-actions">
+          <Button size="sm" onClick={() => shell.agentContext.showAgentPath(projectId, path)}>
+            Send path to agent
+          </Button>
           <IconButton
             size="sm"
             label="Reveal in tree"

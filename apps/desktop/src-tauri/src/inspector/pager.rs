@@ -52,6 +52,17 @@ async fn probe(current: &ResolvedPreview, script: &str) -> Result<String, Comman
     exchange(current, script, None).await
 }
 
+pub(super) async fn upload_temp(current: &ResolvedPreview) -> Result<String, CommandError> {
+    probe(current, r#"printf '%s' "${TMPDIR:-/tmp}""#)
+        .await
+        .map_err(|e| {
+            unavailable(format!(
+                "Could not read the host temporary folder: {}",
+                e.message
+            ))
+        })
+}
+
 async fn exchange(
     current: &ResolvedPreview,
     script: &str,

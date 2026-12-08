@@ -1137,6 +1137,176 @@ async fn until_row(
 }
 
 #[tokio::test]
+async fn cancelling_a_partial_agent_upload_over_openssh_discards_only_its_file() {
+    use tauminus_app::project_files::contract::project_files_for_test;
+    use tauminus_app::{ProjectScope, TransferStatus};
+    use tauminus_domain::HostRef;
+
+    let Some(setup) = setup().await else { return };
+    let (queue, login) = queue_over_sshd(&setup);
+    let temp = setup.remote("agent-cancel-temp");
+    std::fs::create_dir(&temp).unwrap();
+    let scope = ProjectScope {
+        host: HostRef::Saved(login.host),
+        root: HostPath::parse(tauminus_domain::OsFamily::Posix, &temp).unwrap(),
+    };
+    let size = 16 * MIB;
+    let selected = setup.scratch.path("cancel-source");
+    std::fs::File::create(&selected)
+        .unwrap()
+        .set_len(size as u64)
+        .unwrap();
+    let source = std::fs::File::open(selected).unwrap();
+    let project = project_files_for_test(setup.connection.open_project_fs().await.unwrap());
+    let (id, destination) = queue
+        .upload_for_agent(&project, &scope, source, "report.txt", &temp)
+        .await
+        .unwrap();
+    let parent = Path::new(&destination).parent().unwrap();
+    // Observe a partial write on the server before asking the queue to stop.
+    let stage = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with(".part-")
+                        && entry
+                            .metadata()
+                            .is_ok_and(|m| (1..size as u64).contains(&m.len()))
+                    {
+                        return entry.path();
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let other = parent.join("keep.txt");
+    std::fs::write(&other, b"owned separately").unwrap();
+    assert!(queue.cancel(id));
+    until_row(&queue, id, |row| row.status == TransferStatus::Cancelled).await;
+    assert!(!stage.exists());
+    assert!(!Path::new(&destination).exists());
+    assert_eq!(std::fs::read(other).unwrap(), b"owned separately");
+}
+
+#[tokio::test]
+async fn a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauminus_app::project_files::contract::project_files_for_test;
+    use tauminus_app::{FilesError, ProjectScope, TransferStatus};
+    use tauminus_domain::HostRef;
+
+    let Some(setup) = setup().await else { return };
+    let (queue, login) = queue_over_sshd(&setup);
+    let mut notices = queue.notice_events();
+    let temp = setup.remote("agent-temp");
+    std::fs::create_dir(&temp).unwrap();
+    let scope = ProjectScope {
+        host: HostRef::Saved(login.host.clone()),
+        root: HostPath::parse(tauminus_domain::OsFamily::Posix, &temp).unwrap(),
+    };
+    let native_source = setup.scratch.path("private-picker-source");
+    std::fs::write(&native_source, b"first selection").unwrap();
+    let old_fs = setup.connection.open_project_fs().await.unwrap();
+    let old_project = project_files_for_test(Arc::clone(&old_fs));
+    let (old_id, old_path) = queue
+        .upload_for_agent(
+            &old_project,
+            &scope,
+            std::fs::File::open(&native_source).unwrap(),
+            "brief!.txt",
+            &temp,
+        )
+        .await
+        .unwrap();
+    // The current-thread runtime has not run the queued worker yet. Place
+    // another owner's directory at the planned destination before it can claim it.
+    let old_parent = Path::new(&old_path).parent().unwrap();
+    assert!(!old_parent.exists());
+    std::fs::create_dir(old_parent).unwrap();
+    std::fs::write(&old_path, b"existing file").unwrap();
+    let failed = until_row(&queue, old_id, |r| r.status == TransferStatus::Failed).await;
+    assert!(!failed.reselect_upload);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        (Some(login.host.clone()), TransferStatus::Failed)
+    );
+    let (paused_id, paused_path) = queue
+        .upload_for_agent(
+            &old_project,
+            &scope,
+            std::fs::File::open(&native_source).unwrap(),
+            "paused.txt",
+            &temp,
+        )
+        .await
+        .unwrap();
+    queue.pause(paused_id).unwrap();
+    let paused = until_row(&queue, paused_id, |r| r.status == TransferStatus::Paused).await;
+    assert!(!paused.reselect_upload);
+    assert!(!Path::new(&paused_path).parent().unwrap().exists());
+    setup.sshd.kill_sessions();
+    tokio::time::timeout(Duration::from_secs(10), old_fs.closed())
+        .await
+        .unwrap();
+    let (new_connection, _sftp) = setup.again().await;
+    assert!(matches!(
+        queue.retry(old_id),
+        Err(FilesError::ReselectUpload)
+    ));
+    assert!(matches!(
+        queue.resume(paused_id),
+        Err(FilesError::ReselectUpload)
+    ));
+    let paused = until_row(&queue, paused_id, |r| r.reselect_upload).await;
+    assert_eq!(paused.status, TransferStatus::Paused);
+    assert!(!Path::new(&paused_path).exists());
+    let old = until_row(&queue, old_id, |r| r.reselect_upload).await;
+    assert_eq!(old.status, TransferStatus::Failed);
+    assert!(old.revision > failed.revision);
+    let same = until_row(&queue, old_id, |r| r.reselect_upload).await;
+    assert_eq!(same.revision, old.revision);
+    assert_eq!(old.source, "brief_.txt");
+
+    std::fs::write(&native_source, b"selected after reconnect").unwrap();
+    let project = project_files_for_test(new_connection.open_project_fs().await.unwrap());
+    let (new_id, new_path) = queue
+        .upload_for_agent(
+            &project,
+            &scope,
+            std::fs::File::open(&native_source).unwrap(),
+            "brief!.txt",
+            &temp,
+        )
+        .await
+        .unwrap();
+    let row = until_row(&queue, new_id, |r| r.status == TransferStatus::Completed).await;
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        (Some(login.host), TransferStatus::Completed)
+    );
+    assert_eq!(row.destination, new_path);
+    assert_eq!(row.source, "brief_.txt");
+    assert_ne!(new_path, old_path);
+    assert_eq!(std::fs::read(old_path).unwrap(), b"existing file");
+    assert_eq!(
+        std::fs::read(&new_path).unwrap(),
+        b"selected after reconnect"
+    );
+    assert_eq!(
+        std::fs::metadata(&new_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let parent = Path::new(&new_path).parent().unwrap();
+    assert_eq!(
+        std::fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[tokio::test]
 async fn a_download_paused_and_resumed_through_the_queue_matches_its_source() {
     use tauminus_app::TransferStatus;
     let Some(setup) = setup().await else { return };

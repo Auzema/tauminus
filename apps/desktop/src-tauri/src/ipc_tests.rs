@@ -3587,6 +3587,116 @@ fn git_test_project(app: &App<tauri::test::MockRuntime>, root: &std::path::Path)
         .to_owned()
 }
 
+#[test]
+fn agent_upload_rejects_a_saved_windows_project_before_opening_the_picker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let picked = Arc::clone(&calls);
+    let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> =
+        Box::new(move |_| {
+            picked.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        });
+    let (app, _scratch) = app_with_builder(
+        "agent-upload-windows-picker",
+        |config| {
+            std::fs::create_dir_all(config).unwrap();
+            std::fs::write(
+                config.join("projects.json"),
+                json!({"version": 1, "projects": [{
+                    "id": "reports", "host": "windows", "path": r"C:\work\reports",
+                    "name": "Reports", "origin": {"kind": "manual"}, "order": 0
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+        },
+        mock_builder().manage(picker),
+    );
+    let error = call(
+        &app,
+        "agent_upload_file",
+        json!({"projectId": "reports", "host": "windows"}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error["message"],
+        "The host temporary folder is unavailable."
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        call(&app, "transfers_status", json!({})).unwrap(),
+        json!([])
+    );
+}
+
+#[test]
+fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    const PRIVATE_PARENT: &str = "private-picked-source-directory";
+    let selected = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
+    let picked = Arc::new(AtomicUsize::new(0));
+    let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> = {
+        let selected = Arc::clone(&selected);
+        let picked = Arc::clone(&picked);
+        Box::new(move |_| {
+            picked.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(selected.get().unwrap().clone()))
+        })
+    };
+    let (app, scratch) =
+        app_with_builder("agent-upload-picker", |_| {}, mock_builder().manage(picker));
+    let project = git_test_project(&app, &scratch.0.join("project"));
+    let private = scratch.0.join(PRIVATE_PARENT);
+    std::fs::create_dir(&private).unwrap();
+    let source = private.join("flight plan.txt");
+    std::fs::write(&source, b"selected through native picker").unwrap();
+    selected.set(source.clone()).unwrap();
+    let request = json!({ "projectId": project, "host": null });
+    assert!(!request.to_string().contains(PRIVATE_PARENT));
+    let reply = call(&app, "agent_upload_file", request.clone()).unwrap();
+    assert_eq!(picked.load(Ordering::SeqCst), 1);
+    assert!(!reply.to_string().contains(PRIVATE_PARENT));
+    let id = reply[0].as_u64().unwrap();
+    let path = std::path::Path::new(reply[1].as_str().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rows = call(&app, "transfers_status", json!({})).unwrap();
+        assert!(!rows.to_string().contains(PRIVATE_PARENT));
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(row["destination"], reply[1]);
+        assert_eq!(row["source"], "flight_plan.txt");
+        match row["status"]["kind"].as_str().unwrap() {
+            "completed" => break,
+            "queued" | "transferring" => assert!(Instant::now() < deadline, "{row}"),
+            _ => panic!("{row}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        b"selected through native picker"
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    std::fs::remove_file(source).unwrap();
+    let error = call(&app, "agent_upload_file", request).unwrap_err();
+    assert_eq!(picked.load(Ordering::SeqCst), 2);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("flight plan.txt")
+    );
+    assert!(!error.to_string().contains(PRIVATE_PARENT));
+}
+
 fn init_test_git(root: &std::path::Path) {
     std::fs::create_dir_all(root).unwrap();
     for args in [

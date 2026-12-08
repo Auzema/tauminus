@@ -430,7 +430,7 @@ fn apply_conflict_choice(
         None
     };
     let (destination, key) = match &mut target {
-        QueuedTarget::Project(project) => {
+        QueuedTarget::Project(ProjectTransfer::Download(project)) => {
             if let Some(name) = &name {
                 project.destination.set_file_name(name);
             }
@@ -488,7 +488,9 @@ fn apply_conflict_choice(
             let key = format!("directory/{}/{destination}", item.session);
             (destination, key)
         }
-        QueuedTarget::Directory(None) => return Err(FilesError::NoTransfer),
+        QueuedTarget::Project(ProjectTransfer::Upload { .. }) | QueuedTarget::Directory(None) => {
+            return Err(FilesError::NoTransfer);
+        }
     };
     if key != old_key && state.writing.contains_key(&key) {
         return Err(FilesError::Busy(key));
@@ -572,7 +574,7 @@ impl Drop for ConflictPreparation<'_> {
 
 fn original_copy_name(item: &Item) -> &str {
     match &item.target {
-        QueuedTarget::Project(project) => &project.path,
+        QueuedTarget::Project(ProjectTransfer::Download(project)) => &project.path,
         QueuedTarget::Remote(target) => match &target.job {
             TransferJob::Download(job) => job.remote.rsplit('/').next().unwrap_or(&item.name),
             TransferJob::Upload(job) => job
@@ -582,7 +584,9 @@ fn original_copy_name(item: &Item) -> &str {
                 .unwrap_or(&item.name),
             TransferJob::Copy(job) => job.from.rsplit('/').next().unwrap_or(&item.name),
         },
-        QueuedTarget::Directory(_) => &item.name,
+        QueuedTarget::Project(ProjectTransfer::Upload { .. }) | QueuedTarget::Directory(_) => {
+            &item.name
+        }
     }
 }
 
@@ -594,7 +598,7 @@ async fn next_copy_name(
 ) -> Result<String, FilesError> {
     let mut remote = None;
     let (taken, validate, os): (HashSet<_>, ValidateName, _) = match target {
-        QueuedTarget::Project(project) => (
+        QueuedTarget::Project(ProjectTransfer::Download(project)) => (
             local_names(&project.destination).await?,
             tauminus_domain::native_transfer_name,
             LocalOs::current(),
@@ -631,7 +635,9 @@ async fn next_copy_name(
                 },
             )
         }
-        QueuedTarget::Directory(None) => return Err(FilesError::NoTransfer),
+        QueuedTarget::Project(ProjectTransfer::Upload { .. }) | QueuedTarget::Directory(None) => {
+            return Err(FilesError::NoTransfer);
+        }
     };
     let lower = name.to_ascii_lowercase();
     let extension_at = if matches!(target, QueuedTarget::Directory(_)) {
@@ -658,7 +664,7 @@ async fn next_copy_name(
                 .is_some()
         } else {
             match target {
-                QueuedTarget::Project(project) => {
+                QueuedTarget::Project(ProjectTransfer::Download(project)) => {
                     local_sibling_exists(&project.destination, &candidate).await?
                 }
                 QueuedTarget::Remote(target) => match &target.job {

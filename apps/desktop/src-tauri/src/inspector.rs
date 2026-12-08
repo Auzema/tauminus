@@ -18,6 +18,92 @@ use tauri::{Manager, State, ipc::Channel};
 pub(crate) mod pager;
 pub(crate) mod ports;
 
+pub(crate) type AgentUploadPicker<R> = Box<
+    dyn Fn(&tauri::AppHandle<R>) -> Result<Option<std::path::PathBuf>, CommandError> + Send + Sync,
+>;
+
+pub(crate) fn pick_upload_file<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog()
+        .file()
+        .set_title("Upload file for agent")
+        .blocking_pick_file()
+        .map(|file| {
+            file.into_path()
+                .map_err(|_| unavailable("The selected file has no local path."))
+        })
+        .transpose()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_upload_file<R: tauri::Runtime>(
+    project_id: String,
+    host: Option<String>,
+    app: tauri::AppHandle<R>,
+) -> Result<Option<(u32, String)>, CommandError> {
+    let scope = fs::resolve_scope(&app.state::<ProjectsState>(), &project_id)?;
+    let expected_host = match &scope.host {
+        tauminus_domain::HostRef::Local => None,
+        tauminus_domain::HostRef::Saved(id) => Some(id.as_str()),
+    };
+    if host.as_deref() != expected_host {
+        return Err(unavailable("The selected project changed."));
+    }
+    if expected_host.is_some() && scope.root.family() != tauminus_domain::OsFamily::Posix {
+        return Err(unavailable("The host temporary folder is unavailable."));
+    }
+    let target = resolve_preview_in_scope(
+        &app,
+        &project_id,
+        scope,
+        "Reconnect before uploading a file.",
+    )
+    .await?;
+    let picker = app.clone();
+    let source = tauri::async_runtime::spawn_blocking(move || {
+        let pick = picker.state::<AgentUploadPicker<R>>();
+        pick(&picker)?
+            .map(|path| crate::zmodem::outgoing::DiskOutgoing::open(&path).map_err(unavailable))
+            .transpose()
+    })
+    .await
+    .map_err(|e| unavailable(e.to_string()))??;
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let current = resolve_preview(&app, &project_id, "Reconnect before uploading a file.").await?;
+    if current.context != target.context
+        || current.scope != target.scope
+        || !match (&current.connection, &target.connection) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    {
+        return Err(unavailable("The selected host or project changed."));
+    }
+    let temp = match &target.scope.host {
+        tauminus_domain::HostRef::Local => std::env::temp_dir()
+            .into_os_string()
+            .into_string()
+            .map_err(|_| unavailable("The host temporary path is not UTF-8"))?,
+        tauminus_domain::HostRef::Saved(_) => pager::upload_temp(&target).await?,
+    };
+    let (file, name) = source.into_parts();
+    let (id, path) = app
+        .state::<Arc<tauminus_app::Files>>()
+        .upload_for_agent(&target.files, &target.scope, file, &name, &temp)
+        .await
+        .map_err(unavailable)?;
+    Ok(Some((
+        u32::try_from(id).map_err(|_| unavailable("Too many transfers"))?,
+        path,
+    )))
+}
+
 pub(crate) struct GitState(pub Option<Arc<ProjectGit>>);
 
 /// Resolves only effective connection metadata; never reads credentials or opens a link.
@@ -175,8 +261,17 @@ async fn resolve_preview<R: tauri::Runtime>(
     project_id: &str,
     reconnect: &'static str,
 ) -> Result<ResolvedPreview, CommandError> {
+    let scope = fs::resolve_scope(&app.state::<ProjectsState>(), project_id)?;
+    resolve_preview_in_scope(app, project_id, scope, reconnect).await
+}
+
+async fn resolve_preview_in_scope<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    project_id: &str,
+    scope: tauminus_app::ProjectScope,
+    reconnect: &'static str,
+) -> Result<ResolvedPreview, CommandError> {
     let projects = app.state::<ProjectsState>();
-    let scope = fs::resolve_scope(&projects, project_id)?;
     let connections = app.state::<Arc<tauminus_app::Connections>>();
     let snapshot = preview_context(
         project_id,

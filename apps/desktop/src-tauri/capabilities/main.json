@@ -265,6 +265,7 @@
     "allow-inspector-read-range",
     "allow-inspector-search-range",
     "allow-inspector-download",
+    "allow-agent-upload-file",
     "allow-inspector-prepare-pager",
     "allow-inspector-git-status",
     "allow-inspector-git-diff",

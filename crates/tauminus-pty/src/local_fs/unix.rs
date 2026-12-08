@@ -953,10 +953,17 @@ impl Located {
     }
 
     pub(super) fn mkdir(&self) -> Result<(), FsError> {
+        self.mkdir_mode(0o777)
+    }
+
+    pub(super) fn mkdir_mode(&self, mode: u32) -> Result<(), FsError> {
         mkdirat(
             Some(self.parent.as_raw_fd()),
             self.leaf.as_os_str(),
-            Mode::from_bits_truncate(0o777),
+            Mode::from_bits_truncate(
+                mode.try_into()
+                    .map_err(|_| FsError::Io("invalid directory mode".into()))?,
+            ),
         )
         .map_err(|error| map_errno(error, &self.path))
     }

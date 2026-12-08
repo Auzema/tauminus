@@ -3465,6 +3465,22 @@ pub trait ProjectFs: Send + Sync + 'static {
         data: &'a [u8],
         mode: Option<u32>,
     ) -> BoxFuture<'a, Result<Box<dyn ProjectStage>, FsError>>;
+    /// Stops an upload before further writes. Native adapters retain the stage through cleanup.
+    fn write_staged_until<'a>(
+        &'a self,
+        staged_path: &'a str,
+        data: &'a [u8],
+        mode: Option<u32>,
+        mut stop: watch::Receiver<()>,
+    ) -> BoxFuture<'a, Result<Box<dyn ProjectStage>, FsError>> {
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => Err(FsError::NotAdmitted("Upload stopped".into())),
+                result = self.write_staged(staged_path, data, mode) => result,
+            }
+        })
+    }
     /// Streams the source into an exclusively created private stage and
     /// returns its owned handle after flushing and applying permissions.
     fn copy_to_staged<'a>(

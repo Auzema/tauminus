@@ -58,6 +58,7 @@ import { WindowLifecycle } from "@/features/lifecycle/window-controller.ts";
 import { DiffNoteDelivery } from "@/features/inspector/diff-note-delivery.ts";
 import { AgentActivityController } from "@/features/agents/activity-controller.ts";
 import { createWorkspace } from "@/features/workspace/create-workspace.ts";
+import { AgentContext } from "@/features/agents/agent-context.ts";
 import { SerialPicker } from "@/features/serial/picker.ts";
 
 /** The system This computer runs, read from the webview's user agent. */
@@ -82,6 +83,7 @@ export class Workbench {
   readonly windowLayout: WindowLayout;
   readonly windowLifecycle: WindowLifecycle;
   readonly agentActivity: AgentActivityController;
+  readonly agentContext: AgentContext;
   readonly serialPicker: SerialPicker;
 
   constructor(options: WorkbenchOptions) {
@@ -95,6 +97,7 @@ export class Workbench {
     this.windowLayout = new WindowLayout(this, options);
     this.windowLifecycle = new WindowLifecycle(this);
     this.agentActivity = new AgentActivityController(this);
+    this.agentContext = new AgentContext(this);
     this.serialPicker = new SerialPicker();
     this.platform = detectPlatform(options.userAgent);
     this.preflight = options.preflight;

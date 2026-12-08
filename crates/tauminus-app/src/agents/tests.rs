@@ -1325,6 +1325,105 @@ async fn user_send_refuses_unknown_and_waiting_with_no_ticket_or_queued_bytes() 
 }
 
 #[tokio::test]
+async fn a_held_guard_call_refuses_context_paste_without_a_terminal_confirmation() {
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    let key = idle_agent(&world, &web, id.get()).await;
+    world.agents.journal(&web, hook(1, 2, HookReport::Working));
+    world
+        .agents
+        .set_guard_permissions(HashSet::from([(web, token(1))]));
+    assert_eq!(
+        row(&world.agents, &key).state.activity(),
+        Activity::NeedsInput
+    );
+    let refused = world.agents.gate_context_send(id).unwrap_err();
+    assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
+    assert!(refused.confirmation.is_none());
+    let writing =
+        world
+            .agents
+            .write_context_send(id, "\x1b[200~src/main.rs\x1b[201~".into(), Vec::new());
+    tokio::pin!(writing);
+    tokio::select! {
+        result = &mut writing => assert_eq!(result.unwrap().unwrap_err(), refused),
+        message = receiver.recv() => panic!("context paste reached a broker permission: {message:?}"),
+    }
+    assert!(receiver.try_recv().is_err());
+    world.agents.set_guard_permissions(HashSet::new());
+    assert!(world.agents.gate_context_send(id).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn context_paste_checks_the_confirmed_session_and_waits_for_the_receiver() {
+    use crate::ports::TerminalInput;
+    use std::task::Poll;
+    let world = world();
+    let web = host("web");
+    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
+    let (other, _other_stream, mut other_receiver) = gate_stream_with_input(&world, true);
+    idle_agent(&world, &web, id.get()).await;
+    idle_agent(&world, &web, other.get()).await;
+    world.agents.journal(
+        &web,
+        hook(1, 2, HookReport::NeedsInput(Some(InputKind::Permission))),
+    );
+    let ticket = world
+        .agents
+        .gate_context_send(id)
+        .unwrap_err()
+        .confirmation
+        .unwrap();
+    let rejected = world
+        .agents
+        .write_confirmed_user_send(other, "file.txt".into(), &ticket, Vec::new())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(rejected.skip.refusal, Refusal::Changed);
+    assert!(other_receiver.try_recv().is_err());
+
+    let (late, ()) = tokio::join!(
+        world
+            .agents
+            .write_confirmed_user_send(id, "file.txt".into(), &ticket, Vec::new()),
+        async {
+            let (_, delivery) = receiver.recv().await.unwrap().split_delivery();
+            tokio::time::advance(HANDOFF + Duration::from_millis(1)).await;
+            assert_eq!(
+                delivery.unwrap().poll_start::<()>(
+                    || panic!("an expired handoff wrote the selected path"),
+                    |()| true,
+                ),
+                Poll::Ready(None),
+            );
+        },
+    );
+    assert_eq!(late.unwrap().unwrap_err().skip.refusal, Refusal::Busy);
+
+    let writing =
+        world
+            .agents
+            .write_confirmed_user_send(id, "file.txt".into(), &ticket, Vec::new());
+    tokio::pin!(writing);
+    let message = tokio::select! {
+        biased;
+        result = &mut writing => panic!("returned before handoff: {result:?}"),
+        message = receiver.recv() => message.unwrap(),
+    };
+    let (content, delivery) = message.split_delivery();
+    assert_eq!(content, TerminalInput::Text("file.txt".into()));
+    let delivery = delivery.unwrap();
+    assert_eq!(
+        delivery.poll_start(|| Poll::Ready(()), |()| true),
+        Poll::Ready(Some(()))
+    );
+    delivery.finished();
+    writing.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_user_send_refuses_a_prompt_that_arrives_before_the_writer() {
     let world = world();
     let web = host("web");

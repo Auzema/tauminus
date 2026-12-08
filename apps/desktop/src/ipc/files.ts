@@ -26,6 +26,7 @@ export interface TransferAck {
 
 /** Files on saved hosts and on this machine, and the transfers between them. */
 export interface FilesClient {
+  uploadForAgent?(project: string, host: string | null): Promise<[number, string] | null>;
   open(host: string, onPrompt: PromptHandler, onClosed?: () => void): Promise<SftpHandle>;
   close(id: number): Promise<void>;
   list(id: number, path: string): Promise<Listing>;
@@ -95,6 +96,7 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriFiles: FilesClient = {
+  uploadForAgent: (project, host) => unwrap(commands.agentUploadFile(project, host)),
   open: (host, onPrompt, onClosed) => {
     const prompts = promptChannel(onPrompt);
     const closed = new Channel<null>(() => onClosed?.());

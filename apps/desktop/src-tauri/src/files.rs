@@ -153,6 +153,7 @@ pub(crate) enum ResumeSpec {
     From { offset: f64 },
     /// It must transfer again from the start.
     Again,
+    ChooseFile,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -229,12 +230,16 @@ impl From<TransferState> for TransferView {
             },
             note: state.note,
             stopping: state.stopping,
-            resume: state.resume.map(|start| match start {
-                Start::Resume { offset } => ResumeSpec::From {
-                    offset: as_number(offset),
-                },
-                Start::Fresh => ResumeSpec::Again,
-            }),
+            resume: if state.reselect_upload {
+                Some(ResumeSpec::ChooseFile)
+            } else {
+                state.resume.map(|start| match start {
+                    Start::Resume { offset } => ResumeSpec::From {
+                        offset: as_number(offset),
+                    },
+                    Start::Fresh => ResumeSpec::Again,
+                })
+            },
             speed: state.speed.map(as_number),
             seconds_left: state.seconds_left.map(as_number),
             leftover: state.leftover,
@@ -249,7 +254,7 @@ impl From<FilesError> for CommandError {
         let code = match &error {
             FilesError::Connect(error) => connect_code(error),
             FilesError::NoSession | FilesError::NoTransfer => ErrorCode::NotFound,
-            FilesError::Transition(_) => ErrorCode::NotAllowed,
+            FilesError::Transition(_) | FilesError::ReselectUpload => ErrorCode::NotAllowed,
             FilesError::TooManySessions | FilesError::TooManyTransfers | FilesError::Busy(_) => {
                 ErrorCode::LimitReached
             }

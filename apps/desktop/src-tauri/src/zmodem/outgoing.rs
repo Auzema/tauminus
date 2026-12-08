@@ -39,6 +39,10 @@ fn refused(path: &Path, why: &str) -> String {
 }
 
 impl DiskOutgoing {
+    pub(crate) fn into_parts(self) -> (File, String) {
+        (self.file, self.name)
+    }
+
     /// Opens `path` to send. A link, a folder, a device or a pipe is
     /// refused: the type is read from the open handle, and on Unix the
     /// handle must be the file the path named when it was looked at.

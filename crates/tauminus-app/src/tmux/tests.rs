@@ -650,7 +650,8 @@ async fn legacy_capture_restores_only_the_current_panes_observed_paste_mode() {
             "%output %1 \\033[?2004h\n%pause %1\n%continue %1\n",
             false,
         ),
-        ("3.7", "%output %1 \\033[?2004h\n", false),
+        // The pane enables paste after the cursor snapshot and before capture finishes.
+        ("3.7", "%output %1 \\033[?2004h\n", true),
         ("3.7a", "%output %1 \\033[?2004l\n", false),
         ("3.7a", "%output %1 ordinary\\015\\012\n", true),
         ("3.6a", "%pause %1\n%output %1 \\033[?2004h\n", false),
@@ -3677,6 +3678,16 @@ mod real {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "uses tmux and python3 on a private server"]
     async fn real_tmux_cold_diff_note_paste_obeys_the_pane_mode() {
+        check_cold_agent_paste("notes", b"\x1b[200~file.txt:1\nannotation\x1b[201~").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses tmux and python3 on a private server"]
+    async fn real_tmux_selected_path_obeys_the_pane_mode() {
+        check_cold_agent_paste("path", b"\x1b[200~docs/example.txt\x1b[201~").await;
+    }
+
+    async fn check_cold_agent_paste(kind: &str, payload: &[u8]) {
         const RECEIVER: &str = r#"import os, pathlib, select, sys, time, tty
 root = pathlib.Path(sys.argv[1])
 tty.setraw(0)
@@ -3703,7 +3714,6 @@ while True:
         break
 time.sleep(10)
 "#;
-        const NOTE: &[u8] = b"\x1b[200~file.txt:1\nannotation\x1b[201~";
         for (enabled, during) in [(false, false), (true, false), (false, true), (true, true)] {
             let rig = rig("tauminus-cold-note");
             let dir = &rig.server.0;
@@ -3802,22 +3812,31 @@ time.sleep(10)
             );
             if verified {
                 assert!(
-                    send_and_confirm(&rig.sessions, id, String::from_utf8(NOTE.to_vec()).unwrap())
-                        .await
+                    send_and_confirm(
+                        &rig.sessions,
+                        id,
+                        String::from_utf8(payload.to_vec()).unwrap()
+                    )
+                    .await
                 );
                 until("receiver got exactly one complete paste", || {
-                    std::fs::read(dir.join("received")).is_ok_and(|bytes| bytes == NOTE)
+                    std::fs::read(dir.join("received")).is_ok_and(|bytes| bytes == payload)
                 })
                 .await;
             }
             std::fs::write(dir.join("finish"), []).unwrap();
             until("receiver drained its input", || dir.join("final").exists()).await;
             let wanted = if enabled && (reports || during) {
-                NOTE
+                payload
             } else {
                 &[]
             };
             assert_eq!(std::fs::read(dir.join("final")).unwrap(), wanted);
+            let receipt = if verified { "acknowledged" } else { "withheld" };
+            eprintln!(
+                "tmux {version}, {kind}, enabled={enabled}, during capture={during}: {receipt}, receiver got {} bytes",
+                wanted.len()
+            );
         }
     }
 

@@ -415,6 +415,20 @@ impl ProjectFiles {
         RandomState::new().hash_one(self.nonce.fetch_add(1, Ordering::Relaxed))
     }
 
+    pub(crate) async fn plan_upload_folder(
+        &self,
+        host: &HostRef,
+        temp: &str,
+    ) -> Result<(Arc<dyn ProjectFs>, HostPath), String> {
+        let fs = self.hosts.open(host).await.map_err(|e| e.to_string())?;
+        let fs = fs.bind_root(temp).await.map_err(|e| e.to_string())?;
+        let root = HostPath::parse(fs.family(), temp).map_err(|e| e.to_string())?;
+        let dir = root
+            .join(&format!("tauminus-agent-{:032x}", rand::random::<u128>()))
+            .map_err(|e| e.to_string())?;
+        Ok((fs, dir))
+    }
+
     async fn open_root(
         &self,
         scope: &ProjectScope,

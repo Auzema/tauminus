@@ -25,7 +25,7 @@ import {
   type DiffNoteView,
   type PreparedDiffNotesView,
 } from "@/ipc/index.ts";
-import type { DiffNoteAnchor } from "./diff-editor.ts";
+import type { DiffNoteAnchor, DiffSelection } from "./diff-editor.ts";
 import { SendNotesDialog } from "./SendNotesDialog.tsx";
 
 interface NoteDraft {
@@ -78,6 +78,7 @@ export function GitDiffTab({
   diffNotes,
   agentTargets,
   sendNotes,
+  sendSelection,
 }: {
   git: GitClient;
   project: string;
@@ -86,6 +87,7 @@ export function GitDiffTab({
   openFile?: () => void;
   location?: string;
   diffNotes?: DiffNotesClient | undefined;
+  sendSelection?: (payload: string) => void;
   agentTargets?: (() => readonly ProjectAgentTarget[]) | undefined;
   sendNotes?:
     | ((
@@ -109,7 +111,7 @@ export function GitDiffTab({
   const [draftBody, setDraftBody] = useState("");
   const [draftError, setDraftError] = useState("");
   const [savingNote, setSavingNote] = useState(false);
-  const [selectedRange, setSelectedRange] = useState<DiffNoteAnchor | null>(null);
+  const [selectedRange, setSelectedRange] = useState<DiffSelection | null>(null);
   const [showOtherFiles, setShowOtherFiles] = useState(false);
   const [sendPreview, setSendPreview] = useState<SendPreviewState | null>(null);
   const root = useRef<HTMLElement>(null);
@@ -249,6 +251,8 @@ export function GitDiffTab({
     [path],
   );
 
+  const canSendSelection = Boolean(sendSelection);
+
   useLayoutEffect(() => {
     if (draft) noteInput.current?.focus();
   }, [draft]);
@@ -268,12 +272,13 @@ export function GitDiffTab({
     const el = body.current;
     if (!el || content?.kind !== "patch") return undefined;
     const cancel = new AbortController();
-    const mountOptions = diffNotes
-      ? {
-          onAddNote: startNote,
-          onSelectRange: setSelectedRange,
-        }
-      : undefined;
+    const mountOptions =
+      diffNotes || canSendSelection
+        ? {
+            onAddNote: diffNotes ? startNote : undefined,
+            onSelectRange: setSelectedRange,
+          }
+        : undefined;
     void import("./diff-editor.ts")
       .then((m) => m.mountDiff(el, hunks.current, path, wide, cancel.signal, mountOptions))
       .catch((e: unknown) => {
@@ -283,7 +288,7 @@ export function GitDiffTab({
       cancel.abort();
       el.replaceChildren();
     };
-  }, [content, diffNotes, path, startNote, wide]);
+  }, [content, diffNotes, path, startNote, wide, canSendSelection]);
 
   const stats = content && "stats" in content ? content.stats : undefined;
   const currentFileNotes = notes.filter((note) => note.path === path);
@@ -446,6 +451,19 @@ export function GitDiffTab({
           </span>
         )}
         {openFile && <button onClick={openFile}>Open file</button>}
+        {sendSelection && (
+          <Button
+            size="sm"
+            disabled={!selectedRange}
+            reason="Select lines in the diff first"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (selectedRange) sendSelection(selectedRange.context);
+            }}
+          >
+            Send to agent
+          </Button>
+        )}
         {diffNotes ? (
           <span className="git-diff-notes-bar" data-diff-notes-controls="">
             <span data-testid="diff-note-count" ref={noteCount} tabIndex={-1}>

@@ -51,6 +51,8 @@ pub use conflicts::{ConflictChoice, FileVersion};
 /// Most SFTP sessions open at once.
 pub const MAX_SESSIONS: usize = 16;
 
+mod agent_upload;
+
 #[derive(Debug, Error)]
 pub enum FilesError {
     #[error(transparent)]
@@ -71,6 +73,8 @@ pub enum FilesError {
     SameFile(String),
     #[error("no such transfer")]
     NoTransfer,
+    #[error("The upload connection closed. Choose the file again in Upload file for agent.")]
+    ReselectUpload,
     #[error("{0}")]
     Transition(TransferTransitionError),
 }
@@ -123,6 +127,8 @@ pub struct TransferState {
     /// What a resume would do, once known (after a pause or a failure):
     /// `Resume` continues the part file, `Fresh` transfers it all again.
     pub resume: Option<Start>,
+    /// The native selection was bound to a connection that has since closed.
+    pub reselect_upload: bool,
     /// Bytes a second, once 3 s of samples exist.
     pub speed: Option<u64>,
     /// Seconds left at that speed.
@@ -367,7 +373,35 @@ struct ProjectDownload {
 enum QueuedTarget {
     Remote(Box<Target>),
     Directory(Option<Arc<dyn crate::ports::CopyDirectory>>),
-    Project(ProjectDownload),
+    Project(ProjectTransfer),
+}
+
+#[derive(Clone)]
+enum ProjectTransfer {
+    Download(ProjectDownload),
+    Upload {
+        host: HostRef,
+        handle: Option<agent_upload::AgentUpload>,
+    },
+}
+
+impl ProjectTransfer {
+    fn saved_host(&self) -> Option<&HostId> {
+        let host = match self {
+            Self::Download(download) => &download.scope.host,
+            Self::Upload { host, .. } => host,
+        };
+        match host {
+            HostRef::Saved(id) => Some(id),
+            HostRef::Local => None,
+        }
+    }
+
+    fn release_upload(&mut self) {
+        if let Self::Upload { handle, .. } = self {
+            *handle = None;
+        }
+    }
 }
 
 impl QueuedTarget {
@@ -539,10 +573,7 @@ impl State {
         {
             let host = self.items.get(&id).and_then(|item| match &item.target {
                 QueuedTarget::Remote(target) => Some(target.host.clone()),
-                QueuedTarget::Project(project) => match &project.scope.host {
-                    HostRef::Saved(id) => Some(id.clone()),
-                    HostRef::Local => None,
-                },
+                QueuedTarget::Project(project) => project.saved_host().cloned(),
                 QueuedTarget::Directory(_) => self
                     .sessions
                     .get(&item.session)
@@ -739,14 +770,14 @@ impl Files {
             format!("{}/{}", scope.root.as_str().trim_end_matches('/'), path),
             label.clone(),
             target_key(&label),
-            QueuedTarget::Project(ProjectDownload {
+            QueuedTarget::Project(ProjectTransfer::Download(ProjectDownload {
                 files,
                 scope,
                 path: path.to_owned(),
                 destination,
                 conflicts: choice.is_some(),
                 approval: choice.and_then(|(_, approval)| approval),
-            }),
+            })),
         )
     }
 
@@ -1213,6 +1244,9 @@ impl Files {
     ) -> Result<(), FilesError> {
         {
             let mut state = self.inner.lock();
+            if reselect_disconnected_upload(&mut state, transfer) {
+                return Err(FilesError::ReselectUpload);
+            }
             let item = state.items.get(&transfer).ok_or(FilesError::NoTransfer)?;
             if item.retired {
                 return Err(FilesError::NoSession);
@@ -1381,12 +1415,13 @@ impl Files {
     /// acknowledges it ([`Files::acknowledge`]); a Failed row stays until it
     /// is retried, cancelled or cleared.
     pub fn transfers(&self) -> Vec<TransferState> {
-        let state = self.inner.lock();
+        let mut state = self.inner.lock();
         let rows: Vec<TransferState> = state
             .machine
             .list()
             .into_iter()
             .filter_map(|shown| {
+                let reselect_upload = reselect_disconnected_upload(&mut state, shown.id);
                 let item = state.items.get(&shown.id)?;
                 let progress = *item.progress.borrow();
                 let (speed, seconds_left) = state
@@ -1409,6 +1444,7 @@ impl Files {
                         shown.status == TransferStatus::Transferring && !shown.stopping
                     }),
                     stopping: shown.stopping,
+                    reselect_upload,
                     resume: item.resume.filter(|_| {
                         matches!(
                             shown.status,
@@ -1419,7 +1455,7 @@ impl Files {
                     seconds_left,
                     leftover: item.leftover.clone(),
                     cleaning: state.cleaning.contains(&shown.id),
-                    revision: shown.revision,
+                    revision: state.machine.revision(shown.id)?,
                 })
             })
             .collect();
@@ -1844,10 +1880,7 @@ fn hosts_of(target: &QueuedTarget) -> Vec<HostId> {
             .cloned()
             .into_iter()
             .collect(),
-        QueuedTarget::Project(download) => match &download.scope.host {
-            HostRef::Saved(host) => vec![host.clone()],
-            HostRef::Local => Vec::new(),
-        },
+        QueuedTarget::Project(project) => project.saved_host().cloned().into_iter().collect(),
     }
 }
 
@@ -1915,6 +1948,9 @@ type Discard = (Target, String, Option<Arc<dyn SftpPort>>);
 /// another transfer uses the same files now.
 fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     let item = state.items.get_mut(&id)?;
+    if let QueuedTarget::Project(transfer) = &mut item.target {
+        transfer.release_upload();
+    }
     item.note = None;
     let (ran, key) = (item.ran && !item.retired, item.key.clone());
     let Some(remote) = item.target.remote().cloned() else {
@@ -2237,7 +2273,7 @@ fn pump(inner: &Arc<Inner>) {
         start_directory_publication(Arc::clone(inner), id, handle, name, cancel);
     }
     for (id, project, key, progress, cancel) in project_runs {
-        start_project_download(Arc::clone(inner), id, project, key, progress, cancel);
+        start_project_transfer(Arc::clone(inner), id, project, key, progress, cancel);
     }
     for run in runs {
         let inner = Arc::clone(inner);
@@ -2373,28 +2409,69 @@ fn start_directory_publication(
     });
 }
 
-fn start_project_download(
+/// Release the original picker handle once a stopped upload loses its connection.
+/// The replacement connection requires its own native selection and private folder.
+fn reselect_disconnected_upload(state: &mut State, id: u64) -> bool {
+    if !matches!(
+        state.machine.status(id),
+        Some(TransferStatus::Failed | TransferStatus::Paused)
+    ) {
+        return false;
+    }
+    let Some(QueuedTarget::Project(ProjectTransfer::Upload {
+        host: HostRef::Saved(_),
+        handle,
+    })) = state.items.get_mut(&id).map(|item| &mut item.target)
+    else {
+        return false;
+    };
+    if handle
+        .as_ref()
+        .is_some_and(|upload| !upload.connection_is_open())
+    {
+        *handle = None;
+        state.machine.touch(id);
+    }
+    handle.is_none()
+}
+
+fn start_project_transfer(
     inner: Arc<Inner>,
     id: u64,
-    project: ProjectDownload,
+    project: ProjectTransfer,
     key: String,
     progress: watch::Sender<TransferProgress>,
     mut cancel: watch::Receiver<()>,
 ) {
-    let conflicts = project.conflicts;
-    let path = project.destination.clone();
+    let conflict_path = match &project {
+        ProjectTransfer::Download(download) if download.conflicts => {
+            Some(download.destination.clone())
+        }
+        _ => None,
+    };
     let worker = tokio::spawn(async move {
-        project
-            .files
-            .download_to_with_options(
-                &project.scope,
-                &project.path,
-                &project.destination,
-                project.approval,
-                &progress,
-                &mut cancel,
-            )
-            .await
+        match project {
+            ProjectTransfer::Upload { handle: None, .. } => Err(
+                crate::project_files::DownloadError::Other("This upload has already ended".into()),
+            ),
+            ProjectTransfer::Upload {
+                handle: Some(upload),
+                ..
+            } => upload.run(&progress, &mut cancel).await.map_err(Into::into),
+            ProjectTransfer::Download(project) => {
+                project
+                    .files
+                    .download_to_with_options(
+                        &project.scope,
+                        &project.path,
+                        &project.destination,
+                        project.approval,
+                        &progress,
+                        &mut cancel,
+                    )
+                    .await
+            }
+        }
     });
     tokio::spawn(async move {
         let result = worker.await;
@@ -2406,7 +2483,7 @@ fn start_project_download(
                     TransferOutcome::Failed(note)
                 }
                 _ if state.machine.stop_of(id).is_some() => TransferOutcome::Stopped,
-                Ok(Err(crate::project_files::DownloadError::Exists)) if conflicts => {
+                Ok(Err(crate::project_files::DownloadError::Exists)) if conflict_path.is_some() => {
                     TransferOutcome::Conflict("The destination already exists".to_owned())
                 }
                 Ok(Err(error)) => TransferOutcome::Failed(error.to_string()),
@@ -2417,7 +2494,15 @@ fn start_project_download(
                 item.stop = None;
                 item.resume = Some(Start::Fresh);
                 item.conflict_version = None;
+                if matches!(
+                    status,
+                    Ok(TransferStatus::Completed | TransferStatus::Cancelled)
+                ) && let QueuedTarget::Project(transfer) = &mut item.target
+                {
+                    transfer.release_upload();
+                }
             }
+            reselect_disconnected_upload(&mut state, id);
             if !matches!(
                 status,
                 Ok(TransferStatus::Paused | TransferStatus::Conflict)
@@ -2425,10 +2510,13 @@ fn start_project_download(
                 release_key(&mut state, &key, id);
             }
             prune(&mut state);
-            conflicts::start_fingerprint(&mut state, id)
+            conflict_path.and_then(|path| {
+                conflicts::start_fingerprint(&mut state, id)
+                    .map(|(revision, stop)| (revision, stop, path))
+            })
         };
         pump(&inner);
-        if let Some((revision, stop)) = fingerprint {
+        if let Some((revision, stop, path)) = fingerprint {
             conflicts::fingerprint(
                 &inner,
                 id,

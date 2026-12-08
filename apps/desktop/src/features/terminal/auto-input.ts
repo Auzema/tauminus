@@ -28,7 +28,11 @@ export type InputDecision<Key> =
 
 export type UserSendOutcome =
   | { readonly ok: true; readonly cleanupError?: string }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly confirmation?: AgentInputConfirmationView;
+    };
 
 export interface SendReport {
   outcome: "skipped" | "sent";
@@ -49,7 +53,12 @@ type Check<Key> = (
 type SendCheck = (session: number) => ReturnType<Check<AgentInputConfirmationView>>;
 
 type SendMode =
-  | { kind: "paste"; check: SendCheck }
+  | {
+      kind: "paste";
+      check: SendCheck;
+      confirmed: AgentInputConfirmationView | undefined;
+      offerConfirmation: boolean;
+    }
   | {
       kind: "automatic";
       confirmable: boolean;
@@ -211,8 +220,15 @@ export class AutomaticInput {
     deliver: () => void,
     valid: () => string | undefined = () => undefined,
     guards: readonly AgentInputGuardView[] = [],
+    confirmed?: AgentInputConfirmationView,
+    offerConfirmation = false,
   ): Promise<UserSendOutcome> {
-    return this.#send(controller, "Paste", deliver, valid, guards, { kind: "paste", check });
+    return this.#send(controller, "Paste", deliver, valid, guards, {
+      kind: "paste",
+      check,
+      confirmed,
+      offerConfirmation,
+    });
   }
 
   #send(
@@ -257,7 +273,10 @@ export class AutomaticInput {
           automatic?.confirmable && token
             ? () => enqueue(token).then((outcome) => outcome.ok)
             : undefined;
-        return skip(decision.reason, retry);
+        const failed = skip(decision.reason, retry);
+        return mode.kind === "paste" && mode.offerConfirmation && !mode.confirmed && token
+          ? { ...failed, confirmation: token }
+          : failed;
       };
       // Only the native write may consume a confirmation. An interrupt never waits for a probe.
       if (confirmed === null && !automatic?.priority) {
@@ -297,7 +316,9 @@ export class AutomaticInput {
               try {
                 const write =
                   mode.kind === "paste"
-                    ? stream.writeUserSend?.(data, guards)
+                    ? mode.confirmed || mode.offerConfirmation
+                      ? stream.writeUserSend?.(data, guards, mode.confirmed, mode.offerConfirmation)
+                      : stream.writeUserSend?.(data, guards)
                     : stream.writeAutomatic?.(data, confirmed, guards);
                 if (!write) {
                   refusal = skip("Session unavailable");

@@ -44,6 +44,9 @@ export function tabActions(
     return current && paneAgent(shell, current.focused);
   };
   const split = tab.root.kind === "split";
+  const uploadTarget = shell.diffNotes
+    .targets(tab.project)
+    .find((target) => target.paneId === tab.focused);
   const chord = (action: Action) => {
     const first = keymap.chords(action)[0];
     return first ? displayChord(first, shell.platform) : undefined;
@@ -86,6 +89,16 @@ export function tabActions(
       ? [{ label: "Captured lines", run: showFirst(() => shell.terminalTools.openCaptures()) }]
       : []),
     { label: "Session info", icon: <Info />, run: () => shell.tabs.showSessionInfo(tab.id) },
+    ...(uploadTarget
+      ? [
+          {
+            label: "Upload file for agent",
+            ...(shell.files?.uploadForAgent
+              ? { run: () => shell.agentContext.showAgentUpload(tab.project, uploadTarget) }
+              : { reason: "The native file picker is unavailable" }),
+          },
+        ]
+      : []),
     ...(agent || shell.workspace.terminal(tab.focused)?.spec.kind === "plain-agent"
       ? [
           cancelAgentAction(

@@ -576,6 +576,10 @@ function TreePane({
     "sep",
     { label: "Copy relative path", run: () => shell.terminalTools.copyText(row.path) },
     {
+      label: "Send path to agent",
+      run: () => shell.agentContext.showAgentPath(projectId, row.path),
+    },
+    {
       label: "Copy absolute path",
       run: () =>
         shell.terminalTools.copyText(

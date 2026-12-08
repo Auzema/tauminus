@@ -5,6 +5,7 @@
 // the `e2e` build mode loads this module; production bundles do not contain it.
 
 import type {
+  AgentInputConfirmationView,
   AgentInputGateView,
   AgentInputGuardView,
   CommandError,
@@ -190,6 +191,8 @@ class FakeShell implements TerminalSession {
   userSendGate?: (
     data: string,
     guards: readonly AgentInputGuardView[],
+    confirmed?: AgentInputConfirmationView,
+    offerConfirmation?: boolean,
   ) => AgentInputGateView | Promise<AgentInputGateView>;
 
   async writeAutomatic(data: string) {
@@ -200,9 +203,11 @@ class FakeShell implements TerminalSession {
   async writeUserSend(
     data: string,
     guards: readonly AgentInputGuardView[] = [],
+    confirmed?: AgentInputConfirmationView,
+    offerConfirmation?: boolean,
   ): Promise<AgentInputGateView> {
     if (this.userSendGate) {
-      const verdict = await this.userSendGate(data, guards);
+      const verdict = await this.userSendGate(data, guards, confirmed, offerConfirmation);
       if (verdict.kind !== "allowed") return verdict;
     }
     await this.write(data);
@@ -563,7 +568,8 @@ export const fakeSessions: SessionClient = {
         },
         "\u001b[?2004h",
       );
-      session.userSendGate = () => fakeAgents.gateUserSend(id);
+      session.userSendGate = (_data, _guards, confirmed, offerConfirmation) =>
+        fakeAgents.receiveUserSend(id, confirmed, offerConfirmation);
       return Object.assign(session, { agentKey: key });
     }
     const banner =

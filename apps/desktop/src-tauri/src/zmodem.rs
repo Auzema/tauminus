@@ -27,7 +27,7 @@ use tauri::ipc::Channel;
 
 use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 
-mod outgoing;
+pub(crate) mod outgoing;
 
 const PART: &str = ".tauminus-part";
 /// Numbered names tried before a file is refused: `a (1).txt` and on.

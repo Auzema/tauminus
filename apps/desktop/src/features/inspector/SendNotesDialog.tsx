@@ -9,20 +9,26 @@ import { Field } from "@/design/Field.tsx";
 import { Select } from "@/design/Select.tsx";
 import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
+import type { AgentInputConfirmationView } from "@/ipc/index.ts";
 
 interface SendNotesDialogProps {
-  noteCount: number;
+  noteCount?: number;
+  title?: string;
   formatted: string;
   targets: readonly ProjectAgentTarget[];
   defaultHostLabel?: string | undefined;
   defaultProjectName?: string | undefined;
-  onSend: (targetPaneId: string) => Promise<UserSendOutcome>;
+  onSend: (
+    targetPaneId: string,
+    confirmation?: AgentInputConfirmationView,
+  ) => Promise<UserSendOutcome>;
   onSent: (cleanupError?: string) => void;
   onClose: () => void;
 }
 
 export function SendNotesDialog({
   noteCount,
+  title,
   formatted,
   targets,
   defaultHostLabel,
@@ -34,11 +40,14 @@ export function SendNotesDialog({
   const [chosenPaneId, setChosenPaneId] = useState<string | undefined>(targets[0]?.paneId);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [confirmation, setConfirmation] = useState<AgentInputConfirmationView>();
 
   const selected = targets.find((target) => target.paneId === chosenPaneId) ?? targets[0];
   const hostLabel = selected?.hostLabel ?? defaultHostLabel ?? "This computer";
   const projectName = selected?.projectName ?? defaultProjectName ?? "";
-  const countLabel = noteCount === 1 ? "1 note" : `${String(noteCount)} notes`;
+  const countLabel =
+    noteCount === undefined ? "context" : noteCount === 1 ? "1 note" : `${String(noteCount)} notes`;
+  const actionLabel = title ? "Send to agent" : "Send notes";
   const options = targets.map((target) => ({
     value: target.paneId,
     label: `${target.title} (${target.statusLabel})`,
@@ -49,14 +58,24 @@ export function SendNotesDialog({
     setSending(true);
     setError("");
     try {
-      const outcome = await onSend(selected.paneId);
+      const outcome = confirmation
+        ? await onSend(selected.paneId, confirmation)
+        : await onSend(selected.paneId);
+      setConfirmation(undefined);
       if (outcome.ok) {
         onSent(outcome.cleanupError);
       } else {
+        setConfirmation(outcome.confirmation);
         setError(outcome.reason);
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not send notes.");
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : title
+            ? "Could not send context."
+            : "Could not send notes.",
+      );
     } finally {
       setSending(false);
     }
@@ -65,9 +84,9 @@ export function SendNotesDialog({
   return (
     <Dialog
       size="md"
-      title={`Send ${countLabel}`}
-      description="Pastes the notes into the selected agent session without pressing Enter."
-      dismissBlocked={sending ? "Sending notes" : undefined}
+      title={title ?? `Send ${countLabel}`}
+      description={`Pastes the ${title ? "context" : "notes"} into the selected agent session without pressing Enter.`}
+      dismissBlocked={sending ? actionLabel : undefined}
       onClose={onClose}
       footer={
         <>
@@ -81,7 +100,7 @@ export function SendNotesDialog({
             {...(!selected ? { reason: "Open an agent session in this project first" } : {})}
             onClick={() => void handleSend()}
           >
-            Send notes
+            {confirmation ? "Confirm paste into " + selected?.title : actionLabel}
           </Button>
         </>
       }
@@ -112,6 +131,7 @@ export function SendNotesDialog({
               placeholder="No agent sessions in this project"
               onChange={(next) => {
                 setChosenPaneId(next);
+                setConfirmation(undefined);
                 setError("");
               }}
             />
@@ -125,7 +145,7 @@ export function SendNotesDialog({
             <span>Paste preview ({countLabel})</span>
           </div>
           <pre
-            aria-label="Formatted notes preview"
+            aria-label={title ? "Context preview" : "Formatted notes preview"}
             data-testid="send-notes-preview"
             className="diff-send-preview"
           >
