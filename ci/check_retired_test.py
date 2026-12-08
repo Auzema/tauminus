@@ -46,6 +46,21 @@ class DeletionMapTest(unittest.TestCase):
                 "apps/desktop/src/ipc/bindings.ts:3: retired identifier tmux_pane_attach",
             ])
 
+    def test_legacy_shell_and_bridge_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            app = root / "apps/desktop/src/app"
+            app.mkdir(parents=True)
+            (app / "workbench.ts").touch()
+            self.assertEqual(list(findings(root)), [])
+            retired = ("shell.ts", "legacy-bridge.ts", "LegacyDialogs.tsx")
+            for name in retired:
+                (app / name).touch()
+            self.assertCountEqual(findings(root), [
+                f"apps/desktop/src/app/{name}: retired path is present" for name in retired
+            ])
+
     def test_retired_paths_and_commands_in_the_working_tree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
