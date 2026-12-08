@@ -74,15 +74,11 @@ pub(crate) fn app_with_builder(
 
 #[test]
 fn history_ipc_hides_a_token_in_search_output_and_recent_commands() {
+    const MASTER: &str = "fixture-228-history-master";
     const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     let (app, _dir) = app("history-token");
-    app.manage(SecretFlowCanaries(vec![TOKEN]));
-    call(
-        &app,
-        "vault_create",
-        json!({"password": "fixture vault password"}),
-    )
-    .unwrap();
+    app.manage(SecretFlowCanaries(vec![MASTER, TOKEN]));
+    call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let stored = call(
         &app,
         "history_record",
@@ -118,15 +114,11 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
     use tauminus_app::ports::{Secret, SyncTarget};
     use tauminus_app::vault::{SyncSetup, Vault};
 
+    const MASTER: &str = "fixture-228-sync-master";
     const TOKEN: &str = "fixture-228-saved-git-token";
     let (app, dir) = app("sync-status-token");
-    app.manage(SecretFlowCanaries(vec![TOKEN]));
-    call(
-        &app,
-        "vault_create",
-        json!({"password": "fixture vault password"}),
-    )
-    .unwrap();
+    app.manage(SecretFlowCanaries(vec![MASTER, TOKEN]));
+    call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let mut prefs = call(&app, "sync_status", json!({})).unwrap()["preferences"].clone();
     prefs["automatic"] = false.into();
     call(&app, "sync_preferences", json!({"preferences": prefs})).unwrap();
@@ -5302,11 +5294,16 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         )
     };
     assert_eq!(rotate(WRONG).unwrap_err()["code"], "wrong_password");
+    let config = dir.0.join("config");
+    let vault_path = config.join("vault.json");
+    let before_rotation = std::fs::read(&vault_path).unwrap();
+    assert!(!before_rotation.is_empty());
+    let canaries = app.state::<SecretFlowCanaries>();
+    canaries.check(vault_path.display(), &before_rotation);
     rotate(MASTER).unwrap();
     call(&app, "vault_lock", json!({})).unwrap();
     call(&app, "vault_unlock", json!({"password":REPLACEMENT})).unwrap();
     assert_eq!(call(&app, "identities_list", json!({})).unwrap(), rows);
-    let config = dir.0.join("config");
     let mut files = std::collections::BTreeMap::new();
     let mut directories = vec![config.clone()];
     while let Some(directory) = directories.pop() {
@@ -5339,7 +5336,6 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
             .any(|bytes| contains(bytes, &stored_sidebar)),
         "saved sidebar missing from SQLite bytes"
     );
-    let canaries = app.state::<SecretFlowCanaries>();
     for (path, bytes) in files {
         canaries.check(path.display(), &bytes);
     }
