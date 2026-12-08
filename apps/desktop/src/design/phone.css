@@ -42,6 +42,11 @@
   flex-wrap: wrap;
 }
 
+.tm-phone-status button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .tm-phone-nav {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -109,5 +114,8 @@
 }
 
 :root:has(.tm-phone-frame) .tm-toasts {
-  bottom: calc(var(--tm-phone-nav-height) + env(safe-area-inset-bottom) + var(--tm-space-4));
+  bottom: calc(
+    var(--tm-phone-nav-height) + env(safe-area-inset-bottom) + var(--tm-phone-status-height, 0px) +
+      var(--tm-space-4)
+  );
 }

@@ -3,7 +3,8 @@
 
 import "@/app/styles.css";
 import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
+import { tapPhoneTouchTarget } from "@/design/test-support.tsx";
 import { render } from "vitest-browser-react";
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
@@ -182,12 +183,17 @@ it.each([
 });
 
 it("occupies the full phone viewport and keeps Deny reachable", async () => {
+  const browser = cdp();
   await page.viewport(390, 844);
   try {
+    await browser.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    expect(window.matchMedia("(hover: none)").matches).toBe(true);
     const { guard, hold } = await setup(true, "phone");
     const call = hold("printf 'phone'");
     const footer = page.getByRole("contentinfo", { name: "Status bar" });
-    await footer.getByRole("button", { name: "1 held tool call" }).click();
+    const held = footer.getByRole("button", { name: "1 held tool call" });
+    await expect.element(held).toBeVisible();
+    await tapPhoneTouchTarget(held.element());
     await page
       .getByRole("dialog", { name: "Needs input" })
       .getByRole("button", { name: /Codex.*Permission/ })
@@ -205,6 +211,7 @@ it("occupies the full phone viewport and keeps Deny reachable", async () => {
     await expect.element(dialog()).not.toBeInTheDocument();
     expect(guard.answers.map(({ id, decision }) => [id, decision])).toEqual([[call.id, "deny"]]);
   } finally {
+    await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await page.viewport(1280, 720);
   }
 });

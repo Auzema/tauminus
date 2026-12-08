@@ -10,29 +10,45 @@ import { PhoneFrame, type PhoneTab } from "./PhoneFrame.tsx";
 
 function Notice() {
   const toast = useToast();
-  return <button onClick={() => toast("Saved")}>Show notice</button>;
+  return <button onClick={() => toast("Save failed", { kind: "error" })}>Show notice</button>;
 }
 
-it("announces the Needs input count and keeps a toast above the navigation", async () => {
+it("announces the Needs input count and keeps a toast above a growing status bar", async () => {
   const pick = vi.fn<(tab: PhoneTab) => void>();
-  const frame = (count: number | undefined) => (
+  const frame = (count: number, actions: string[]) => (
     <ToastProvider>
-      <PhoneFrame active="Terminal" header="Terminal" needsInput={count} onNavigate={pick}>
+      <PhoneFrame
+        active="Terminal"
+        header="Terminal"
+        needsInput={count}
+        onNavigate={pick}
+        status={actions.map((label) => (
+          <button key={label} style={{ flexBasis: "100%" }}>
+            {label}
+          </button>
+        ))}
+      >
         <Notice />
       </PhoneFrame>
     </ToastProvider>
   );
-  const view = await render(frame(2));
+  const view = await render(frame(2, ["First action"]));
   const agents = view.getByRole("button", { name: "Agents, 2 need input" });
   expect(agents.element().querySelector(".tm-phone-count")?.textContent).toBe("2");
   await agents.click();
   expect(pick).toHaveBeenCalledWith("Agents");
   await view.getByRole("button", { name: "Show notice" }).click();
-  await expect.element(view.getByText("Saved", { exact: true })).toBeVisible();
-  expect(document.querySelector(".tm-toasts")!.getBoundingClientRect().bottom).toBeLessThan(
-    document.querySelector(".tm-phone-nav")!.getBoundingClientRect().top,
-  );
-  await view.rerender(frame(0));
+  await expect.element(view.getByText("Save failed", { exact: true })).toBeVisible();
+  const footer = view.getByRole("contentinfo", { name: "Status bar" }).element();
+  const notices = view.getByRole("region", { name: "Notifications" }).element();
+  const fits = () => notices.getBoundingClientRect().bottom < footer.getBoundingClientRect().top;
+  await expect.poll(fits).toBe(true);
+  const firstHeight = footer.getBoundingClientRect().height;
+  await view.rerender(frame(0, ["First action", "Second action"]));
+  expect(footer.getBoundingClientRect().height).toBeGreaterThan(firstHeight);
+  await expect.poll(fits).toBe(true);
+  await view.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect.element(view.getByText("Save failed", { exact: true })).not.toBeInTheDocument();
   await expect
     .element(view.getByRole("button", { name: "Agents", exact: true }))
     .toHaveTextContent("Agents");

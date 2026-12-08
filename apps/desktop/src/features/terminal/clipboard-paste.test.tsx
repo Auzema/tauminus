@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
+import { expectPhoneTouchTarget, tapPhoneTouchTarget } from "@/design/test-support.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -345,43 +346,61 @@ describe("OSC 52 clipboard policy", () => {
     },
   );
 
-  it("can allow a blocked terminal clipboard write from the phone status bar", async () => {
-    await page.viewport(390, 844);
-    const backend = new FakeClipboardBackend();
-    const shell = new Workbench({
-      sessions: new FakeSessions(),
-      hosts: fakeHosts(),
-      vault: fakeVault(),
-      userAgent: "test",
-      storage: undefined,
-      root: document.documentElement,
-      clipboard: undefined,
-      clipboardGate: backend.client,
-    });
-    try {
-      shell.tabs.connect(hostSpec("h-1", "app-box"));
-      await render(<Root shell={shell} />);
-      const controller = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
-      await expect.poll(() => controller.status.kind).toBe("running");
-      backend.registerSession(controller.sessionId!, "h-1");
-      await writeOut(controller, new TextDecoder().decode(clipboardSequence("first")));
-      const footer = page.getByRole("contentinfo", { name: "Status bar" });
-      const notice = footer.getByTestId("clipboard-blocked");
-      await expect.element(notice).toBeVisible();
-      const nav = page.getByRole("navigation", { name: "Workspace views" });
-      expect(footer.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        nav.element().getBoundingClientRect().top + 1,
-      );
-      expect(backend.systemClipboard).toBe("initial-clipboard");
-      await notice.getByRole("button", { name: "Allow for this session" }).click();
-      await expect.element(notice).not.toBeInTheDocument();
-      await writeOut(controller, new TextDecoder().decode(clipboardSequence("second")));
-      await expect.poll(() => backend.systemClipboard).toBe("second");
-    } finally {
-      shell.dispose();
-      await page.viewport(1280, 720);
-    }
-  });
+  it.each([
+    [390, 844],
+    [844, 390],
+  ])(
+    "can allow a blocked terminal clipboard write from the phone status bar at %i × %i",
+    async (width, height) => {
+      const browser = cdp();
+      await page.viewport(width, height);
+      const backend = new FakeClipboardBackend();
+      const shell = new Workbench({
+        sessions: new FakeSessions(),
+        hosts: fakeHosts(),
+        vault: fakeVault(),
+        userAgent: "test",
+        storage: undefined,
+        root: document.documentElement,
+        clipboard: undefined,
+        clipboardGate: backend.client,
+      });
+      try {
+        await browser.send("Emulation.setTouchEmulationEnabled", {
+          enabled: true,
+          maxTouchPoints: 1,
+        });
+        expect(window.matchMedia("(hover: none)").matches).toBe(true);
+        shell.tabs.connect(hostSpec("h-1", "app-box"));
+        await render(<Root shell={shell} />);
+        const controller = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
+        await expect.poll(() => controller.status.kind).toBe("running");
+        backend.registerSession(controller.sessionId!, "h-1");
+        await writeOut(controller, new TextDecoder().decode(clipboardSequence("first")));
+        const footer = page.getByRole("contentinfo", { name: "Status bar" });
+        const notice = footer.getByTestId("clipboard-blocked");
+        await expect.element(notice).toBeVisible();
+        for (const name of ["Allow for this host", "Dismiss clipboard notice"]) {
+          expectPhoneTouchTarget(notice.getByRole("button", { name }).element());
+        }
+        const nav = page.getByRole("navigation", { name: "Workspace views" });
+        expect(footer.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          nav.element().getBoundingClientRect().top + 1,
+        );
+        expect(backend.systemClipboard).toBe("initial-clipboard");
+        await tapPhoneTouchTarget(
+          notice.getByRole("button", { name: "Allow for this session" }).element(),
+        );
+        await expect.element(notice).not.toBeInTheDocument();
+        await writeOut(controller, new TextDecoder().decode(clipboardSequence("second")));
+        await expect.poll(() => backend.systemClipboard).toBe("second");
+      } finally {
+        shell.dispose();
+        await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+        await page.viewport(1280, 720);
+      }
+    },
+  );
 
   it("denies OSC 52 write by default and leaves the system clipboard unchanged", async () => {
     const backend = new FakeClipboardBackend();
