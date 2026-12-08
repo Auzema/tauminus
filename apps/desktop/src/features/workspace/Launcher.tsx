@@ -8,7 +8,7 @@
 // Unavailable rows stay, and Up, Down, Home and End stop on them so their
 // reasons are read (24-R4).
 
-import type { AgentKeyView } from "@/ipc/agents.ts";
+import type { AgentCapabilitiesView, AgentKeyView } from "@/ipc/agents.ts";
 import { parseAgentArguments } from "@/ipc/agent-arguments.ts";
 import { HOME_PROJECT } from "./workspace.ts";
 import { tauriLinks } from "@/ipc/links.ts";
@@ -113,12 +113,16 @@ const agentTools = [
   ["gemini", "Gemini CLI", "https://geminicli.com/docs/get-started/installation/"],
 ] as const;
 
+function cliId(group: string): string {
+  return group === "claude" ? "claude-code" : group === "gemini" ? "gemini-cli" : group;
+}
+
 export function agentRows(
   inventory: InventoryView,
   expanded: boolean,
   toggle: () => void,
   setup: (url: string) => void,
-  unavailable?: string,
+  unavailable?: (group: string) => string | undefined,
   launch?: (group: string) => void,
 ): MenuItem[] {
   const installed: MenuItem[] = [];
@@ -131,15 +135,16 @@ export function agentRows(
         { label: "Setup " + label, run: () => setup(url) },
       );
     } else {
+      const reason = unavailable?.(group);
       installed.push({
         label,
         icon: <AgentMark />,
         ...(probe?.data[0] ? { hint: probe.data[0].path } : {}),
-        ...(launch && !unavailable && probe?.status === "found" && probe.data.length
+        ...(launch && !reason && probe?.status === "found" && probe.data.length
           ? { run: () => launch(group) }
           : {
               reason:
-                unavailable ??
+                reason ??
                 (probe?.data.length ? "Agent launch is unavailable" : (probe?.reason ?? NO_AGENTS)),
             }),
       });
@@ -217,19 +222,25 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
   const guarded =
     hostId !== null &&
     shell.hosts.getSnapshot().view.hosts.some((host) => host.id === hostId && host.guarded);
-  const [helper, setHelper] = useState<{ host: string; helper: HelperState }>();
+  const [helper, setHelper] = useState<{
+    host: string;
+    helper: HelperState;
+    capabilities?: AgentCapabilitiesView[];
+  }>();
   useEffect(() => {
     if (!guarded || hostId === null) return undefined;
     let active = true;
     void shell
       .guard()
       .then((guard) => guard.helperStatus(hostId))
-      .then(
-        (status) => {
-          if (active) setHelper({ host: hostId, helper: status.helper });
-        },
-        () => {},
-      );
+      .then(async ({ helper: status }) => {
+        if (!active) return;
+        setHelper({ host: hostId, helper: status });
+        if (status.state !== "installed") return;
+        const capabilities = await (await shell.agents()).capabilities("posix");
+        if (active) setHelper({ host: hostId, helper: status, capabilities });
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -273,7 +284,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
         hostId,
         projectId: project,
         folder: current.path ?? null,
-        cli: group === "claude" ? "claude-code" : group === "gemini" ? "gemini-cli" : group,
+        cli: cliId(group),
         executable: executable ?? null,
         args,
       };
@@ -371,7 +382,16 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
     settings: shell.settings.available,
   };
   // Why no agent row runs: the place, or the host's guard helper.
-  const blocked = place.unavailable ?? guard.reason;
+  const reasonForAgent = (group: string) => {
+    if (place.unavailable || !guarded) return place.unavailable;
+    if (guard.reason) return guard.reason;
+    const row =
+      helper?.host === hostId
+        ? helper.capabilities?.find((entry) => entry.id === cliId(group))
+        : undefined;
+    if (!row) return "Guarded launch support has not been verified for this host.";
+    return row.guardedLaunch.state === "available" ? undefined : row.guardedLaunch.reason;
+  };
   return (
     <Menu
       {...(menuId === undefined ? {} : { id: menuId })}
@@ -399,18 +419,19 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
                 (url) => {
                   void tauriLinks.open(url).catch((error) => shell.hosts.notify(String(error)));
                 },
-                blocked,
+                reasonForAgent,
                 (group) => void launch(group),
               )
             : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
-          ...(customExecutable
+          ...(!guarded && customExecutable
             ? [
                 {
                   label: "Custom command",
                   hint: customExecutable,
                   icon: <AgentMark />,
-                  // A custom command is an agent: the guard gates it as well.
-                  ...(blocked ? { reason: blocked } : { run: () => void launch("custom") }),
+                  ...(place.unavailable
+                    ? { reason: place.unavailable }
+                    : { run: () => void launch("custom") }),
                 },
               ]
             : []),

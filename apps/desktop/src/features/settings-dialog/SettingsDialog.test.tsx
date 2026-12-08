@@ -497,6 +497,7 @@ it("reads the host agent inventory and rescans only when requested", async () =>
       id: "custom",
       name: "Custom command",
       launch: { state: "available" },
+      guardedLaunch: { state: "unavailable", reason: "Custom commands cannot be guarded." },
       status: "process",
       statusNote: "fixture status note",
       structured: unavailable,

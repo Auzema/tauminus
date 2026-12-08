@@ -7,6 +7,7 @@ import { render } from "vitest-browser-react";
 import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { FakeGuard, NOEXEC_REASON, WINDOWS_REASON } from "@/ipc/fake-guard.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -31,9 +32,22 @@ async function launcherOn(prepare: Prepare = () => {}, tags: string[] = ["prod"]
   const hosts = fakeHosts();
   const preflight = new FakeInventory();
   const settings = fakeSettings();
+  const agents = new FakeAgents();
+  agents.capabilityRows = ["codex", "opencode"].map((id) => ({
+    id,
+    name: id,
+    launch: { state: "available" },
+    guardedLaunch: { state: "unavailable", reason: id + " has no verified guard integration." },
+    status: "process",
+    statusNote: null,
+    structured: { state: "available" },
+    resume: { state: "available" },
+    preToolHook: { state: "available" },
+  }));
   await hosts.saveHost({ label: "web", address: "web.lan", tags });
   const shell = new AppShell({
     settings,
+    agents: () => Promise.resolve(agents),
     sessions: fakeSessions,
     hosts,
     vault: fakeVault(),
@@ -120,29 +134,44 @@ it("gives agents the reason only on a Windows host and a noexec home", async () 
   expect(noExec.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
 });
 
-it("lets agents start on an installed helper and on a host that is not guarded", async () => {
+it("explains each guarded refusal after helper installation and permits ordinary launches", async () => {
   const installed = await launcherOn(install);
   await expect.element(codex(installed.view)).toBeInTheDocument();
-  await expect.element(codex(installed.view)).not.toHaveAttribute("data-reason");
+  await expect
+    .element(codex(installed.view))
+    .toHaveAttribute("data-reason", "codex has no verified guard integration.");
+  await expect
+    .element(installed.view.getByRole("menuitem", { name: "OpenCode", exact: true }))
+    .toHaveAttribute("data-reason", "opencode has no verified guard integration.");
   expect(installed.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
   await installed.view.unmount();
   const plain = await launcherOn(() => {}, []);
+  const opened = vi.spyOn(plain.shell, "openPlainAgent");
   await expect.element(codex(plain.view)).toBeInTheDocument();
   await expect.element(codex(plain.view)).not.toHaveAttribute("data-reason");
   expect(plain.view.getByRole("menuitem", { name: /helper/ }).elements()).toHaveLength(0);
+  await plain.view.getByRole("menuitem", { name: "OpenCode", exact: true }).click();
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+  expect(opened.mock.calls[0]?.[0]).toMatchObject({
+    cli: "opencode",
+    hostId: plain.hostId,
+    args: [],
+  });
 });
 
-it("gates the custom command as it gates the other agents", async () => {
-  const missing = await launcherOn(() => {}, ["prod"], "/tools/test agent");
-  const custom = missing.view.getByRole("menuitem", { name: "Custom command", exact: true });
+it("omits configured custom commands on guarded hosts and offers them on an ordinary host", async () => {
+  for (const prepare of [() => {}, install]) {
+    const { view } = await launcherOn(prepare, ["prod"], "/tools/test agent");
+    await expect.element(codex(view)).toBeInTheDocument();
+    expect(
+      view.getByRole("menuitem", { name: "Custom command", exact: true }).elements(),
+    ).toHaveLength(0);
+    await view.unmount();
+  }
+  const { view } = await launcherOn(() => {}, [], "/tools/test agent");
   await expect
-    .element(custom)
-    .toHaveAttribute("data-reason", expect.stringContaining("not installed"));
-  await missing.view.unmount();
-  const installed = await launcherOn(install, ["prod"], "/tools/test agent");
-  const runs = installed.view.getByRole("menuitem", { name: "Custom command", exact: true });
-  await expect.element(runs).toBeInTheDocument();
-  await expect.element(runs).not.toHaveAttribute("data-reason");
+    .element(view.getByRole("menuitem", { name: "Custom command", exact: true }))
+    .toBeInTheDocument();
 });
 
 it("adds nothing while the helper is unread or installed", () => {
