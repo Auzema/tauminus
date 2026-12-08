@@ -464,24 +464,30 @@
   .tm-scrim {
     position: fixed;
     inset: 0;
+    inset-block: var(--tm-visual-top, 0px)
+      max(var(--tm-visual-bottom, 0px), var(--tm-keyboard-inset, 0px));
+    container: dialog-viewport / size;
     z-index: 50;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: var(--tm-space-6);
     background: var(--tm-scrim);
   }
-  .tm-scrim.tm-anchor-top {
-    align-items: flex-start;
-    padding-top: 12vh;
+  .tm-anchor-top > .tm-dialog {
+    align-self: flex-start;
+    margin-top: 12cqh;
+  }
+  .tm-dialog-head > .tm-dialog-back,
+  .tm-palette-back {
+    display: none;
   }
   .tm-dialog {
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
     width: 100%;
-    max-width: min(var(--tm-dlg-w), calc(100vw - 2 * var(--tm-space-6)));
-    max-height: calc(100vh - 2 * var(--tm-space-6));
+    max-width: min(var(--tm-dlg-w), calc(100% - 2 * var(--tm-space-6)));
+    max-height: calc(100cqh - 2 * var(--tm-space-6));
     overflow: hidden;
     border: 1px solid var(--tm-line-strong);
     border-radius: var(--tm-radius-lg);
@@ -511,7 +517,7 @@
   }
   .tm-size-lg {
     --tm-dlg-w: 900px;
-    height: min(720px, calc(100vh - 2 * var(--tm-space-6)));
+    height: min(720px, calc(100cqh - 2 * var(--tm-space-6)));
   }
   .tm-size-palette {
     --tm-dlg-w: 600px;
@@ -570,31 +576,52 @@
       transform: translateY(4px) scale(0.99);
     }
   }
-  /*
-   * Spec 23: under 640 px of width or 560 px of height a dialog is full
-   * screen. Its header keeps the Close button at the top. (Sheet is the
-   * separate primitive for an edge panel.)
-   */
-  @media (max-width: 640px), (max-height: 560px) {
-    .tm-scrim,
-    .tm-scrim.tm-anchor-top {
-      align-items: stretch;
-      padding: 0;
-    }
-    .tm-dialog,
-    .tm-size-lg {
+  @container dialog-viewport (width < 640px) or (height < 560px) {
+    .tm-scrim > .tm-dialog {
       width: 100%;
       max-width: none;
       height: 100%;
       max-height: none;
+      margin: 0;
       border: 0;
       border-radius: 0;
+      padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
     }
     .tm-dialog-head {
+      align-items: center;
       padding-top: max(var(--tm-space-3), env(safe-area-inset-top));
+    }
+    .tm-dialog-head > .tm-dialog-back,
+    .tm-palette-back {
+      display: inline-flex;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .tm-dialog .tm-step-back,
+    .tm-dialog-head > .tm-dialog-close,
+    .tm-palette-close {
+      display: none;
     }
     .tm-dialog-foot {
       padding-bottom: max(var(--tm-space-3), env(safe-area-inset-bottom));
+    }
+    .tm-dialog .tm-switch {
+      min-width: 34px;
+      min-height: 20px;
+    }
+    .tm-dialog .tm-switch::before {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+  @container dialog-viewport (width < 480px) {
+    .tm-dialog-foot {
+      flex-wrap: wrap;
+      reading-flow: flex-visual;
+    }
+    .tm-dialog-foot > .tm-btn-primary {
+      order: -1;
+      flex: 1 1 100%;
     }
   }
 
@@ -910,5 +937,28 @@
     .tm-choice {
       min-height: var(--tm-touch-target);
     }
+  }
+}
+
+/* Phone hit areas apply to custom forms as well as design primitives. */
+@container dialog-viewport (width < 640px) or (height < 560px) {
+  .tm-dialog
+    :is(
+      button:not(.tm-switch),
+      select,
+      textarea,
+      input:not([type="checkbox"], [type="radio"]),
+      summary,
+      [role="option"],
+      [role="tab"]
+    ) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .tm-dialog label:has(input:is([type="checkbox"], [type="radio"])) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
   }
 }

@@ -7,10 +7,6 @@
   padding: var(--tm-space-3);
 }
 
-.tm-host-tools-back {
-  display: none;
-}
-
 .tm-host-tools-target label:has(select) {
   display: grid;
   gap: var(--tm-space-1);
@@ -45,16 +41,7 @@
   display: block;
 }
 
-@media (width < 640px), (height < 560px) {
-  .tm-scrim:has(.tm-host-tools) {
-    padding: 0;
-  }
-  .tm-dialog.tm-host-tools {
-    height: 100dvh;
-    max-height: 100dvh;
-    max-width: 100%;
-    border-radius: 0;
-  }
+@container dialog-viewport (width < 640px) or (height < 560px) {
   .tm-host-tools-layout {
     flex-direction: column;
   }
@@ -64,9 +51,6 @@
   .tm-host-tools-layout[data-level="sections"] > section,
   .tm-host-tools-layout[data-level="page"] > nav {
     display: none;
-  }
-  .tm-host-tools .tm-host-tools-back {
-    display: inline-flex;
   }
 }
 

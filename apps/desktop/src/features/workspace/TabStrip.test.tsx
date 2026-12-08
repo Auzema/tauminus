@@ -266,6 +266,7 @@ describe("TabStrip", () => {
     const { app, home } = await setup();
     const ids = open(app, home, 6);
     const last = ids.at(-1)!;
+    const original = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1600, 900);
     await show(app);
     const inView = () => {
@@ -282,8 +283,7 @@ describe("TabStrip", () => {
       await expect.poll(inView).toBe(true);
       expect(app.workspace.activeTab?.id).toBe(last);
     } finally {
-      // The size the other tests run at.
-      await page.viewport(414, 896);
+      await page.viewport(original.width, original.height);
     }
   });
 

@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Dialog } from "@/design/Dialog.tsx";
+import { Button } from "@/design/Button.tsx";
+import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import {
   type FormEvent,
   type ReactNode,
@@ -54,10 +57,14 @@ const IDLE_CHOICES = [1, 5, 15, 30, 60, 240, 1440];
 export function KeysPage({
   shell,
   host,
+  backRef,
+  compact = false,
   initialTab = "Identities",
 }: {
   shell: AppShell;
   host: HostView | undefined;
+  backRef?: DialogBackRef;
+  compact?: boolean;
   initialTab?: "Identities" | "Known hosts" | undefined;
 }) {
   const store = shell.vault;
@@ -139,6 +146,8 @@ export function KeysPage({
             />
           ) : (
             <Unlocked
+              compact={compact}
+              backRef={backRef}
               store={store}
               identities={identities}
               tools={tools}
@@ -276,6 +285,8 @@ function Unlock({
 }
 
 function Unlocked({
+  compact,
+  backRef,
   store,
   identities,
   tools,
@@ -285,6 +296,8 @@ function Unlocked({
   identities: readonly IdentityView[];
   tools: KeyTools;
   hostsReady: boolean;
+  compact: boolean;
+  backRef?: DialogBackRef | undefined;
 }) {
   const [edit, setEdit] = useState<"generate" | "import" | "edit">();
   const [selected, setSelected] = useState<string>();
@@ -300,9 +313,15 @@ function Unlocked({
   }, [hostsReady, hosts, groups, connectionIdentity]);
   const identity = identities.find((item) => item.id === selected);
   const { status } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useDialogBack(
+    backRef,
+    edit ? () => setEdit(undefined) : identity ? () => setSelected(undefined) : undefined,
+  );
   if (edit)
     return (
       <IdentityForm
+        compact={compact}
+        onBack={() => setEdit(undefined)}
         store={store}
         identity={edit === "edit" ? identity : undefined}
         initialSource={edit === "generate" ? "ed25519" : "paste"}
@@ -391,6 +410,8 @@ const KEY_SOURCES: readonly { value: "paste" | KeyKindSpec; label: string }[] = 
 ];
 
 function IdentityForm({
+  compact,
+  onBack,
   store,
   identity,
   initialSource,
@@ -398,9 +419,16 @@ function IdentityForm({
 }: {
   store: VaultStore;
   identity: IdentityView | undefined;
+  compact: boolean;
+  onBack: () => void;
   initialSource: "paste" | KeyKindSpec;
   onDone: () => void;
 }) {
+  const formId = useId();
+  const [origin] = useState(
+    () => document.querySelector<HTMLDialogElement>("dialog:modal") ?? undefined,
+  );
+  const [modified, setModified] = useState(false);
   const [source, setSource] = useState<"paste" | KeyKindSpec>(initialSource);
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState(identity?.name ?? "");
@@ -457,153 +485,155 @@ function IdentityForm({
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setSaving(false));
   };
-  return (
-    <>
-      <form
-        onSubmit={submit}
-        aria-label={identity ? `Edit ${identity.name}` : "New identity"}
-        className="mb-3 rounded border border-current/15 p-3"
+  const form = (
+    <form
+      id={formId}
+      onChange={() => setModified(true)}
+      onSubmit={submit}
+      aria-label={identity ? `Edit ${identity.name}` : "New identity"}
+      className="mb-3 rounded border border-current/15 p-3"
+    >
+      <Field label="Name">
+        <input
+          required
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          className={FIELD}
+          ref={first}
+        />
+      </Field>
+      <Field label="User">
+        <input
+          value={user}
+          onChange={(e) => setUser(e.target.value)}
+          spellCheck={false}
+          className={FIELD}
+        />
+      </Field>
+      <SlotSource
+        label="Password"
+        slot="password"
+        reference={refs.password}
+        like={vaultBeside(refs, "password")}
+        onChange={reference("password")}
       >
-        <Field label="Name">
+        <Field label={storedPassword ? "Password (stored; type to replace)" : "Password"}>
           <input
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className={FIELD}
-            ref={first}
-          />
-        </Field>
-        <Field label="User">
-          <input
-            value={user}
-            onChange={(e) => setUser(e.target.value)}
-            spellCheck={false}
+            type="password"
+            autoComplete="off"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={removePassword}
             className={FIELD}
           />
         </Field>
+        {storedPassword && (
+          <Remove checked={removePassword} onChange={setRemovePassword}>
+            Remove the stored password
+          </Remove>
+        )}
+      </SlotSource>
+      <SlotSource
+        label="Private key"
+        slot="privateKey"
+        reference={refs.privateKey}
+        like={vaultBeside(refs, "privateKey")}
+        onChange={reference("privateKey")}
+      >
+        <Field label={storedKey ? "Key (one is stored)" : "Key"}>
+          <select
+            value={source}
+            onChange={(e) => {
+              const chosen = KEY_SOURCES.find((k) => k.value === e.target.value);
+              if (chosen) setSource(chosen.value);
+            }}
+            disabled={removeKey}
+            className={FIELD}
+          >
+            {KEY_SOURCES.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {storedKey && value !== "paste" ? `${label}, replacing the stored one` : label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {source === "paste" && (
+          <Field
+            label={storedKey ? "Private key (stored; paste to replace)" : "Private key (OpenSSH)"}
+          >
+            <textarea
+              value={privateKey}
+              onChange={(e) => setPrivateKey(e.target.value)}
+              disabled={removeKey}
+              rows={3}
+              spellCheck={false}
+              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              className={`${FIELD} font-mono text-xs`}
+            />
+          </Field>
+        )}
+        {source === "paste" && !removeKey && privateKey.trim() && (
+          <Field label="OpenSSH user certificate (optional)">
+            <textarea
+              rows={2}
+              value={certificate}
+              onChange={(e) => setCertificate(e.target.value)}
+              className={FIELD}
+              spellCheck={false}
+            />
+          </Field>
+        )}
+        {storedKey && (
+          <Remove checked={removeKey} onChange={setRemoveKey}>
+            Remove the stored key and its passphrase
+          </Remove>
+        )}
+      </SlotSource>
+      {!keyGone && (source === "paste" || refs.privateKey) && (
         <SlotSource
-          label="Password"
-          slot="password"
-          reference={refs.password}
-          like={vaultBeside(refs, "password")}
-          onChange={reference("password")}
+          label="Key passphrase"
+          slot="passphrase"
+          reference={refs.passphrase}
+          like={vaultBeside(refs, "passphrase")}
+          onChange={reference("passphrase")}
         >
-          <Field label={storedPassword ? "Password (stored; type to replace)" : "Password"}>
+          <Field label="Key passphrase">
             <input
               type="password"
               autoComplete="off"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              disabled={removePassword}
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
               className={FIELD}
             />
           </Field>
-          {storedPassword && (
-            <Remove checked={removePassword} onChange={setRemovePassword}>
-              Remove the stored password
-            </Remove>
-          )}
         </SlotSource>
-        <SlotSource
-          label="Private key"
-          slot="privateKey"
-          reference={refs.privateKey}
-          like={vaultBeside(refs, "privateKey")}
-          onChange={reference("privateKey")}
-        >
-          <Field label={storedKey ? "Key (one is stored)" : "Key"}>
-            <select
-              value={source}
-              onChange={(e) => {
-                const chosen = KEY_SOURCES.find((k) => k.value === e.target.value);
-                if (chosen) setSource(chosen.value);
-              }}
-              disabled={removeKey}
-              className={FIELD}
-            >
-              {KEY_SOURCES.map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {storedKey && value !== "paste" ? `${label}, replacing the stored one` : label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {source === "paste" && (
-            <Field
-              label={storedKey ? "Private key (stored; paste to replace)" : "Private key (OpenSSH)"}
-            >
-              <textarea
-                value={privateKey}
-                onChange={(e) => setPrivateKey(e.target.value)}
-                disabled={removeKey}
-                rows={3}
-                spellCheck={false}
-                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                className={`${FIELD} font-mono text-xs`}
-              />
-            </Field>
-          )}
-          {source === "paste" && !removeKey && privateKey.trim() && (
-            <Field label="OpenSSH user certificate (optional)">
-              <textarea
-                rows={2}
-                value={certificate}
-                onChange={(e) => setCertificate(e.target.value)}
-                className={FIELD}
-                spellCheck={false}
-              />
-            </Field>
-          )}
-          {storedKey && (
-            <Remove checked={removeKey} onChange={setRemoveKey}>
-              Remove the stored key and its passphrase
-            </Remove>
-          )}
-        </SlotSource>
-        {!keyGone && (source === "paste" || refs.privateKey) && (
-          <SlotSource
-            label="Key passphrase"
-            slot="passphrase"
-            reference={refs.passphrase}
-            like={vaultBeside(refs, "passphrase")}
-            onChange={reference("passphrase")}
-          >
-            <Field label="Key passphrase">
-              <input
-                type="password"
-                autoComplete="off"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                className={FIELD}
-              />
-            </Field>
-          </SlotSource>
-        )}
-        <label className="mb-1 flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={shared && !reads}
-            disabled={reads}
-            onChange={(e) => setShared(e.target.checked)}
-          />
-          Share through sync
-        </label>
+      )}
+      <label className="mb-1 flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={shared && !reads}
+          disabled={reads}
+          onChange={(e) => setShared(e.target.checked)}
+        />
+        Share through sync
+      </label>
+      <p className="mb-3 text-xs opacity-70">
+        {reads
+          ? identity?.sync
+            ? "It reads a password manager, so it stops syncing. The other devices keep the password and key they already have: change them on the target."
+            : "It reads a password manager, so it stays on this device. Other devices sign in to the manager themselves."
+          : shared
+            ? "Its password and key go to every device that syncs, sealed with the sync key. Stopping later does not take them back from the other devices or the target: change the password and key then."
+            : "Kept on this device only. Hosts that use it still sync, and log in elsewhere only where this identity is too."}
+      </p>
+      {addsReferences(sent, was) && (
         <p className="mb-3 text-xs opacity-70">
-          {reads
-            ? identity?.sync
-              ? "It reads a password manager, so it stops syncing. The other devices keep the password and key they already have: change them on the target."
-              : "It reads a password manager, so it stays on this device. Other devices sign in to the manager themselves."
-            : shared
-              ? "Its password and key go to every device that syncs, sealed with the sync key. Stopping later does not take them back from the other devices or the target: change the password and key then."
-              : "Kept on this device only. Hosts that use it still sync, and log in elsewhere only where this identity is too."}
+          Saving asks you, in a system dialog, to allow each new password manager reference.
+          Tauminus reads it only when a host asks for that secret, and keeps no copy.
         </p>
-        {addsReferences(sent, was) && (
-          <p className="mb-3 text-xs opacity-70">
-            Saving asks you, in a system dialog, to allow each new password manager reference.
-            Tauminus reads it only when a host asks for that secret, and keeps no copy.
-          </p>
-        )}
-        <Problem text={error} />
+      )}
+      <Problem text={error} />
+      {!compact && (
         <div className="flex gap-2">
           <span className="flex-1" />
           <button type="button" onClick={onDone} className="btn">
@@ -611,8 +641,31 @@ function IdentityForm({
           </button>
           <Submit disabled={saving}>{saving && generate ? "Generating…" : "Save"}</Submit>
         </div>
-      </form>
-    </>
+      )}
+    </form>
+  );
+  return compact ? (
+    <Dialog
+      title={identity ? `Edit ${identity.name}` : "New identity"}
+      portalRoot={origin}
+      dirty={modified}
+      dismissBlocked={saving ? "Saving identity" : undefined}
+      onClose={onBack}
+      footer={
+        <>
+          <Button disabled={saving} onClick={onBack}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form={formId} busy={saving}>
+            {saving && generate ? "Generating…" : "Save"}
+          </Button>
+        </>
+      }
+    >
+      {form}
+    </Dialog>
+  ) : (
+    form
   );
 }
 

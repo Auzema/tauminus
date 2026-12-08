@@ -381,31 +381,31 @@
   padding-left: var(--tm-space-4);
 }
 
-/* Narrow windows: the groups sit in a scrolling row above the page. */
-@media (max-width: 640px) {
+@container dialog-viewport (width < 640px) or (height < 560px) {
   .tm-set {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "top"
-      "nav"
-      "main";
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "top" "content";
   }
 
+  .tm-set-nav,
+  .tm-set-main {
+    grid-area: content;
+  }
+  .tm-set[data-page="false"] .tm-set-main,
+  .tm-set[data-page="true"] .tm-set-nav {
+    display: none;
+  }
   .tm-set-top {
     flex-wrap: wrap;
   }
-
   .tm-set-nav {
-    flex-direction: row;
     border-right: 0;
-    border-bottom: 1px solid var(--tm-line);
   }
-
   .tm-set-nav button {
+    min-height: 44px;
     flex: none;
   }
-
   .tm-set-row {
     flex-direction: column;
   }

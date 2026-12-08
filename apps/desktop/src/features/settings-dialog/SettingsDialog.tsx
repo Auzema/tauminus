@@ -185,6 +185,10 @@ export function SettingsDialog({
     () => catalogForTray(baseCatalog, trayAvailable),
     [baseCatalog, trayAvailable],
   );
+  const [compact, setCompact] = useState(false);
+  const [showGroup, setShowGroup] = useState(initialGroup !== undefined);
+  const groupNav = useRef<HTMLElement>(null);
+  const groupContent = useRef<HTMLDivElement>(null);
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
   const [query, setQuery] = useState("");
@@ -211,6 +215,7 @@ export function SettingsDialog({
   if (seen.group !== initialGroup || seen.host !== initialHost) {
     setSeen({ group: initialGroup, host: initialHost });
     if (initialGroup) {
+      setShowGroup(true);
       setGroup(initialGroup);
       setQuery("");
     }
@@ -602,6 +607,8 @@ export function SettingsDialog({
   };
 
   const goto = (g: GroupId) => {
+    setShowGroup(true);
+    if (compact) requestAnimationFrame(() => groupContent.current?.focus());
     setGroup(g);
     setQuery("");
   };
@@ -894,6 +901,18 @@ export function SettingsDialog({
       dirty={dirty || highlightDirty}
       leaveRef={leave}
       onClose={onClose}
+      onCompactChange={setCompact}
+      onBack={
+        showGroup || searching
+          ? () => {
+              setShowGroup(false);
+              setQuery("");
+              requestAnimationFrame(() =>
+                groupNav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus(),
+              );
+            }
+          : undefined
+      }
       footer={
         dirty || status ? (
           <>
@@ -931,7 +950,7 @@ export function SettingsDialog({
         ) : undefined
       }
     >
-      <div className="tm-set">
+      <div className="tm-set" data-page={showGroup || searching}>
         <div className="tm-set-top">
           <div className="tm-set-scope">
             <span>Scope</span>
@@ -958,7 +977,7 @@ export function SettingsDialog({
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
         </div>
-        <nav className="tm-set-nav" aria-label="Settings groups">
+        <nav ref={groupNav} className="tm-set-nav" aria-label="Settings groups">
           {GROUPS.map((g) => {
             const n = views ? changedIn(g.id) : 0;
             const here = !searching && group === g.id;
@@ -983,7 +1002,7 @@ export function SettingsDialog({
             );
           })}
         </nav>
-        <div className="tm-set-main">
+        <div ref={groupContent} tabIndex={-1} className="tm-set-main">
           {searching && views ? (
             <output className="tm-sr">
               {shownMatches.length}{" "}

@@ -132,6 +132,11 @@
 .inspector-row:focus-within > button {
   opacity: 1;
 }
+@media (hover: none) {
+  .inspector-row > button {
+    opacity: 1;
+  }
+}
 .inspector-note,
 .inspector-error {
   padding: 12px;

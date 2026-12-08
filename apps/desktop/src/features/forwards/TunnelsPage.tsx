@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AppShell } from "@/app/shell.ts";
 import type { HostView, ForwardSpec, ForwardState, ProjectView } from "@/ipc/index.ts";
@@ -297,6 +298,7 @@ function TunnelCard({
 }
 
 export function TunnelsPage({
+  backRef,
   initialProject,
   shell,
   store,
@@ -313,6 +315,7 @@ export function TunnelsPage({
 }: {
   shell: AppShell;
   store: ForwardsStore;
+  backRef?: DialogBackRef;
   initialProject?: string | undefined;
   host: HostView | undefined;
   hosts: readonly HostView[];
@@ -355,6 +358,7 @@ export function TunnelsPage({
       onDirty(false);
     };
   }, [editing, onEditing, onDirty]);
+  useDialogBack(backRef, editing ? () => leave(() => setEditor(undefined)) : undefined);
   const cards = selected.flatMap((item) =>
     item.forwards.filter(identified).map((rule) => ({ host: item, rule })),
   );

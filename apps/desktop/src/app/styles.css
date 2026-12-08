@@ -655,32 +655,6 @@
     color: var(--danger);
   }
 
-  /*
-   * Phones: dialogs become bottom sheets that span the width, the way native
-   * sheets do, so a thumb reaches their buttons.
-   */
-  @media (max-width: 639px) {
-    .modal,
-    .overlay > .panel {
-      width: 100% !important;
-      max-width: 100%;
-      max-height: 92dvh;
-      margin: auto 0 0;
-      border-bottom-width: 0;
-      border-radius: 1rem 1rem 0 0;
-      /* Clears the home indicator even when the dialog sets its own padding. */
-      padding-bottom: max(1rem, env(safe-area-inset-bottom)) !important;
-    }
-    .modal {
-      top: auto;
-      bottom: 0;
-    }
-    .overlay {
-      align-items: flex-end;
-      padding-top: 0;
-    }
-  }
-
   /* Touch screens get 40 px targets and 16 px field text, whatever UI Size says. */
   @media (pointer: coarse) {
     .btn {
@@ -824,14 +798,4 @@
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-}
-
-@media (max-width: 420px) {
-  .tm-dialog.tm-held-call {
-    width: 100dvw;
-    height: 100dvh;
-    max-width: none;
-    max-height: none;
-    border-radius: 0;
-  }
 }

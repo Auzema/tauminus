@@ -15,7 +15,7 @@ import { flushSync } from "react-dom";
 
 import { Dialog } from "@/design/Dialog.tsx";
 import { IconButton } from "@/design/Button.tsx";
-import { Close, Search, Settings } from "@/design/icons.tsx";
+import { ArrowLeft, Close, Search, Settings } from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
 import { useOpenRow, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
@@ -184,6 +184,7 @@ function PaletteDialog({
       }
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-4">
+        <IconButton className="tm-palette-back" label="Back" icon={<ArrowLeft />} onClick={close} />
         <Search className="size-4 shrink-0 text-muted" />
         <input
           data-autofocus
@@ -203,7 +204,7 @@ function PaletteDialog({
           }}
           onKeyDown={onKeyDown}
         />
-        <IconButton label="Close" icon={<Close />} onClick={close} />
+        <IconButton className="tm-palette-close" label="Close" icon={<Close />} onClick={close} />
       </div>
       <div
         id={listId}

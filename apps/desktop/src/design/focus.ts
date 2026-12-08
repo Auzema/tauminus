@@ -64,7 +64,21 @@ export function trapTab(e: KeyboardEvent, root: HTMLElement): void {
   if (e.key !== "Tab") return;
   const els = focusables(root);
   const first = els[0];
-  const last = els[els.length - 1];
+  // A narrow footer uses flex-visual reading order. Native Tab visits its
+  // primary button first, so wrapping must use the same last control.
+  const end = els.at(-1);
+  const footer = end?.closest<HTMLElement>(".tm-dialog-foot");
+  const last =
+    footer && getComputedStyle(footer).getPropertyValue("reading-flow") === "flex-visual"
+      ? els
+          .filter((el) => footer.contains(el))
+          .toSorted((a, b) => {
+            const boxA = a.getBoundingClientRect();
+            const boxB = b.getBoundingClientRect();
+            return boxA.top - boxB.top || boxA.left - boxB.left;
+          })
+          .at(-1)
+      : end;
   if (!first || !last) {
     e.preventDefault();
     root.focus();

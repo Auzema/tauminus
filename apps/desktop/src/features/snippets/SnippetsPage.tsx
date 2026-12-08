@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { startupChoice } from "@/ipc/snippets.ts";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AppShell, SnippetTarget } from "@/app/shell.ts";
@@ -33,6 +34,7 @@ export function SnippetsPage({
   host,
   onOpen,
   onDirty,
+  backRef,
   onEditing,
   onSaving,
   leave,
@@ -43,6 +45,7 @@ export function SnippetsPage({
   host: HostView | undefined;
   onOpen: () => Promise<void>;
   onDirty: (dirty: boolean) => void;
+  backRef?: DialogBackRef;
   onEditing: (editing: boolean) => void;
   onSaving: (saving: boolean) => void;
   leave: (then: () => void) => void;
@@ -174,6 +177,22 @@ export function SnippetsPage({
     [s.name, s.folder, s.description, s.body].some((value) =>
       value?.toLowerCase().includes(needle),
     ),
+  );
+  useDialogBack(
+    backRef,
+    editor
+      ? () => leave(closeEditor)
+      : choice
+        ? () => {
+            invalidate();
+            setRunning(false);
+            setChoice(undefined);
+          }
+        : draft
+          ? () => setDraft(undefined)
+          : deleting
+            ? () => setDeleting(undefined)
+            : undefined,
   );
   const byHost = new Map<string | null, SnippetTarget[]>();
   if (choice?.mode === "Run on sessions") {

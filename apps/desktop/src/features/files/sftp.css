@@ -1,8 +1,10 @@
 /* SPDX-FileCopyrightText: 2026 Tauminus contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
-.tm-dialog:has(.sftp-page) {
-  width: min(76rem, 96vw);
-  max-width: 96vw;
+@container dialog-viewport (width >= 640px) and (height >= 560px) {
+  .tm-dialog:has(.sftp-page) {
+    width: min(76rem, 96vw);
+    max-width: 96vw;
+  }
 }
 .sftp-panes {
   display: grid;
@@ -103,7 +105,24 @@
 .sftp-pane p[role="alert"] {
   color: var(--tm-danger);
 }
-@media (width < 640px), (height < 560px) {
+.sftp-step-foot,
+.sftp-step-foot .tm-btn {
+  width: 100%;
+}
+.sftp-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tm-space-4);
+  padding: 0;
+  list-style: none;
+}
+.sftp-steps [aria-current="step"] {
+  font-weight: 600;
+}
+.sftp-pane[data-compact] tr[data-row] {
+  height: 44px;
+}
+@container dialog-viewport (width < 640px) or (height < 560px) {
   .sftp-panes {
     display: flex;
     flex-direction: column;
