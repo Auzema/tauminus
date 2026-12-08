@@ -552,3 +552,22 @@ within 50 MiB between successive rounds. macOS DOM exceeded the 50 ms input
 p99 limit in the plain flood (55 ms), round two (69 ms) and round three (93 ms).
 Round three also dropped 6.280% of frames, above the 5% limit. The macOS
 performance investigation remains open. [Issue #429](https://github.com/KKloudTarus/tauminus/issues/429)
+
+The DOM trace splits each over-budget p99 input sample at the arrival of
+its matching echo in the webview, the xterm write callback and the matching
+row render. Both renderers ran with an animated spinner and reduced motion
+requested. DOM used a 31 × 13 grid and auto used 35 × 13.
+
+| macOS DOM scenario | Probe index | Input to echo arrival | Arrival to parse | Parse to render | Total |
+|---|---:|---:|---:|---:|---:|
+| Plain 500 MiB | 9 | 24 ms | 1 ms | 30 ms | 55 ms |
+| Three panes, round 2 | 196 | 49 ms | 0 ms | 20 ms | 69 ms |
+| Three panes, round 3 | 122 | 90 ms | 0 ms | 3 ms | 93 ms |
+
+Each row is the single rendered probe at the scenario's nearest-rank p99.
+In round three, 90 of 93 ms had elapsed by the first webview output
+callback, which also carried the matching echo. That interval includes
+the trip through the PTY and scheduling the webview callback. The trace
+cannot separate those costs. The blank-page callbacks ran at about 60 Hz
+on both runners. Their power reports omit the physical refresh rate.
+[DOM trace](https://github.com/hofang42/tauminus/actions/runs/47991569395/artifacts/16138667020) · [Auto trace](https://github.com/hofang42/tauminus/actions/runs/47991569395/artifacts/16139130221)
