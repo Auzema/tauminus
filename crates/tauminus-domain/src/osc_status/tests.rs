@@ -522,10 +522,16 @@ fn only_explicit_keys_of_a_named_root_question_are_available() {
     }
     for label in ["Yes\u{202e}No", "A\u{2066}B", "word\u{00ad}break"] {
         let encoded = BASE64.encode(label.as_bytes());
-        assert!(parse(&format!("{question}:tauminuskeys=y.WWVz,n.{encoded}")).is_empty());
+        assert_eq!(
+            parse(&format!("{question}:tauminuskeys=y.WWVz,n.{encoded}")),
+            Vec::<(char, String)>::new()
+        );
     }
-    assert!(parse(question).is_empty());
-    assert!(parse(&question.replace("question", "auth")).is_empty());
+    assert_eq!(parse(question), Vec::<(char, String)>::new());
+    assert_eq!(
+        parse(&question.replace("question", "auth")),
+        Vec::<(char, String)>::new()
+    );
 }
 
 #[test]
@@ -543,5 +549,8 @@ fn a_question_offers_nine_keys_and_discards_the_whole_list_at_ten() {
     };
     let expected: Vec<_> = ('1'..='9').map(|key| (key, String::from("OK"))).collect();
     assert_eq!(parse_keys(nine), expected);
-    assert!(parse_keys(&format!("{nine},a.T0s")).is_empty());
+    assert_eq!(
+        parse_keys(&format!("{nine},a.T0s")),
+        Vec::<(char, String)>::new()
+    );
 }

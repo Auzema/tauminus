@@ -180,12 +180,18 @@ impl ForwardHost {
             return Err(ForwardError::DestinationHost(text.into()));
         }
         HostName::parse(text)
-            .map(|h| Self(h.to_string()))
+            .map(Self::from)
             .map_err(|_| ForwardError::DestinationHost(text.into()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<HostName> for ForwardHost {
+    fn from(host: HostName) -> Self {
+        Self(host.to_string())
     }
 }
 
@@ -204,7 +210,7 @@ pub struct Destination {
 
 impl Destination {
     pub fn new(host: HostName, port: u16) -> Result<Self, ForwardError> {
-        Self::from_host(ForwardHost(host.to_string()), port)
+        Self::from_host(host.into(), port)
     }
 
     pub fn from_host(host: ForwardHost, port: u16) -> Result<Self, ForwardError> {

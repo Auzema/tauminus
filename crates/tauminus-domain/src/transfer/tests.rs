@@ -44,7 +44,7 @@ fn a_conflict_releases_its_worker_but_survives_history_and_needs_a_choice() {
     assert_eq!(m.start_next(1), Some(second));
     assert!(m.retry(first).is_err());
     assert!(m.resume(first).is_err());
-    assert!(m.clear_history_except(&none()).is_empty());
+    assert_eq!(m.clear_history_except(&none()), Vec::<u64>::new());
     assert_eq!(status(&m, first), TransferStatus::Conflict);
     m.skip_conflict(first).unwrap();
     assert_eq!(status(&m, first), TransferStatus::Skipped);

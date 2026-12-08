@@ -1612,9 +1612,21 @@ fn assert_guard_confirmation(lines: &[&str]) {
     assert!(misses.is_empty(), "{misses:?}");
 }
 
+fn assert_flagged_rules(cases: &[(&str, Rule)]) {
+    for &(line, rule) in cases {
+        let verdict = on().check(line);
+        assert_ne!(verdict.class, VerdictClass::Clean, "{line:?}");
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == rule),
+            "{line:?}: got {:?}",
+            verdict.findings
+        );
+    }
+}
+
 #[test]
-fn stdin_interpreters_git_config_editor_escapes_and_crontab_ask() {
-    let flagged = [
+fn stdin_interpreters_ask_for_the_expected_rule() {
+    assert_flagged_rules(&[
         ("python3 - <<X", Rule::PipeToShell),
         (
             "python3 - <<X\nimport os; os.system('rm -rf /data')\nX",
@@ -1694,6 +1706,12 @@ fn stdin_interpreters_git_config_editor_escapes_and_crontab_ask() {
         ("make -f /dev/stdin", Rule::PipeToShell),
         ("make -f Makefile -f /dev/stdin", Rule::PipeToShell),
         ("make --makefile=-", Rule::PipeToShell),
+    ]);
+}
+
+#[test]
+fn git_config_editor_and_crontab_ask_and_safe_inputs_stay_clean() {
+    assert_flagged_rules(&[
         (
             "git -c core.pager='sh -c \"rm -rf /data\"' log",
             Rule::RecursiveDelete,
@@ -1744,16 +1762,7 @@ fn stdin_interpreters_git_config_editor_escapes_and_crontab_ask() {
             "crontab <<X\n* * * * * rm -rf /data\nX",
             Rule::RecursiveDelete,
         ),
-    ];
-    for (line, rule) in flagged {
-        let verdict = on().check(line);
-        assert_ne!(verdict.class, VerdictClass::Clean, "{line:?}");
-        assert!(
-            verdict.findings.iter().any(|f| f.rule == rule),
-            "{line:?}: got {:?}",
-            verdict.findings
-        );
-    }
+    ]);
 
     let safe = [
         "python3 script.py",

@@ -228,8 +228,6 @@ struct Entry {
     in_order: bool,
     /// Held outside the FIFO until its descendants stop writing.
     deferred: bool,
-    /// Holds one of the running slots.
-    slot: bool,
     stop: Option<StopKind>,
     /// Which finish this is, so a stale record of an earlier one is skipped.
     finished_at: u64,
@@ -312,7 +310,6 @@ impl Machine {
                 cause: None,
                 deferred,
                 in_order: !deferred,
-                slot: false,
                 stop: None,
                 finished_at: 0,
                 seen: true,
@@ -396,7 +393,6 @@ impl Machine {
             }
             entry.revision += 1;
             entry.status = TransferStatus::Transferring;
-            entry.slot = true;
             entry.stop = None;
             entry.cause = None;
             entry.meter.reset();
@@ -593,18 +589,17 @@ impl Machine {
             (Outcome::Done, _) => (TransferStatus::Completed, None),
             (Outcome::Failed(cause), _) => (TransferStatus::Failed, Some(cause)),
             (Outcome::Conflict(cause), None) => (TransferStatus::Conflict, Some(cause)),
-            (Outcome::Conflict(_), Some(StopKind::Pause)) => (TransferStatus::Paused, None),
-            (Outcome::Conflict(_), Some(StopKind::Cancel)) => (TransferStatus::Cancelled, None),
-            (Outcome::Stopped, Some(StopKind::Pause)) => (TransferStatus::Paused, None),
-            (Outcome::Stopped, Some(StopKind::Cancel)) => (TransferStatus::Cancelled, None),
+            (Outcome::Conflict(_) | Outcome::Stopped, Some(StopKind::Pause)) => {
+                (TransferStatus::Paused, None)
+            }
+            (Outcome::Conflict(_) | Outcome::Stopped, Some(StopKind::Cancel)) => {
+                (TransferStatus::Cancelled, None)
+            }
             (Outcome::Stopped, None) => (TransferStatus::Failed, Some("interrupted".to_owned())),
         };
         entry.status = status;
         entry.cause = cause;
-        if entry.slot {
-            entry.slot = false;
-            self.slots -= 1;
-        }
+        self.slots -= 1;
         if status.is_finished() {
             self.mark_finished(id);
         }

@@ -401,19 +401,19 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
     };
     Some(StatusReport {
         state,
+        question,
         app,
         id,
-        question,
     })
 }
 
 /// Optional Tauminus extension: up to nine distinct, explicitly supplied ASCII
 /// hotkeys paired with base64 display labels. A malformed list offers no keys.
 fn answer_keys(value: &[u8]) -> Option<Vec<(char, String)>> {
-    let mut keys = Vec::new();
     static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\p{Cf}").expect("Unicode format character category")
     });
+    let mut keys = Vec::new();
     for choice in value.split(|&b| b == b',') {
         let [key, b'.', label @ ..] = choice else {
             return None;

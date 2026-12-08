@@ -59,8 +59,8 @@ fn assigning_highlight_sets_preserves_host_edits_and_rejects_stale_or_missing_ho
         Err(HostsError::HighlightSetsChanged),
     );
     assert_eq!(
-        inventory.host(&id).unwrap().settings.triggers,
-        [set.clone()]
+        inventory.host(&id).unwrap().settings.triggers.as_slice(),
+        std::slice::from_ref(&set)
     );
     inventory.remove_host(&id).unwrap();
     assert_eq!(

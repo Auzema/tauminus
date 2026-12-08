@@ -2360,7 +2360,7 @@ fn short_option_takes_next(text: &str, values: &[&str]) -> bool {
         let mut buf = [0u8; 5];
         buf[0] = b'-';
         let ch_len = ch.encode_utf8(&mut buf[1..]).len();
-        let Ok(flag) = std::str::from_utf8(&buf[..1 + ch_len]) else {
+        let Ok(flag) = std::str::from_utf8(&buf[..=ch_len]) else {
             return false;
         };
         if values.contains(&flag) {
@@ -2479,9 +2479,7 @@ fn any_option_value(
     git_subcommand: Option<&str>,
     mut pred: impl FnMut(&Word) -> bool,
 ) -> bool {
-    let known_values = git_subcommand
-        .map(git_subcommand_value_options)
-        .unwrap_or(&[]);
+    let known_values = git_subcommand.map_or(&[][..], git_subcommand_value_options);
     let mut skip_next = false;
     let mut prev_was_value = false;
     for (at, word) in args.iter().enumerate() {
@@ -2496,13 +2494,13 @@ fn any_option_value(
             let keep_scanning = git_subcommand.is_some_and(|subcommand| {
                 subcommand == "pull"
                     || (!was_value && at > 0 && {
-                        let prev = &args[at - 1];
-                        prev.text.starts_with('-')
-                            && prev.text.len() > 1
-                            && prev.text != "--"
-                            && !prev.text.contains('=')
-                            && !known_values.contains(&prev.text.as_str())
-                            && !git_switch_without_value(subcommand, &prev.text)
+                        let option = &args[at - 1].text;
+                        option.starts_with('-')
+                            && option.len() > 1
+                            && option != "--"
+                            && !option.contains('=')
+                            && !known_values.contains(&option.as_str())
+                            && !git_switch_without_value(subcommand, option)
                     })
             });
             if keep_scanning {

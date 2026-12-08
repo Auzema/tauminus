@@ -177,16 +177,14 @@ mod tests {
     #[test]
     fn a_new_turn_seen_focus_and_cancel_each_discard_a_held_result() {
         let key = key("1");
+        let before_hold = HOLD.checked_sub(Duration::from_millis(1)).unwrap();
         for interrupt in 0..4 {
             let mut gate = NotifyGate::default();
             assert_eq!(
                 gate.report(Duration::ZERO, &key, Notice::Completed),
                 Some(HOLD)
             );
-            assert_eq!(
-                gate.take(HOLD - Duration::from_millis(1), &key, None, |_| true),
-                None
-            );
+            assert_eq!(gate.take(before_hold, &key, None, |_| true), None);
             match interrupt {
                 0 => gate.working(&key),
                 1 => gate.seen(&key),

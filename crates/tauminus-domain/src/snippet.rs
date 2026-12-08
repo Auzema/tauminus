@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::hosts::{Label, SnippetId};
@@ -108,6 +109,9 @@ impl SnippetId {
 impl Snippet {
     /// Checks the body: not blank, within [`MAX_BODY`], at most
     /// [`MAX_VARIABLES`] placeholders. O(n).
+    ///
+    /// # Panics
+    /// Panics if the generated startup reference no longer fits the snippet ID format.
     pub fn new(
         id: SnippetId,
         name: Label,
@@ -123,7 +127,6 @@ impl Snippet {
         variables(&body)?;
         // A valid old-format ID that the old library never generates. Pin both
         // the snippet's identity and its body; labels and descriptions can change.
-        use sha2::{Digest as _, Sha256};
         let digest =
             |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(&Sha256::digest(bytes)[..16]);
         let startup_ref = SnippetId::parse(&format!(
