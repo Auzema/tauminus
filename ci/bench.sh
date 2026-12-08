@@ -50,7 +50,8 @@ rss_kib() {
 }
 
 export PATH="$tools:$PATH"
-if [ "$(uname)" = Darwin ]; then
+kernel=$(uname)
+if [ "$kernel" = Darwin ]; then
   # The throwaway runner only: no App Nap for any app, as for a frontmost one.
   defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
   # Record the mode and power policy before timing the app. Some virtual displays omit the refresh rate.
@@ -61,12 +62,12 @@ export TAUMINUS_LOG="${TAUMINUS_LOG:-debug,russh=info}"
 now_ms > "$out/launched_ms"
 "$app" > "$out/app.log" 2>&1 &
 app_pid=$!
-if [ "$(uname)" = Darwin ]; then
+if [ "$kernel" = Darwin ]; then
   # A user's terminal is the frontmost app. Started from a CI shell it is
   # not, and App Nap then coalesces its timers and throttles its drawing.
   (sleep 8 && osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $app_pid) to true" > /dev/null 2>&1 || true) &
 fi
-if [ "$(uname)" = Linux ]; then
+if [ "$kernel" = Linux ]; then
   # No window manager on Xvfb: give the window focus as a user's click would.
   (sleep 8 && xdotool search --sync --onlyvisible --name Tauminus windowactivate > /dev/null 2>&1 || true) &
 fi
@@ -80,11 +81,11 @@ while [ ! -s "$out/report.json" ] && [ $SECONDS -lt $timeout ] && kill -0 "$app_
     echo "no note from the benchmark after 180 s" >&2
     break
   fi
-  pids=$(tree "$app_pid")
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$kernel" = Darwin ]; then
     web=$(pgrep -f 'com.apple.WebKit' || true)
   else
     # The app's children include its shells; only WebKit's processes count.
+    pids=$(tree "$app_pid")
     web=$(webkit_only $pids)
   fi
   # shellcheck disable=SC2086 # word splitting turns the lists into arguments
@@ -94,7 +95,7 @@ done
 
 if [ ! -s "$out/report.json" ]; then
   # What the window showed when the run gave up.
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$kernel" = Darwin ]; then
     screencapture -x "$out/screen.png" || true
   else
     import -window root "$out/screen.png" || true
