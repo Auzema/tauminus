@@ -654,6 +654,14 @@ one WebKitGTK webview displaying a single paragraph. The sample came from
 mapping alone occupied 44.30 MiB. This measures the native host process,
 before adding the desktop shell, PTYs or agent records.
 
+A same-host comparison used two runs of each release. Before the runtime
+pane lookup change (`f86727c0`), event-to-list p95 was 25.36 and 40.13 ms.
+With the change (`90b4b11c`), it was 18.22 and 18.79 ms. Both versions
+retained all 64 streams. The candidate used 202.73 and 202.94 MiB backend
+RSS. Combined idle CPU was higher in the candidate samples (4.58% and
+4.60%) than in the controls (2.27% and 2.97%). All four samples exceeded
+both resource budgets.
+
 **Keep the cap at 64 attached streams.** Even one tab exceeded both
 budgets on this runner. Lowering the cap would restrict sessions while
 leaving the measured baseline over budget. On all three runs the 65th
