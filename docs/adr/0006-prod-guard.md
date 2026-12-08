@@ -135,7 +135,7 @@ earlier line still leads where it points.
 - The guard cannot see aliases or functions defined on the server, scripts
   run by file name, or programs that delete data without a telling command
   line.
-- On the 215-line safe corpus, one line asks: `echo "DROP TABLE is
+- On the 266-line safe corpus, one line asks: `echo "DROP TABLE is
   dangerous"`. `rm` with a word that starts with a variable, such as
   `rm -f "$f"`, asks too: rm reads any word starting with `-` as options.
   `rm -f -- "$f"` does not ask.

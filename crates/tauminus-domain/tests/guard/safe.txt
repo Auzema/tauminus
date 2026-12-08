@@ -233,3 +233,38 @@ gawk --version
 awk -f lib.awk -f main.awk file
 awk -F: -f prog.awk file
 gawk -pprof.out '{print}' file
+printf '' | python3 "$SCRIPT_DIR/run.py"
+gawk -W assign x=1 'BEGIN { print x }'
+GIT_PAGER=less git log
+GIT_PAGER=cat git log
+GIT_PAGER='' git log
+GIT_CONFIG_COUNT=0 GIT_CONFIG_KEY_0=core.sshCommand GIT_CONFIG_VALUE_0=ssh git status
+git commit -c HEAD
+git grep -c pattern
+git bisect start
+git bisect good HEAD
+git bisect bad HEAD
+git bisect reset
+git commit -m VIMINIT='terminal true'
+vim -c 'write! file.txt'
+vim -c 'set number | set relativenumber'
+sudo -u root GIT_PAGER=less git log
+sudo GIT_CONFIG_COUNT=0 git status
+vim -c 'w!' file.txt
+vim -c 'w! | set number' file.txt
+vim -c'set number' file.txt
+git clone -bmenu https://example.invalid/r
+git clone https://example.invalid/r.git
+git push -u origin main
+git ls-remote --exit-code origin
+sudo FOO=1 make
+ex -sc 'w!' file.txt
+vim -nc 'set number' file.txt
+vim -tconstruct file.txt
+git clone -b main -- https://example.invalid/r
+git clone -- https://example.invalid/r -u
+git push -o -- origin main
+vim --startuptime /tmp/vim.log file.txt
+vim -- -c '1,$!true' file.txt
+git clone -q -- https://example.invalid/r -u
+git archive --format=tar --remote=origin HEAD

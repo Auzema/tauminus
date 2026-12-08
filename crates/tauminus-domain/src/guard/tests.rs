@@ -410,6 +410,12 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         "eval ".repeat(MAX_LINE / 5),
         "bash -c ".repeat(MAX_LINE / 8),
         "python -c x; ".repeat(MAX_LINE / 13),
+        // One command with interpreter words among its arguments and many input redirects.
+        format!(
+            "echo {}{}",
+            "python3 ".repeat(MAX_LINE / 32),
+            "</tmp/input ".repeat(MAX_LINE / 32),
+        ),
         "delete from t ".repeat(MAX_LINE / 14),
         format!("{}{}", "'".repeat(3), "\"$(".repeat(MAX_LINE / 4)),
         format!("rm {}", "a".repeat(MAX_LINE - 3)),
@@ -1468,6 +1474,145 @@ fn a_guard_tamper_finding_asks_and_is_high_impact_on_prod() {
 }
 
 #[test]
+fn attached_stdin_program_paths_require_confirmation() {
+    assert_guard_confirmation(&[
+        r#"printf '' | python3 "$SCRIPT""#,
+        "python3 \"$SCRIPT\" <<X\nprint(1)\nX",
+        r#"printf '' | awk -f "$PROGRAM""#,
+        r#"printf '' | make -f "$MAKEFILE""#,
+        r#"printf '' | make --file="$MAKEFILE""#,
+        "mawk -We /dev/stdin",
+        "mawk -W e /dev/stdin",
+        "gawk -W fil /dev/stdin",
+        "gawk --include=- 'BEGIN { print 1 }'",
+        "gawk -i- 'BEGIN { print 1 }'",
+        "gawk -W include - 'BEGIN { print 1 }'",
+        "gawk -W assign x=1 -i /dev/stdin 'BEGIN { print x }'",
+    ]);
+}
+
+#[test]
+fn environment_hooks_require_confirmation() {
+    assert_guard_confirmation(&[
+        "GIT_PAGER=sh git log",
+        "env 'GIT_PAGER=sh' git log",
+        "GIT_PAGER='less | cat' git log",
+        "export GIT_SSH_COMMAND=ssh",
+        "env GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=ssh GIT_CONFIG_KEY_0=core.sshCommand git status",
+        "export VIMINIT='terminal true'",
+        "env EXINIT='set number | terminal true' ex",
+        "sudo -u root GIT_PAGER=sh git log",
+        "sudo GIT_SSH_COMMAND=ssh git fetch",
+        "sudo VIMINIT='terminal true' vim",
+        "GIT_PAGER='less -ooutput' git log",
+    ]);
+}
+
+#[test]
+fn git_boolean_switches_leave_option_looking_filenames_after_the_delimiter() {
+    for line in [
+        "git clone --quiet -- --upload-pack=README",
+        "git ls-remote --exit-code -- --upload-pack=README",
+        "git push --dry-run -- --receive-pack=README",
+    ] {
+        assert_eq!(on().check(line).class, VerdictClass::Clean, "{line}");
+    }
+}
+
+#[test]
+fn git_read_detection_skips_global_source_operands() {
+    for option in ["--attr-source", "--shallow-file"] {
+        for (subcommand, reads) in [("status", true), ("clone", false)] {
+            let parsed = lex(&format!("git {option} source {subcommand}"));
+            assert_eq!(git_reads(&parsed.commands[0].words), reads);
+        }
+    }
+}
+
+#[test]
+fn git_subcommand_execution_options_require_confirmation() {
+    assert_guard_confirmation(&[
+        "git clone -c core.sshCommand=ssh example.invalid",
+        "git clone --config=core.sshCommand=ssh example.invalid",
+        "git fetch --upload-pack=git-upload-pack",
+        "git push --receive-pack git-receive-pack",
+        "git clone -u git-upload-pack example.invalid",
+        "git clone -ugit-upload-pack example.invalid",
+        "git clone -nugit-upload-pack example.invalid",
+        "git clone -qnc core.sshCommand=ssh example.invalid",
+        "git clone -b -- -u git-upload-pack example.invalid",
+        "git clone --branch -- -c core.sshCommand=ssh example.invalid",
+        "git push -o -- --receive-pack=git-receive-pack origin",
+        "git fetch --submodule-prefix -- --upload-pack=git-upload-pack example.invalid",
+        "git archive --format --exec=git-upload-archive --remote=origin HEAD",
+        "git --attr-source HEAD clone -u git-upload-pack example.invalid",
+        "git --attr-source HEAD -c alias.x='!true' status",
+        "git --shallow-file /dev/null clone -u git-upload-pack example.invalid",
+        "git fetch --future-value -- --upload-pack=git-upload-pack example.invalid",
+        "git archive --prefix --exec=git-upload-archive --remote=origin HEAD",
+        "git fetch --submodule-pref -- --upload-pack=git-upload-pack example.invalid",
+        "git fetch --st --upload-pack=git-upload-pack example.invalid",
+        "git pull --su --upload-pack=git-upload-pack example.invalid",
+        "git pull -Sj --upload-pack=git-upload-pack example.invalid",
+        "git archive --o --exec=git-upload-archive --remote=origin HEAD",
+        "git archive -vo --exec=git-upload-archive --remote=origin HEAD",
+        "git fetch --st --submodule-prefix -- --upload-pack=git-upload-pack example.invalid",
+        "git pull -Sj origin -- --upload-pack=README",
+        "git pull -- --upload-pack=git-upload-pack",
+        "git pull -q -- --upload-pack=git-upload-pack example.invalid",
+        "git push --exec=git-receive-pack origin",
+        "git send-pack --exec=git-receive-pack origin",
+        "git fetch-pack --exec=git-upload-pack example.invalid",
+        "git ls-remote --exec=git-upload-pack example.invalid",
+        "git archive --exec=git-upload-archive HEAD",
+        "git rebase -x true HEAD",
+        "git difftool --extcmd=true",
+        "git submodule foreach --recursive true",
+        "git bisect run true",
+    ]);
+}
+
+#[test]
+fn editor_command_forms_require_confirmation() {
+    assert_guard_confirmation(&[
+        "vim -c '1,$!true'",
+        "vim -c '.,$ read!true'",
+        r"vim -c $'\x27<,\x27> !true'",
+        "vim -c '/pattern/,+2 !true'",
+        "vim -c '% !true'",
+        "vim -c 'silent!r!true'",
+        "vim -c 'write!true'",
+        r#"vim -c 'sil! exe "!true"'"#,
+        r"vim -c $'execute \x27!true\x27'",
+        "vim -c'1,$!true' file.txt",
+        "vim -c 'rea !true'",
+        "vim -c 'wr !true'",
+        r#"vim -c 'execu "!true"'"#,
+        r#"vim -c 'execut "!true"'"#,
+        "ex -sc 'r!true' file.txt",
+        "vi -Esc 'r!true' file.txt",
+        "vi -nc'1,$!true' file.txt",
+        "vim -w20nc 'r!true' file.txt",
+        "vim -c 'ter true'",
+        "vim --startuptime -u -c '1,$!true' file.txt",
+        "vim --startuptime -- -c '1,$!true' file.txt",
+        "nvim --listen -u -c '1,$!true' file.txt",
+    ]);
+}
+
+fn assert_guard_confirmation(lines: &[&str]) {
+    let misses: Vec<_> = lines
+        .iter()
+        .filter_map(|line| {
+            let verdict = on().check(line);
+            (!verdict.findings.iter().any(|f| f.rule == Rule::PipeToShell))
+                .then_some((line, verdict))
+        })
+        .collect();
+    assert!(misses.is_empty(), "{misses:?}");
+}
+
+#[test]
 fn stdin_interpreters_git_config_editor_escapes_and_crontab_ask() {
     let flagged = [
         ("python3 - <<X", Rule::PipeToShell),
@@ -1633,6 +1778,56 @@ fn stdin_interpreters_git_config_editor_escapes_and_crontab_ask() {
         "vim /etc/nginx/nginx.conf",
         "vim +42 file.txt",
         "crontab -l",
+    ];
+    for line in safe {
+        let verdict = on().check(line);
+        assert_eq!(verdict.class, VerdictClass::Clean, "{line:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn ordinary_guard_arguments_stay_clean() {
+    let safe = [
+        "git commit -c HEAD",
+        "git grep -c pattern",
+        "git clone -bmenu https://example.invalid/r",
+        "git clone https://example.invalid/r.git",
+        "git clone -b main -- https://example.invalid/r",
+        "git clone -- https://example.invalid/r -u",
+        "git clone -q -- https://example.invalid/r -u",
+        "git fetch --st origin -- --upload-pack=README",
+        "git archive --format=tar --remote=origin HEAD",
+        "git archive --format=tar -- --exec=git-upload-archive",
+        "sh -e -- -c true",
+        "git clone https://example.invalid/r 'é'",
+        "git push -o -- origin main",
+        "git push -u origin main",
+        "git ls-remote --exit-code origin",
+        "git bisect start",
+        "git bisect good HEAD",
+        "git bisect bad HEAD",
+        "git bisect reset",
+        "GIT_PAGER=less git log",
+        "GIT_PAGER='less -FRX' git log",
+        "GIT_PAGER=cat git log",
+        "GIT_PAGER='' git log",
+        "GIT_CONFIG_COUNT=0 GIT_CONFIG_KEY_0=core.sshCommand GIT_CONFIG_VALUE_0=ssh git status",
+        "git commit -m VIMINIT='terminal true'",
+        "sudo -u root GIT_PAGER=less git log",
+        "sudo GIT_CONFIG_COUNT=0 git status",
+        "sudo FOO=1 make",
+        "vim -c 'w!' file.txt",
+        "vim -c 'w! | set number' file.txt",
+        "vim -c'set number' file.txt",
+        "ex -sc 'w!' file.txt",
+        "vim -nc 'set number' file.txt",
+        "vim -tconstruct file.txt",
+        "vim --startuptime /tmp/vim.log file.txt",
+        "vim -- -c '1,$!true' file.txt",
+        "vim -c 'write! file.txt'",
+        "vim -c 'set number | set relativenumber'",
+        r#"printf '' | python3 "$SCRIPT_DIR/run.py""#,
+        "gawk -W assign x=1 'BEGIN { print x }'",
     ];
     for line in safe {
         let verdict = on().check(line);

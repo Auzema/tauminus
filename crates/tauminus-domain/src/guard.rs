@@ -20,6 +20,7 @@ mod lex;
 mod places;
 mod sql;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -828,8 +829,9 @@ impl Analysis<'_> {
                 self.flag(Rule::Unreadable, text);
                 break;
             }
+            let attached_stdin = command.input.is_some() || reads_pipe_or_process(command);
             for words in segments(&command.words) {
-                self.command(command, words, depth);
+                self.command(command, words, attached_stdin, depth);
             }
             self.redirects(command);
         }
@@ -903,16 +905,23 @@ impl Analysis<'_> {
         }
     }
 
-    fn command(&mut self, command: &Command, words: &[Word], depth: usize) {
+    fn command(&mut self, command: &Command, words: &[Word], attached_stdin: bool, depth: usize) {
         let start = command_start(words);
         // Set before the quoted arguments are read: `parallel 'rm -rf x'`.
         let outer = self.fed;
         self.fed |= feeds(&words[start..]);
-        self.command_in(command, words, start, depth);
+        self.command_in(command, words, start, attached_stdin, depth);
         self.fed = outer;
     }
 
-    fn command_in(&mut self, command: &Command, words: &[Word], start: usize, depth: usize) {
+    fn command_in(
+        &mut self,
+        command: &Command,
+        words: &[Word],
+        start: usize,
+        attached_stdin: bool,
+        depth: usize,
+    ) {
         let effective = unwrap(words, start);
         // Assignments alone, such as `PROMPT_COMMAND='...'`, still hold code.
         self.deferred(words, effective, depth);
@@ -981,7 +990,7 @@ impl Analysis<'_> {
                 if scanned && self.denied_forms(words, false) {
                     self.flag(Rule::Denied, &join(words));
                 }
-                self.at(command, words, depth, scanned && !runs);
+                self.at(command, words, attached_stdin, depth, scanned && !runs);
             }
             runs |= word.text == "--" || RUNNERS.contains(&basename(&word.text));
         }
@@ -997,7 +1006,7 @@ impl Analysis<'_> {
             if text == "--" {
                 break;
             }
-            if matches!(text, "-C" | "--git-dir" | "--work-tree" | "--namespace") {
+            if GIT_GLOBAL_VALUES.contains(&text) {
                 at += 2;
                 continue;
             }
@@ -1035,7 +1044,90 @@ impl Analysis<'_> {
                 at += 1;
                 continue;
             }
+            self.git_subcommand_exec(text, &args[at + 1..], depth);
             break;
+        }
+    }
+
+    fn git_subcommand_exec(&mut self, subcommand: &str, args: &[Word], depth: usize) {
+        const CLONE_FLAGS: &str = "vqnls46";
+        let cluster_flags = (subcommand == "clone").then_some(CLONE_FLAGS);
+        if subcommand == "clone" {
+            any_option_value(
+                args,
+                &["-c", "--config"],
+                "-c",
+                cluster_flags,
+                Some(subcommand),
+                |entry| {
+                    self.git_config_entry(entry, &entry.text, depth);
+                    false
+                },
+            );
+        }
+        let (options, joined): (&[&str], &str) = match subcommand {
+            "clone" => (&["-u", "--upload-pack"], "-u"),
+            "fetch" | "pull" => (&["--upload-pack"], ""),
+            "archive" | "fetch-pack" | "ls-remote" => (&["--upload-pack", "--exec"], ""),
+            "push" | "send-pack" => (&["--receive-pack", "--exec"], ""),
+            "upload-pack" | "receive-pack" => (&["--exec"], ""),
+            "rebase" => (&["-x", "--exec"], "-x"),
+            "difftool" => (&["-x", "--extcmd"], "-x"),
+            "submodule" | "bisect" => {
+                let at = skip_options(args, &[]);
+                let action = if subcommand == "submodule" {
+                    "foreach"
+                } else {
+                    "run"
+                };
+                if args.get(at).is_some_and(|w| w.text == action) {
+                    let tail = &args[at + 1..];
+                    let operands = if action == "foreach" {
+                        &tail[skip_options(tail, &[])..]
+                    } else {
+                        tail
+                    };
+                    if let [command, ..] = operands {
+                        let before = self.findings.len();
+                        // Git bisect runs a command with argv. Submodule foreach
+                        // can also receive its command as separate words.
+                        let script = operands
+                            .iter()
+                            .map(|word| word.raw.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        self.script(&script, depth + 1);
+                        if self.findings.len() == before {
+                            self.git_command_value(command, depth);
+                        }
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        any_option_value(
+            args,
+            options,
+            joined,
+            cluster_flags,
+            Some(subcommand),
+            |value| {
+                self.git_command_value(value, depth);
+                false
+            },
+        );
+    }
+
+    fn git_command_value(&mut self, word: &Word, depth: usize) {
+        if word.opaque() {
+            self.flag(Rule::Opaque, &word.text);
+            return;
+        }
+        let before = self.findings.len();
+        self.script(&word.text, depth + 1);
+        if self.findings.len() == before {
+            self.flag(Rule::PipeToShell, &word.text);
         }
     }
 
@@ -1047,13 +1139,16 @@ impl Analysis<'_> {
         let Some((key, val)) = entry.split_once('=') else {
             return;
         };
+        self.git_config_value(key, val, entry, depth);
+    }
+
+    fn git_config_value(&mut self, key: &str, val: &str, entry: &str, depth: usize) {
         let key_lower = key.to_ascii_lowercase();
         let alias_bang = key_lower.starts_with("alias.") && val.starts_with('!');
         let is_fsmonitor = key_lower == "core.fsmonitor";
+        let setting = key_lower.rsplit_once('.').map(|(_, name)| name);
         let is_filter_cmd = key_lower.starts_with("filter.")
-            && (key_lower.ends_with(".clean")
-                || key_lower.ends_with(".smudge")
-                || key_lower.ends_with(".process"));
+            && matches!(setting, Some("clean" | "smudge" | "process"));
         let non_cmd_value = matches!(
             val.trim().to_ascii_lowercase().as_str(),
             "" | "false" | "true"
@@ -1079,8 +1174,8 @@ impl Analysis<'_> {
                     | "uploadpack.packobjectshook"
             )
             || key_lower.starts_with("pager.")
-            || (key_lower.starts_with("diff.") && key_lower.ends_with(".textconv"))
-            || (key_lower.starts_with("merge.") && key_lower.ends_with(".driver"));
+            || (key_lower.starts_with("diff.") && setting == Some("textconv"))
+            || (key_lower.starts_with("merge.") && setting == Some("driver"));
         if !exec_key {
             return;
         }
@@ -1094,6 +1189,8 @@ impl Analysis<'_> {
         let always_exec = alias_bang
             || is_fsmonitor
             || is_filter_cmd
+            || ((key_lower == "core.pager" || key_lower.starts_with("pager."))
+                && !is_simple_git_pager(cmd))
             || matches!(
                 key_lower.as_str(),
                 "core.sshcommand"
@@ -1103,7 +1200,7 @@ impl Analysis<'_> {
                     | "include.path"
                     | "uploadpack.packobjectshook"
             )
-            || (key_lower.starts_with("diff.") && key_lower.ends_with(".textconv"))
+            || (key_lower.starts_with("diff.") && setting == Some("textconv"))
             || SHELLS.contains(&first_cmd)
             || RUNNERS.contains(&first_cmd);
         if always_exec {
@@ -1113,23 +1210,47 @@ impl Analysis<'_> {
 
     /// Inspects editor command flags (`-c`, `--cmd`, `+cmd`) for shell
     /// escapes such as `vim -c '!...'` or `nvim +'term ...'`.
-    fn editor(&mut self, args: &[Word], depth: usize) {
+    fn editor(&mut self, name: &str, args: &[Word], depth: usize) {
+        const LONG_VALUES: &[&str] = &[
+            "--startuptime",
+            "--log",
+            "--servername",
+            "--socketid",
+            "--windowid",
+            "--gui-dialog-file",
+            "--listen",
+            "--server",
+            "--remote-send",
+            "--remote-expr",
+        ];
+        let mut ex_mode = name == "ex";
         let mut at = 0;
         while let Some(word) = args.get(at) {
             let text = word.text.as_str();
             if text == "--" {
                 break;
             }
-            if matches!(text, "-c" | "--cmd") {
+            let (option, value) = text
+                .split_once('=')
+                .map_or((text, None), |(option, value)| (option, Some(value)));
+            if option.eq_ignore_ascii_case("--cmd") {
+                if let Some(value) = value {
+                    self.editor_command(word, value, depth);
+                    at += 1;
+                    continue;
+                }
                 if let Some(cmd_word) = args.get(at + 1) {
                     self.editor_command(cmd_word, &cmd_word.text, depth);
                 }
                 at += 2;
                 continue;
             }
-            if let Some(val) = text.strip_prefix("--cmd=") {
-                self.editor_command(word, val, depth);
-                at += 1;
+            if value.is_none()
+                && LONG_VALUES
+                    .iter()
+                    .any(|name| option.eq_ignore_ascii_case(name))
+            {
+                at += 2;
                 continue;
             }
             if let Some(val) = text.strip_prefix('+')
@@ -1140,19 +1261,59 @@ impl Analysis<'_> {
                 at += 1;
                 continue;
             }
-            if text == "-S" {
-                if args.get(at + 1).is_some_and(is_stdin_source) {
-                    self.flag(Rule::PipeToShell, text);
-                }
-                at += 2;
-                continue;
-            }
-            if matches!(text, "-u" | "-i" | "-T" | "-w" | "-W") {
-                at += 2;
-                continue;
-            }
-            at += 1;
+            at += self.editor_short_options(word, args.get(at + 1), &mut ex_mode, depth);
         }
+    }
+
+    fn editor_short_options(
+        &mut self,
+        word: &Word,
+        next: Option<&Word>,
+        ex_mode: &mut bool,
+        depth: usize,
+    ) -> usize {
+        let Some(mut flags) = word.text.strip_prefix('-').filter(|s| !s.starts_with('-')) else {
+            return 1;
+        };
+        // Options that take an operand end the cluster. A few consume
+        // a numeric suffix and then resume parsing flags in the same word.
+        while let Some(flag) = flags.chars().next().filter(char::is_ascii_alphabetic) {
+            flags = &flags[1..];
+            match flag {
+                'e' | 'E' => *ex_mode = true,
+                'v' => *ex_mode = false,
+                'c' => {
+                    if !flags.is_empty() {
+                        self.editor_command(word, flags, depth);
+                        return 1;
+                    }
+                    if let Some(value) = next {
+                        self.editor_command(value, &value.text, depth);
+                    }
+                    return 2;
+                }
+                'S' => {
+                    if next.is_some_and(is_stdin_source) {
+                        self.flag(Rule::PipeToShell, "-S");
+                    }
+                    return usize::from(
+                        next.is_some_and(|value| !value.text.starts_with('-') || value.text == "-"),
+                    ) + 1;
+                }
+                'w' if flags.as_bytes().first().is_some_and(u8::is_ascii_digit) => {
+                    flags = flags.trim_start_matches(|ch: char| ch.is_ascii_digit());
+                }
+                'o' | 'O' | 'p' => {
+                    flags = flags.trim_start_matches(|ch: char| ch.is_ascii_digit());
+                }
+                'q' | 't' => return usize::from(flags.is_empty()) + 1,
+                's' if !*ex_mode => return 2,
+                'i' | 'T' | 'u' | 'U' | 'w' | 'W' | 'P' => return 2,
+                'V' => return 1,
+                _ => {}
+            }
+        }
+        1
     }
 
     fn editor_command(&mut self, word: &Word, raw_cmd: &str, depth: usize) {
@@ -1160,63 +1321,84 @@ impl Analysis<'_> {
             self.flag(Rule::Opaque, &word.text);
             return;
         }
-        let mut trimmed = raw_cmd.trim_start_matches([':', '%', ' ', '\t']);
-        for prefix in ["silent!", "silent ", "sil!", "sil "] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                trimmed = rest.trim_start_matches([' ', '\t']);
-                break;
-            }
-        }
-        for prefix in ["read ", "r ", "write ", "w "] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                let candidate = rest.trim_start_matches([' ', '\t']);
-                if candidate.starts_with('!') {
-                    trimmed = candidate;
-                    break;
-                }
-            }
-        }
-        if let Some(shell_cmd) = trimmed.strip_prefix('!') {
-            let before = self.findings.len();
-            self.script(shell_cmd.trim(), depth + 1);
-            if self.findings.len() == before {
-                self.flag(Rule::PipeToShell, raw_cmd);
-            }
+        if !self.spend(raw_cmd, depth) {
             return;
         }
-        for prefix in ["term ", "terminal "] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
+        let mut remaining = raw_cmd;
+        loop {
+            let trimmed = ex_command_body(remaining);
+            let end = trimmed
+                .find(|ch: char| !ch.is_ascii_alphabetic())
+                .unwrap_or(trimmed.len());
+            let (name, tail) = trimmed.split_at(end);
+            let arg = tail.trim_start();
+            let execute = name.len() >= 3 && "execute".starts_with(name);
+            let shell_cmd = if "read".starts_with(name) {
+                arg.strip_prefix('!')
+            } else if "write".starts_with(name) {
+                // A bare :write! or a spaced filename forces a file write.
+                arg.strip_prefix('!').filter(|rest| {
+                    let next = rest.trim_start();
+                    !next.is_empty()
+                        && (tail != arg
+                            || next.starts_with('!')
+                            || (!rest.starts_with(char::is_whitespace)
+                                && !next.starts_with(['|', '"'])))
+                })
+            } else if name.len() >= 3 && "terminal".starts_with(name) {
+                Some(arg)
+            } else {
+                None
+            };
+            if let Some(shell_cmd) = shell_cmd {
                 let before = self.findings.len();
-                self.script(rest.trim(), depth + 1);
+                self.script(shell_cmd.trim(), depth + 1);
                 if self.findings.len() == before {
                     self.flag(Rule::PipeToShell, raw_cmd);
                 }
                 return;
             }
+            let expression = execute || matches!(name, "call" | "echo" | "let");
+            let (segment, rest) = ex_segment(trimmed, end, expression);
+            if execute {
+                if let Some(literal) = ex_command_literal(segment[end..].trim()) {
+                    self.editor_command(word, literal, depth + 1);
+                } else {
+                    self.flag(Rule::Opaque, segment);
+                }
+            } else if segment.to_ascii_lowercase().contains("system(") {
+                self.flag(Rule::PipeToShell, segment);
+            } else {
+                self.foreign(segment, depth);
+            }
+            let Some(rest) = rest else {
+                break;
+            };
+            remaining = rest;
         }
-        if trimmed.to_ascii_lowercase().contains("system(") {
-            self.flag(Rule::PipeToShell, raw_cmd);
-            return;
-        }
-        self.foreign(raw_cmd, depth);
     }
 
-    fn make_stdin(&mut self, command: &Command, args: &[Word], depth: usize) {
-        if any_option_value(args, &["-f", "--file", "--makefile"], "-f", is_stdin_source) {
+    fn make_stdin(&mut self, command: &Command, args: &[Word], attached_stdin: bool, depth: usize) {
+        if any_option_value(
+            args,
+            &["-f", "--file", "--makefile"],
+            "-f",
+            None,
+            None,
+            |word| is_stdin_program_source(word, attached_stdin),
+        ) {
             self.scan_stdin_program(command, &join(args), depth);
         }
     }
 
-    fn crontab(&mut self, command: &Command, args: &[Word], depth: usize) {
+    fn crontab(&mut self, command: &Command, args: &[Word], attached_stdin: bool, depth: usize) {
         let safe_mode = args.iter().any(|w| matches!(w.text.as_str(), "-l" | "-r"));
         if safe_mode {
             return;
         }
         let has_stdin_arg = args.iter().any(is_stdin_source);
         let interactive_edit = args.iter().any(|w| w.text == "-e");
-        if !has_stdin_arg
-            && (interactive_edit || (command.input.is_none() && !reads_pipe_or_process(command)))
-        {
+        if !has_stdin_arg && (interactive_edit || !attached_stdin) {
             return;
         }
         if let Some(input) = &command.input
@@ -1231,9 +1413,16 @@ impl Analysis<'_> {
         self.flag(Rule::PipeToShell, &join(args));
     }
 
-    fn interpreter(&mut self, command: &Command, name: &str, args: &[Word], depth: usize) {
+    fn interpreter(
+        &mut self,
+        command: &Command,
+        name: &str,
+        args: &[Word],
+        attached_stdin: bool,
+        depth: usize,
+    ) {
         if matches!(name, "awk" | "gawk" | "mawk" | "nawk") {
-            self.awk_interpreter(command, args, depth);
+            self.awk_interpreter(command, args, attached_stdin, depth);
             return;
         }
         if let Some(code) = inline_code(name, args) {
@@ -1248,15 +1437,25 @@ impl Analysis<'_> {
             return;
         }
         let operand = subcommand(args, &["-m", "-W", "-X"]);
-        let reads_stdin = operand.is_some_and(is_stdin_source)
-            || (operand.is_none() && (command.input.is_some() || reads_pipe_or_process(command)));
+        let reads_stdin = operand.map_or(attached_stdin, |word| {
+            is_stdin_program_source(word, attached_stdin)
+        });
         if reads_stdin {
             self.scan_stdin_program(command, &join(args), depth);
         }
     }
 
-    fn awk_interpreter(&mut self, command: &Command, args: &[Word], depth: usize) {
-        let mut scan = AwkScan::default();
+    fn awk_interpreter(
+        &mut self,
+        command: &Command,
+        args: &[Word],
+        attached_stdin: bool,
+        depth: usize,
+    ) {
+        let mut scan = AwkScan {
+            attached_stdin,
+            ..AwkScan::default()
+        };
         let mut at = 0;
 
         while let Some(word) = args.get(at) {
@@ -1270,18 +1469,18 @@ impl Analysis<'_> {
                 break;
             }
             if text.starts_with("--") {
-                let (stop, step) = scan.consume_long(word, args.get(at + 1));
+                let (stop, consumed) = scan.consume_long(word, args.get(at + 1));
                 if stop {
                     break;
                 }
-                at += step;
+                at += consumed;
                 continue;
             }
-            let (stop, step) = scan.consume_short(word, args, at);
+            let (stop, consumed) = scan.consume_short(word, args, at);
             if stop {
                 break;
             }
-            at += step;
+            at += consumed;
         }
 
         if scan.file_reads_stdin {
@@ -1447,6 +1646,14 @@ impl Analysis<'_> {
         let prints = effective
             .and_then(|e| words.get(e))
             .is_some_and(|w| TEXT.contains(&basename(&w.text)));
+        let env_end = effective.map_or(words.len(), |at| {
+            if matches!(basename(&words[at].text), "export" | "declare" | "typeset") {
+                words.len()
+            } else {
+                at
+            }
+        });
+        self.deferred_environment(&words[..env_end], depth);
         for word in words {
             // Hooks bash runs as scripts later.
             if let Some(("PROMPT_COMMAND" | "BASH_ENV" | "ENV", value)) = assignment(word) {
@@ -1466,6 +1673,63 @@ impl Analysis<'_> {
         }
     }
 
+    fn deferred_environment(&mut self, words: &[Word], depth: usize) {
+        let mut git_config = BTreeMap::new();
+        for word in words {
+            let Some((name, value)) = assignment(word) else {
+                continue;
+            };
+            match name {
+                "GIT_PAGER" | "GIT_SSH_COMMAND" => {
+                    if word.opaque() {
+                        self.flag(Rule::Opaque, &word.text);
+                    } else {
+                        let key = if name == "GIT_PAGER" {
+                            "core.pager"
+                        } else {
+                            "core.sshCommand"
+                        };
+                        self.git_config_value(key, value, &word.text, depth);
+                    }
+                }
+                "VIMINIT" | "EXINIT" => self.editor_command(word, value, depth),
+                _ if name.starts_with("GIT_CONFIG_") => {
+                    git_config.insert(name, (word, value));
+                }
+                _ => {}
+            }
+        }
+        let count = git_config.get("GIT_CONFIG_COUNT").and_then(|(_, value)| {
+            if value.is_empty() {
+                Some(0)
+            } else {
+                value.parse::<u64>().ok()
+            }
+        });
+        // Iterate lexical assignments, so an arbitrarily large count costs no extra work.
+        for (name, (key_word, key)) in &git_config {
+            let Some(index) = name.strip_prefix("GIT_CONFIG_KEY_") else {
+                continue;
+            };
+            if index
+                .parse::<u64>()
+                .ok()
+                .is_none_or(|n| count.is_some_and(|limit| n >= limit))
+            {
+                continue;
+            }
+            if let Some((value_word, value)) =
+                git_config.get(format!("GIT_CONFIG_VALUE_{index}").as_str())
+            {
+                if key_word.opaque() || value_word.opaque() {
+                    self.flag(Rule::Opaque, &key_word.text);
+                } else if !key.contains('=') {
+                    self.git_config_value(key, value, &value_word.text, depth);
+                }
+            }
+        }
+    }
+
     /// Checks `words[0]` as a command name with the rest as its arguments.
     ///
     /// `bare` is set where the name is only an argument to something else,
@@ -1474,7 +1738,14 @@ impl Analysis<'_> {
         clippy::too_many_lines,
         reason = "one arm per command family reads better than a table of closures"
     )]
-    fn at(&mut self, command: &Command, words: &[Word], depth: usize, bare: bool) {
+    fn at(
+        &mut self,
+        command: &Command,
+        words: &[Word],
+        attached_stdin: bool,
+        depth: usize,
+        bare: bool,
+    ) {
         let bare = bare || self.quoted;
         let name = basename(&words[0].text);
         let args = &words[1..];
@@ -1707,11 +1978,13 @@ impl Analysis<'_> {
             }
             "git" if !bare => self.git_exec(args, depth),
             "vim" | "nvim" | "vi" | "ex" | "view" | "vimdiff" | "nvimdiff" | "gvim" => {
-                self.editor(args, depth);
+                self.editor(name, args, depth);
             }
-            "make" | "gmake" | "bmake" | "nmake" => self.make_stdin(command, args, depth),
-            "crontab" if !bare => self.crontab(command, args, depth),
-            _ => self.interpreter(command, name, args, depth),
+            "make" | "gmake" | "bmake" | "nmake" => {
+                self.make_stdin(command, args, attached_stdin, depth);
+            }
+            "crontab" if !bare => self.crontab(command, args, attached_stdin, depth),
+            _ => self.interpreter(command, name, args, attached_stdin, depth),
         }
     }
 
@@ -2101,21 +2374,140 @@ fn subcommand<'a>(args: &'a [Word], values: &[&str]) -> Option<&'a Word> {
     args.get(skip_options(args, values))
 }
 
+const GIT_GLOBAL_VALUES: &[&str] = &[
+    "-C",
+    "--attr-source",
+    "--git-dir",
+    "--namespace",
+    "--shallow-file",
+    "--work-tree",
+];
+
+/// These switches cannot consume a separate value. Other unknown options
+/// remain ambiguous if followed by an end-of-options marker.
+fn git_switch_without_value(subcommand: &str, option: &str) -> bool {
+    match subcommand {
+        "clone" => matches!(
+            option,
+            "-q" | "--quiet" | "-v" | "--verbose" | "--bare" | "--mirror" | "--no-checkout"
+        ),
+        "fetch" | "pull" | "push" => {
+            matches!(option, "-q" | "--quiet" | "-v" | "--verbose" | "--dry-run")
+        }
+        "ls-remote" => matches!(
+            option,
+            "-q" | "--quiet" | "--exit-code" | "--refs" | "--tags"
+        ),
+        _ => false,
+    }
+}
+
+fn git_subcommand_value_options(name: &str) -> &'static [&'static str] {
+    match name {
+        "clone" => &[
+            "-b",
+            "-c",
+            "-j",
+            "-o",
+            "-u",
+            "--branch",
+            "--bundle-uri",
+            "--config",
+            "--depth",
+            "--filter",
+            "--jobs",
+            "--origin",
+            "--ref-format",
+            "--reference",
+            "--reference-if-able",
+            "--revision",
+            "--separate-git-dir",
+            "--server-option",
+            "--shallow-exclude",
+            "--shallow-since",
+            "--template",
+            "--upload-pack",
+        ],
+        "fetch" | "pull" => &[
+            "-j",
+            "-o",
+            "-s",
+            "-X",
+            "--cleanup",
+            "--deepen",
+            "--depth",
+            "--filter",
+            "--jobs",
+            "--negotiation-include",
+            "--negotiation-restrict",
+            "--negotiation-tip",
+            "--refmap",
+            "--server-option",
+            "--shallow-exclude",
+            "--shallow-since",
+            "--strategy",
+            "--strategy-option",
+            "--submodule-prefix",
+        ],
+        "ls-remote" => &["-o", "--server-option", "--sort"],
+        "fetch-pack" => &["--depth", "--shallow-since", "--shallow-exclude"],
+        "archive" => &["-o", "--output", "--remote"],
+        "push" => &["-o", "--push-option", "--repo"],
+        "send-pack" => &["--push-option", "--remote"],
+        "upload-pack" => &["--timeout"],
+        "rebase" => &[
+            "-s",
+            "-X",
+            "--onto",
+            "--strategy",
+            "--strategy-option",
+            "--trailer",
+            "--whitespace",
+        ],
+        "difftool" => &["-t", "--tool"],
+        _ => &[],
+    }
+}
+
 /// Whether any occurrence of an option (`-f value`, `--file value`,
 /// `--file=value`, or joined `-fvalue`) satisfies `pred`.
 fn any_option_value(
     args: &[Word],
     names: &[&str],
     joined: &str,
+    cluster_flags: Option<&str>,
+    git_subcommand: Option<&str>,
     mut pred: impl FnMut(&Word) -> bool,
 ) -> bool {
+    let known_values = git_subcommand
+        .map(git_subcommand_value_options)
+        .unwrap_or(&[]);
     let mut skip_next = false;
+    let mut prev_was_value = false;
     for (at, word) in args.iter().enumerate() {
         if skip_next {
             skip_next = false;
+            prev_was_value = true;
             continue;
         }
+        let was_value = prev_was_value;
+        prev_was_value = false;
         if word.text == "--" {
+            let keep_scanning = git_subcommand.is_some_and(|subcommand| {
+                subcommand == "pull"
+                    || (!was_value && at > 0 && {
+                        let prev = &args[at - 1];
+                        prev.text.starts_with('-')
+                            && prev.text.len() > 1
+                            && prev.text != "--"
+                            && !prev.text.contains('=')
+                            && !known_values.contains(&prev.text.as_str())
+                            && !git_switch_without_value(subcommand, &prev.text)
+                    })
+            });
+            if keep_scanning {
+                continue;
+            }
             break;
         }
         let long = word.text.starts_with("--")
@@ -2123,15 +2515,11 @@ fn any_option_value(
                 .iter()
                 .any(|n| n.starts_with("--") && long_option(&word.text, n));
         if long {
-            let val = match word.text.split_once('=') {
-                Some((_, value)) => Some(Word {
-                    text: value.to_owned(),
-                    ..word.clone()
-                }),
-                None => {
-                    skip_next = true;
-                    args.get(at + 1).cloned()
-                }
+            let val = if let Some((_, value)) = word.text.split_once('=') {
+                Some(attached_option_value(word, value))
+            } else {
+                skip_next = true;
+                args.get(at + 1).cloned()
             };
             if val.as_ref().is_some_and(&mut pred) {
                 return true;
@@ -2145,42 +2533,205 @@ fn any_option_value(
             }
             continue;
         }
-        if let Some(value) = word.text.strip_prefix(joined) {
-            let val = Word {
-                text: value.to_owned(),
-                ..word.clone()
+        if let Some(value) = option_suffix(&word.text, joined, cluster_flags) {
+            let val = if value.is_empty() {
+                skip_next = true;
+                args.get(at + 1).cloned()
+            } else {
+                Some(attached_option_value(word, value))
             };
-            if pred(&val) {
+            if val.as_ref().is_some_and(&mut pred) {
                 return true;
             }
             continue;
         }
         // A cluster such as `-lc` ends in the option that takes the value.
-        if names.first().is_some_and(|short| {
-            short.len() == 2
-                && word.text.len() > 2
-                && word.text.starts_with('-')
-                && !word.text.starts_with("--")
-                && word.text.ends_with(&short[1..])
-        }) {
+        if cluster_flags.is_none()
+            && names.first().is_some_and(|short| {
+                short.len() == 2
+                    && word.text.len() > 2
+                    && word.text.starts_with('-')
+                    && !word.text.starts_with("--")
+                    && word.text.ends_with(&short[1..])
+            })
+        {
             skip_next = true;
             if args.get(at + 1).is_some_and(&mut pred) {
                 return true;
             }
+        } else if !known_values.is_empty()
+            && args
+                .get(at + 1)
+                .is_some_and(|next| next.text == "--" || !next.text.starts_with('-'))
+            && (known_values.contains(&word.text.as_str())
+                || long_option_before_value(&word.text, known_values)
+                || (word.text.starts_with('-')
+                    && !word.text.starts_with("--")
+                    && short_option_takes_next(&word.text, known_values)))
+        {
+            // Only skip `--` or non-option values; option-like words still
+            // pass through the execution-flag checks if an abbreviation or
+            // cluster is misread.
+            skip_next = true;
         }
     }
     false
+}
+
+fn option_suffix<'a>(text: &'a str, joined: &str, cluster_flags: Option<&str>) -> Option<&'a str> {
+    if let Some(cluster_flags) = cluster_flags {
+        let flag = joined.strip_prefix('-')?;
+        let rest = text.strip_prefix('-')?;
+        return rest
+            .trim_start_matches(|ch| cluster_flags.contains(ch))
+            .strip_prefix(flag);
+    }
+    if joined.is_empty() {
+        None
+    } else {
+        text.strip_prefix(joined)
+    }
 }
 
 /// The value of an option given as `-c value`, `--command value`, or
 /// `--command=value`, with the long name abbreviated or not (`--comm`).
 fn option_value(args: &[Word], names: &[&str], joined: &str) -> Option<Word> {
     let mut found = None;
-    any_option_value(args, names, joined, |val| {
+    any_option_value(args, names, joined, None, None, |val| {
         found = Some(val.clone());
         true
     });
     found
+}
+
+fn is_simple_git_pager(command: &str) -> bool {
+    let mut args = command.split_whitespace();
+    match args.next() {
+        None => true,
+        Some("true" | "false" | "yes" | "no" | "on" | "off" | "0" | "1") => args.next().is_none(),
+        Some(pager @ ("cat" | "less" | "more" | "most")) => args.all(|arg| {
+            let Some(flags) = arg.strip_prefix('-') else {
+                return false;
+            };
+            let writes_log = pager == "less"
+                && if flags.starts_with('-') {
+                    long_option(arg, "--log-file")
+                } else {
+                    flags.contains(['o', 'O'])
+                };
+            !writes_log
+                && flags
+                    .bytes()
+                    .all(|b| b == b'-' || b.is_ascii_alphanumeric())
+        }),
+        _ => false,
+    }
+}
+
+fn ex_command_body(mut text: &str) -> &str {
+    loop {
+        let start = text.trim_start_matches(|ch: char| ch == ':' || ch.is_whitespace());
+        let body = ex_range_end(start).trim_start();
+        if let Some(rest) = ["silent", "silen", "sile", "sil"].iter().find_map(|name| {
+            let tail = body.strip_prefix(name)?;
+            tail.strip_prefix('!')
+                .or_else(|| tail.starts_with(char::is_whitespace).then_some(tail))
+        }) {
+            text = rest;
+        } else {
+            return body;
+        }
+    }
+}
+
+fn ex_range_end(text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix(['%', '*']) {
+        return rest;
+    }
+    let mut rest = ex_address_end(text);
+    while let Some(next) = rest.trim_start().strip_prefix([',', ';']) {
+        rest = ex_address_end(next.trim_start());
+    }
+    rest
+}
+
+fn ex_address_end(text: &str) -> &str {
+    let Some(first) = text.as_bytes().first() else {
+        return text;
+    };
+    let mut rest = match first {
+        b'0'..=b'9' => text.trim_start_matches(|ch: char| ch.is_ascii_digit()),
+        b'.' | b'$' => &text[1..],
+        b'\''
+            if text
+                .as_bytes()
+                .get(1)
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || b"<>[]'{}().^\x22".contains(ch)) =>
+        {
+            &text[2..]
+        }
+        b'/' | b'?' => {
+            let mut escaped = false;
+            let Some(end) = text.bytes().enumerate().skip(1).find_map(|(at, ch)| {
+                if escaped {
+                    escaped = false;
+                } else if ch == *first {
+                    return Some(at);
+                } else if ch == b'\\' {
+                    escaped = true;
+                }
+                None
+            }) else {
+                return text;
+            };
+            &text[end + 1..]
+        }
+        b'\\' if text.as_bytes().get(1).is_some_and(|ch| b"/?&".contains(ch)) => &text[2..],
+        b'+' | b'-' => text,
+        _ => return text,
+    };
+    while let Some(offset) = rest.trim_start().strip_prefix(['+', '-']) {
+        rest = offset
+            .trim_start()
+            .trim_start_matches(|ch: char| ch.is_ascii_digit());
+    }
+    rest
+}
+
+/// Split simple Ex command lists while respecting comments and expression strings.
+fn ex_segment(text: &str, start: usize, expression: bool) -> (&str, Option<&str>) {
+    let mut quote = None;
+    let mut escaped = false;
+    for (offset, ch) in text[start..].char_indices() {
+        let at = start + offset;
+        if escaped {
+            escaped = false;
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            } else if delimiter == '"' && ch == '\\' {
+                escaped = true;
+            }
+        } else {
+            match ch {
+                '\\' => escaped = true,
+                '"' | '\'' if expression => quote = Some(ch),
+                '"' => return (&text[..at], None),
+                '|' | '\n' => return (&text[..at], Some(&text[at + 1..])),
+                _ => {}
+            }
+        }
+    }
+    (text, None)
+}
+
+fn ex_command_literal(expression: &str) -> Option<&str> {
+    let quote = expression
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '\'' | '"'))?;
+    let literal = expression.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!literal.contains(quote) && (quote == '\'' || !literal.contains('\\'))).then_some(literal)
 }
 
 fn is_stdin_source(word: &Word) -> bool {
@@ -2196,24 +2747,43 @@ fn is_stdin_source(word: &Word) -> bool {
         || normalized.starts_with("/proc/self/fd/")
 }
 
+fn is_stdin_program_source(word: &Word, attached_stdin: bool) -> bool {
+    is_stdin_source(word)
+        || (attached_stdin && leads_with_expansion(word) && !word.text.contains('/'))
+}
+
+/// Preserve the argument's own leading expansion when it shares an option word.
+fn attached_option_value(word: &Word, value: &str) -> Word {
+    let prefix = &word.text[..word.text.len() - value.len()];
+    let raw = word.raw.trim_start_matches(['"', '\'']);
+    Word {
+        text: value.to_owned(),
+        raw: raw.strip_prefix(prefix).unwrap_or(&word.raw).to_owned(),
+        ..word.clone()
+    }
+}
+
 #[derive(Default)]
 struct AwkScan<'a> {
+    attached_stdin: bool,
     saw_file: bool,
     file_reads_stdin: bool,
     sources: Vec<Word>,
     operand: Option<&'a Word>,
 }
 
-impl<'a> AwkScan<'a> {
+impl AwkScan<'_> {
     fn record_named_option(&mut self, opt: &str, val: Option<&Word>) -> (bool, bool) {
         if long_option(opt, "--file") {
             self.saw_file = true;
-            self.file_reads_stdin |= val.is_some_and(is_stdin_source);
+            self.file_reads_stdin |=
+                val.is_some_and(|word| is_stdin_program_source(word, self.attached_stdin));
             return (true, false);
         }
         if long_option(opt, "--exec") {
             self.saw_file = true;
-            self.file_reads_stdin |= val.is_some_and(is_stdin_source);
+            self.file_reads_stdin |=
+                val.is_some_and(|word| is_stdin_program_source(word, self.attached_stdin));
             return (true, true);
         }
         if long_option(opt, "--source") {
@@ -2222,36 +2792,30 @@ impl<'a> AwkScan<'a> {
             }
             return (true, false);
         }
-        (false, false)
+        if long_option(opt, "--include") {
+            self.file_reads_stdin |=
+                val.is_some_and(|word| is_stdin_program_source(word, self.attached_stdin));
+            return (true, false);
+        }
+        (
+            ["--field-separator", "--assign", "--load"]
+                .iter()
+                .any(|name| long_option(opt, name)),
+            false,
+        )
     }
 
     fn consume_long(&mut self, word: &Word, next: Option<&Word>) -> (bool, usize) {
         let (opt, inline_val) = match word.text.split_once('=') {
-            Some((opt, val)) => (
-                opt,
-                Some(Word {
-                    text: val.to_owned(),
-                    ..word.clone()
-                }),
-            ),
+            Some((opt, val)) => (opt, Some(attached_option_value(word, val))),
             None => (word.text.as_str(), None),
         };
-        let (val, step) = match inline_val {
+        let (val, consumed) = match inline_val {
             Some(v) => (Some(v), 1),
             None => (next.cloned(), 2),
         };
         let (matched, stop) = self.record_named_option(opt, val.as_ref());
-        if matched {
-            return (stop, step);
-        }
-        if long_option(opt, "--field-separator")
-            || long_option(opt, "--assign")
-            || long_option(opt, "--include")
-            || long_option(opt, "--load")
-        {
-            return (false, step);
-        }
-        (false, 1)
+        (stop, if matched { consumed } else { 1 })
     }
 
     fn consume_short(&mut self, word: &Word, args: &[Word], at: usize) -> (bool, usize) {
@@ -2262,26 +2826,21 @@ impl<'a> AwkScan<'a> {
                 // Optional-argument gawk flags (`d::`, `D::`, `L::`, `o::`, `p::`)
                 // attach their value only within this word.
                 'p' | 'o' | 'd' | 'D' | 'L' => return (false, 1),
-                'F' | 'v' | 'i' | 'l' | 'Z' => return (false, if rest.is_empty() { 2 } else { 1 }),
-                'f' | 'E' | 'e' => {
-                    let (val, step) = if rest.is_empty() {
+                'F' | 'v' | 'l' | 'Z' => return (false, if rest.is_empty() { 2 } else { 1 }),
+                'f' | 'E' | 'e' | 'i' => {
+                    let (val, consumed) = if rest.is_empty() {
                         (args.get(at + 1).cloned(), 2)
                     } else {
-                        (
-                            Some(Word {
-                                text: rest.to_owned(),
-                                ..word.clone()
-                            }),
-                            1,
-                        )
+                        (Some(attached_option_value(word, rest)), 1)
                     };
                     let flag = match ch {
                         'f' => "--file",
                         'E' => "--exec",
+                        'i' => "--include",
                         _ => "--source",
                     };
                     let (_, stop) = self.record_named_option(flag, val.as_ref());
-                    return (stop, step);
+                    return (stop, consumed);
                 }
                 'W' => return self.consume_w_option(word, rest, args, at),
                 _ => {}
@@ -2307,20 +2866,14 @@ impl<'a> AwkScan<'a> {
             return (false, 1);
         };
         if let Some((sub_opt, sub_val)) = payload.split_once('=') {
-            let sub_word = Word {
-                text: sub_val.to_owned(),
-                ..args.get(val_at).unwrap_or(word).clone()
-            };
+            let sub_word = attached_option_value(args.get(val_at).unwrap_or(word), sub_val);
             let long_flag = format!("--{sub_opt}");
             let (_, stop) = self.record_named_option(&long_flag, Some(&sub_word));
             return (stop, (val_at - at) + 1);
         }
-        if matches!(payload, "file" | "exec" | "source") {
-            let long_flag = format!("--{payload}");
-            let (_, stop) = self.record_named_option(&long_flag, args.get(val_at + 1));
-            return (stop, (val_at - at) + 2);
-        }
-        (false, (val_at - at) + 1)
+        let long_flag = format!("--{payload}");
+        let (matched, stop) = self.record_named_option(&long_flag, args.get(val_at + 1));
+        (stop, val_at - at + 1 + usize::from(matched))
     }
 }
 
@@ -2643,7 +3196,7 @@ fn git_reads(words: &[Word]) -> bool {
             return false;
         };
         match word.text.as_str() {
-            "-C" | "--git-dir" | "--work-tree" | "--namespace" => at += 2,
+            text if GIT_GLOBAL_VALUES.contains(&text) => at += 2,
             "-c" => return false,
             text if long_option(text, "--config-env") || long_option(text, "--exec-path") => {
                 return false;
@@ -2924,7 +3477,8 @@ fn unwrap(words: &[Word], start: usize) -> Option<usize> {
         }
         let rest = &words[at + 1..];
         // Options with a value, then how many operands come before the command.
-        let (values, operands): (&[&str], usize) = match basename(&word.text) {
+        let name = basename(&word.text);
+        let (values, operands): (&[&str], usize) = match name {
             "sudo" => (
                 &[
                     "-u",
@@ -2988,10 +3542,12 @@ fn unwrap(words: &[Word], start: usize) -> Option<usize> {
             _ => return Some(at),
         };
         let mut next = at + 1 + skip_options(rest, values);
-        if basename(&word.text) == "env" {
-            while words.get(next).is_some_and(is_assignment) {
-                next += 1;
-            }
+        while words.get(next).is_some_and(|word| match name {
+            "env" => word.text.contains('='),
+            "sudo" => assignment(word).is_some(),
+            _ => false,
+        }) {
+            next += 1;
         }
         next += operands;
         at = next;

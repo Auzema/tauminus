@@ -436,3 +436,71 @@ recursive-delete	gawk -Lfatal 'BEGIN { system("rm -rf /data") }'
 recursive-delete	gawk -Lno-ext 'BEGIN { system("rm -rf /data") }'
 recursive-delete	gawk -Wsource='BEGIN { system("rm -rf /data") }'
 pipe-to-shell	python3 /dev//stdin <<X
+pipe-to-shell	printf '' | python3 "$SCRIPT"
+pipe-to-shell	printf '' | awk -f "$PROGRAM"
+pipe-to-shell	printf '' | make -f "$MAKEFILE"
+pipe-to-shell	mawk -We /dev/stdin
+pipe-to-shell	mawk -W e /dev/stdin
+pipe-to-shell	gawk -W fil /dev/stdin
+pipe-to-shell	gawk --include=- 'BEGIN { print 1 }'
+pipe-to-shell	gawk -i- 'BEGIN { print 1 }'
+pipe-to-shell	gawk -W include - 'BEGIN { print 1 }'
+pipe-to-shell	GIT_PAGER=sh git log
+pipe-to-shell	export GIT_SSH_COMMAND=ssh
+pipe-to-shell	env GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=ssh GIT_CONFIG_KEY_0=core.sshCommand git status
+pipe-to-shell	export VIMINIT='terminal true'
+pipe-to-shell	env EXINIT='set number | terminal true' ex
+pipe-to-shell	git clone -c core.sshCommand=ssh example.invalid
+pipe-to-shell	git fetch --upload-pack=git-upload-pack
+pipe-to-shell	git push --receive-pack git-receive-pack
+pipe-to-shell	git archive --exec=git-upload-archive HEAD
+pipe-to-shell	git rebase -x true HEAD
+pipe-to-shell	git difftool --extcmd=true
+pipe-to-shell	git submodule foreach --recursive true
+pipe-to-shell	git bisect run true
+pipe-to-shell	vim -c '1,$!true'
+pipe-to-shell	vim -c '/pattern/,+2 !true'
+pipe-to-shell	vim -c 'silent!r!true'
+pipe-to-shell	vim -c 'sil! exe "!true"'
+pipe-to-shell	sudo -u root GIT_PAGER=sh git log
+pipe-to-shell	sudo GIT_SSH_COMMAND=ssh git fetch
+pipe-to-shell	sudo VIMINIT='terminal true' vim
+pipe-to-shell	GIT_PAGER='less -ooutput' git log
+pipe-to-shell	git clone -u git-upload-pack example.invalid
+pipe-to-shell	git clone -ugit-upload-pack example.invalid
+pipe-to-shell	git push --exec=git-receive-pack origin
+pipe-to-shell	git send-pack --exec=git-receive-pack origin
+pipe-to-shell	git fetch-pack --exec=git-upload-pack example.invalid
+pipe-to-shell	git ls-remote --exec=git-upload-pack example.invalid
+pipe-to-shell	vim -c'1,$!true' file.txt
+pipe-to-shell	vim -c 'rea !true'
+pipe-to-shell	vim -c 'wr !true'
+pipe-to-shell	vim -c 'execu "!true"'
+pipe-to-shell	vim -c 'execut "!true"'
+pipe-to-shell	git clone -nugit-upload-pack example.invalid
+pipe-to-shell	git clone -qnc core.sshCommand=ssh example.invalid
+pipe-to-shell	ex -sc 'r!true' file.txt
+pipe-to-shell	vi -Esc 'r!true' file.txt
+pipe-to-shell	vi -nc'1,$!true' file.txt
+pipe-to-shell	vim -w20nc 'r!true' file.txt
+pipe-to-shell	vim -c 'ter true'
+pipe-to-shell	git clone -b -- -u git-upload-pack example.invalid
+pipe-to-shell	git clone --branch -- -c core.sshCommand=ssh example.invalid
+pipe-to-shell	git push -o -- --receive-pack=git-receive-pack origin
+pipe-to-shell	vim --startuptime -u -c '1,$!true' file.txt
+pipe-to-shell	vim --startuptime -- -c '1,$!true' file.txt
+pipe-to-shell	nvim --listen -u -c '1,$!true' file.txt
+pipe-to-shell	git fetch --submodule-prefix -- --upload-pack=git-upload-pack example.invalid
+pipe-to-shell	git archive --format --exec=git-upload-archive --remote=origin HEAD
+pipe-to-shell	git --attr-source HEAD clone -u git-upload-pack example.invalid
+pipe-to-shell	git --shallow-file /dev/null clone -u git-upload-pack example.invalid
+pipe-to-shell	git fetch --future-value -- --upload-pack=git-upload-pack example.invalid
+pipe-to-shell	git fetch --st --upload-pack=git-upload-pack example.invalid
+pipe-to-shell	git pull --su --upload-pack=git-upload-pack example.invalid
+pipe-to-shell	git pull -Sj --upload-pack=git-upload-pack example.invalid
+pipe-to-shell	git archive --o --exec=git-upload-archive --remote=origin HEAD
+pipe-to-shell	git archive -vo --exec=git-upload-archive --remote=origin HEAD
+pipe-to-shell	git fetch --st --submodule-prefix -- --upload-pack=git-upload-pack example.invalid
+pipe-to-shell	git pull -Sj origin -- --upload-pack=README
+pipe-to-shell	git pull -- --upload-pack=git-upload-pack
+pipe-to-shell	git pull -q -- --upload-pack=git-upload-pack example.invalid
