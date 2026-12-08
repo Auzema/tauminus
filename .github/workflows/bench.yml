@@ -132,7 +132,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for file in bench-out/report.json bench-out/summary.json bench-out/idle-*.json; do
+          for file in bench-out/report.json bench-out/summary.json bench-out/idle-*.json bench-out/display-power.txt; do
             [ -f "$file" ] && { echo "== $file"; cat "$file"; echo; }
           done
           true

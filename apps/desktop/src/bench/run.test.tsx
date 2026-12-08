@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Terminal } from "@xterm/xterm";
-import { expect, it } from "vitest";
+import { TerminalController } from "@/features/terminal/controller.ts";
+import { afterEach, expect, it } from "vitest";
 import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import { probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
+import { note, probe, runBenchmark, scenario, withAnimatedSpinner } from "./run.ts";
 import { toHex } from "./stats.ts";
 import "@/design/primitives.css";
 
@@ -39,24 +40,202 @@ it("publishes a fatal note and report when the full desktop shell is missing", a
   }
 }, 15_000);
 
-it.each([
-  ["x", true],
-  ["!", false],
-] as const)("times only the echoed probe character (%s)", async (reply, matches) => {
+type ProbePane = Pick<TerminalController, "terminal" | "benchmarkOutput">;
+const probePanes: ProbePane[] = [];
+
+async function readyPane(): Promise<ProbePane> {
   const host = document.createElement("div");
   document.body.append(host);
-  const term = new Terminal({ cols: 40, rows: 8, allowProposedApi: true });
-  try {
-    term.open(host);
-    await new Promise<void>((resolve) => term.write("ready> ", resolve));
-    term.onData((data) => {
-      if (data === "x") term.write(reply);
+  const terminal = new Terminal({ cols: 40, rows: 8, allowProposedApi: true });
+  const pane = { terminal, benchmarkOutput: undefined };
+  probePanes.push(pane);
+  terminal.open(host);
+  await new Promise<void>((done) => terminal.write("ready> ", done));
+  return pane;
+}
+
+afterEach(() => {
+  for (const { terminal } of probePanes.splice(0)) {
+    const host = terminal.element?.parentElement;
+    terminal.dispose();
+    host?.remove();
+  }
+});
+
+function output(pane: ProbePane, text: string) {
+  const data = new TextEncoder().encode(text);
+  const trace = pane.benchmarkOutput;
+  trace?.received(data);
+  pane.terminal.write(data, () => trace?.parsed(data));
+}
+
+it.each(["echo", "wrong", "silent", "overwritten"] as const)(
+  "records only stages the probe reached (%s)",
+  async (reply) => {
+    const pane = await readyPane();
+    pane.terminal.onData((key) => {
+      if (key === "\u007f" || reply === "silent") return;
+      output(pane, reply === "wrong" ? "!" : key);
+      if (reply === "overwritten") output(pane, "\b!");
     });
-    const latency = await probe(term);
-    expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("ready> " + reply);
-    expect(latency < 1990).toBe(matches);
+    const timing = await probe(pane);
+    const matched = reply === "echo" || reply === "overwritten";
+    expect(timing.rendered).toBe(reply === "echo");
+    expect(timing.firstOutputAt !== null).toBe(reply !== "silent");
+    expect(timing.echoOutputAt !== null).toBe(matched);
+    expect(timing.echoParsedAt !== null).toBe(matched);
+    const stages = [
+      timing.inputAt,
+      timing.firstOutputAt,
+      timing.echoOutputAt,
+      timing.echoParsedAt,
+      timing.finishedAt,
+    ].filter((at) => at !== null);
+    expect(stages).toEqual(stages.toSorted((a, b) => a - b));
+    expect(timing.latencyMs).toBeCloseTo(timing.finishedAt - timing.inputAt, 2);
+    expect(timing.latencyMs).toBeGreaterThanOrEqual(timing.rendered ? 0 : 1990);
+    expect(pane.benchmarkOutput).toBeUndefined();
+  },
+);
+
+it("attributes the echo to its IPC message even when an earlier message and a later one overlap", async () => {
+  const pane = await readyPane();
+  const timing = probe(pane);
+  const trace = pane.benchmarkOutput!;
+  output(pane, "\x07");
+  await new Promise<void>((done) => setTimeout(done, 10));
+  // The scheduler can split a single IPC message and parse it after another arrives.
+  const bytes = new TextEncoder().encode("\x07X\x1b[D");
+  const beforeEcho = performance.timeOrigin + performance.now();
+  trace.received(bytes);
+  const afterEcho = performance.timeOrigin + performance.now();
+  await new Promise<void>((done) => setTimeout(done, 10));
+  // A later IPC message positions the cursor after the already-written key.
+  const move = new TextEncoder().encode("\x1b[C");
+  trace.received(move);
+  const bell = bytes.subarray(0, 1);
+  const echo = bytes.subarray(1);
+  pane.terminal.write(bell, () => trace.parsed(bell));
+  await new Promise<void>((done) => {
+    pane.terminal.write(echo, () => {
+      trace.parsed(echo);
+      done();
+    });
+  });
+  const afterParse = performance.timeOrigin + performance.now();
+  await new Promise<void>((done) => setTimeout(done, 10));
+  pane.terminal.write(move, () => trace.parsed(move));
+  const sample = await timing;
+  expect(sample.rendered).toBe(true);
+  expect(sample.firstOutputAt).toBeLessThan(beforeEcho);
+  expect(sample.echoOutputAt).toBeGreaterThanOrEqual(beforeEcho);
+  expect(sample.echoOutputAt).toBeLessThanOrEqual(afterEcho);
+  expect(sample.echoParsedAt).toBeGreaterThan(afterEcho);
+  expect(sample.echoParsedAt).toBeLessThanOrEqual(afterParse);
+});
+
+it("ignores a title containing the key when that letter was already in the cell", async () => {
+  const pane = await readyPane();
+  await new Promise<void>((done) => pane.terminal.write("X\b", done));
+  pane.terminal.onData((key) => {
+    if (key !== "\u007f") output(pane, "\x1b]0;" + key + "\x07\x1b[C");
+  });
+  const sample = await probe(pane);
+  expect(sample.firstOutputAt).not.toBeNull();
+  expect(sample.echoOutputAt).toBeNull();
+  expect(sample.echoParsedAt).toBeNull();
+  expect(sample.rendered).toBe(false);
+});
+
+it("recognises the new echo when the preceding backspace arrives in the same output", async () => {
+  const pane = await readyPane();
+  let erase = "";
+  pane.terminal.onData((input) => {
+    if (input === "\u007f") erase = "\b \b";
+    else output(pane, erase + input);
+  });
+  expect((await probe(pane)).rendered).toBe(true);
+  const next = await probe(pane);
+  expect(next.rendered).toBe(true);
+  expect(pane.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
+    "ready> " + next.key,
+  );
+});
+
+it("does not count a timed-out input's late echo as the next probe", async () => {
+  const pane = await readyPane();
+  const inputs: string[] = [];
+  pane.terminal.onData((input) => {
+    if (input === "\u007f") {
+      if (inputs.length >= 2) output(pane, "\b \b");
+      return;
+    }
+    inputs.push(input);
+    if (inputs.length >= 2) output(pane, inputs.length === 2 ? inputs[0]! : input);
+  });
+  expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: false });
+  const second = await probe(pane);
+  expect(second.ambiguous).toBe(false);
+  expect(second.rendered).toBe(false);
+  expect(second.firstOutputAt).not.toBeNull();
+  expect(second.echoOutputAt).toBeNull();
+  expect(second.echoParsedAt).toBeNull();
+  const repeated = await probe(pane);
+  expect(repeated.key).toBe(second.key);
+  expect(repeated.ambiguous).toBe(true);
+  expect(repeated.rendered).toBe(false);
+  expect(repeated.echoOutputAt).toBeNull();
+  expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: true });
+}, 10_000);
+
+it("starts the next probe only after the current progress note and its shell prompt", async () => {
+  const pane = await readyPane();
+  const markers: string[] = [];
+  const keys: string[] = [];
+  pane.terminal.onData((input) => {
+    const marker = / (note\d+)\r$/.exec(input)?.[1];
+    if (marker) markers.push(marker);
+    else if (input !== "\u007f") {
+      keys.push(input);
+      output(pane, input);
+    }
+  });
+  note(pane, "earlier progress");
+  note(pane, "current progress");
+  expect(new Set(markers).size).toBe(2);
+  const write = (s: string) => new Promise<void>((done) => pane.terminal.write(s, done));
+  await write(`\r\nflood-done ${markers[0]}\r\nready> `);
+  const timing = probe(pane);
+  await write(`X\r\nflood-done ${markers[1]}\r\n`);
+  await new Promise<void>((done) => setTimeout(done, 150));
+  expect(keys).toEqual([]);
+  expect(pane.benchmarkOutput).toBeUndefined();
+  const beforePrompt = performance.timeOrigin + performance.now();
+  await write("ready> ");
+  const sample = await timing;
+  expect(keys).toEqual([sample.key]);
+  expect(sample.rendered).toBe(true);
+  expect(sample.inputAt).toBeGreaterThanOrEqual(beforePrompt);
+  expect(sample.firstOutputAt).toBeGreaterThanOrEqual(sample.inputAt);
+});
+
+it("measures the session client's echo through the controller in benchmark builds", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const pane = new TerminalController(fakeSessions, { renderer: "dom" });
+  try {
+    pane.attach(host);
+    await expect
+      .poll(() => pane.terminal.buffer.active.getLine(0)?.translateToString(true))
+      .toContain("$");
+    const sample = await probe(pane);
+    const bench = import.meta.env.VITE_TAUMINUS_BENCH === "1";
+    expect(sample.firstOutputAt !== null).toBe(bench);
+    expect(sample.echoOutputAt !== null).toBe(bench);
+    expect(sample.echoParsedAt !== null).toBe(bench);
+    expect(sample.rendered).toBe(bench);
   } finally {
-    term.dispose();
+    pane.dispose();
     host.remove();
   }
 });

@@ -330,3 +330,30 @@ The hidden-root baseline on Intel macOS ran at 30.0 fps (auto) and 30.2 fps
 the input-latency limit in all three simultaneous flood rounds. Post-round RSS
 stayed within 50 MiB on all four jobs. The macOS result blocks the M11-11
 sign-off. [Performance follow-up #429](https://github.com/KKloudTarus/tauminus/issues/429)
+
+For a repeat macOS run, `display-power.txt` records the display mode reported
+by macOS and the active power policies. A runner can omit the display refresh
+rate. The blank-page frame count measures WebKit's actual callback cadence.
+
+Each flood logs the last probe and the actual nearest-rank p99 sample, with
+zero-based input indices. Equal durations retain input order. Stage times use
+the page's `performance.timeOrigin + performance.now()` clock. Frame times
+use the same origin and the animation frame's timestamp.
+
+`firstOutputAt` is the first nonempty IPC message on the quiet pane after
+input. It can belong to an earlier key or its backspace. `echoOutputAt` is the
+arrival of the IPC message that wrote the expected key into the target cell.
+`echoParsedAt` records the write callback that changed that cell. The probe
+confirms the echo when the cursor is just past the key, even if a later
+write moved it there. A missing stage is null. `finishedAt` is the matching
+row render when `rendered` is true, or the timeout callback otherwise. Both
+outcomes count toward p99.
+The completion timestamp is when the benchmark observes the flood marker.
+
+Probes alternate two ASCII letters and erase each with a backspace. A
+delayed echo of one letter cannot satisfy a probe for the other. If both
+letters are outstanding, the probe repeats the latest one, records
+`ambiguous: true` and counts a timeout. Seeing that repeat allows the next
+probe to use the other letter again because the quiet shell processes input
+in order. After a log note, the next probe waits for the note's completion
+marker and the new shell prompt before it starts the input clock.

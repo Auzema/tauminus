@@ -12,8 +12,8 @@
 //! - `flood report <hex>` decodes hex and writes it to the file named by
 //!   `TAUMINUS_BENCH_OUT`. The benchmark page types this to hand its
 //!   results out; hex needs no quoting in any shell.
-//! - `flood note <hex>` appends one decoded line to `TAUMINUS_BENCH_OUT`
-//!   with `.log` added, so a stuck run shows how far it got.
+//! - `flood note <hex> [marker]` appends a line to `TAUMINUS_BENCH_OUT.log`
+//!   and, when requested, prints a completion marker before the next prompt.
 //!
 //! Writes go through one 64 KiB buffer, so the program is never the
 //! bottleneck: the terminal's flow control is.
@@ -44,9 +44,14 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         [mode, hex] if mode == "report" => report(hex),
         [mode, hex] if mode == "note" => note(hex),
+        [mode, hex, marker] if mode == "note" && valid_marker(marker) => {
+            note(hex)?;
+            write_done(&mut io::stdout().lock(), Some(marker), None)?;
+            Ok(())
+        }
         _ => {
             bail!(
-                "usage: cargo xtask flood text <MiB> [marker] | yes <seconds> [marker] | report <hex> | note <hex>"
+                "usage: cargo xtask flood text <MiB> [marker] | yes <seconds> [marker] | report <hex> | note <hex> [marker]"
             )
         }
     }
@@ -166,9 +171,10 @@ mod tests {
         write_done(&mut out, Some("round3A"), elapsed).unwrap();
         write_done(&mut out, None, elapsed).unwrap();
         write_done(&mut out, None, None).unwrap();
+        write_done(&mut out, Some("note1"), None).unwrap();
         assert_eq!(
             out,
-            b"flood-done round3A 1.230\nflood-done 1.230\nflood-done\n"
+            b"flood-done round3A 1.230\nflood-done 1.230\nflood-done\nflood-done note1\n"
         );
     }
 
