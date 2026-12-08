@@ -500,12 +500,16 @@ fn public_git_address(remote: &str) -> Option<String> {
         }
         return Some(remote.to_owned());
     };
-    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("ssh") {
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("ssh") {
         return None;
     }
     let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-    // Before the first path slash, an unescaped ? or # can split intended userinfo.
-    if authority.is_empty() || (tail.starts_with(['?', '#']) && tail.contains('@')) {
+    let path = tail.split(['?', '#']).next()?;
+    // A raw delimiter in pasted credentials can put their final @ past the authority.
+    let ambiguous = tail.contains('@')
+        && (path.is_empty() || (https && (path.contains('@') || !authority.contains('@'))));
+    if authority.is_empty() || ambiguous {
         return None;
     }
     let repaired = std::cell::Cell::new(false);
@@ -523,7 +527,6 @@ fn public_git_address(remote: &str) -> Option<String> {
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let path = tail.split(['?', '#']).next()?;
     Some(format!("{scheme}://{host}{path}"))
 }
 

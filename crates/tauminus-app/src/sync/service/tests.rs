@@ -314,6 +314,12 @@ fn a_remote_is_shown_without_its_password_or_token() {
         ("https://sample:tag#part@host.example/a.git", "Git remote"),
         ("https://sample:443?part@host.example/a.git", "Git remote"),
         ("https://sample:443#part@host.example/a.git", "Git remote"),
+        ("https://sample:443/part@host.example/a.git", "Git remote"),
+        ("https://sample/part?ref=x@host.example", "Git remote"),
+        (
+            "https://example.com/a%40b.git",
+            "https://example.com/a%40b.git",
+        ),
         ("https:///unfinished", "Git remote"),
         ("an unfinished address", "Git remote"),
         ("https://example.com/a.git", "https://example.com/a.git"),

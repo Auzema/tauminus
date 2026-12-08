@@ -228,6 +228,7 @@ fn an_ambiguous_remote_has_a_generic_label_in_diagnostics() {
         "https://fixture228left:label#part@host.example/team.git",
         "https://fixture228left:443#part@host.example/team.git",
         "https://fixture228left:443?part@host.example/team.git",
+        "https://fixture228left:443/fixture-part@host.example/team.git",
     ] {
         let git = Git::new(remote, PathBuf::from("fixture")).unwrap();
         let error = git.failure("fetch", b"connection refused");
@@ -239,6 +240,9 @@ fn an_ambiguous_remote_has_a_generic_label_in_diagnostics() {
         let debug = format!("{git:?}");
         assert!(debug.contains(r#"url: "Git remote""#));
         assert!(!debug.contains("fixture228left"));
+        let denied = git.failure("push", b"access denied for fixture-part");
+        assert_eq!(denied.kind(), io::ErrorKind::Other);
+        assert_eq!(denied.to_string(), "git push failed for Git remote");
     }
 }
 
