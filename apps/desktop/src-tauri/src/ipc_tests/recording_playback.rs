@@ -6,44 +6,23 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauminus_app::SessionManager;
-use tauminus_app::ports::{Secret, TerminalEvent, TerminalInput, TerminalStream, Terminator};
+use tauminus_app::ports::{Secret, TerminalEvent, TerminalInput};
 use tauminus_app::recording::Recordings;
 use tauminus_domain::{SessionMeta, TerminalSize};
 use tauri::ipc::{CallbackFn, Channel, InvokeResponseBody};
 use tauri::test::{MockRuntime, mock_builder};
 use tauri::{App, Manager as _};
-use tokio::sync::mpsc;
 
-use super::{SecretFlowCanaries, app_with_builder, call};
-use crate::ipc::ChannelSink;
+use super::{SecretFlowCanaries, app_with_builder, attach_terminal, call};
 
 const PRIVATE: &str = "fixture-228-private-playback-input";
 const VISIBLE: &str = "ordinary playback output";
 
-struct NoProcess;
-
-impl Terminator for NoProcess {
-    fn terminate(&self) {}
-}
-
 async fn completed_recording(app: &App<MockRuntime>) -> String {
     let sessions = app.state::<Arc<SessionManager>>();
     let recordings = app.state::<Arc<Recordings>>();
-    let (input, mut writer) = mpsc::channel(1);
-    let (send, events) = mpsc::channel(2);
-    let session = sessions.attach(
-        sessions.reserve().unwrap(),
-        TerminalStream {
-            input,
-            events,
-            terminator: Box::new(NoProcess),
-        },
-        ChannelSink {
-            output: Channel::new(|_| Ok(())),
-            exit: Channel::new(|_| Ok(())),
-        },
-        SessionMeta::local(),
-    );
+    let (session, send, mut writer) =
+        attach_terminal(&sessions, SessionMeta::local(), Channel::new(|_| Ok(())));
     let size = TerminalSize::new(80, 24).unwrap();
     let id = recordings
         .start(session, size, "fixture".into(), None, None)

@@ -17,6 +17,7 @@ use crate::{Paths, install, invoke_handler};
 
 mod identity_delete;
 mod oversized_inputs;
+mod password_fill;
 mod path_confinement;
 mod recording_playback;
 mod status_subscriptions;
@@ -251,6 +252,41 @@ fn identity_delete_preserves_the_identity_when_the_host_book_cannot_open() {
 
 fn consent(app: &App<tauri::test::MockRuntime>) -> Arc<TestConsent> {
     Arc::clone(&*tauri::Manager::state::<Arc<TestConsent>>(app))
+}
+
+fn attach_terminal(
+    sessions: &tauminus_app::SessionManager,
+    meta: tauminus_domain::SessionMeta,
+    output: tauri::ipc::Channel<crate::ipc::OutputChunk>,
+) -> (
+    tauminus_domain::SessionId,
+    tokio::sync::mpsc::Sender<tauminus_app::ports::TerminalEvent>,
+    tokio::sync::mpsc::Receiver<tauminus_app::ports::TerminalInput>,
+) {
+    use tauminus_app::ports::{TerminalStream, Terminator};
+    use tokio::sync::mpsc;
+
+    struct NoProcess;
+    impl Terminator for NoProcess {
+        fn terminate(&self) {}
+    }
+
+    let (input, writer) = mpsc::channel(8);
+    let (send, events) = mpsc::channel(2);
+    let session = sessions.attach(
+        sessions.reserve().unwrap(),
+        TerminalStream {
+            input,
+            events,
+            terminator: Box::new(NoProcess),
+        },
+        crate::ipc::ChannelSink {
+            output,
+            exit: tauri::ipc::Channel::new(|_| Ok(())),
+        },
+        meta,
+    );
+    (session, send, writer)
 }
 
 struct SecretFlowCanaries(Vec<&'static str>);
