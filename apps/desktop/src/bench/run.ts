@@ -336,7 +336,7 @@ export async function withAnimatedSpinner(inspector: Element, workload: () => Pr
   }
 }
 
-function finished(pane: TerminalController, marker: string): boolean {
+function floodFinished(pane: TerminalController, marker: string): boolean {
   return tail(pane)
     .split("\n")
     .some((line) => line.trim().startsWith(`flood-done ${marker} `));
@@ -474,7 +474,7 @@ async function measure(
       quiet,
       floods[0],
       () => type(floods[0]!, "xtask flood text 500 plain"),
-      () => finished(floods[0]!, "plain"),
+      () => floodFinished(floods[0]!, "plain"),
       900_000,
     ),
   );
@@ -497,7 +497,7 @@ async function measure(
         quiet,
         floods[0],
         () => type(floods[0]!, "xtask flood text 500 spinner"),
-        () => finished(floods[0]!, "spinner"),
+        () => floodFinished(floods[0]!, "spinner"),
         900_000,
       ),
     );
@@ -514,7 +514,7 @@ async function measure(
         () => {
           for (const pane of floods) type(pane, `xtask flood yes 60 ${marker}`);
         },
-        () => floods.every((pane) => finished(pane, marker)),
+        () => floods.every((pane) => floodFinished(pane, marker)),
         120_000,
       ),
     );
@@ -552,7 +552,7 @@ export async function finishBenchmark(
     if (!slot) throw new Error("The editor benchmark needs a visible terminal");
     editor = await editorBenchmark(shell, slot, neighbour, async () => {
       type(neighbour, "xtask flood text 100 editor");
-      if (!(await waitFor(() => finished(neighbour, "editor"), 300_000)))
+      if (!(await waitFor(() => floodFinished(neighbour, "editor"), 300_000)))
         throw new Error("The editor's 100 MiB flood did not finish");
     });
   } catch (error) {
