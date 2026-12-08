@@ -87,6 +87,39 @@ fn scope_host(key: &str) -> Result<Option<HostId>, String> {
     HostId::parse(id).map(Some).map_err(|e| e.to_string())
 }
 
+/// An invalid entry in one device's document must not displace a good cell from another.
+pub(super) fn filter_incoming(doc: &mut Doc) -> bool {
+    let registry = Registry::builtin();
+    let mut invalid = false;
+    doc.records.retain(|key, record| {
+        if scope_host(key).is_err() {
+            invalid = true;
+            return false;
+        }
+        record.fields.retain(|id, cell| {
+            if policy(&registry, id) == SyncPolicy::Local {
+                return false;
+            }
+            let valid = tauminus_domain::settings::valid_id(id)
+                && (cell.value.is_null()
+                    || setting(&cell.value).is_ok_and(|v| {
+                        v.size() <= tauminus_domain::settings::MAX_VALUE_BYTES
+                            && match v {
+                                Setting::Opaque(raw) => {
+                                    serde_json::from_str::<&serde_json::value::RawValue>(&raw)
+                                        .is_ok()
+                                }
+                                _ => true,
+                            }
+                    }));
+            invalid |= !valid;
+            valid
+        });
+        true
+    });
+    invalid
+}
+
 fn saved_value(doc: &SettingsDoc, choice: &Choice) -> Option<Value> {
     let values = match scope_host(&choice.record).ok()? {
         Some(host) => doc.hosts.get(&host),
@@ -221,6 +254,8 @@ pub(super) fn merge(
             edited = true;
         }
     }
+    // Older headers can hold more reviews. Allow them to drain without adding to the backlog.
+    let review_limit = super::MAX_CLASHES.max(state.choices.iter().filter(|c| c.held).count());
     let mut next = SettingsDoc::default();
     let mut held = Vec::new();
     let mut previous = Vec::new();
@@ -250,6 +285,11 @@ pub(super) fn merge(
             }
             let old = field_value(&effective, key, field);
             if let Some(choice) = held_choice(policy(&registry, field), key, field, old, cell) {
+                if held.len() == review_limit {
+                    return Err(format!(
+                        "more than {review_limit} held settings need review; reduce the outstanding changes and sync again"
+                    ));
+                }
                 held.push(choice);
                 previous.push((host.clone(), field.clone(), old));
             }

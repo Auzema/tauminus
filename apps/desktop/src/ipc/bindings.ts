@@ -3921,6 +3921,7 @@ export type SyncChoiceView = {
 	local: string,
 	remote: string,
 	device: string,
+	held: boolean,
 };
 
 export type SyncPreferencesView = {
@@ -3936,6 +3937,7 @@ export type SyncStatusView = {
 	preferences: SyncPreferencesView,
 	conflicts: SyncChoiceView[],
 	lastSuccess: number | null,
+	pending: boolean,
 	device: string | null,
 	offline: boolean,
 	setup: SetupSpec,

@@ -67,6 +67,42 @@ pub struct Syncer {
 }
 
 impl Syncer {
+    async fn snapshot(
+        &self,
+        hosts: &HostBook,
+        snippets: &SnippetBook,
+        projects: Option<&Projects>,
+        credentials: Option<&Vault>,
+        preferences: crate::ports::SyncPreferences,
+    ) -> Result<(SyncData, Option<String>), crate::vault::VaultError> {
+        let mut notice = None;
+        let settings = match self.settings.as_ref().filter(|_| preferences.settings) {
+            Some(book) => match book.saved_snapshot().await {
+                Ok(doc) => Some(doc),
+                Err(error) => {
+                    notice = Some(format!("settings could not be synced: {error}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        Ok((
+            SyncData {
+                preferences,
+                settings,
+                hosts: hosts.snapshot().await,
+                snippets: snippets.snapshot().await,
+                projects: projects.map_or_else(Default::default, |book| (*book.snapshot()).clone()),
+                projects_unavailable: projects.is_none(),
+                identities: match credentials.filter(|_| preferences.credentials) {
+                    Some(vault) => vault.synced_identities().await?,
+                    None => Vec::new(),
+                },
+            },
+            notice,
+        ))
+    }
+
     /// Merges, notes what the merge changes for `trust`, saves, publishes.
     /// A list edited while the merge ran is merged again, at most three
     /// times. The identities go first, then hosts, projects and snippets,
@@ -92,29 +128,15 @@ impl Syncer {
         let sharing = identities.filter(|_| preferences.credentials);
         let settings = self.settings.as_ref().filter(|_| preferences.settings);
         for _ in 0..ATTEMPTS {
-            let mut settings_notice = None;
-            let shared_settings = match settings {
-                Some(book) => match book.saved_snapshot().await {
-                    Ok(doc) => Some(doc),
-                    Err(error) => {
-                        settings_notice = Some(format!("settings could not be synced: {error}"));
-                        None
-                    }
-                },
-                None => None,
-            };
-            let local = SyncData {
-                preferences,
-                settings: shared_settings,
-                hosts: hosts.snapshot().await,
-                snippets: snippets.snapshot().await,
-                projects: projects.map_or_else(Default::default, |book| (*book.snapshot()).clone()),
-                projects_unavailable: projects.is_none(),
-                identities: match sharing {
-                    Some(shared) => shared.vault.synced_identities().await?,
-                    None => Vec::new(),
-                },
-            };
+            let (local, settings_notice) = self
+                .snapshot(
+                    hosts,
+                    snippets,
+                    projects,
+                    identities.map(|shared| shared.vault),
+                    preferences,
+                )
+                .await?;
             let mut merged = remote.merge(local.clone()).await?;
             let (before, after) = match identities {
                 Some(shared) if !preferences.credentials => {

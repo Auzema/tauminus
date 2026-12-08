@@ -86,6 +86,7 @@ export function fakeSync(): SyncClient {
     preferences: { ...preferences },
     conflicts: sharedFakeVault().unlocked() ? [...conflicts] : [],
     offline: false,
+    pending: false,
     lastSuccess,
     device: setup.kind === "on" ? "this-device" : null,
   });
@@ -122,11 +123,12 @@ export function fakeSync(): SyncClient {
         ? [
             {
               id: "font-on-peer",
-              record: "settings",
+              record: "setting:app",
               field: "terminal.font",
               local: "JetBrains Mono",
               remote: "Fira Code",
               device: "peer-laptop",
+              held: false,
             },
           ]
         : [];

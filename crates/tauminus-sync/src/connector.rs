@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tauminus_app::ports::{
-    BoxFuture, Secret, SyncConnector, SyncError, SyncKeyBytes, SyncRemote, SyncTarget,
+    BoxFuture, Secret, SyncConnector, SyncData, SyncError, SyncKeyBytes, SyncRemote, SyncTarget,
 };
 use zeroize::Zeroizing;
 
@@ -146,11 +146,12 @@ impl SyncConnector for Connector {
     fn history(
         &self,
         key: &SyncKeyBytes,
+        local: SyncData,
     ) -> BoxFuture<'_, Result<tauminus_app::ports::SyncHistory, SyncError>> {
         let path = Remote::profile_path(&self.dir.join("state"));
         let key = SyncKey::from_bytes(**key);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || Remote::local_history(&path, &key))
+            tokio::task::spawn_blocking(move || Remote::local_history(&path, &key, Some(&local)))
                 .await
                 .map_err(|e| SyncError::Target(e.to_string()))?
         })
