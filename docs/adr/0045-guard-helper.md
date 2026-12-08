@@ -945,9 +945,18 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   in its user config. Its status still reported `Custom (workspace, untrusted)`
   and the file still contained `never`. The fixture checked each running
   child's arguments and read its session ID and permissions from the same
-  pseudo-terminal. All three reported zero token usage. This verifies
-  approval-policy precedence for ordinary 0.143.0
-  launches on this platform (27-R7).
+  pseudo-terminal. All three reported zero token usage. The opt-in Linux
+  test repeats the three ordinary launches for 27-R7. Set
+  `TAUMINUS_CODEX_CLI` to the extracted 0.143.0 executable and run:
+
+  ```sh
+  cargo test --locked -p tauminus-agents --lib \
+    codex_0_143_keeps_supervised_approval_over_the_user_file -- --ignored
+  ```
+
+  The test needs Python 3.11 or newer and a local pseudo-terminal. It uses
+  disposable homes and a loopback model-provider address. It sends only
+  `/status`.
   [Codex 0.143.0](https://github.com/openai/codex/releases/tag/rust-v0.143.0)
 
 - [ADR 0043](0043-host-installs.md#versions-and-sessions-that-are-running)

@@ -109,3 +109,34 @@ fn codex_0_174_rejects_the_supervised_plan() {
         "{stderr}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the official Linux x86-64 musl Codex 0.143.0 binary and Python 3.11+"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the offline vendor fixture runs a synchronous PTY driver"
+)]
+fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
+    let executable = fs::canonicalize(
+        env::var_os("TAUMINUS_CODEX_CLI").expect("set the path to Codex CLI 0.143.0"),
+    )
+    .unwrap();
+    let found = FoundAgent {
+        executable: executable.to_str().unwrap().to_owned(),
+        version: Some("0.143.0".to_owned()),
+    };
+    let plan = plan_installed(&found, &request(AgentCli::Codex, &[])).unwrap();
+    let result = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/codex_policy.py"
+        ))
+        .args(plan.argv)
+        .env_clear()
+        .envs(plan.env)
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .status()
+        .expect("run the Codex TUI policy fixture");
+    assert!(result.success(), "Codex policy fixture: {result}");
+}
