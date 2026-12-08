@@ -664,7 +664,7 @@ function HostSidebar({ shell }: { shell: AppShell }) {
       }}
       onDone={dismiss}
       onOpenVault={() => shell.openVault()}
-      {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
+      {...(shell.sync ? { onOpenSync: () => shell.settings.open({ group: "security" }) } : {})}
       {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
       identities={vault.identities}
       footer={

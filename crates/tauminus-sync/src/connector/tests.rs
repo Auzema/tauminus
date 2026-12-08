@@ -56,6 +56,7 @@ async fn a_folder_is_created_joined_and_synced_through() {
     remote.merge(SyncData::default()).await.unwrap();
     remote.adopt(SyncPart::Hosts).await.unwrap();
     remote.adopt(SyncPart::Projects).await.unwrap();
+    remote.adopt(SyncPart::Settings).await.unwrap();
     remote.adopt(SyncPart::Snippets).await.unwrap();
     remote.adopt(SyncPart::Identities).await.unwrap();
     remote.publish().await.unwrap();
@@ -78,9 +79,13 @@ async fn the_target_is_kept_until_closed_and_a_bad_one_is_refused() {
     assert!(Arc::ptr_eq(&first, &connector.target(&target).unwrap()));
     connector.close();
     assert!(!Arc::ptr_eq(&first, &connector.target(&target).unwrap()));
+    let missing = SyncTarget::Folder(root.join("missing").to_string_lossy().into_owned());
+    assert!(matches!(
+        connector.target(&missing),
+        Err(SyncError::Offline(_))
+    ));
     for bad in [
         SyncTarget::Folder("relative/dir".into()),
-        SyncTarget::Folder(root.join("missing").to_string_lossy().into_owned()),
         SyncTarget::Git(secret(&root.to_string_lossy())),
         SyncTarget::Git(secret("--upload-pack=touch /tmp/x")),
     ] {

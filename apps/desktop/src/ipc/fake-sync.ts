@@ -7,7 +7,14 @@
 
 import { sharedFakeVault } from "./fake-vault.ts";
 import { SessionCommandError } from "./sessions.ts";
-import type { ReviewView, SetupSpec, SyncClient, SyncStatusView, TargetInput } from "./sync.ts";
+import type {
+  ReviewView,
+  SetupSpec,
+  SyncClient,
+  SyncPreferencesView,
+  SyncStatusView,
+  TargetInput,
+} from "./sync.ts";
 
 const THEIRS = "correct horse battery";
 
@@ -62,10 +69,25 @@ export function fakeSync(): SyncClient {
   let setup: SetupSpec = { kind: "off" };
   let last: SyncStatusView["last"] = null;
   let pending: ReviewView[] = [];
+  let preferences: SyncPreferencesView = {
+    hosts: true,
+    snippets: true,
+    projects: true,
+    settings: true,
+    credentials: true,
+    automatic: true,
+  };
+  let conflicts: SyncStatusView["conflicts"] = [];
+  let lastSuccess: number | null = null;
   const status = (): SyncStatusView => ({
     setup: sharedFakeVault().unlocked() ? setup : { kind: "locked" },
     running: false,
     last,
+    preferences: { ...preferences },
+    conflicts: sharedFakeVault().unlocked() ? [...conflicts] : [],
+    offline: false,
+    lastSuccess,
+    device: setup.kind === "on" ? "this-device" : null,
   });
   const start = (target: TargetInput) => {
     open();
@@ -92,7 +114,22 @@ export function fakeSync(): SyncClient {
       if (passphrase !== THEIRS) fail("wrong_password", "the passphrase does not open this sync");
       setup = { kind: "on", through: target.kind, shown: shown(target) };
       last = null;
-      pending = [DEPLOY, STAGING];
+      pending = [
+        ...(preferences.credentials ? [DEPLOY] : []),
+        ...(preferences.hosts ? [STAGING] : []),
+      ];
+      conflicts = preferences.settings
+        ? [
+            {
+              id: "font-on-peer",
+              record: "settings",
+              field: "terminal.font",
+              local: "JetBrains Mono",
+              remote: "Fira Code",
+              device: "peer-laptop",
+            },
+          ]
+        : [];
       return status();
     },
     async now() {
@@ -108,12 +145,28 @@ export function fakeSync(): SyncClient {
         repairs: [],
         notices: [],
       };
+      lastSuccess = last.at;
       return status();
     },
     async leave() {
       open();
       setup = { kind: "off" };
       last = null;
+      lastSuccess = null;
+      conflicts = [];
+      pending = [];
+      return status();
+    },
+    async preferences(next) {
+      open();
+      preferences = { ...next };
+      return status();
+    },
+    async resolve(id) {
+      open();
+      if (!conflicts.some((choice) => choice.id === id))
+        fail("not_found", "This conflict has changed");
+      conflicts = conflicts.filter((choice) => choice.id !== id);
       return status();
     },
     reviews: async () => ({ reviews: pending, noted: pending.length }),

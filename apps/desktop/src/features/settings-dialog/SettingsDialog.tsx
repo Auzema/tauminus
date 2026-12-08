@@ -8,6 +8,7 @@ import {
   hasHighlightEdits,
 } from "@/features/triggers/HighlightSettings.tsx";
 import { HistoryStorage } from "./HistoryStorage.tsx";
+import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import type { AppShell } from "@/app/shell.ts";
 import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
@@ -750,6 +751,14 @@ export function SettingsDialog({
               Known hosts
             </Button>
           </section>
+        )}
+        {group === "security" && historyShell?.sync && (
+          <SyncSettings
+            store={historyShell.sync}
+            shell={historyShell}
+            onOpenVault={() => leave.current?.(() => historyShell.openVault())}
+            onReviewed={(ids) => historyShell.syncReviewed(ids)}
+          />
         )}
         {group === "notifications" && historyShell?.triggers && (
           <HighlightSettings

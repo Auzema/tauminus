@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ReviewView, SyncClient, SyncStatusView, TargetInput } from "@/ipc/index.ts";
+import type { SyncPreferencesView } from "@/ipc/sync.ts";
 
 export interface SyncState {
   /** `undefined` until the first status arrives. */
@@ -74,6 +75,20 @@ export class SyncStore {
 
   async leave(): Promise<void> {
     await this.#reviewsAfter(await this.#client.leave());
+  }
+
+  async preferences(next: SyncPreferencesView): Promise<void> {
+    await this.#reviewsAfter(await this.#client.preferences(next));
+  }
+
+  async resolve(id: string, useRemote: boolean): Promise<void> {
+    try {
+      await this.#reviewsAfter(await this.#client.resolve(id, useRemote));
+      if (useRemote) this.#synced();
+    } catch (error) {
+      await this.refresh().catch(() => undefined);
+      throw error;
+    }
   }
 
   /** Accepts `reviews` as shown, and resolves to the ids of those that

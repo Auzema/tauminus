@@ -126,7 +126,7 @@ describe("SettingsDialog structure", () => {
     );
     const theme = screen.getByText("Theme").element().closest(".tm-set-row");
     expect(theme?.textContent).toContain("Default");
-    expect(theme?.textContent).toContain("Synced");
+    expect(theme?.textContent).toContain("Syncs");
     expect(theme?.textContent).toContain("Applies now");
     const font = screen.getByText("Interface font").element().closest(".tm-set-row");
     expect(font?.textContent).toContain("This device only");

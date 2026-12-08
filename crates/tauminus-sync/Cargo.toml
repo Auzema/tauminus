@@ -31,7 +31,7 @@ url = "2.5"
 sha2 = { version = "0.11.1", default-features = false }
 rand = "0.10"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
 tauminus-store.workspace = true

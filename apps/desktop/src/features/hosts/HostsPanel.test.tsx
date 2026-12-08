@@ -8,12 +8,15 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
+import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
+import { SyncStore } from "@/features/sync/sync-store.ts";
 import { FAKE_FINGERPRINT, fakeSessionsOver } from "@/ipc/fake.ts";
 import { FAKE_NEW_FINGERPRINT } from "@/ipc/fake-host-test.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { type FakeLayout, fakeLayout } from "@/ipc/fake-layout.ts";
 import { type FakeProjects, type FakeRepo, fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
+import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type {
@@ -763,32 +766,49 @@ describe("HostsPanel", () => {
       ]);
   });
 
+  it("removes a waiting synced project only after confirmation", async () => {
+    let known = ["peer"];
+    const projects = fakeProjects({
+      hosts: () => known,
+      folders: [{ host: "peer", path: "/srv/notes" }],
+    });
+    await projects.add({ host: "peer", path: "/srv/notes", name: "notes" });
+    known = [];
+    const { app } = await setup({
+      list: () => projects.list(),
+      remove: (id) => projects.remove(id),
+    });
+    const base = fakeSync();
+    const status = await base.status();
+    const store = new SyncStore({
+      ...base,
+      status: async () => ({ ...status, setup: { kind: "on", through: "folder", shown: "/sync" } }),
+    });
+    await render(<SyncSettings store={store} shell={app} onOpenVault={() => {}} />);
+    const remove = page.getByRole("button", { name: "Remove notes" });
+    await remove.click();
+    const dialog = page.getByRole("dialog", { name: "Remove notes from the workspace?" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(remove).toBeVisible();
+    await remove.click();
+    await dialog.getByRole("button", { name: "Remove project" }).click();
+    await expect.element(remove).not.toBeInTheDocument();
+    expect((await projects.list()).some((p) => p.name === "notes")).toBe(false);
+  });
+
   it("refreshes the sidebar project order without a restart when sync brings changes", async () => {
     let pushStatus: ((status: SyncStatusView) => void) | undefined;
+    const base = fakeSync();
+    const initial: SyncStatusView = {
+      ...(await base.status()),
+      setup: { kind: "on", through: "folder", shown: "/sync" },
+    };
     const sync: SyncClient = {
-      status: async () => ({
-        setup: { kind: "on", through: "folder", shown: "/sync" },
-        running: false,
-        last: null,
-      }),
+      ...base,
+      status: async () => initial,
       listen: async (handler) => {
         pushStatus = handler;
       },
-      create: async () => {
-        throw new Error("unused");
-      },
-      join: async () => {
-        throw new Error("unused");
-      },
-      now: async () => {
-        throw new Error("unused");
-      },
-      leave: async () => {
-        throw new Error("unused");
-      },
-      reviews: async () => ({ reviews: [], noted: 0 }),
-      accept: async () => [],
-      chooseFolder: async () => null,
     };
 
     const { app, projects, web } = await setup({ sync });
@@ -802,8 +822,7 @@ describe("HostsPanel", () => {
     // Simulate a peer's project reorder landing in projects.json and sync reporting changed: true.
     await projects.move(ui.id, 0);
     pushStatus?.({
-      setup: { kind: "on", through: "folder", shown: "/sync" },
-      running: false,
+      ...initial,
       last: {
         at: 1000,
         changed: true,

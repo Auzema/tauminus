@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   AgentCapabilitiesView,
   AgentListEventView,
-  AgentRowView,
+  AgentRowView_Deserialize,
   HostFamilyView,
   commands as wireCommands,
 } from "./bindings.ts";
@@ -46,8 +46,13 @@ const { agentKeyId, applyAgentEvent, tauriAgents } = await import("./agents.ts")
 
 const key = { hostId: "web", instance: "tmux:4242:1700000000", runtimeId: "$1" };
 
-function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView {
+function row(
+  runtimeId: string,
+  patch: Partial<AgentRowView_Deserialize> = {},
+): AgentRowView_Deserialize {
   return {
+    agent: null,
+    guardHeld: null,
     key: { ...key, runtimeId },
     cli: "claude-code",
     projectId: null,
@@ -92,7 +97,7 @@ describe("tauriAgents", () => {
     });
     const events: AgentListEventView[] = [];
     const stop = await tauriAgents.list((event) => events.push(event));
-    const first: AgentListEventView = { kind: "rows", rows: [row("$1")] };
+    const first = { kind: "rows", rows: [row("$1")] } satisfies AgentListEventView;
     channel.onmessage(first);
     expect(events).toEqual([first]);
 
@@ -102,7 +107,10 @@ describe("tauriAgents", () => {
     expect(late).toEqual([first]);
 
     stop();
-    const change: AgentListEventView = { kind: "row", row: row("$1", { activity: "working" }) };
+    const change = {
+      kind: "row",
+      row: row("$1", { activity: "working" }),
+    } satisfies AgentListEventView;
     channel.onmessage(change);
     expect(events).toEqual([first]);
     expect(late).toEqual([first, change]);

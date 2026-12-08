@@ -1501,14 +1501,60 @@ pub trait HostStore: Send + Sync + 'static {
     fn new_id(&self) -> String;
 }
 
+/// Device-local sync scope and schedule. Credentials still require per-identity opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct SyncPreferences {
+    pub hosts: bool,
+    pub snippets: bool,
+    pub projects: bool,
+    pub settings: bool,
+    pub credentials: bool,
+    pub automatic: bool,
+}
+
+impl Default for SyncPreferences {
+    fn default() -> Self {
+        Self {
+            hosts: true,
+            snippets: true,
+            projects: true,
+            settings: true,
+            credentials: true,
+            automatic: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncChoice {
+    pub id: String,
+    pub record: String,
+    pub field: String,
+    pub local: String,
+    pub remote: String,
+    pub device: String,
+}
+
+/// Local review state, read even when the target is offline.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncHistory {
+    pub device: Option<String>,
+    pub last_success: Option<u64>,
+    pub conflicts: Vec<SyncChoice>,
+}
+
 /// The lists a sync merges. Local projects are included for list validation
 /// and never leave this device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncData {
+    pub preferences: SyncPreferences,
     pub hosts: tauminus_domain::Inventory,
     pub projects: tauminus_domain::ProjectList,
     /// An unreadable project store leaves this part of the base untouched.
     pub projects_unavailable: bool,
+    /// Only shared setting values. None leaves the sealed base untouched.
+    pub settings: Option<tauminus_domain::settings::SettingsDoc>,
     pub snippets: tauminus_domain::Library,
     pub identities: Vec<SyncedIdentity>,
 }
@@ -1563,6 +1609,8 @@ pub struct SyncClash {
 /// What a merge with the other devices gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {
+    /// Review choices whose exact field was adopted by this merge.
+    pub resolved: Vec<String>,
     pub data: SyncData,
     /// What was moved to make the merged lists valid.
     pub repairs: Vec<tauminus_domain::Repair>,
@@ -1575,6 +1623,8 @@ pub struct Merged {
 /// Why a sync did not happen.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SyncError {
+    #[error("the sync target is offline: {0}")]
+    Offline(String),
     /// The target could not be read or written.
     #[error("the sync target: {0}")]
     Target(String),
@@ -1653,6 +1703,10 @@ pub trait SyncConnector: Send + Sync + 'static {
         target: &'a SyncTarget,
         passphrase: &'a Secret,
     ) -> BoxFuture<'a, Result<SyncKeyBytes, SyncError>>;
+    /// The local encrypted history can be read when the target is unreachable.
+    fn history(&self, _key: &SyncKeyBytes) -> BoxFuture<'_, Result<SyncHistory, SyncError>> {
+        Box::pin(async { Ok(SyncHistory::default()) })
+    }
     /// The other devices, through `target`, sealed with `key`.
     fn open(
         &self,
@@ -1706,6 +1760,7 @@ pub(crate) fn unsupported_store_lock<'a>() -> BoxFuture<'a, Result<StoreLock, St
 pub enum SyncPart {
     Hosts,
     Projects,
+    Settings,
     Snippets,
     Identities,
 }
@@ -1715,6 +1770,17 @@ pub enum SyncPart {
 /// so the next sync compares against it; `publish` writes this device's
 /// state for the others. They block on files and the network.
 pub trait SyncRemote: Send + Sync + 'static {
+    fn history(&self) -> BoxFuture<'_, Result<SyncHistory, SyncError>> {
+        Box::pin(async { Ok(SyncHistory::default()) })
+    }
+    /// Select one version of the exact conflict shown. The next merge rechecks its stamp.
+    fn resolve(&self, _id: String, _use_remote: bool) -> BoxFuture<'_, Result<(), SyncError>> {
+        Box::pin(async {
+            Err(SyncError::Invalid(
+                "this conflict is no longer pending".into(),
+            ))
+        })
+    }
     fn merge(&self, local: SyncData) -> BoxFuture<'_, Result<Merged, SyncError>>;
     /// Called once `part` of the last merge is saved here.
     fn adopt(&self, part: SyncPart) -> BoxFuture<'_, Result<(), SyncError>>;

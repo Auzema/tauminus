@@ -182,7 +182,6 @@ describe("the shell's commands", () => {
     expect(hostTools).toEqual(
       expect.arrayContaining([
         "vault.open",
-        "sync.open",
         "history.open",
         "forwards.open",
         "files.open",
@@ -191,6 +190,7 @@ describe("the shell's commands", () => {
         "recordings.open",
       ]),
     );
+    expect(app.commands.list().find((c) => c.id === "sync.open")?.group).toBe("Settings");
   });
 
   it("opens captured lines in the inspector through the command", () => {
@@ -208,7 +208,7 @@ describe("the shell's commands", () => {
       status: "unavailable",
       reason: "Sync is not available in this window",
     });
-    expect(app.legacy.isOpen("sync")).toBe(false);
+    expect(app.settings.controller.request).toBeUndefined();
     expect(app.commands.run("serial.open").status).toBe("unavailable");
     expect(app.legacy.isOpen("serial")).toBe(false);
   });

@@ -141,6 +141,9 @@ pub(crate) struct SettingView {
     pub(crate) host: bool,
     /// Kept on this device and never synced.
     pub(crate) device: bool,
+    /// A device-specific value may also live in the per-host settings file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local_only: bool,
     pub(crate) default: SettingValueSpec,
     pub(crate) value: SettingValueSpec,
     pub(crate) source: SettingSourceSpec,
@@ -264,6 +267,7 @@ pub(crate) fn view_of(entry: &SettingEntry) -> SettingView {
         apply,
         host,
         device,
+        sync,
     } = entry.def;
     SettingView {
         id: id.to_owned(),
@@ -278,6 +282,7 @@ pub(crate) fn view_of(entry: &SettingEntry) -> SettingView {
         },
         host,
         device,
+        local_only: sync == tauminus_domain::settings::SyncPolicy::Local,
         default: to_spec(&default.value()),
         value: to_spec(&entry.value),
         source: match entry.source {

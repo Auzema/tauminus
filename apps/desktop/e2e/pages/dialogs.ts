@@ -40,9 +40,6 @@ export class DialogsPage {
   get highlightSets(): Locator {
     return this.named("Highlight sets");
   }
-  get sync(): Locator {
-    return this.named("Sync");
-  }
   get history(): Locator {
     return this.named("Command history");
   }

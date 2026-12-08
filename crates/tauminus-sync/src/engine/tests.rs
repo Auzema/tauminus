@@ -135,6 +135,7 @@ async fn adopt_all(remote: &Remote) {
         SyncPart::Identities,
         SyncPart::Hosts,
         SyncPart::Projects,
+        SyncPart::Settings,
         SyncPart::Snippets,
     ] {
         remote.adopt(part).await.unwrap();
@@ -205,6 +206,747 @@ async fn an_offline_project_rename_and_reorder_both_survive() {
 }
 
 #[tokio::test]
+async fn offline_project_names_clash_and_independent_paths_survive() {
+    use tauminus_domain::HostPath;
+
+    let (a, b, _) = pair("offline-project-paths").await;
+    let mut left = sync_projects(&a.remote, project_data("l")).await.data;
+    let mut right = sync_projects(&b.remote, project_data("r")).await.data;
+    for (data, name, path_index, path) in [
+        (&mut left, "Left", 0, "/left"),
+        (&mut right, "Right", 1, "/right"),
+    ] {
+        let mut projects: Vec<_> = data.projects.synced().cloned().collect();
+        projects[0].name = Label::parse(name).unwrap();
+        projects[path_index].path = HostPath::parse_stored(path).unwrap();
+        data.projects.replace_synced(projects).unwrap();
+    }
+    let left = sync_projects(&a.remote, left).await.data;
+    let merged = sync_projects(&b.remote, right).await;
+    assert!(merged.clashes.iter().any(|c| c.field == "name"));
+    let left = sync_projects(&a.remote, left).await.data;
+    let projects: Vec<_> = left.projects.synced().collect();
+    assert!(
+        projects
+            .iter()
+            .eq(merged.data.projects.synced().collect::<Vec<_>>().iter())
+    );
+    assert_eq!(projects[0].path, HostPath::parse_stored("/left").unwrap());
+    assert_eq!(projects[1].path, HostPath::parse_stored("/right").unwrap());
+    let choices = b.remote.history().await.unwrap().conflicts;
+    let conflict = choices.iter().find(|c| c.field == "name").unwrap();
+    b.remote.resolve(conflict.id.clone(), true).await.unwrap();
+    let selected = sync_projects(&b.remote, merged.data).await.data;
+    assert_eq!(project_names(&selected)[0], "Left");
+    assert!(b.remote.resolve(conflict.id.clone(), false).await.is_err());
+}
+
+#[tokio::test]
+async fn deleting_a_project_beats_an_offline_rename() {
+    use tauminus_domain::ProjectId;
+    let (a, b, _) = pair("project-delete-rename").await;
+    let mut left = sync_projects(&a.remote, project_data("l")).await.data;
+    let mut right = sync_projects(&b.remote, project_data("r")).await.data;
+    let id = ProjectId::parse("beta").unwrap();
+    left.projects.remove(&id).unwrap();
+    right
+        .projects
+        .rename(&id, Label::parse("renamed").unwrap())
+        .unwrap();
+    let left = sync_projects(&a.remote, left).await.data;
+    let merged = sync_projects(&b.remote, right).await;
+    assert!(
+        merged
+            .clashes
+            .iter()
+            .any(|c| c.field == crate::doc::DELETED)
+    );
+    assert_eq!(project_names(&merged.data), ["alpha", "gamma"]);
+    let left = sync_projects(&a.remote, left).await.data;
+    assert_eq!(project_names(&left), ["alpha", "gamma"]);
+}
+
+#[tokio::test]
+async fn settings_merge_resets_opaque_values_and_host_overrides_without_device_state() {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let (a, b, root) = pair("shared-settings-roundtrip").await;
+    let missing = HostId::parse("waiting").unwrap();
+    let mut settings = SettingsDoc::default();
+    settings
+        .app
+        .insert("appearance.theme".into(), Setting::Text("dark".into()));
+    settings
+        .app
+        .insert("future.null".into(), Setting::Opaque("null".into()));
+    settings
+        .app
+        .insert("layout.sidebarOpen".into(), Setting::Bool(true));
+    settings.app.insert(
+        "agents.customArgs".into(),
+        Setting::Text("private-agent-mode".into()),
+    );
+    settings
+        .hosts
+        .entry(missing.clone())
+        .or_default()
+        .insert("terminal.bell".into(), Setting::Bool(true));
+    let mut left = project_data("local");
+    left.settings = Some(settings);
+    let mut left = sync_projects(&a.remote, left).await.data;
+
+    let name = {
+        let (state, _) = a.remote.inner.load().unwrap();
+        object_name(&state.device, state.seq)
+    };
+    let target = Folder::new(root.join("target"));
+    let (_, wire) = objects(&target, &a.remote.inner.key)
+        .into_iter()
+        .find(|(n, _)| n == &name)
+        .unwrap();
+    let records = &wire["documents"]["settings"]["doc"]["records"];
+    for id in ["setting:app", "setting:host/waiting"] {
+        assert!(records.get(id).is_some());
+    }
+    for local in [
+        "layout.sidebarOpen",
+        "private-agent-mode",
+        "agents.customArgs",
+    ] {
+        assert!(!wire.to_string().contains(local));
+    }
+    // A pre-extension reader only understands the legacy records.
+    #[derive(Deserialize)]
+    struct Legacy {
+        doc: Doc,
+    }
+    let old: Legacy = serde_json::from_value(wire).unwrap();
+    assert!(old.doc.records.contains_key("host:h1"));
+    assert!(
+        old.doc
+            .records
+            .keys()
+            .all(|k| !Kind::Projects.record(k) && !Kind::Settings.record(k))
+    );
+
+    let right = SyncData {
+        settings: Some(SettingsDoc::default()),
+        ..Default::default()
+    };
+    let mut right = sync_projects(&b.remote, right).await.data;
+    let received = right.settings.as_mut().unwrap();
+    assert_eq!(received.app["future.null"], Setting::Opaque("null".into()));
+    assert_eq!(
+        received.hosts[&missing]["terminal.bell"],
+        Setting::Bool(true)
+    );
+    assert!(!received.app.contains_key("layout.sidebarOpen"));
+    received.hosts.get_mut(&missing).unwrap().clear();
+    received
+        .app
+        .insert("future.number".into(), Setting::Opaque("1e100".into()));
+    left.settings
+        .as_mut()
+        .unwrap()
+        .app
+        .remove("appearance.theme");
+    let left = sync_projects(&a.remote, left).await.data;
+    let right = sync_projects(&b.remote, right).await.data;
+    let mut left = sync_projects(&a.remote, left).await.data;
+    let local = left.settings.as_mut().unwrap();
+    assert!(!local.hosts.contains_key(&missing));
+    assert!(!local.app.contains_key("appearance.theme"));
+    assert_eq!(local.app["future.number"], Setting::Opaque("1e100".into()));
+    assert_eq!(
+        local.app["agents.customArgs"],
+        Setting::Text("private-agent-mode".into())
+    );
+    local
+        .hosts
+        .entry(missing.clone())
+        .or_default()
+        .insert("terminal.size".into(), Setting::Int(18));
+    sync_projects(&a.remote, left).await;
+    let right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(
+        right.settings.unwrap().hosts[&missing]["terminal.size"],
+        Setting::Int(18)
+    );
+}
+
+#[tokio::test]
+async fn an_absent_hosts_opaque_override_reopens_and_republishes_exactly() {
+    use tauminus_app::settings::{SettingsBook, SettingsStore};
+    use tauminus_domain::settings::{Registry, Value as Setting};
+    use tauminus_store::JsonSettingsStore;
+
+    let (a, b, root) = pair("opaque-waiting-host").await;
+    let missing = HostId::parse("waiting").unwrap();
+    let raw = r#"{ "duplicate":1, "duplicate":2, "items":[ 1.50, null ] }"#;
+    let source = root.join("a/settings.json");
+    std::fs::write(
+        &source,
+        format!(r#"{{"version":1,"hosts":{{"waiting":{{"future.setting":{raw}}}}}}}"#),
+    )
+    .unwrap();
+    let sent = SyncData {
+        settings: Some(JsonSettingsStore::new(source).load().await.unwrap()),
+        ..SyncData::default()
+    };
+    sync_projects(&a.remote, sent).await;
+    let path = root.join("b/settings.json");
+    let store = JsonSettingsStore::new(path.clone());
+    let mut received = sync_projects(
+        &b.remote,
+        SyncData {
+            settings: Some(store.load().await.unwrap()),
+            ..SyncData::default()
+        },
+    )
+    .await
+    .data;
+    assert!(received.hosts.host(&missing).is_none());
+    store
+        .save(received.settings.as_ref().unwrap())
+        .await
+        .unwrap();
+    drop(store);
+    let book = SettingsBook::open_without_device(
+        Registry::builtin(),
+        Arc::new(JsonSettingsStore::new(path)),
+        "no device settings".into(),
+    )
+    .await
+    .unwrap();
+    let reopened = book.saved_snapshot().await.unwrap();
+    assert_eq!(
+        reopened.hosts[&missing]["future.setting"],
+        Setting::Opaque(raw.into())
+    );
+    received.settings = Some(reopened);
+    let b = restarted(b, &root, "b");
+    received
+        .hosts
+        .put_host(new_host("other", "another host", "db.internal"))
+        .unwrap();
+    sync_projects(&b.remote, received).await;
+    let snapshots = objects(&Folder::new(root.join("target")), &a.remote.inner.key);
+    assert_eq!(snapshots.len(), 2);
+    let key = "setting:host/waiting";
+    let cell = |i: usize| &snapshots[i].1["documents"]["settings"]["doc"]["records"][key][1]["future.setting"];
+    assert_eq!(cell(0)[3]["raw"], raw);
+    assert_eq!(cell(1), cell(0));
+}
+
+#[tokio::test]
+async fn a_held_setting_waits_across_restart_and_accepts_only_the_value_reviewed() {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let (a, b, root) = pair("settings-review").await;
+    let mut data = SyncData {
+        settings: Some(SettingsDoc::default()),
+        ..Default::default()
+    };
+    data.settings
+        .as_mut()
+        .unwrap()
+        .app
+        .insert("terminal.clipboard".into(), Setting::Text("both".into()));
+    let data = sync_projects(&a.remote, data).await.data;
+    let b_data = SyncData {
+        settings: Some(SettingsDoc::default()),
+        ..Default::default()
+    };
+    let b_data = sync_projects(&b.remote, b_data).await.data;
+    let b = restarted(b, &root, "b");
+    assert!(
+        !b_data
+            .settings
+            .as_ref()
+            .unwrap()
+            .app
+            .contains_key("terminal.clipboard")
+    );
+    let pending = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(pending.len(), 1);
+    let id = &pending[0].id;
+    b.remote.resolve(id.clone(), true).await.unwrap();
+    let b = restarted(b, &root, "b");
+    let b_data = sync_projects(&b.remote, b_data).await.data;
+    assert_eq!(b_data.settings, data.settings);
+    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+    assert!(b.remote.resolve(id.clone(), false).await.is_err());
+}
+
+#[tokio::test]
+async fn a_saved_ordinary_conflict_cannot_resolve_a_held_setting() {
+    use serde_json::json;
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+
+    let (a, _, root) = pair("ordinary-choice-upgrade").await;
+    let mut saved = SettingsDoc::default();
+    saved
+        .app
+        .insert("files.open".into(), Setting::Text("double".into()));
+    let data = sync_projects(
+        &a.remote,
+        SyncData {
+            settings: Some(saved.clone()),
+            ..SyncData::default()
+        },
+    )
+    .await
+    .data;
+
+    let (mut state, _) = a.remote.inner.load().unwrap();
+    let mut ids = Vec::new();
+    for record in ["setting:app", "setting:host/work"] {
+        assert!(!choices::allows_clash(record, "files.open"));
+        assert!(choices::allows_clash(record, "files.wrap"));
+        // A previous build could save an ordinary choice for a now-held field.
+        let choice = choices::Choice {
+            record: record.into(),
+            field: "files.open".into(),
+            at: state.clock.tick(1),
+            local: json!("double"),
+            remote: Value::Null,
+            device: "previous".into(),
+            held: false,
+            use_remote: None,
+        };
+        ids.push(choice.id());
+        state.choices.push(choice);
+    }
+    a.remote.inner.save_header(&state).unwrap();
+    let a = restarted(a, &root, "a");
+    assert!(a.remote.history().await.unwrap().conflicts.is_empty());
+    for id in ids {
+        assert!(matches!(
+            a.remote.resolve(id, false).await,
+            Err(SyncError::Invalid(_))
+        ));
+    }
+    assert_eq!(
+        sync_projects(&a.remote, data).await.data.settings,
+        Some(saved)
+    );
+}
+
+#[tokio::test]
+async fn a_held_reset_keeps_its_effective_value_and_review_across_restart() {
+    use tauminus_app::settings::SettingsStore;
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    use tauminus_store::JsonSettingsStore;
+
+    let (a, b, root) = pair("held-reset-replay").await;
+    let mut initial = SettingsDoc::default();
+    initial
+        .app
+        .insert("files.open".into(), Setting::Text("double".into()));
+    let data = SyncData {
+        settings: Some(initial.clone()),
+        ..SyncData::default()
+    };
+    let mut left = sync_projects(&a.remote, data.clone()).await.data;
+    let right = sync_projects(&b.remote, data).await.data;
+    left.settings.as_mut().unwrap().app.remove("files.open");
+    sync_projects(&a.remote, left).await;
+    let mut right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.settings.as_ref(), Some(&initial));
+    let pending = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(pending.len(), 1);
+    let id = &pending[0].id;
+
+    // Reopen a settings file that already contains the pending reset.
+    let path = root.join("b/settings.json");
+    let store = JsonSettingsStore::new(path.clone());
+    let mut saved = store.load().await.unwrap();
+    saved.app.insert("files.wrap".into(), Setting::Bool(false));
+    store.save(&saved).await.unwrap();
+    let b = restarted(b, &root, "b");
+    right.settings = Some(JsonSettingsStore::new(path).load().await.unwrap());
+    let right = sync_projects(&b.remote, right).await.data;
+    initial
+        .app
+        .insert("files.wrap".into(), Setting::Bool(false));
+    assert_eq!(right.settings.as_ref(), Some(&initial));
+    let replay = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(&replay[0].id, id);
+
+    b.remote.resolve(id.clone(), true).await.unwrap();
+    let accepted = sync_projects(&b.remote, right).await;
+    assert_eq!(accepted.data.settings, Some(saved));
+    assert!(accepted.resolved.contains(id));
+    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+}
+
+#[tokio::test]
+async fn settings_saved_offline_are_sent_on_the_next_sync() {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let (a, b, root) = pair("settings-offline-retry").await;
+    let data = SyncData {
+        settings: Some(SettingsDoc::default()),
+        ..Default::default()
+    };
+    let mut local = sync_projects(&a.remote, data.clone()).await.data;
+    local
+        .settings
+        .as_mut()
+        .unwrap()
+        .app
+        .insert("appearance.theme".into(), Setting::Text("light".into()));
+    let target = root.join("target");
+    let parked = root.join("offline");
+    std::fs::rename(&target, &parked).unwrap();
+    std::fs::write(&target, "unavailable").unwrap();
+    assert!(a.remote.merge(local.clone()).await.is_err());
+    std::fs::remove_file(&target).unwrap();
+    std::fs::rename(parked, target).unwrap();
+    sync_projects(&a.remote, local.clone()).await;
+    let received = sync_projects(&b.remote, data).await.data;
+    assert_eq!(received.settings, local.settings);
+}
+
+#[tokio::test]
+async fn device_layout_seen_marks_and_agent_mode_stay_out_of_both_documents() {
+    use tauminus_app::settings::SettingsBook;
+    use tauminus_app::state::{DeviceClass, StateStore};
+    use tauminus_domain::settings::{Registry, Scope, Value as Setting};
+    use tauminus_store::{JsonSettingsStore, state::SqliteStateStore};
+
+    let (a, _, root) = pair("device-state-exclusion").await;
+    let directory = root.join("a");
+    let state = Arc::new(SqliteStateStore::open(&directory).unwrap().store);
+    state
+        .note_seen("seen-session-canary".into(), 42)
+        .await
+        .unwrap();
+    state
+        .put_layout(
+            DeviceClass::Desktop,
+            r#"{"sidebar":"layout-canary"}"#.into(),
+        )
+        .await
+        .unwrap();
+    state
+        .put_setting("agents.mode".into(), "agent-mode-canary".into())
+        .await
+        .unwrap();
+    state
+        .put_mapping("mapping-session-canary".into(), "alpha".into())
+        .await
+        .unwrap();
+    let shared = Arc::new(JsonSettingsStore::new(directory.join("settings.json")));
+    let book = SettingsBook::open(Registry::builtin(), shared, state)
+        .await
+        .unwrap();
+    book.write(
+        &Scope::App,
+        "appearance.theme",
+        Setting::Text("dark".into()),
+    )
+    .await
+    .unwrap();
+    let mut local = project_data("device-project-canary");
+    local.settings = Some(book.saved_snapshot().await.unwrap());
+    sync_projects(&a.remote, local).await;
+    let snapshots = objects(&Folder::new(root.join("target")), &a.remote.inner.key);
+    let wire = snapshots[0].1.to_string();
+    assert!(wire.contains("appearance.theme") && wire.contains("project:alpha"));
+    for id in [
+        "seen-session-canary",
+        "layout-canary",
+        "agent-mode-canary",
+        "mapping-session-canary",
+        "device-project-canary",
+    ] {
+        assert!(!wire.contains(id), "{id} escaped this device");
+    }
+}
+
+#[tokio::test]
+async fn turning_scope_off_omits_values_without_tombstoning_them() {
+    use tauminus_app::ports::{Secret, SyncedIdentity};
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let (a, b, root) = pair("scope-restore").await;
+    let mut data = project_data("scope-device-home");
+    data.settings = Some(SettingsDoc::default());
+    data.settings
+        .as_mut()
+        .unwrap()
+        .app
+        .insert("appearance.theme".into(), Setting::Text("light".into()));
+    data.identities.push(SyncedIdentity {
+        id: "team".into(),
+        name: "team".into(),
+        user: None,
+        password: Some(Secret::new("credential-canary".into())),
+        private_key: None,
+        passphrase: None,
+        certificate: None,
+    });
+    let mut local = sync_projects(&a.remote, data.clone()).await.data;
+    local.preferences.credentials = false;
+    local.preferences.projects = false;
+    local.preferences.settings = false;
+    let local = sync_projects(&a.remote, local).await.data;
+    let objects = objects(&Folder::new(root.join("target")), &a.remote.inner.key);
+    assert_eq!(objects.len(), 1);
+    let wire = &objects[0].1;
+    assert!(wire["doc"]["records"].get("host:h1").is_some());
+    assert!(wire["doc"]["records"].get("identity:team").is_none());
+    assert!(wire.get("documents").is_none());
+    let right = sync_projects(
+        &b.remote,
+        SyncData {
+            settings: Some(Default::default()),
+            ..Default::default()
+        },
+    )
+    .await
+    .data;
+    assert!(right.identities.is_empty());
+    assert!(right.projects.synced().next().is_none());
+    assert!(right.settings.as_ref().unwrap().app.is_empty());
+    let mut local = local;
+    local.preferences = SyncPreferences::default();
+    sync_projects(&a.remote, local).await;
+    let right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.identities, data.identities);
+    assert_eq!(right.settings, data.settings);
+    assert_eq!(project_names(&right), project_names(&data));
+}
+
+#[tokio::test]
+async fn hosts_scope_reenabled_merges_edits_from_both_devices() {
+    let (a, b, _) = pair("hosts-scope-reenabled").await;
+    let hosts = |first: &str, second: &str| {
+        let mut inventory = tauminus_domain::Inventory::default();
+        inventory
+            .put_host_first(new_host("h1", first, "one.test"))
+            .unwrap();
+        inventory
+            .put_host_first(new_host("h2", second, "two.test"))
+            .unwrap();
+        inventory
+    };
+    let initial = SyncData {
+        hosts: hosts("Original one", "Original two"),
+        ..SyncData::default()
+    };
+    let mut left = sync_projects(&a.remote, initial).await.data;
+    let mut right = sync_projects(&b.remote, SyncData::default()).await.data;
+    left.preferences.hosts = false;
+    left = sync_projects(&a.remote, left).await.data;
+
+    left.hosts
+        .put_host(new_host("h1", "Edited on A", "one.test"))
+        .unwrap();
+    right
+        .hosts
+        .put_host(new_host("h2", "Edited on B", "two.test"))
+        .unwrap();
+    right = sync_projects(&b.remote, right).await.data;
+    assert!(
+        right
+            .hosts
+            .same_lists(&hosts("Original one", "Edited on B"))
+    );
+
+    // Publish an enabled record while A observes B's new object with hosts off.
+    left.snippets.put(snippet("s1", "pwd")).unwrap();
+    left = sync_projects(&a.remote, left).await.data;
+    assert!(left.hosts.same_lists(&hosts("Edited on A", "Original two")));
+    let omitted = published_scope_doc(&a);
+    assert!(omitted.records.contains_key("snippet:s1"));
+    assert!(!omitted.records.keys().any(|key| {
+        key.starts_with("host:") || key.starts_with("group:") || key == HOST_ORDER_RECORD
+    }));
+
+    left.preferences.hosts = true;
+    let left = sync_projects(&a.remote, left).await.data;
+    let expected = hosts("Edited on A", "Edited on B");
+    assert!(left.hosts.same_lists(&expected));
+    let published = lists_of(&published_scope_doc(&a)).unwrap().0;
+    assert!(published.hosts.same_lists(&expected));
+    assert_eq!(published.snippets, left.snippets);
+    let right = sync_projects(&b.remote, right).await.data;
+    assert!(right.hosts.same_lists(&expected));
+}
+
+#[tokio::test]
+async fn snippets_scope_reenabled_merges_edits_from_both_devices() {
+    let (a, b, _) = pair("snippets-scope-reenabled").await;
+    let library = |first: &str, second: &str| {
+        tauminus_domain::Library::new(vec![snippet("s1", first), snippet("s2", second)]).unwrap()
+    };
+    let initial = SyncData {
+        snippets: library("echo one", "echo two"),
+        ..SyncData::default()
+    };
+    let mut left = sync_projects(&a.remote, initial).await.data;
+    let mut right = sync_projects(&b.remote, SyncData::default()).await.data;
+    left.preferences.snippets = false;
+    left = sync_projects(&a.remote, left).await.data;
+
+    left.snippets.put(snippet("s1", "echo A")).unwrap();
+    right.snippets.put(snippet("s2", "echo B")).unwrap();
+    right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.snippets, library("echo one", "echo B"));
+
+    // A has read B's edit by sequence number before it re-enables snippets.
+    left.hosts
+        .put_host(new_host("h1", "Published host", "one.test"))
+        .unwrap();
+    left = sync_projects(&a.remote, left).await.data;
+    assert_eq!(left.snippets, library("echo A", "echo two"));
+    let omitted = published_scope_doc(&a);
+    assert!(omitted.records.contains_key("host:h1"));
+    assert!(
+        !omitted
+            .records
+            .keys()
+            .any(|key| key.starts_with("snippet:"))
+    );
+
+    left.preferences.snippets = true;
+    let left = sync_projects(&a.remote, left).await.data;
+    let expected = library("echo A", "echo B");
+    assert_eq!(left.snippets, expected);
+    let published = lists_of(&published_scope_doc(&a)).unwrap().0;
+    assert_eq!(published.snippets, expected);
+    assert!(published.hosts.same_lists(&left.hosts));
+    let right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.snippets, expected);
+}
+
+fn published_scope_doc(device: &Device) -> Doc {
+    let inner = &device.remote.inner;
+    let (state, _) = inner.load().unwrap();
+    let name = object_name(&state.device, state.seq);
+    inner
+        .read_object(&state.device, state.seq, &name)
+        .unwrap()
+        .doc
+}
+
+#[tokio::test]
+async fn a_future_settings_part_skips_only_settings_and_is_reported_once() {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let (a, b, root) = pair("future-settings-part").await;
+    let mut left = project_data("local-a");
+    left.settings = Some(SettingsDoc::default());
+    left.settings
+        .as_mut()
+        .unwrap()
+        .app
+        .insert("appearance.theme".into(), Setting::Text("dark".into()));
+    let mut right = SyncData {
+        settings: Some(SettingsDoc::default()),
+        ..Default::default()
+    };
+    let target = Folder::new(root.join("target"));
+    for name in ["one", "two"] {
+        left.hosts
+            .put_host(new_host("h1", name, "db.internal"))
+            .unwrap();
+        left = sync_projects(&a.remote, left).await.data;
+        let (state, _) = a.remote.inner.load().unwrap();
+        let object = object_name(&state.device, state.seq);
+        let (_, mut wire) = objects(&target, &a.remote.inner.key)
+            .into_iter()
+            .find(|(n, _)| n == &object)
+            .unwrap();
+        wire["documents"]["settings"] = serde_json::json!({"version": 2, "doc": ["unknown"]});
+        target.remove(&object).unwrap();
+        let plain = serde_json::to_vec(&wire).unwrap();
+        target
+            .put_new(
+                &object,
+                &a.remote
+                    .inner
+                    .key
+                    .seal(&object, &pack(&plain).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        let merged = sync_projects(&b.remote, right).await;
+        assert_eq!(
+            merged
+                .notices
+                .iter()
+                .filter(|n| n.contains("newer setting format"))
+                .count(),
+            usize::from(name == "one")
+        );
+        right = merged.data;
+        assert!(right.settings.as_ref().unwrap().app.is_empty());
+        assert_eq!(
+            right
+                .hosts
+                .host(&HostId::parse("h1").unwrap())
+                .unwrap()
+                .label
+                .as_str(),
+            name
+        );
+        assert_eq!(project_names(&right), ["alpha", "beta", "gamma"]);
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_settings_save_keeps_the_peers_stamp_on_restart() {
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    let parts = [
+        SyncPart::Identities,
+        SyncPart::Hosts,
+        SyncPart::Projects,
+        SyncPart::Snippets,
+        SyncPart::Settings,
+    ];
+    for (count, last) in parts.iter().enumerate() {
+        let (a, b, root) = pair(&format!("settings-save-{count}")).await;
+        let blank = SyncData {
+            settings: Some(SettingsDoc::default()),
+            ..Default::default()
+        };
+        let mut left = sync_projects(&a.remote, blank.clone()).await.data;
+        let mut disk = sync_projects(&b.remote, blank).await.data;
+        left.settings
+            .as_mut()
+            .unwrap()
+            .app
+            .insert("appearance.theme".into(), Setting::Text("light".into()));
+        sync_projects(&a.remote, left).await;
+        let merged = b.remote.merge(disk.clone()).await.unwrap();
+        // The last file made it to disk, but its adoption did not.
+        for part in &parts[..count] {
+            b.remote.adopt(*part).await.unwrap();
+        }
+        if *last == SyncPart::Settings {
+            disk.settings = merged.data.settings;
+        }
+        let b = restarted(b, &root, "b");
+        let recovered = sync_projects(&b.remote, disk).await.data;
+        assert_eq!(
+            recovered.settings.unwrap().app["appearance.theme"],
+            Setting::Text("light".into())
+        );
+        let saved = b
+            .remote
+            .inner
+            .load_doc(&Kind::Settings.path(&b.remote.inner, "doc"), "settings.doc")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.records["setting:app"].fields["appearance.theme"]
+                .at
+                .device,
+            a.remote.inner.load().unwrap().0.device
+        );
+    }
+}
+
+#[tokio::test]
 async fn project_documents_from_old_or_newer_peers_do_not_disrupt_host_sync() {
     let (a, b, root) = pair("project-versions").await;
     let mut a_data = sync_projects(&a.remote, project_data("a-local")).await.data;
@@ -272,7 +1014,7 @@ async fn projects_are_republished_after_an_older_build_rewrites_its_own_state() 
     let a_data = sync_projects(&a.remote, a_data).await.data;
     let target = Folder::new(root.join("target"));
     let key = &a.remote.inner.key;
-    let base_path = a.remote.inner.projects_path("doc");
+    let base_path = Kind::Projects.path(&a.remote.inner, "doc");
     let base = std::fs::read(&base_path).unwrap();
 
     // The older build writes its next object and rewrites only the legacy header.
@@ -327,7 +1069,7 @@ async fn a_restart_after_saving_projects_keeps_the_staged_order_stamps() {
     let base = b
         .remote
         .inner
-        .load_doc(&b.remote.inner.projects_path("doc"), "projects.doc")
+        .load_doc(&Kind::Projects.path(&b.remote.inner, "doc"), "projects.doc")
         .unwrap()
         .unwrap();
     let (a_state, _) = a.remote.inner.load().unwrap();
@@ -379,7 +1121,10 @@ async fn concurrent_appends_normalize_ties_without_publishing_new_order_stamps()
         let base = device
             .remote
             .inner
-            .load_doc(&device.remote.inner.projects_path("doc"), "projects.doc")
+            .load_doc(
+                &Kind::Projects.path(&device.remote.inner, "doc"),
+                "projects.doc",
+            )
             .unwrap()
             .unwrap();
         for id in ["project:append-a-1", "project:append-b-1"] {
@@ -429,7 +1174,7 @@ async fn a_project_merge_over_the_limit_keeps_the_previous_base_and_is_retried()
     let (a, b, _root) = pair("project-limit").await;
     let mut a_data = sync_projects(&a.remote, project_data("a-local")).await.data;
     let mut b_data = sync_projects(&b.remote, project_data("b-local")).await.data;
-    let base_path = b.remote.inner.projects_path("doc");
+    let base_path = Kind::Projects.path(&b.remote.inner, "doc");
     let before = std::fs::read(&base_path).unwrap();
     append_projects(
         &mut a_data,
@@ -534,9 +1279,33 @@ async fn the_target_holds_only_ciphertext() {
         })
         .await
         .unwrap();
-    a.sync().await;
-    b.sync().await;
-    assert!(b.host("h1").await.is_some());
+    let mut data = project_data("private-home");
+    data.hosts = a.hosts.snapshot().await;
+    data.snippets = a.snippets.snapshot().await;
+    data.projects
+        .rename(
+            &tauminus_domain::ProjectId::parse("alpha").unwrap(),
+            Label::parse("project-canary-482").unwrap(),
+        )
+        .unwrap();
+    let mut settings = tauminus_domain::settings::SettingsDoc::default();
+    settings.app.insert(
+        "future.label".into(),
+        tauminus_domain::settings::Value::Text("setting-canary-913".into()),
+    );
+    data.settings = Some(settings);
+    let sent = sync_projects(&a.remote, data).await.data;
+    let received = sync_projects(
+        &b.remote,
+        SyncData {
+            settings: Some(Default::default()),
+            ..SyncData::default()
+        },
+    )
+    .await
+    .data;
+    assert_eq!(received.settings, sent.settings);
+    assert!(project_names(&received).contains(&"project-canary-482"));
     let mut files = 0;
     let mut stack = vec![root.join("target")];
     while let Some(dir) = stack.pop() {
@@ -554,13 +1323,26 @@ async fn the_target_holds_only_ciphertext() {
             );
             // Long enough that random ciphertext holds none by chance: a
             // two-byte id would turn up in one object in a few dozen.
-            for secret in [canary, "canary-label-91c", "canary-body-55e"] {
+            for secret in [
+                canary,
+                "canary-label-91c",
+                "canary-body-55e",
+                "project-canary-482",
+                "setting-canary-913",
+            ] {
                 assert!(
                     !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
                     "{secret} in {path:?}"
                 );
             }
-            for secret in [canary, "canary-label-91c", "deploy", "h1"] {
+            for secret in [
+                canary,
+                "canary-label-91c",
+                "deploy",
+                "h1",
+                "project-canary-482",
+                "setting-canary-913",
+            ] {
                 assert!(
                     !path.to_string_lossy().contains(secret),
                     "{secret} in a name"
@@ -796,6 +1578,7 @@ async fn a_schema_one_peer_keeps_shared_certificates_intact_until_it_upgrades() 
         SyncPart::Identities,
         SyncPart::Hosts,
         SyncPart::Projects,
+        SyncPart::Settings,
         SyncPart::Snippets,
     ] {
         a.remote.adopt(part).await.unwrap();
@@ -1117,6 +1900,7 @@ async fn a_sync_whose_publish_failed_does_not_take_others_values_for_its_own() {
     );
     a.remote.adopt(SyncPart::Hosts).await.unwrap();
     a.remote.adopt(SyncPart::Projects).await.unwrap();
+    a.remote.adopt(SyncPart::Settings).await.unwrap();
     a.remote.adopt(SyncPart::Snippets).await.unwrap();
     a.remote.adopt(SyncPart::Identities).await.unwrap();
     // A file where the folder was: nothing can be written there.
@@ -1178,8 +1962,8 @@ async fn rotation_retires_a_credential_when_unrelated_tombstones_expire() {
     assert!(old.doc.records["identity:retired"].alive());
     assert!(!old.doc.records["identity:unrelated"].alive());
     let mut projects = Read::default();
-    projects.merge_projects(&before.device, old.documents);
-    assert!(!projects.projects.records["project:alpha"].alive());
+    projects.merge_documents(&before.device, old.documents);
+    assert!(!projects.projects.doc.records["project:alpha"].alive());
 
     NOW.store(START + TOMBSTONE_MS, Ordering::SeqCst);
     let mut cert = identity("certified");
@@ -1352,6 +2136,7 @@ async fn rotation_retries_cleanup_after_restart_and_keeps_a_later_predecessor_wr
         SyncPart::Identities,
         SyncPart::Hosts,
         SyncPart::Projects,
+        SyncPart::Settings,
         SyncPart::Snippets,
     ] {
         remote.adopt(part).await.unwrap();
@@ -2250,6 +3035,7 @@ async fn a_clash_whose_publish_failed_is_told_on_the_next() {
     );
     a.remote.adopt(SyncPart::Hosts).await.unwrap();
     a.remote.adopt(SyncPart::Projects).await.unwrap();
+    a.remote.adopt(SyncPart::Settings).await.unwrap();
     a.remote.adopt(SyncPart::Snippets).await.unwrap();
     a.remote.adopt(SyncPart::Identities).await.unwrap();
     break_target(&root);
@@ -2284,6 +3070,7 @@ async fn an_edit_whose_publish_failed_gets_out_on_a_sync_with_nothing_new() {
     );
     a.remote.adopt(SyncPart::Hosts).await.unwrap();
     a.remote.adopt(SyncPart::Projects).await.unwrap();
+    a.remote.adopt(SyncPart::Settings).await.unwrap();
     a.remote.adopt(SyncPart::Snippets).await.unwrap();
     a.remote.adopt(SyncPart::Identities).await.unwrap();
     break_target(&root);

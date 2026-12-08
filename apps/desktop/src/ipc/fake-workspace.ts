@@ -253,6 +253,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
       if (held) await held;
       saves += 1;
       saved = structuredClone(workspace);
+      const savedTabs: SavedTabSpec[] = saved.tabs;
       const views = new Set(workspace.tabs.map((t) => t.id));
       const used = new Set([...views, ...kept.map((t) => t.id)]);
       let next = 0;
@@ -265,7 +266,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
           } while (used.has(id));
           used.add(id);
         }
-        saved.tabs.push({ ...structuredClone(tab), id });
+        savedTabs.push({ ...structuredClone(tab), id });
       }
       try {
         options.storage?.setItem(KEY, JSON.stringify(saved));

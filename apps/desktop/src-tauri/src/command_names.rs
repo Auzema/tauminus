@@ -235,6 +235,8 @@ const COMMANDS: &[&str] = &[
     "sync_create",
     "sync_join",
     "sync_now",
+    "sync_preferences",
+    "sync_resolve",
     "sync_leave",
     "sync_reviews",
     "sync_review_accept",

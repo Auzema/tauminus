@@ -16,6 +16,7 @@ import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeSync } from "@/ipc/fake-sync.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { RuntimeClient, SessionClient, WorkspacesClient } from "@/ipc/index.ts";
@@ -2352,6 +2353,7 @@ describe("AppShell sync", () => {
       hosts: fakeHosts(),
       vault: fakeVault(),
       sync: fakeSync(),
+      settings: fakeSettings(),
       userAgent: "test",
       storage: localStorage,
       root: document.documentElement,
@@ -2360,19 +2362,20 @@ describe("AppShell sync", () => {
     shells.push(made);
     expect(made.sync).toBeDefined();
     made.commands.run("sync.open");
-    expect(made.legacy.isOpen("sync")).toBe(true);
-    made.legacy.close("sync");
+    const settings = made.settings.controller;
+    expect(settings.request?.group).toBe("security");
+    settings.close();
     let retried = 0;
     made.reviewSyncThen(() => (retried += 1), "db");
-    expect(made.legacy.isOpen("sync")).toBe(true);
+    expect(settings.request?.group).toBe("security");
     // Another host accepted: the connect to `db` still waits.
     made.syncReviewed(["web"]);
-    expect([made.legacy.isOpen("sync"), retried]).toEqual([true, 0]);
+    expect([settings.request?.group, retried]).toEqual(["security", 0]);
     made.syncReviewed(["web", "db"]);
-    expect([made.legacy.isOpen("sync"), retried]).toEqual([false, 1]);
+    expect([settings.request, retried]).toEqual([undefined, 1]);
     // Closing without finishing drops the retry.
     made.reviewSyncThen(() => (retried += 1), "db");
-    made.legacy.close("sync");
+    settings.close();
     made.syncReviewed(["db"]);
     expect(retried).toBe(1);
   });

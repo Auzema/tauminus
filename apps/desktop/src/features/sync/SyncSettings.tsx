@@ -1,18 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import {
-  type FormEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
+import type { AppShell } from "@/app/shell.ts";
+import { Button } from "@/design/Button.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
-import type { ReportView, ReviewView, S3Input, TargetKind } from "@/ipc/index.ts";
+import { RemoveProjectDialog } from "@/features/hosts/ProjectRowMenu.tsx";
+import type { ProjectView, ReportView, ReviewView, S3Input, TargetKind } from "@/ipc/index.ts";
+import type { SyncPreferencesView, SyncStatusView } from "@/ipc/sync.ts";
 
 import type { SyncStore } from "./sync-store.ts";
 
@@ -21,9 +17,9 @@ const FIELD = "field";
 /** At least this many characters, as the backend checks. */
 export const MIN_PASSPHRASE = 12;
 
-interface SyncDialogProps {
+interface SyncSettingsProps {
   store: SyncStore;
-  onClose: () => void;
+  shell?: AppShell;
   onOpenVault: () => void;
   /** Hears the hosts each accept let through; a connect waiting on one
    * of them closes the dialog and goes ahead. */
@@ -31,26 +27,41 @@ interface SyncDialogProps {
 }
 
 /** Sets up sync, shows how it went, and lists what other devices changed. */
-export function SyncDialog({ store, onClose, onOpenVault, onReviewed }: SyncDialogProps) {
+export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSettingsProps) {
   const { status, reviews, noted } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
     void store.refresh().catch((error: unknown) => console.warn("sync status failed", error));
   }, [store]);
   const setup = status?.setup;
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      onClose={onClose}
-      className="panel modal w-[min(680px,94vw)] p-4"
-    >
-      <h2 id={titleId} className="mb-3 font-semibold">
-        Sync
-      </h2>
+    <section aria-label="Device sync">
+      <h3>Sync status</h3>
+      {status && setup?.kind !== "locked" && (
+        <fieldset disabled={saving || status.running} className="mb-3">
+          <legend>What syncs on this device</legend>
+          {SYNC_OPTIONS.map(([key, label]) => (
+            <label key={key} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={status.preferences[key]}
+                onChange={(event) => {
+                  const preferences = { ...status.preferences, [key]: event.target.checked };
+                  setSaving(true);
+                  setSaveError("");
+                  void store
+                    .preferences(preferences)
+                    .catch((error: unknown) => setSaveError(messageOf(error)))
+                    .finally(() => setSaving(false));
+                }}
+              />
+              {label}
+            </label>
+          ))}
+          {saveError && <p role="alert">{saveError}</p>}
+        </fieldset>
+      )}
       {!setup ? (
         <p className="opacity-70">Reading the sync settings…</p>
       ) : setup.kind === "locked" ? (
@@ -63,17 +74,19 @@ export function SyncDialog({ store, onClose, onOpenVault, onReviewed }: SyncDial
           </button>
         </div>
       ) : setup.kind === "off" ? (
-        <SetUp store={store} />
+        <fieldset disabled={saving}>
+          <SetUp store={store} />
+        </fieldset>
       ) : (
         <Syncing
           store={store}
           shown={setup.shown}
           through={setup.through}
-          running={status.running}
-          last={status.last}
+          status={status}
+          saving={saving}
         />
       )}
-      {reviews.length > 0 && (
+      {setup?.kind === "on" && reviews.length > 0 && (
         <Reviews
           store={store}
           reviews={reviews}
@@ -81,12 +94,50 @@ export function SyncDialog({ store, onClose, onOpenVault, onReviewed }: SyncDial
           onAccepted={(hosts) => onReviewed?.(hosts)}
         />
       )}
-      <div className="mt-4 flex justify-end">
-        <button type="button" onClick={() => dialogRef.current?.close()} className="btn">
-          Close
-        </button>
-      </div>
-    </dialog>
+      {shell && setup?.kind === "on" && <WaitingProjects shell={shell} />}
+    </section>
+  );
+}
+
+const SYNC_OPTIONS = [
+  ["hosts", "Hosts"],
+  ["snippets", "Snippets"],
+  ["projects", "Projects"],
+  ["settings", "Shared settings"],
+  ["credentials", "Individually shared credentials"],
+  ["automatic", "Sync automatically"],
+] as const satisfies readonly (readonly [keyof SyncPreferencesView, string])[];
+
+function WaitingProjects({ shell }: { shell: AppShell }) {
+  const state = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
+  const [removing, setRemoving] = useState<ProjectView>();
+  const waiting = state.projects.filter((project) => project.host !== null && !project.hostKnown);
+  return (
+    <>
+      <List title="Waiting for their host">
+        {waiting.map((project) => (
+          <li key={project.id}>
+            {project.name} · {project.path}{" "}
+            <Button
+              size="sm"
+              aria-label={`Remove ${project.name}`}
+              onClick={() => setRemoving(project)}
+            >
+              Remove
+            </Button>
+          </li>
+        ))}
+      </List>
+      {removing?.host && (
+        <RemoveProjectDialog
+          shell={shell}
+          project={removing}
+          host={removing.host}
+          onClose={() => setRemoving(undefined)}
+          onRemoved={() => setRemoving(undefined)}
+        />
+      )}
+    </>
   );
 }
 
@@ -309,15 +360,27 @@ function Syncing({
   store,
   shown,
   through,
-  running,
-  last,
+  status,
+  saving,
 }: {
   store: SyncStore;
   shown: string;
   through: TargetKind;
-  running: boolean;
-  last: ReportView | null;
+  status: SyncStatusView;
+  saving: boolean;
 }) {
+  const { running, last, offline, conflicts, lastSuccess, device } = status;
+  const label = running
+    ? "Syncing"
+    : offline
+      ? "Offline"
+      : last?.error
+        ? "Error"
+        : conflicts.length
+          ? "Conflict"
+          : lastSuccess !== null
+            ? "Up to date"
+            : "Ready to sync";
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -330,11 +393,43 @@ function Syncing({
   };
   return (
     <div>
+      <output>{label}</output>
+      {device && <p>This device: {device}</p>}
+      {lastSuccess !== null && <p>Last synced {new Date(lastSuccess).toLocaleString()}.</p>}
       <p className="mb-1">
-        Syncing through {THROUGH[through]}{" "}
+        Sync target · {THROUGH[through]}{" "}
         <code className="font-mono text-xs break-all">{shown}</code>
       </p>
       <LastRun last={last} />
+      <List title="Conflicts to resolve">
+        {conflicts.map((choice) => (
+          <li key={choice.id}>
+            <p>
+              {visible(choice.record)} · {visible(choice.field)}
+            </p>
+            <p>
+              This device: {visible(choice.local)} · {visible(choice.device)}:{" "}
+              {visible(choice.remote)}
+            </p>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || running}
+              onClick={() => act(() => store.resolve(choice.id, false))}
+            >
+              Keep this device
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || running}
+              onClick={() => act(() => store.resolve(choice.id, true))}
+            >
+              Use {visible(choice.device)}
+            </button>
+          </li>
+        ))}
+      </List>
       {error && (
         <p role="alert" className="mb-3 text-error">
           {error}
@@ -344,10 +439,10 @@ function Syncing({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy || running}
+          disabled={saving || busy || running}
           onClick={() => act(() => store.now())}
         >
-          {busy || running ? "Syncing…" : "Sync now"}
+          {running ? "Syncing…" : offline || last?.error ? "Retry" : "Sync now"}
         </button>
         {leaving ? (
           <>
@@ -371,7 +466,7 @@ function Syncing({
       </div>
       {leaving && (
         <p className="mt-2 text-xs opacity-70">
-          This device keeps its hosts and snippets. The other devices and the target keep theirs.
+          This device keeps its local data. Other devices can continue to sync.
         </p>
       )}
     </div>
@@ -385,11 +480,7 @@ function LastRun({ last }: { last: ReportView | null }) {
   const at = new Date(last.at ?? 0).toLocaleString();
   return (
     <div className="mb-3 text-sm">
-      {last.error === null ? (
-        <p className="opacity-80" data-testid="sync-last">
-          Last synced {at}.
-        </p>
-      ) : (
+      {last.error !== null && (
         <p role="alert" className="text-error" data-testid="sync-last">
           The sync at {at} failed: {last.error}
         </p>

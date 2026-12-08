@@ -160,7 +160,7 @@ describe("Root", () => {
     await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
   });
 
-  it("opens the palette from the header and lists the legacy dialogs under Host tools", async () => {
+  it("opens the palette from the header and explains unavailable sync under Settings", async () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL);
     const view = await render(<Root shell={app} />);
@@ -168,19 +168,18 @@ describe("Root", () => {
       view.getByRole("banner").getByRole("button", { name: "Search commands" }),
     );
     await expect.element(view.getByRole("dialog", { name: "Command palette" })).toBeVisible();
-    await expect.element(view.getByText("Host tools", { exact: true })).toBeVisible();
-    await expect.element(view.getByRole("option", { name: /Open the vault/u })).toBeVisible();
-    const sync = view.getByRole("option", { name: /Sync hosts and snippets/u });
+    const hostTools = view.getByRole("group", { name: "Host tools", exact: true });
+    await expect.element(hostTools.getByRole("option", { name: /Open the vault/u })).toBeVisible();
+    const syncTitle = "Sync hosts, projects and settings with other devices";
+    const settings = view.getByRole("group", { name: "Settings", exact: true });
+    const unavailable = "Sync is not available in this window";
+    const sync = settings.getByRole("option", { name: `${syncTitle} ${unavailable}`, exact: true });
     await expect.element(sync).toBeVisible();
     await expect.element(sync).toHaveAttribute("aria-disabled", "true");
-    await expect
-      .element(sync.getByText("Sync is not available in this window", { exact: true }))
-      .toBeVisible();
-    await view.getByRole("combobox", { name: "Search commands" }).fill("Sync hosts and snippets");
+    await expect.element(sync.getByText(unavailable, { exact: true })).toBeVisible();
+    await view.getByRole("combobox", { name: "Search commands" }).fill(syncTitle);
     await userEvent.keyboard("{Enter}");
-    await expect
-      .element(view.getByRole("status"))
-      .toHaveTextContent("Sync is not available in this window");
+    await expect.element(view.getByRole("status")).toHaveTextContent(unavailable);
   });
 
   it("gives the view over the pane the keyboard before a palette command, so Add host goes back to it", async () => {
