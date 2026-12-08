@@ -516,7 +516,7 @@ export function HostToolsDialog({
         <output>
           {section === "Tunnels" &&
             host &&
-            (host.protocol === "ssh" ? "Supervised SSH link · " : "Terminal connection · ")}
+            (host.protocol === "ssh" ? "Supervised SSH link: " : "Terminal connection: ")}
           {connection}
         </output>
       </div>

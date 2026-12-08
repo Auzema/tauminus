@@ -257,13 +257,18 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test("provides touch-sized rows and a visible close control", async ({ page }) => {
+  test("provides touch-sized rows and a Back button to dismiss the palette", async ({ page }) => {
     await page.goto("/");
     await frame(page).searchButton.tap();
     const search = palette(page);
     await expect(search.input).toHaveCSS("font-size", "16px");
-    await expect(search.options.first()).toHaveCSS("min-height", "40px");
-    await dialogs(page).named("Command palette").getByRole("button", { name: "Close" }).tap();
+    await expect
+      .poll(async () => (await search.options.first().boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(44);
+    await dialogs(page)
+      .named("Command palette")
+      .getByRole("button", { name: "Back", exact: true })
+      .tap();
     await expect(search.input).toHaveCount(0);
   });
 });
