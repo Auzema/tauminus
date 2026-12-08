@@ -3045,8 +3045,8 @@ export type PreviewBounds = {
 
 /**  What the tab hears from the view. */
 export type PreviewEventSpec = 
-/**  A top-level page load on the checked loopback origin. */
-{ kind: "page"; address: string; loading: boolean } | 
+/**  A load on the checked loopback origin. Only a finished address within the path limit is sent. */
+{ kind: "page"; address: string | null; loading: boolean } | 
 /**
  *  A navigation, popup or download the view refused. `url` is cleaned,
  *  has no query, fragment or user part, and is cut to 200 bytes.

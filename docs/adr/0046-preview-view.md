@@ -167,6 +167,10 @@ tunnel rule keeps its state, its listener and its connections, which is what
 spec 25 rule 6 and the M8 demo ("close it, see the tunnel still Active")
 require.
 
+The address bar and navigation history follow top-level document loads. If a
+page changes its route with the History API, Copy address and Open in external
+browser use the address of the last document load.
+
 | Property | Value |
 |---|---|
 | Kinds | Local rules only. Remote and Dynamic rules have no preview mode. |

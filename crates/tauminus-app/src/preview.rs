@@ -153,8 +153,11 @@ pub struct Bounds {
 /// What the tab is told about the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewEvent {
-    /// A top-level page load on this view's checked origin.
-    Page { address: String, loading: bool },
+    /// A load on the checked origin. Only a finished, navigable address is sent.
+    Page {
+        address: Option<String>,
+        loading: bool,
+    },
     /// A navigation the view refused: a link, a script, a redirect, a
     /// popup or a download. The URL is cleaned, has no query, fragment or
     /// user part, and is cut to 200 bytes. `suppressed` counts the reports

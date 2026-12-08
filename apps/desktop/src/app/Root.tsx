@@ -244,7 +244,7 @@ export function Root({
           active?.kind === "preview"
             ? {
                 kind: "preview",
-                name: currentHost ? "Web preview · " + currentHost.label : "Web preview",
+                name: currentHost ? "Web preview on " + currentHost.label : "Web preview",
               }
             : statusHostOf(focusedSpec)
         }

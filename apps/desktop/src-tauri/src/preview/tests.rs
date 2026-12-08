@@ -835,6 +835,36 @@ fn the_native_harness_is_built_for_linux_test_targets_only() {
 }
 
 #[test]
+fn a_page_event_only_copies_the_finished_checked_address_within_the_path_limit() {
+    let port = 41_000;
+    let origin = preview_origin(port);
+    let limit = format!("{origin}/?{}", "x".repeat(MAX_PREVIEW_PATH - 2));
+    assert_eq!(
+        page_event(port, &limit, false),
+        Some(PreviewEvent::Page {
+            address: Some(limit.clone()),
+            loading: false
+        })
+    );
+    for (url, loading) in [(limit.clone(), true), (limit + "x", false)] {
+        assert_eq!(
+            page_event(port, &url, loading),
+            Some(PreviewEvent::Page {
+                address: None,
+                loading
+            })
+        );
+    }
+    for url in [
+        "about:blank",
+        "http://localhost:41000/",
+        "http://127.0.0.1:41001/",
+    ] {
+        assert_eq!(page_event(port, url, false), None);
+    }
+}
+
+#[test]
 fn the_engines_canonical_url_is_reported_omitted_or_without_its_query() {
     // What the guard hands the coalescer is `Url::as_str`, which keeps the
     // credentials of the URL it parsed. Any `@` omits the whole text.

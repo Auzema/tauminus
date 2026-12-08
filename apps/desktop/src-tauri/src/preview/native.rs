@@ -713,7 +713,7 @@ fn run_native(dir: &Path) {
     println!("engine: probe {probe}");
     host.place("preview-1", bounds()).unwrap();
     assert!(events.lock().unwrap().iter().any(|event| {
-        matches!(event, PreviewEvent::Page { address, loading: false } if address == &format!("{origin}/probe"))
+        matches!(event, PreviewEvent::Page { address: Some(address), loading: false } if address == &format!("{origin}/probe"))
     }), "the checked tab did not receive its loaded address");
     assert_eq!(probe["cookie"], "pv=1", "preview could not set its cookie");
     assert_eq!(probe["storage"], "1");
@@ -783,9 +783,20 @@ fn run_native(dir: &Path) {
 
     // 3. Navigation off the origin, popups and downloads.
     for path in ["/redirect", "/redirect-tauri", "/assign", "/meta"] {
+        let first = events.lock().unwrap().len();
         host.navigate("preview-1", &format!("{origin}{path}"))
             .unwrap();
         pump(&mut app, 2500);
+        if path == "/redirect" {
+            let events = events.lock().unwrap();
+            let recent = &events[first..];
+            let refused = recent.iter().position(|event| {
+                matches!(event, PreviewEvent::Blocked { url, .. } if url.ends_with("/blocked-redirect"))
+            }).expect("the 302 target must be refused");
+            assert!(recent[refused + 1..].iter().any(|event| {
+                matches!(event, PreviewEvent::Page { address: Some(url), loading: false } if url == &format!("{origin}/after"))
+            }), "WebKitGTK did not finish on the previous checked page: {recent:?}");
+        }
     }
     host.navigate("preview-1", &format!("{origin}/resources"))
         .unwrap();

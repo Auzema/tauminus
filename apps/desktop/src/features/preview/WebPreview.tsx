@@ -125,20 +125,25 @@ function WebService({
       if (value.kind === "failed") {
         setFailure(
           reasons[value.class] +
-            (value.message !== reasons[value.class] ? " · " + value.message : ""),
+            (value.message !== reasons[value.class] ? ` (${value.message})` : ""),
         );
         setLoading(false);
       } else if (value.kind === "blocked") {
         setBlocked(value.url);
+        setLoading(false);
       } else {
-        if (!opened || !value.address.startsWith(opened.origin + "/")) return;
+        const url = value.address;
+        if (!opened || (url !== null && !url.startsWith(opened.origin + "/"))) return;
         setLoading(value.loading);
         if (value.loading) return;
-        const url = value.address;
-        setAddress(url);
+        setAddress(url ?? "");
         const target = travel.current;
         travel.current = undefined;
         setHistory((previous) => {
+          if (url === null) {
+            const pages = previous.pages.slice(0, previous.at + 1);
+            return { pages, at: pages.length };
+          }
           if (target !== undefined && previous.pages[target] === url)
             return { ...previous, at: target };
           if (previous.pages[previous.at] === url) return previous;
@@ -252,7 +257,7 @@ function WebService({
   }, [client, view, visible, running, problem, loading]);
 
   const currentAddress = view
-    ? (history.pages[history.at] ?? view.origin + "/")
+    ? history.pages[history.at]
     : running && (availability || !client)
       ? external
       : undefined;
@@ -327,6 +332,7 @@ function WebService({
           />
           <IconButton
             label="Copy address"
+            title={view ? "This address works while the preview tab is open." : undefined}
             size="sm"
             icon={<Copy />}
             disabled={!currentAddress}
@@ -358,7 +364,7 @@ function WebService({
       )}
       {prod && (
         <div className="flex items-center gap-2 text-prod">
-          Production · {hostName}
+          <span>Production host {hostName}</span>
           {view && (
             <Button size="sm" disabled={consent.allowWrites} onClick={() => setTyping(true)}>
               {consent.allowWrites ? "Writes allowed" : "Allow writes"}
@@ -368,7 +374,7 @@ function WebService({
       )}
       {blocked && (
         <div>
-          <output>Blocked navigation · {blocked}</output>{" "}
+          <output>Blocked navigation to {blocked}</output>{" "}
           {/^https?:\/\//iu.test(blocked) && (
             <Button size="sm" onClick={() => openExternal(blocked)}>
               Open blocked address in external browser
@@ -511,7 +517,7 @@ export function WebPreview({
   );
   const cause =
     row?.service.state === "notResponding"
-      ? "Service not responding" + (row.service.cause ? " · " + row.service.cause : "")
+      ? "Service not responding" + (row.service.cause ? ` (${row.service.cause})` : "")
       : undefined;
   const destination = endpoint(shape?.toHost ?? "localhost", shape?.toPort ?? 0);
   const external =

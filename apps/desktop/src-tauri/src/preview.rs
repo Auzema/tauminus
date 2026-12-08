@@ -33,7 +33,8 @@ use tauminus_app::{
     Bounds, OpenPreview, PreviewError, PreviewEvent, PreviewHost, PreviewHostError, Previews,
 };
 use tauminus_domain::{
-    ForwardId, HostId, PROD_TAG, PreviewFailure, ProjectId, allow_navigation, report_url,
+    ForwardId, HostId, MAX_PREVIEW_PATH, PROD_TAG, PreviewFailure, ProjectId, allow_navigation,
+    preview_origin, report_url,
 };
 use tauri::ipc::Channel;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionResponse, WebviewBuilder};
@@ -276,6 +277,15 @@ impl Guard {
     }
 }
 
+fn page_event(port: u16, url: &str, loading: bool) -> Option<PreviewEvent> {
+    if url == "about:blank" || !allow_navigation(port, url) {
+        return None;
+    }
+    let address = (!loading && url.len() <= preview_origin(port).len() + MAX_PREVIEW_PATH)
+        .then(|| url.to_owned());
+    Some(PreviewEvent::Page { address, loading })
+}
+
 struct View {
     port: u16,
     data: PathBuf,
@@ -374,12 +384,9 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
         .devtools(config.devtools)
         .disable_drag_drop_handler()
         .on_page_load(move |_, payload| {
-            let url = payload.url().as_str();
-            if url != "about:blank" && allow_navigation(port, url) {
-                events(PreviewEvent::Page {
-                    address: url.to_owned(),
-                    loading: payload.event() == tauri::webview::PageLoadEvent::Started,
-                });
+            let loading = payload.event() == tauri::webview::PageLoadEvent::Started;
+            if let Some(event) = page_event(port, payload.url().as_str(), loading) {
+                events(event);
             }
         })
         .on_navigation(move |url| on_navigation.navigation(url))
@@ -525,8 +532,11 @@ pub(crate) enum PreviewFailureClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum PreviewEventSpec {
-    /// A top-level page load on the checked loopback origin.
-    Page { address: String, loading: bool },
+    /// A load on the checked loopback origin. Only a finished address within the path limit is sent.
+    Page {
+        address: Option<String>,
+        loading: bool,
+    },
     /// A navigation, popup or download the view refused. `url` is cleaned,
     /// has no query, fragment or user part, and is cut to 200 bytes.
     /// `suppressed` counts the reports dropped since the last one sent.

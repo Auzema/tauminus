@@ -121,7 +121,7 @@ it("opens one preview from the launcher, offers Add forward, and disables splitt
     .element(
       page
         .getByRole("contentinfo", { name: "Status bar" })
-        .getByText("Web preview · Dev box", { exact: true }),
+        .getByText("Web preview on Dev box", { exact: true }),
     )
     .toBeVisible();
   const first = f.app.workspace.activeTab!;
@@ -173,10 +173,13 @@ it("starts only on request, loads the checked view, navigates, copies and opens 
   await address().fill("https://outside.test/private?secret=123");
   await userEvent.keyboard("{Enter}");
   await expect
-    .element(page.getByText("Blocked navigation · https://outside.test/private", { exact: true }))
+    .element(page.getByText("Blocked navigation to https://outside.test/private", { exact: true }))
     .toBeVisible();
   await expect.element(address()).toHaveValue(view.origin + "/docs");
   expect(f.links.open).not.toHaveBeenCalled();
+  await expect
+    .element(button("Copy address"))
+    .toHaveAttribute("title", "This address works while the preview tab is open.");
   await button("Copy address").click();
   expect(f.clipboard.writeText).toHaveBeenCalledWith(view.origin + "/docs");
   await button("Open in external browser").click();
@@ -202,6 +205,38 @@ it("starts only on request, loads the checked view, navigates, copies and opens 
   expect(f.app.workspace.activeTab?.previewRule).toBe("service");
 });
 
+it("ends loading after a refused redirect and keeps only complete checked addresses for toolbar actions", async () => {
+  const f = await fixture();
+  const open = vi.spyOn(f.preview, "open");
+  await f.add("web");
+  await f.app.forwards!.start("dev", "web");
+  await f.show();
+  await launch();
+  const view = f.preview.views()[0]!;
+  const root = view.origin + "/";
+  await expect.element(address()).toHaveValue(root);
+  await expect.element(button("Copy address")).toBeEnabled();
+  const event = open.mock.calls.at(-1)![1];
+  event({ kind: "page", address: null, loading: true });
+  await expect.element(page.getByText("Loading preview…")).toBeVisible();
+  event({ kind: "blocked", url: "http://localhost:3000/", suppressed: 0 });
+  await expect
+    .element(page.getByText("Blocked navigation to http://localhost:3000/"))
+    .toBeVisible();
+  await expect.element(page.getByText("Loading preview…")).not.toBeInTheDocument();
+  await expect.element(address()).toHaveValue(root);
+  event({ kind: "page", address: "http://localhost:3000/", loading: false });
+  await button("Copy address").click();
+  expect(f.clipboard.writeText).toHaveBeenCalledWith(root);
+
+  event({ kind: "page", address: null, loading: false });
+  await expect.element(address()).toHaveValue("");
+  await expect.element(button("Copy address")).toBeDisabled();
+  await expect.element(button("Open in external browser")).toBeDisabled();
+  await button("Back").click();
+  await expect.element(address()).toHaveValue(root);
+});
+
 it("shows the probe cause and distinguishes checked DNS, TLS, tunnel, and service failures", async () => {
   const f = await fixture();
   await f.add("down");
@@ -210,7 +245,7 @@ it("shows the probe cause and distinguishes checked DNS, TLS, tunnel, and servic
   await launch();
   await expect
     .element(page.getByRole("alert"))
-    .toHaveTextContent("Service not responding · connection refused");
+    .toHaveTextContent("Service not responding (connection refused)");
   const probe = vi.spyOn(f.forwards, "check");
   await button("Retry").click();
   expect(probe).toHaveBeenCalledWith("dev", "down");
@@ -224,7 +259,7 @@ it("shows the probe cause and distinguishes checked DNS, TLS, tunnel, and servic
   ] as const) {
     f.preview.fail(view.id, kind, "fixture cause");
     // oxlint-disable-next-line no-await-in-loop -- each event must produce its own cause before the next one
-    await expect.element(page.getByRole("alert")).toHaveTextContent(label + " · fixture cause");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(label + " (fixture cause)");
   }
 });
 
