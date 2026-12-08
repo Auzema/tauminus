@@ -3,7 +3,7 @@
 
 // Forwarding in memory for end-to-end tests. Only the `e2e` build loads it.
 // A rule named `busy` fails to start, as a port already in use would. A
-// rule named `down` runs, and its destination does not answer.
+// rule named `down` runs with a silent destination until the fixture starts it.
 
 import type {
   FakeRules,
@@ -21,6 +21,13 @@ const key = (host: string, rule: string) => `${host}\u0000${rule}`;
 const PROBE_FLOOR = 2000;
 /** Longest rule name, in characters. */
 const MAX_LABEL = 128;
+
+declare global {
+  interface Window {
+    /** Starts the initially silent service on this fake host. */
+    tauminusTestStartService?: (host: string) => void;
+  }
+}
 
 const BUSY_MESSAGE = "could not listen on 127.0.0.1:1080: address in use";
 
@@ -62,10 +69,14 @@ export function fakeForwards(
   let nextPort = 41_000;
   let nextCopy = 1;
   const occupied = new Map<string, number>();
+  const startedServices = new Set<string>();
+  if (typeof window !== "undefined") {
+    window.tauminusTestStartService = (host) => startedServices.add(host);
+  }
 
   const spec = (host: string, rule: string) => saved?.list(host).find((r) => r.id === rule);
   const answer = (host: string, rule: string): ServiceSpec =>
-    ruleLabel(host, rule) === "down"
+    ruleLabel(host, rule) === "down" && !startedServices.has(host)
       ? { state: "notResponding", at: Date.now(), cause: "connection refused" }
       : { state: "answering", at: Date.now(), cause: null };
   const isBusy = (host: string, rule: string) => {

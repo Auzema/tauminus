@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type {
+  AgentKeyView,
   AgentsClient,
   GuardClient,
   AnswerSpec,
@@ -102,6 +103,7 @@ export interface WindowState {
   /** Offscreen session tabs whose agent window currently has no pane controller. */
   unshownWindowActivity: ReadonlyMap<string, Activity>;
   needsInputOpen: boolean;
+  notificationTarget?: AgentKeyView;
   paletteOpen: boolean;
   paletteScope: PaletteScope;
   tabLauncher: TabLauncher | undefined;

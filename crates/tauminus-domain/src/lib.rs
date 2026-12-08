@@ -25,6 +25,7 @@ pub mod inspector;
 mod keys;
 pub mod link;
 mod mosh;
+pub mod notify_gate;
 pub mod osc_status;
 mod output;
 mod password_prompt;

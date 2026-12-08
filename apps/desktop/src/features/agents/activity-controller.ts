@@ -39,6 +39,21 @@ export class AgentActivityController {
   /** The shown session key the watcher last saw, so the session becoming shown clears the override once. */
   shownAgent: string | undefined;
 
+  #pendingNotices: AgentKeyView[] = [];
+
+  queueNotification(key: AgentKeyView): void {
+    if (this.#state.notificationTarget) this.#pendingNotices.push(key);
+    else this.#app.setState({ ...this.#state, notificationTarget: key });
+  }
+
+  takeNotificationTarget(expected: AgentKeyView): boolean {
+    if (this.#state.notificationTarget !== expected) return false;
+    const { notificationTarget: _target, ...rest } = this.#state;
+    const next = this.#pendingNotices.shift();
+    this.#app.setState(next ? { ...rest, notificationTarget: next } : rest);
+    return true;
+  }
+
   setNeedsInputOpen(open: boolean): void {
     if (this.#state.needsInputOpen !== open)
       this.#app.setState({ ...this.#state, needsInputOpen: open });
@@ -112,17 +127,18 @@ export class AgentActivityController {
     const terminalSubs = new Map<TerminalController, () => void>();
     /** Guards against re-entry when a terminal notifies at subscribe time. */
     let checking = false;
+    let noticePane: string | null | undefined = null;
+    let focusUpdate = Promise.resolve();
     /** The canonical key text of the live session the active tab shows, or `undefined`. */
-    const shownKey = (): string | undefined => {
+    const shownKey = (focusedOnly = false): AgentKeyView | undefined => {
       const tab = this.#app.workspace.activeTab;
       if (!tab) return undefined;
-      const liveKey = (pane: PaneId): string | undefined => {
+      const liveKey = (pane: PaneId): AgentKeyView | undefined => {
         const plain = this.#livePlainAgentKey(pane);
-        if (plain) return agentKeyId(plain);
+        if (plain) return plain;
         const runtime = this.#app.runtimeTabs.runtimeInfo(pane);
         if (runtime?.attachState !== "Attached") return undefined;
-        if (runtime.path !== "control")
-          return agentKeyId({ hostId: runtime.hostId, ...runtime.key });
+        if (runtime.path !== "control") return { hostId: runtime.hostId, ...runtime.key };
         const tmuxPane = this.#app.workspace.terminal(pane)?.tmuxPane;
         if (tmuxPane === undefined) return undefined;
         // A pane can move between sessions on the same tmux server.
@@ -130,17 +146,18 @@ export class AgentActivityController {
         for (const row of agents.backendRows()) {
           if (row.key.hostId !== runtime.hostId || row.key.instance !== runtime.key.instance)
             continue;
-          if (row.pane === tmuxPane) return agentKeyId(row.key);
+          if (row.pane === tmuxPane) return row.key;
           if (row.pane === null && row.key.runtimeId === runtime.key.runtimeId)
             sessionKey = row.key;
         }
-        return sessionKey && agentKeyId(sessionKey);
+        return sessionKey;
       };
       // The focused pane first; a tab that shows several panes falls back to
       // the others when the focused one holds no session.
       const focused = tab.focused;
       const focusedKey = liveKey(focused);
-      if (focusedKey !== undefined || this.#state.maximized === tab.id) return focusedKey;
+      if (focusedOnly || focusedKey !== undefined || this.#state.maximized === tab.id)
+        return focusedKey;
       for (const pane of paneIds(tab.root)) {
         if (pane === focused) continue;
         const text = liveKey(pane);
@@ -182,7 +199,21 @@ export class AgentActivityController {
         const visible =
           !this.#app.start.getSnapshot().open &&
           !(typeof document !== "undefined" && document.hidden);
-        const text = visible ? shownKey() : undefined;
+        const selected = visible ? shownKey(true) : undefined;
+        const selectedId = selected && agentKeyId(selected);
+        if (selectedId !== noticePane) {
+          noticePane = selectedId;
+          focusUpdate = focusUpdate
+            .then(() => agents.client.noticePane?.(selected ?? null))
+            .catch((error: unknown) =>
+              console.warn("Agent notification focus update failed", error),
+            );
+        }
+        const shown =
+          visible && (typeof document === "undefined" || document.hasFocus())
+            ? (selected ?? shownKey())
+            : undefined;
+        const text = shown && agentKeyId(shown);
         // A different session became the shown one: retry blocked results, and
         // drop the memory-only unread override for the session now shown.
         if (text !== this.shownAgent) {
@@ -254,6 +285,7 @@ export class AgentActivityController {
     const unsubTabs = this.#app.runtimeTabs.subscribe(check);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
+      window.addEventListener("focus", onVisibility);
     }
     this.#stopSeenWatch = () => {
       unsubStart();
@@ -265,6 +297,7 @@ export class AgentActivityController {
       terminalSubs.clear();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("focus", onVisibility);
       }
     };
     check();

@@ -331,7 +331,9 @@ export class WindowLifecycle {
   watchLifecycle(options: WorkbenchOptions): void {
     if (options.lifecycle) {
       this.#stopLifecycle = options.lifecycle.watch((event) => {
-        if (event.kind === "quitRequested") {
+        if (event.kind === "agentNoticeOpened") {
+          this.#app.agentActivity.queueNotification(event.key);
+        } else if (event.kind === "quitRequested") {
           this.openQuitDialog();
         } else if (event.kind === "maximizedChanged") {
           if (this.#state.windowMaximized !== event.maximized) {

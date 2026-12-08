@@ -2893,6 +2893,13 @@ impl AgentSessions {
         self.book().records.contains_key(key)
     }
 
+    /// Current row for one exact identity, including whether its result has been seen.
+    #[must_use]
+    pub fn row(&self, key: &SessionKey) -> Option<AgentRow> {
+        let book = self.book();
+        book.records.get(key).map(|record| book.row(key, record))
+    }
+
     /// Follows the link to `host`: every time it stops being usable the
     /// host's records go stale (9.2-R13), once per loss and never removed, and
     /// when the link's owner drops the host, the runtime forgets what it kept

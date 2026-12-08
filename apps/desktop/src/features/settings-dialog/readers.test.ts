@@ -142,7 +142,7 @@ describe("catalog", () => {
   it("has twelve groups and an entry for a setting the store defines", () => {
     expect(GROUPS).toHaveLength(12);
     const ids = new Set(BUILTIN_DEFINITIONS.map((d) => d.id));
-    for (const entry of CATALOG) expect(ids.has(entry.id)).toBe(true);
+    for (const entry of CATALOG) expect(ids.has(entry.id), entry.id).toBe(true);
     expect(new Set(CATALOG.map((e) => e.id)).size).toBe(CATALOG.length);
     expect(CATALOG.some((e) => e.id.includes("language"))).toBe(false);
   });

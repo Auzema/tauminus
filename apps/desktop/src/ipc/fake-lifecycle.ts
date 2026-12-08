@@ -161,6 +161,10 @@ export class FakeLifecycle implements LifecycleClient {
     this.#emit({ kind: "hiddenToTray" });
   }
 
+  openAgentNotice(key: import("./agents.ts").AgentKeyView): void {
+    this.#emit({ kind: "agentNoticeOpened", key });
+  }
+
   #emit(event: LifecycleEvent): void {
     for (const listener of this.#listeners) listener(event);
   }

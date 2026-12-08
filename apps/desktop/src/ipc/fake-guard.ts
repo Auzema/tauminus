@@ -634,3 +634,9 @@ export class FakeGuard implements GuardClient {
 }
 
 export const fakeGuard = new FakeGuard();
+
+declare global {
+  var tauminusFakeGuard:
+    | Pick<FakeGuard, "setHost" | "startBroker" | "hold" | "changePolicy" | "answers">
+    | undefined;
+}

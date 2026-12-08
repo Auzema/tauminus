@@ -811,7 +811,7 @@ pub(crate) struct LifecycleStatus {
 }
 
 /// Events pushed from Rust to the main webview over `app_lifecycle_watch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -820,6 +820,8 @@ pub(crate) struct LifecycleStatus {
 pub(crate) enum LifecycleEvent {
     /// Open the Quit confirmation dialog (from OS Close when set to Quit, or tray Quit).
     QuitRequested,
+    /// The user clicked the native notification for this agent session.
+    AgentNoticeOpened { key: crate::agents::AgentKeyView },
     /// The main window was hidden into the tray.
     HiddenToTray,
     /// The main window was restored from the tray.
@@ -1867,6 +1869,56 @@ plugin=org.kde.plasma.digitalclock
                     tray_available: false,
                     linux_tray_fallback: true,
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_notice_restores_its_session_and_discards_pending_close_probes() {
+        use crate::agents::AgentKeyView;
+        use crate::notices::agents::activate_session;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let app = mock_builder()
+            .manage(LifecycleState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        let state = app.state::<LifecycleState>();
+        let (channel, seen) = capture_channel();
+        state.set_tray_status(true, false);
+        state.set_channel(channel);
+        let key = AgentKeyView {
+            host_id: Some("web".into()),
+            instance: "tmux:42:1000".into(),
+            runtime_id: "$1".into(),
+        };
+        let opened = LifecycleEvent::AgentNoticeOpened { key: key.clone() };
+        for available in [true, false] {
+            let close = state.begin_hide_probe().unwrap();
+            activate_session(app.handle(), key.clone());
+            assert_eq!(
+                state.finish_hide_probe(close, available, |_| panic!(
+                    "late Close changed the window"
+                )),
+                HideOutcome::Cancelled
+            );
+            assert!(!state.in_tray());
+            assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), [opened.clone()]);
+        }
+
+        hide_to_tray(app.handle(), &window);
+        assert!(state.in_tray());
+        activate_session(app.handle(), key);
+        assert!(!state.in_tray());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                LifecycleEvent::HiddenToTray,
+                LifecycleEvent::RestoredFromTray,
+                opened
             ]
         );
     }

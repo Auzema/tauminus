@@ -86,6 +86,8 @@
     "allow-agent-write-input",
     "allow-agent-input-changed",
     "allow-agent-seen",
+    "allow-agent-notice-pane",
+    "allow-agent-notice-mute",
     "allow-guard-helper-status",
     "allow-guard-helper-login",
     "allow-guard-helper-install",

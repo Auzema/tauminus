@@ -401,6 +401,17 @@ pub const READERS: &[&str] = &[
     "agents.geminiArgs",
     "agents.customArgs",
     "agents.customExecutable",
+    "notify.input",
+    "notify.completed",
+    "notify.failed",
+    "notify.interrupted",
+    "notify.transfer",
+    "notify.connection",
+    "notify.install",
+    "notify.sound",
+    "notify.os",
+    "notify.quiet",
+    "notify.mute",
     "appearance.theme",
     "appearance.uiFont",
     "appearance.uiSize",
@@ -470,9 +481,33 @@ const fn agent_args(id: &'static str) -> Definition {
     }
 }
 
+const fn notice(id: &'static str, default: bool, host: bool, device: bool) -> Definition {
+    Definition {
+        id,
+        group: "notifications",
+        kind: Kind::Bool,
+        default: DefaultValue::Bool(default),
+        apply: ApplyMode::Now,
+        host,
+        device,
+        sync: SyncPolicy::Local,
+    }
+}
+
 /// The first settings (M1-10). Later issues add definitions with their
 /// readers.
 pub const BUILTIN: &[Definition] = &[
+    notice("notify.input", true, true, false),
+    notice("notify.completed", false, true, false),
+    notice("notify.failed", true, true, false),
+    notice("notify.interrupted", true, true, false),
+    notice("notify.transfer", true, false, false),
+    notice("notify.connection", true, true, false),
+    notice("notify.install", true, true, false),
+    notice("notify.sound", false, false, false),
+    notice("notify.os", true, false, true),
+    notice("notify.quiet", false, false, false),
+    notice("notify.mute", false, true, false),
     Definition {
         id: "agents.defaultRuntime",
         group: "agents",

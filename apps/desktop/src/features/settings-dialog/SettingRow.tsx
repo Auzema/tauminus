@@ -71,7 +71,12 @@ export function SettingRow({
   const current = settingFromSpec(view.value);
   const shown = pending ?? current;
   const inherited = host !== undefined && view.source !== "host";
-  const lockReason = inherited ? "Inherited from App. Choose Override to change it." : undefined;
+  const selectHost = entry.id === "notify.mute" && host === undefined;
+  const lockReason = selectHost
+    ? "Select a host scope to mute it."
+    : inherited
+      ? "Inherited from App. Choose Override to change it."
+      : undefined;
   const missing =
     entry.font && typeof shown === "string" && !fontAvailable(shown) ? shown : undefined;
   const control = (() => {
@@ -96,7 +101,7 @@ export function SettingRow({
         <Switch
           id={controlId}
           checked={shown === true}
-          disabled={inherited}
+          disabled={inherited || selectHost}
           {...(lockReason ? { reason: lockReason } : {})}
           onChange={onChange}
         />
