@@ -11,6 +11,7 @@ import type {
   ZmodemView,
 } from "./bindings.ts";
 import type { FakeProjects } from "./fake-projects.ts";
+import { readSeed } from "./fake-seed.ts";
 import { FAKE_LOCAL_SHELLS, fakeInventory } from "./fake-preflight.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import {
@@ -161,7 +162,17 @@ class FakeShell implements TerminalSession {
    * `drawn`: as the backend's tmux panes, an empty chunk marks that the first
    * screen (the banner and the prompt) is complete.
    */
-  constructor(id: number, size: GridSize, events: SessionEvents, banner = "", drawn = false) {
+  readonly #project: string | undefined;
+
+  constructor(
+    id: number,
+    size: GridSize,
+    events: SessionEvents,
+    banner = "",
+    drawn = false,
+    project?: string,
+  ) {
+    this.#project = project;
     this.id = id;
     this.#size = size;
     this.#events = events;
@@ -262,6 +273,11 @@ class FakeShell implements TerminalSession {
         // Output that arrives a moment after the command, as from a build.
         setTimeout(() => this.#print(`${argument}\r\n${this.#prompt}`), 1000);
         return;
+      case "ls": {
+        const files = readSeed()?.files?.filter((file) => file.project === this.#project) ?? [];
+        for (const file of files) this.#print(`${file.name}\r\n`);
+        break;
+      }
       case "echo":
         this.#print(`${argument}\r\n`);
         break;
@@ -512,7 +528,7 @@ export const fakeSessions: SessionClient = {
         const id = nextId;
         nextId += 1;
         fakeOutputTaps.set(id, record);
-        return new FakeShell(id, size, events, banner, drawn);
+        return new FakeShell(id, size, events, banner, drawn, spec.project);
       });
     }
     if (spec.kind === "plain-agent") {
@@ -564,7 +580,14 @@ export const fakeSessions: SessionClient = {
               : await fakeSsh(spec, events);
     const id = nextId;
     nextId += 1;
-    const shell = new FakeShell(id, size, events, banner);
+    const shell = new FakeShell(
+      id,
+      size,
+      events,
+      banner,
+      false,
+      "project" in spec ? spec.project : undefined,
+    );
     shell.vaultHost = spec.kind === "host" && spec.target.destination.host === "vault.test";
     return shell;
   },

@@ -21,6 +21,8 @@ import {
 import type { AgentCapabilitiesView, ErrorCode, HostFamilyView } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 import { createFakeAgentSession } from "./fake-runtime.ts";
+import { readSeed, type SeedAgentQuestion } from "./fake-seed.ts";
+import type { TerminalSession } from "./sessions.ts";
 
 /** Sessions attached at once, as the backend caps them. */
 export const MAX_ATTACHED = 64;
@@ -345,3 +347,70 @@ export function fakeStartOrder(sequence: number): string {
 }
 
 export const fakeAgents = new FakeAgents(createFakeAgentSession);
+
+for (const question of readSeed()?.agentQuestions ?? []) {
+  fakeAgents.restore(question.key, question.cli, question.pane);
+  fakeAgents.report(question.key, {
+    projectId: question.project,
+    activity: "needsInput",
+    inputKind: "question",
+    source: "osc7501",
+    question: question.text,
+  });
+}
+
+/** Advertise one question on this stream and acknowledge an answer after its write succeeds. */
+export function connectFakeQuestion(
+  question: SeedAgentQuestion,
+  terminal: Pick<TerminalSession, "id" | "write">,
+  output: (bytes: Uint8Array) => void,
+): (key: AgentKeyView, revision: string, hotkey: string) => Promise<void> {
+  const target = agentKeyId(question.key);
+  const waiting = () =>
+    fakeAgents
+      .rows()
+      .find(
+        (row) =>
+          agentKeyId(row.key) === target &&
+          row.activity === "needsInput" &&
+          row.inputKind === "question" &&
+          row.source === "osc7501" &&
+          !row.guardHeld &&
+          !row.stale,
+      );
+  const offer = { revision: "1", session: String(terminal.id), keys: question.keys };
+  if (waiting()) {
+    fakeAgents.report(question.key, { attached: true, answers: offer });
+  }
+  const offeredHere = () => {
+    const row = waiting();
+    return row?.attached && row.answers === offer;
+  };
+  let writing = false;
+  return async (key, revision, hotkey) => {
+    const answer = offer.keys.find(([offeredKey]) => offeredKey === hotkey);
+    if (
+      writing ||
+      !answer ||
+      agentKeyId(key) !== target ||
+      revision !== offer.revision ||
+      !offeredHere()
+    ) {
+      throw failure("not_allowed", "This stream has no matching question or answer.");
+    }
+    writing = true;
+    try {
+      await terminal.write(hotkey);
+      if (!offeredHere()) return;
+      fakeAgents.report(question.key, {
+        activity: "working",
+        inputKind: null,
+        question: null,
+        answers: null,
+      });
+      output(new TextEncoder().encode(`\r\nAnswer received: ${answer[1]}\r\n`));
+    } finally {
+      writing = false;
+    }
+  };
+}

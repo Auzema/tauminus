@@ -628,6 +628,19 @@ async function showWindow(
     text += printed;
     state.transcripts.set(slot, text);
   });
+  const question = readSeed()?.agentQuestions?.find(
+    ({ key, pane: questionPane }) =>
+      key.hostId === hostId &&
+      key.instance === state.instance &&
+      key.runtimeId === session.id &&
+      questionPane === paneOf(shown),
+  );
+  if (question) {
+    const { connectFakeQuestion } = await import("./fake-agents.ts");
+    Object.assign(inner, {
+      answerQuestion: connectFakeQuestion(question, inner, (bytes) => events.onOutput(bytes)),
+    });
+  }
   let hidden = false;
   const hide = () => {
     if (hidden) return;

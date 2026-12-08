@@ -7,7 +7,12 @@
 // empty start every spec had before.
 
 import type { HostInput, GroupInput } from "./hosts.ts";
-import type { AgentStartView, SessionInventoryView } from "./bindings.ts";
+import type {
+  AgentKeyView,
+  AgentRowView,
+  AgentStartView,
+  SessionInventoryView,
+} from "./bindings.ts";
 import type { FakeProjects } from "./fake-projects.ts";
 
 export interface FakeWindow {
@@ -36,7 +41,18 @@ interface SeedProject {
   name: string;
 }
 
+/** A question waiting on a specific fixture agent and tmux pane before the app opens. */
+export interface SeedAgentQuestion {
+  key: AgentKeyView;
+  cli: NonNullable<AgentRowView["cli"]>;
+  pane: number;
+  project: string;
+  text: string;
+  keys: [string, string][];
+}
+
 export interface Seed {
+  agentQuestions?: readonly SeedAgentQuestion[];
   /** A fake CLI that reports idle from its hook after launch. */
   idleAgent?: Pick<AgentStartView, "hostId" | "projectId" | "cli">;
   /** External tmux servers present before the workspace opens. */

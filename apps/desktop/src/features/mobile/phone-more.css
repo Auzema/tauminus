@@ -80,6 +80,12 @@
 .phone-inspector .inspector {
   height: 100%;
 }
+.phone-inspector .inspector-panel:has(.inspector-tree) {
+  overflow-y: auto;
+}
+.phone-inspector .inspector-tree {
+  min-height: var(--tm-touch-target);
+}
 .phone-transfer-queue {
   padding: 12px;
 }

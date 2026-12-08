@@ -10,6 +10,7 @@
 import { type Page, expect, test } from "@playwright/test";
 
 import { type ScenarioName, bootScenario } from "./fixtures/index.ts";
+import { phoneNav, runPhoneDemo } from "./fixtures/phone-demo.ts";
 import { dialogs, frame, palette } from "./pages/index.ts";
 
 const OUT = process.env["TAUMINUS_SCREENS"];
@@ -137,12 +138,40 @@ for (const screen of SCREENS) {
     for (const theme of THEMES) {
       test(`${screen.name} ${size.name} ${theme}`, async ({ page }) => {
         test.setTimeout(60_000);
-        await page.setViewportSize({ width: size.width, height: size.height });
+        // The reference scenes are arranged with the desktop controls. Retain the
+        // same application state when capturing how they appear on the phone.
+        await page.setViewportSize({ width: 1440, height: 900 });
         await page.addInitScript((t) => localStorage.setItem("tauminus.theme", t), theme);
         await bootScenario(page, screen.scenario);
         await screen.open(page);
+        if (size.name === "phone") {
+          await page.setViewportSize({ width: size.width, height: size.height });
+          if (screen.open === showSidebar) {
+            await phoneNav(page).getByRole("button", { name: "Hosts" }).click();
+            await expect(page.getByRole("main", { name: "Hosts" })).toBeVisible();
+          }
+        }
         await shot(page, `${screen.name}-${size.name}-${theme}`);
       });
     }
   }
 }
+
+test.describe("M10 phone screens", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  for (const theme of THEMES) {
+    test("phone navigation and project screens in " + theme, async ({ page }) => {
+      test.setTimeout(180_000);
+      await page.addInitScript((t) => localStorage.setItem("tauminus.theme", t), theme);
+      const capture = (screen: string) => shot(page, "m10-" + screen + "-phone-" + theme);
+      await runPhoneDemo(page, capture);
+      await page.getByRole("button", { name: "Back to More" }).tap();
+      const nav = phoneNav(page);
+      await nav.getByRole("button", { name: "Hosts" }).tap();
+      await page.getByRole("banner").getByRole("button", { name: "Add host" }).tap();
+      await expect(page.getByRole("dialog", { name: "Add host" })).toBeVisible();
+      await capture("add-host");
+    });
+  }
+});
