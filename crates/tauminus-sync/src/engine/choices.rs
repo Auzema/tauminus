@@ -54,6 +54,7 @@ impl Choice {
             local: shown(&self.local),
             remote: shown(&self.remote),
             device: short(&self.device).to_owned(),
+            held: self.held,
         }
     }
 

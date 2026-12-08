@@ -540,6 +540,7 @@ pub(crate) struct SyncChoiceView {
     local: String,
     remote: String,
     device: String,
+    held: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -548,6 +549,7 @@ pub(crate) struct SyncStatusView {
     preferences: SyncPreferencesView,
     conflicts: Vec<SyncChoiceView>,
     last_success: Option<f64>,
+    pending: bool,
     device: Option<String>,
     offline: bool,
     pub(crate) setup: SetupSpec,
@@ -570,6 +572,7 @@ impl From<Status> for SyncStatusView {
                     local: c.local,
                     remote: c.remote,
                     device: c.device,
+                    held: c.held,
                 })
                 .collect(),
             #[expect(
@@ -577,6 +580,7 @@ impl From<Status> for SyncStatusView {
                 reason = "wall-clock milliseconds fit exactly until year 287396"
             )]
             last_success: status.history.last_success.map(|ms| ms as f64),
+            pending: status.history.pending,
             device: status.history.device,
             offline: status.offline,
             setup: match status.setup {

@@ -378,9 +378,11 @@ function Syncing({
         ? "Error"
         : conflicts.length
           ? "Conflict"
-          : lastSuccess !== null
-            ? "Up to date"
-            : "Ready to sync";
+          : status.pending
+            ? "Changes pending"
+            : lastSuccess !== null
+              ? "Up to date"
+              : "Ready to sync";
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -402,33 +404,39 @@ function Syncing({
       </p>
       <LastRun last={last} />
       <List title="Conflicts to resolve">
-        {conflicts.map((choice) => (
-          <li key={choice.id}>
-            <p>
-              {visible(choice.record)} · {visible(choice.field)}
-            </p>
-            <p>
-              This device: {visible(choice.local)} · {visible(choice.device)}:{" "}
-              {visible(choice.remote)}
-            </p>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy || running}
-              onClick={() => act(() => store.resolve(choice.id, false))}
-            >
-              Keep this device
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy || running}
-              onClick={() => act(() => store.resolve(choice.id, true))}
-            >
-              Use {visible(choice.device)}
-            </button>
-          </li>
-        ))}
+        {conflicts.map((choice) => {
+          const name = conflictField(choice.record, choice.field);
+          return (
+            <li key={choice.id}>
+              <p>{name}</p>
+              {choice.held && (
+                <p>Held for review. This device keeps its current value until you choose.</p>
+              )}
+              <p>
+                This device: {visible(choice.local)} · {visible(choice.device)}:{" "}
+                {visible(choice.remote)}
+              </p>
+              <button
+                type="button"
+                className="btn"
+                aria-label={`Keep this device for ${name}`}
+                disabled={busy || running}
+                onClick={() => act(() => store.resolve(choice.id, false))}
+              >
+                Keep this device
+              </button>
+              <button
+                type="button"
+                className="btn"
+                aria-label={`Use ${visible(choice.device)} for ${name}`}
+                disabled={busy || running}
+                onClick={() => act(() => store.resolve(choice.id, true))}
+              >
+                Use {visible(choice.device)}
+              </button>
+            </li>
+          );
+        })}
       </List>
       {error && (
         <p role="alert" className="mb-3 text-error">
@@ -524,6 +532,18 @@ export function visible(text: string): string {
   return text
     .replaceAll("\r", "\n")
     .replaceAll(/[\p{Cf}\p{Co}\u2028\u2029]/gu, (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`);
+}
+
+function conflictField(record: string, field: string): string {
+  const words = visible(field)
+    .replaceAll(/[._-]/g, " ")
+    .replaceAll(/([a-z])([A-Z])/g, "$1 $2");
+  const name = words.charAt(0).toUpperCase() + words.slice(1);
+  if (record === "setting:app") return `${name} (app settings)`;
+  const hostPrefix = "setting:host/";
+  if (record.startsWith(hostPrefix))
+    return `${name} (host ${visible(record.slice(hostPrefix.length))})`;
+  return `${name} (${visible(record).replace(":", " ")})`;
 }
 
 function Reviews({

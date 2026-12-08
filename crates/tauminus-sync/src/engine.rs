@@ -600,14 +600,20 @@ impl Remote {
     pub(crate) fn local_history(
         path: &Path,
         key: &SyncKey,
+        local: Option<&SyncData>,
     ) -> Result<tauminus_app::ports::SyncHistory, SyncError> {
         let Some(plain) = read_local(key, path, "state")? else {
             return Ok(Default::default());
         };
         let (state, _) = Inner::decode_header(SCHEMA, Some(&plain))?;
+        let mut pending = !state.published || state.staged;
+        if let Some(local) = local {
+            pending |= Encoded::of(local)?.print(local.preferences) != state.fingerprint;
+        }
         Ok(tauminus_app::ports::SyncHistory {
             device: Some(short(&state.device).to_owned()),
             last_success: state.last_success,
+            pending,
             conflicts: state
                 .choices
                 .iter()
@@ -699,7 +705,7 @@ impl SyncRemote for Remote {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                Remote::local_history(&inner.state_path, &inner.key)
+                Remote::local_history(&inner.state_path, &inner.key, None)
             })
             .await
             .map_err(|e| SyncError::Target(e.to_string()))?
@@ -810,12 +816,16 @@ impl Encoded {
     }
 
     /// Their hash: the same lists hash alike. O(H + S).
-    fn print(&self) -> String {
+    fn print(&self, scope: SyncPreferences) -> String {
         use sha2::Digest as _;
         let mut hash = sha2::Sha256::new();
-        hash.update(&self.hosts);
+        if scope.hosts {
+            hash.update(&self.hosts);
+        }
         hash.update([0]);
-        hash.update(&self.snippets);
+        if scope.snippets {
+            hash.update(&self.snippets);
+        }
         hash.update([0]);
         hash.update(&*self.identities);
         hash.update([0]);
@@ -1286,7 +1296,7 @@ impl Inner {
             && state.idle(now)
             && state.project_sync.enabled == Kind::Projects.available(&local)
             && state.settings_sync.enabled == Kind::Settings.available(&local)
-            && encoded.print() == state.fingerprint
+            && encoded.print(preferences) == state.fingerprint
             && local
                 .settings
                 .as_ref()
@@ -1460,7 +1470,7 @@ impl Inner {
             offered: identity_records(read.theirs),
             reread: BTreeSet::new(),
             forged,
-            fingerprint: Encoded::of(&data)?.print(),
+            fingerprint: Encoded::of(&data)?.print(preferences),
             adopted: BTreeSet::new(),
         };
         self.stage(pending, now)?;
