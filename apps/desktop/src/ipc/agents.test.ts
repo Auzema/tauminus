@@ -16,6 +16,7 @@ const rows = vi.hoisted((): AgentCapabilitiesView[] => [
     id: "custom",
     name: "Custom command",
     launch: { state: "available" },
+    guardedLaunch: { state: "unavailable", reason: "Custom commands cannot be guarded." },
     status: "process",
     statusNote: "a custom command reports nothing but its process",
     structured: { state: "unavailable", reason: "a custom command is not a known agent" },

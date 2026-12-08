@@ -33,9 +33,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 .parse()
                 .context("flood size or duration must be a number")?;
             let marker = marker.first().map(String::as_str);
-            if !marker
-                .is_none_or(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-            {
+            if !marker.is_none_or(valid_marker) {
                 bail!("the flood marker must be alphanumeric");
             }
             if mode == "text" {
@@ -52,6 +50,25 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             )
         }
     }
+}
+
+fn valid_marker(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn write_done(
+    out: &mut impl Write,
+    marker: Option<&str>,
+    elapsed: Option<Duration>,
+) -> io::Result<()> {
+    write!(out, "flood-done")?;
+    if let Some(id) = marker {
+        write!(out, " {id}")?;
+    }
+    if let Some(elapsed) = elapsed {
+        write!(out, " {:.3}", elapsed.as_secs_f64())?;
+    }
+    writeln!(out)
 }
 
 /// One line of `LINE` letters and a newline; line `n` starts at letter `n`,
@@ -77,11 +94,7 @@ fn text(mebibytes: u64, marker: Option<&str>) -> Result<()> {
         written += buffer.len() as u64;
         n += 1;
     }
-    let elapsed = started.elapsed().as_secs_f64();
-    match marker {
-        Some(id) => writeln!(out, "flood-done {id} {elapsed:.3}")?,
-        None => writeln!(out, "flood-done {elapsed:.3}")?,
-    }
+    write_done(&mut out, marker, Some(started.elapsed()))?;
     out.flush()?;
     Ok(())
 }
@@ -94,14 +107,7 @@ fn yes(duration: Duration, marker: Option<&str>) -> Result<()> {
     while started.elapsed() < duration {
         out.write_all(&chunk)?;
     }
-    match marker {
-        Some(id) => writeln!(
-            out,
-            "flood-done {id} {:.3}",
-            started.elapsed().as_secs_f64()
-        )?,
-        None => writeln!(out, "flood-done")?,
-    }
+    write_done(&mut out, marker, marker.map(|_| started.elapsed()))?;
     out.flush()?;
     Ok(())
 }
@@ -144,6 +150,27 @@ fn decode_hex(hex: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markers_are_nonempty_ascii_letters_and_digits() {
+        assert!(valid_marker("round3A"));
+        for id in ["", "round-3", "round 3", "é"] {
+            assert!(!valid_marker(id), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn completion_lines_match_the_benchmark_and_unmarked_commands() {
+        let elapsed = Some(Duration::from_millis(1230));
+        let mut out = Vec::new();
+        write_done(&mut out, Some("round3A"), elapsed).unwrap();
+        write_done(&mut out, None, elapsed).unwrap();
+        write_done(&mut out, None, None).unwrap();
+        assert_eq!(
+            out,
+            b"flood-done round3A 1.230\nflood-done 1.230\nflood-done\n"
+        );
+    }
 
     #[test]
     fn lines_are_fixed_width_and_shift_by_one_letter() {

@@ -107,6 +107,7 @@ pub(crate) struct AgentCapabilitiesView {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) launch: SupportView,
+    pub(crate) guarded_launch: SupportView,
     pub(crate) status: StatusSourceView,
     /// What limits the status source.
     pub(crate) status_note: Option<String>,
@@ -121,6 +122,7 @@ impl From<Capabilities> for AgentCapabilitiesView {
             id: caps.cli.id().to_owned(),
             name: caps.cli.name().to_owned(),
             launch: caps.launch.into(),
+            guarded_launch: tauminus_agents::capability::guarded_launch(caps.cli).into(),
             status: caps.status.into(),
             status_note: caps.status_note.map(str::to_owned),
             structured: caps.structured.into(),

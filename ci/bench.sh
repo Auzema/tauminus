@@ -19,7 +19,7 @@ app=$1
 tools=$(cd "$2" && pwd)
 mkdir -p "$3"
 out=$(cd "$3" && pwd)
-rm -f "$out/report.json" "$out/samples.csv"
+rm -f "$out/report.json" "$out/report.json.log" "$out/samples.csv"
 
 now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 
