@@ -56,3 +56,75 @@ test("previews a project service, reuses the tab and leaves its tunnel running",
   await expect(card.getByText("Running", { exact: true })).toBeVisible();
   await expect(card.getByText("0 tabs", { exact: true })).toBeVisible();
 });
+
+for (const other of [
+  "stopped",
+  "active in another project",
+  "active in the same project",
+] as const) {
+  test(`resolves a shared preview rule when the other host is ${other}`, async ({ page }) => {
+    await page.addInitScript(
+      (otherProject) => {
+        const rule = {
+          id: "shared",
+          kind: "local" as const,
+          bind: "loopback",
+          port: 0,
+          toPort: 3000,
+        };
+        window.tauminusSeed = {
+          groups: [],
+          hosts: [
+            {
+              id: "a",
+              label: "Alpha",
+              address: "alpha.test",
+              forwards: [
+                { ...rule, label: "Alpha service", project: otherProject, toHost: "alpha.test" },
+              ],
+            },
+            {
+              id: "b",
+              label: "Beta",
+              address: "beta.test",
+              forwards: [
+                { ...rule, label: "Beta service", project: "project-1", toHost: "beta.test" },
+              ],
+            },
+          ],
+          projects: [
+            { host: "b", name: "Web", path: "/web" },
+            { host: "a", name: "Archive", path: "/archive" },
+          ],
+        };
+      },
+      other === "active in another project" ? "project-2" : "project-1",
+    );
+    await page.goto("/");
+    await frame(page).ready();
+    await palette(page).run("Port forwarding");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    if (other !== "stopped") {
+      const alpha = tools.getByRole("listitem", { name: "Alpha service" });
+      await alpha.getByRole("button", { name: "Start", exact: true }).click();
+      await expect(alpha.getByText("Running", { exact: true })).toBeVisible();
+    }
+    const beta = tools.getByRole("listitem", { name: "Beta service" });
+    await beta.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(beta.getByText("Running", { exact: true })).toBeVisible();
+    await beta.getByRole("button", { name: "Open preview" }).click();
+    const preview = page.getByRole("region", { name: "Web preview for Web" });
+    const address = preview.getByRole("textbox", { name: "Preview address" });
+    if (other === "active in the same project") {
+      await expect(
+        preview.getByText("this rule id runs on more than one host of the project"),
+      ).toBeVisible();
+      await expect(address).toBeDisabled();
+    } else {
+      await expect(address).toBeEditable();
+      await address.fill("http://beta.test:3000/docs");
+      await address.press("Enter");
+      await expect(address).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/docs$/u);
+    }
+  });
+}

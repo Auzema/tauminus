@@ -10,6 +10,7 @@ import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { isProd } from "@/features/hosts/hosts-store.ts";
 import { ruleKey } from "@/features/forwards/forwards-store.ts";
 import { endpoint } from "@/features/forwards/tunnels.ts";
+import type { FakeRule } from "@/ipc/fake-preview.ts";
 import { inspectorClient, gitClient } from "@/ipc/index.ts";
 
 import { Root } from "@/app/Root.tsx";
@@ -17,6 +18,7 @@ import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
 import { AppShell } from "@/app/shell.ts";
 import {
+  SessionCommandError,
   type ForwardSpec,
   agentsClient,
   filesClient,
@@ -97,21 +99,29 @@ const shell: AppShell = new AppShell({
     save: (host, forwards) => saveRules(host, forwards),
   }),
   preview: await previewClient((ruleId, project) => {
-    const host = shell.hosts
-      .getSnapshot()
-      .view.hosts.find((h) => h.forwards.some((r) => r.id === ruleId && r.project === project));
-    const saved = host?.forwards.find((r) => r.id === ruleId && r.project === project);
-    if (!host || !saved) return undefined;
-    const state = shell.forwards?.getSnapshot().running.get(ruleKey(host.id, ruleId));
-    const rule = state?.running ?? saved;
-    const name = rule.toHost ?? "localhost";
-    return {
-      project,
-      local: rule.kind === "local",
-      running: state?.phase === "active" && state.transportConnected,
-      prod: isProd(host),
-      destination: endpoint(name, rule.toPort ?? 0),
-    };
+    const running = shell.forwards?.getSnapshot().running;
+    let source: FakeRule | undefined;
+    for (const host of shell.hosts.getSnapshot().view.hosts) {
+      const state = running?.get(ruleKey(host.id, ruleId));
+      if (state?.phase !== "active") continue;
+      const saved = host.forwards.find((rule) => rule.id === ruleId && rule.project === project);
+      if (!saved) continue;
+      if (source) {
+        throw new SessionCommandError({
+          code: "not_allowed",
+          message: "this rule id runs on more than one host of the project",
+        });
+      }
+      const rule = state.running ?? saved;
+      source = {
+        project,
+        local: rule.kind === "local",
+        running: state.transportConnected && state.port !== null,
+        prod: isProd(host),
+        destination: endpoint(rule.toHost ?? "localhost", rule.toPort ?? 0),
+      };
+    }
+    return source;
   }),
   files: await filesClient(),
   serial: await serialClient(),
