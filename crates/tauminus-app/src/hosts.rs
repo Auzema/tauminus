@@ -64,6 +64,22 @@ pub struct ImportReport {
 pub struct Revised {
     pub inventory: Arc<Inventory>,
     pub revision: u64,
+    labels: Arc<HashMap<HostId, Label>>,
+}
+
+impl Revised {
+    fn new(inventory: &Inventory, revision: u64) -> Self {
+        Self {
+            inventory: Arc::new(inventory.clone()),
+            revision,
+            labels: Arc::new(
+                inventory
+                    .hosts()
+                    .map(|host| (host.id.clone(), host.label.clone()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 struct HostEdit {
@@ -476,10 +492,7 @@ impl HostBook {
         let (inventory, version) = store.load().await?;
         let marks = PolicyMarks::default();
         marks.set(&inventory);
-        let shown = StdMutex::new(Revised {
-            inventory: Arc::new(inventory.clone()),
-            revision: 0,
-        });
+        let shown = StdMutex::new(Revised::new(&inventory, 0));
         Ok(Self {
             store,
             marks,
@@ -517,10 +530,8 @@ impl HostBook {
             // O(H): a list is copied whole to change, so this costs no more.
             self.marks.set(current);
             self.revision.send_modify(|revision| *revision += 1);
-            *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = Revised {
-                inventory: Arc::new(current.clone()),
-                revision: *self.revision.borrow(),
-            };
+            *self.shown.lock().unwrap_or_else(PoisonError::into_inner) =
+                Revised::new(current, *self.revision.borrow());
             before
         };
         self.publish(&before, current);
@@ -612,6 +623,16 @@ impl HostBook {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// One saved host label from the last published inventory. Expected O(1).
+    pub fn label(&self, id: &HostId) -> Option<Label> {
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .labels
+            .get(id)
+            .cloned()
     }
 
     /// The list as it is now, without a copy, read-only. Holds the list's

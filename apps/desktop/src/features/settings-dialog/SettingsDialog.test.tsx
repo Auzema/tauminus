@@ -110,13 +110,9 @@ describe("SettingsDialog structure", () => {
       .element(screen.getByRole("button", { name: "Appearance" }))
       .toHaveAttribute("aria-current", "page");
     await screen.getByRole("button", { name: "Notifications" }).click();
-    await expect
-      .element(
-        screen.getByText(
-          "Notifications settings arrive with milestone M5 Agents and the Agents list.",
-        ),
-      )
-      .toBeVisible();
+    await expect.element(screen.getByRole("switch", { name: "Needs input" })).toBeChecked();
+    await expect.element(screen.getByRole("switch", { name: "Quiet mode" })).not.toBeChecked();
+    await expect.element(screen.getByRole("switch", { name: "Mute this host" })).toBeDisabled();
     await expect.element(screen.getByText("Language")).not.toBeInTheDocument();
   });
 

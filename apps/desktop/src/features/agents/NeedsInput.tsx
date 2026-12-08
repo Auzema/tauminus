@@ -21,6 +21,29 @@ const noSubscribe = () => () => {};
 
 export function NeedsInputButton({ shell }: { shell: AppShell }) {
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
+  const target = useSyncExternalStore(shell.subscribe, () => shell.getState().notificationTarget);
+  const loaded = useSyncExternalStore(
+    shell.agentSessions?.subscribe ?? noSubscribe,
+    () => shell.agentSessions?.getSnapshot().loaded,
+  );
+  const notice = useOpenRow(shell, () => {
+    const tab = shell.workspace.activeTab;
+    shell.closeStart(false);
+    if (tab) shell.revealTab(tab.id);
+    shell.focusShownPane();
+  });
+  useEffect(() => {
+    if (!target || !loaded || notice.opening !== null || notice.dialog) return;
+    const row = shell.agentSessions
+      ?.backendRows()
+      .find((item) => agentKeyId(item.key) === agentKeyId(target));
+    if (row)
+      void notice.open(
+        { row, session: row.key.runtimeId, place: row.key.hostId ?? "This computer" },
+        () => shell.takeNotificationTarget(target),
+      );
+    else if (shell.takeNotificationTarget(target)) shell.toast("This agent session has ended");
+  }, [loaded, notice, shell, target]);
   const open = useSyncExternalStore(shell.subscribe, () => shell.getState().needsInputOpen);
   const snapshot = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
     shell.agentSessions?.getSnapshot(),
@@ -41,6 +64,7 @@ export function NeedsInputButton({ shell }: { shell: AppShell }) {
         />
         {reportedInputLabel(snapshot)}
       </button>
+      {notice.dialog}
       {open && button && <NeedsInputPopover shell={shell} opener={button} />}
     </>
   );

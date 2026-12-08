@@ -11,6 +11,9 @@
 //! prompt of the app's. A notification shows only while the window is in
 //! the back, at most one per rule every 30 s and five a minute in all.
 
+pub(crate) mod activity;
+pub(crate) mod agents;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -71,7 +74,7 @@ impl Limiter {
 }
 
 /// Shows a notification: title, then body.
-pub(crate) type Show = Box<dyn Fn(String, String) -> Result<(), String> + Send + Sync>;
+pub(crate) type Show = Box<dyn Fn(String, String, bool) -> Result<(), String> + Send + Sync>;
 
 /// How the app raises notifications: the limiter, whether the window has
 /// focus, and the system's way to show one, set once the app is running.
@@ -150,6 +153,7 @@ pub(crate) fn notice_text(text: &str, max: usize, escape: bool) -> String {
 pub(crate) async fn trigger_notify(
     hosts: State<'_, Hosts>,
     triggers: State<'_, Triggers>,
+    settings: State<'_, crate::settings::Settings>,
     notices: State<'_, Notices>,
     host: Option<String>,
     handle: u32,
@@ -158,6 +162,13 @@ pub(crate) async fn trigger_notify(
     // The window in front: the app's notice is enough, and nothing more is
     // looked up.
     if notices.focused.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    let host_id = host.as_deref().and_then(|text| HostId::parse(text).ok());
+    let Ok(book) = settings.book() else {
+        return Ok(false);
+    };
+    if !tauminus_app::notify::permitted(book, "notify.os", host_id.as_ref()) {
         return Ok(false);
     }
     let Some((name, action)) = triggers.book()?.trigger(handle, rule) else {
@@ -201,7 +212,11 @@ pub(crate) async fn trigger_notify(
     let Some(show) = show.as_ref() else {
         return Ok(false);
     };
-    match show(title, body) {
+    let sound = matches!(
+        book.get("notify.sound", None),
+        Ok((tauminus_domain::settings::Value::Bool(true), _))
+    );
+    match show(title, body, sound) {
         Ok(()) => Ok(true),
         Err(error) => {
             tracing::warn!(%error, "could not show a notification");

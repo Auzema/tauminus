@@ -533,7 +533,8 @@ pub(crate) async fn runtime_update_plan(
 /// the backend compares it with the host's own name. The log streams on `on_event`.
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn runtime_install(
+pub(crate) async fn runtime_install<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, InstallState>,
     host_id: Option<String>,
     plan_id: String,
@@ -542,14 +543,27 @@ pub(crate) async fn runtime_install(
 ) -> Result<RunReply, CommandError> {
     let installs = state.ready()?;
     let events = ChannelEvents::new(on_event);
+    let host = host(host_id)?;
     Ok(
         match installs
-            .run(&host(host_id)?, &plan_id, typed_name.as_deref(), &events)
+            .run(&host, &plan_id, typed_name.as_deref(), &events)
             .await
         {
-            Ok(status) => RunReply::Ended {
-                status: Box::new(status_view(status)),
-            },
+            Ok(status) => {
+                if status.phase == PhaseName::Ended
+                    && status.outcome.as_ref().is_some_and(|outcome| {
+                        !matches!(
+                            outcome.outcome,
+                            Outcome::Interrupted(_) | Outcome::Rejected(_)
+                        )
+                    })
+                {
+                    crate::notices::activity::runtime(&app, &host, status.ready);
+                }
+                RunReply::Ended {
+                    status: Box::new(status_view(status)),
+                }
+            }
             Err(refusal) => RunReply::Refused {
                 refusal: refusal_view(refusal),
             },

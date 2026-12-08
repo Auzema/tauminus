@@ -66,6 +66,8 @@ export interface AgentsClient {
   resume(key: AgentKeyView): Promise<AgentKeyView>;
   /** This device showed the session's result. */
   seen(key: AgentKeyView): Promise<void>;
+  noticePane?(key: AgentKeyView | null): Promise<void>;
+  muteNotices?(key: AgentKeyView, muted: boolean | null): Promise<boolean>;
 }
 
 /** One string per key, to keep rows in a map: equal keys, equal strings. */
@@ -158,6 +160,10 @@ export const tauriAgents: AgentsClient = {
     await unwrap(commands.agentCancel(key));
   },
   resume: (key) => unwrap(commands.agentResume(key)),
+  noticePane: async (key) => {
+    await unwrap(commands.agentNoticePane(key));
+  },
+  muteNotices: (key, muted) => unwrap(commands.agentNoticeMute(key, muted)),
   seen: async (key) => {
     await unwrap(commands.agentSeen(key));
   },

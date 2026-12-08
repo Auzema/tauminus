@@ -32,7 +32,28 @@ export interface FakeDefinition {
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 
 /** The settings of the backend's registry. */
+const notice = (id: string, value: boolean, host: boolean, device = false): FakeDefinition => ({
+  id,
+  group: "notifications",
+  kind: { type: "bool" },
+  default: value,
+  apply: "now",
+  host,
+  device,
+});
+
 export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
+  notice("notify.input", true, true),
+  notice("notify.completed", false, true),
+  notice("notify.failed", true, true),
+  notice("notify.interrupted", true, true),
+  notice("notify.transfer", true, false),
+  notice("notify.connection", true, true),
+  notice("notify.install", true, true),
+  notice("notify.sound", false, false),
+  notice("notify.os", true, false, true),
+  notice("notify.quiet", false, false),
+  notice("notify.mute", false, true),
   {
     id: "agents.defaultRuntime",
     group: "agents",

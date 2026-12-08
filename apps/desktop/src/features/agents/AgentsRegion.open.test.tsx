@@ -16,6 +16,7 @@ import { render } from "vitest-browser-react";
 import { AppShell } from "@/app/shell.ts";
 import { Root } from "@/app/Root.tsx";
 import { fakeFiles } from "@/ipc/fake-files.ts";
+import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
 import { type FilesClient } from "@/ipc/files.ts";
 import { hostKey, projectKey } from "@/features/hosts/tree-state.ts";
 import { FakeAgents, fakeAgents } from "@/ipc/fake-agents.ts";
@@ -84,9 +85,11 @@ async function setup(options: SetupOptions = {}) {
     hosts: () => saved.map((host) => host.id),
   });
   const agents = options.agents ?? new FakeAgents();
+  const lifecycle = new FakeLifecycle();
   const inventory = options.inventory ?? new FakeSessionInventory();
   const app = new AppShell({
     sessions: fakeSessions,
+    lifecycle,
     runtime: fakeRuntimeClient,
     projects,
     hosts,
@@ -107,7 +110,7 @@ async function setup(options: SetupOptions = {}) {
   await Promise.all([app.projects.load(), app.tree.load()]);
   const host = app.hosts.getSnapshot().view.hosts[0];
   if (!host) throw new Error("the fake saved a host");
-  return { app, agents, inventory, host, projects };
+  return { app, agents, inventory, host, projects, lifecycle };
 }
 
 async function show(app: AppShell, width = 1400) {
@@ -136,7 +139,7 @@ const startRequest = {
 /** A connected saved host with one listed session, the one the row names. */
 async function hostRow() {
   const links = new DrivenLinks();
-  const { app, agents, host } = await setup({ links });
+  const { app, agents, host, lifecycle } = await setup({ links });
   links.emit(connectedLink());
   const key = await agents.start({ ...startRequest, hostId: host.id });
   const id = key.runtimeId;
@@ -144,7 +147,7 @@ async function hostRow() {
   fakeRuntimeControls.setSessions(host.id, [
     { id, name: "work", witness: 1_700_000_800, windows: [{ index: 0, name: "shell", panes: 1 }] },
   ]);
-  return { links, app, agents, host, key, id, instance };
+  return { links, app, agents, host, key, id, instance, lifecycle };
 }
 
 /** The tmux pane the agent runs in, in the agent's own window. */
@@ -643,6 +646,53 @@ describe("opening an Agents row", () => {
     app.setPaletteOpen(false);
     await row.click();
     await waitFor(() => expect(app.workspace.activeTab?.project).toBe(added.id));
+  });
+
+  it("opens the notified session through the window lifecycle event", async () => {
+    const { app, host, key, lifecycle } = await hostRow();
+    await show(app);
+    expect(app.runtimeTabs.openTab(host.id, key)).toBeUndefined();
+    lifecycle.openAgentNotice(key);
+    await waitFor(() => {
+      const tab = app.runtimeTabs.openTab(host.id, key);
+      expect(tab).toBeDefined();
+      expect(app.workspace.activeTab?.id).toBe(tab?.id);
+    });
+  });
+
+  it("opens the second notified session after the first inventory lookup finishes", async () => {
+    const links = new DrivenLinks();
+    const held = deferredInventory();
+    const scan = vi.spyOn(held.client, "scan");
+    const { app, agents, host, lifecycle } = await setup({ links, inventory: held.client });
+    links.emit(connectedLink());
+    const first = await agents.start({ ...startRequest, hostId: host.id });
+    const second = await agents.start({ ...startRequest, hostId: host.id });
+    fakeRuntimeControls.setSessions(
+      host.id,
+      [first, second].map((key, index) => ({
+        id: key.runtimeId,
+        name: `work-${index}`,
+        witness: 1_700_000_800 + index,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      })),
+    );
+    await show(app);
+    lifecycle.openAgentNotice(first);
+    await waitFor(() => expect(scan).toHaveBeenCalledOnce());
+    lifecycle.openAgentNotice(second);
+    await settle();
+    expect(app.getState().notificationTarget).toEqual(second);
+    expect(app.runtimeTabs.openTab(host.id, second)).toBeUndefined();
+    held.release();
+    await waitFor(() => {
+      expect(app.runtimeTabs.openTab(host.id, first)).toBeDefined();
+      const secondTab = app.runtimeTabs.openTab(host.id, second);
+      expect(secondTab).toBeDefined();
+      expect(app.workspace.activeTab?.id).toBe(secondTab?.id);
+    });
+    expect(app.getState().notificationTarget).toBeUndefined();
+    expect(scan).toHaveBeenCalledOnce();
   });
 
   it("focuses an attached row's pane and leaves the tree's open state unchanged", async () => {

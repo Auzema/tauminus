@@ -87,7 +87,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         runtime_install::host_dependencies_check,
         runtime_install::runtime_update_plan,
         runtime_install::runtime_install_plan,
-        runtime_install::runtime_install,
+        runtime_install::runtime_install::<tauri::Wry>,
         runtime_install::runtime_install_status,
         runtime_install::runtime_install_postpone,
         runtime_install::runtime_install_cancel,
@@ -123,7 +123,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         host_opens::host_open_begin,
         host_opens::host_open_cancel,
         hosts::hosts_list,
-        host_links::link_status,
+        host_links::link_status::<tauri::Wry>,
         host_links::link_status_release,
         host_links::link_reconnect,
         host_links::link_cancel,
@@ -175,6 +175,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         agents::agent_write_input,
         agents::agent_input_changed,
         agents::agent_seen,
+        notices::agents::agent_notice_pane,
+        notices::agents::agent_notice_mute,
         guard::guard_helper_status,
         guard::guard_helper_login,
         guard::guard_helper_install,
@@ -1058,6 +1060,8 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(Arc::new(ssh::PromptBroker::default()));
     app.manage(clipboard::Clipboard::default());
     app.manage(notices::Notices::default());
+    app.manage(notices::activity::Links::default());
+    app.manage(notices::agents::AgentNotices::default());
 
     // Keys the user trusts here go to Tauminus's own file; the user's
     // OpenSSH files are read but never written.
@@ -1340,21 +1344,21 @@ pub fn run() -> anyhow::Result<()> {
             let _ = update::apply_postponed_on_startup(app.handle(), &updates, &update_staging);
             install(app, paths);
             lifecycle::setup_tray(app);
+            notices::agents::listen(app.handle())?;
+            notices::agents::watch(app.handle().clone());
+            notices::activity::transfers(app.handle().clone());
             let notifier = app.handle().clone();
             app.state::<notices::Notices>()
-                .set_show(Box::new(move |title, body| {
-                    use tauri_plugin_notification::NotificationExt as _;
-                    notifier
-                        .notification()
-                        .builder()
-                        .title(title)
-                        .body(body)
+                .set_show(Box::new(move |title, body, sound| {
+                    notices::activity::native(&notifier, &title, &body, sound)
                         .show()
+                        .map(|_| ())
                         .map_err(|e| e.to_string())
                 }));
             if let Some(window) = app.get_webview_window("main") {
-                app.state::<notices::Notices>()
-                    .set_focused(window.is_focused().unwrap_or(true));
+                let focused = window.is_focused().unwrap_or(true);
+                app.state::<notices::Notices>().set_focused(focused);
+                app.state::<notices::agents::AgentNotices>().focus(focused);
                 let handle = app.handle().clone();
                 let this = window.clone();
                 window.on_window_event(move |event| {
@@ -1373,6 +1377,9 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     if let tauri::WindowEvent::Focused(focused) = event {
                         handle.state::<notices::Notices>().set_focused(*focused);
+                        handle
+                            .state::<notices::agents::AgentNotices>()
+                            .focus(*focused);
                         handle
                             .state::<Arc<host_links::SavedLinks>>()
                             .focus(*focused);
