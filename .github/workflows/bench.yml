@@ -104,7 +104,7 @@ jobs:
       - name: Build the benchmark binaries
         id: binaries
         run: >-
-          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load,bench-terminal-trace
           && cargo build --release --locked -p xtask
 
       # A desktop session has a D-Bus session bus; without one, WebKitGTK

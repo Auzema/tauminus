@@ -39,7 +39,10 @@ const commands = vi.hoisted(() => ({
 }));
 const shells = vi.hoisted(() => [] as [string, string | null][]);
 
+const markClock = vi.hoisted(() => vi.fn<() => Promise<void>>());
+
 vi.mock("@tauri-apps/api/core", () => ({
+  invoke: markClock,
   Channel: class {
     onmessage: (message: unknown) => void = () => {};
   },
@@ -59,7 +62,24 @@ vi.mock("./bindings.ts", () => ({
   },
 }));
 
-const { promptChannel, tauriRuntime, tauriSessions } = await import("./sessions.ts");
+const { calibrateBenchmarkEcho, promptChannel, tauriRuntime, tauriSessions } =
+  await import("./sessions.ts");
+
+it("brackets the native echo sample and leaves a failed calibration unknown", async () => {
+  markClock.mockResolvedValueOnce(undefined);
+  const sample = await calibrateBenchmarkEcho(12, 34, 1);
+  expect(markClock).toHaveBeenCalledWith(
+    "session_acknowledge",
+    { id: 12, bytes: 0 },
+    {
+      headers: { "x-tauminus-bench-output": "34/1" },
+    },
+  );
+  expect(sample).toMatchObject({ channel: 34, sequence: 1 });
+  expect(sample!.after).toBeGreaterThanOrEqual(sample!.before);
+  markClock.mockRejectedValueOnce(new Error("quiet session closed"));
+  expect(await calibrateBenchmarkEcho(12, 34, 2)).toBeNull();
+});
 
 const SAVED: Extract<SessionSpec, { kind: "host" }> = {
   kind: "host",
