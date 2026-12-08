@@ -62,7 +62,7 @@ REMOVED = {
 # Historical settings and database migrations still read old documents.
 # Check the API identifiers, leaving those stored wire formats readable.
 IDENTIFIERS = re.compile(
-    r"\b(AiSettingsStore|AiTransport|AiKey|session_probe|ssh_open|"
+    r"\b(AiSettingsStore|AiTransport|AiKey|SnippetHosts|session_probe|ssh_open|"
     r"sftp_edit|edit_done|edits_status|tmux_open|tmux_pane_attach|"
     r"tmux_new_window|tmux_detach)\b"
 )
