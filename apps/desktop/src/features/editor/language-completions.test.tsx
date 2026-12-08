@@ -15,6 +15,7 @@ test.each([
   ["html", "<div tit", [["class", "id", "title"]]],
   ["css", ".sample { co", [["color", "display"]]],
   ["javascript", "function f(localName){ loc", [["function", "const"], ["localName"]]],
+  ["typescript", "class Box impl", [["implements"], ["Box"]]],
 ] satisfies [LanguageId, string, string[][]][])(
   "%s supplies completions at the cursor",
   async (language, doc, expected) => {
