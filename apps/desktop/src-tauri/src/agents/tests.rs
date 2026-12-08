@@ -5923,7 +5923,8 @@ mod runtime {
             store: Ok(Arc::clone(&store)),
             notice: None,
         };
-        let (app, _scratch, _, _) = app_with("agent-mode-read-retry", |builder| builder.manage(db));
+        let (app, _scratch, tmux, _) =
+            app_with("agent-mode-read-retry", |builder| builder.manage(db));
         let read = || call(&app, "agent_host_mode", json!({ "hostId": null }));
         assert_eq!(read().unwrap(), "supervised");
         let key = AgentMode::host_setting_key(&HostRef::Local);
@@ -5931,12 +5932,47 @@ mod runtime {
             store.put_setting(key.clone(), AgentMode::FullAccess.id().into()),
         )
         .unwrap();
+        let original = call(
+            &app,
+            "agent_start",
+            json!({ "request": { "hostId": null, "cli": "claude-code", "args": [] } }),
+        )
+        .unwrap();
+        let original_key = serde_json::from_value::<AgentKeyView>(original.clone())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
+        let old_row = sessions.row(&original_key).unwrap();
+        assert_eq!(old_row.launch_mode, Some(AgentMode::FullAccess));
+        let conversation = old_row.conversation.unwrap();
+
+        #[cfg(unix)]
+        {
+            *tmux.received_arguments.lock().unwrap() = Some(Vec::new());
+        }
         memory.fail_settings_reads(true);
         assert_eq!(read().unwrap_err()["code"], "store_failed");
-        assert_eq!(
-            tauri::async_runtime::block_on(resolved_host_mode(Some(&store), &HostRef::Local)),
-            AgentMode::Supervised
-        );
+        call(&app, "agent_resume", json!({ "key": original })).unwrap();
+        let expected = [
+            "--permission-mode",
+            "default",
+            "--resume",
+            conversation.as_str(),
+        ];
+        {
+            let starts = tmux.starts.lock().unwrap();
+            assert_eq!(starts.len(), 2);
+            assert_eq!(starts[1].0, HostRef::Local);
+            assert_eq!(&starts[1].1.argv[1..], expected);
+        }
+        #[cfg(unix)]
+        {
+            let observed = tmux.received_arguments.lock().unwrap();
+            let observed = observed.as_ref().unwrap();
+            assert_eq!(observed.len(), 1);
+            assert_eq!(observed[0].lines().collect::<Vec<_>>(), expected);
+        }
         memory.fail_settings_reads(false);
         assert_eq!(read().unwrap(), "fullAccess");
         tauri::async_runtime::block_on(store.put_setting(key, "unrecognized".into())).unwrap();
