@@ -108,6 +108,7 @@ use tauminus_domain::agent_launch::{AgentCli, LaunchToken};
 use tauminus_domain::agent_status::{
     AgentState, Evidence, ExitCause, HostTime, ProcessReport, Source, Stamp,
 };
+use tauminus_domain::notify_gate::Notice;
 use tauminus_domain::{
     AgentRef, HostId, HostRef, LaunchPane, PaneId, ProjectId, SessionId, SessionKey, TerminalSize,
 };
@@ -321,11 +322,59 @@ pub struct AgentRow {
     pub order: String,
 }
 
+/// The last published input request and result for a session. Attention belongs
+/// to a row change; a snapshot supplies current state without replaying it.
+#[derive(Debug, PartialEq, Eq)]
+struct AttentionObservation {
+    activity: tauminus_domain::agent_status::Activity,
+    serial: u64,
+    input: Option<tauminus_domain::agent_status::InputKind>,
+    question: Option<(HostTime, String)>,
+}
+
+impl From<&AgentRow> for AttentionObservation {
+    fn from(row: &AgentRow) -> Self {
+        Self {
+            activity: row.state.activity(),
+            serial: row.state.result_serial(),
+            input: row.state.input_kind(),
+            question: row.question.clone(),
+        }
+    }
+}
+
+impl AttentionObservation {
+    fn edge(&self, previous: Option<&Self>, row: &AgentRow) -> Option<Notice> {
+        use tauminus_domain::agent_status::TurnResult;
+        if row.state.is_stale() {
+            return None;
+        }
+        if self.activity.needs_input()
+            && previous.is_none_or(|old| {
+                old.activity != self.activity
+                    || old.input != self.input
+                    || old.question != self.question
+            })
+        {
+            return Some(Notice::NeedsInput);
+        }
+        if self.activity.is_working() || self.serial == previous.map_or(0, |old| old.serial) {
+            return None;
+        }
+        match row.state.result()? {
+            TurnResult::Failed if row.unseen || row.phone_unseen => Some(Notice::Failed),
+            TurnResult::Completed if row.unseen || row.phone_unseen => Some(Notice::Completed),
+            TurnResult::Interrupted => Some(Notice::Interrupted),
+            _ => None,
+        }
+    }
+}
+
 /// A change to the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentChange {
     /// The row is new or changed.
-    Row(Box<AgentRow>),
+    Row(Box<AgentRow>, Option<Notice>),
     /// The runtime confirmed the session is gone.
     Removed(SessionKey),
 }
@@ -725,6 +774,7 @@ struct Book {
     /// made after it takes the baseline of the numbers (see `release_held`).
     restarted: HashSet<HostRef>,
     records: HashMap<SessionKey, Record>,
+    attention: HashMap<SessionKey, AttentionObservation>,
     /// Within one server and second, session numbers bound the local time of a new row.
     tmux_starts: HashMap<(HostRef, tauminus_domain::RuntimeInstance, u64), BTreeMap<u64, u32>>,
     by_agent: HashMap<LaunchToken, SessionKey>,
@@ -1023,17 +1073,19 @@ impl AgentSessions {
             })
             .collect();
         for key in changed {
-            self.publish(&book, &key);
+            self.publish(&mut book, &key);
         }
     }
 
     /// Sends the row of `key` to subscribers, if it has a record. Called
     /// with the book locked, so changes go out in the order they happened.
-    fn publish(&self, book: &Book, key: &SessionKey) {
+    fn publish(&self, book: &mut Book, key: &SessionKey) {
         if let Some(record) = book.records.get(key) {
-            let _ = self
-                .changes
-                .send(AgentChange::Row(Box::new(book.row(key, record))));
+            let row = book.row(key, record);
+            let current = AttentionObservation::from(&row);
+            let edge = current.edge(book.attention.get(key), &row);
+            book.attention.insert(key.clone(), current);
+            let _ = self.changes.send(AgentChange::Row(Box::new(row), edge));
         }
     }
 
@@ -1042,7 +1094,7 @@ impl AgentSessions {
         let mut book = self.book();
         let record = book.records.get_mut(key).ok_or(AgentError::NotFound)?;
         change(record);
-        self.publish(&book, key);
+        self.publish(&mut book, key);
         Ok(())
     }
 
@@ -1355,7 +1407,7 @@ impl AgentSessions {
             existing.project = existing.project.take().or(record.project);
             existing.folder = existing.folder.take().or(record.folder);
             existing.conversation = existing.conversation.take().or(record.conversation);
-            self.publish(&book, &key);
+            self.publish(&mut book, &key);
             return Ok(key);
         }
         let mut launch_known = record
@@ -1404,7 +1456,7 @@ impl AgentSessions {
                 existing.conversation = existing.conversation.take().or(record.conversation);
             }
             Self::release_held(&mut book, &key);
-            self.publish(&book, &key);
+            self.publish(&mut book, &key);
             return Ok(key);
         }
         if book.records.contains_key(&key) || launch_known {
@@ -1454,7 +1506,7 @@ impl AgentSessions {
         // The lines a hook wrote before this record was made, in order, in
         // the same step as the insert.
         Self::release_held(&mut book, &key);
-        self.publish(&book, &key);
+        self.publish(&mut book, &key);
         Ok(key)
     }
 
@@ -1484,6 +1536,7 @@ impl AgentSessions {
             book.by_stream.remove(&id);
             book.attached -= 1;
         }
+        book.attention.remove(key);
         let _ = self.changes.send(AgentChange::Removed(key.clone()));
         Ok(())
     }
@@ -1515,7 +1568,7 @@ impl AgentSessions {
             .cloned()
             .collect();
         for key in &keys {
-            self.publish(&book, key);
+            self.publish(&mut book, key);
         }
     }
 
@@ -1614,7 +1667,7 @@ impl AgentSessions {
                     changed = record.accept_evidence(state);
                 }
                 if changed {
-                    self.publish(&book, &key);
+                    self.publish(&mut book, &key);
                 }
             }
             JournalItem::Gap { agent, .. } => {
@@ -1634,7 +1687,7 @@ impl AgentSessions {
                     record.state = state;
                 }
                 if changed {
-                    self.publish(&book, &key);
+                    self.publish(&mut book, &key);
                 }
             }
             // Every session of the host may have missed events, and the journal
@@ -1662,7 +1715,7 @@ impl AgentSessions {
                     record.state = state;
                 }
                 for key in &keys {
-                    self.publish(&book, key);
+                    self.publish(&mut book, key);
                 }
             }
             JournalItem::CaughtUp { .. } => {}
@@ -1723,7 +1776,7 @@ impl AgentSessions {
             state = state.mark_stale();
         }
         if record.accept_evidence(state) {
-            self.publish(&book, &key);
+            self.publish(&mut book, &key);
         }
     }
 
@@ -1888,7 +1941,7 @@ impl AgentSessions {
             changed = record.accept_evidence(state);
         }
         if changed {
-            self.publish(&book, key);
+            self.publish(&mut book, key);
         }
         Ok(Applied::Taken)
     }
@@ -2139,7 +2192,7 @@ impl AgentSessions {
             }
             record.accept_evidence(state);
         }
-        self.publish(&book, &key);
+        self.publish(&mut book, &key);
         Ok(())
     }
 
@@ -2172,7 +2225,7 @@ impl AgentSessions {
         let changed = state.shows_differently(&record.state);
         record.state = state;
         if changed {
-            self.publish(&book, key);
+            self.publish(&mut book, key);
         }
     }
 
@@ -2324,7 +2377,7 @@ impl AgentSessions {
             book.attached += 1;
         }
         book.by_stream.insert(id, key.clone());
-        self.publish(&book, &key);
+        self.publish(&mut book, &key);
         drop(book);
         // The record shows one stream, so the one it showed before is ended:
         // left open it would keep a real stream the cap does not count, and
@@ -2347,7 +2400,7 @@ impl AgentSessions {
         let session = book.records.get(key).ok_or(AgentError::NotFound)?.attached;
         if let Some(session) = session {
             book.detach_current(session);
-            self.publish(&book, key);
+            self.publish(&mut book, key);
         }
         Ok(())
     }
@@ -3229,7 +3282,7 @@ impl AgentSessions {
                 let _ = self.remove(&key);
                 return;
             }
-            self.publish(&book, &key);
+            self.publish(&mut book, &key);
         }
     }
 

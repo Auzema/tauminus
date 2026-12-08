@@ -1501,14 +1501,43 @@ impl From<&AgentRow> for AgentRowView {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AgentAttentionView {
+    NeedsInput,
+    Failed,
+    Interrupted,
+    Completed,
+}
+
+impl From<tauminus_domain::notify_gate::Notice> for AgentAttentionView {
+    fn from(value: tauminus_domain::notify_gate::Notice) -> Self {
+        use tauminus_domain::notify_gate::Notice;
+        match value {
+            Notice::NeedsInput => Self::NeedsInput,
+            Notice::Failed => Self::Failed,
+            Notice::Interrupted => Self::Interrupted,
+            Notice::Completed => Self::Completed,
+        }
+    }
+}
+
 /// What the list stream sends: every row first, and again after the view
 /// fell behind; then one change per update.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum AgentListEventView {
-    Rows { rows: Vec<AgentRowView> },
-    Row { row: AgentRowView },
-    Removed { key: AgentKeyView },
+    Rows {
+        rows: Vec<AgentRowView>,
+    },
+    Row {
+        row: AgentRowView,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attention: Option<AgentAttentionView>,
+    },
+    Removed {
+        key: AgentKeyView,
+    },
 }
 
 impl From<ListEvent> for AgentListEventView {
@@ -1517,7 +1546,8 @@ impl From<ListEvent> for AgentListEventView {
             ListEvent::Rows(rows) => Self::Rows {
                 rows: rows.iter().map(Into::into).collect(),
             },
-            ListEvent::Change(AgentChange::Row(row)) => Self::Row {
+            ListEvent::Change(AgentChange::Row(row, attention)) => Self::Row {
+                attention: attention.map(Into::into),
                 row: row.as_ref().into(),
             },
             ListEvent::Change(AgentChange::Removed(key)) => Self::Removed { key: (&key).into() },

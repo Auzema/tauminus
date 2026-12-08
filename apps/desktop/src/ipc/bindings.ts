@@ -1094,6 +1094,8 @@ export type AddedProjectView = {
 	git: GitView | null,
 };
 
+export type AgentAttentionView = "needsInput" | "failed" | "interrupted" | "completed";
+
 /**  One agent CLI's row of the matrix. */
 export type AgentCapabilitiesView = {
 	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
@@ -1154,13 +1156,13 @@ export type AgentListEventView = AgentListEventView_Serialize | AgentListEventVi
  *  What the list stream sends: every row first, and again after the view
  *  fell behind; then one change per update.
  */
-export type AgentListEventView_Deserialize = ({ kind: "rows"; rows: AgentRowView_Deserialize[] }) & { key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Deserialize }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { row?: never; rows?: never };
+export type AgentListEventView_Deserialize = ({ kind: "rows"; rows: AgentRowView_Deserialize[] }) & { attention?: never; key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Deserialize; attention?: AgentAttentionView | null }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { attention?: never; row?: never; rows?: never };
 
 /**
  *  What the list stream sends: every row first, and again after the view
  *  fell behind; then one change per update.
  */
-export type AgentListEventView_Serialize = ({ kind: "rows"; rows: AgentRowView_Serialize[] }) & { key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Serialize }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { row?: never; rows?: never };
+export type AgentListEventView_Serialize = ({ kind: "rows"; rows: AgentRowView_Serialize[] }) & { attention?: never; key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Serialize; attention?: AgentAttentionView | null }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { attention?: never; row?: never; rows?: never };
 
 /**  One agent session of the Agents list. */
 export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;

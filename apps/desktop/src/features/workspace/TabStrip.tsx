@@ -38,7 +38,7 @@ import { Menu, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { TAB_ACTIVITY_LABEL, useTabActivity } from "./tab-activity.ts";
-import { type Activity } from "@/features/terminal/activity.ts";
+import { type PaneAttention } from "@/features/terminal/activity.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
 import { Launcher } from "./Launcher.tsx";
@@ -54,7 +54,7 @@ import type { Tab } from "./workspace.ts";
 
 /** Each mark has its own shape and name, so none is told apart by color alone (D29). */
 const MARKS: Record<
-  Exclude<Activity, "idle">,
+  Exclude<PaneAttention, "idle">,
   { label: string; icon: (id: string) => React.ReactNode }
 > = {
   unread: {

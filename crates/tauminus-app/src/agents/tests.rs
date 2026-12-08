@@ -2296,13 +2296,107 @@ async fn cancel_publishes_the_first_new_confirmation_even_if_the_status_repeats(
     world.agents.journal(&web, hook(1, 2, HookReport::Working));
     assert_eq!(row(&world.agents, &key).cancel_report, 0);
     world.agents.journal(&web, hook(1, 3, HookReport::Working));
-    let Some(ListEvent::Change(AgentChange::Row(confirmed))) = list.next().await else {
+    let Some(ListEvent::Change(AgentChange::Row(confirmed, _))) = list.next().await else {
         panic!("expected a fresh report after Cancel");
     };
     assert_eq!(confirmed.cancel_report, 1);
     assert_eq!(confirmed.state.activity(), Activity::Working);
     world.agents.journal(&web, hook(1, 4, HookReport::Working));
     assert_eq!(row(&world.agents, &key).cancel_report, 1);
+}
+
+#[tokio::test]
+async fn attention_edges_travel_with_the_published_row_and_never_replay_on_subscribe() {
+    use tauminus_domain::agent_status::Outcome;
+
+    let world = world();
+    let web = host("web");
+    let key = idle_agent(&world, &web, 1).await;
+    let mut stream = world.agents.subscribe();
+    assert!(matches!(stream.next().await, Some(ListEvent::Rows(_))));
+
+    async fn next_edge(stream: &mut AgentList) -> Option<Notice> {
+        let Some(ListEvent::Change(AgentChange::Row(_, edge))) = stream.next().await else {
+            panic!("expected a live row");
+        };
+        edge
+    }
+
+    world.agents.journal(&web, hook(1, 2, HookReport::Working));
+    assert_eq!(next_edge(&mut stream).await, None);
+    world
+        .agents
+        .journal(&web, hook(1, 3, HookReport::TurnEnded(Outcome::Failed)));
+    assert_eq!(next_edge(&mut stream).await, Some(Notice::Failed));
+    let mut late = world.agents.subscribe();
+    let Some(ListEvent::Rows(rows)) = late.next().await else {
+        panic!("expected baseline")
+    };
+    assert!(rows[0].unseen);
+
+    let mut failed = rows[0].clone();
+    let observation = AttentionObservation::from(&failed);
+    for (desktop, phone, expected) in [
+        (false, false, None),
+        (true, false, Some(Notice::Failed)),
+        (false, true, Some(Notice::Failed)),
+    ] {
+        failed.unseen = desktop;
+        failed.phone_unseen = phone;
+        assert_eq!(observation.edge(None, &failed), expected);
+    }
+
+    // A seen update and a working row can still carry the last failed result.
+    world.agents.seen(&key).unwrap();
+    assert_eq!(next_edge(&mut stream).await, None);
+    world.agents.journal(&web, hook(1, 4, HookReport::Working));
+    assert_eq!(next_edge(&mut stream).await, None);
+    world
+        .agents
+        .process(
+            &key,
+            Stamp {
+                seq: 1,
+                at: HostTime(5),
+            },
+            ProcessReport::Exited(ExitCause::Signal { signal: 15 }),
+        )
+        .unwrap();
+    assert_eq!(next_edge(&mut stream).await, Some(Notice::Interrupted));
+}
+
+#[tokio::test]
+async fn a_question_changed_at_the_same_host_time_has_a_new_attention_edge() {
+    use tauminus_domain::osc_status::StatusState;
+
+    let world = world();
+    let key = world.agents.start(request(&host("web"))).await.unwrap();
+    attach(&world.agents, &key, 1);
+    let mut list = world.agents.subscribe();
+    assert!(matches!(list.next().await, Some(ListEvent::Rows(_))));
+    for (seq, text) in [(1, "First?"), (2, "Second?")] {
+        world
+            .agents
+            .pane(
+                SessionId::new(1),
+                &PaneSignal::Question {
+                    evidence: Evidence::Osc7501(
+                        Stamp {
+                            seq,
+                            at: HostTime(100),
+                        },
+                        StatusState::Blocked(None),
+                    ),
+                    text: text.into(),
+                },
+            )
+            .unwrap();
+        let Some(ListEvent::Change(AgentChange::Row(row, edge))) = list.next().await else {
+            panic!("expected question change");
+        };
+        assert_eq!(row.question, Some((HostTime(100), text.to_owned())));
+        assert_eq!(edge, Some(Notice::NeedsInput));
+    }
 }
 
 /// A hook line that shows nothing new publishes nothing: a program that holds
@@ -2319,7 +2413,7 @@ async fn evidence_that_changes_nothing_the_list_shows_is_not_published() {
         panic!("rows first");
     };
     world.agents.journal(&web, hook(1, 2, HookReport::Working));
-    let Some(ListEvent::Change(AgentChange::Row(row))) = list.next().await else {
+    let Some(ListEvent::Change(AgentChange::Row(row, _))) = list.next().await else {
         panic!("a change");
     };
     assert_eq!(row.state.activity(), Activity::Working);
@@ -2351,13 +2445,13 @@ async fn evidence_that_changes_nothing_the_list_shows_is_not_published() {
         },
     );
     // The first gap marks the row stale, which is a change; the second is not.
-    let Some(ListEvent::Change(AgentChange::Row(stale))) = list.next().await else {
+    let Some(ListEvent::Change(AgentChange::Row(stale, _))) = list.next().await else {
         panic!("the gap");
     };
     assert!(stale.state.is_stale());
     // A change that follows is the next event: nothing was queued before it.
     world.agents.journal(&web, hook(1, 41, HookReport::Idle));
-    let Some(ListEvent::Change(AgentChange::Row(idle))) = list.next().await else {
+    let Some(ListEvent::Change(AgentChange::Row(idle, _))) = list.next().await else {
         panic!("idle");
     };
     assert_eq!(idle.key, first);
@@ -2377,7 +2471,7 @@ async fn the_list_streams_every_row_then_one_change_per_update() {
     assert_eq!(rows.len(), 1);
 
     world.agents.journal(&web, hook(1, 2, HookReport::Working));
-    let Some(ListEvent::Change(AgentChange::Row(row))) = list.next().await else {
+    let Some(ListEvent::Change(AgentChange::Row(row, _))) = list.next().await else {
         panic!("a change");
     };
     assert_eq!(row.key, first);

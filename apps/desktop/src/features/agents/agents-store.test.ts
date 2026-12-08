@@ -71,6 +71,55 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
   };
 }
 
+it("treats snapshots as baselines and emits only the attention attached to a row change", () => {
+  const client = new EmittingAgents();
+  const store = new AgentsStore(client);
+  const marks: string[] = [];
+  store.onAttention((row, edge) => marks.push(row.key.runtimeId + ":" + edge));
+  store.start();
+  const failed = {
+    ...session("$1", 1),
+    activity: "idle",
+    result: "failed",
+    resultSerial: "8",
+    unseen: true,
+  } as const;
+  client.emit({ kind: "rows", rows: [failed] });
+  client.emit({ kind: "row", row: { ...failed, unseen: false } });
+  expect(marks).toEqual([]);
+  client.emit({ kind: "row", row: { ...failed, resultSerial: "9" }, attention: "failed" });
+  client.emit({ kind: "rows", rows: [failed] });
+  expect(marks).toEqual(["$1:failed"]);
+  store.dispose();
+});
+
+it.each(["failed", "completed"] as const)(
+  "routes a %s edge to the layout that has not seen it",
+  (result) => {
+    const client = new EmittingAgents();
+    const store = new AgentsStore(client);
+    const marked: string[] = [];
+    store.onAttention((_row, edge) => marked.push(store.device + ":" + edge));
+    store.start();
+    const row = { ...session("$1", 1), activity: "idle", result } as const;
+    for (const device of ["desktop", "phone"] as const) {
+      store.setDevice(device);
+      client.emit({
+        kind: "row",
+        attention: result,
+        row: { ...row, resultSerial: "1", unseen: true, phoneUnseen: false },
+      });
+      client.emit({
+        kind: "row",
+        attention: result,
+        row: { ...row, resultSerial: "2", unseen: false, phoneUnseen: true },
+      });
+    }
+    expect(marked).toEqual(["desktop:" + result, "phone:" + result]);
+    store.dispose();
+  },
+);
+
 describe("AgentsStore", () => {
   it("marks only the result shown in the selected device class", async () => {
     const client = new FakeAgents();

@@ -2,18 +2,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { AgentKeyView } from "@/ipc/index.ts";
-import { ACTIVITY_RANK } from "@/features/terminal/activity.ts";
+import { ACTIVITY_RANK, type PaneAttention } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { isLive } from "@/features/workspace/close-tab.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { rememberPaneConversation } from "@/app/agent-conversation.ts";
-import { agentKeyId, type AgentRowView } from "@/ipc/agents.ts";
+import { agentKeyId, type AgentAttentionView, type AgentRowView } from "@/ipc/agents.ts";
 import type { WindowState } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
-import { waitingForInput } from "./agents-list.ts";
 import { controlPaneAgent, paneAgent } from "./pane-agent.ts";
+
+const PANE_MARK = {
+  needsInput: "waiting",
+  failed: "error",
+  interrupted: "error",
+  completed: "unread",
+} satisfies Record<AgentAttentionView, Exclude<PaneAttention, "idle">>;
 
 /** Follows live agent sessions and marks the results shown in this window. */
 export class AgentActivityController {
@@ -81,7 +87,7 @@ export class AgentActivityController {
   }
 
   /** Route each report to its live pane, or to its session tab while another tmux window is shown. */
-  #markAgentActivity(row: AgentRowView, activity: "waiting" | "error"): void {
+  #markAgentActivity(row: AgentRowView, activity: Exclude<PaneAttention, "idle">): void {
     const plain = this.plainAgentPane(row.key);
     if (plain) {
       this.#app.workspace.terminal(plain.pane)?.markAgentActivity(activity);
@@ -270,26 +276,10 @@ export class AgentActivityController {
       check();
     };
     const unsubStart = this.#app.start.subscribe(check);
-    let previous = new Map(agents.backendRows().map((row) => [agentKeyId(row.key), row]));
-    const unsubStore = agents.subscribe(() => {
-      const current = new Map(agents.backendRows().map((row) => [agentKeyId(row.key), row]));
-      const before = previous;
-      previous = current;
-      for (const [id, row] of current) {
-        if (row.stale) continue;
-        const last = before.get(id);
-        const asked =
-          waitingForInput(row) &&
-          (!last ||
-            !waitingForInput(last) ||
-            last.inputKind !== row.inputKind ||
-            last.askedMs !== row.askedMs ||
-            last.question !== row.question);
-        const failed = row.result === "failed" && row.resultSerial !== last?.resultSerial;
-        if (asked || failed) this.#markAgentActivity(row, asked ? "waiting" : "error");
-      }
-      check();
+    const unsubAttention = agents.onAttention((row, edge) => {
+      this.#markAgentActivity(row, PANE_MARK[edge]);
     });
+    const unsubStore = agents.subscribe(check);
     const unsubWorkspace = this.#app.workspace.subscribe(check);
     const unsubShell = this.#app.subscribe(check);
     const unsubTabs = this.#app.runtimeTabs.subscribe(check);
@@ -299,6 +289,7 @@ export class AgentActivityController {
     }
     this.#stopSeenWatch = () => {
       unsubStart();
+      unsubAttention();
       unsubStore();
       unsubWorkspace();
       unsubShell();

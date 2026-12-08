@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type Activity, ACTIVITY_RANK } from "./activity.ts";
+import { type PaneAttention, ACTIVITY_RANK } from "./activity.ts";
 import type { ConversationSpec } from "@/ipc/workspaces.ts";
 import { MAX_PATH_BYTES } from "@/ipc/projects.ts";
 import { FitAddon } from "@xterm/addon-fit";
@@ -383,7 +383,7 @@ export class TerminalController {
   #onInput: ((data: string) => void) | undefined;
   /** Whether the pane is on screen; what happens then is seen. */
   #watched = true;
-  #activity: Activity = "idle";
+  #activity: PaneAttention = "idle";
   #recording: RecordingView | undefined;
   #serialize: SerializeAddon | undefined;
   /** Counts opens; an open's callbacks act only while it is the latest. */
@@ -1010,7 +1010,7 @@ export class TerminalController {
   }
 
   /** What happened here while it was off screen. For `useSyncExternalStore`. */
-  getActivity = (): Activity => this.#activity;
+  getActivity = (): PaneAttention => this.#activity;
 
   /** On screen or not: coming on screen marks everything seen. */
   setWatched(watched: boolean): void {
@@ -1022,12 +1022,12 @@ export class TerminalController {
   }
 
   /** A status report from the agent can arrive independently of terminal output. */
-  markAgentActivity(activity: "waiting" | "error"): void {
+  markAgentActivity(activity: Exclude<PaneAttention, "idle">): void {
     this.#mark(activity);
   }
 
   /** Raises the activity while off screen; O(1) per call, notifies on change only. */
-  #mark(activity: Activity): void {
+  #mark(activity: PaneAttention): void {
     if (this.#watched || ACTIVITY_RANK[activity] <= ACTIVITY_RANK[this.#activity]) return;
     this.#activity = activity;
     this.#notify();

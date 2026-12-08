@@ -42,7 +42,7 @@ import type {
 } from "@/ipc/index.ts";
 import type { Keymap } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
-import type { Activity } from "@/features/terminal/activity.ts";
+import type { PaneAttention } from "@/features/terminal/activity.ts";
 import type { ZmodemClient } from "@/ipc/zmodem.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import type { CloseImpact } from "@/features/workspace/close-tab.ts";
@@ -103,7 +103,7 @@ export interface WindowState {
   workspaceAction?: WorkspaceAction | undefined;
   restorePath?: { project: ProjectView; pane: PaneId } | undefined;
   /** Offscreen session tabs whose agent window currently has no pane controller. */
-  unshownWindowActivity: ReadonlyMap<string, Activity>;
+  unshownWindowActivity: ReadonlyMap<string, PaneAttention>;
   needsInputOpen: boolean;
   notificationTarget?: AgentKeyView;
   paletteOpen: boolean;

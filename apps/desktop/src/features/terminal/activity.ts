@@ -6,13 +6,18 @@
  * output arrived, the shell asked for input (a new prompt or a bell), or
  * a command or the session failed.
  */
-export type Activity = "idle" | "unread" | "waiting" | "error";
+export type PaneAttention = "idle" | "unread" | "waiting" | "error";
 
-export const ACTIVITY_RANK: Record<Activity, number> = { idle: 0, unread: 1, waiting: 2, error: 3 };
+export const ACTIVITY_RANK: Record<PaneAttention, number> = {
+  idle: 0,
+  unread: 1,
+  waiting: 2,
+  error: 3,
+};
 
 /** The most urgent of `activities`. */
-export function mostUrgent(activities: Iterable<Activity>): Activity {
-  let most: Activity = "idle";
+export function mostUrgent(activities: Iterable<PaneAttention>): PaneAttention {
+  let most: PaneAttention = "idle";
   for (const activity of activities) {
     if (ACTIVITY_RANK[activity] > ACTIVITY_RANK[most]) most = activity;
   }

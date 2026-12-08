@@ -512,7 +512,7 @@ impl LaunchGuard {
                     self.reconcile(&keep);
                 }
                 ListEvent::Change(AgentChange::Removed(key)) => self.session_ended(&key),
-                ListEvent::Change(AgentChange::Row(row)) => self.shown(&row.key),
+                ListEvent::Change(AgentChange::Row(row, _)) => self.shown(&row.key),
             }
         }
     }

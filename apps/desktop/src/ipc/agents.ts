@@ -4,6 +4,7 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
+  type AgentAttentionView,
   type AgentCapabilitiesView,
   type AgentInputConfirmationView,
   type AgentInputGateView,
@@ -20,6 +21,7 @@ import {
 import { SessionCommandError } from "./sessions.ts";
 
 export type {
+  AgentAttentionView,
   AgentCapabilitiesView,
   AgentInputConfirmationView,
   AgentInputGateView,
