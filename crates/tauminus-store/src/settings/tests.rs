@@ -78,7 +78,11 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
     let scope = Scope::Host(host("fixture-host"));
     let mut expected = json!({"version": 1, "app": {}, "hosts": {"fixture-host": {}}});
     for def in book.registry().definitions() {
-        assert!(reviewed.contains(def.id), "review plaintext setting {}", def.id);
+        assert!(
+            reviewed.contains(def.id),
+            "review plaintext setting {}",
+            def.id
+        );
         let value = if def.id == "connections.identity" {
             DefaultValue::Text("fixture-vault-identity")
         } else {
@@ -89,7 +93,9 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
             DefaultValue::Int(v) => json!(v),
             DefaultValue::Text(v) => json!(v),
         };
-        book.write(&Scope::App, def.id, value.value()).await.unwrap();
+        book.write(&Scope::App, def.id, value.value())
+            .await
+            .unwrap();
         if !def.device {
             expected["app"][def.id] = scalar.clone();
         }

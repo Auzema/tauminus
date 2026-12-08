@@ -117,8 +117,8 @@ fn plaintext_state_schema_has_only_reviewed_fields() {
 
     let dir = Dir::new("plaintext-schema");
     drop(SqliteStateStore::open(&dir.0).unwrap());
-    let db = Connection::open_with_flags(dir.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let db =
+        Connection::open_with_flags(dir.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut query = db
         .prepare(
             "SELECT s.name, c.name FROM main.sqlite_schema AS s
@@ -135,7 +135,10 @@ fn plaintext_state_schema_has_only_reviewed_fields() {
     // Independent of the migrations. The install step token identifies a process on a host.
     let reviewed = [
         ("workspaces", "id name position active_tab"),
-        ("tabs", "id workspace_id position host_id project_id folder title session_id kind"),
+        (
+            "tabs",
+            "id workspace_id position host_id project_id folder title session_id kind",
+        ),
         ("pane_trees", "tab_id tree"),
         ("device_layouts", "class layout"),
         ("device_settings", "id value"),
@@ -145,16 +148,24 @@ fn plaintext_state_schema_has_only_reviewed_fields() {
         ("inventory_cache", "host_id payload fetched_ms"),
         ("recents", "kind item used_ms"),
         ("project_selections", "workspace_id project_id tab_id"),
-        ("install_runs", "id host_id runtime account argv argv_digest binding root started_ms
+        (
+            "install_runs",
+            "id host_id runtime account argv argv_digest binding root started_ms
             ended_ms phase outcome why inherits_since_ms seq endpoint programs step_token
-            step_sent_ms dispatched_ms recovery"),
+            step_sent_ms dispatched_ms recovery",
+        ),
     ]
     .into_iter()
     .flat_map(|(table, columns)| {
-        columns.split_whitespace().map(move |column| (table.to_owned(), column.to_owned()))
+        columns
+            .split_whitespace()
+            .map(move |column| (table.to_owned(), column.to_owned()))
     })
     .collect();
-    assert_eq!(fields, reviewed, "review new plaintext state fields for credentials");
+    assert_eq!(
+        fields, reviewed,
+        "review new plaintext state fields for credentials"
+    );
 }
 
 fn open_err(dir: &Dir) -> StateError {
