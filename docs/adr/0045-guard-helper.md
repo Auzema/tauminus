@@ -924,8 +924,8 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   returned `low` with origin `user`. Adding
   `-c 'model_reasoning_effort="high"'` to the second launch returned `high`
   with origin `sessionFlags`. Its layers still showed `low` from the user
-  file, which stayed byte-for-byte unchanged. Neither read reported a
-  concrete approval policy or an origin for it.
+  file, which stayed byte-for-byte unchanged. Neither fixture set an
+  approval policy. Both reads returned no value or origin for that setting.
 
   This query describes configuration for the app server and the supplied
   working directory. It takes no thread ID. The check started no thread or
