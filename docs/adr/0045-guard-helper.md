@@ -916,6 +916,23 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   Choosing a replacement policy for supervised launches and testing its precedence
   over the settings file (27-R7) remain open in #168.
   [Upstream policy removal](https://github.com/openai/codex/pull/39630)
+
+  On the official Linux x86-64 musl Codex 0.174.0 release, two offline
+  `app-server` processes answered `config/read` over stdio. Both used the
+  same empty project directory, temporary home and `includeLayers: true`.
+  With `model_reasoning_effort = "low"` in the user config, the first read
+  returned `low` with origin `user`. Adding
+  `-c 'model_reasoning_effort="high"'` to the second launch returned `high`
+  with origin `sessionFlags`. Its layers still showed `low` from the user
+  file, which stayed byte-for-byte unchanged. Neither read reported a
+  concrete approval policy or an origin for it.
+
+  This query describes configuration for the app server and the supplied
+  working directory. It takes no thread ID. The check started no thread or
+  model turn. Proving 27-R7 still requires observing the selected approval
+  policy in the ordinary interactive session that Tauminus launches.
+  [Read parameters](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadParams.ts) ·
+  [Response and origins](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse.ts)
 - [ADR 0043](0043-host-installs.md#versions-and-sessions-that-are-running)
   says Tauminus does not push a package from this computer over SFTP. The
   helper is the one exception. It is Tauminus's own binary, built and signed
