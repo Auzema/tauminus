@@ -104,7 +104,7 @@ export function GitDiffTab({
   const hunks = useRef<GitDiffHunkView[]>([]);
   const [error, setError] = useState("");
   const [metadata, setMetadata] = useState<string[]>([]);
-  const [wide, setWide] = useState(false);
+  const [wide, setWide] = useState<boolean | undefined>(false);
   const [notes, setNotes] = useState<DiffNoteView[]>([]);
   const [notesError, setNotesError] = useState("");
   const [draft, setDraft] = useState<NoteDraft | null>(null);
@@ -186,11 +186,16 @@ export function GitDiffTab({
     };
   }, [diffNotes, project]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = root.current;
     if (!el) return undefined;
+    const splitAt = 760;
+    const style = getComputedStyle(el);
+    const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    // clientWidth is rounded. Leave a pane at the breakpoint to the observer's fractional width.
+    setWide(width > 0 && Math.abs(width - splitAt) > 1 ? width >= splitAt : undefined);
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWide(entry.contentRect.width >= 760);
+      if (entry) setWide(entry.contentRect.width >= splitAt);
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -270,7 +275,7 @@ export function GitDiffTab({
 
   useEffect(() => {
     const el = body.current;
-    if (!el || content?.kind !== "patch") return undefined;
+    if (!el || content?.kind !== "patch" || wide === undefined) return undefined;
     const cancel = new AbortController();
     const mountOptions =
       diffNotes || canSendSelection
@@ -616,7 +621,7 @@ export function GitDiffTab({
       {!error && metadata.length > 0 && <pre aria-label="File changes">{metadata.join("\n")}</pre>}
       {error ? (
         <p role="alert">{error}</p>
-      ) : !content ? (
+      ) : !content || (content.kind === "patch" && wide === undefined) ? (
         <p>Loading diff...</p>
       ) : content.kind === "patch" ? (
         <div

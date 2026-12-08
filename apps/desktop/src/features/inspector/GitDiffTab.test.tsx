@@ -61,6 +61,75 @@ it("reads again on reopening the active diff and ignores an older response", asy
   workspace.dispose();
 });
 
+it.each([
+  { width: 800, layout: "Side by side diff", needsObserver: false },
+  { width: 620, layout: "Unified diff", needsObserver: false },
+  { width: 759.75, layout: "Unified diff", needsObserver: true },
+  { width: 760.25, layout: "Side by side diff", needsObserver: true },
+])(
+  "mounts the correct layout at $width px on a fast read",
+  async ({ width, layout, needsObserver }) => {
+    const git = new FakeGitClient();
+    vi.spyOn(git, "diff").mockResolvedValue({
+      path: "sample.txt",
+      origPath: null,
+      content: {
+        kind: "patch",
+        stats: { additions: 1, deletions: 1, binary: false },
+        hunks: [
+          {
+            header: "@@ -1 +1 @@",
+            oldStart: 1,
+            oldCount: 1,
+            newStart: 1,
+            newCount: 1,
+            lines: [
+              { kind: "deletion", oldLine: 1, newLine: null, text: "before", noNewline: false },
+              { kind: "addition", oldLine: null, newLine: 1, text: "after", noNewline: false },
+            ],
+          },
+        ],
+      },
+    });
+    let measurePane: (() => void) | undefined;
+    class DeferredPaneObserver extends ResizeObserver {
+      override observe(target: Element, options?: ResizeObserverOptions) {
+        if (target.classList.contains("git-diff-tab")) {
+          measurePane = () => super.observe(target, options);
+        } else {
+          super.observe(target, options);
+        }
+      }
+    }
+    vi.stubGlobal("ResizeObserver", DeferredPaneObserver);
+    const view = await render(
+      <div style={{ width }}>
+        <GitDiffTab git={git} project="p" path="sample.txt" />
+      </div>,
+    );
+    try {
+      await expect.element(view.getByText("+1 \u22121")).toBeVisible();
+      await vi.waitFor(() => expect(measurePane).toBeDefined());
+      const initialLayout = view.container
+        .querySelector(".git-diff-body")
+        ?.getAttribute("aria-label");
+      expect(initialLayout).toBe(needsObserver ? undefined : layout);
+      measurePane!();
+      await expect.element(view.getByLabelText(layout)).toBeVisible();
+      await vi.waitFor(() =>
+        expect(
+          [...view.container.querySelectorAll(".cm-content .cm-line")].some(
+            (line) => line.textContent === "after",
+          ),
+        ).toBe(true),
+      );
+    } finally {
+      await view.unmount();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it("shows host coordinates across two hunks and switches at the width of the diff", async () => {
   const git = new FakeGitClient();
   const hunks = [
