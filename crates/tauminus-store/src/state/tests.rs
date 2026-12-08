@@ -111,6 +111,63 @@ fn open(dir: &Dir) -> StateOpened {
     SqliteStateStore::open_at(&dir.0, NOW).unwrap()
 }
 
+#[test]
+fn plaintext_state_schema_has_only_reviewed_fields() {
+    use std::collections::BTreeSet;
+
+    let dir = Dir::new("plaintext-schema");
+    drop(SqliteStateStore::open(&dir.0).unwrap());
+    let db =
+        Connection::open_with_flags(dir.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT s.name, c.name FROM main.sqlite_schema AS s
+             CROSS JOIN pragma_table_xinfo(s.name) AS c
+             WHERE s.type IN ('table', 'view') AND s.name NOT GLOB 'sqlite_*'",
+        )
+        .unwrap();
+    let fields: BTreeSet<(String, String)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+
+    // Independent of the migrations. The install step token identifies a process on a host.
+    let reviewed = [
+        ("workspaces", "id name position active_tab"),
+        (
+            "tabs",
+            "id workspace_id position host_id project_id folder title session_id kind",
+        ),
+        ("pane_trees", "tab_id tree"),
+        ("device_layouts", "class layout"),
+        ("device_settings", "id value"),
+        ("sessions", "id host_id kind status created_ms updated_ms"),
+        ("seen_marks", "session_id seq"),
+        ("mappings", "session_id project_id"),
+        ("inventory_cache", "host_id payload fetched_ms"),
+        ("recents", "kind item used_ms"),
+        ("project_selections", "workspace_id project_id tab_id"),
+        (
+            "install_runs",
+            "id host_id runtime account argv argv_digest binding root started_ms
+            ended_ms phase outcome why inherits_since_ms seq endpoint programs step_token
+            step_sent_ms dispatched_ms recovery",
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(table, columns)| {
+        columns
+            .split_whitespace()
+            .map(move |column| (table.to_owned(), column.to_owned()))
+    })
+    .collect();
+    assert_eq!(
+        fields, reviewed,
+        "review new plaintext state fields for credentials"
+    );
+}
+
 fn open_err(dir: &Dir) -> StateError {
     SqliteStateStore::open_at(&dir.0, NOW).unwrap_err()
 }
