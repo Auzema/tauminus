@@ -69,6 +69,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tauminus-app = { workspace = true, features = ["testing"] }
+tauminus-runtime.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing-subscriber.workspace = true
 

@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { expect, test } from "@playwright/test";
+import type { Seed } from "../src/ipc/fake-seed.ts";
+import { demoRepository } from "./fixtures/demo-repository.ts";
+import { frame, settings } from "./pages/index.ts";
+
+test("the project keeps its tmux session through a commit, transfer, preview and postponed update", async ({
+  page,
+  baseURL,
+}, info) => {
+  test.setTimeout(120_000);
+  if (!baseURL) throw new Error("The fixture server needs a base URL");
+  const origin = new URL(baseURL).origin;
+  const external: string[] = [];
+  await page.context().route(
+    (url) => /^https?:$/u.test(url.protocol) && url.origin !== origin,
+    async (route) => {
+      external.push(new URL(route.request().url()).origin);
+      return route.abort();
+    },
+  );
+
+  const host = "dev-box";
+  const readme = "# Demo\n";
+  const repository = await demoRepository(page, info.outputPath("repository"), readme);
+  repository.finishSave();
+  const seed: Seed = {
+    groups: [],
+    hosts: [{ id: host, label: host, address: "reconnect.test" }],
+    projects: [{ host, name: "demo", path: "/srv/demo" }],
+    files: [
+      { project: "project-1", name: "README.md", bytes: [...new TextEncoder().encode(readme)] },
+    ],
+    runtimes: {
+      [host]: {
+        instance: "tmux:4242:1700000000",
+        sessions: [
+          {
+            id: "$0",
+            witness: 1700000020,
+            name: "build",
+            windows: [{ index: 0, name: "editor", panes: 1, startDir: "/srv/demo" }],
+            placement: { kind: "project", projectId: "project-1", confirmed: false },
+          },
+        ],
+      },
+    },
+  };
+  await page.addInitScript((fixture) => {
+    window.tauminusSeed = fixture;
+    localStorage.setItem("tauminus.e2e.update", "1");
+  }, seed);
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const ui = frame(page);
+  await ui.connectHost(host);
+  await expect(ui.focusedScreen).toContainText("Welcome to reconnect.test");
+  await ui.project("demo").getByRole("button", { name: "Show tabs in demo" }).click();
+  await ui.hostAction(host, "Rescan sessions");
+  await ui.hostTree.getByRole("button", { name: "Attach tmux session build" }).click();
+  await expect(ui.focusedScreen).toContainText("window 0: editor");
+
+  const attached = () =>
+    page.evaluate(
+      (id) =>
+        window.tauminusFakeRuntime
+          ?.inventory(id)
+          .sessions.filter((session) => session.attached > 0)
+          .map(({ instance, id: runtimeId, witness }) => ({ instance, runtimeId, witness })),
+      host,
+    );
+  const expected = [{ instance: "tmux:4242:1700000000", runtimeId: "$0", witness: 1700000020 }];
+  await expect.poll(attached).toEqual(expected);
+  const terminalTab = ui.tabs.filter({
+    has: page.getByRole("img", { name: "tmux session on dev-box" }),
+  });
+  await test.step("Save and commit from the attached project", async () => {
+    const inspector = page.getByRole("region", { name: "Project Inspector" });
+    await inspector.getByRole("tab", { name: "Files" }).click();
+    await inspector.locator('[data-file-path="README.md"]').click();
+    const editor = page.getByRole("textbox", { name: "Edit README.md" });
+    await expect(editor).toHaveText("# Demo");
+    await editor.press("Control+End");
+    const line = "Checked the project session.";
+    await page.keyboard.insertText(line + "\n");
+    await expect.poll(repository.contents).toBe(readme + line + "\n");
+    await inspector.getByRole("tab", { name: "Changes" }).click();
+    await inspector.getByRole("checkbox", { name: "Stage README.md", exact: true }).click();
+    await inspector
+      .getByRole("textbox", { name: "Commit message for main" })
+      .fill("Record session check");
+    await inspector.getByRole("button", { name: "Commit (1)" }).click();
+    await expect(inspector.getByText("Working tree clean")).toBeVisible();
+    expect(await repository.git("show", "HEAD:README.md")).toBe(readme + line + "\n");
+    expect(await repository.git("log", "-1", "--format=%s")).toBe("Record session check\n");
+    await expect.poll(attached).toEqual(expected);
+  });
+
+  await test.step("Transfer a file and read it in the destination", async () => {
+    await ui.hostAction(host, "Files");
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const source = tools.getByRole("region", { name: "Source", exact: true });
+    const destination = tools.getByRole("region", { name: "Destination", exact: true });
+    const connect = destination.getByRole("button", { name: "Connect to browse" });
+    if (await connect.isVisible()) await connect.click();
+    await expect(destination.getByText("app.log", { exact: true })).toBeVisible();
+    await expect(destination.getByRole("row").filter({ hasText: "notes.txt" })).toHaveCount(0);
+    await source.getByRole("row").filter({ hasText: "notes.txt" }).click();
+    await tools.getByRole("button", { name: "Copy selected to Destination" }).click();
+    await expect(destination.getByRole("row").filter({ hasText: "notes.txt" })).toBeVisible();
+    await tools.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(attached).toEqual(expected);
+  });
+
+  await test.step("Follow a project tunnel into its preview", async () => {
+    await ui.project("demo").press("Shift+F10");
+    await page.getByRole("menuitem", { name: /^New tab/u }).click();
+    await page.getByRole("menuitem", { name: /^Web preview/u }).click();
+    const preview = page.getByRole("region", { name: "Web preview for demo" });
+    await preview.getByRole("button", { name: "Add forward" }).click();
+    const tools = page.getByRole("dialog", { name: "Host tools" });
+    const form = tools.getByRole("form", { name: "New tunnel" });
+    await form.getByLabel(/^Name/).fill("Demo service");
+    await form.getByLabel(/^Listen port/).fill("4310");
+    await form.getByLabel(/^Target/).fill("localhost:3000");
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await tools
+      .getByRole("listitem", { name: "Demo service" })
+      .getByRole("button", { name: "Open preview" })
+      .click();
+    await preview.getByRole("button", { name: "Start forward" }).click();
+    await expect(preview.getByRole("textbox", { name: "Preview address" })).toHaveValue(
+      /^http:\/\/127\.0\.0\.1:\d+\/$/u,
+    );
+    await terminalTab.click();
+    await expect(ui.focusedScreen).toContainText("window 0: editor");
+    await expect.poll(attached).toEqual(expected);
+  });
+
+  const prefs = settings(page);
+  await prefs.openFromAppMenu();
+  await expect(prefs.dialog).toBeVisible();
+  await expect.poll(attached).toEqual(expected);
+  await page.keyboard.press("Escape");
+  await expect(prefs.dialog).toHaveCount(0);
+  await expect(ui.focusedScreen).toContainText("window 0: editor");
+  await expect.poll(attached).toEqual(expected);
+  await test.step("Postpone the fixture update with the project still open", async () => {
+    await page.getByTestId("update-status-mark").click();
+    const update = prefs.dialog.getByRole("region", { name: "Application update" });
+    await update.getByRole("button", { name: "Download 9.9.9" }).click();
+    await expect(update).toContainText("Ready to restart.");
+    await update.getByRole("button", { name: "Later", exact: true }).click();
+    await expect(update).toContainText("Ready to restart, postponed.");
+    expect(await page.evaluate(() => localStorage.getItem("tauminus.e2e.restarted"))).toBeNull();
+    await expect.poll(attached).toEqual(expected);
+  });
+  expect(
+    await page.evaluate(() =>
+      window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
+    ),
+  ).toEqual(["attach $0"]);
+  expect(external).toEqual([]);
+});

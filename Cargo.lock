@@ -5829,6 +5829,7 @@ dependencies = [
  "sha2",
  "tauminus-app",
  "tauminus-domain",
+ "tauminus-runtime",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

@@ -7,11 +7,13 @@
 // bar), and answers an attach only for the key and witness it holds.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
+import type { SessionInventoryView } from "../src/ipc/inventory.ts";
 import { frame, palette as palettePage } from "./pages/index.ts";
 
 declare global {
   interface Window {
     tauminusFakeRuntime?: {
+      inventory(hostId: string): Pick<SessionInventoryView, "sessions">;
       restartAll(): void;
       commands(): string[];
       holdMarks(): void;
