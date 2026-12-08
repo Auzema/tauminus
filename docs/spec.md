@@ -772,8 +772,8 @@ runtime reports):
   offers no Delete; files are deleted from a terminal.
 - Metadata: size, modification time, permissions and owner where the source
   provides them.
-- The tree follows code browsers (GitHub, VS Code): folders first, then files,
-  alphabetical; a single click on a folder expands it and on a file opens it;
+- The tree lists folders first, then files, each in alphabetical order.
+  A single click on a folder expands it and on a file opens it;
   chevrons on folders only; indentation with faint guides; a path at the top
   of the tree for its root. Keyboard: Up and Down move, Right expands or
   enters, Left collapses or goes to the parent, Enter opens. Git letters sit at

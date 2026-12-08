@@ -346,7 +346,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 11-R3 Search and filter by name, show or hide hidden files, copy relative or absolute path, **Reveal in tree**.
 - 11-R4 Create, rename, move, copy, with name conflicts handled. The file tree offers no Delete; files are deleted from a terminal.
 - 11-R5 Metadata: size, modification time, permissions, owner where the source provides them.
-- 11-R6 Tree follows code browsers (GitHub, VS Code): folders first, then files, alphabetical; single click on a folder expands it, on a file opens it; chevrons on folders only; indentation with faint guides; a path at the top of the tree for its root.
+- 11-R6 The tree lists folders first, then files, each in alphabetical order; single click on a folder expands it, on a file opens it; chevrons on folders only; indentation with faint guides; a path at the top of the tree for its root.
 - 11-R7 Tree keyboard: Up and Down move; Right expands or enters; Left collapses or goes to the parent; Enter opens.
 - 11-R8 Git letters sit at the right edge; a closed folder shows how many files inside changed.
 - 11-R9 Open branches are kept per project. Loading, permission errors, empty folders and retry each have their own state.
