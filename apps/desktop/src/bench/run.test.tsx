@@ -48,7 +48,7 @@ it("publishes a fatal note and report when the full desktop shell is missing", a
 }, 15_000);
 
 it("publishes all completed terminal scenarios and the reason an editor pane could not open", async () => {
-  const shell = new AppShell({
+  const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),
@@ -58,7 +58,7 @@ it("publishes all completed terminal scenarios and the reason an editor pane cou
     clipboard: undefined,
   });
   try {
-    expect(await shell.newLocalTerminal()).toEqual({ ok: true });
+    expect(await shell.tabs.newLocalTerminal()).toEqual({ ok: true });
     const quiet = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
     const commands: string[] = [];
     quiet.terminal.onData((data) => commands.push(data));

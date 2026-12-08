@@ -109,4 +109,4 @@ if [ ! -s "$out/report.json" ]; then
   tail -50 "$out/app.log" >&2
   exit 1
 fi
-python3 "$(dirname "$0")/bench_summary.py" "$out"
+python3 "$(dirname "$0")/bench_summary.py" "$out" --require-animated-spinner

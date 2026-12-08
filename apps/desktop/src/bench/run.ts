@@ -534,7 +534,7 @@ async function measure(
 
 /** Publish the completed terminal scenarios even when the editor workload fails. */
 export async function finishBenchmark(
-  shell: AppShell,
+  shell: Workbench,
   quiet: TerminalController,
   neighbour: TerminalController,
   terminal: {

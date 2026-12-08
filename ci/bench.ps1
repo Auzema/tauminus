@@ -91,5 +91,5 @@ if (-not ((Test-Path $report) -and (Get-Item $report).Length -gt 0)) {
   Get-Content -ErrorAction Ignore (Join-Path $Out 'app.log') | Select-Object -Last 50
   throw 'the benchmark wrote no report'
 }
-python (Join-Path $PSScriptRoot 'bench_summary.py') $Out
+python (Join-Path $PSScriptRoot 'bench_summary.py') $Out --require-animated-spinner
 exit $LASTEXITCODE

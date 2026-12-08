@@ -428,3 +428,24 @@ letters are outstanding, the probe repeats the latest one, records
 probe to use the other letter again because the quiet shell processes input
 in order. After a log note, the next probe waits for the note's completion
 marker and the new shell prompt before it starts the input clock.
+
+## 2026-12-08: full-shell terminal budgets on the standard hosted runners
+
+Each job at `b131262d` ran four panes with Hosts, Agents and the Inspector open.
+All four jobs verified that the busy spinner turned. Windows and both macOS jobs
+requested reduced motion. Each row below is one native run. Drops and p99 in the
+last three rounds show the largest value of each metric independently. The RSS
+limit applies to the change from the preceding round. [Native run 47991569395](https://github.com/hofang42/tauminus/actions/runs/47991569395)
+
+| Platform | Blank / idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Terminal gate |
+|---|---:|---:|---:|---:|---:|---|
+| Linux, auto | 0% / 0% | 0% / 25 ms | 0% / 17 ms | 0.237% / 25 ms | 387, 394, 357 | Passed |
+| Windows, auto | 0% / 0% | 0% / 17.8 ms | 0% / 17.9 ms | 0.052% / 39.1 ms | 359, 330, 310 | Passed |
+| macOS, auto | 0.327% / 0% | 2.613% / 40 ms | 0.476% / 23 ms | 3.315% / 38 ms | 402, 402, 403 | Passed |
+| macOS, DOM | 0.654% / 0.818% | 2.509% / 55 ms | 1.959% / 32 ms | 6.28% / 93 ms | 368, 369, 369 | Missed |
+
+Linux and Windows dropped zero frames at full-shell idle. All four jobs stayed
+within 50 MiB between successive rounds. macOS DOM exceeded the 50 ms input
+p99 limit in the plain flood (55 ms), round two (69 ms) and round three (93 ms).
+Round three also dropped 6.280% of frames, above the 5% limit. The macOS
+performance investigation remains open. [Issue #429](https://github.com/KKloudTarus/tauminus/issues/429)

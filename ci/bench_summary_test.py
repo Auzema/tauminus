@@ -4,6 +4,8 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +56,26 @@ class BudgetGate(unittest.TestCase):
         scenarios = json.loads((self.out / "summary.json").read_text())["scenarios"]
         self.assertEqual([scenario["name"] for scenario in scenarios], list(SCENARIOS))
         self.assertTrue(all(scenario["completed"] for scenario in scenarios))
+
+    def test_native_gate_requires_spinner_evidence_and_archived_reports_remain_readable(self):
+        for mode, expected in [(None, 1), ("static (reduced motion)", 1), ("animated", 0)]:
+            with self.subTest(mode=mode):
+                fields = {} if mode is None else {"spinnerMode": mode}
+                archival_status, _ = self.run_gate(**fields)
+                if mode is None:
+                    self.assertEqual(archival_status, 0)
+                run = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("bench_summary.py")),
+                     str(self.out), "--require-animated-spinner"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(run.returncode, expected)
+                data = json.loads((self.out / "summary.json").read_text())
+                self.assertEqual(len(data["scenarios"]), len(SCENARIOS))
+                if expected:
+                    reason = next(f for f in data["failures"] if "requires an animated spinner" in f)
+                    self.assertIn(reason, run.stdout)
+                    self.assertIn(reason, (self.out / "summary.md").read_text())
 
     def test_thresholds_use_unrounded_values(self):
         self.scenarios[2]["droppedShare"] = 0.04999

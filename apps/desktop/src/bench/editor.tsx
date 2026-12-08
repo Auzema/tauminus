@@ -3,7 +3,7 @@
 
 import { createRoot } from "react-dom/client";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { Workbench } from "@/app/workbench.ts";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
@@ -127,7 +127,7 @@ async function diffOpen(host: HTMLElement, wide: boolean) {
 
 /** Use one terminal's rectangle for the editor; the neighbouring terminal still receives the flood. */
 export async function editorBenchmark(
-  shell: AppShell,
+  shell: Workbench,
   slot: HTMLElement,
   neighbour: Pick<TerminalController, "terminal">,
   flood: () => Promise<void>,

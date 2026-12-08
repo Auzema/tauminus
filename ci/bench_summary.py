@@ -11,6 +11,7 @@ Inputs, in the run's output directory:
 Writes summary.json and summary.md next to them and prints the Markdown.
 """
 
+import argparse
 import csv
 import json
 import math
@@ -35,7 +36,7 @@ ROUNDS = [f"yes for 60 s in three panes, round {i}" for i in (1, 2, 3)]
 SCENARIOS = [BLANK, IDLE, TEXT, SPINNER, *ROUNDS]
 
 
-def main(directory, system=None):
+def main(directory, system=None, *, require_animated_spinner=False):
     out = Path(directory)
     report = json.loads((out / "report.json").read_text())
     if "error" in report:
@@ -76,8 +77,9 @@ def main(directory, system=None):
     if idle:
         summary["idle"] = {"appMiB": mib(idle[1]), "webMiB": mib(idle[2]), "totalMiB": mib(total(idle))}
     failures = summary["failures"]
-    if "spinnerMode" in report and report["spinnerMode"] != "animated":
-        failures.append(f"{SPINNER}: measured {report['spinnerMode']}, requires an animated spinner")
+    spinner = report.get("spinnerMode")
+    if (require_animated_spinner or "spinnerMode" in report) and spinner != "animated":
+        failures.append(f"{SPINNER}: measured {spinner or 'presentation unrecorded'}, requires an animated spinner")
     names = [s["name"] for s in report["scenarios"]]
     if names != SCENARIOS:
         failures.append(f"Scenario order or coverage: expected {SCENARIOS}, measured {names}")
@@ -178,4 +180,9 @@ def main(directory, system=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--require-animated-spinner", action="store_true",
+                        help="require recorded evidence of the animated workload on a native run")
+    args = parser.parse_args()
+    sys.exit(main(args.directory, require_animated_spinner=args.require_animated_spinner))
