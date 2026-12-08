@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { createRoot } from "react-dom/client";
+import type { EditorView } from "@codemirror/view";
+import { createRoot, type Root } from "react-dom/client";
 
 import type { Workbench } from "@/app/workbench.ts";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
@@ -125,12 +126,107 @@ async function diffOpen(host: HTMLElement, wide: boolean) {
   }
 }
 
+const reportMs = (value: number) => Math.round(value * 100) / 100;
+
+/** Repeat the workload with observers after the gated measurements. */
+async function frameControl(host: HTMLElement, view: EditorView, line: () => HTMLElement | null) {
+  const samples = [];
+  const messageTimes: number[] = [];
+  const channel = new MessageChannel();
+  channel.port1.start();
+  try {
+    for (let i = 0; i < 100; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- match the pacing of the gated inputs
+      await delay(37 + (i % 13));
+      const expected = "x".repeat(i + 1) + "line 1";
+      const matches = () =>
+        view.state.doc.line(1).text === expected && line()?.textContent === expected;
+      const start = performance.now();
+      const elapsed = () => performance.now() - start;
+      if (!document.execCommand("insertText", false, "x"))
+        throw new Error("Diagnostic text input failed");
+      const dispatchMs = elapsed();
+      const syncReady = matches();
+      const micro = Promise.resolve().then(() => ({
+        microtaskMs: elapsed(),
+        microReady: matches(),
+      }));
+      const post = frame().then(async () => {
+        const firstFrameMs = elapsed();
+        const frameReady = matches();
+        const messageMs = await new Promise<number | null>((resolve) => {
+          channel.port1.addEventListener("message", () => resolve(matches() ? elapsed() : null), {
+            once: true,
+          });
+          channel.port2.postMessage(0);
+        });
+        return { firstFrameMs, frameReady, messageMs };
+      });
+      // oxlint-disable-next-line no-await-in-loop -- associate every observer with the same input
+      const [microtask, firstFrame, end] = await Promise.all([micro, post, painted(matches)]);
+      samples.push({ totalMs: end - start, dispatchMs, syncReady, ...microtask, ...firstFrame });
+      if (firstFrame.messageMs !== null) messageTimes.push(firstFrame.messageMs);
+    }
+  } finally {
+    channel.port1.close();
+    channel.port2.close();
+  }
+  const marker = document.createElement("span");
+  Object.assign(marker.style, { position: "absolute", top: "0", right: "0", zIndex: "20" });
+  marker.textContent = "ready";
+  host.append(marker);
+  const controls: number[] = [];
+  try {
+    const rect = marker.getBoundingClientRect();
+    if (
+      document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) !== marker
+    )
+      throw new Error("The frame control is not visible");
+    for (let i = 0; i < 100; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- use the same cadence as the diagnostic inputs
+      await delay(37 + (i % 13));
+      const expected = String(i);
+      const start = performance.now();
+      marker.textContent = expected;
+      // oxlint-disable-next-line no-await-in-loop -- observe this mutation before starting the next
+      controls.push((await painted(() => marker.textContent === expected)) - start);
+    }
+  } finally {
+    marker.remove();
+  }
+  // The native report travels through cmd.exe as a single hex-encoded command.
+  // Keep one paired sample and aggregates. Preserve full precision for ranking.
+  const atP95 = samples.toSorted((a, b) => a.totalMs - b.totalMs)[
+    Math.ceil(samples.length * 0.95) - 1
+  ]!;
+  return {
+    inputs: samples.length,
+    readyByReturn: samples.filter((s) => s.syncReady).length,
+    readyByMicrotask: samples.filter((s) => s.microReady).length,
+    readyByFirstFrame: samples.filter((s) => s.frameReady).length,
+    matchedMessages: messageTimes.length,
+    messageP95Ms: messageTimes.length ? reportMs(summarize(messageTimes).p95) : null,
+    spanP95Ms: reportMs(summarize(controls).p95),
+    atP95: {
+      totalMs: reportMs(atP95.totalMs),
+      dispatchMs: reportMs(atP95.dispatchMs),
+      microtaskMs: reportMs(atP95.microtaskMs),
+      firstFrameMs: reportMs(atP95.firstFrameMs),
+      messageMs: atP95.messageMs === null ? null : reportMs(atP95.messageMs),
+      syncReady: atP95.syncReady,
+      microReady: atP95.microReady,
+      frameReady: atP95.frameReady,
+    },
+  };
+}
+
 /** Use one terminal's rectangle for the editor; the neighbouring terminal still receives the flood. */
 export async function editorBenchmark(
   shell: Workbench,
   slot: HTMLElement,
   neighbour: Pick<TerminalController, "terminal">,
   flood: () => Promise<void>,
+  observeFrames = import.meta.env.VITE_TAUMINUS_BENCH_EDITOR_FRAMES === "1",
 ) {
   const { left, top, width, height } = slot.getBoundingClientRect();
   const other = neighbour.terminal.element;
@@ -163,19 +259,10 @@ export async function editorBenchmark(
       Array.from({ length: 50_000 }, (_, i) => `line ${i + 1}`).join("\n"),
     );
     const response = await files.read(project, path);
-    let arrived = NaN;
-    const store = new EditorStore();
-    const root = createRoot(host);
-    const results: {
-      openMs?: number;
-      keys?: ReturnType<typeof summarize>;
-      typing?: Awaited<ReturnType<typeof frameWindow>>;
-      cat?: Awaited<ReturnType<typeof frameWindow>>;
-      unifiedMs?: number;
-      splitMs?: number;
-      errors: string[];
-    } = { errors: [] };
-    try {
+    const line = () => host.querySelector<HTMLElement>(".cm-content .cm-line");
+    async function openEditor(root: Root) {
+      let arrived = NaN;
+      const store = new EditorStore();
       root.render(<EditorPane shell={shell} projectId={project} store={store} />);
       store.open({
         projectId: project,
@@ -193,7 +280,6 @@ export async function editorBenchmark(
           write: () => Promise.reject(new Error("Unexpected editor save")),
         },
       });
-      const line = () => host.querySelector<HTMLElement>(".cm-content .cm-line");
       const shown = await painted(
         () => line()?.textContent === "line 1" && !!line()?.getClientRects().length,
       );
@@ -202,7 +288,22 @@ export async function editorBenchmark(
       const view = EditorView.findFromDOM(content);
       if (!view || view.state.doc.lines !== 50_000)
         throw new Error("Incomplete benchmark document");
-      results.openMs = shown - arrived;
+      return { view, openMs: shown - arrived };
+    }
+    const results: {
+      openMs?: number;
+      keys?: ReturnType<typeof summarize>;
+      typing?: Awaited<ReturnType<typeof frameWindow>>;
+      cat?: Awaited<ReturnType<typeof frameWindow>>;
+      unifiedMs?: number;
+      splitMs?: number;
+      frameControl?: Awaited<ReturnType<typeof frameControl>> | { error: string };
+      errors: string[];
+    } = { errors: [] };
+    const root = createRoot(host);
+    try {
+      const { view, openMs } = await openEditor(root);
+      results.openMs = openMs;
       view.focus();
       const latencies: number[] = [];
       results.typing = await frameWindow(async () => {
@@ -245,6 +346,21 @@ export async function editorBenchmark(
         results[layout] = await diffOpen(host, layout === "splitMs");
       } catch (error) {
         results.errors.push(`${layout}: ${String(error)}`);
+      }
+    }
+    // Reopen the original fixture only after all gate measurements, including both diffs.
+    if (observeFrames) {
+      host.style.left = left + "px";
+      host.style.width = width + "px";
+      const diagnosticRoot = createRoot(host);
+      try {
+        const { view } = await openEditor(diagnosticRoot);
+        view.focus();
+        results.frameControl = await frameControl(host, view, line);
+      } catch (error) {
+        results.frameControl = { error: String(error).slice(0, 160) };
+      } finally {
+        diagnosticRoot.unmount();
       }
     }
     return results;

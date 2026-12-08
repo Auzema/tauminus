@@ -56,6 +56,16 @@ terminal pane's rectangle. The other pane receives `xtask flood text 100 editor`
 through its local shell. Each platform
 writes its measurements and budget verdicts to `bench-out/editor.md`.
 
+For a diagnostic build, set `VITE_TAUMINUS_BENCH_EDITOR_FRAMES=1` alongside
+`VITE_TAUMINUS_BENCH=1` when building the frontend. After the gated workloads
+finish, the benchmark reopens the 50,000-line document, observes 100 fresh
+insertions and times 100 updates to a visible span at the same cadence.
+`bench-out/report.json` records the readiness counts, matched message p95,
+span p95, and callback times from the diagnostic edit at p95 under
+`editor.frameControl`. A diagnostic failure appears there as an error.
+The key budget uses the original 100 inputs in `editor.keys`. Callback times
+measure when JavaScript observed the update. Physical display timing is unmeasured.
+
 ### 8 December 2026 at `7d7bbf30`
 
 On Ubuntu 24.04, headless Chromium opened the 50,000-line document in
@@ -73,7 +83,7 @@ while typing and 61.94 fps during the transfer, with 0% dropped in both
 windows. All Linux editor runtime gates passed. Neither macOS job obtained
 a runner for this revision. [Linux measurements](https://github.com/hofang42/tauminus/actions/runs/48050246435/job/147421855379)
 
-The Windows WebView2 release build opened the file in 73.8 ms and the unified
+The Windows WebView2 release build at `7d7bbf30` opened the file in 73.8 ms and the unified
 and split diffs in 65.2 and 151.8 ms. Key latency was 18.2 ms at p95 across
 100 inputs, above the 16 ms budget. The neighbouring terminal reached
 64.04 fps while typing and 64.00 fps during the local PTY flood, with 0%

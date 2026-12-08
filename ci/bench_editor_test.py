@@ -22,6 +22,14 @@ class EditorGate(unittest.TestCase):
     def test_meets_budgets(self):
         self.assertTrue(all(row[-1] for row in measure(report())))
 
+    def test_frame_control_cannot_change_the_strict_input_gate(self):
+        data = report()
+        data["editor"]["frameControl"] = {"atP95": {"totalMs": 19}, "spanP95Ms": 18}
+        self.assertTrue(all(row[-1] for row in measure(data)))
+        data["editor"]["keys"]["p95"] = 16
+        data["editor"]["frameControl"] = {"atP95": {"totalMs": 1}, "spanP95Ms": 1}
+        self.assertFalse(all(row[-1] for row in measure(data)))
+
     def test_cost_and_coverage_limits(self):
         for key, field, value in [
             ("openMs", None, 200), ("unifiedMs", None, 300), ("splitMs", None, 300),
