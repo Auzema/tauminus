@@ -6,7 +6,8 @@
 // the real media query, which a Vitest component test cannot switch.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { dialogs, frame, palette } from "./pages/index.ts";
+import { dialogs, palette } from "./pages/index.ts";
+import { auditPhoneControls } from "./phone-controls.ts";
 
 const GALLERY = "/design-gallery.html";
 
@@ -469,69 +470,18 @@ for (const [name, viewport] of [
   });
 }
 
-/** Compare every action in the current view with and without hover, including hidden ancestors. */
-async function auditPhoneControls(dialog: Locator) {
-  const problems = await dialog.evaluate((root) => {
-    const controls = Array.from(
-      root.querySelectorAll<HTMLElement>(
-        "button, input:not([type=hidden]), select, textarea, summary, [role=tab], [role=option], [role=row][data-row]",
-      ),
-    );
-    // oxlint-disable-next-line unicorn/consistent-function-scoping -- evaluated inside the browser
-    const visible = (el: HTMLElement) => {
-      if (!el.getClientRects().length || getComputedStyle(el).visibility !== "visible")
-        return false;
-      for (let p: HTMLElement | null = el; p; p = p.parentElement)
-        if (Number(getComputedStyle(p).opacity) === 0) return false;
-      return true;
-    };
-    const shown = controls.filter(visible);
-    // oxlint-disable-next-line unicorn/consistent-function-scoping -- evaluated inside the browser
-    const name = (el: HTMLElement) =>
-      el.getAttribute("aria-label") ?? (el.textContent?.trim() || el.tagName);
-    const tooSmall = shown.flatMap((el) => {
-      const target = el.matches('input[type="checkbox"],input[type="radio"]')
-        ? (el.closest("label") ?? el)
-        : el;
-      const bounds = target.getBoundingClientRect();
-      if (el.matches(".tm-switch")) {
-        const hit = getComputedStyle(el, "::before");
-        if (Number.parseFloat(hit.width) >= 44 && Number.parseFloat(hit.height) >= 44) return [];
-      }
-      return bounds.width < 44 || bounds.height < 44 ? [name(el)] : [];
-    });
-    const changed = new Map<CSSStyleRule, string>();
-    const apply = (rules: CSSRuleList) => {
-      for (const rule of rules) {
-        if (rule instanceof CSSStyleRule && rule.selectorText.includes(":hover")) {
-          changed.set(rule, rule.selectorText);
-          rule.selectorText = rule.selectorText.replaceAll(":hover", ":where(*)");
-        }
-        if (rule instanceof CSSGroupingRule) apply(rule.cssRules);
-      }
-    };
-    try {
-      for (const sheet of document.styleSheets) apply(sheet.cssRules);
-      return {
-        tooSmall,
-        hoverOnly: controls.filter((el) => !shown.includes(el) && visible(el)).map(name),
-      };
-    } finally {
-      for (const [rule, selector] of changed) rule.selectorText = selector;
-    }
-  });
-  expect(problems).toEqual({ tooSmall: [], hoverOnly: [] });
-}
-
 test.describe("phone dialogs", () => {
-  test.use({ hasTouch: true });
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("navigation", { name: "Workspace views" })).toBeVisible();
+  });
+
   const hostSections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"];
   test("Add host, Settings and Host tools fill the phone screen with a reachable Back action", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/");
-    await expect(frame(page).tabs.first()).toBeVisible();
     const check = async (title: string, pageBack = false) => {
       const dialog = dialogs(page).named(title);
       await expect(dialog).toBeVisible();
@@ -585,9 +535,6 @@ test.describe("phone dialogs", () => {
   });
   for (const section of hostSections) {
     test(`audits the phone controls in ${section}`, async ({ page }) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto("/");
-      await expect(frame(page).tabs.first()).toBeVisible();
       await palette(page).run("Port forwarding");
       const tools = dialogs(page).named("Host tools");
       const back = tools.getByRole("button", { name: "Back", exact: true });
@@ -642,9 +589,6 @@ test.describe("phone dialogs", () => {
   }
 
   test("audits the Serial form on a phone", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/");
-    await expect(frame(page).tabs.first()).toBeVisible();
     await palette(page).run("Open a serial port");
     const serial = dialogs(page).named("Open a serial port");
     await settled(serial);
