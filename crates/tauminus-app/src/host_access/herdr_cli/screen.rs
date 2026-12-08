@@ -642,6 +642,7 @@ mod tests {
     /// The command under `sh`: the request reaches `hc connect` byte for
     /// byte, on the pinned socket, and a missing or linked socket runs
     /// nothing.
+    #[cfg(unix)]
     #[test]
     #[expect(
         clippy::disallowed_methods,

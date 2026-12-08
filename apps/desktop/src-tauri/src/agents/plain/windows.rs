@@ -2621,7 +2621,7 @@ mod tests {
         let remembered = matches!(replacement, Replacement::Remembered);
         unmap(&letter, false);
         map(&letter, &share, remembered);
-        let below = &run.share[share.len()..];
+        let below = run.share[share.len()..].to_owned();
         let open = matches!(replacement, Replacement::InUse).then(|| {
             let file = format!(r"{letter}{below}\held.txt");
             std::fs::write(&file, b"held").unwrap();
