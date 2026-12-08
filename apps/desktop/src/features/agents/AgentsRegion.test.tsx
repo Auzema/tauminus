@@ -66,6 +66,16 @@ const bottomBar = () =>
 const follows = (a: Element, b: Element) =>
   (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
+function visibleGroups(list: Element) {
+  return Array.from(list.querySelectorAll("h3"), (heading) => ({
+    heading: heading.textContent,
+    rows: Array.from(
+      heading.closest("section")!.querySelectorAll("li button[data-flyout-row]"),
+      (row) => row.getAttribute("aria-label")?.split(". ")[0],
+    ),
+  }));
+}
+
 /** A client whose `list` rejects, so the region shows its load error. */
 class RejectingAgents extends FakeAgents {
   override list(): Promise<() => void> {
@@ -110,6 +120,68 @@ describe("AgentsRegion", () => {
       .elements()
       .map((el) => el.textContent);
     expect(groups).toEqual(["Need attention (1)", "In progress (1)"]);
+  });
+
+  it("keeps the desktop group and row order on the phone and shows the status word for both pointers", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const request = {
+      hostId: null,
+      cli: "codex",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    };
+    const working = await agents.start(request);
+    const completed = await agents.start(request);
+    const waiting = await agents.start(request);
+    const starting = await agents.start(request);
+    agents.report(working, { activity: "working" });
+    agents.report(completed, { activity: "idle", result: "completed", unseen: true });
+    agents.report(waiting, { activity: "needsInput", inputKind: "permission" });
+
+    const original = { width: window.innerWidth, height: window.innerHeight };
+    const browser = cdp();
+    try {
+      await page.viewport(1200, 760);
+      await render(<Root shell={app} />);
+      await expect.element(region().getByRole("heading", { name: "Completed (1)" })).toBeVisible();
+      const desktop = visibleGroups(region().element());
+      expect(desktop.map((group) => group.heading)).toEqual([
+        "Need attention (1)",
+        "In progress (2)",
+        "Completed (1)",
+      ]);
+      expect(desktop[0]?.rows).toEqual([waiting.runtimeId]);
+      expect(desktop[1]?.rows).toEqual(
+        expect.arrayContaining([working.runtimeId, starting.runtimeId]),
+      );
+      expect(desktop[2]?.rows).toEqual([completed.runtimeId]);
+
+      await page.viewport(390, 844);
+      await page
+        .getByRole("navigation", { name: "Workspace views" })
+        .getByRole("button", { name: /^Agents/u })
+        .click();
+      const phone = page.getByRole("main", { name: "Agents" });
+      await expect.element(phone.getByRole("heading", { name: "Completed (1)" })).toBeVisible();
+      expect(visibleGroups(phone.element())).toEqual(desktop);
+      const word = phone
+        .getByRole("button", { name: /Working/u })
+        .getByText("Working", { exact: true });
+      expect(window.matchMedia("(pointer: fine)").matches).toBe(true);
+      await expect.element(word).toBeVisible();
+      await browser.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+      await expect.element(word).toBeVisible();
+    } finally {
+      await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await page.viewport(original.width, original.height);
+    }
   });
 
   it("shows no search field and no filter", async () => {

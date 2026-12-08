@@ -3,7 +3,7 @@
 
 import type { Workbench } from "@/app/workbench.ts";
 import { Power } from "@/design/icons.tsx";
-import type { MenuEntry } from "@/design/Menu.tsx";
+import type { MenuItem } from "@/design/Menu.tsx";
 import { linkIsUp } from "@/features/hosts/inventory-store.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import { statusWord, type ListedAgent } from "./agents-list.ts";
@@ -43,7 +43,7 @@ export function cancelAgentAction(
   session: string,
   reason = cancelReason(shell, row),
   current?: () => ListedAgent | undefined,
-): MenuEntry {
+): MenuItem {
   const action = { label, icon: <Power />, danger: true };
   if (reason || !row) return { ...action, reason: reason ?? "Agent status is unknown" };
   return {
