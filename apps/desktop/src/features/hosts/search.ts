@@ -15,8 +15,11 @@ interface Field {
   readonly letters: number;
 }
 
-/** A host's own searchable text: label, address, user, and tags. */
-type Haystack = readonly Field[];
+/** A host's own searchable fields and the union of their letter masks. */
+interface Haystack {
+  readonly fields: readonly Field[];
+  readonly letters: number;
+}
 
 /**
  * Built once per host object. The list is replaced on every change, so a
@@ -46,17 +49,18 @@ function fieldOf(text: string): Field {
 }
 
 function haystackOf(host: HostView): Haystack {
-  let fields = haystacks.get(host);
-  if (!fields) {
-    fields = [
+  let haystack = haystacks.get(host);
+  if (!haystack) {
+    const fields = [
       host.label,
       host.address,
       host.target?.destination.user ?? host.settings.user ?? "",
       ...host.tags,
     ].map(fieldOf);
-    haystacks.set(host, fields);
+    haystack = { fields, letters: fields.reduce((mask, field) => mask | field.letters, 0) };
+    haystacks.set(host, haystack);
   }
-  return fields;
+  return haystack;
 }
 
 /** Shorter words would match letters scattered across most names. */
@@ -121,12 +125,15 @@ export function searchHosts(
   if (tokens.length === 0) return hosts.map((host) => ({ host, score: 0 }));
   const matches: Match[] = [];
   for (const host of hosts) {
-    const fields = haystackOf(host);
+    const { fields, letters } = haystackOf(host);
     const group = fieldOf(groupName(host));
     let score = 0;
     for (const token of tokens) {
       let best = fieldScore(token, group);
-      for (const field of fields) best = Math.max(best, fieldScore(token, field));
+      // A missing letter rules out every host field together. The group can still match.
+      if ((token.letters & ~letters) === 0) {
+        for (const field of fields) best = Math.max(best, fieldScore(token, field));
+      }
       if (best === 0) {
         score = 0;
         break;

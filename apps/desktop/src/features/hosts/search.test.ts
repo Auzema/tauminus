@@ -93,6 +93,16 @@ describe("searchHosts", () => {
     expect(searchHosts([host("😀abcd", "a")], "😀bd", () => "")).toHaveLength(1);
   });
 
+  it("checks each word against one field or the current group after warming the host", () => {
+    const saved = [host("alpha", "beta", ["𐐀-west"])];
+    const search = (query: string, group: string) =>
+      searchHosts(saved, query, () => group).map((match) => match.score);
+    expect(search("alpha 𐐨", "Old")).toEqual([10]);
+    expect(search("alpbet", "Old")).toEqual([]);
+    expect(search("alpha 東京", "Old")).toEqual([]);
+    expect(search("alpha 東京", "東京")).toEqual([12]);
+  });
+
   it("stays fast when every field is at its longest", () => {
     const many = Array.from({ length: 10_000 }, (_, i) => longest(i));
     searchHosts(many, "warm", () => "group");
