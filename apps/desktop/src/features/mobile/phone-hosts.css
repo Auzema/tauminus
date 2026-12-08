@@ -1,0 +1,187 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+.tm-phone-host-cards {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.tm-phone-host-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 14px;
+  background: var(--tm-pane);
+}
+.tm-phone-host-heading,
+.tm-phone-host-toggle,
+.tm-phone-host-project,
+.tm-phone-project-pick,
+.tm-phone-host-tab,
+.tm-phone-host-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tm-phone-host-heading {
+  padding: 0 8px 0 12px;
+}
+.tm-phone-host-toggle,
+.tm-phone-project-pick {
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+}
+.tm-phone-host-toggle {
+  min-height: 60px;
+  touch-action: pan-y;
+  user-select: none;
+}
+.tm-phone-host-tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--tm-select);
+}
+.tm-phone-host-title {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.tm-phone-host-title strong,
+.tm-phone-host-title small,
+.tm-phone-project-pick > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-phone-host-title strong {
+  font-size: 15px;
+}
+.tm-phone-host-title small {
+  font: 12px/16px var(--font-mono);
+  color: var(--tm-muted);
+}
+.tm-phone-host-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tm-phone-host-dot[data-connected="true"] {
+  color: var(--tm-status-success, var(--tm-primary));
+}
+.tm-phone-host-projects {
+  border-top: 1px solid var(--tm-line);
+  padding: 4px 8px 4px 28px;
+}
+.tm-phone-host-project,
+.tm-phone-project-pick {
+  min-height: 48px;
+}
+.tm-phone-host-projects > div + div {
+  border-top: 1px solid var(--tm-line);
+}
+.tm-phone-host-tab {
+  width: 100%;
+  min-height: 40px;
+  padding-inline-start: 14px;
+  text-align: start;
+}
+.tm-phone-host-tab[aria-current="page"] {
+  color: var(--tm-primary);
+}
+.tm-phone-host-empty {
+  padding: 12px 4px;
+  color: var(--tm-muted);
+}
+.tm-phone-host-empty button {
+  margin-inline-start: 8px;
+  min-height: 44px;
+  color: var(--tm-primary);
+}
+.tm-phone-host-add {
+  justify-content: center;
+  min-height: 50px;
+  border: 1px dashed var(--tm-line-strong);
+  border-radius: 14px;
+}
+.tm-phone-host-actions.tm-sheet {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: auto;
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom));
+  border-radius: 16px 16px 0 0;
+}
+.tm-phone-host-actions h2 {
+  font-size: 18px;
+  margin: 0 44px 10px 0;
+}
+.tm-phone-host-actions > button:not(.tm-sheet-close) {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  gap: 12px;
+  padding: 6px;
+  text-align: start;
+}
+.tm-phone-host-actions small {
+  display: block;
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+.tm-phone-host-actions [aria-disabled="true"] {
+  color: var(--tm-muted);
+}
+/* Phones 640?759px wide still use a full-screen Hosts route. Narrower or
+   shorter dialog containers already get the shared compact treatment. */
+@container dialog-viewport (width >= 640px) and (height >= 560px) {
+  .tm-phone-host-page.tm-dialog {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .tm-phone-host-page .tm-dialog-head > .tm-dialog-back {
+    display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .tm-phone-host-page .tm-dialog-head > .tm-dialog-close {
+    display: none;
+  }
+}
+.tm-phone-host-page .inspector-tabs[hidden] {
+  display: none;
+}
+.tm-phone-host-page .tm-dialog-body:has(> .inspector) {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+}
+
+.tm-phone-host-search {
+  margin: 10px 16px 0;
+  padding: 0 12px;
+  border: 1px solid var(--tm-line);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tm-phone-host-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+}

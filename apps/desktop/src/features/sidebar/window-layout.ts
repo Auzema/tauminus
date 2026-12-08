@@ -9,6 +9,7 @@ import {
   clampWidth,
   sanitize,
 } from "@/features/sidebar/sidebar-layout.ts";
+import { TreeState } from "@/features/hosts/tree-state.ts";
 import type { LayoutClient } from "@/ipc/index.ts";
 import { type FrameMode, INSPECTOR_WIDTH, clampInspector } from "@/app/frame.ts";
 import { LatestSave } from "@/app/latest-save.ts";
@@ -47,9 +48,41 @@ export class WindowLayout {
   constructor(app: Workbench, options: WorkbenchOptions) {
     this.#app = app;
     this.#layout = options.layout;
+    this.#layoutClass = options.initialLayoutClass ?? "desktop";
+    const treeError = (message: string) => app.hosts.notify(message);
+    this.#trees = {
+      desktop: new TreeState(options.layout, treeError),
+      phone: new TreeState(options.layout, treeError, "phone"),
+    };
   }
 
   readonly #layout: LayoutClient | undefined;
+  readonly #trees: Record<"desktop" | "phone", TreeState>;
+  #layoutClass: "desktop" | "phone";
+  get tree(): TreeState {
+    return this.#trees[this.#layoutClass];
+  }
+
+  readonly #loadedTrees = new Map<TreeState, Promise<void>>();
+  loadDeviceTree(): Promise<void> {
+    const tree = this.tree;
+    const existing = this.#loadedTrees.get(tree);
+    if (existing) return existing;
+    const load = tree.load().then((loaded) => {
+      if (!loaded) this.#loadedTrees.delete(tree);
+    });
+    this.#loadedTrees.set(tree, load);
+    return load;
+  }
+
+  selectDeviceLayout(device: "desktop" | "phone"): void {
+    if (this.#layoutClass === device) return;
+    this.#layoutClass = device;
+    this.#app.workspace.setLayoutClass(device);
+    this.#app.agentSessions?.setDevice(device);
+    void this.loadDeviceTree();
+    this.#app.setState({ ...this.#state });
+  }
 
   /** The user changed the sidebar, so a load that finishes later keeps the change. */
   #sidebarTouched = false;
@@ -169,6 +202,16 @@ export class WindowLayout {
    * describe sizes the panels no longer have. O(n) in the panes of all tabs.
    */
   async resetLayout(): Promise<void> {
+    if (this.#layoutClass === "phone") {
+      this.#app.setState({ ...this.#state, maximized: undefined });
+      try {
+        await this.#app.workspace.balanceAll();
+        this.#app.toast("Phone layout reset. Your tabs stay open.");
+      } catch {
+        this.#app.toast("Phone layout reset for now, but the pane sizes could not be saved.");
+      }
+      return;
+    }
     this.#sidebarTouched = true;
     this.#inspectorTouched = true;
     this.#app.setState({
@@ -203,9 +246,12 @@ export class WindowLayout {
   }
 
   /** The frame's layout changed. A sheet that no longer applies closes. */
-  setFrameMode(mode: FrameMode): void {
+  setFrameMode(
+    mode: FrameMode,
+    device: "desktop" | "phone" = mode === "narrow" ? "phone" : "desktop",
+  ): void {
+    this.selectDeviceLayout(device);
     if (this.#state.frameMode === mode) return;
-    this.#app.workspace.setLayoutClass(mode === "narrow" ? "phone" : "desktop");
     this.#app.setState({
       ...this.#state,
       frameMode: mode,

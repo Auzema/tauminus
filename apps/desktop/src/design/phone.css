@@ -1,0 +1,113 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.tm-phone-frame {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  height: 100dvh;
+  min-width: 0;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  background: var(--tm-phone-base);
+  color: var(--tm-text);
+}
+
+.tm-phone-header {
+  padding-top: env(safe-area-inset-top);
+  background: var(--tm-phone-surface);
+  box-shadow: 0 1px var(--tm-phone-hairline);
+}
+
+.tm-phone-main {
+  overflow-anchor: none;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.tm-phone-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-1) var(--tm-space-3);
+  padding-inline: var(--tm-space-3);
+  background: var(--tm-phone-base);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-phone-status [data-testid="clipboard-blocked"] {
+  flex-wrap: wrap;
+}
+
+.tm-phone-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--tm-phone-hairline);
+  background: var(--tm-phone-surface);
+}
+
+.tm-phone-nav button {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 3px;
+  min-height: var(--tm-phone-nav-height);
+  min-width: 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-phone-nav button:active {
+  background: var(--tm-phone-pressed);
+}
+
+.tm-phone-nav [aria-current="page"] {
+  color: var(--tm-text);
+  font-weight: 700;
+}
+
+.tm-phone-nav-mark {
+  position: relative;
+  display: inline-flex;
+}
+
+.tm-phone-count {
+  position: absolute;
+  top: -4px;
+  left: 70%;
+  min-width: 18px;
+  border-radius: 999px;
+  padding-inline: 5px;
+  background: var(--tm-phone-attention);
+  color: var(--tm-on-accent);
+  font-size: var(--tm-fs-2xs);
+  font-weight: 700;
+  line-height: 18px;
+}
+
+@media (orientation: landscape) and (height < 500px) {
+  .tm-phone-nav-mark > svg {
+    display: none;
+  }
+  .tm-phone-nav-mark:not(:has(.tm-phone-count)) {
+    display: none;
+  }
+  .tm-phone-nav button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .tm-phone-count {
+    position: static;
+  }
+}
+
+:root:has(.tm-phone-frame) .tm-toasts {
+  bottom: calc(var(--tm-phone-nav-height) + env(safe-area-inset-bottom) + var(--tm-space-4));
+}

@@ -174,7 +174,9 @@ test("closing captured lines restores the previous inspector and its draft", asy
   await expect(message).toHaveValue("Keep this commit draft");
 });
 
-test("closing captured lines in a narrow window dismisses its sheet", async ({ page }) => {
+test("closing captured lines on a phone dismisses the sheet and focuses the terminal", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 480, height: 760 });
   await frame(page).tabs.first().click({ button: "right" });
   await page.getByRole("menuitem", { name: "Captured lines" }).click();
@@ -185,5 +187,5 @@ test("closing captured lines in a narrow window dismisses its sheet", async ({ p
   await expect(close).toBeFocused();
   await close.press("Enter");
   await expect(sheet).toHaveCount(0);
-  await expect(frame(page).inspectorToggle).toHaveAccessibleName("Show Inspector");
+  await expect(frame(page).terminalInput).toBeFocused();
 });

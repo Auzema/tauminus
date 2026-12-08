@@ -119,6 +119,50 @@ describe("AgentsRegion", () => {
     expect(region().getByRole("textbox").elements()).toHaveLength(0);
   });
 
+  it("keeps the phone header chips in step with the visible agent groups", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const session = {
+      hostId: null,
+      cli: "codex",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    };
+    const waiting = await agents.start(session);
+    await agents.start(session);
+    agents.report(waiting, { activity: "needsInput", inputKind: "permission" });
+    try {
+      await page.viewport(390, 844);
+      await render(<Root shell={app} />);
+      await page
+        .getByRole("navigation", { name: "Workspace views" })
+        .getByRole("button", { name: /^Agents/u })
+        .click();
+      const header = page.getByRole("banner");
+      const list = page.getByRole("main", { name: "Agents" });
+      await expect.element(list.getByRole("heading", { name: "Need attention (1)" })).toBeVisible();
+      await expect.element(header.getByText("1 need attention")).toBeVisible();
+      await expect.element(list.getByRole("heading", { name: "In progress (1)" })).toBeVisible();
+      await expect.element(header.getByText("1 running")).toBeVisible();
+      const attention = getComputedStyle(
+        header.getByText("1 need attention").element(),
+      ).backgroundColor;
+      const running = getComputedStyle(header.getByText("1 running").element()).backgroundColor;
+      const neutral = getComputedStyle(header.getByText("all hosts").element()).backgroundColor;
+      expect(attention).not.toBe(running);
+      expect(attention).not.toBe(neutral);
+      expect(running).not.toBe(neutral);
+      agents.report(waiting, { activity: "working", inputKind: null });
+      await expect.element(list.getByRole("heading", { name: "In progress (2)" })).toBeVisible();
+      await expect.element(header.getByText("2 running")).toBeVisible();
+      expect(header.getByText("1 need attention").elements()).toHaveLength(0);
+    } finally {
+      await page.viewport(1280, 900);
+    }
+  });
+
   it("shows the exact status beside its icon on touch, without focusing or hovering the row", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);

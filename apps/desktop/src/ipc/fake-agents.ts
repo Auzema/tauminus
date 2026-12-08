@@ -121,9 +121,10 @@ export class FakeAgents implements AgentsClient {
     return Promise.resolve(this.#add(request, row.conversation));
   }
 
-  seen(key: AgentKeyView): Promise<void> {
+  seen(key: AgentKeyView, device: "desktop" | "phone" = "desktop", serial?: string): Promise<void> {
     this.seenCalls.push(key);
-    this.#change(key, { unseen: false });
+    if (serial === undefined || this.#row(key).resultSerial === serial)
+      this.#change(key, device === "phone" ? { phoneUnseen: false } : { unseen: false });
     return Promise.resolve();
   }
 
@@ -159,6 +160,7 @@ export class FakeAgents implements AgentsClient {
         (patch.activity !== undefined && patch.activity !== old.activity) ||
         old.stale);
     this.#change(key, {
+      ...(ended ? { phoneUnseen: patch.result === "completed" || patch.result === "failed" } : {}),
       resultSerial: ended ? (BigInt(old.resultSerial) + 1n).toString() : old.resultSerial,
       stale: false,
       changedMs: this.now,

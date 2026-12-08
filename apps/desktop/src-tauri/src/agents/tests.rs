@@ -23,6 +23,7 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         question: None,
         attached: None,
         unseen: false,
+        phone_unseen: false,
         cancel_report: 0,
         conversation: None,
         tracking: Default::default(),

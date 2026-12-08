@@ -32,7 +32,7 @@ import { HeldCalls } from "@/features/agents/held-calls.ts";
 import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
-import { TreeState } from "@/features/hosts/tree-state.ts";
+import type { TreeState } from "@/features/hosts/tree-state.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
 import { SyncStore } from "@/features/sync/sync-store.ts";
 import { UpdatesStore } from "@/features/updates/updates-store.ts";
@@ -107,7 +107,9 @@ export class Workbench {
           this.hosts.notify(message),
         )
       : undefined;
-    this.agentSessions = options.agentSessions ? new AgentsStore(options.agentSessions) : undefined;
+    this.agentSessions = options.agentSessions
+      ? new AgentsStore(options.agentSessions, options.initialLayoutClass)
+      : undefined;
     this.heldCalls = new HeldCalls(
       this.guard,
       (reason) => this.toast(reason),
@@ -141,7 +143,6 @@ export class Workbench {
       const { status, projects } = this.projects.getSnapshot();
       if (status === "ready") this.avatars.retain(projects);
     });
-    this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
     this.localOs = localOsOf(options.userAgent);
     this.vault = new VaultStore(
       options.vault,
@@ -246,8 +247,10 @@ export class Workbench {
     }
     this.workspace = createWorkspace(this, options);
     if (options.layout)
-      this.workspace.usePaneRatios(options.layout, (why) =>
-        this.hosts.notify(`Pane sizes could not be stored or read: ${why}`),
+      this.workspace.usePaneRatios(
+        options.layout,
+        (why) => this.hosts.notify(`Pane sizes could not be stored or read: ${why}`),
+        options.initialLayoutClass,
       );
     this.runtimeTabs = new RuntimeTabs({
       workspace: this.workspace,
@@ -315,7 +318,9 @@ export class Workbench {
   readonly avatars: AvatarStore;
 
   /** Which branches of the host tree are open on this device. */
-  readonly tree: TreeState;
+  get tree(): TreeState {
+    return this.windowLayout.tree;
+  }
 
   readonly localOs: LocalOs;
 

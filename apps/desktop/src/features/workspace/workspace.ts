@@ -247,9 +247,13 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   #ratios: PaneRatios | undefined;
 
-  usePaneRatios(client: LayoutClient, failed: (message: string) => void): void {
+  usePaneRatios(
+    client: LayoutClient,
+    failed: (message: string) => void,
+    device: LayoutClass = "desktop",
+  ): void {
     this.#ratios = new PaneRatios(client, () => this.#update(this.#snapshot), failed);
-    this.#ratios.select("desktop");
+    this.#ratios.select(device);
   }
 
   setLayoutClass(device: LayoutClass): void {

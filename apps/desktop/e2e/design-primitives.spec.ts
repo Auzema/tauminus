@@ -537,7 +537,10 @@ test.describe("phone dialogs", () => {
       await expect(dialog).toBeVisible();
       await settled(dialog);
       expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
-      const back = dialog.getByRole("button", { name: "Back", exact: true });
+      const back = dialog.getByRole("button", {
+        name: title === "Add host" ? "Back to Hosts" : "Back",
+        exact: true,
+      });
       const box = await back.boundingBox();
       expect(box?.width).toBeGreaterThanOrEqual(44);
       expect(box?.height).toBeGreaterThanOrEqual(44);
@@ -559,10 +562,23 @@ test.describe("phone dialogs", () => {
       await back.click();
       await expect(dialog).toHaveCount(0);
     };
+    const views = page.getByRole("navigation", { name: "Workspace views" });
+    await expect(views.getByRole("button", { name: "Terminal" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     await palette(page).run("Add host");
     await check("Add host");
-    const sidebar = page.getByRole("dialog", { name: "Sidebar" });
-    await sidebar.getByRole("button", { name: /Settings/ }).click();
+    await expect(views.getByRole("button", { name: "Hosts" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("main", { name: "Hosts" })).toBeVisible();
+    await views.getByRole("button", { name: "More", exact: true }).click();
+    await page
+      .getByRole("main", { name: "More", exact: true })
+      .getByRole("button", { name: "Settings", exact: true })
+      .click();
     await check("Settings");
     await palette(page).run("Port forwarding");
     await check("Host tools", true);

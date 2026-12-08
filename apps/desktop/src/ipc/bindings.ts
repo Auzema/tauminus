@@ -386,7 +386,7 @@ export const commands = {
 	 */
 	agentInputChanged: (session: SessionHandle, epoch: number) => __TAURI_INVOKE<void>("agent_input_changed", { session, epoch }),
 	/**  This device showed the session's result to the user. */
-	agentSeen: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_seen", { key })),
+	agentSeen: (key: AgentKeyView, device: "desktop" | "phone" | null, serial: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("agent_seen", { key, device, serial })),
 	/**  The live agent pane currently selected on this device, if any. */
 	agentNoticePane: (key: {
 	/**  The saved host; `null` for this computer. */
@@ -459,12 +459,12 @@ export const commands = {
 	 *  The open branches of the sidebar tree on this device. Hosts open and
 	 *  tab lists closed when nothing was saved or the save cannot be read.
 	 */
-	layoutOpenBranches: () => typedError<OpenBranchesSpec, CommandError>(__TAURI_INVOKE("layout_open_branches")),
+	layoutOpenBranches: (device: "desktop" | "phone" | null) => typedError<OpenBranchesSpec, CommandError>(__TAURI_INVOKE("layout_open_branches", { device })),
 	/**
 	 *  Saves the open branches of the sidebar tree on this device. At most 512
 	 *  nodes in `flipped`, none twice.
 	 */
-	layoutSaveOpenBranches: (branches: OpenBranchesSpec) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_open_branches", { branches })),
+	layoutSaveOpenBranches: (branches: OpenBranchesSpec, device: "desktop" | "phone" | null) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_open_branches", { branches, device })),
 	/**
 	 *  The sidebar saved on this device, clamped to its bounds, or `null` when
 	 *  none was saved or the save cannot be read.
@@ -1184,6 +1184,8 @@ export type AgentRowView_Deserialize = {
 	attached: boolean,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
+	/**  Present for a result the phone has not shown. */
+	phoneUnseen?: boolean | null,
 	/**  Changes on fresh status evidence after a local cancel request. */
 	cancelReport: number,
 	/**  The agent CLI's conversation id, to resume it; never the identity. */
@@ -1233,6 +1235,8 @@ export type AgentRowView_Serialize = {
 	attached: boolean,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
+	/**  Present for a result the phone has not shown. */
+	phoneUnseen?: boolean | null,
 	/**  Changes on fresh status evidence after a local cancel request. */
 	cancelReport: number,
 	/**  The agent CLI's conversation id, to resume it; never the identity. */

@@ -1,0 +1,133 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.tm-screen-head {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  color: var(--tm-text);
+  background: var(--tm-phone-surface, var(--tm-pane));
+}
+.tm-screen-head h1,
+.tm-screen-head p {
+  margin: 0;
+}
+.tm-screen-head h1 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.tm-screen-head button {
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+  color: inherit;
+}
+.tm-screen-head.large {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  column-gap: 8px;
+  min-height: 56px;
+  padding: 10px 16px;
+}
+.tm-screen-titles {
+  min-width: 0;
+  flex: 1;
+}
+.tm-screen-titles h1 {
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+.tm-screen-titles p {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--tm-muted);
+}
+.tm-phone-chip {
+  border-radius: 999px;
+  padding: 0 9px;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+  background: var(--tm-select);
+}
+.tm-phone-chip.attention {
+  color: var(--tm-status-attention);
+  background: color-mix(in srgb, var(--tm-status-attention) 14%, transparent);
+}
+.tm-phone-chip.running {
+  color: var(--tm-status-progress);
+  background: color-mix(in srgb, var(--tm-status-progress) 12%, transparent);
+}
+.tm-phone-header[data-collapsed="true"] .tm-screen-head.large,
+.tm-screen-head.compact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  height: 52px;
+  min-height: 52px;
+  padding: 0 8px;
+}
+.tm-phone-header[data-collapsed="true"] .tm-screen-head.large .tm-screen-titles {
+  grid-column: 2;
+}
+.tm-phone-header[data-collapsed="true"] .tm-screen-head.large h1 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: normal;
+}
+.tm-phone-header[data-collapsed="true"] .tm-screen-head.large p {
+  display: none;
+}
+.tm-screen-action {
+  display: grid;
+  place-items: center;
+  justify-self: end;
+  border-radius: 50%;
+  background: var(--tm-select);
+}
+.tm-screen-trailing {
+  justify-self: end;
+  min-width: 0;
+}
+.tm-screen-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  justify-self: start;
+  font-size: 15px;
+}
+.tm-screen-head.terminal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 56px;
+  min-height: 56px;
+  gap: 8px;
+  padding: 0 12px;
+}
+.tm-screen-context {
+  min-width: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .tm-screen-titles h1 {
+    transition: font-size 160ms;
+  }
+}

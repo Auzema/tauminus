@@ -72,6 +72,24 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
 }
 
 describe("AgentsStore", () => {
+  it("marks only the result shown in the selected device class", async () => {
+    const client = new FakeAgents();
+    const store = new AgentsStore(client);
+    store.start();
+    const { key } = session("$1", 1);
+    client.restore(key, "claude-code");
+    client.report(key, { activity: "idle", result: "completed", unseen: true });
+    const unseen = () => store.getSnapshot().rows[0]!.unseen;
+    expect(unseen()).toBe(true);
+    store.setDevice("phone");
+    expect(unseen()).toBe(true);
+    await store.markShown(key, store.backendRows()[0]!.resultSerial);
+    expect(unseen()).toBe(false);
+    store.setDevice("desktop");
+    expect(unseen()).toBe(true);
+    store.dispose();
+  });
+
   it("keeps a cancel local until fresh evidence, even before the send returns", async () => {
     const client = new FakeAgents();
     const desktop = new AgentsStore(client);

@@ -16,6 +16,8 @@ export type DialogSize = "sm" | "md" | "lg" | "palette";
 export interface DialogProps {
   /** Mount inside the invoking native dialog when it owns the browser top layer. */
   portalRoot?: HTMLElement | undefined;
+  /** A phone sub-screen returns through the same dirty-form guard as Escape. */
+  backLabel?: string;
   title?: ReactNode;
   description?: ReactNode;
   size?: DialogSize;
@@ -60,6 +62,7 @@ export interface DialogProps {
  */
 export function Dialog({
   portalRoot,
+  backLabel,
   title,
   description,
   size = "md",
@@ -224,7 +227,7 @@ export function Dialog({
             <div className="tm-dialog-head">
               <IconButton
                 className="tm-dialog-back"
-                label="Back"
+                label={backLabel ?? "Back"}
                 icon={<ArrowLeft />}
                 disabled={Boolean(backBlocked) || (!dirty && Boolean(dismissBlocked))}
                 {...(backReason && { reason: backReason })}

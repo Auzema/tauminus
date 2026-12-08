@@ -53,8 +53,12 @@ impl AgentNotices {
     pub(crate) fn cancel(&self, key: &SessionKey) {
         self.lock().gate.cancel(key);
     }
-    pub(crate) fn seen(&self, key: &SessionKey) {
-        self.lock().gate.seen(key);
+    pub(crate) fn seen_if(&self, key: &SessionKey, still_current: impl FnOnce() -> bool) {
+        let mut device = self.lock();
+        // A delayed acknowledgement cannot discard a newer pending notification.
+        if still_current() {
+            device.gate.seen(key);
+        }
     }
 }
 
@@ -466,6 +470,76 @@ mod tests {
             } else {
                 assert_eq!(displayed.as_slice(), [(view, Notice::NeedsInput)]);
             }
+        }
+    }
+
+    #[test]
+    fn only_the_acknowledged_result_cancels_the_pending_notice() {
+        use std::time::Duration;
+        use tauminus_app::ports::JournalItem;
+        use tauminus_domain::agent_journal::Position;
+        use tauminus_domain::agent_launch::LaunchToken;
+        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, Outcome, Stamp};
+        use tauminus_domain::{RuntimeId, RuntimeInstance};
+
+        let (app, _scratch) = crate::ipc_tests::app("agent-notice-observed-result");
+        let key = SessionKey::new(
+            HostRef::Local,
+            RuntimeInstance::tmux(42, 1000),
+            RuntimeId::parse("$1").unwrap(),
+        );
+        let agents = app.state::<AgentsState>();
+        let token = LaunchToken::from_bytes([1; 16]);
+        agents
+            .sessions
+            .discovered(key.clone(), Some(token.clone()), None, None)
+            .unwrap();
+        for (seq, report) in [
+            (1, HookReport::Working),
+            (2, HookReport::TurnEnded(Outcome::Completed)),
+        ] {
+            agents.sessions.journal(
+                &HostRef::Local,
+                JournalItem::Evidence {
+                    agent: token.clone(),
+                    evidence: Evidence::Hook(
+                        Stamp {
+                            seq,
+                            at: HostTime(seq),
+                        },
+                        report,
+                    ),
+                    position: Position {
+                        generation: 1,
+                        offset: seq,
+                    },
+                    restart: 0,
+                },
+            );
+        }
+        let serial = agents.sessions.row(&key).unwrap().state.result_serial();
+        assert!(serial > 0);
+        let notices = app.state::<AgentNotices>();
+        for (at, observed, expected) in
+            [(0, serial - 1, Some(Notice::Completed)), (10, serial, None)]
+        {
+            let due = notices
+                .lock()
+                .gate
+                .report(Duration::from_secs(at), &key, Notice::Completed)
+                .unwrap();
+            crate::agents::agent_seen(
+                app.state(),
+                app.state(),
+                AgentKeyView::from(&key),
+                Some(crate::layout::PaneLayoutClass::Phone),
+                Some(observed.to_string()),
+            )
+            .unwrap();
+            assert_eq!(
+                notices.lock().gate.take(due, &key, None, |_| true),
+                expected
+            );
         }
     }
 

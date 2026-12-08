@@ -245,6 +245,7 @@ export interface WorkbenchOptions {
   projects?: ProjectsClient;
   /** The device layout; without it the host tree's open branches are not kept. */
   layout?: LayoutClient;
+  initialLayoutClass?: "desktop" | "phone";
   /** Window lifecycle and system tray; without it Close/Quit run in-page only. */
   lifecycle?: LifecycleClient;
   forwards?: ForwardsClient;

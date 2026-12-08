@@ -148,8 +148,11 @@ describe("tauriAgents", () => {
     commands.agentResume.mockResolvedValue({ status: "ok", data: { ...key, runtimeId: "$2" } });
     await tauriAgents.cancel(key);
     await tauriAgents.seen(key);
+    expect(commands.agentSeen).toHaveBeenLastCalledWith(key, null, null);
+    await tauriAgents.seen(key, "phone", "7");
+    expect(commands.agentSeen).toHaveBeenLastCalledWith(key, "phone", "7");
     await expect(tauriAgents.resume(key)).resolves.toEqual({ ...key, runtimeId: "$2" });
-    for (const call of [commands.agentCancel, commands.agentSeen, commands.agentResume]) {
+    for (const call of [commands.agentCancel, commands.agentResume]) {
       expect(call).toHaveBeenCalledWith(key);
     }
   });

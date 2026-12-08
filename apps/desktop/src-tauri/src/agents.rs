@@ -1420,6 +1420,9 @@ pub(crate) struct AgentRowView {
     pub(crate) attached: bool,
     /// A Completed or Failed result this device has not shown.
     pub(crate) unseen: bool,
+    /// Present for a result the phone has not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) phone_unseen: Option<bool>,
     /// Changes on fresh status evidence after a local cancel request.
     pub(crate) cancel_report: u32,
     /// The agent CLI's conversation id, to resume it; never the identity.
@@ -1490,6 +1493,7 @@ impl From<&AgentRow> for AgentRowView {
             confirmed_ms,
             attached: row.attached.is_some(),
             unseen: row.unseen,
+            phone_unseen: row.phone_unseen.then_some(true),
             cancel_report: row.cancel_report,
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
@@ -1857,10 +1861,38 @@ pub(crate) fn agent_seen(
     notices: State<'_, crate::notices::agents::AgentNotices>,
     agents: State<'_, AgentsState>,
     key: AgentKeyView,
+    device: Option<crate::layout::PaneLayoutClass>,
+    serial: Option<String>,
 ) -> Result<(), CommandError> {
+    let serial = serial
+        .map(|text| {
+            text.parse::<u64>().map_err(|_| {
+                CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "invalid agent result serial".to_owned(),
+                )
+            })
+        })
+        .transpose()?;
     let key = key.try_into()?;
-    notices.seen(&key);
-    Ok(agents.sessions.seen(&key)?)
+    if !agents.sessions.seen_on(
+        &key,
+        device
+            .unwrap_or(crate::layout::PaneLayoutClass::Desktop)
+            .into(),
+        serial,
+    )? {
+        return Ok(());
+    }
+    notices.seen_if(&key, || {
+        serial.is_none_or(|observed| {
+            agents
+                .sessions
+                .row(&key)
+                .is_some_and(|row| row.state.result_serial() == observed)
+        })
+    });
+    Ok(())
 }
 
 /// This computer's time, for when a record starts. It never decides a

@@ -2143,6 +2143,22 @@ async fn a_finished_turn_is_unseen_until_this_device_shows_it() {
         ),
     );
     assert!(row(&world.agents, &key).unseen);
+    let serial = row(&world.agents, &key).state.result_serial();
+    assert!(
+        !world
+            .agents
+            .seen_on(&key, crate::state::DeviceClass::Phone, Some(serial - 1))
+            .unwrap()
+    );
+    assert!(row(&world.agents, &key).phone_unseen);
+    assert!(
+        world
+            .agents
+            .seen_on(&key, crate::state::DeviceClass::Phone, Some(serial))
+            .unwrap()
+    );
+    assert!(!row(&world.agents, &key).phone_unseen);
+    assert!(row(&world.agents, &key).unseen);
     world.agents.seen(&key).unwrap();
     assert!(!row(&world.agents, &key).unseen);
 }

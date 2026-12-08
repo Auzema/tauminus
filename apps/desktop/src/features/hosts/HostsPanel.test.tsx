@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { EditorStore } from "@/features/editor/editor-store.ts";
+import { InspectorStore } from "@/features/inspector/inspector-store.ts";
+import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
+import { FakeGitClient } from "@/ipc/fake-git.ts";
+import type { InspectorClient } from "@/ipc/inspector.ts";
 import { Workbench } from "@/app/workbench.ts";
+import { PhoneFrame } from "@/app/PhoneFrame.tsx";
+import { PhoneScreenHeader } from "@/features/mobile/PhoneScreen.tsx";
 import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import { SyncStore } from "@/features/sync/sync-store.ts";
 import { FAKE_FINGERPRINT, fakeSessionsOver } from "@/ipc/fake.ts";
@@ -258,6 +265,291 @@ const scanning = () => page.getByRole("treeitem", { name: "Scanning sessions" })
 const deleteItem = () => page.getByRole("menuitem", { name: "Delete host…" });
 
 describe("HostsPanel", () => {
+  it("uses the same host commands for a phone menu button and long press, while allowing accessible reordering", async () => {
+    const { app } = await setup({ alpha: true });
+    const view = await show(app);
+    const desktop = item("web");
+    await desktop.getByRole("button", { name: "More actions for web" }).click();
+    const rows = page
+      .getByRole("menuitem")
+      .elements()
+      .map((el) => ({
+        label: document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent,
+        reason: el.getAttribute("data-reason"),
+      }));
+    expect(rows.length).toBeGreaterThan(8);
+    await userEvent.keyboard("{Escape}");
+    await view.rerender(<HostsPanel shell={app} phone onConnect={() => {}} />);
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    const sheet = page.getByRole("dialog", { name: "Actions for web" });
+    for (const { label, reason } of rows) {
+      const button = sheet.getByRole("button", {
+        name: label + (reason ? " " + reason : ""),
+        exact: true,
+      });
+      expect(button.elements()).toHaveLength(1);
+      expect(button.element().getAttribute("aria-disabled")).toBe(reason ? "true" : null);
+    }
+    const order = [...app.hosts.getSnapshot().view.order];
+    const last = sheet.getByRole("button", { name: "Move down Already last" });
+    const disabledAction = last.element();
+    if (!(disabledAction instanceof HTMLButtonElement)) throw new Error("Expected a sheet action");
+    disabledAction.focus();
+    await expect.element(last).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(sheet).toBeVisible();
+    expect(app.hosts.getSnapshot().view.order).toEqual(order);
+    const labels = sheet
+      .getByRole("button")
+      .elements()
+      .map((el) => el.textContent);
+    await sheet.getByRole("button", { name: "Close" }).click();
+    const toggle = page.getByRole("button", { name: "Hide projects on web" });
+    toggle.element().dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        button: 0,
+        pointerType: "touch",
+        isPrimary: true,
+      }),
+    );
+    await expect.element(sheet).toBeVisible();
+    expect(
+      sheet
+        .getByRole("button")
+        .elements()
+        .map((el) => el.textContent),
+    ).toEqual(labels);
+    await sheet.getByRole("button", { name: "Move up", exact: true }).click();
+    await expect
+      .poll(() => app.hosts.getSnapshot().view.order[0])
+      .toBe(app.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")?.id);
+  });
+
+  it("explains a failed phone reorder and dismisses the notice without changing the order", async () => {
+    const { app } = await setup({
+      alpha: true,
+      hostsClient: (client) => ({
+        ...client,
+        moveHost: async () => {
+          throw new Error("Saved hosts are read-only");
+        },
+      }),
+    });
+    await render(<HostsPanel phone shell={app} onConnect={() => {}} />);
+    const before = [...app.hosts.getSnapshot().view.order];
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await page.getByRole("button", { name: "Move up", exact: true }).click();
+    const notice = page.getByRole("status").filter({ hasText: "Could not save host order" });
+    await expect
+      .element(notice)
+      .toHaveTextContent("Could not save host order: Saved hosts are read-only");
+    expect(app.hosts.getSnapshot().view.order).toEqual(before);
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(notice).not.toBeInTheDocument();
+    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+  });
+
+  it("shows touch-sized host, project and tab rows, connection actions and the full-screen Add host form", async () => {
+    const links = new DrivenLinks();
+    const { app, web, api } = await setup({ alpha: true, links, prod: true });
+    const done = vi.fn<() => void>();
+    await render(
+      <PhoneFrame
+        active="Hosts"
+        onNavigate={() => {}}
+        needsInput={undefined}
+        header={
+          <PhoneScreenHeader
+            screen="Hosts"
+            shell={app}
+            title=""
+            onBack={() => {}}
+            onSearch={() => {}}
+          />
+        }
+      >
+        <HostsPanel phone shell={app} onDone={done} onConnect={() => {}} />
+      </PhoneFrame>,
+    );
+    const webToggle = page.getByRole("button", { name: "Hide projects on web" });
+    await expect.element(webToggle).toHaveAccessibleDescription(/prod .*web\.test$/u);
+    await expect
+      .element(page.getByRole("button", { name: "Hide projects on alpha" }))
+      .toHaveAccessibleDescription(/alpha\.test$/u);
+    expect(webToggle.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(60);
+    const pick = page.getByRole("button", { name: "api", exact: true });
+    expect(pick.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(48);
+    await pick.click();
+    expect(app.getState().pickedProject).toBe(api.id);
+    expect(done).toHaveBeenCalledOnce();
+    await page.getByRole("button", { name: "Show tabs in Home" }).click();
+    const tab = document.querySelector<HTMLButtonElement>(".tm-phone-host-tab")!;
+    expect(tab.getBoundingClientRect().height).toBeGreaterThanOrEqual(40);
+    tab.click();
+    expect(app.workspace.activeTab?.id).toBeDefined();
+    expect(done).toHaveBeenCalledTimes(2);
+    const card = page.getByRole("region", { name: "web", exact: true });
+    links.emit(linkStatus({ kind: "connected" }));
+    await expect.element(card.getByText("Connected", { exact: true })).toBeInTheDocument();
+    links.emit(linkStatus({ kind: "disabled" }));
+    await expect.element(card.getByText("Disabled", { exact: true })).toBeVisible();
+    links.emit(
+      linkStatus({
+        kind: "unreachable",
+        sinceMs: null,
+        reason: "Test link down",
+        class: "networkOrDns",
+      }),
+    );
+    await card.getByRole("button", { name: /Reconnect web/ }).click();
+    expect(links.reconnected).toEqual([web.id]);
+    links.emit(
+      linkStatus({
+        kind: "needsAttention",
+        reason: "changed key",
+        class: "hostKey",
+        retryAtMs: null,
+      }),
+    );
+    await card.getByRole("button", { name: /Needs attention/ }).click();
+    await expect.element(page.getByRole("dialog", { name: "Review host key: web" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByText("No projects on alpha", { exact: false })).toBeVisible();
+    await page
+      .getByRole("region", { name: "alpha", exact: true })
+      .getByRole("button", { name: "Add project" })
+      .click();
+    await expect.element(page.getByRole("dialog", { name: "Add project" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    const addButtons = page.getByRole("button", { name: "Add host", exact: true });
+    expect(addButtons.elements()).toHaveLength(2);
+    for (const add of addButtons.elements()) {
+      if (!(add instanceof HTMLButtonElement)) throw new Error("Expected Add host button");
+      add.click();
+      const form = page.getByRole("dialog", { name: "Add host" });
+      // oxlint-disable-next-line no-await-in-loop -- each entry point opens and dismisses the same modal
+      await expect.element(form).toBeVisible();
+      const element = form.element();
+      if (!(element instanceof HTMLElement)) throw new Error("Expected full-screen host form");
+      expect(element.offsetWidth).toBe(document.documentElement.clientWidth);
+      expect(element.offsetHeight).toBe(document.documentElement.clientHeight);
+      // oxlint-disable-next-line no-await-in-loop -- the next entry point needs the modal closed
+      await form.getByRole("button", { name: "Back to Hosts" }).click();
+    }
+  });
+
+  it("opens the selected project's Files and Changes and gives its ID to each data source", async () => {
+    const { app, api } = await setup();
+    const initialTab = app.workspace.activeTab?.id;
+    expect(initialTab).toBeDefined();
+    const initialProject = app.getState().pickedProject;
+    const editor = new EditorStore();
+    const done = vi.fn<() => void>();
+    const files = new FakeProjectFilesClient();
+    await files.create(api.id, "phone-only.txt", "file");
+    const client: InspectorClient = {
+      context: vi.fn<InspectorClient["context"]>(async (id) => id),
+      list: vi.fn<InspectorClient["list"]>((id, path) => files.list(id, path)),
+      read: (id, path) => files.read(id, path),
+      readRange: (id, path, offset, length) => files.readRange(id, path, offset, length),
+      mutate: (id, scope, action) => files.mutate(id, scope, action),
+      write: (id, _scope, path, text, options) => files.save(id, path, text, options.expected),
+      status: async () => ({ branch: "main", changes: [], skipped: 0 }),
+      diff: async () => new Uint8Array(),
+      branches: async () => ({
+        paths: [],
+        maxCount: 512,
+        maxPathBytes: 4096,
+        maxPathsBytes: 16000,
+      }),
+      saveBranches: async () => {},
+      linkTarget: async (_id, path) => ({ path, directory: false }),
+      reveal: async () => {},
+    };
+    const git = new FakeGitClient();
+    const status = vi.spyOn(git, "status");
+    await render(
+      <HostsPanel
+        phone
+        shell={app}
+        inspector={new InspectorStore(client, git)}
+        editor={editor}
+        onDone={done}
+        onConnect={() => {}}
+      />,
+    );
+    const open = async (name: "Files" | "Changes") => {
+      await page.getByRole("button", { name: `More actions for ${api.name}` }).click();
+      await page
+        .getByRole("dialog", { name: `Actions for ${api.name}` })
+        .getByRole("button", { name, exact: true })
+        .click();
+      return page.getByRole("dialog", { name, exact: true });
+    };
+    const listing = await open("Files");
+    await expect.element(listing.getByText("phone-only.txt", { exact: true })).toBeVisible();
+    expect(client.list).toHaveBeenCalledWith(api.id, "");
+    await listing.getByRole("button", { name: "Back to Hosts" }).click();
+    status.mockClear();
+    const changes = await open("Changes");
+    await expect.element(changes.getByRole("tabpanel", { name: "Changes" })).toBeVisible();
+    await expect.poll(() => status.mock.calls.some(([id]) => id === api.id)).toBe(true);
+    await changes.getByRole("button", { name: "Back to Hosts" }).click();
+    expect(app.workspace.activeTab?.id).toBe(initialTab);
+    expect(app.getState().pickedProject).toBe(initialProject);
+    expect(done).not.toHaveBeenCalled();
+
+    const reopened = await open("Files");
+    const file = reopened.getByRole("treeitem").filter({ hasText: "phone-only.txt" });
+    await expect.element(file).toBeVisible();
+    const fileRow = file.element();
+    if (!(fileRow instanceof HTMLElement)) throw new Error("Expected a focusable file row");
+    fileRow.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => editor.getSnapshot().docs.get(api.id)?.path).toBe("phone-only.txt");
+    expect(app.getState().pickedProject).toBe(api.id);
+    expect(done).toHaveBeenCalledOnce();
+    await expect.element(reopened).not.toBeInTheDocument();
+  });
+
+  it("updates the phone summary when a saved host's connection changes", async () => {
+    const links = new DrivenLinks();
+    const { app, web } = await setup({ links, alpha: true });
+    await render(
+      <PhoneFrame
+        active="Hosts"
+        onNavigate={() => {}}
+        needsInput={undefined}
+        header={
+          <PhoneScreenHeader
+            screen="Hosts"
+            shell={app}
+            title=""
+            onBack={() => {}}
+            onSearch={() => {}}
+          />
+        }
+      >
+        <HostsPanel shell={app} onConnect={() => {}} />
+      </PhoneFrame>,
+    );
+    const banner = page.getByRole("banner");
+    await expect.element(item("This computer")).toBeVisible();
+    await expect.element(item("web")).toBeVisible();
+    await expect.element(banner.getByText("3 hosts", { exact: true })).toBeVisible();
+    links.emit(linkStatus({ kind: "connected" }));
+    await expect.element(banner.getByText("3 hosts, 3 connected")).toBeVisible();
+    app.tabs.connectHost(web);
+    await app.hosts.deleteHost(web.id);
+    const deletedHost = page.getByRole("treeitem", { name: "web", exact: true, level: 1 });
+    await expect.element(deletedHost).toHaveAccessibleDescription("This saved host was deleted");
+    expect(app.getState().hostLinks.has(web.id)).toBe(false);
+    await expect.element(banner.getByText("3 hosts, 2 connected")).toBeVisible();
+    links.emit(linkStatus({ kind: "connecting", syncing: false }));
+    await expect.element(banner.getByText("3 hosts, 1 connected")).toBeVisible();
+  });
+
   it("collapses everything from the header and closes no tab", async () => {
     const { app } = await setup();
     await show(app);

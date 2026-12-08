@@ -3,7 +3,7 @@
 
 // The sidebar's two forms: the tree and the icon rail. The shortcut and
 // the edge switch between them, the choice and the width survive a
-// restart, and a narrow window docks the rail with the tree as a sheet.
+// restart, and phone navigation preserves the desktop rail choice.
 
 import { type Page, expect, test } from "@playwright/test";
 import { bootScenario } from "./fixtures/index.ts";
@@ -119,30 +119,29 @@ test("opens a host's flyout from the rail and shows the tab picked there", async
   await expect(f.terminalInput.first()).toBeFocused();
 });
 
-test("docks the rail in a narrow window and opens the tree as a sheet beside it", async ({
-  page,
-}) => {
+test("restores the desktop rail after visiting Hosts on a phone", async ({ page }) => {
   const f = frame(page);
-  await page.setViewportSize(PHONE);
-  await expect(f.root).toHaveAttribute("data-frame-mode", "narrow");
+  await page.keyboard.press("Control+Shift+H");
   await expect(f.rail).toBeVisible();
+  await page.setViewportSize(PHONE);
+  const views = page.getByRole("navigation", { name: "Workspace views" });
+  const terminal = views.getByRole("button", { name: "Terminal", exact: true });
+  await expect(terminal).toHaveAttribute("aria-current", "page");
+  await expect(f.rail).toHaveCount(0);
   await expect(f.sidebar).toHaveCount(0);
   await expect(f.sidebarEdge).toHaveCount(0);
 
-  await f.rail.getByRole("button", { name: "Show hosts" }).click();
-  await expect(f.sidebarSheet).toBeVisible();
-  await expect(f.sidebar).toBeVisible();
-  const sheet = await f.sidebarSheet.boundingBox();
-  expect(sheet?.x ?? 1).toBeLessThanOrEqual(1);
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
+  await views.getByRole("button", { name: "Hosts", exact: true }).click();
+  const hosts = page.getByRole("main", { name: "Hosts" });
+  await expect(hosts).toBeVisible();
+  await expect(hosts.getByRole("searchbox", { name: "Search hosts" })).toBeVisible();
   await expect(f.sidebarSheet).toHaveCount(0);
-  await expect(f.rail).toBeVisible();
+  await terminal.click();
+  await expect(hosts).toHaveCount(0);
 
-  // A wide window again: the tree docks, as this device keeps it.
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(f.sidebar).toBeVisible();
-  await expect(f.rail).toHaveCount(0);
+  await expect(f.rail).toBeVisible();
+  await expect(f.sidebar).toHaveCount(0);
 });
 
 test("reorder is off inside the rail flyout", async ({ page }) => {

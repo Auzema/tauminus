@@ -46,6 +46,7 @@ import {
 
 /** What the frame tells what sits in its sidebar slot. */
 export interface FrameApi {
+  phone?: boolean;
   /** Synchronous visibility for read-only Inspector consumers, including covered startup. */
   inspectorVisible?: boolean;
   mode: FrameMode;
@@ -53,7 +54,7 @@ export interface FrameApi {
   dismiss: () => void;
 }
 
-const FrameContext = createContext<FrameApi>({ mode: "wide", dismiss: () => {} });
+export const FrameContext = createContext<FrameApi>({ mode: "wide", dismiss: () => {} });
 
 /** The frame around the caller: its layout mode, and a way to put its sheet away. */
 export function useFrame(): FrameApi {
@@ -595,7 +596,7 @@ function AppMenu({ entries }: { entries: readonly MenuEntry[] }) {
 }
 
 /** The element a slot's content renders into. It fills whatever container holds it. */
-function slotHost(): HTMLElement {
+export function slotHost(): HTMLElement {
   const host = document.createElement("div");
   host.className = "flex min-h-0 w-full min-w-0 flex-1 flex-col";
   // Moving the host blurs what has focus, so the focused control and its
@@ -655,7 +656,7 @@ function restoreFocus(was: Focused | undefined): void {
  * recreated; a modal dialog inside it loses its modal state when the move
  * takes it out of the document, so it is made modal again.
  */
-function Mount({
+export function Mount({
   host,
   className,
   style,

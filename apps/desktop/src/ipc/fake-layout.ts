@@ -80,9 +80,9 @@ function isBranches(value: unknown): value is OpenBranchesSpec {
   );
 }
 
-function read(storage: Storage | undefined): OpenBranchesSpec | undefined {
+function read(storage: Storage | undefined, key = KEY): OpenBranchesSpec | undefined {
   try {
-    const text = storage?.getItem(KEY);
+    const text = storage?.getItem(key);
     const value: unknown = text ? JSON.parse(text) : undefined;
     return isBranches(value) ? value : undefined;
   } catch {
@@ -173,9 +173,9 @@ export function fakeLayout(options: { storage?: Storage } = {}): FakeLayout {
     byClass.set(device, result);
     return result;
   };
-  let saved = read(options.storage);
-  let sidebar = readSidebar(options.storage);
-  let inspector = readInspector(options.storage);
+  const saved = new Map<LayoutClass, OpenBranchesSpec>();
+  let sidebar: SidebarSpec | null | undefined;
+  let inspector: InspectorSpec | null | undefined;
   let saves = 0;
   let failing = false;
   return {
@@ -196,23 +196,32 @@ export function fakeLayout(options: { storage?: Storage } = {}): FakeLayout {
     fail(value) {
       failing = value;
     },
-    async openBranches() {
+    async openBranches(device = "desktop") {
       if (failing) throw unavailable();
-      return structuredClone(saved ?? DEFAULT);
+      const branches =
+        saved.get(device) ??
+        read(options.storage, device === "desktop" ? KEY : KEY + ".phone") ??
+        DEFAULT;
+      saved.set(device, branches);
+      return structuredClone(branches);
     },
-    async saveOpenBranches(branches) {
+    async saveOpenBranches(branches, device = "desktop") {
       if (failing) throw unavailable();
       check(branches);
       saves += 1;
-      saved = structuredClone(branches);
+      saved.set(device, structuredClone(branches));
       try {
-        options.storage?.setItem(KEY, JSON.stringify(saved));
+        options.storage?.setItem(
+          device === "desktop" ? KEY : KEY + ".phone",
+          JSON.stringify(branches),
+        );
       } catch {
         // A full or blocked storage keeps the value in memory only.
       }
     },
     async sidebar() {
       if (failing) throw unavailable();
+      if (sidebar === undefined) sidebar = readSidebar(options.storage) ?? null;
       return sidebar && { ...sidebar };
     },
     async saveSidebar(spec) {
@@ -234,6 +243,7 @@ export function fakeLayout(options: { storage?: Storage } = {}): FakeLayout {
     },
     async inspector() {
       if (failing) throw unavailable();
+      if (inspector === undefined) inspector = readInspector(options.storage) ?? null;
       return inspector && { ...inspector };
     },
     async saveInspector(spec) {

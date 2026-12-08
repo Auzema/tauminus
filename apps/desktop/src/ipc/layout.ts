@@ -30,8 +30,8 @@ export interface LayoutClient {
   paneRatios(device: LayoutClass): Promise<ClassRatios>;
   savePaneRatios(device: LayoutClass, tab: string, ratios: TabRatios): Promise<void>;
   /** Hosts open and tab lists closed when nothing was saved. */
-  openBranches(): Promise<OpenBranchesSpec>;
-  saveOpenBranches(branches: OpenBranchesSpec): Promise<void>;
+  openBranches(device?: LayoutClass): Promise<OpenBranchesSpec>;
+  saveOpenBranches(branches: OpenBranchesSpec, device?: LayoutClass): Promise<void>;
   /** The saved form and width, the width clamped; null when none was saved. */
   sidebar(): Promise<SidebarSpec | null>;
   /** Saves the form and the width; the backend clamps the width. */
@@ -58,9 +58,9 @@ export const tauriLayout: LayoutClient = {
   savePaneRatios: async (device, tab, ratios) => {
     await unwrap(commands.layoutSavePaneRatios(device, tab, ratios));
   },
-  openBranches: () => unwrap(commands.layoutOpenBranches()),
-  saveOpenBranches: async (branches) => {
-    await unwrap(commands.layoutSaveOpenBranches(branches));
+  openBranches: (device) => unwrap(commands.layoutOpenBranches(device ?? null)),
+  saveOpenBranches: async (branches, device) => {
+    await unwrap(commands.layoutSaveOpenBranches(branches, device ?? null));
   },
   sidebar: () => unwrap(commands.layoutSidebar()),
   saveSidebar: async (sidebar) => {

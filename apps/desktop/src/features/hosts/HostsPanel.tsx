@@ -47,6 +47,9 @@ import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type { HostView, LinkView, IdentityView, ProjectView } from "@/ipc/index.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
+import { PhoneHostCards } from "@/features/mobile/PhoneHostCards.tsx";
+import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
+import type { EditorStore } from "@/features/editor/editor-store.ts";
 import { AddHostDialog } from "./AddHostDialog.tsx";
 import type { AddHostMode } from "./add-host.ts";
 import { THIS_COMPUTER, hostNodes, useTabRefs } from "./host-nodes.ts";
@@ -101,6 +104,9 @@ const END_SESSION_LATER = "Ending a discovered session is unavailable";
 export const SPACE_NOT_KEPT = "Keep this Herdr space as a project to open tabs in it";
 
 interface HostsPanelProps {
+  phone?: boolean;
+  inspector?: InspectorStore;
+  editor?: EditorStore;
   shell: Workbench;
   /** Connects to a saved host. */
   onConnect: (host: HostView) => void;
@@ -122,6 +128,9 @@ interface HostsPanelProps {
 }
 
 export function HostsPanel({
+  phone = false,
+  inspector,
+  editor,
   shell,
   onConnect,
   onDone = noop,
@@ -417,7 +426,11 @@ export function HostsPanel({
     const reason = sessionAttachReason(session);
     return [
       reason === undefined
-        ? { label: "Attach…", icon: <TerminalMark />, run: () => attachSession(session, project) }
+        ? {
+            label: "Attach…",
+            icon: <TerminalMark />,
+            run: () => attachSession(session, project),
+          }
         : { label: "Attach…", icon: <TerminalMark />, reason },
       // Which name the host has is not known here: both are offered.
       ...HERDR_CLIENTS.map((client): MenuEntry => ({
@@ -638,12 +651,25 @@ export function HostsPanel({
   // O(H log H), once per Enter.
   const bestMatch = (text: string) => searchHosts(saved, text, store.groupName)[0]?.host;
 
-  return (
-    <aside
-      ref={aside}
-      aria-label="Hosts"
-      className="flex min-h-0 w-full flex-1 shrink-0 flex-col border-r border-line bg-surface-1 text-[13px]"
-    >
+  const stepHost = (id: string, delta: -1 | 1) =>
+    store.stepHost(id, delta).catch((error: unknown) => {
+      store.notify(`Could not save host order: ${messageOf(error)}`);
+      return undefined;
+    });
+  const notice = state.notice && (
+    <output className="mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs">
+      <span className="flex-1 pt-0.5">{state.notice}</span>
+      <IconButton
+        size="sm"
+        label="Dismiss"
+        icon={<Close />}
+        onClick={() => store.dismissNotice()}
+      />
+    </output>
+  );
+
+  const renderDesktop = () => (
+    <>
       <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
         <div
           {...(hostsFlex ? { style: { flex: hostsFlex } } : {})}
@@ -704,17 +730,7 @@ export function HostsPanel({
               className="tm-input !min-h-8 bg-background pl-8 text-[13px]"
             />
           </div>
-          {state.notice && (
-            <output className="mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs">
-              <span className="flex-1 pt-0.5">{state.notice}</span>
-              <IconButton
-                size="sm"
-                label="Dismiss"
-                icon={<Close />}
-                onClick={() => store.dismissNotice()}
-              />
-            </output>
-          )}
+          {notice}
           {state.status === "loading" && <p className="px-4 text-faint">Loading…</p>}
           {state.status === "failed" && (
             <p role="alert" className="px-4 text-error">
@@ -844,15 +860,7 @@ export function HostsPanel({
                     })
                 : undefined
             }
-            onStepHost={
-              canReorder
-                ? (id, delta) =>
-                    store.stepHost(id, delta).catch((error: unknown) => {
-                      store.notify(`Could not save host order: ${messageOf(error)}`);
-                      return undefined;
-                    })
-                : undefined
-            }
+            onStepHost={canReorder ? stepHost : undefined}
             onMoveProject={
               canReorder
                 ? (id, targetId, after) =>
@@ -881,7 +889,7 @@ export function HostsPanel({
       </div>
       <div className="flex shrink-0 items-center gap-0.5 border-t border-line p-1.5">
         {/* The footer takes the room left and gives way first, so the sidebar's own
-            actions stay inside it. Its content can size itself by that room. */}
+        actions stay inside it. Its content can size itself by that room. */}
         <div className="@container flex min-w-0 flex-1 items-center gap-0.5">{footer}</div>
         <div className="flex shrink-0 items-center gap-0.5">
           <IconButton
@@ -908,6 +916,61 @@ export function HostsPanel({
           )}
         </div>
       </div>
+    </>
+  );
+
+  return (
+    <aside
+      ref={aside}
+      aria-label="Hosts"
+      className="flex min-h-0 w-full flex-1 shrink-0 flex-col border-r border-line bg-surface-1 text-[13px]"
+    >
+      {phone ? (
+        <>
+          <label className="tm-phone-host-search">
+            <Search />
+            <input
+              ref={search}
+              type="search"
+              aria-label="Search hosts"
+              placeholder="Search name, address, tag"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+          </label>
+          {query.trim() && matches.length === 0 && <p>No host matches.</p>}
+          {state.status === "failed" && (
+            <p role="alert">Saved hosts are unavailable: {state.error}</p>
+          )}
+          {state.status === "loading" && <p>Loading hosts…</p>}
+          {projects.status === "failed" && (
+            <p role="alert">
+              Projects are unavailable: {projects.error}{" "}
+              <Button onClick={() => void shell.projects.load()}>Retry</Button>
+            </p>
+          )}
+          {notice}
+          <PhoneHostCards
+            shell={shell}
+            hosts={hosts}
+            projects={treeProjects}
+            tabs={tabRefs}
+            sessionTabs={sessionTabs}
+            projectsReady={projectsReady}
+            inspector={inspector}
+            editor={editor}
+            reorderAvailable={canReorder}
+            onStepHost={stepHost}
+            onDone={onDone}
+            onHostMenu={hostMenuEntries}
+            onAddProject={(host) => setProjectDialog({ kind: "add", host: host.id })}
+            onAttention={(host, status) => setFixing({ host, status })}
+            onReconnect={(host) => void reconnectHost(host)}
+          />
+        </>
+      ) : (
+        renderDesktop()
+      )}
       {fixing && fixingStatus && (
         <HostFixDialog
           name={fixing.host.label}
@@ -985,7 +1048,13 @@ export function HostsPanel({
         />
       )}
       {adding && (
-        <AddHostDialog shell={shell} identities={identities} mode={adding} onClose={closeAdd} />
+        <AddHostDialog
+          phone={phone}
+          shell={shell}
+          identities={identities}
+          mode={adding}
+          onClose={closeAdd}
+        />
       )}
       {checking && (
         <AddHostDialog

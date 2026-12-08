@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Layout across window sizes: the frame modes (wide, medium, narrow), the
-// rail with the tree as a sheet in a narrow window, dialogs that fit the window, touch target sizes, and the
-// theme switch.
+// Layout across window sizes, host navigation, adaptive dialogs, touch targets and theme changes.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 const sidebar = (page: Page) => frame(page).sidebar;
 const hostsButton = (page: Page) => frame(page).sidebarToggle;
+const phoneTab = (page: Page, name: string) =>
+  page
+    .getByRole("navigation", { name: "Workspace views" })
+    .getByRole("button", { name, exact: true });
 const focusedScreen = (page: Page) => frame(page).focusedScreen;
 
 const PHONE = { width: 390, height: 844 };
@@ -35,117 +37,71 @@ test.describe("on a phone", () => {
     await expect(focusedScreen(page)).toContainText("$");
   });
 
-  test("stacks a host key prompt in a pane at its narrowest", async ({ page }) => {
-    await hostsButton(page).click();
+  test("answers the host-key and password prompts at 390 px", async ({ page }) => {
+    await phoneTab(page, "Hosts").click();
     await importConfig(page);
     await frame(page).connectHost("prompt");
+    await expect(dialogs(page).fingerprint).toBeInViewport();
+    for (const name of ["Cancel", "Trust once", "Trust and remember"]) {
+      // oxlint-disable-next-line no-await-in-loop -- check each of the three actual actions
+      await expect(page.getByRole("button", { name, exact: true })).toBeInViewport();
+    }
+    await noSideScroll(page);
     await dialogs(page).trustOnce.click();
     const password = dialogs(page).named("Password for alice@prompt.test");
     await password.getByLabel("Password", { exact: true }).fill("secret");
     await password.getByLabel("Password", { exact: true }).press("Enter");
     await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
-    // A phone has no room for two panes side by side.
     await page.keyboard.press("Control+Shift+D");
     await expect(frame(page).panes).toHaveCount(1);
-    // Turned on its side it has, each pane near its 260 px minimum: the
-    // window leaves the work area 540 px, whatever the rail and padding take.
-    await page.setViewportSize({ width: PHONE.height, height: PHONE.width });
-    const area = page.locator("[data-split-root]");
-    await expect
-      .poll(() => area.evaluate((element) => element.clientWidth))
-      .toBeLessThan(PHONE.height);
-    const chrome = PHONE.height - (await area.evaluate((element) => element.clientWidth));
-    await page.setViewportSize({ width: chrome + 540, height: PHONE.width });
-    // The work area is measured once the window settles; a third pane never fits.
-    await expect
-      .poll(async () => {
-        await page.keyboard.press("Control+Shift+D");
-        return frame(page).panes.count();
-      })
-      .toBe(2);
-    const fingerprint = dialogs(page).fingerprint;
-    await expect(fingerprint).toBeVisible();
-    const label = page.getByText("Fingerprint", { exact: true });
-    const [code, term] = await Promise.all([fingerprint.boundingBox(), label.boundingBox()]);
-    if (!code || !term) throw new Error("no fingerprint on screen");
-    // Label above value, so the 50-character fingerprint gets the whole width.
-    expect(code.y).toBeGreaterThan(term.y + term.height - 1);
-    expect(Math.abs(code.x - term.x)).toBeLessThan(1.5);
-    const widths = await Promise.all(
-      ["Cancel", "Trust once", "Trust and remember"].map(async (name) => {
-        const box = await page.getByRole("button", { name, exact: true }).boundingBox();
-        return Math.round(box?.width ?? 0);
-      }),
-    );
-    expect(new Set(widths).size).toBe(1);
-    await noSideScroll(page);
   });
 
-  test("starts on the terminal and opens the hosts as a drawer", async ({ page }) => {
-    await expect(sidebar(page)).toHaveCount(0);
-    await expect(hostsButton(page)).toHaveAttribute("aria-pressed", "false");
-    await noSideScroll(page);
-
-    await hostsButton(page).click();
+  test("opens Hosts across the phone width and returns to the terminal", async ({ page }) => {
+    await expect(phoneTab(page, "Terminal")).toHaveAttribute("aria-current", "page");
+    await phoneTab(page, "Hosts").click();
+    await expect(phoneTab(page, "Hosts")).toHaveAttribute("aria-current", "page");
     await expect(sidebar(page)).toBeVisible();
-    const box = await sidebar(page).boundingBox();
-    // The drawer leaves a strip of the terminal to tap away.
-    expect(box?.width).toBeLessThanOrEqual(PHONE.width - 48);
+    await expect(frame(page).sidebarSheet).toHaveCount(0);
+    expect((await page.getByRole("main", { name: "Hosts" }).boundingBox())?.width).toBe(
+      PHONE.width,
+    );
     await noSideScroll(page);
-
-    await frame(page).closeSheet(frame(page).sidebarSheet).click();
-    await expect(sidebar(page)).toHaveCount(0);
+    await phoneTab(page, "Terminal").click();
+    await expect(focusedScreen(page)).toContainText("$");
   });
 
-  test("keeps keys out of the terminal the drawer covers", async ({ page }) => {
-    await hostsButton(page).click();
+  test("keeps host-search keystrokes out of the terminal", async ({ page }) => {
+    await phoneTab(page, "Hosts").click();
     const search = sidebar(page).getByRole("searchbox", { name: "Search hosts" });
-    await expect(search).toBeFocused();
+    await search.click();
     await page.keyboard.type("zz");
     await expect(search).toHaveValue("zz");
-    await expect(focusedScreen(page)).not.toContainText("zz");
-
     await page.keyboard.press("Escape");
-    // The first Escape only clears the query; the drawer stays.
     await expect(search).toHaveValue("");
     await expect(sidebar(page)).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(sidebar(page)).toHaveCount(0);
-    // Focus returns to the terminal a frame after the drawer goes.
-    await expect(frame(page).terminalInput).toBeFocused();
+    await phoneTab(page, "Terminal").click();
+    await expect(focusedScreen(page)).not.toContainText("zz");
+    await frame(page).terminalInput.focus();
     await page.keyboard.type("echo back");
     await expect(focusedScreen(page)).toContainText("echo back");
   });
 
-  test("closes the drawer on connect, and Escape in its dialogs leaves it open", async ({
-    page,
-  }) => {
-    await hostsButton(page).click();
+  test("returns to Hosts after closing its dialog and to Terminal on connect", async ({ page }) => {
+    await phoneTab(page, "Hosts").click();
     await importConfig(page);
-
     await sidebar(page).getByRole("button", { name: "Add host", exact: true }).click();
     const editor = frame(page).addHostDialog;
     await expect(editor).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(editor).toHaveCount(0);
-    await expect(sidebar(page)).toBeVisible();
-
-    // Focus returns to the button that opened the editor, and a focused
-    // button shows its tooltip at once. The first Escape hides the tooltip
-    // and goes no further (docs/design.md), so the drawer needs a second.
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(sidebar(page)).toHaveCount(0);
-
-    await hostsButton(page).click();
+    await expect(phoneTab(page, "Hosts")).toHaveAttribute("aria-current", "page");
     await frame(page).connectHost("prompt");
-    await expect(sidebar(page)).toHaveCount(0);
+    await expect(phoneTab(page, "Terminal")).toHaveAttribute("aria-current", "page");
     await expect(dialogs(page).trustOnce).toBeVisible();
   });
 
   test("shows dialogs as sheets along the bottom edge", async ({ page }) => {
-    await hostsButton(page).click();
+    await phoneTab(page, "Hosts").click();
     await importConfig(page);
     const editor = await frame(page).editHost("prompt");
     // Measure the resting sheet, not its opening animation.
@@ -157,15 +113,13 @@ test.describe("on a phone", () => {
   });
 });
 
-test("docks the rail in place of the tree in a narrow window and brings the tree back", async ({
-  page,
-}) => {
+test("switches from the desktop tree to phone navigation and back", async ({ page }) => {
   await page.goto("/");
   await expect(sidebar(page)).toBeVisible();
   await expect(frame(page).rail).toHaveCount(0);
   await page.setViewportSize(PHONE);
   await expect(sidebar(page)).toHaveCount(0);
-  await expect(frame(page).rail).toBeVisible();
+  await expect(phoneTab(page, "Terminal")).toHaveAttribute("aria-current", "page");
   await page.setViewportSize({ width: 1200, height: 760 });
   await expect(sidebar(page)).toBeVisible();
   await expect(frame(page).rail).toHaveCount(0);
@@ -176,7 +130,7 @@ test("keeps the saved host-list choice through a narrow window", async ({ page }
   await expect(sidebar(page)).toBeVisible();
   await page.setViewportSize(PHONE);
   await expect(sidebar(page)).toHaveCount(0);
-  await hostsButton(page).click();
+  await phoneTab(page, "Hosts").click();
   await importConfig(page);
   await frame(page).connectHost("prompt");
   await expect(sidebar(page)).toHaveCount(0);
@@ -406,14 +360,12 @@ for (const [command, name] of [
 }
 
 // The frame's breakpoints (app/frame.ts): wide from sidebar + Inspector + 520
-// = 1000 px, medium from sidebar + 520 = 752 px, narrow below.
+// = 1000 px. The phone frame takes over below 760 px.
 const MODES = [
   { width: 1440, mode: "wide" },
   { width: 1000, mode: "wide" },
   { width: 999, mode: "medium" },
-  { width: 752, mode: "medium" },
-  { width: 751, mode: "narrow" },
-  { width: 390, mode: "narrow" },
+  { width: 760, mode: "medium" },
 ] as const;
 
 test("a mounted split follows desktop and phone ratios without replacing terminal panes", async ({
@@ -444,7 +396,9 @@ test("a mounted split follows desktop and phone ratios without replacing termina
       .locator("section[data-pane-id]")
       .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-pane-id"))),
   ).toEqual(terminals);
-  await expect(edge).toBeFocused();
+  await edge.focus();
+  await edge.press("ArrowUp");
+  await expect(edge).toHaveAttribute("aria-valuenow", "35");
 });
 
 test.describe("frame modes", () => {
@@ -454,14 +408,8 @@ test.describe("frame modes", () => {
       await page.goto("/");
       await frame(page).ready();
       await expect(frame(page).root).toHaveAttribute("data-frame-mode", mode);
-      // Wide and medium dock the tree; narrow docks the rail.
-      if (mode === "narrow") {
-        await expect(sidebar(page)).toHaveCount(0);
-        await expect(frame(page).rail).toBeVisible();
-      } else {
-        await expect(sidebar(page)).toBeVisible();
-        await expect(frame(page).rail).toHaveCount(0);
-      }
+      await expect(sidebar(page)).toBeVisible();
+      await expect(frame(page).rail).toHaveCount(0);
       await expect(frame(page).sidebarSheet).toHaveCount(0);
       await expect(frame(page).statusBar).toContainText("Local shell");
       await noSideScroll(page);
@@ -471,7 +419,7 @@ test.describe("frame modes", () => {
   test("opens the Inspector dock or sheet in every window mode", async ({ page }) => {
     await page.goto("/");
     await frame(page).ready();
-    for (const { width, mode } of [MODES[0], MODES[2], MODES[4]]) {
+    for (const { width, mode } of [MODES[0], MODES[2]]) {
       // oxlint-disable-next-line no-await-in-loop -- each viewport owns its dock/sheet
       await page.setViewportSize({ width, height: 760 });
       // oxlint-disable-next-line no-await-in-loop -- wait for this viewport's real frame
@@ -518,21 +466,6 @@ test.describe("frame modes", () => {
     await expect(frame(page).sidebarSheet).toHaveCount(0);
   });
 
-  test("shows the sidebar as a sheet in a narrow window and closes it on Escape", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 700, height: 760 });
-    await page.goto("/");
-    await frame(page).ready();
-    await expect(sidebar(page)).toHaveCount(0);
-    await hostsButton(page).click();
-    await expect(frame(page).sidebarSheet).toBeVisible();
-    await expect(sidebar(page)).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(frame(page).sidebarSheet).toHaveCount(0);
-    await expect(frame(page).terminalInput).toBeFocused();
-  });
-
   test("keeps a host draft while the window changes mode", async ({ page }) => {
     await page.setViewportSize({ width: 1300, height: 760 });
     await page.goto("/");
@@ -557,18 +490,5 @@ test.describe("frame modes", () => {
     await editor.getByRole("button", { name: "Save host" }).click();
     await expect(editor).toHaveCount(0);
     await expect(frame(page).host("draft-host")).toBeVisible();
-  });
-
-  test("keeps the sheet when Escape closes the editor inside it", async ({ page }) => {
-    await page.setViewportSize(PHONE);
-    await page.goto("/");
-    await frame(page).ready();
-    await hostsButton(page).click();
-    await sidebar(page).getByRole("button", { name: "Add host", exact: true }).click();
-    await expect(frame(page).addHostDialog).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(frame(page).addHostDialog).toHaveCount(0);
-    // The sheet stays: Escape closed the editor only.
-    await expect(frame(page).sidebarSheet).toBeVisible();
   });
 });

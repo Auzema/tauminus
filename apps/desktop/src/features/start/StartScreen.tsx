@@ -3,6 +3,7 @@
 
 import { type ReactNode, useEffect, useId, useSyncExternalStore } from "react";
 
+import { useFrame } from "@/app/Frame.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { layerOpen } from "@/design/focus.ts";
@@ -17,6 +18,8 @@ import { restoreNote, restoreUnavailable } from "./start-store.ts";
  * It counts nothing: no statistics, only the four rows and the recents.
  */
 export function StartScreen({ shell }: { shell: Workbench }) {
+  const embedded = useFrame().phone;
+  const Region = embedded ? "div" : "main";
   const { restore, recents } = useSyncExternalStore(shell.start.subscribe, shell.start.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
@@ -48,8 +51,8 @@ export function StartScreen({ shell }: { shell: Workbench }) {
     void shell.commands.run(id);
   };
   return (
-    <main
-      aria-label="Start"
+    <Region
+      aria-label={embedded ? undefined : "Start"}
       className="flex min-h-0 flex-1 justify-center overflow-auto bg-background px-4 pt-14 pb-4"
     >
       <div className="w-full max-w-[640px]">
@@ -171,7 +174,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           </Button>
         </div>
       </div>
-    </main>
+    </Region>
   );
 }
 

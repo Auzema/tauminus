@@ -21,7 +21,7 @@ import { AgentsRegion } from "./AgentsRegion.tsx";
 let app: Workbench;
 afterEach(() => app?.dispose());
 
-async function setup(prod: boolean, rail = false) {
+async function setup(prod: boolean, frame?: "rail" | "phone") {
   const hosts = fakeHosts();
   const saved = await hosts.saveHost({ label: "demo-box", address: "demo.test", tags: [] });
   const host = saved.hosts.find((h) => h.label === "demo-box")!;
@@ -66,10 +66,10 @@ async function setup(prod: boolean, rail = false) {
   const hold = (command: string) =>
     guard.hold(host.id, { agent: "demo-agent", cwd: "/srv/demo", command });
   const alerts = vi.spyOn(app, "toast");
-  if (rail) app.windowLayout.setSidebar({ form: "rail", width: 280 });
+  if (frame === "rail") app.windowLayout.setSidebar({ form: "rail", width: 280 });
   await render(
-    rail ? (
-      <div style={{ width: 1000, height: 700 }}>
+    frame ? (
+      <div style={frame === "rail" ? { width: 1000, height: 700 } : undefined}>
         <Root shell={app} />
       </div>
     ) : (
@@ -84,7 +84,7 @@ async function setup(prod: boolean, rail = false) {
 const dialog = () => page.getByRole("dialog", { name: "Review held tool call" });
 
 it("opens a held permission from the status bar without showing the previous question or revealing an unrelated tab", async () => {
-  const { hold, agents, key, guard } = await setup(false, true);
+  const { hold, agents, key, guard } = await setup(false, "rail");
   agents.report(key, {
     activity: "needsInput",
     inputKind: "question",
@@ -162,7 +162,7 @@ it.each([
   ["policy changed, ask again", "changePolicy"],
   ["guard link lost", "loseLink"],
 ] as const)("closes with %s when the broker withdraws the call", async (reason, method) => {
-  const { guard, host, hold } = await setup(false, true);
+  const { guard, host, hold } = await setup(false, "rail");
   hold("pwd");
   await expect
     .element(page.getByText("An agent needs permission to run a tool call.", { exact: true }))
@@ -184,15 +184,17 @@ it.each([
 it("occupies the full phone viewport and keeps Deny reachable", async () => {
   await page.viewport(390, 844);
   try {
-    const { hold } = await setup(true);
-    hold("printf 'phone'");
-    await page.getByRole("button", { name: "1 held tool call" }).click();
+    const { guard, hold } = await setup(true, "phone");
+    const call = hold("printf 'phone'");
+    const footer = page.getByRole("contentinfo", { name: "Status bar" });
+    await footer.getByRole("button", { name: "1 held tool call" }).click();
     await page
       .getByRole("dialog", { name: "Needs input" })
       .getByRole("button", { name: /Codex.*Permission/ })
       .first()
       .click();
     await expect.element(dialog()).toBeVisible();
+    await expect.element(dialog().getByText(call.command, { exact: true })).toBeVisible();
     await expect
       .poll(() => dialog().element().getBoundingClientRect().width)
       .toBe(window.innerWidth);
@@ -201,6 +203,7 @@ it("occupies the full phone viewport and keeps Deny reachable", async () => {
       .toBe(window.innerHeight);
     await dialog().getByRole("button", { name: "Deny" }).click();
     await expect.element(dialog()).not.toBeInTheDocument();
+    expect(guard.answers.map(({ id, decision }) => [id, decision])).toEqual([[call.id, "deny"]]);
   } finally {
     await page.viewport(1280, 720);
   }

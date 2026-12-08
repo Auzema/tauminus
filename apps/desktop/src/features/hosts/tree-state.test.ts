@@ -11,6 +11,17 @@ import { TreeState, hostKey, projectKey } from "./tree-state.ts";
 const noop = () => {};
 
 describe("TreeState", () => {
+  it("saves a phone expansion separately from pending desktop tree changes", async () => {
+    const layout = fakeLayout();
+    const desktop = new TreeState(layout);
+    const phone = new TreeState(layout, noop, "phone");
+    desktop.toggle(hostKey("dev"));
+    phone.toggle(projectKey("web"));
+    await Promise.all([desktop.settled(), phone.settled()]);
+    expect((await layout.openBranches("desktop")).flipped).toEqual([{ kind: "host", id: "dev" }]);
+    expect((await layout.openBranches("phone")).flipped).toEqual([{ kind: "project", id: "web" }]);
+  });
+
   it("starts with hosts open and tab lists closed", () => {
     const tree = new TreeState();
     expect(tree.isOpen(hostKey(null))).toBe(true);

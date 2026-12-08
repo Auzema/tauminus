@@ -6,6 +6,7 @@
 @import "tailwindcss";
 @import "../design/tokens.css";
 @import "../design/primitives.css";
+@import "../design/phone.css";
 @import "@xterm/xterm/css/xterm.css";
 /* Bundled, so the app looks the same on every OS and never fetches a font. */
 @import "@fontsource-variable/geist/wght.css";

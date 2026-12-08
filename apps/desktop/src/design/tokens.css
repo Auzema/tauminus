@@ -434,6 +434,18 @@
 
 :root {
   /* Scales shared by both themes. */
+  --tm-phone-base: var(--tm-bg);
+  --tm-phone-surface: var(--tm-pane);
+  --tm-phone-raised: var(--tm-elev);
+  --tm-phone-hairline: var(--tm-line);
+  --tm-phone-pressed: var(--tm-pressed);
+  --tm-phone-attention: var(--tm-status-attention);
+  --tm-status-alert: color-mix(in oklch, var(--tm-status-attention) 55%, var(--tm-red));
+  --tm-phone-alert: var(--tm-status-alert);
+  --tm-phone-radius-sm: 12px;
+  --tm-phone-radius: 16px;
+  --tm-phone-radius-lg: 24px;
+  --tm-phone-nav-height: 48px;
   --tm-radius-sm: 4px;
   --tm-radius: 6px;
   --tm-radius-lg: 10px;
