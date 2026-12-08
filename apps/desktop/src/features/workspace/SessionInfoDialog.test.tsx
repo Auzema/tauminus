@@ -79,6 +79,45 @@ async function setupShell({
 }
 
 describe("SessionInfoDialog", () => {
+  it("describes the requested Codex policy only for a session with known launch settings", async () => {
+    const { shell, saved } = await setupShell();
+    const request = {
+      cli: "codex",
+      hostId: saved.id,
+      args: [],
+      folder: null,
+      executable: null,
+      projectId: null,
+    };
+    expect(shell.tabs.openPlainAgent(request, "Codex", "web").ok).toBe(true);
+    const tab = shell.workspace.activeTab!;
+    const terminal = shell.workspace.terminal(tab.focused)!;
+    const surface = document.createElement("div");
+    document.body.append(surface);
+    try {
+      terminal.attach(surface);
+      await render(<SessionInfoDialog shell={shell} tab={tab} />);
+      const mode = page.getByRole("group", { name: "Agent mode" });
+      const requested = "Tauminus requested supervised mode at launch.";
+      await expect.element(mode.getByText(/Use \/status in this Codex session/u)).toBeVisible();
+      await expect
+        .element(mode)
+        .toHaveAccessibleDescription(
+          requested + " Use /status in this Codex session to check its permissions.",
+        );
+      const spec = terminal.spec;
+      if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing launch key");
+      fakeAgents.detach(spec.key);
+      await expect.element(mode).toHaveAccessibleDescription(requested);
+      fakeAgents.remove(spec.key);
+      fakeAgents.restore(spec.key, "codex");
+      await expect.element(mode.getByText("Launch mode unknown for this session.")).toBeVisible();
+      await expect.element(mode).not.toHaveAccessibleDescription(/requested supervised mode/u);
+    } finally {
+      surface.remove();
+    }
+  });
+
   it("uses the tab name for a plain local terminal and closes via the footer and Escape", async () => {
     const { shell, home } = await setupShell();
     expect(shell.tabs.newTerminalIn(home).ok).toBe(true);

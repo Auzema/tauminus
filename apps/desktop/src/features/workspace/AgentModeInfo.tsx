@@ -34,6 +34,7 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
   });
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   if (!row) return null;
+  const showCodexPolicy = row.cli === "codex" && row.launchMode === "supervised";
   const hostId = row.key.hostId;
   const host = hosts.view.hosts.find((entry) => entry.id === hostId);
   const supervised = row.launchMode === "supervised";
@@ -43,10 +44,20 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
       ? "The host's guard setting is unknown."
       : "Full access is unavailable for agent launches in this version.";
   return (
-    <fieldset aria-label="Agent mode" className="mt-4 grid gap-2 text-[13px]">
+    <fieldset
+      aria-label="Agent mode"
+      aria-describedby={showCodexPolicy ? `${id}-codex-policy` : undefined}
+      className="mt-4 grid gap-2 text-[13px]"
+    >
       <legend className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
         Launch mode
       </legend>
+      {showCodexPolicy && (
+        <p id={`${id}-codex-policy`} className="text-muted">
+          Tauminus requested supervised mode at launch.
+          {row.attached && " Use /status in this Codex session to check its permissions."}
+        </p>
+      )}
       <label className="flex items-start gap-2">
         <input
           type="radio"
