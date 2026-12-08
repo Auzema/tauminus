@@ -5299,6 +5299,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         forge,
         json!({"forge":"gitlab","owner":null,"reachable":true})
     );
+    let recent = || call(&app, "history_recent_commands", json!({"host":""}));
+    assert_eq!(recent().unwrap(), json!([]));
     let rotate = |current: &str| {
         call(
             &app,
@@ -5317,6 +5319,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     call(&app, "vault_lock", json!({})).unwrap();
     call(&app, "vault_unlock", json!({"password":REPLACEMENT})).unwrap();
     assert_eq!(call(&app, "identities_list", json!({})).unwrap(), rows);
+    // The history receiver opens the database under the rotated vault before the file scan.
+    assert_eq!(recent().unwrap(), json!([]));
     let mut files = std::collections::BTreeMap::new();
     let mut directories = vec![config.clone()];
     while let Some(directory) = directories.pop() {
@@ -5341,6 +5345,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         assert_eq!(row["path"].as_str(), Some(submitted_path.as_str()));
     }
     assert!(!files[&config.join("vault.json")].is_empty());
+    assert!(!files[&config.join("history.db")].is_empty());
     assert!(files[&config.join("state.db")].starts_with(b"SQLite format 3\0"));
     let contains =
         |bytes: &[u8], marker: &str| bytes.windows(marker.len()).any(|w| w == marker.as_bytes());
@@ -5356,4 +5361,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     for (path, bytes) in files {
         canaries.check(path.display(), &bytes);
     }
+
+    call(&app, "vault_lock", json!({})).unwrap();
+    assert_eq!(recent().unwrap_err()["code"], "vault_locked");
+    drop(app);
 }
