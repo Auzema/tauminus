@@ -94,7 +94,6 @@ describe("transfer queue settings", () => {
       preview: false,
       wrap: true,
       indent: undefined,
-      confirmDuplicate: true,
       destination: "",
     });
     await client.set("files.hidden", true);
@@ -102,7 +101,6 @@ describe("transfer queue settings", () => {
     await client.set("files.preview", "preview");
     await client.set("files.wrap", false);
     await client.set("files.tabSize", "4");
-    await client.set("files.confirmDuplicate", false);
     await client.set("files.destination", "/downloads");
     expect(readFileSettings(await client.list())).toEqual({
       hidden: true,
@@ -110,7 +108,6 @@ describe("transfer queue settings", () => {
       preview: true,
       wrap: false,
       indent: 4,
-      confirmDuplicate: false,
       destination: "/downloads",
     });
     await client.set("vault.idleMinutes", 1);
@@ -129,7 +126,6 @@ describe("transfer queue settings", () => {
       "files.preview",
       "files.wrap",
       "files.tabSize",
-      "files.confirmDuplicate",
       "files.destination",
       "files.concurrent",
       "files.historyKeep",

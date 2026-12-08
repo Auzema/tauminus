@@ -406,7 +406,8 @@ async fn every_byte_of_the_budget_comes_back_after_a_cancel_and_after_an_error()
             &copy_job,
             channel().0,
             cancel,
-            Arc::clone(&held)
+            Arc::clone(&held),
+            crate::ports::CopyPublication::Standard,
         ),
         stopper
     );
@@ -423,6 +424,7 @@ async fn every_byte_of_the_budget_comes_back_after_a_cancel_and_after_an_error()
         channel().0,
         never(),
         Arc::clone(&held),
+        crate::ports::CopyPublication::Standard,
     )
     .await;
     assert!(matches!(result, Err(SftpError::Closed)), "{result:?}");

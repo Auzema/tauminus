@@ -63,7 +63,7 @@ function runtimeName(spec: Extract<SessionSpec, { kind: "runtime" | "runtime-new
 
 function isActive(transfer: TransferView): boolean {
   const { kind } = transfer.status;
-  return kind === "queued" || kind === "transferring" || kind === "paused";
+  return kind === "queued" || kind === "transferring" || kind === "paused" || kind === "conflict";
 }
 
 /** The label a pane's session is listed by. */

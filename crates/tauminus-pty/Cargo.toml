@@ -13,6 +13,8 @@ publish.workspace = true
 
 [dependencies]
 portable-pty.workspace = true
+# Project downloads already stage with tempfile (MIT OR Apache-2.0, maintained by the Rust tempfile project).
+tempfile = "3"
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
@@ -28,6 +30,10 @@ xattr = "1.6.1"
 [dev-dependencies]
 tauminus-app = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+# Maintained by Microsoft, MIT OR Apache-2.0; preserves DACLs of captured files.
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 filedescriptor = "0.8.3"

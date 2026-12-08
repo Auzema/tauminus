@@ -84,6 +84,25 @@ pub async fn copy(
     progress: watch::Sender<TransferProgress>,
     cancel: watch::Receiver<()>,
 ) -> Result<u64, SftpError> {
+    copy_with_publication(
+        from,
+        to,
+        job,
+        progress,
+        cancel,
+        crate::ports::CopyPublication::Standard,
+    )
+    .await
+}
+
+pub(crate) async fn copy_with_publication(
+    from: &dyn SftpPort,
+    to: &dyn SftpPort,
+    job: &HostCopy,
+    progress: watch::Sender<TransferProgress>,
+    cancel: watch::Receiver<()>,
+    publication: crate::ports::CopyPublication,
+) -> Result<u64, SftpError> {
     copy_within(
         from,
         to,
@@ -91,6 +110,7 @@ pub async fn copy(
         progress,
         cancel,
         Arc::new(Semaphore::new(BUDGET)),
+        publication,
     )
     .await
 }
@@ -104,6 +124,7 @@ async fn copy_within(
     progress: watch::Sender<TransferProgress>,
     mut cancel: watch::Receiver<()>,
     budget: Arc<Semaphore>,
+    publication: crate::ports::CopyPublication,
 ) -> Result<u64, SftpError> {
     if job.from_host == job.to_host {
         let checked = tokio::select! {
@@ -135,8 +156,14 @@ async fn copy_within(
         _ = cancel.changed() => return Err(SftpError::Cancelled),
     };
     let entry = reader.entry().clone();
+    let open = match publication {
+        crate::ports::CopyPublication::Interactive(approval) => {
+            to.open_write_interactive(job, &entry, approval)
+        }
+        crate::ports::CopyPublication::Standard => to.open_write(job, &entry),
+    };
     let opened = tokio::select! {
-        writer = to.open_write(job, &entry) => Some(writer),
+        writer = open => Some(writer),
         _ = cancel.changed() => None,
     };
     let writer = match opened {
@@ -156,7 +183,7 @@ async fn copy_within(
     };
     // Not cancellable: see the module notes.
     let outcome = match outcome {
-        Ok(moved) => finish(from, &*reader, &*writer, &job.from)
+        Ok(moved) => finish(from, &*reader, &*writer, &job.from, cancel)
             .await
             .map(|()| moved),
         Err(error) => Err(error),
@@ -205,6 +232,7 @@ async fn finish(
     reader: &dyn RemoteRead,
     writer: &dyn RemoteWrite,
     path: &str,
+    cancel: watch::Receiver<()>,
 ) -> Result<(), SftpError> {
     let entry = reader.entry();
     // By path, a file replaced by another; by handle, the open file edited.
@@ -216,10 +244,13 @@ async fn finish(
         }
     }
     writer
-        .finish(CopyMeta {
-            mode: entry.mode,
-            modified: entry.modified,
-        })
+        .finish_until(
+            CopyMeta {
+                mode: entry.mode,
+                modified: entry.modified,
+            },
+            Some(cancel),
+        )
         .await
 }
 

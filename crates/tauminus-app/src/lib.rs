@@ -62,8 +62,8 @@ pub use connections::{
     AuthorizedTarget, Connections, DialPermit, Draft, LiveKey, Login, LoginError, LoginGate,
 };
 pub use files::{
-    Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
-    TransferStatus,
+    ConflictChoice, Direction, FileVersion, Files, FilesError, MAX_QUEUED, MAX_SESSIONS,
+    TransferEffect, TransferState, TransferStatus,
 };
 pub use fill::{Fill, FillError, Offer};
 pub use forwards::{

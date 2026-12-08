@@ -750,7 +750,7 @@ export const commands = {
 	sftpOpen: (host: string, onPrompt: Channel<PromptRequest>, onClosed: Channel<null>) => typedError<SftpHandle, CommandError>(__TAURI_INVOKE("sftp_open", { host, onPrompt, onClosed })),
 	sftpClose: (id: number) => __TAURI_INVOKE<void>("sftp_close", { id }),
 	/**  A remote folder's entries, at most 100 000. */
-	sftpList: (id: number, path: string) => typedError<Listing, CommandError>(__TAURI_INVOKE("sftp_list", { id, path })),
+	sftpList: (id: number, path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("sftp_list", { id, path })),
 	/**  One change to the server's files. */
 	sftpChange: (id: number, change: ChangeSpec) => typedError<{
 	id: number,
@@ -766,9 +766,11 @@ export const commands = {
 	/**  Queues a local file through the same anchored reader used for project downloads. */
 	transferLocal: (path: string, into: string) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into })),
 	/**  A folder on this machine. Links are listed as links, not followed. */
-	localList: (path: string) => typedError<Listing, CommandError>(__TAURI_INVOKE("local_list", { path })),
+	localList: (path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("local_list", { path })),
+	/**  Checks candidate basenames using the destination's own lookup rules. */
+	transferExistingEntries: (id: number | null, folder: string, names: string[], fingerprint: boolean) => typedError<EntryView_Serialize[], CommandError>(__TAURI_INVOKE("transfer_existing_entries", { id, folder, names, fingerprint })),
 	/**  Inspects only the selected local path without following its final symlink. */
-	localEntry: (path: string) => typedError<EntryView, CommandError>(__TAURI_INVOKE("local_entry", { path })),
+	localEntry: (path: string) => typedError<EntryView_Serialize, CommandError>(__TAURI_INVOKE("local_entry", { path })),
 	/**  The user's home folder, where the local side starts. */
 	localHome: () => typedError<string, CommandError>(__TAURI_INVOKE("local_home")),
 	/**  Copies a remote file into a local folder under its checked name. */
@@ -780,6 +782,8 @@ export const commands = {
 	 *  The bytes stream through this machine and touch no file on it.
 	 */
 	transferCopy: (from: number, path: string, to: number, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_copy", { from, path, to, into, overwrite })),
+	transferSftpFile: (spec: SftpCopySpec) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_sftp_file", { spec })),
+	transferResolve: (id: number, revision: number, choice: ConflictChoiceSpec, prompts: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resolve", { id, revision, choice, prompts })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
 	/**
 	 *  Stops a transfer for good and removes its part files. False when it
@@ -1405,7 +1409,7 @@ export type ChallengeFieldSpec = {
 	echo: boolean,
 };
 
-export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "transferMkdir"; parent: string; name: string; local_source: boolean; source_sessions?: number[]; mode: number | null; modified?: number | null } | { kind: "sealDirectory"; id: number; children: number[] } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
+export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "transferMkdir"; interactive?: boolean; parent: string; name: string; local_source: boolean; source_sessions?: number[]; mode: number | null; modified?: number | null } | { kind: "sealDirectory"; id: number; children: number[] } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
 
 export type ChangeView = {
 	path: string,
@@ -1534,6 +1538,8 @@ export type CommandError = {
 	class?: ErrorClassView | null,
 };
 
+export type ConflictChoiceSpec = "replace" | "skip" | "keepBoth";
+
 export type ConnectionView = { kind: "connecting"; 
 /**  The link is up and the host's current state is being read. */
 syncing: boolean } | { kind: "connected" } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null; reason: string; class: ErrorClassView } | { kind: "needsAttention"; reason: string; retryAtMs: number | null; class: ErrorClassView } | { kind: "unreachable"; sinceMs: number | null; reason: string; class: ErrorClassView } | { kind: "disabled" };
@@ -1660,7 +1666,10 @@ export type EntryKindSpec = "file" | "dir" | "link" | "other" | "noAccess" |
 "unknown";
 
 /**  One entry of a folder, here or on the server. */
-export type EntryView = {
+export type EntryView = EntryView_Serialize | EntryView_Deserialize;
+
+/**  One entry of a folder, here or on the server. */
+export type EntryView_Deserialize = {
 	/**  As the system or the server named it; shown as text only. */
 	name: string,
 	kind: EntryKindSpec,
@@ -1668,6 +1677,22 @@ export type EntryView = {
 	size: number | null,
 	/**  Seconds since the epoch. */
 	modified: number | null,
+	digest: string | null,
+	canReplace: boolean | null,
+	mode: number | null,
+};
+
+/**  One entry of a folder, here or on the server. */
+export type EntryView_Serialize = {
+	/**  As the system or the server named it; shown as text only. */
+	name: string,
+	kind: EntryKindSpec,
+	/**  Bytes; a JS number is exact up to 8 PiB. */
+	size: number | null,
+	/**  Seconds since the epoch. */
+	modified: number | null,
+	digest?: string | null,
+	canReplace?: boolean | null,
 	mode: number | null,
 };
 
@@ -1825,6 +1850,13 @@ export type FailureView = {
 };
 
 export type FamilyView = "posix" | "windows";
+
+export type FileVersionSpec = {
+	digest: string,
+	size: string,
+	modified: string | null,
+	mode: number | null,
+};
 
 /**  What a pane may offer at a password prompt. */
 export type FillOfferView = {
@@ -2860,10 +2892,20 @@ export type ListeningService = {
 };
 
 /**  A folder's entries and where it is, so the view can go up. */
-export type Listing = {
+export type Listing = Listing_Serialize | Listing_Deserialize;
+
+/**  A folder's entries and where it is, so the view can go up. */
+export type Listing_Deserialize = {
 	path: string,
 	parent: string | null,
-	entries: EntryView[],
+	entries: EntryView_Deserialize[],
+};
+
+/**  A folder's entries and where it is, so the view can go up. */
+export type Listing_Serialize = {
+	path: string,
+	parent: string | null,
+	entries: EntryView_Serialize[],
 };
 
 export type LoadedWorkspaceView = LoadedWorkspaceView_Serialize | LoadedWorkspaceView_Deserialize;
@@ -3854,6 +3896,16 @@ export type SettledView_Serialize = {
 
 export type SetupSpec = { kind: "locked" } | { kind: "off" } | { kind: "on"; through: TargetKind; shown: string };
 
+/**  A file picked in the SFTP page. None means this computer. */
+export type SftpCopySpec = {
+	from: number | null,
+	path: string,
+	to: number | null,
+	into: string,
+	name: string,
+	replace: FileVersionSpec | null,
+};
+
 export type SftpHandle = {
 	id: number,
 	/**  The login folder, where browsing starts. */
@@ -4102,7 +4154,7 @@ export type TransferProtocolView = "zmodem" |
 /**  trzsz (ADR 0031). */
 "trzsz";
 
-export type TransferStatusSpec = { kind: "queued" } | { kind: "transferring" } | { kind: "paused" } | { kind: "completed" } | { kind: "cancelled" } | 
+export type TransferStatusSpec = { kind: "queued" } | { kind: "transferring" } | { kind: "paused" } | { kind: "completed" } | { kind: "cancelled" } | { kind: "skipped" } | { kind: "conflict"; reason: string; can_replace: boolean } | 
 /**  With the cause, for the row and its tooltip. */
 { kind: "failed"; reason: string };
 

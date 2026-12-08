@@ -13,8 +13,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::{EntryKind, RemoteEntry, SftpError};
 use tauminus_app::settings::SettingsBook;
-use tauminus_app::{Direction, Files, FilesError, TransferState, TransferStatus};
-use tauminus_domain::{Start, TransferLimits};
+use tauminus_app::{
+    ConflictChoice, Direction, FileVersion, Files, FilesError, ProjectFiles, TransferState,
+    TransferStatus,
+};
+use tauminus_domain::{LocalOs, Start, TransferLimits, local_name, native_transfer_name};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -68,6 +71,10 @@ pub(crate) struct EntryView {
     pub(crate) size: f64,
     /// Seconds since the epoch.
     pub(crate) modified: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) can_replace: Option<bool>,
     pub(crate) mode: Option<u32>,
 }
 
@@ -82,6 +89,8 @@ fn as_number(value: u64) -> f64 {
 impl From<RemoteEntry> for EntryView {
     fn from(entry: RemoteEntry) -> Self {
         Self {
+            digest: None,
+            can_replace: None,
             name: entry.name,
             kind: entry.kind.into(),
             size: as_number(entry.size),
@@ -125,6 +134,11 @@ pub(crate) enum TransferStatusSpec {
     Paused,
     Completed,
     Cancelled,
+    Skipped,
+    Conflict {
+        reason: String,
+        can_replace: bool,
+    },
     /// With the cause, for the row and its tooltip.
     Failed {
         reason: String,
@@ -204,6 +218,11 @@ impl From<TransferState> for TransferView {
                 TransferStatus::Paused => TransferStatusSpec::Paused,
                 TransferStatus::Completed => TransferStatusSpec::Completed,
                 TransferStatus::Cancelled => TransferStatusSpec::Cancelled,
+                TransferStatus::Skipped => TransferStatusSpec::Skipped,
+                TransferStatus::Conflict => TransferStatusSpec::Conflict {
+                    reason: state.cause.unwrap_or_default(),
+                    can_replace: state.conflict_version.is_some(),
+                },
                 TransferStatus::Failed => TransferStatusSpec::Failed {
                     reason: state.cause.unwrap_or_default(),
                 },
@@ -351,6 +370,8 @@ pub(crate) enum ChangeSpec {
         path: String,
     },
     TransferMkdir {
+        #[serde(default)]
+        interactive: bool,
         parent: String,
         name: String,
         local_source: bool,
@@ -400,6 +421,7 @@ pub(crate) async fn sftp_change(
     let result = match &change {
         ChangeSpec::Mkdir { path } => sftp()?.mkdir(checked(path)?).await,
         ChangeSpec::TransferMkdir {
+            interactive,
             parent,
             name,
             source_sessions,
@@ -415,13 +437,13 @@ pub(crate) async fn sftp_change(
             let path = checked(&path)?;
             let sources: Vec<_> = source_sessions.iter().copied().map(u64::from).collect();
             let (row, work_path) = files
-                .stage_remote_directory(
+                .stage_remote_directory_for_copy(
                     u64::from(id),
                     &sources,
                     name,
                     path,
-                    mode.unwrap_or(0o700),
-                    modified.map(u64::from),
+                    (mode.unwrap_or(0o700), modified.map(u64::from)),
+                    *interactive,
                 )
                 .await?;
             return Ok(Some(DirectoryWork {
@@ -455,6 +477,113 @@ pub(crate) async fn local_list(path: String) -> Result<Listing, CommandError> {
         .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
 }
 
+/// Checks candidate basenames using the destination's own lookup rules.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn transfer_existing_entries(
+    files: State<'_, Arc<Files>>,
+    id: Option<u32>,
+    folder: String,
+    names: Vec<String>,
+    fingerprint: bool,
+) -> Result<Vec<EntryView>, CommandError> {
+    let folder = checked(&folder)?;
+    if names.len() > 64 {
+        return Err(invalid("Check at most 64 destination names at a time"));
+    }
+    for name in &names {
+        if id.is_some() {
+            local_name(name, LocalOs::Unix).map_err(invalid)?;
+        } else {
+            native_transfer_name(name, LocalOs::current()).map_err(invalid)?;
+        }
+    }
+    let sftp = id.map(|id| files.sftp(session(id))).transpose()?;
+    let mut existing = Vec::new();
+    let mut supported = None;
+    for name in names {
+        let entry = if let Some(sftp) = &sftp {
+            let path = tauminus_domain::remote_join(folder, &name);
+            sftp.snapshot_metadata(checked(&path)?)
+                .await
+                .map_err(sftp_failed)?
+                .map(|metadata| EntryView {
+                    digest: None,
+                    can_replace: None,
+                    name,
+                    kind: if metadata.kind == EntryKind::File && metadata.len.is_none() {
+                        EntryKindSpec::Unknown
+                    } else {
+                        metadata.kind.into()
+                    },
+                    size: metadata.len.map_or(0.0, as_number),
+                    modified: metadata.mtime.map(as_number),
+                    mode: metadata.mode.map(|mode| mode & 0o7777),
+                })
+        } else {
+            match tokio::fs::symlink_metadata(Path::new(folder).join(&name)).await {
+                Ok(metadata) => Some(local_entry_view(name, &metadata)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(sftp_failed(error.into())),
+            }
+        };
+        if let Some(mut entry) = entry {
+            let replaceable = if matches!(entry.kind, EntryKindSpec::File) {
+                if let Some(known) = supported {
+                    known
+                } else {
+                    let known = if let Some(session) = &sftp {
+                        session.replacement_supported(folder).await
+                    } else {
+                        let folder = PathBuf::from(folder);
+                        tokio::task::spawn_blocking(move || {
+                            tauminus_pty::local_replacement_supported(&folder)
+                        })
+                        .await
+                        .map_err(invalid)?
+                    };
+                    supported = Some(known);
+                    known
+                }
+            } else {
+                false
+            };
+            entry.can_replace = Some(replaceable);
+            if fingerprint && replaceable {
+                let version = if let Some(sftp) = &sftp {
+                    FileVersion::remote(
+                        sftp.as_ref(),
+                        &tauminus_domain::remote_join(folder, &entry.name),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                } else {
+                    let path = Path::new(folder).join(&entry.name);
+                    tokio::task::spawn_blocking(move || FileVersion::read_local(&path))
+                        .await
+                        .map_err(invalid)?
+                        .ok()
+                        .flatten()
+                };
+                if let Some(version) = version {
+                    entry.size = as_number(version.size);
+                    entry.modified = version.modified.map(as_number);
+                    entry.mode = version.mode;
+                    let mut digest = String::with_capacity(64);
+                    for byte in version.digest {
+                        use std::fmt::Write as _;
+                        let _ = write!(digest, "{byte:02x}");
+                    }
+                    entry.digest = Some(digest);
+                }
+            }
+            existing.push(entry);
+        }
+    }
+    Ok(existing)
+}
+
 /// Inspects only the selected local path without following its final symlink.
 #[tauri::command]
 #[specta::specta]
@@ -473,6 +602,10 @@ fn read_local_entry(path: &Path) -> Result<EntryView, CommandError> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| invalid("The file name cannot be represented as text"))?;
+    Ok(local_entry_view(name.to_owned(), &metadata))
+}
+
+fn local_entry_view(name: String, metadata: &std::fs::Metadata) -> EntryView {
     let kind = if metadata.file_type().is_symlink() {
         EntryKindSpec::Link
     } else if metadata.is_dir() {
@@ -487,13 +620,15 @@ fn read_local_entry(path: &Path) -> Result<EntryView, CommandError> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| as_number(d.as_secs()));
-    Ok(EntryView {
-        name: name.to_owned(),
+    EntryView {
+        digest: None,
+        can_replace: None,
+        name,
         kind,
         size: as_number(metadata.len()),
         modified,
-        mode: mode_of(&metadata),
-    })
+        mode: mode_of(metadata),
+    }
 }
 
 fn read_local(path: &Path, limit: usize) -> Result<Listing, CommandError> {
@@ -626,6 +761,123 @@ pub(crate) fn transfer_copy(
     )?;
     u32::try_from(transfer)
         .map_err(|_| CommandError::new(ErrorCode::LimitReached, "too many transfers"))
+}
+
+/// A file picked in the SFTP page. None means this computer.
+#[derive(Debug, Deserialize, Type)]
+pub(crate) struct SftpCopySpec {
+    from: Option<u32>,
+    path: String,
+    to: Option<u32>,
+    into: String,
+    name: String,
+    replace: Option<FileVersionSpec>,
+}
+
+#[derive(Debug, Deserialize, Type)]
+struct FileVersionSpec {
+    digest: String,
+    size: String,
+    modified: Option<String>,
+    mode: Option<u32>,
+}
+
+impl FileVersionSpec {
+    fn parse(self) -> Result<FileVersion, CommandError> {
+        let number = |value: String| value.parse::<u64>().map_err(invalid);
+        let digest = self.digest.as_bytes();
+        if digest.len() != 64 || !digest.iter().all(u8::is_ascii_hexdigit) {
+            return Err(invalid("Invalid destination content digest"));
+        }
+        let mut bytes = [0; 32];
+        for (byte, pair) in bytes.iter_mut().zip(digest.chunks_exact(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).map_err(invalid)?, 16)
+                .map_err(invalid)?;
+        }
+        Ok(FileVersion {
+            digest: bytes,
+            size: number(self.size)?,
+            modified: self.modified.map(number).transpose()?,
+            mode: self.mode,
+        })
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value"
+)]
+pub(crate) fn transfer_sftp_file(
+    files: State<'_, Arc<Files>>,
+    project_files: State<'_, Arc<ProjectFiles>>,
+    state: State<'_, UploadState>,
+    spec: SftpCopySpec,
+) -> Result<u32, CommandError> {
+    let path = checked(&spec.path)?;
+    let into = checked(&spec.into)?;
+    let name = checked(&spec.name)?;
+    let approval = spec.replace.map(FileVersionSpec::parse).transpose()?;
+    let selected = Some((name, approval));
+    let id = match (spec.from, spec.to) {
+        (None, None) => {
+            return local::transfer_local_file(&files, &project_files, path, into, selected);
+        }
+        (Some(from), None) => {
+            files.download_as(session(from), path, Path::new(into), false, selected)?
+        }
+        (None, Some(to)) => files.upload_as(
+            session(to),
+            Path::new(path),
+            into,
+            false,
+            state.0.clone(),
+            selected,
+        )?,
+        (Some(from), Some(to)) => files.copy_as(
+            (session(from), path),
+            (session(to), into),
+            false,
+            state.0.clone(),
+            selected,
+        )?,
+    };
+    u32::try_from(id).map_err(|_| CommandError::new(ErrorCode::LimitReached, "too many transfers"))
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ConflictChoiceSpec {
+    Replace,
+    Skip,
+    KeepBoth,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn transfer_resolve(
+    files: State<'_, Arc<Files>>,
+    broker: State<'_, Arc<PromptBroker>>,
+    id: u32,
+    revision: u32,
+    choice: ConflictChoiceSpec,
+    prompts: Channel<PromptRequest>,
+) -> Result<(), CommandError> {
+    let choice = match choice {
+        ConflictChoiceSpec::Replace => ConflictChoice::Replace,
+        ConflictChoiceSpec::Skip => ConflictChoice::Skip,
+        ConflictChoiceSpec::KeepBoth => ConflictChoice::KeepBoth,
+    };
+    files
+        .resolve_conflict(
+            u64::from(id),
+            u64::from(revision),
+            choice,
+            crate::ssh::prompter(&broker, prompts),
+        )
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

@@ -65,16 +65,21 @@ pub enum TransferStatus {
     Queued,
     Transferring,
     Paused,
+    Conflict,
     Completed,
     Failed,
     Cancelled,
+    Skipped,
 }
 
 impl TransferStatus {
     /// Completed, Failed and Cancelled: the item is history.
     #[must_use]
     pub fn is_finished(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Skipped
+        )
     }
 }
 
@@ -138,6 +143,8 @@ pub enum Outcome {
     Done,
     /// It stopped with this cause.
     Failed(String),
+    /// The destination name is taken and the user must choose how to proceed.
+    Conflict(String),
     /// It ended because it was told to stop.
     Stopped,
 }
@@ -443,7 +450,10 @@ impl Machine {
     pub fn cancel(&mut self, id: u64) -> Result<Effect, TransitionError> {
         let entry = self.items.get_mut(&id).ok_or(TransitionError::Unknown)?;
         match entry.status {
-            TransferStatus::Queued | TransferStatus::Paused | TransferStatus::Failed => {
+            TransferStatus::Queued
+            | TransferStatus::Paused
+            | TransferStatus::Conflict
+            | TransferStatus::Failed => {
                 entry.revision += 1;
                 let was_failed = entry.status == TransferStatus::Failed;
                 entry.status = TransferStatus::Cancelled;
@@ -483,6 +493,32 @@ impl Machine {
     /// [`TransitionError::Illegal`] unless the item is Failed.
     pub fn retry(&mut self, id: u64) -> Result<(), TransitionError> {
         self.requeue(id, TransferStatus::Failed, "retry")
+    }
+
+    /// Requeues a transfer once the user makes a choice for its name conflict.
+    ///
+    /// # Errors
+    /// [`TransitionError::Illegal`] unless it is waiting for a choice.
+    pub fn resolve_conflict(&mut self, id: u64) -> Result<(), TransitionError> {
+        self.requeue(id, TransferStatus::Conflict, "resolve conflict")
+    }
+
+    /// Ends a conflicting transfer by leaving the destination as it is.
+    ///
+    /// # Errors
+    /// [`TransitionError::Illegal`] unless it is waiting for a choice.
+    pub fn skip_conflict(&mut self, id: u64) -> Result<(), TransitionError> {
+        let entry = self.entry(id)?;
+        if entry.status != TransferStatus::Conflict {
+            return Err(TransitionError::Illegal {
+                from: entry.status,
+                action: "skip conflict",
+            });
+        }
+        entry.status = TransferStatus::Skipped;
+        entry.cause = None;
+        self.mark_finished(id);
+        Ok(())
     }
 
     fn requeue(
@@ -556,6 +592,9 @@ impl Machine {
         let (status, cause) = match (outcome, stop) {
             (Outcome::Done, _) => (TransferStatus::Completed, None),
             (Outcome::Failed(cause), _) => (TransferStatus::Failed, Some(cause)),
+            (Outcome::Conflict(cause), None) => (TransferStatus::Conflict, Some(cause)),
+            (Outcome::Conflict(_), Some(StopKind::Pause)) => (TransferStatus::Paused, None),
+            (Outcome::Conflict(_), Some(StopKind::Cancel)) => (TransferStatus::Cancelled, None),
             (Outcome::Stopped, Some(StopKind::Pause)) => (TransferStatus::Paused, None),
             (Outcome::Stopped, Some(StopKind::Cancel)) => (TransferStatus::Cancelled, None),
             (Outcome::Stopped, None) => (TransferStatus::Failed, Some("interrupted".to_owned())),

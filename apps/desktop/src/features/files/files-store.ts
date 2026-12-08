@@ -98,6 +98,7 @@ const IDLE_POLL_MS = 10_000;
 export class FilesStore {
   readonly #client: FilesClient;
   readonly #host: string;
+  readonly #onResolution: ((row: TransferView) => void) | undefined;
   readonly #unlock: (retry: () => void) => void;
   readonly #listeners = new Set<() => void>();
   #session: { id: number; owners: number } | undefined;
@@ -106,7 +107,7 @@ export class FilesStore {
   #reading = false;
   #queueObservers = 0;
   #followsQueue = false;
-  readonly #completions = new Set<(row: TransferView) => void>();
+  readonly #completions = new Set<(rows: readonly TransferView[], settled: boolean) => void>();
   readonly #lastProgress = new WeakMap<TransferView, number>();
   #queueDetails = 0;
   /** A read was asked for while one ran; it runs again after. */
@@ -119,7 +120,7 @@ export class FilesStore {
   #cleaningSince: number | undefined;
   /** When each side was last listed again because a transfer landed. */
   readonly #landed = { local: 0, remote: 0 };
-  readonly #pendingReload = { local: false, remote: false };
+  readonly #pendingReload: Partial<Record<"local" | "remote", ReturnType<typeof setTimeout>>> = {};
   #state: FilesState = {
     status: "opening",
     error: undefined,
@@ -132,9 +133,15 @@ export class FilesStore {
     prompt: undefined,
   };
 
-  constructor(client: FilesClient, host: string, unlock: (retry: () => void) => void) {
+  constructor(
+    client: FilesClient,
+    host: string,
+    unlock: (retry: () => void) => void,
+    onResolution?: (row: TransferView) => void,
+  ) {
     this.#client = client;
     this.#host = host;
+    this.#onResolution = onResolution;
     this.#unlock = unlock;
   }
 
@@ -184,13 +191,13 @@ export class FilesStore {
   /** Refresh a browsing pane from the same snapshot the expanded queue acknowledges. */
   followQueue(queue: FilesStore, side: "local" | "remote"): () => void {
     this.#followsQueue = true;
-    const landed = (row: TransferView) => {
+    const landed = (rows: readonly TransferView[], settled: boolean) => {
       if (
         this.#state.status === "open" &&
         this.#state[side].path &&
-        transferDestination(row).host === this.#host
+        rows.some((row) => transferDestination(row).host === this.#host)
       ) {
-        this.#reloadSoon(side);
+        this.#reloadSoon(side, settled);
       }
     };
     queue.#completions.add(landed);
@@ -238,7 +245,19 @@ export class FilesStore {
       this.#state[side].path === path;
   }
 
+  /** The transfer's target stays valid across refreshes of the same folder. */
+  transferFolder(side: "local" | "remote"): () => boolean {
+    const opened = this.#openVersion;
+    const path = this.#state[side].path;
+    return () =>
+      this.#state.status === "open" &&
+      opened === this.#openVersion &&
+      path === this.#state[side].path &&
+      (!this.#state[side].loading || path === this.#loadTarget[side]);
+  }
+
   readonly #loadVersion = { local: 0, remote: 0 };
+  readonly #loadTarget = { local: "", remote: "" };
 
   /** Signs in (asking what it must) and shows both home folders. */
   #openVersion = 0;
@@ -419,6 +438,18 @@ export class FilesStore {
     );
   }
 
+  async resolve(
+    transfer: number,
+    revision: number,
+    choice: Parameters<FilesClient["resolve"]>[2],
+  ): Promise<void> {
+    await this.#act(() =>
+      this.#client.resolve(transfer, revision, choice, (prompt, withdrawn) =>
+        this.#ask(prompt, withdrawn),
+      ),
+    );
+  }
+
   /** Removes the finished rows. Files that were transferred stay. */
   async clearHistory(): Promise<void> {
     await this.#client.clearHistory();
@@ -479,6 +510,7 @@ export class FilesStore {
   ): Promise<void> {
     if (this.#state.status === "closed") return;
     const version = ++this.#loadVersion[side];
+    this.#loadTarget[side] = path;
     this.#setSide(side, { loading: true, error: undefined });
     try {
       const listing = await list(path);
@@ -574,14 +606,21 @@ export class FilesStore {
     if (this.#state.status === "closed") return;
     const before = new Map(this.#state.transfers.map((t) => [t.id, t]));
     const landed = new Set<"local" | "remote">();
+    const completed: TransferView[] = [];
     for (const t of all) {
       const was = before.get(t.id);
+      if (
+        (t.status.kind === "skipped" && was?.status.kind !== "skipped") ||
+        (was && t.destination !== was.destination)
+      ) {
+        this.#onResolution?.(t);
+      }
       if (
         t.status.kind === "completed" &&
         !t.publicationPending &&
         (was?.status.kind !== "completed" || was.publicationPending)
       ) {
-        for (const listener of this.#completions) listener(t);
+        completed.push(t);
       }
       // A row first seen as completed counts only for this session: older
       // rows of the queue landed before this view existed.
@@ -630,6 +669,9 @@ export class FilesStore {
       this.#set({ ...this.#state, transfers: rows, queueRead: "ready" });
     }
     const active = all.some((t) => t.status.kind === "queued" || t.status.kind === "transferring");
+    if (completed.length) {
+      for (const listener of this.#completions) listener(completed, !active);
+    }
     // A cancelled row whose part files are still being removed gets its
     // warning later, so reading goes on until none is, for at most
     // `CLEANING_LIMIT_MS` so a stuck cleanup cannot poll forever.
@@ -665,7 +707,7 @@ export class FilesStore {
     // one is too, and a late snapshot of an older one is not.
     const fresh = rows.filter(
       (t) =>
-        ["completed", "failed", "cancelled"].includes(t.status.kind) &&
+        ["completed", "failed", "cancelled", "skipped"].includes(t.status.kind) &&
         !t.cleaning &&
         t.revision > (this.#acked.get(t.id) ?? -1),
     );
@@ -692,14 +734,18 @@ export class FilesStore {
 
   /**
    * Lists a side again after a transfer landed there: at once the first
-   * time, then at most once every 5 s, since a big folder over a slow link
-   * takes seconds to list and many small files land in a burst.
+   * time, then at most once every 5 s while work is active. When the batch
+   * finishes, show its published files even if a throttled refresh is pending.
    */
-  #reloadSoon(side: "local" | "remote"): void {
-    if (this.#pendingReload[side]) return;
-    const wait = this.#landed[side] + 5000 - Date.now();
+  #reloadSoon(side: "local" | "remote", settled = false): void {
+    const timer = this.#pendingReload[side];
+    if (timer !== undefined) {
+      if (!settled) return;
+      clearTimeout(timer);
+    }
+    const wait = settled ? 0 : this.#landed[side] + 5000 - Date.now();
     const reload = () => {
-      this.#pendingReload[side] = false;
+      delete this.#pendingReload[side];
       this.#landed[side] = Date.now();
       void (side === "local"
         ? this.goLocal(this.#state.local.path)
@@ -709,8 +755,7 @@ export class FilesStore {
       reload();
       return;
     }
-    this.#pendingReload[side] = true;
-    setTimeout(reload, wait);
+    this.#pendingReload[side] = setTimeout(reload, wait);
   }
 
   readonly #prompts: FilePrompt[] = [];

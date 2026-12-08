@@ -461,14 +461,6 @@ export const CATALOG: readonly Entry[] = [
     keywords: "files editor transfers",
   },
   {
-    id: "files.confirmDuplicate",
-    group: "files",
-    label: "Confirm file replacement",
-    description:
-      "Ask before a transfer may replace existing files. Transfers still require the Replace option.",
-    keywords: "files editor transfers",
-  },
-  {
     id: "files.destination",
     group: "files",
     label: "Default destination folder",

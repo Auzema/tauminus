@@ -104,6 +104,7 @@ pub(super) async fn apply_change(
                         stage,
                         published: std::sync::Mutex::new(false),
                         work,
+                        target: path,
                         mode,
                         modified,
                     }) as Arc<dyn tauminus_app::ports::CopyDirectory>,
@@ -146,6 +147,7 @@ struct LocalDirectory {
     stage: tauminus_pty::LocalCopyStage,
     published: std::sync::Mutex<bool>,
     work: String,
+    target: PathBuf,
     mode: Option<u32>,
     modified: Option<u32>,
 }
@@ -163,6 +165,59 @@ impl tauminus_app::ports::CopyDirectory for LocalDirectory {
         &self,
         stop: tokio::sync::watch::Receiver<()>,
     ) -> tauminus_app::ports::BoxFuture<'_, Result<(), tauminus_app::ports::SftpError>> {
+        self.publish(None, stop)
+    }
+    fn finish_as(
+        &self,
+        name: String,
+        stop: tokio::sync::watch::Receiver<()>,
+    ) -> tauminus_app::ports::BoxFuture<'_, Result<(), tauminus_app::ports::SftpError>> {
+        self.publish(Some(name), stop)
+    }
+    fn sibling_names(
+        &self,
+    ) -> tauminus_app::ports::BoxFuture<'_, Result<Vec<String>, tauminus_app::ports::SftpError>>
+    {
+        Box::pin(async {
+            let parent = self
+                .target
+                .parent()
+                .ok_or(std::io::ErrorKind::InvalidInput)
+                .map_err(std::io::Error::from)?;
+            let mut reader = tokio::fs::read_dir(parent).await?;
+            let mut names = Vec::new();
+            while let Some(entry) = reader.next_entry().await? {
+                if names.len() >= super::MAX_LOCAL_ENTRIES {
+                    return Err(tauminus_app::ports::SftpError::TooMany(
+                        super::MAX_LOCAL_ENTRIES,
+                    ));
+                }
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+            Ok(names)
+        })
+    }
+
+    fn sibling_exists<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> tauminus_app::ports::BoxFuture<'a, Result<bool, tauminus_app::ports::SftpError>> {
+        Box::pin(async move {
+            match tokio::fs::symlink_metadata(self.target.with_file_name(name)).await {
+                Ok(_) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            }
+        })
+    }
+}
+
+impl LocalDirectory {
+    fn publish(
+        &self,
+        name: Option<String>,
+        stop: tokio::sync::watch::Receiver<()>,
+    ) -> tauminus_app::ports::BoxFuture<'_, Result<(), tauminus_app::ports::SftpError>> {
         Box::pin(async move {
             if stop.has_changed().is_err() {
                 return Err(tauminus_app::ports::SftpError::Cancelled);
@@ -174,7 +229,25 @@ impl tauminus_app::ports::CopyDirectory for LocalDirectory {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !*published {
-                self.stage.publish().map_err(failed)?;
+                let outcome = match &name {
+                    Some(name) => self.stage.publish_as(name.as_ref()),
+                    None => self.stage.publish(),
+                };
+                outcome.map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        tauminus_app::ports::SftpError::Exists(
+                            name.as_ref()
+                                .map_or_else(
+                                    || self.target.clone(),
+                                    |name| self.target.with_file_name(name),
+                                )
+                                .display()
+                                .to_string(),
+                        )
+                    } else {
+                        failed(error)
+                    }
+                })?;
                 *published = true;
             }
             if let Some(seconds) = self.modified {
@@ -239,7 +312,17 @@ pub(crate) fn transfer_local(
     path: String,
     into: String,
 ) -> Result<u32, CommandError> {
-    let path = Path::new(checked(&path)?);
+    transfer_local_file(&files, &project_files, &path, &into, None)
+}
+
+pub(super) fn transfer_local_file(
+    files: &Files,
+    project_files: &Arc<ProjectFiles>,
+    path: &str,
+    into: &str,
+    choice: Option<(&str, Option<tauminus_app::FileVersion>)>,
+) -> Result<u32, CommandError> {
+    let path = Path::new(checked(path)?);
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Missing source folder"))?;
@@ -252,14 +335,15 @@ pub(crate) fn transfer_local(
     let root = windows_transfer_root(parent)?;
     #[cfg(not(windows))]
     let root = HostPath::parse(OsFamily::Posix, parent).map_err(invalid)?;
-    let id = files.download_project(
-        Arc::clone(&project_files),
+    let id = files.download_project_as(
+        Arc::clone(project_files),
         ProjectScope {
             host: HostRef::Local,
             root,
         },
         name,
-        &PathBuf::from(checked(&into)?),
+        &PathBuf::from(checked(into)?),
+        choice,
     )?;
     u32::try_from(id).map_err(|_| CommandError::new(ErrorCode::Internal, "Too many transfers"))
 }

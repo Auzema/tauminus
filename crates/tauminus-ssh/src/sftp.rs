@@ -737,6 +737,10 @@ impl Sftp {
 }
 
 impl SftpPort for Sftp {
+    fn replacement_supported<'a>(&'a self, parent: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(self.can_replace_in(parent))
+    }
+
     fn list<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<Vec<RemoteEntry>, SftpError>> {
         Box::pin(async move { self.list_dir(dir).await.map_err(Into::into) })
     }
@@ -816,7 +820,17 @@ impl SftpPort for Sftp {
         mode: u32,
         modified: Option<u64>,
     ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>> {
-        Box::pin(self.prepare_directory(path, mode, modified))
+        self.copy_directory_for_choice(path, mode, modified, false)
+    }
+
+    fn copy_directory_for_choice<'a>(
+        &'a self,
+        path: &'a str,
+        mode: u32,
+        modified: Option<u64>,
+        interactive: bool,
+    ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>> {
+        Box::pin(self.prepare_directory(path, mode, modified, interactive))
     }
 
     fn publish_directory_until<'a>(
@@ -882,7 +896,7 @@ impl SftpPort for Sftp {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>> {
-        Box::pin(transfer::download(self, job, progress, cancel))
+        Box::pin(transfer::download(self, job, progress, cancel, false, None))
     }
 
     fn upload<'a>(
@@ -891,7 +905,31 @@ impl SftpPort for Sftp {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>> {
-        Box::pin(transfer::upload(self, job, progress, cancel))
+        Box::pin(transfer::upload(self, job, progress, cancel, false, None))
+    }
+
+    fn download_interactive<'a>(
+        &'a self,
+        job: &'a Download,
+        progress: watch::Sender<TransferProgress>,
+        cancel: watch::Receiver<()>,
+        approval: Option<tauminus_app::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        Box::pin(transfer::download(
+            self, job, progress, cancel, true, approval,
+        ))
+    }
+
+    fn upload_interactive<'a>(
+        &'a self,
+        job: &'a Upload,
+        progress: watch::Sender<TransferProgress>,
+        cancel: watch::Receiver<()>,
+        approval: Option<tauminus_app::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        Box::pin(transfer::upload(
+            self, job, progress, cancel, true, approval,
+        ))
     }
 
     fn open_read<'a>(
@@ -906,7 +944,26 @@ impl SftpPort for Sftp {
         job: &'a HostCopy,
         source: &'a RemoteEntry,
     ) -> BoxFuture<'a, Result<Arc<dyn RemoteWrite>, SftpError>> {
-        Box::pin(transfer::open_write(self.clone(), job, source))
+        Box::pin(transfer::open_write(
+            self.clone(),
+            job,
+            source,
+            tauminus_app::ports::CopyPublication::Standard,
+        ))
+    }
+
+    fn open_write_interactive<'a>(
+        &'a self,
+        job: &'a HostCopy,
+        source: &'a RemoteEntry,
+        approval: Option<tauminus_app::FileVersion>,
+    ) -> BoxFuture<'a, Result<Arc<dyn RemoteWrite>, SftpError>> {
+        Box::pin(transfer::open_write(
+            self.clone(),
+            job,
+            source,
+            tauminus_app::ports::CopyPublication::Interactive(approval),
+        ))
     }
 
     fn resume_plan<'a>(

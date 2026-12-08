@@ -168,9 +168,10 @@ A download writes to `<name>.tauminus-part`, created new and private
 (never through an existing file or link, and refused with a second hard
 link), beside a record of the host, remote path, size, and modification
 time. It stats the file again when done and reports a change instead of
-keeping a mix. Without overwrite it finishes with a hard link, which
-fails rather than replace a file that appeared meanwhile. A resume
-continues only when the record matches the remote file now (the server
+keeping a mix. When the destination name is free, a download first tries
+to publish the staged file with a native no-replace move or hard link.
+A file that appears during an interactive transfer needs a fresh choice.
+A resume continues only when the record matches the remote file now (the server
 gives a time) and the last 64 KiB before the resume point agree on both
 sides; otherwise it starts over.
 
@@ -192,6 +193,25 @@ transfer cut off by a dropped connection logs in again after 2, 5, and
 next try. One new login runs per session at a time, and one refused or
 cancelled stops the retries of the whole session, so a dead password
 never counts against the account once per transfer. Two downloads to one local file never run together.
+
+On the two-pane SFTP page, Replace authorizes one version of a regular
+file. The transfer moves the original aside and checks its digest before
+publishing. On Windows it copies the original DACL to the staged replacement.
+If a local restore cannot put the original back, the error reports its path
+under `.tauminus-replace-*/original/<basename>` beside the destination.
+For a remote replacement, the transfer records the target and backup paths
+in its swap journal. A retry uses that record to recover an interrupted
+replacement. Remote Replace needs a native no-replace move through the
+Python helper so the transfer can restore the original safely.
+
+For a free name, the transfer can use a hard link or a native no-replace
+move. If the destination supports neither operation, the transfer creates
+the destination exclusively and copies from the private staged file.
+The new file is visible during this second copy. On SFTP, each chunk must
+travel back to the client and out to the destination again. A file that
+someone else creates before the exclusive open stays intact. If a server
+declines to set the requested permissions or timestamp, the transfer
+checks the resulting permissions and logs any metadata difference.
 
 Editing a remote file in an external editor was part of this ADR. It is
 superseded by [ADR 0041](0041-editor.md): the flow was removed in M1 and the

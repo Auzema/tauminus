@@ -70,7 +70,11 @@ async fn session_with_gate(
         let count = gate.as_ref().map(|g| g.renames.clone());
         while let Ok(request) = frame(&mut wire).await {
             let kind = request[0];
+            // The capability check renames disposable siblings before the
+            // folder operation. Only the latter reaches the publication gate.
+            let probe = request.windows(6).any(|part| part == b"/.tmp-");
             if kind == 18
+                && !probe
                 && let Some(count) = &count
             {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -85,7 +89,7 @@ async fn session_with_gate(
                 break;
             };
             let success = reply.first() == Some(&101) && reply.get(5..9) == Some(&[0, 0, 0, 0]); // STATUS OK
-            if success && kind == 18 {
+            if success && kind == 18 && !probe {
                 // RENAME
                 renamed = true;
                 if matches!(cut, Cut::RenameReply | Cut::NoHandleRenameReply) {
@@ -93,13 +97,13 @@ async fn session_with_gate(
                 }
             }
             // REMOVE only retires the private holder's seal, after metadata confirmation.
-            if success && kind == 13 && cut == Cut::CleanupReply {
+            if success && kind == 13 && renamed && cut == Cut::CleanupReply {
                 break;
             }
-            if success && kind == 15 && cut == Cut::AfterRetirement {
+            if success && kind == 15 && !probe && cut == Cut::AfterRetirement {
                 break;
             } // RMDIR
-            if gate.as_ref().is_some_and(|g| g.kind == kind) {
+            if !probe && gate.as_ref().is_some_and(|g| g.kind == kind) {
                 let gate = gate.take().unwrap();
                 gate.reached.send(()).unwrap();
                 gate.release.await.unwrap();

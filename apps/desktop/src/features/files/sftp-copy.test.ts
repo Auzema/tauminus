@@ -4,9 +4,303 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EntryView } from "@/ipc/index.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
-import { copySelection, restartGroup, type CopyGroup } from "./sftp-copy.ts";
+import {
+  copySelection,
+  copyWithConflicts,
+  restartGroup,
+  type ChooseConflicts,
+  type CopyGroup,
+} from "./sftp-copy.ts";
 
 const cancelPrompt = () => Promise.resolve({ kind: "cancel" as const });
+const replace: ChooseConflicts = async (_conflicts, verify) => {
+  expect(await verify(0)).toBe(true);
+  return new Map([[0, "replace"]]);
+};
+const keepBoth = () => Promise.resolve(new Map([[0, "keepBoth" as const]]));
+
+describe("case-only destination names", () => {
+  const existing = {
+    name: "REPORT.txt",
+    kind: "file",
+    size: 5,
+    modified: 10,
+    mode: 0o600,
+  } as const;
+  const from = { host: "", path: "/home/me" };
+  const to = { host: "db", path: "/home/ops", session: 1 };
+  const roots = [{ source: from, entry: { ...existing, name: "report.txt" } }];
+  const found = { ...existing, name: "report.txt", canReplace: true, digest: "00".repeat(32) };
+
+  it.each([true, false])("uses the destination's case rules (alias exists: %s)", async (alias) => {
+    const client = fakeFiles();
+    vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
+    const lookup = vi.spyOn(client, "existingEntries").mockResolvedValue(alias ? [found] : []);
+    const queue = vi.spyOn(client, "copyFile").mockResolvedValue(1);
+    const choose = vi.fn<ChooseConflicts>(replace);
+
+    await copyWithConflicts(client, roots, to, choose, [], vi.fn(), () => true, vi.fn());
+
+    expect(lookup).toHaveBeenCalledWith(1, to.path, ["report.txt"]);
+    expect(
+      choose.mock.calls.map(([conflicts]) => conflicts.map((conflict) => conflict.existing)),
+    ).toEqual(alias ? [[found]] : []);
+    expect(queue).toHaveBeenCalledWith({
+      from: null,
+      to: 1,
+      path: "/home/me/report.txt",
+      into: to.path,
+      name: "report.txt",
+      replace: alias ? { digest: found.digest, size: "5", modified: "10", mode: 0o600 } : null,
+    });
+  });
+
+  it("checks the spelling of a numbered Keep both name against the destination", async () => {
+    const client = fakeFiles();
+    vi.spyOn(client, "list").mockResolvedValue({
+      path: to.path,
+      parent: "/",
+      entries: [existing, { ...existing, name: "REPORT (1).txt" }],
+    });
+    const lookup = vi
+      .spyOn(client, "existingEntries")
+      .mockImplementation((_session, _path, names) =>
+        Promise.resolve(names.map((name) => ({ ...existing, name }))),
+      );
+    const queue = vi.spyOn(client, "copyFile").mockResolvedValue(1);
+    await copyWithConflicts(client, roots, to, keepBoth, [], vi.fn(), () => true, vi.fn());
+
+    expect(lookup).toHaveBeenCalledWith(1, to.path, ["report (1).txt"]);
+    expect(lookup.mock.calls.filter((call) => call[3])).toHaveLength(0);
+    expect(queue).toHaveBeenCalledWith(expect.objectContaining({ name: "report (2).txt" }));
+  });
+
+  it("skips an existing file without reading its contents", async () => {
+    const client = fakeFiles();
+    const entry = { ...existing, name: "report.txt" };
+    vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [entry] });
+    const lookup = vi.spyOn(client, "existingEntries").mockResolvedValue([entry]);
+    const queue = vi.spyOn(client, "copyFile");
+    const choose = vi.fn<ChooseConflicts>(() => Promise.resolve(new Map([[0, "skip"]])));
+    await copyWithConflicts(client, roots, to, choose, [], vi.fn(), () => true, vi.fn());
+    expect(lookup.mock.calls.filter((call) => call[3])).toHaveLength(0);
+    expect(queue).not.toHaveBeenCalled();
+  });
+
+  it("refuses to queue a replacement when verification finds different metadata", async () => {
+    const client = fakeFiles();
+    vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
+    vi.spyOn(client, "existingEntries").mockImplementation(
+      async (_id, _path, _names, fingerprint) => [fingerprint ? { ...found, modified: 11 } : found],
+    );
+    const queue = vi.spyOn(client, "copyFile");
+    const choose: ChooseConflicts = async (_conflicts, verify) => {
+      expect(await verify(0)).toBe(false);
+      expect(queue).not.toHaveBeenCalled();
+      return new Map([[0, "replace"]]);
+    };
+    await expect(
+      copyWithConflicts(client, roots, to, choose, [], vi.fn(), () => true, vi.fn()),
+    ).rejects.toThrow("destination version is unavailable");
+    expect(queue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the lookup version when an exact name appears after listing its case variant", async () => {
+    const client = fakeFiles();
+    vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
+    vi.spyOn(client, "existingEntries").mockResolvedValue([{ ...found, size: 17 }]);
+    const queue = vi.spyOn(client, "copyFile").mockResolvedValue(1);
+    await copyWithConflicts(client, roots, to, replace, [], vi.fn(), () => true, vi.fn());
+
+    expect(queue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "report.txt",
+        replace: { digest: found.digest, size: "17", modified: "10", mode: 0o600 },
+      }),
+    );
+  });
+
+  it("verifies only the first of two sources that map to the same destination", async () => {
+    const client = fakeFiles();
+    vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
+    const lookup = vi.spyOn(client, "existingEntries").mockResolvedValue([found]);
+    const queue = vi.spyOn(client, "copyFile").mockResolvedValue(1);
+    const choose: ChooseConflicts = async (conflicts, verify) => {
+      expect(conflicts.map(({ canReplace }) => canReplace)).toEqual([true, false]);
+      expect(await verify(1)).toBe(false);
+      expect(lookup.mock.calls.filter((call) => call[3])).toHaveLength(0);
+      expect(await verify(0)).toBe(true);
+      return new Map([
+        [0, "replace"],
+        [1, "skip"],
+      ]);
+    };
+    await copyWithConflicts(
+      client,
+      [...roots, ...roots],
+      to,
+      choose,
+      [],
+      vi.fn(),
+      () => true,
+      vi.fn(),
+    );
+    expect(lookup.mock.calls.filter((call) => call[3])).toEqual([
+      [1, to.path, ["report.txt"], true],
+    ]);
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(queue.mock.calls[0]?.[0].replace?.digest).toBe(found.digest);
+  });
+
+  it("discards verification if the destination changes before the fingerprint arrives", async () => {
+    const client = fakeFiles();
+    let current = true;
+    vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
+    vi.spyOn(client, "existingEntries").mockImplementation(
+      async (_id, _path, _names, fingerprint) => {
+        if (fingerprint) current = false;
+        return [found];
+      },
+    );
+    const queue = vi.spyOn(client, "copyFile");
+    const choose: ChooseConflicts = async (_conflicts, verify) => {
+      expect(await verify(0)).toBe(false);
+      expect(current).toBe(false);
+      return new Map([[0, "replace"]]);
+    };
+    await copyWithConflicts(client, roots, to, choose, [], vi.fn(), () => current, vi.fn());
+    expect(queue).not.toHaveBeenCalled();
+  });
+
+  it("numbers distinct exact spellings independently on a case-sensitive destination", async () => {
+    const client = fakeFiles();
+    vi.spyOn(client, "list").mockResolvedValue({
+      path: to.path,
+      parent: "/",
+      entries: [existing, found],
+    });
+    const queue = vi.spyOn(client, "copyFile").mockResolvedValue(1);
+
+    await copyWithConflicts(
+      client,
+      [...roots, { source: from, entry: existing }],
+      to,
+      () =>
+        Promise.resolve(
+          new Map([
+            [0, "keepBoth"],
+            [1, "keepBoth"],
+          ]),
+        ),
+      [],
+      vi.fn(),
+      () => true,
+      vi.fn(),
+    );
+
+    expect(queue.mock.calls.map(([spec]) => spec.name)).toEqual([
+      "report (1).txt",
+      "REPORT (1).txt",
+    ]);
+  });
+});
+
+async function sftpOnlyFolderCopy() {
+  const client = fakeFiles({ tickMs: 1, steps: 1 });
+  const session = (await client.open("db", cancelPrompt)).id;
+  await client.localChange({ kind: "mkdir", path: "/home/me/photos/nested" });
+  await client.localChange({
+    kind: "rename",
+    from: "/home/me/photos/cat.jpg",
+    to: "/home/me/photos/nested/cat.jpg",
+  });
+  const original = client.change.bind(client);
+  const mkdir = vi.spyOn(client, "change").mockImplementation((id, change) => {
+    if (change.kind === "transferMkdir" && change.interactive) {
+      return Promise.reject(new Error("Exclusive folder publication unavailable"));
+    }
+    return original(id, change);
+  });
+  const roots = [
+    { source: { host: "", path: "/home/me" }, entry: { name: "photos", kind: "dir" as const } },
+  ];
+  const to = { host: "db", session, path: "/home/ops" };
+  return { client, session, mkdir, roots, to };
+}
+
+describe("folder publication on an SFTP-only destination", () => {
+  it("restarts into a free folder under the saved name and preserves an occupied restart target", async () => {
+    const { client, session, roots, to } = await sftpOnlyFolderCopy();
+    const { source, entry } = roots[0]!;
+    const group: CopyGroup = {
+      host: to.host,
+      path: to.path,
+      name: "Destination",
+      ids: [1],
+      roots: [{ host: source.host, parent: source.path, ...entry, targetName: "photos (1)" }],
+    };
+    const restart = (ids: number[]) =>
+      restartGroup(client, group, "fresh", to, () => source, ids, vi.fn());
+    const ids: number[] = [];
+    await restart(ids);
+    const received = async () =>
+      (await client.list(session, "/home/ops/fresh/photos (1)/nested")).entries;
+    await expect
+      .poll(received)
+      .toEqual([expect.objectContaining({ name: "cat.jpg", size: 48000 })]);
+    const before = await received();
+    const copy = vi.spyOn(client, "copyFile");
+    const retried: number[] = [];
+    await expect(restart(retried)).rejects.toThrow("exists");
+    expect(retried).toEqual([]);
+    expect(copy).not.toHaveBeenCalled();
+    expect(await received()).toEqual(before);
+  });
+
+  it("publishes free root and nested folders with their file through copyWithConflicts", async () => {
+    const { client, session, mkdir, roots, to } = await sftpOnlyFolderCopy();
+    const choose = vi.fn<ChooseConflicts>();
+    const ids: number[] = [];
+    await copyWithConflicts(client, roots, to, choose, ids, vi.fn(), () => true, vi.fn());
+    expect(choose).not.toHaveBeenCalled();
+    expect(
+      mkdir.mock.calls.map(
+        ([, change]) => change.kind === "transferMkdir" && [change.name, !!change.interactive],
+      ),
+    ).toEqual([
+      ["photos", false],
+      ["nested", false],
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await client.transfers()).filter(
+            (row) => ids.includes(row.id) && row.status.kind === "completed",
+          ).length,
+      )
+      .toBe(ids.length);
+    expect((await client.list(session, "/home/ops/photos/nested")).entries).toEqual([
+      expect.objectContaining({ name: "cat.jpg", size: 48000 }),
+    ]);
+  });
+
+  it("rejects a conflicting root before queueing its children", async () => {
+    const { client, session, mkdir, roots, to } = await sftpOnlyFolderCopy();
+    await client.change(session, { kind: "mkdir", path: "/home/ops/photos" });
+    mkdir.mockClear();
+    const copy = vi.spyOn(client, "copyFile");
+    const ids: number[] = [];
+    await expect(
+      copyWithConflicts(client, roots, to, keepBoth, ids, vi.fn(), () => true, vi.fn()),
+    ).rejects.toThrow("Exclusive folder publication unavailable");
+    expect(mkdir).toHaveBeenCalledExactlyOnceWith(
+      session,
+      expect.objectContaining({ kind: "transferMkdir", name: "photos (1)", interactive: true }),
+    );
+    expect(copy).not.toHaveBeenCalled();
+    expect(ids).toEqual([]);
+  });
+});
 
 describe("copySelection", () => {
   it("enqueues two files and all the files in a folder in a single group", async () => {
@@ -258,6 +552,7 @@ describe.each([
         return { id: next, workPath: "/stage/" + next };
       });
       const transfer = vi.spyOn(client, "copy").mockImplementation(async () => ++next);
+      const selectedCopy = vi.spyOn(client, "copyFile").mockImplementation(async () => ++next);
       vi.spyOn(client, "localChange").mockResolvedValue();
       const ids: number[] = [];
       if (restarting) {
@@ -283,12 +578,24 @@ describe.each([
       expect(reads).toEqual(
         restarting ? ["/data", "/data/tree", "/data/tree/sub"] : ["/data/tree", "/data/tree/sub"],
       );
-      expect(transfer).toHaveBeenCalledExactlyOnceWith(
-        1,
-        "/data/tree/sub/readme",
-        2,
-        restarting ? "/stage/3" : "/stage/2",
-        false,
+      expect(selectedCopy.mock.calls).toEqual(
+        restarting
+          ? [
+              [
+                {
+                  from: 1,
+                  path: "/data/tree/sub/readme",
+                  to: 2,
+                  into: "/stage/3",
+                  name: "readme",
+                  replace: null,
+                },
+              ],
+            ]
+          : [],
+      );
+      expect(transfer.mock.calls).toEqual(
+        restarting ? [] : [[1, "/data/tree/sub/readme", 2, "/stage/2", false]],
       );
     },
   );

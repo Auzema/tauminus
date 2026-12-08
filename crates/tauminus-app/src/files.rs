@@ -45,6 +45,9 @@ use crate::ports::{
     TransferProgress, Upload,
 };
 
+mod conflicts;
+pub use conflicts::{ConflictChoice, FileVersion};
+
 /// Most SFTP sessions open at once.
 pub const MAX_SESSIONS: usize = 16;
 
@@ -111,6 +114,8 @@ pub struct TransferState {
     pub status: TransferStatus,
     /// Why it failed.
     pub cause: Option<String>,
+    /// A waiting destination is replaceable only if its file metadata was read.
+    pub conflict_version: Option<FileVersion>,
     /// What a Transferring item waits for, such as the connection.
     pub note: Option<String>,
     /// A pause or a cancel was asked and the worker has not ended yet.
@@ -234,6 +239,66 @@ impl crate::ports::CopyDirectory for DirectoryPublication {
 
     fn finish(
         &self,
+        stop: watch::Receiver<()>,
+    ) -> crate::ports::BoxFuture<'_, Result<(), SftpError>> {
+        self.publish(self.directory.clone(), stop)
+    }
+
+    fn finish_as(
+        &self,
+        name: String,
+        stop: watch::Receiver<()>,
+    ) -> crate::ports::BoxFuture<'_, Result<(), SftpError>> {
+        let mut directory = self.directory.clone();
+        let parent = tauminus_domain::remote_parent(&directory.destination).unwrap_or(".");
+        directory.destination = remote_join(parent, &name);
+        self.publish(directory, stop)
+    }
+
+    fn sibling_names(&self) -> crate::ports::BoxFuture<'_, Result<Vec<String>, SftpError>> {
+        Box::pin(async move {
+            let queue = self.queue.upgrade().ok_or(SftpError::Closed)?;
+            let session = open_side(&queue, &self.side)
+                .await
+                .map_err(directory_open_error)?;
+            let parent = tauminus_domain::remote_parent(&self.directory.destination).unwrap_or(".");
+            Ok(session
+                .list(parent)
+                .await?
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect())
+        })
+    }
+
+    fn sibling_exists<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<bool, SftpError>> {
+        Box::pin(async move {
+            let queue = self.queue.upgrade().ok_or(SftpError::Closed)?;
+            let session = open_side(&queue, &self.side)
+                .await
+                .map_err(directory_open_error)?;
+            let parent = tauminus_domain::remote_parent(&self.directory.destination).unwrap_or(".");
+            Ok(session
+                .snapshot_metadata(&remote_join(parent, name))
+                .await?
+                .is_some())
+        })
+    }
+}
+
+fn directory_open_error(reason: Opened) -> SftpError {
+    match reason {
+        Opened::Refused(message) | Opened::Later(message) => SftpError::Server(message),
+    }
+}
+
+impl DirectoryPublication {
+    fn publish(
+        &self,
+        directory: crate::ports::RemoteCopyDirectory,
         mut stop: watch::Receiver<()>,
     ) -> crate::ports::BoxFuture<'_, Result<(), SftpError>> {
         Box::pin(async move {
@@ -243,13 +308,11 @@ impl crate::ports::CopyDirectory for DirectoryPublication {
                 _ = stop.changed() => return Err(SftpError::Cancelled),
                 result = open_side(&queue, &self.side) => result,
             }
-            .map_err(|reason| match reason {
-                Opened::Refused(message) | Opened::Later(message) => SftpError::Server(message),
-            })?;
+            .map_err(directory_open_error)?;
             self.admission
                 .while_current(
                     &queue,
-                    session.publish_directory_until(&self.directory, Some(&stop)),
+                    session.publish_directory_until(&directory, Some(&stop)),
                 )
                 .await
         })
@@ -265,6 +328,8 @@ struct Target {
     prompter: Arc<dyn Prompter>,
     job: TransferJob,
     origin: Option<Side>,
+    conflicts: bool,
+    approval: Option<FileVersion>,
 }
 
 impl Target {
@@ -294,6 +359,8 @@ struct ProjectDownload {
     scope: crate::ProjectScope,
     path: String,
     destination: PathBuf,
+    conflicts: bool,
+    approval: Option<FileVersion>,
 }
 
 #[derive(Clone)]
@@ -341,6 +408,8 @@ struct Item {
     stop: Option<watch::Sender<()>>,
     resume: Option<Start>,
     note: Option<String>,
+    conflict_version: Option<FileVersion>,
+    directory_name: Option<String>,
     /// Why its part file could not be removed (see [`TransferState`]).
     leftover: Option<String>,
     /// The file it writes, as `writing` keys it.
@@ -411,6 +480,7 @@ struct State {
     pending: Vec<Pending>,
     /// Items whose part files are being removed right now.
     cleaning: HashSet<u64>,
+    conflict_preparing: HashSet<u64>,
     /// Items with a `leftover` note, so a new transfer of their file finds
     /// them without scanning every row.
     left: HashSet<u64>,
@@ -430,6 +500,8 @@ struct State {
 }
 
 struct Inner {
+    local_replacement_supported: fn(&Path) -> bool,
+    fingerprints: Arc<tokio::sync::Semaphore>,
     retirements: watch::Sender<()>,
     connections: Arc<Connections>,
     state: Mutex<State>,
@@ -493,11 +565,21 @@ impl Inner {
 
 impl Files {
     pub fn new(connections: Arc<Connections>) -> Self {
+        Self::with_local_replacement_check(connections, |_| false)
+    }
+
+    /// Supplies the native destination-volume check used before offering Replace.
+    pub fn with_local_replacement_check(
+        connections: Arc<Connections>,
+        local_replacement_supported: fn(&Path) -> bool,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
+                local_replacement_supported,
                 retirements: watch::channel(()).0,
                 connections,
                 state: Mutex::default(),
+                fingerprints: Arc::new(tokio::sync::Semaphore::new(2)),
                 started: tokio::time::Instant::now(),
                 epoch: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -626,7 +708,19 @@ impl Files {
         path: &str,
         into: &Path,
     ) -> Result<u64, FilesError> {
-        let base = path.rsplit('/').next().unwrap_or(path);
+        self.download_project_as(files, scope, path, into, None)
+    }
+
+    /// Queue a local file under a chosen name, with interactive conflict handling.
+    pub fn download_project_as(
+        &self,
+        files: Arc<crate::ProjectFiles>,
+        scope: crate::ProjectScope,
+        path: &str,
+        into: &Path,
+        choice: Option<(&str, Option<FileVersion>)>,
+    ) -> Result<u64, FilesError> {
+        let base = choice.map_or_else(|| path.rsplit('/').next().unwrap_or(path), |(name, _)| name);
         let validate = if scope.host == HostRef::Local {
             tauminus_domain::native_transfer_name
         } else {
@@ -650,6 +744,8 @@ impl Files {
                 scope,
                 path: path.to_owned(),
                 destination,
+                conflicts: choice.is_some(),
+                approval: choice.and_then(|(_, approval)| approval),
             }),
         )
     }
@@ -685,6 +781,27 @@ impl Files {
         mode: u32,
         modified: Option<u64>,
     ) -> Result<(u64, String), FilesError> {
+        self.stage_remote_directory_for_copy(
+            session,
+            source_sessions,
+            name,
+            path,
+            (mode, modified),
+            false,
+        )
+        .await
+    }
+
+    /// Stages a directory using the publication rule of the originating file copy.
+    pub async fn stage_remote_directory_for_copy(
+        &self,
+        session: u64,
+        source_sessions: &[u64],
+        name: &str,
+        path: &str,
+        (mode, modified): (u32, Option<u64>),
+        interactive: bool,
+    ) -> Result<(u64, String), FilesError> {
         let (side, sftp, admission) = {
             let state = self.inner.lock();
             let destination = state.sessions.get(&session).ok_or(FilesError::NoSession)?;
@@ -708,7 +825,28 @@ impl Files {
             )
         };
         let directory = admission
-            .while_current(&self.inner, sftp.copy_directory(path, mode, modified))
+            .while_current(&self.inner, async {
+                match sftp
+                    .copy_directory_for_choice(path, mode, modified, interactive)
+                    .await
+                {
+                    Err(SftpError::Exists(_)) if interactive => {
+                        // Stage privately under an unused sibling. A guarded
+                        // publication still targets the originally chosen name.
+                        let parent = tauminus_domain::remote_parent(path).unwrap_or(".");
+                        let spare = remote_join(
+                            parent,
+                            &format!(".tauminus-copy-{:016x}", rand::random::<u64>()),
+                        );
+                        let mut directory = sftp
+                            .copy_directory_for_choice(&spare, mode, modified, true)
+                            .await?;
+                        directory.destination = path.to_owned();
+                        Ok(directory)
+                    }
+                    other => other,
+                }
+            })
             .await?;
         let work_path = directory.work_path.clone();
         let job = DirectoryPublication {
@@ -785,11 +923,31 @@ impl Files {
         into: &Path,
         overwrite: bool,
     ) -> Result<u64, FilesError> {
-        let base = remote
+        self.download_as(id, remote, into, overwrite, None)
+    }
+
+    /// Queue a download under a checked destination component.
+    pub fn download_as(
+        &self,
+        id: u64,
+        remote: &str,
+        into: &Path,
+        overwrite: bool,
+        name: Option<(&str, Option<FileVersion>)>,
+    ) -> Result<u64, FilesError> {
+        let original = remote
             .trim_end_matches('/')
             .rsplit('/')
             .next()
             .unwrap_or(remote);
+        let conflicts = name.is_some();
+        let approval = name.and_then(|(_, approval)| approval);
+        let overwrite = if conflicts {
+            approval.is_some()
+        } else {
+            overwrite
+        };
+        let base = name.map_or(original, |(name, _)| name);
         let name = local_name(base, LocalOs::current())
             .map_err(|e| FilesError::Name(base.to_owned(), e))?
             .to_owned();
@@ -819,6 +977,8 @@ impl Files {
                 prompter,
                 job: TransferJob::Download(job),
                 origin: None,
+                conflicts,
+                approval,
             })),
         )
     }
@@ -833,12 +993,35 @@ impl Files {
         overwrite: bool,
         state: PathBuf,
     ) -> Result<u64, FilesError> {
-        let name = local
+        self.upload_as(id, local, into, overwrite, state, None)
+    }
+
+    /// Queue an upload under a checked destination component.
+    pub fn upload_as(
+        &self,
+        id: u64,
+        local: &Path,
+        into: &str,
+        overwrite: bool,
+        state: PathBuf,
+        name: Option<(&str, Option<FileVersion>)>,
+    ) -> Result<u64, FilesError> {
+        let original = local
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or_else(|| {
                 FilesError::Sftp(SftpError::Local(std::io::Error::other("not a file")))
             })?;
+        let conflicts = name.is_some();
+        let approval = name.and_then(|(_, approval)| approval);
+        let overwrite = if conflicts {
+            approval.is_some()
+        } else {
+            overwrite
+        };
+        let name = name.map_or(Ok(original), |(name, _)| {
+            checked_component(name, tauminus_domain::native_transfer_name, LocalOs::Unix)
+        })?;
         let (host, login, prompter) = self.session_parts(id)?;
         let remote = remote_join(into, &name);
         // By host, not session: two sessions to one host share the file.
@@ -847,6 +1030,7 @@ impl Files {
             local: local.to_owned(),
             remote: remote.clone(),
             host: host.to_string(),
+            destination_login: Some(login_fingerprint(&login)),
             overwrite,
             state,
             resume: true,
@@ -866,6 +1050,8 @@ impl Files {
                 prompter,
                 job: TransferJob::Upload(job),
                 origin: None,
+                conflicts,
+                approval,
             })),
         )
     }
@@ -888,11 +1074,31 @@ impl Files {
         overwrite: bool,
         state: PathBuf,
     ) -> Result<u64, FilesError> {
-        let base = from
+        self.copy_as((source, from), (destination, into), overwrite, state, None)
+    }
+
+    /// Queue a host-to-host copy under a checked destination component.
+    pub fn copy_as(
+        &self,
+        (source, from): (u64, &str),
+        (destination, into): (u64, &str),
+        overwrite: bool,
+        state: PathBuf,
+        name: Option<(&str, Option<FileVersion>)>,
+    ) -> Result<u64, FilesError> {
+        let original = from
             .trim_end_matches('/')
             .rsplit('/')
             .next()
             .unwrap_or(from);
+        let conflicts = name.is_some();
+        let approval = name.and_then(|(_, approval)| approval);
+        let overwrite = if conflicts {
+            approval.is_some()
+        } else {
+            overwrite
+        };
+        let base = name.map_or(original, |(name, _)| name);
         let name = local_name(base, LocalOs::Unix)
             .map_err(|e| FilesError::Name(base.to_owned(), e))?
             .to_owned();
@@ -936,6 +1142,8 @@ impl Files {
                     login: from_login,
                     prompter: from_prompter,
                 }),
+                conflicts,
+                approval,
             })),
         )
     }
@@ -1122,13 +1330,17 @@ impl Files {
                 continue;
             }
             item.retired = true;
+            item.stop = None;
             item.last = None;
             if let QueuedTarget::Directory(handle) = &mut item.target {
                 *handle = None;
             }
             if matches!(
                 row.status,
-                TransferStatus::Queued | TransferStatus::Transferring | TransferStatus::Paused
+                TransferStatus::Queued
+                    | TransferStatus::Transferring
+                    | TransferStatus::Paused
+                    | TransferStatus::Conflict
             ) && let Ok(effect) = state.machine.cancel(row.id)
             {
                 match effect {
@@ -1151,7 +1363,8 @@ impl Files {
     /// again resumes it. Returns how many rows went.
     pub fn clear_history(&self) -> usize {
         let mut state = self.inner.lock();
-        let held = unresolved_children(&state);
+        let mut held = unresolved_children(&state);
+        held.extend(&state.conflict_preparing);
         let gone = state.machine.clear_history_except(&held);
         for id in &gone {
             state.items.remove(id);
@@ -1191,6 +1404,7 @@ impl Files {
                     progress,
                     status: shown.status,
                     cause: shown.cause,
+                    conflict_version: item.conflict_version,
                     note: item.note.clone().filter(|_| {
                         shown.status == TransferStatus::Transferring && !shown.stopping
                     }),
@@ -1339,6 +1553,8 @@ impl Files {
                     stop: None,
                     resume: None,
                     note: None,
+                    conflict_version: None,
+                    directory_name: None,
                     leftover: None,
                     key,
                     ran: false,
@@ -1351,6 +1567,18 @@ impl Files {
         pump(&self.inner);
         Ok(id)
     }
+}
+
+type ValidateName = fn(&str, LocalOs) -> Result<&str, tauminus_domain::SftpNameError>;
+
+fn checked_component(
+    name: &str,
+    validate: ValidateName,
+    os: LocalOs,
+) -> Result<String, FilesError> {
+    validate(name, os)
+        .map(str::to_owned)
+        .map_err(|error| FilesError::Name(name.to_owned(), error))
 }
 
 /// Resolve a private directory receipt to the path and publication its descendants share.
@@ -1630,6 +1858,14 @@ fn cancel_one(inner: &Arc<Inner>, id: u64) -> bool {
     let mut directory = None;
     let discard = {
         let mut state = inner.lock();
+        if state.machine.status(id) == Some(TransferStatus::Conflict)
+            && state.cleaning.contains(&id)
+        {
+            // The resolution already owns cleanup. It will observe Cancelled
+            // before it can requeue the item or release its destination.
+            signal(&mut state, id);
+            return state.machine.cancel(id).is_ok();
+        }
         let Ok(effect) = state.machine.cancel(id) else {
             return false;
         };
@@ -1639,6 +1875,7 @@ fn cancel_one(inner: &Arc<Inner>, id: u64) -> bool {
                 None
             }
             TransferEffect::Discard => {
+                signal(&mut state, id);
                 if let Some(Item {
                     target: QueuedTarget::Directory(handle),
                     ..
@@ -1947,7 +2184,12 @@ fn pump(inner: &Arc<Inner>) {
                     let item = state.items.get_mut(&id).expect("queued directory");
                     item.stop = Some(stop);
                     item.ran = true;
-                    directory_runs.push((id, handle.expect("queued directory handle"), cancel));
+                    directory_runs.push((
+                        id,
+                        handle.expect("queued directory handle"),
+                        item.directory_name.clone(),
+                        cancel,
+                    ));
                     continue;
                 }
                 QueuedTarget::Project(project) => {
@@ -1991,8 +2233,8 @@ fn pump(inner: &Arc<Inner>) {
     for id in abandoned_directories {
         cancel_one(inner, id);
     }
-    for (id, handle, cancel) in directory_runs {
-        start_directory_publication(Arc::clone(inner), id, handle, cancel);
+    for (id, handle, name, cancel) in directory_runs {
+        start_directory_publication(Arc::clone(inner), id, handle, name, cancel);
     }
     for (id, project, key, progress, cancel) in project_runs {
         start_project_download(Arc::clone(inner), id, project, key, progress, cancel);
@@ -2045,7 +2287,11 @@ fn release_ready_directories(state: &mut State) -> Vec<u64> {
                 cleaning.contains(child)
                     || !matches!(
                         machine.status(*child),
-                        None | Some(TransferStatus::Completed | TransferStatus::Cancelled)
+                        None | Some(
+                            TransferStatus::Completed
+                                | TransferStatus::Skipped
+                                | TransferStatus::Cancelled
+                        )
                     )
             });
             if children.is_empty() {
@@ -2062,9 +2308,15 @@ fn start_directory_publication(
     inner: Arc<Inner>,
     id: u64,
     handle: Arc<dyn crate::ports::CopyDirectory>,
+    name: Option<String>,
     cancel: watch::Receiver<()>,
 ) {
-    let worker = tokio::spawn(async move { handle.finish(cancel).await });
+    let worker = tokio::spawn(async move {
+        match name {
+            Some(name) => handle.finish_as(name, cancel).await,
+            None => handle.finish(cancel).await,
+        }
+    });
     tokio::spawn(async move {
         let result = worker.await;
         let cleanup = {
@@ -2073,6 +2325,9 @@ fn start_directory_publication(
                 Ok(Ok(())) => TransferOutcome::Done,
                 Ok(Err(SftpError::Cancelled)) if state.machine.stop_of(id).is_some() => {
                     TransferOutcome::Stopped
+                }
+                Ok(Err(error @ SftpError::Exists(_))) => {
+                    TransferOutcome::Conflict(error.to_string())
                 }
                 Ok(Err(e)) => TransferOutcome::Failed(e.to_string()),
                 Err(e) => TransferOutcome::Failed(e.to_string()),
@@ -2102,7 +2357,10 @@ fn start_directory_publication(
             if cleanup.is_some() {
                 state.cleaning.insert(id);
             }
-            if status != Ok(TransferStatus::Paused) {
+            if !matches!(
+                status,
+                Ok(TransferStatus::Paused | TransferStatus::Conflict)
+            ) {
                 release(&mut state, id);
             }
             prune(&mut state);
@@ -2123,13 +2381,16 @@ fn start_project_download(
     progress: watch::Sender<TransferProgress>,
     mut cancel: watch::Receiver<()>,
 ) {
+    let conflicts = project.conflicts;
+    let path = project.destination.clone();
     let worker = tokio::spawn(async move {
         project
             .files
-            .download_to(
+            .download_to_with_options(
                 &project.scope,
                 &project.path,
                 &project.destination,
+                project.approval,
                 &progress,
                 &mut cancel,
             )
@@ -2137,25 +2398,46 @@ fn start_project_download(
     });
     tokio::spawn(async move {
         let result = worker.await;
-        {
+        let fingerprint = {
             let mut state = inner.lock();
             let outcome = match result {
                 Ok(Ok(())) => TransferOutcome::Done,
+                Ok(Err(crate::project_files::DownloadError::PublicationIncomplete(note))) => {
+                    TransferOutcome::Failed(note)
+                }
                 _ if state.machine.stop_of(id).is_some() => TransferOutcome::Stopped,
-                Ok(Err(error)) => TransferOutcome::Failed(error),
+                Ok(Err(crate::project_files::DownloadError::Exists)) if conflicts => {
+                    TransferOutcome::Conflict("The destination already exists".to_owned())
+                }
+                Ok(Err(error)) => TransferOutcome::Failed(error.to_string()),
                 Err(error) => TransferOutcome::Failed(error.to_string()),
             };
             let status = state.finished_transfer(id, outcome);
             if let Some(item) = state.items.get_mut(&id) {
                 item.stop = None;
                 item.resume = Some(Start::Fresh);
+                item.conflict_version = None;
             }
-            if status != Ok(TransferStatus::Paused) {
+            if !matches!(
+                status,
+                Ok(TransferStatus::Paused | TransferStatus::Conflict)
+            ) {
                 release_key(&mut state, &key, id);
             }
             prune(&mut state);
-        }
+            conflicts::start_fingerprint(&mut state, id)
+        };
         pump(&inner);
+        if let Some((revision, stop)) = fingerprint {
+            conflicts::fingerprint(
+                &inner,
+                id,
+                revision,
+                stop,
+                conflicts::PathOrRemote::Local(path),
+            )
+            .await;
+        }
     });
 }
 
@@ -2201,10 +2483,17 @@ async fn work(inner: Arc<Inner>, run: Run) {
         let progress = *run.progress.borrow();
         progress.done >= progress.total
     };
+    let keep_publication = matches!(&ended, Ended::Ran(Err(SftpError::PublicationIncomplete(_))));
     let mut outcome = match ended {
         Ended::Ran(Ok(_)) if finished_ok => TransferOutcome::Done,
         Ended::Ran(Ok(_)) => TransferOutcome::Failed("the file arrived incomplete".to_owned()),
         Ended::Ran(Err(SftpError::Cancelled)) => TransferOutcome::Stopped,
+        Ended::Ran(Err(SftpError::ConflictWithStage(note))) if run.target.conflicts => {
+            TransferOutcome::Conflict(note)
+        }
+        Ended::Ran(Err(error @ SftpError::Exists(_))) if run.target.conflicts => {
+            TransferOutcome::Conflict(error.to_string())
+        }
         Ended::Ran(Err(error)) => TransferOutcome::Failed(error.to_string()),
         Ended::Failed(cause) | Ended::Refused(cause) => TransferOutcome::Failed(cause),
     };
@@ -2212,7 +2501,13 @@ async fn work(inner: Arc<Inner>, run: Run) {
     // the item is on its way to be cancelled and has no use for it.
     let cancelling = inner.lock().machine.stop_of(run.id) == Some(TransferStop::Cancel);
     let plan = match &last {
-        Some(session) if !cancelling && !matches!(outcome, TransferOutcome::Done) => {
+        Some(session)
+            if !cancelling
+                && !matches!(
+                    outcome,
+                    TransferOutcome::Done | TransferOutcome::Conflict(_)
+                ) =>
+        {
             session.resume_plan(&run.target.job).await.ok()
         }
         _ => None,
@@ -2221,9 +2516,11 @@ async fn work(inner: Arc<Inner>, run: Run) {
     // while this runs is seen. A stop was asked and something else went
     // wrong meanwhile: the user wanted it stopped.
     let clean = matches!(outcome, TransferOutcome::Done);
-    let (status, discard) = {
+    let (status, discard, fingerprint) = {
         let mut state = inner.lock();
-        if matches!(outcome, TransferOutcome::Failed(_)) && state.machine.stop_of(run.id).is_some()
+        if !keep_publication
+            && matches!(outcome, TransferOutcome::Failed(_))
+            && state.machine.stop_of(run.id).is_some()
         {
             outcome = TransferOutcome::Stopped;
         }
@@ -2238,11 +2535,14 @@ async fn work(inner: Arc<Inner>, run: Run) {
             item.stop = None;
             item.note = None;
             item.resume = plan;
+            item.conflict_version = None;
             // A download's part files are local, so its dead session still
             // serves a discard. An upload's session is let go.
-            item.last = last
-                .clone()
-                .filter(|_| !item.retired && item.direction == Direction::Download);
+            item.last = last.clone().filter(|_| {
+                !item.retired
+                    && (item.direction == Direction::Download
+                        || status == Ok(TransferStatus::Conflict))
+            });
         }
         // Pool a completed transfer's session under the same lock as host removal.
         if clean
@@ -2251,7 +2551,8 @@ async fn work(inner: Arc<Inner>, run: Run) {
         {
             keep_idle(&inner, &mut state, &run.target.login, session);
         }
-        (status.ok(), discard)
+        let fingerprint = conflicts::start_fingerprint(&mut state, run.id);
+        (status.ok(), discard, fingerprint)
     };
     // The slot is free. A cancelled item still holds its target while its
     // part files go.
@@ -2260,12 +2561,22 @@ async fn work(inner: Arc<Inner>, run: Run) {
     }
     {
         let mut state = inner.lock();
-        if status.is_some_and(|s| s != TransferStatus::Paused) {
+        if status.is_some_and(|s| !matches!(s, TransferStatus::Paused | TransferStatus::Conflict)) {
             release_key(&mut state, &run.key, run.id);
         }
         prune(&mut state);
     }
     pump(&inner);
+    if let Some((revision, stop)) = fingerprint {
+        let target = match &run.target.job {
+            TransferJob::Download(job) => conflicts::PathOrRemote::Local(job.local.clone()),
+            _ => {
+                let Some(session) = last else { return };
+                conflicts::PathOrRemote::Remote(session, conflicts::destination_of(&run.target))
+            }
+        };
+        conflicts::fingerprint(&inner, run.id, revision, stop, target).await;
+    }
 }
 
 /// Frees the slot and fails the item of a worker that panicked, and frees
@@ -2400,7 +2711,40 @@ async fn attempt(
             }
         };
         if let Some(session) = session {
+            if let Some(approval) = run.target.approval
+                && let TransferJob::Download(download) = &run.target.job
+            {
+                match conflicts::local_version(&download.local, run.cancel.clone()).await {
+                    Ok(current) if current == Some(approval) => {}
+                    Ok(_) => {
+                        return Ended::Ran(Err(SftpError::Exists(conflicts::destination_of(
+                            &run.target,
+                        ))));
+                    }
+                    Err(error) => return Ended::Ran(Err(error)),
+                }
+            }
             let result = match &run.target.job {
+                TransferJob::Download(job) if run.target.conflicts => {
+                    session
+                        .download_interactive(
+                            job,
+                            run.progress.clone(),
+                            run.cancel.clone(),
+                            run.target.approval,
+                        )
+                        .await
+                }
+                TransferJob::Upload(job) if run.target.conflicts => {
+                    session
+                        .upload_interactive(
+                            job,
+                            run.progress.clone(),
+                            run.cancel.clone(),
+                            run.target.approval,
+                        )
+                        .await
+                }
                 TransferJob::Download(job) => {
                     session
                         .download(job, run.progress.clone(), run.cancel.clone())
@@ -2503,12 +2847,18 @@ async fn copy_job(
     } else {
         return Ok(Err(SftpError::Closed));
     };
-    Ok(crate::copy::copy(
+    let publication = if run.target.conflicts {
+        crate::ports::CopyPublication::Interactive(run.target.approval)
+    } else {
+        crate::ports::CopyPublication::Standard
+    };
+    Ok(crate::copy::copy_with_publication(
         &*from,
         session,
         job,
         run.progress.clone(),
         run.cancel.clone(),
+        publication,
     )
     .await)
 }

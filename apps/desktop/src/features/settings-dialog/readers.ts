@@ -51,7 +51,6 @@ export function readFileSettings(views: readonly SettingView[]) {
     preview: valueOf(views, "files.preview") === "preview",
     wrap: valueOf(views, "files.wrap") !== false,
     indent: indent === "2" || indent === "4" ? Number(indent) : undefined,
-    confirmDuplicate: valueOf(views, "files.confirmDuplicate") !== false,
     destination: typeof destination === "string" ? destination : "",
   };
 }

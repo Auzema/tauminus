@@ -4,7 +4,7 @@
 import { createPortal } from "react-dom";
 import { Button } from "@/design/Button.tsx";
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
-import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -14,18 +14,19 @@ import type { LinkView } from "@/ipc/index.ts";
 import { FilesStore } from "./files-store.ts";
 import { FilePane } from "./SftpPane.tsx";
 import {
-  copyRoots,
-  copySelection,
+  copyWithConflicts,
   copyRegistry,
   restartGroup,
   type CopyRoot,
   type CopySource,
-  type CopyGroup,
+  type ConflictChoice,
+  type CopyConflict,
   type Location,
 } from "./sftp-copy.ts";
 import { Transfers } from "./TransferQueue.tsx";
+import { TransferConflicts } from "./TransferConflicts.tsx";
 import { sharedQueue } from "./shared-queue.ts";
-import { transferDestination } from "./transfer-text.ts";
+import { transferDestination, transferHostName, transferHostNames } from "./transfer-text.ts";
 import type { TransferView } from "@/ipc/index.ts";
 import "./sftp.css";
 
@@ -76,24 +77,6 @@ function useLocation(
   } as const;
 }
 export type PaneModel = ReturnType<typeof useLocation>;
-
-function useReplaceConfirmation() {
-  const [target, setTarget] = useState<string>();
-  const pending = useRef<((allow: boolean) => void) | undefined>(undefined);
-  useEffect(() => () => pending.current?.(false), []);
-
-  const request = (location: string) =>
-    new Promise<boolean>((resolve) => {
-      pending.current = resolve;
-      setTarget(location);
-    });
-  const answer = (allow: boolean) => {
-    pending.current?.(allow);
-    pending.current = undefined;
-    setTarget(undefined);
-  };
-  return { target, request, answer };
-}
 
 function destinationOf(row: TransferView) {
   const { host, path } = transferDestination(row);
@@ -155,30 +138,81 @@ export function SftpPage({
     shell.settings?.fileSettings.destination,
   );
   const [step, setStep] = useState<(typeof steps)[number]>(requested ? "Destination" : "Source");
-  const {
-    target: confirmTarget,
-    request: askReplace,
-    answer: answerReplace,
-  } = useReplaceConfirmation();
+  const [pending, setPending] = useState<{
+    conflicts: readonly CopyConflict[];
+    host: string;
+    path: string;
+    verify: (index: number) => Promise<boolean>;
+    resolve: (choices?: ReadonlyMap<number, ConflictChoice>) => void;
+  }>();
+  const [notice, setNotice] = useState("");
+  const hostNames = useMemo(() => transferHostNames(hosts), [hosts]);
+  useEffect(() => () => pending?.resolve(), [pending]);
+  const finishConflicts = (choices?: ReadonlyMap<number, ConflictChoice>) => {
+    pending?.resolve(choices);
+    setPending(undefined);
+    if (!choices) setNotice("Transfer cancelled. No files were copied.");
+  };
+  const prepareCopy = (
+    roots: readonly CopySource[],
+    to: Location,
+    ids: number[],
+    created: () => void,
+    current: () => boolean,
+    subscribe: FilesStore["subscribe"],
+    recordRoots: (roots: CopyRoot[]) => void,
+  ) =>
+    copyWithConflicts(
+      client,
+      roots,
+      to,
+      async (conflicts, verify) => {
+        if (!current()) throw new Error("The destination changed. Start the transfer again.");
+        const choices = await new Promise<ReadonlyMap<number, ConflictChoice> | undefined>(
+          (resolve) => {
+            const unwatch = subscribe(() => {
+              if (!current()) {
+                unwatch();
+                resolve(undefined);
+                setPending(undefined);
+                setNotice("The destination changed. No files were copied.");
+              }
+            });
+            setPending({
+              conflicts,
+              verify,
+              host: transferHostName(hostNames, to.host),
+              path: to.path,
+              resolve: (decisions) => {
+                unwatch();
+                resolve(decisions);
+              },
+            });
+          },
+        );
+        return current() ? choices : undefined;
+      },
+      ids,
+      created,
+      current,
+      recordRoots,
+    );
   const previous = steps[steps.indexOf(step) - 1];
-  const back = confirmTarget
-    ? () => answerReplace(false)
-    : previous
-      ? () => setStep(previous)
-      : undefined;
+  const back = pending ? () => finishConflicts() : previous ? () => setStep(previous) : undefined;
   useDialogBack(backRef, compact ? back : undefined);
-  const [replace, setReplace] = useState(false);
   const registry = copyRegistry(client);
   const { groups, errors, working } = useSyncExternalStore(
     registry.subscribe,
     registry.getSnapshot,
   );
-  const [restart, setRestart] = useState<CopyGroup>();
+  const [restartId, setRestart] = useState<number>();
+  const restart = groups.find((group) => group.ids[0] === restartId && group.roots.length);
   const [newFolder, setNewFolder] = useState("");
   const {
     transfers: transferRows,
     prompt: queuePrompt,
     queueRead,
+    notice: queueNotice,
   } = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   const [expanded, setExpanded] = useState(initialQueueOpen);
   useEffect(() => {
@@ -189,7 +223,6 @@ export function SftpPage({
     };
   }, [queue]);
   useEffect(() => (expanded ? queue.watchQueue(true) : undefined), [queue, expanded]);
-  const hostNames = useMemo(() => new Map(hosts.map((host) => [host.id, host.label])), [hosts]);
   const [reveal, setReveal] = useState(requested);
   const showDestination = (row: TransferView) => {
     const place = destinationOf(row);
@@ -202,7 +235,7 @@ export function SftpPage({
   useEffect(() => {
     if (reveal && reveal.host === destination.host && destination.ready) {
       void destination.store.reveal(destination.which, reveal.folder, reveal.name).then(() => {
-        setReveal((pending) => (pending === reveal ? undefined : pending));
+        setReveal((current) => (current === reveal ? undefined : current));
       });
     }
   }, [reveal, destination.host, destination.ready, destination.store, destination.which]);
@@ -212,32 +245,49 @@ export function SftpPage({
 
   const perform = async (
     name: PaneName,
-    run: (to: Location, ids: number[], created: () => void) => Promise<void>,
+    run: (
+      to: Location,
+      ids: number[],
+      created: () => void,
+      current: () => boolean,
+      subscribe: FilesStore["subscribe"],
+      recordRoots: (roots: CopyRoot[]) => void,
+    ) => Promise<void>,
     roots: CopyRoot[],
     sourcePanes: readonly PaneModel[] = [],
     groupPath?: string,
-    mayReplace = false,
   ) => {
     const to = name === "Source" ? source : destination;
     if (!to.ready || !registry.begin(name)) return false;
     const current = to.store.currentFolder(to.which);
+    const targetIsCurrent = to.store.transferFolder(to.which);
+    let recorded = roots;
+    let decisionsApplied = false;
     const ids: number[] = [];
     let created = false;
+    setNotice("");
     to.store.setPaneError(to.which, undefined);
     const releases: (() => void)[] = [];
     try {
       for (const pane of new Set([to, ...sourcePanes])) {
         if (pane.host) releases.push(pane.store.retainSession(pane.location.session));
       }
-      if (mayReplace && replace && shell.settings?.fileSettings.confirmDuplicate !== false) {
-        const label = hosts.find((host) => host.id === to.host)?.label ?? "This computer";
-        const allowed = await askReplace(label + " · " + to.side.path);
-        if (!allowed || !current()) return false;
-      }
-      await run(to.location, ids, () => {
-        created = true;
-      });
-      return true;
+      await run(
+        to.location,
+        ids,
+        () => {
+          created = true;
+        },
+        targetIsCurrent,
+        to.store.subscribe,
+        (selected) => {
+          recorded = selected;
+          decisionsApplied = true;
+        },
+      );
+      if (decisionsApplied && !ids.length && !created)
+        setNotice("All selected files were skipped.");
+      return decisionsApplied || ids.length > 0 || created;
     } catch (error) {
       registry.report(name, { host: to.host, path: to.side.path, message: messageOf(error) });
       return false;
@@ -251,7 +301,7 @@ export function SftpPage({
           )
         : undefined;
       registry.finish(
-        { ids, name, host: to.host, path: groupPath ?? to.side.path, roots: [...roots] },
+        { ids, name, host: to.host, path: groupPath ?? to.side.path, roots: [...recorded] },
         listed,
       );
       if ((ids.length || created) && current()) {
@@ -268,8 +318,16 @@ export function SftpPage({
     const entries = from.side.entries.filter((entry) => selected.has(entry.name));
     return perform(
       name,
-      (to, ids, created) =>
-        copySelection(client, from.location, to, entries, replace, ids, created),
+      (to, ids, created, current, subscribe, recordRoots) =>
+        prepareCopy(
+          entries.map((entry) => ({ source: from.location, entry })),
+          to,
+          ids,
+          created,
+          current,
+          subscribe,
+          recordRoots,
+        ),
       entries.map((entry) => ({
         host: from.host,
         parent: from.side.path,
@@ -277,8 +335,6 @@ export function SftpPage({
         kind: entry.kind,
       })),
       [from],
-      undefined,
-      true,
     );
   };
   const upload = (name: PaneName, paths: readonly string[]) => {
@@ -287,7 +343,7 @@ export function SftpPage({
       ? Promise.resolve()
       : perform(
           name,
-          async (to, ids, created) => {
+          async (to, ids, created, current, subscribe, recordRoots) => {
             const sources: CopySource[] = [];
             for (const path of paths) {
               const at = /^[A-Za-z]:|^\\\\/.test(path)
@@ -303,12 +359,10 @@ export function SftpPage({
               roots.push({ host: "", parent, name: entry.name, kind: entry.kind });
               sources.push({ source: { host: "", path: parent }, entry });
             }
-            await copyRoots(client, sources, to, replace, ids, created);
+            await prepareCopy(sources, to, ids, created, current, subscribe, recordRoots);
           },
           roots,
           [],
-          undefined,
-          true,
         );
   };
   const drop = useEffectEvent(
@@ -390,9 +444,7 @@ export function SftpPage({
     setDestinationHost(id);
   };
   const locationText = (model: PaneModel) =>
-    (model.host ? (hostNames.get(model.host) ?? model.host) : "This computer") +
-    ":" +
-    model.side.path;
+    transferHostName(hostNames, model.host) + ":" + model.side.path;
   const startTransfer = async () => {
     const current = source.store.currentFolder(source.which);
     if ((await copy("Destination")) && current()) {
@@ -438,17 +490,6 @@ export function SftpPage({
         Next: destination
       </Button>
     );
-  const replacement = (
-    <label>
-      <input
-        type="checkbox"
-        checked={replace}
-        disabled={!sourceHost && !destinationHost}
-        onChange={(event) => setReplace(event.target.checked)}
-      />{" "}
-      Replace files of the same name
-    </label>
-  );
   return (
     <div className="sftp-page">
       {compact ? (
@@ -472,7 +513,6 @@ export function SftpPage({
                 <dt>Files</dt>
                 <dd>{selected.map((entry) => entry.name).join(", ")}</dd>
               </dl>
-              {replacement}
               {errors.Destination?.host === destination.host &&
                 errors.Destination.path === destination.side.path && (
                   <p role="alert">{errors.Destination.message}</p>
@@ -511,19 +551,17 @@ export function SftpPage({
             </div>
             {pane("Destination", destination, setDestination)}
           </div>
-          {replacement}
         </>
       )}
-      {confirmTarget && (
-        <fieldset aria-label="Confirm file replacement">
-          <legend>Allow this transfer to replace files of the same name in {confirmTarget}?</legend>
-          <button type="button" className="tm-btn" onClick={() => answerReplace(false)}>
-            Cancel
-          </button>
-          <button type="button" className="tm-btn" onClick={() => answerReplace(true)}>
-            Allow replacement
-          </button>
-        </fieldset>
+      {notice && <output>{notice}</output>}
+      {pending && (
+        <TransferConflicts
+          verify={pending.verify}
+          conflicts={pending.conflicts}
+          host={pending.host}
+          path={pending.path}
+          finish={finishConflicts}
+        />
       )}
       {expanded &&
         groups
@@ -548,7 +586,7 @@ export function SftpPage({
                     className="tm-btn"
                     disabled={working}
                     onClick={() => {
-                      setRestart(group);
+                      setRestart(group.ids[0]);
                       setNewFolder("");
                     }}
                   >
@@ -582,7 +620,7 @@ export function SftpPage({
             }
             void perform(
               group.name,
-              async (location, ids, created) => {
+              async (location, ids, created, _current, _subscribe, recordRoots) => {
                 await restartGroup(
                   client,
                   group,
@@ -592,6 +630,7 @@ export function SftpPage({
                     host === "" ? { host: "", path: "" } : sourcePanes.get(host)?.location,
                   ids,
                   created,
+                  recordRoots,
                 );
                 await queue.cancelGroup(group.ids);
                 setRestart(undefined);
@@ -656,6 +695,7 @@ export function SftpPage({
         reveal={showDestination}
         hostNames={hostNames}
       />
+      {queueNotice && <output>{queueNotice}</output>}
       {queuePrompt && (
         <PromptDialog
           key={queuePrompt.instance}

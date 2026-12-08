@@ -13,7 +13,14 @@ import {
   sizeText,
   statusText,
   transferDestination,
+  transferHostName,
 } from "./transfer-text.ts";
+
+const CONFLICT_ACTIONS = [
+  ["replace", "Replace"],
+  ["skip", "Skip"],
+  ["keepBoth", "Keep both"],
+] as const;
 
 const LABELS: Record<TransferAction, string> = {
   pause: "Pause",
@@ -115,15 +122,15 @@ const TransferRow = memo(function TransferRow({
   reveal: (row: TransferView) => void;
   hostNames: ReadonlyMap<string, string>;
 }) {
+  const routeId = useId();
   const dest = transferDestination(row);
-  const hostName = (id: string) => hostNames.get(id) ?? (id || "This computer");
   const srcHost = row.direction === "download" ? row.hosts[0] : undefined;
-  const source = srcHost ? hostName(srcHost) + ": " + row.source : row.source;
-  const route = `${source} → ${hostName(dest.host)}: ${dest.path}`;
+  const source = srcHost ? transferHostName(hostNames, srcHost) + ": " + row.source : row.source;
+  const route = `${source} → ${transferHostName(hostNames, dest.host)}: ${dest.path}`;
   return (
     <li>
       <strong>{row.name}</strong>
-      <span className="transfer-route" title={route}>
+      <span id={routeId} className="transfer-route" title={route}>
         {route}
       </span>
       <span>{row.total === null ? "Size unknown" : sizeText(row.total)}</span>
@@ -144,6 +151,23 @@ const TransferRow = memo(function TransferRow({
           : ""}
         {statusText(row)}
       </span>
+      {row.status.kind === "conflict" &&
+        CONFLICT_ACTIONS.map(([choice, label]) => (
+          <button
+            key={choice}
+            className="tm-btn"
+            type="button"
+            disabled={
+              row.cleaning ||
+              (choice === "replace" && row.status.kind === "conflict" && !row.status.can_replace)
+            }
+            aria-label={label + " " + row.name}
+            aria-describedby={routeId}
+            onClick={() => void store.resolve(row.id, row.revision, choice)}
+          >
+            {label}
+          </button>
+        ))}
       {actionsFor(row).map((action) => (
         <button
           type="button"

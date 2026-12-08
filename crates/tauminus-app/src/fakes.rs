@@ -268,6 +268,8 @@ pub(crate) struct FakeSftp {
     /// Fails the next transfer with this server error once `size / 2`
     /// bytes are in place, leaving the partial copy.
     pub(crate) fail: Mutex<Option<String>>,
+    pub(crate) replacement_unavailable: AtomicBool,
+    pub(crate) incomplete_on_stop: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
     /// Connection drops that cut a transfer once `size / 2` bytes are in
     /// place, leaving the partial copy, one per count.
     pub(crate) cut: AtomicUsize,
@@ -444,6 +446,20 @@ impl crate::ports::RemoteRead for FakeReader {
         }
         Box::pin(async move { Ok(entry) })
     }
+    fn snapshot_metadata(
+        &self,
+    ) -> BoxFuture<'_, Result<crate::ports::RemoteMetadata, crate::ports::SftpError>> {
+        Box::pin(async move {
+            let e = self.fstat().await?;
+            Ok(crate::ports::RemoteMetadata {
+                kind: e.kind,
+                mode: e.mode,
+                owner: e.uid,
+                len: Some(e.size),
+                mtime: e.modified,
+            })
+        })
+    }
     fn close(&self) -> BoxFuture<'_, ()> {
         self.store.closed_reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
@@ -615,6 +631,11 @@ impl FakeSftp {
         } else {
             0
         };
+        let visible_copy = self.incomplete_on_stop.lock().unwrap().take();
+        if let Some((stage, target)) = &visible_copy {
+            std::fs::write(stage, b"complete contents")?;
+            std::fs::write(target, b"complete")?;
+        }
         let failing = self.fail.lock().unwrap().take();
         progress.send_replace(crate::ports::TransferProgress {
             done: from,
@@ -641,7 +662,16 @@ impl FakeSftp {
                 _ = cancel.changed() => true,
             };
             if stopped {
-                result = Err(crate::ports::SftpError::Cancelled);
+                result = Err(match &visible_copy {
+                    Some((stage, target)) => {
+                        crate::ports::SftpError::PublicationIncomplete(format!(
+                            "Incomplete {}. The complete file is at {}",
+                            target.display(),
+                            stage.display()
+                        ))
+                    }
+                    None => crate::ports::SftpError::Cancelled,
+                });
                 break;
             }
             progress.send_modify(|p| p.done = at + 1);
@@ -656,6 +686,10 @@ impl FakeSftp {
 }
 
 impl crate::ports::SftpPort for FakeSftp {
+    fn replacement_supported<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { !self.replacement_unavailable.load(Ordering::SeqCst) })
+    }
+
     fn copy_directory<'a>(
         &'a self,
         path: &'a str,
@@ -669,6 +703,7 @@ impl crate::ports::SftpPort for FakeSftp {
             }
             let stage = self.staged_directories.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(crate::ports::RemoteCopyDirectory {
+                interactive: false,
                 work_path: format!("/private-stage-{stage}{path}"),
                 destination: path.into(),
                 mode,
@@ -699,6 +734,18 @@ impl crate::ports::SftpPort for FakeSftp {
         Box::pin(async move {
             if stop.is_some_and(|rx| rx.has_changed().unwrap_or(true)) {
                 return Err(crate::ports::SftpError::Cancelled);
+            }
+            let mut files = self.store.files.lock().unwrap();
+            let prefix = format!("{}/", dir.work_path);
+            let children: Vec<_> = files
+                .range(prefix.clone()..)
+                .take_while(|(path, _)| path.starts_with(&prefix))
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in children {
+                let destination = format!("{}/{}", dir.destination, &path[prefix.len()..]);
+                let child = files.remove(&path).unwrap();
+                files.insert(destination, child);
             }
             self.published_directories
                 .lock()
@@ -734,6 +781,21 @@ impl crate::ports::SftpPort for FakeSftp {
                 }),
                 None => Err(crate::ports::SftpError::Server(format!("no {path}"))),
             }
+        })
+    }
+    fn snapshot_metadata<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::ports::RemoteMetadata>, crate::ports::SftpError>> {
+        Box::pin(async move {
+            let files = self.store.files.lock().unwrap();
+            Ok(files.get(path).map(|f| crate::ports::RemoteMetadata {
+                kind: crate::ports::EntryKind::File,
+                mode: f.mode,
+                owner: None,
+                len: Some(f.data.len() as u64),
+                mtime: f.modified,
+            }))
         })
     }
     fn open_read<'a>(

@@ -138,6 +138,97 @@ fn a_local_file_copies_between_paths_returned_by_native_listings() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn a_local_conflict_can_replace_or_keep_both_without_losing_the_original() {
+    use tauri::Manager as _;
+
+    let (app, _scratch) = crate::ipc_tests::app("local-sftp-conflict");
+    let home = app.state::<Home>();
+    let root = home.0.as_ref().unwrap();
+    let source = root.join("source");
+    let destination = root.join("destination");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    let path = source.join("release.tar.gz");
+    let original = destination.join("release.tar.gz");
+    let taken = destination.join("release (1).tar.gz");
+    std::fs::write(&path, b"incoming").unwrap();
+    std::fs::write(&original, b"existing").unwrap();
+    std::fs::write(&taken, b"keep this too").unwrap();
+    tauri::async_runtime::block_on(async {
+        let files = app.state::<Arc<Files>>();
+        let project = app.state::<Arc<ProjectFiles>>();
+        let queue = |approval| {
+            local::transfer_local_file(
+                &files,
+                &project,
+                path.to_str().unwrap(),
+                destination.to_str().unwrap(),
+                Some(("release.tar.gz", approval)),
+            )
+            .unwrap()
+        };
+        let wait_for = |id, status| {
+            let files = Arc::clone(&files);
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let row = files
+                            .transfers()
+                            .into_iter()
+                            .find(|row| row.id == u64::from(id))
+                            .unwrap();
+                        if row.status == status {
+                            break row;
+                        }
+                        assert_ne!(row.status, TransferStatus::Failed, "{row:?}");
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let id = queue(None);
+        let row = wait_for(id, TransferStatus::Conflict).await;
+        assert_eq!(std::fs::read(&original).unwrap(), b"existing");
+        assert!(
+            local::transfer_local_file(
+                &files,
+                &project,
+                path.to_str().unwrap(),
+                destination.to_str().unwrap(),
+                Some(("../out.tar.gz", None)),
+            )
+            .is_err()
+        );
+        let session = Arc::new(PromptBroker::default());
+        let prompts = Channel::new(|_| Ok(()));
+        files
+            .resolve_conflict(
+                u64::from(id),
+                row.revision,
+                ConflictChoice::KeepBoth,
+                crate::ssh::prompter(&session, prompts),
+            )
+            .await
+            .unwrap();
+        wait_for(id, TransferStatus::Completed).await;
+        assert_eq!(std::fs::read(&original).unwrap(), b"existing");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"keep this too");
+        assert_eq!(
+            std::fs::read(destination.join("release (2).tar.gz")).unwrap(),
+            b"incoming"
+        );
+        wait_for(
+            queue(FileVersion::read_local(&original).unwrap()),
+            TransferStatus::Completed,
+        )
+        .await;
+        assert_eq!(std::fs::read(&original).unwrap(), b"incoming");
+    });
+}
+
 fn state(status: TransferStatus) -> TransferState {
     TransferState {
         id: 7,
@@ -155,6 +246,7 @@ fn state(status: TransferStatus) -> TransferState {
         },
         status,
         cause: None,
+        conflict_version: None,
         note: None,
         stopping: false,
         resume: None,
@@ -293,6 +385,7 @@ async fn a_local_folder_keeps_its_native_backslash_component() {
         name: name.into(),
         local_source,
         source_sessions: vec![],
+        interactive: false,
         mode: Some(0o700),
         modified: None,
     };
@@ -375,6 +468,7 @@ async fn remote_folder_component_uses_the_download_name_policy() {
         name: name.into(),
         local_source: false,
         source_sessions: vec![],
+        interactive: false,
         mode: Some(0o700),
         modified: None,
     };
@@ -439,6 +533,7 @@ fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
                 name: "folder".into(),
                 local_source: true,
                 source_sessions: vec![],
+                interactive: false,
                 mode: Some(mode(&source)),
                 modified: Some(1_600_000_000),
             },

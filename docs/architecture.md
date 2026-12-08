@@ -122,7 +122,7 @@ dependencies:
 | `tauminus-pty` | app, domain |
 | `tauminus-secrets` | app, cli, domain |
 | `tauminus-serial` | app, charset, domain |
-| `tauminus-ssh` | app, charset, domain, fido |
+| `tauminus-ssh` | app, charset, domain, fido, pty |
 | `tauminus-store` | app, domain |
 | `tauminus-sync` | app, domain, store |
 | `tauminus-team` | none (leaf) |
@@ -131,8 +131,8 @@ dependencies:
 Leaves any adapter may use: `tauminus-charset`, `tauminus-cli`,
 `tauminus-fido`, `tauminus-team`. Composition edges, each allowed in one
 direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
-`store`. The `ssh` to `pty` and `ssh` to `mosh` edges are allowed and unused
-today. Any other edge between adapters needs the ADR 0003 list changed first.
+`store`. SSH downloads use the PTY adapter for native local publication. The
+`ssh` to `mosh` edge is allowed and unused today. Any other edge between adapters needs the ADR 0003 list changed first.
 
 `tauminus-desktop` depends on 16 of the 18 crates. It does not use
 `tauminus-charset` directly or `tauminus-team`. Of `tauminus-agents` it reads

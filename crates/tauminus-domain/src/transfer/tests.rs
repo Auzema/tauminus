@@ -31,6 +31,30 @@ fn fill(m: &mut Machine, limit: usize) -> Vec<u64> {
 }
 
 #[test]
+fn a_conflict_releases_its_worker_but_survives_history_and_needs_a_choice() {
+    let (mut m, ids) = machine(2);
+    let [first, second] = ids[..] else {
+        unreachable!()
+    };
+    assert_eq!(m.start_next(1), Some(first));
+    assert_eq!(
+        m.finish(first, Outcome::Conflict("Name taken".into())),
+        Ok(TransferStatus::Conflict)
+    );
+    assert_eq!(m.start_next(1), Some(second));
+    assert!(m.retry(first).is_err());
+    assert!(m.resume(first).is_err());
+    assert!(m.clear_history_except(&none()).is_empty());
+    assert_eq!(status(&m, first), TransferStatus::Conflict);
+    m.skip_conflict(first).unwrap();
+    assert_eq!(status(&m, first), TransferStatus::Skipped);
+    m.finish(second, Outcome::Conflict("Name taken".into()))
+        .unwrap();
+    m.resolve_conflict(second).unwrap();
+    assert_eq!(m.start_next(1), Some(second));
+}
+
+#[test]
 fn five_jobs_at_limit_two_run_two_at_a_time_in_order() {
     let (mut m, ids) = machine(5);
     let mut started = fill(&mut m, 2);

@@ -179,6 +179,7 @@ impl Sftp {
             return Err(server_error(error));
         }
         Ok(Some(RemoteCopyDirectory {
+            interactive: false,
             destination: destination.into(),
             work_path,
             mode,
@@ -434,6 +435,11 @@ impl Sftp {
         dir: &RemoteCopyDirectory,
         stop: Option<&tokio::sync::watch::Receiver<()>>,
     ) -> Result<(), SftpError> {
+        if dir.interactive {
+            return Err(SftpError::Server(
+                "This server cannot publish a folder without replacing an existing name. Choose a destination that supports exclusive directory moves.".into(),
+            ));
+        }
         let DirectoryIdentity::Sftp { uid, nonce, proof } = &dir.identity else {
             return Err(SftpError::Changed);
         };

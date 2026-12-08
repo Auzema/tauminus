@@ -5,10 +5,12 @@ import { Channel } from "@tauri-apps/api/core";
 
 import {
   type ChangeSpec,
+  type ConflictChoiceSpec,
   type DroppedFiles,
   type EntryView,
   type Listing,
   type SftpHandle,
+  type SftpCopySpec,
   type TransferView,
   commands,
 } from "./bindings.ts";
@@ -30,6 +32,12 @@ export interface FilesClient {
   change(id: number, change: ChangeSpec): Promise<void | number | { id: number; workPath: string }>;
   localList(path: string): Promise<Listing>;
   localEntry(path: string): Promise<EntryView>;
+  existingEntries(
+    session: number | null,
+    folder: string,
+    names: string[],
+    fingerprint?: boolean,
+  ): Promise<EntryView[]>;
   localHome(): Promise<string>;
   localChange(change: ChangeSpec): Promise<void | number | { id: number; workPath: string }>;
   pick(folder: boolean): Promise<string[]>;
@@ -42,6 +50,13 @@ export interface FilesClient {
    * touch no file on it.
    */
   copy(from: number, path: string, to: number, into: string, overwrite: boolean): Promise<number>;
+  copyFile(spec: SftpCopySpec): Promise<number>;
+  resolve(
+    transfer: number,
+    revision: number,
+    choice: ConflictChoiceSpec,
+    onPrompt: PromptHandler,
+  ): Promise<void>;
   transfers(): Promise<TransferView[]>;
   /** Stops a transfer for good and removes its part files; false once it ended. */
   cancel(transfer: number): Promise<boolean>;
@@ -90,6 +105,8 @@ export const tauriFiles: FilesClient = {
   change: (id, change) => unwrap(commands.sftpChange(id, change)).then((row) => row ?? undefined),
   localList: (path) => unwrap(commands.localList(path)),
   localEntry: (path) => unwrap(commands.localEntry(path)),
+  existingEntries: (session, folder, names, fingerprint = false) =>
+    unwrap(commands.transferExistingEntries(session, folder, names, fingerprint)),
   localHome: () => unwrap(commands.localHome()),
   localChange: (change) => unwrap(commands.localChange(change)).then((row) => row ?? undefined),
   pick: (folder) => unwrap(commands.transferPick(folder)),
@@ -100,6 +117,9 @@ export const tauriFiles: FilesClient = {
     unwrap(commands.transferUpload(id, local, into, overwrite)),
   copy: (from, path, to, into, overwrite) =>
     unwrap(commands.transferCopy(from, path, to, into, overwrite)),
+  copyFile: (spec) => unwrap(commands.transferSftpFile(spec)),
+  resolve: (id, revision, choice, onPrompt) =>
+    unwrap(commands.transferResolve(id, revision, choice, promptChannel(onPrompt))).then(() => {}),
   transfers: () => commands.transfersStatus(),
   cancel: (transfer) => commands.transferCancel(transfer),
   cancelGroup: (transfers) => commands.transferCancelGroup([...transfers]),

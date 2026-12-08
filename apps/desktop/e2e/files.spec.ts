@@ -57,10 +57,37 @@ test("copies a folder and files in one group", async ({ page }) => {
   await expect(page.getByText(/4 items .*\/home\/ops\/deploy/)).toBeVisible();
   await expect(row(page, "Destination", "app.log")).toBeVisible();
   await expect(row(page, "Destination", "notes.txt")).toBeVisible();
-  await expect(to.getByRole("row").filter({ hasText: "photos" })).toBeVisible();
+  await expect(row(page, "Destination", "photos")).toBeVisible();
   await row(page, "Destination", "photos").dblclick();
   await expect(row(page, "Destination", "cat.jpg")).toBeVisible();
   await expect(from.getByLabel("Source path")).toHaveValue("/home/me");
+});
+
+test("asks only about conflicting files and keeps both under an unused name", async ({ page }) => {
+  const send = page.getByRole("button", { name: "Copy selected to Destination" });
+  const dialog = page.getByRole("dialog", { name: "Resolve name conflicts" });
+  await row(page, "Source", "notes.txt").click();
+  await send.click();
+  await expect(row(page, "Destination", "notes.txt")).toBeVisible();
+  await row(page, "Source", "photos").click({ modifiers: ["Control"] });
+  await send.click();
+  await expect(dialog).toContainText("/home/ops");
+  await expect(dialog.getByRole("listitem")).toHaveCount(1);
+  await expect(dialog.getByRole("listitem")).toContainText("notes.txt");
+  await expect(dialog.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByText("Transfer cancelled. No files were copied.")).toBeVisible();
+  await expect(row(page, "Destination", "photos")).toHaveCount(0);
+  await row(page, "Source", "notes.txt").click();
+  const keepBoth = async (n: number) => {
+    await send.click();
+    await dialog.getByRole("button", { name: "Keep both all" }).click();
+    await dialog.getByRole("button", { name: "Continue" }).click();
+    await expect(row(page, "Destination", `notes (${n}).txt`)).toBeVisible();
+  };
+  await keepBoth(1);
+  await keepBoth(2);
+  await expect(row(page, "Destination", "notes.txt")).toBeVisible();
 });
 test("an OS drop goes to the folder under the pointer", async ({ page }) => {
   await row(page, "Destination", "deploy").dblclick();

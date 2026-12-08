@@ -2072,6 +2072,12 @@ pub struct RemoteMetadata {
 
 #[derive(Debug, Error)]
 pub enum SftpError {
+    /// The destination was exclusively created. Recovery paths must survive cancellation.
+    #[error("{0}")]
+    PublicationIncomplete(String),
+    /// The destination is occupied; an unconfirmed close left the staged file for recovery.
+    #[error("{0}")]
+    ConflictWithStage(String),
     /// The server refused, with its own words.
     #[error("the server said: {0}")]
     Server(String),
@@ -2130,6 +2136,8 @@ pub struct Upload {
     pub local: std::path::PathBuf,
     pub remote: String,
     pub host: String,
+    /// The destination login fingerprint for recovery of an interactive replacement.
+    pub destination_login: Option<String>,
     pub overwrite: bool,
     pub state: std::path::PathBuf,
     /// Continue a partial upload of the same file; off, it starts over.
@@ -2235,6 +2243,14 @@ pub trait RemoteWrite: Send + Sync + 'static {
     /// Sets mode and time, closes the file and puts it in place. It ends the
     /// copy: a later [`RemoteWrite::abort`] does nothing.
     fn finish(&self, meta: CopyMeta) -> BoxFuture<'_, Result<(), SftpError>>;
+    /// Long free-name fallback copies may stop between writes. Atomic swaps finish once started.
+    fn finish_until(
+        &self,
+        meta: CopyMeta,
+        _stop: Option<watch::Receiver<()>>,
+    ) -> BoxFuture<'_, Result<(), SftpError>> {
+        self.finish(meta)
+    }
     /// Closes the file. `keep` leaves the partial copy and its record for a
     /// resume; otherwise both go.
     fn abort(&self, keep: bool) -> BoxFuture<'_, ()>;
@@ -2243,6 +2259,32 @@ pub trait RemoteWrite: Send + Sync + 'static {
 /// A newly created directory held by its handle while its children transfer.
 pub trait CopyDirectory: Send + Sync + 'static {
     fn finish(&self, stop: watch::Receiver<()>) -> BoxFuture<'_, Result<(), SftpError>>;
+    /// Publish a completed stage under a different component in the same parent.
+    fn finish_as(
+        &self,
+        _name: String,
+        _stop: watch::Receiver<()>,
+    ) -> BoxFuture<'_, Result<(), SftpError>> {
+        Box::pin(async { Err(SftpError::Server("This directory cannot be renamed".into())) })
+    }
+    /// Names already present beside the intended destination.
+    fn sibling_names(&self) -> BoxFuture<'_, Result<Vec<String>, SftpError>> {
+        Box::pin(async {
+            Err(SftpError::Server(
+                "The destination folder cannot be read".into(),
+            ))
+        })
+    }
+    /// Check a name using the destination filesystem's lookup rules.
+    fn sibling_exists<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, SftpError>> {
+        Box::pin(async move {
+            Ok(self
+                .sibling_names()
+                .await?
+                .iter()
+                .any(|entry| entry == name))
+        })
+    }
     /// Rebind interactive authentication when a new view retries a remote directory.
     fn with_prompter(&self, _prompter: Arc<dyn Prompter>) -> Option<Arc<dyn CopyDirectory>> {
         None
@@ -2298,6 +2340,8 @@ pub enum SftpDirectoryPhase {
 
 #[derive(Clone, Debug)]
 pub struct RemoteCopyDirectory {
+    /// The conflict chooser requires exclusive publication even at an empty name.
+    pub interactive: bool,
     pub destination: String,
     pub work_path: String,
     pub identity: DirectoryIdentity,
@@ -2305,8 +2349,20 @@ pub struct RemoteCopyDirectory {
     pub modified: Option<u64>,
 }
 
+/// The publication rule selected by the caller of a host-to-host copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyPublication {
+    Standard,
+    Interactive(Option<crate::FileVersion>),
+}
+
 /// Files on one server, over the SFTP subsystem of a connection.
 pub trait SftpPort: Send + Sync + 'static {
+    /// Whether this destination directory supports the capture and restore used for Replace.
+    fn replacement_supported<'a>(&'a self, _parent: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+
     /// At most 100 000 entries, without `.` and `..`.
     fn list<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<Vec<RemoteEntry>, SftpError>>;
     /// As [`Self::list`], but a folder with more entries than the cap gives
@@ -2370,6 +2426,20 @@ pub trait SftpPort: Send + Sync + 'static {
             ))
         })
     }
+    /// Stages a folder and checks the publication rule before its children start.
+    fn copy_directory_for_choice<'a>(
+        &'a self,
+        path: &'a str,
+        mode: u32,
+        modified: Option<u64>,
+        interactive: bool,
+    ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>> {
+        Box::pin(async move {
+            let mut dir = self.copy_directory(path, mode, modified).await?;
+            dir.interactive = interactive;
+            Ok(dir)
+        })
+    }
     /// Applies the metadata to the staged directory and publishes without replacing a name.
     fn publish_directory<'a>(
         &'a self,
@@ -2420,6 +2490,28 @@ pub trait SftpPort: Send + Sync + 'static {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>>;
+    /// A download whose destination is managed by the conflict queue.
+    fn download_interactive<'a>(
+        &'a self,
+        job: &'a Download,
+        progress: watch::Sender<TransferProgress>,
+        cancel: watch::Receiver<()>,
+        _approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        self.download(job, progress, cancel)
+    }
+
+    /// An upload whose destination is managed by the conflict queue.
+    fn upload_interactive<'a>(
+        &'a self,
+        job: &'a Upload,
+        progress: watch::Sender<TransferProgress>,
+        cancel: watch::Receiver<()>,
+        _approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        self.upload(job, progress, cancel)
+    }
+
     /// What running `job` now would do, without moving a byte: continue
     /// the partial copy it left (`Resume`) or start over (`Fresh`). The
     /// check of the last bytes before the resume point runs when the
@@ -2441,6 +2533,17 @@ pub trait SftpPort: Send + Sync + 'static {
         job: &'a HostCopy,
         source: &'a RemoteEntry,
     ) -> BoxFuture<'a, Result<Arc<dyn RemoteWrite>, SftpError>>;
+    /// Open a conflict-aware copy. An empty name requires exclusive publication.
+    /// Replacing a file requires the version the user reviewed.
+    fn open_write_interactive<'a>(
+        &'a self,
+        job: &'a HostCopy,
+        source: &'a RemoteEntry,
+        _approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<Arc<dyn RemoteWrite>, SftpError>> {
+        self.open_write(job, source)
+    }
+
     /// Removes the partial copy of `job` and its record, for a cancel.
     /// Never touches a finished file. Nothing to remove is not an error.
     fn discard<'a>(&'a self, job: &'a TransferJob) -> BoxFuture<'a, Result<(), SftpError>>;

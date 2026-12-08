@@ -23,12 +23,16 @@ it("opens the configured local folder and requires confirmation before queuing a
   const prefs = fakeSettings();
   const settings = new SettingsHub(prefs, document.documentElement, () => {});
   settings.take(await prefs.set("files.destination", "/home/me/photos"));
-  const upload = vi.spyOn(client, "upload");
+  await client.localChange({ kind: "rename", from: "/home/me/notes.txt", to: "/home/me/app.log" });
+  const upload = vi.spyOn(client, "copyFile");
   const view = await render(
     <SftpPage
       client={client}
       shell={{ settings, hostActions: { unlockVaultThen: () => {} } }}
-      hosts={[{ id: "db", label: "Database", protocol: "ssh" }]}
+      hosts={[
+        { id: "db", label: "Build", protocol: "ssh" },
+        { id: "ci", label: "Build", protocol: "ssh" },
+      ]}
       target="db"
       links={new Map()}
       compact={false}
@@ -40,25 +44,119 @@ it("opens the configured local folder and requires confirmation before queuing a
   await dst.getByRole("button", { name: "Connect to browse" }).click();
   await src.getByLabelText("Source path").fill("/home/me");
   await userEvent.keyboard("{Enter}");
-  await src.getByRole("row").filter({ hasText: "notes.txt" }).click();
-  await view.getByRole("checkbox", { name: "Replace files of the same name" }).click();
+  await src.getByRole("row").filter({ hasText: "app.log" }).click();
   await view.getByRole("button", { name: "Copy selected to Destination" }).click();
-  const confirm = view.getByRole("group", { name: "Confirm file replacement" });
+  const confirm = view.getByRole("dialog", { name: "Resolve name conflicts" });
   await expect.element(confirm).toBeVisible();
-  expect(confirm.element().textContent).toContain("Database");
+  expect(confirm.element().textContent).toContain("Build [db]");
   expect(confirm.element().textContent).toContain("/home/ops");
   expect(upload).not.toHaveBeenCalled();
   await confirm.getByRole("button", { name: "Cancel" }).click();
   expect(upload).not.toHaveBeenCalled();
   settings.take(await prefs.set("files.confirmDuplicate", false));
+  const existing = client.existingEntries.bind(client);
+  const limited = vi.spyOn(client, "existingEntries").mockImplementation(async (...args) => {
+    const entries = await existing(...args);
+    for (const entry of entries) entry.canReplace = false;
+    return entries;
+  });
   await view.getByRole("button", { name: "Copy selected to Destination" }).click();
+  const bulk = confirm.getByRole("group", { name: "Apply to all conflicts" });
+  await expect.element(bulk.getByRole("button", { name: "Replace all" })).toBeDisabled();
+  const replace = confirm.getByRole("radio", { name: "Replace", exact: true });
+  await expect.element(replace).toBeDisabled();
+  await expect
+    .element(replace)
+    .toHaveAccessibleDescription("Replace is unavailable at this destination.");
+  await expect.element(bulk.getByRole("button", { name: "Keep both all" })).toBeEnabled();
+  expect(limited.mock.calls.every((args) => !args[3])).toBe(true);
+  await bulk.getByRole("button", { name: "Skip all" }).click();
+  await confirm.getByRole("button", { name: "Continue" }).click();
+  expect(upload).not.toHaveBeenCalled();
+  limited.mockRestore();
+  const lookup = vi.spyOn(client, "existingEntries").mockImplementation(async (...args) => {
+    const entries = await existing(...args);
+    return args[3] ? entries.map((entry) => ({ ...entry, digest: null })) : entries;
+  });
+  await view.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await confirm.getByRole("radio", { name: "Replace", exact: true }).click();
+  await expect
+    .element(confirm.getByRole("radio", { name: "Replace", exact: true }))
+    .toHaveAccessibleDescription("The destination file's contents could not be verified.");
+  await expect.element(confirm.getByRole("button", { name: "Continue" })).toBeDisabled();
+  expect(upload).not.toHaveBeenCalled();
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  lookup.mockRestore();
+  await view.getByRole("button", { name: "Copy selected to Destination" }).click();
+  await confirm.getByRole("radio", { name: "Replace", exact: true }).click();
+  await confirm.getByRole("button", { name: "Continue" }).click();
   await expect.poll(() => upload.mock.calls.length).toBe(1);
-  expect(upload.mock.calls[0]?.at(-1)).toBe(true);
+  expect(upload.mock.calls[0]?.[0].replace?.digest).toHaveLength(64);
+});
+
+it("cancels Replace all during verification without reading the next file or copying either", async () => {
+  const client = fakeFiles();
+  await client.localChange({ kind: "rename", from: "/home/me/notes.txt", to: "/home/me/app.log" });
+  await client.localChange({
+    kind: "rename",
+    from: "/home/me/photos/cat.jpg",
+    to: "/home/me/second.log",
+  });
+  const session = (await client.open("db", async () => ({ kind: "cancel" }))).id;
+  await client.change(session, {
+    kind: "rename",
+    from: "/home/ops/deploy/run.sh",
+    to: "/home/ops/second.log",
+  });
+  const existing = client.existingEntries.bind(client);
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const lookup = vi.spyOn(client, "existingEntries").mockImplementation(async (...args) => {
+    if (args[3]) {
+      started.resolve();
+      await release.promise;
+    }
+    return existing(...args);
+  });
+  const copy = vi.spyOn(client, "copyFile");
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={hosts}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  await page
+    .getByRole("region", { name: "Destination", exact: true })
+    .getByRole("button", { name: "Connect to browse" })
+    .click();
+  const source = page.getByRole("region", { name: "Source", exact: true });
+  await source.getByRole("row").filter({ hasText: "app.log" }).click();
+  await source
+    .getByRole("row")
+    .filter({ hasText: "second.log" })
+    .click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resolve name conflicts" });
+  await dialog.getByRole("button", { name: "Replace all" }).click();
+  await started.promise;
+  await expect.element(dialog.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await expect.element(dialog.getByRole("status")).toBeVisible();
+  expect(copy).not.toHaveBeenCalled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  release.resolve();
+  await expect.element(page.getByText("Transfer cancelled. No files were copied.")).toBeVisible();
+  await Promise.all(lookup.mock.results.map((call) => call.value));
+  expect(lookup.mock.calls.filter((call) => call[3])).toHaveLength(1);
+  expect(copy).not.toHaveBeenCalled();
 });
 
 it("shows the destination's original write error at that pane", async () => {
   const client = fakeFiles();
-  vi.spyOn(client, "upload").mockRejectedValue(new Error("Permission denied by the destination"));
+  vi.spyOn(client, "copyFile").mockRejectedValue(new Error("Permission denied by the destination"));
   const page = await render(
     <SftpPage
       shell={{ hostActions: { unlockVaultThen: () => {} } }}
@@ -115,7 +213,7 @@ it("keeps navigation and a newer editor when a folder change finishes", async ()
 it("keeps the destination on navigation during enqueue and ignores an empty picker", async () => {
   const client = fakeFiles();
   const pending = deferred<number>();
-  const upload = vi.spyOn(client, "upload").mockReturnValue(pending.promise);
+  const upload = vi.spyOn(client, "copyFile").mockReturnValue(pending.promise);
   const pick = vi.spyOn(client, "pick").mockResolvedValue([]);
   const page = await render(
     <SftpPage
@@ -138,7 +236,7 @@ it("keeps the destination on navigation during enqueue and ignores an empty pick
     .filter({ hasText: "notes.txt" })
     .click();
   await page.getByRole("button", { name: "Copy selected to Destination" }).click();
-  expect(upload).toHaveBeenCalledOnce();
+  await expect.poll(() => upload.mock.calls.length).toBe(1);
   await dest.getByRole("row").filter({ hasText: "deploy" }).dblClick();
   await expect.element(dest.getByRole("row").filter({ hasText: "run.sh" })).toBeVisible();
   pending.resolve(42);
@@ -150,6 +248,128 @@ const hosts = [
   { id: "idle", label: "Idle test host", protocol: "ssh" as const },
 ];
 const shell = { hostActions: { unlockVaultThen: () => {} } };
+
+it("holds a group until every conflict is decided, then replaces and skips the chosen files", async () => {
+  const client = fakeFiles({ tickMs: 10 });
+  const remote = (await client.open("db", () => Promise.resolve({ kind: "cancel" }))).id;
+  const initial = await client.upload(remote, "/home/me/photos/cat.jpg", "/home/ops", false);
+  await expect
+    .poll(async () => (await client.transfers()).find((row) => row.id === initial)?.status.kind)
+    .toBe("completed");
+  await client.localChange({ kind: "rename", from: "/home/me/notes.txt", to: "/home/me/app.log" });
+  await client.localChange({
+    kind: "rename",
+    from: "/home/me/photos/cat.jpg",
+    to: "/home/me/cat.jpg",
+  });
+  const enqueue = vi.spyOn(client, "copyFile");
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={hosts}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const destination = page.getByRole("region", { name: "Destination", exact: true });
+  await destination.getByRole("button", { name: "Connect to browse" }).click();
+  const source = page.getByRole("region", { name: "Source", exact: true });
+  await source.getByRole("row").filter({ hasText: "app.log" }).click();
+  await userEvent.keyboard("{Control>}");
+  await source.getByRole("row").filter({ hasText: "cat.jpg" }).click();
+  await userEvent.keyboard("{/Control}");
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resolve name conflicts" });
+  await dialog
+    .getByRole("radiogroup", { name: "What to do with app.log" })
+    .getByRole("radio", { name: "Replace" })
+    .click();
+  await expect.element(dialog.getByRole("button", { name: "Continue" })).toBeDisabled();
+  expect(enqueue).not.toHaveBeenCalled();
+  await dialog
+    .getByRole("radiogroup", { name: "What to do with cat.jpg" })
+    .getByRole("radio", { name: "Skip" })
+    .click();
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect
+    .poll(
+      async () =>
+        (await client.list(remote, "/home/ops")).entries.find((entry) => entry.name === "app.log")
+          ?.size,
+    )
+    .toBe(1200);
+  expect(enqueue.mock.calls).toHaveLength(1);
+  expect(
+    (await client.list(remote, "/home/ops")).entries.find((entry) => entry.name === "cat.jpg")
+      ?.size,
+  ).toBe(48_000);
+});
+
+it("identifies the destination beside each queued Replace and resolves the selected host's row", async () => {
+  const client = fakeFiles();
+  const duplicateLabels = [
+    ...hosts.map((host) => ({ ...host, label: "Build" })),
+    { id: "third", label: "Build [db]", protocol: "ssh" as const },
+  ];
+  const waiting = [...duplicateLabels, { id: "Build [db]" }].map((host, index) => ({
+    id: index + 21,
+    revision: index + 4,
+    session: index + 1,
+    direction: "upload" as const,
+    name: "app.log",
+    source: "/home/me/app.log",
+    destination: "/home/ops/app.log",
+    hosts: [host.id],
+    status: { kind: "conflict" as const, reason: "File exists", can_replace: true },
+    done: 0,
+    total: 1200,
+    resumedFrom: 0,
+    speed: null,
+    secondsLeft: null,
+    resume: null,
+    note: null,
+    stopping: false,
+    cleaning: false,
+    leftover: null,
+    publicationPending: false,
+  }));
+  vi.spyOn(client, "transfers").mockResolvedValue(waiting);
+  const resolve = vi.spyOn(client, "resolve").mockResolvedValue();
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={duplicateLabels}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const summary = page.getByRole("button", { name: /^Transfers / });
+  await expect.element(summary).toHaveAttribute("aria-expanded", "false");
+  await summary.click();
+  const rows = page.getByRole("list", { name: "Transfers" }).getByRole("listitem");
+  const db = rows.filter({ hasText: "Build [db]: /home/ops/app.log" });
+  const idle = rows.filter({ hasText: "Build [idle]: /home/ops/app.log" });
+  const third = rows.filter({ hasText: "Build [db] [third]: /home/ops/app.log" });
+  const removed = rows.filter({ hasText: "Saved host [Build%20%5Bdb%5D]: /home/ops/app.log" });
+  await expect
+    .element(removed.getByRole("button", { name: "Replace app.log" }))
+    .toHaveAccessibleDescription(/Saved host \[Build%20%5Bdb%5D\]/);
+  await expect
+    .element(third.getByRole("button", { name: "Replace app.log" }))
+    .toHaveAccessibleDescription(/Build \[db\] \[third\]: \/home\/ops\/app\.log/);
+  await expect.element(db.getByRole("button", { name: "Replace app.log" })).toBeVisible();
+  const replace = idle.getByRole("button", { name: "Replace app.log" });
+  await expect
+    .element(replace)
+    .toHaveAccessibleDescription(/Build \[idle\]: \/home\/ops\/app\.log/);
+  await replace.click();
+  expect(resolve).toHaveBeenCalledExactlyOnceWith(22, 5, "replace", expect.any(Function));
+});
+
 it("keeps completion and cancellation history until the mounted queue expands at zero retention", async () => {
   const warning = "The partial app.log file could not be removed.";
   const client = fakeFiles({ historyKeep: 0, tickMs: 25, leftoverOnCancel: warning });
@@ -262,8 +482,8 @@ async function startFolderCopy(client = fakeFiles({ tickMs: 15 })) {
   });
   const afterFirstChild = deferred<void>();
   const continueQueueing = deferred<void>();
-  const originalUpload = client.upload.bind(client);
-  const upload = vi.spyOn(client, "upload").mockImplementationOnce(async (...args) => {
+  const originalUpload = client.copyFile.bind(client);
+  const upload = vi.spyOn(client, "copyFile").mockImplementationOnce(async (...args) => {
     const id = await originalUpload(...args);
     afterFirstChild.resolve();
     await continueQueueing.promise;
@@ -292,7 +512,7 @@ async function startFolderCopy(client = fakeFiles({ tickMs: 15 })) {
     .click();
   await page.getByRole("button", { name: "Copy selected to Destination" }).click();
   await afterFirstChild.promise;
-  const session = upload.mock.calls[0]![0];
+  const session = upload.mock.calls[0]![0].to!;
   return {
     client,
     dest,
@@ -322,7 +542,7 @@ it.each(["switch hosts", "unmount"] as const)(
     expect(close).not.toHaveBeenCalled();
     continueQueueing.resolve();
     await expect.poll(() => close.mock.calls).toEqual([[session]]);
-    expect(upload.mock.calls.map(([id]) => id)).toEqual([session, session]);
+    expect(upload.mock.calls.map(([spec]) => spec.to)).toEqual([session, session]);
     expect(cleanup).not.toHaveBeenCalled();
     await expect
       .poll(async () => (await client.transfers()).map((t) => t.status.kind))
@@ -391,7 +611,7 @@ it.each(["cancel", "restart"] as const)(
 it("delivers an enqueue rejection to the reopened destination when there are no queue rows", async () => {
   const client = fakeFiles();
   const pending = deferred<void>();
-  const upload = vi.spyOn(client, "upload").mockImplementation(async () => {
+  const upload = vi.spyOn(client, "copyFile").mockImplementation(async () => {
     await pending.promise;
     throw new Error("Destination rejected the write");
   });
@@ -669,6 +889,33 @@ async function transferForm(compact: boolean) {
   return { button, selectFile, upload, view, jobs, client };
 }
 
+it("keeps the compact review on Cancel and completes it after Skip all", async () => {
+  const phone = await transferForm(true);
+  const remote = await phone.client.open("db", async () => ({ kind: "cancel" }));
+  await phone.client.change(remote.id, {
+    kind: "rename",
+    from: "/home/ops/app.log",
+    to: "/home/ops/notes.txt",
+  });
+  const copy = vi.spyOn(phone.client, "copyFile");
+  await phone.button("Next: destination").click();
+  await phone.button("Connect to browse").click();
+  await phone.button("Next: files").click();
+  await phone.selectFile();
+  await phone.button("Next: review").click();
+  await phone.button("Start transfer").click();
+  const dialog = phone.view.getByRole("dialog", { name: "Resolve name conflicts" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(phone.button("Start transfer")).toBeEnabled();
+  expect(copy).not.toHaveBeenCalled();
+  await phone.button("Start transfer").click();
+  await dialog.getByRole("button", { name: "Skip all" }).click();
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect.element(phone.button("Next: destination")).toBeVisible();
+  await expect.element(phone.view.getByText("All selected files were skipped.")).toBeVisible();
+  expect(copy).not.toHaveBeenCalled();
+});
+
 it("enqueues the same reviewed files and destination through compact steps and desktop panes", async () => {
   const phone = await transferForm(true);
   await phone.view.getByRole("combobox", { name: "Source host" }).selectOptions("idle");
@@ -742,12 +989,12 @@ it("restarts the original selection in a fresh folder after reopening Host tools
   await reopened.getByRole("button", { name: "Restart group in a new folder" }).click();
   const form = reopened.getByRole("form", { name: "Restart transfer group" });
   const mkdir = vi.spyOn(client, "change");
-  const upload = vi.spyOn(client, "upload");
+  const upload = vi.spyOn(client, "copyFile");
   await form.getByLabelText("New folder name").fill("Restart");
   await form.getByRole("button", { name: "Restart copy" }).click();
   await expect.poll(() => upload.mock.calls.length).toBe(1);
-  expect(upload.mock.calls[0]?.[2]).toContain(".tauminus-copy-");
-  expect(upload.mock.calls[0]?.[3]).toBe(false);
+  expect(upload.mock.calls[0]?.[0].into).toContain(".tauminus-copy-");
+  expect(upload.mock.calls[0]?.[0].replace).toBeNull();
   expect(
     mkdir.mock.calls.some(
       ([, change]) => change.kind === "transferMkdir" && change.name === "Restart",

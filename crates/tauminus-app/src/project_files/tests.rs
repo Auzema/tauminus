@@ -1891,6 +1891,41 @@ async fn ranged_search_reports_utf16_byte_offsets_across_page_boundaries() {
 }
 
 #[tokio::test]
+async fn a_successfully_published_download_preserves_a_reused_private_stage_path() {
+    let (fs, state) = FakeFs::new();
+    {
+        let mut s = state.lock().unwrap();
+        s.entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        s.entries.insert(
+            "/srv/project/notes".into(),
+            (EntryKind::File, b"incoming".to_vec(), None),
+        );
+    }
+    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec))
+        .with_new_local_file(|stage, destination, _, _, _| {
+            std::fs::rename(stage, destination)?;
+            std::fs::write(stage, b"new occupant")?;
+            Ok(true)
+        });
+    let dir = tempfile::tempdir().unwrap();
+    let (progress, _) = tokio::sync::watch::channel(crate::ports::TransferProgress::default());
+    let (_stop, mut cancel) = tokio::sync::watch::channel(());
+    let destination = dir.path().join("notes");
+    files
+        .download_to(&scope(), "notes", &destination, &progress, &mut cancel)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), b"incoming");
+    let other = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p != &destination)
+        .unwrap();
+    assert_eq!(std::fs::read(other).unwrap(), b"new occupant");
+}
+
+#[tokio::test]
 async fn project_download_classifies_the_copied_prefix_across_short_reads() {
     let (fs, state) = FakeFs::new();
     let bytes = vec![b'x'; 517];

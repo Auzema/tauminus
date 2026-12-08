@@ -1,0 +1,168 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { expect, it, vi } from "vitest";
+import { render } from "vitest-browser-react";
+import { Workbench } from "@/app/workbench.ts";
+import { SftpPage } from "@/features/files/SftpPage.tsx";
+import { sharedQueue } from "@/features/files/shared-queue.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeFiles } from "@/ipc/fake-files.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { PhoneTransfers } from "./PhoneTransfers.tsx";
+
+function latch() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { wait, release };
+}
+
+it("restarts with the phone's chosen name and omits a file skipped while the restart form is open", async () => {
+  const files = fakeFiles({ tickMs: 10, steps: 1, failOnce: ["retry.log"] });
+  const hosts = fakeHosts();
+  const saved = await hosts.saveHost({ label: "Build", address: "one.example" });
+  const host = saved.hosts[0]!.id;
+  const inventory = await hosts.saveHost({ label: "Build", address: "two.example" });
+  const shell = new Workbench({
+    sessions: fakeSessions,
+    hosts,
+    vault: fakeVault(),
+    files,
+    userAgent: "test",
+    storage: undefined,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  const pendingEnqueue = latch();
+  const allowEnqueue = latch();
+  const allowPoll = latch();
+  try {
+    await shell.hosts.load();
+    const { id: session } = await files.open(host, async () => ({ kind: "cancel" }));
+    const path = "/home/ops";
+    const namesAndSizes = async (folder: string) =>
+      Object.fromEntries(
+        (await files.list(session, folder)).entries.map((entry) => [entry.name, entry.size]),
+      );
+    await files.download(session, path + "/app.log", "/home/me", false);
+    await expect
+      .poll(async () => (await files.localList("/home/me")).entries.map((e) => e.name))
+      .toContain("app.log");
+    await files.localChange({ kind: "rename", from: "/home/me/app.log", to: "/home/me/retry.log" });
+    await files.localChange({
+      kind: "rename",
+      from: "/home/me/photos/cat.jpg",
+      to: "/home/me/cat.jpg",
+    });
+    const copyFile = files.copyFile.bind(files);
+    vi.spyOn(files, "copyFile").mockImplementation(async (spec) => {
+      if (spec.name === "cat.jpg") {
+        // Both names arrive after the initial collision check.
+        await files.change(session, {
+          kind: "rename",
+          from: path + "/app.log",
+          to: path + "/notes.txt",
+        });
+        await files.change(session, {
+          kind: "rename",
+          from: path + "/deploy/run.sh",
+          to: path + "/cat.jpg",
+        });
+      }
+      if (spec.name === "retry.log") {
+        pendingEnqueue.release();
+        await allowEnqueue.wait;
+      }
+      return copyFile(spec);
+    });
+    const desktop = () =>
+      render(
+        <SftpPage
+          client={files}
+          shell={shell}
+          target={host}
+          hosts={inventory.hosts}
+          links={new Map()}
+          compact={false}
+          initialQueueOpen
+        />,
+      );
+    const first = await desktop();
+    await first
+      .getByRole("region", { name: "Destination", exact: true })
+      .getByRole("button", { name: "Connect to browse" })
+      .click();
+    const source = first.getByRole("region", { name: "Source", exact: true });
+    await source.getByRole("row").filter({ hasText: "cat.jpg" }).click();
+    await source
+      .getByRole("row")
+      .filter({ hasText: "notes.txt" })
+      .click({ modifiers: ["Control"] });
+    await source
+      .getByRole("row")
+      .filter({ hasText: "retry.log" })
+      .click({ modifiers: ["Control"] });
+    await first.getByRole("button", { name: "Copy selected to Destination" }).click();
+    await pendingEnqueue.wait;
+    await first.unmount();
+
+    const phone = await render(<PhoneTransfers shell={shell} host={host} />);
+    const keep = phone.getByRole("button", { name: "Keep both notes.txt" });
+    await expect
+      .element(keep)
+      .toHaveAccessibleDescription(
+        "/home/me/notes.txt → Build [" + host + "]: /home/ops/notes.txt",
+      );
+    const read = files.transfers.bind(files);
+    const pollStarted = latch();
+    vi.spyOn(files, "transfers").mockImplementationOnce(async () => {
+      const stale = await read();
+      pollStarted.release();
+      await allowPoll.wait;
+      return stale;
+    });
+    const queue = sharedQueue(files, () => {});
+    const poll = queue.refreshQueue();
+    await pollStarted.wait;
+    await keep.click();
+    await expect
+      .poll(() => namesAndSizes(path))
+      .toMatchObject({ "notes.txt": 5000000, "notes (1).txt": 1200 });
+    allowPoll.release();
+    await poll;
+    await expect
+      .poll(() => queue.getSnapshot().transfers.map((row) => row.name))
+      .toContain("notes (1).txt");
+    allowEnqueue.release();
+    await phone.unmount();
+
+    const reopened = await desktop();
+    const dest = reopened.getByRole("region", { name: "Destination", exact: true });
+    await dest.getByRole("button", { name: "Connect to browse" }).click();
+    await reopened.getByRole("button", { name: "Restart group in a new folder" }).click();
+    const form = reopened.getByRole("form", { name: "Restart transfer group" });
+    await form.getByLabelText("New folder name").fill("Recovered");
+    await reopened.getByRole("button", { name: "Skip cat.jpg" }).click();
+    await expect
+      .poll(() => queue.getSnapshot().transfers.find((row) => row.name === "cat.jpg")?.status.kind)
+      .toBe("skipped");
+    await form.getByRole("button", { name: "Restart copy" }).click();
+    await expect.poll(async () => (await namesAndSizes(path))["Recovered"]).toBe(0);
+    expect(await namesAndSizes(path + "/Recovered")).toEqual({
+      "notes (1).txt": 1200,
+      "retry.log": 5000000,
+    });
+    expect(await namesAndSizes(path)).toMatchObject({
+      "cat.jpg": 300,
+      "notes.txt": 5000000,
+      "notes (1).txt": 1200,
+    });
+  } finally {
+    allowPoll.release();
+    allowEnqueue.release();
+    shell.dispose();
+  }
+}, 30000);

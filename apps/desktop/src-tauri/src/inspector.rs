@@ -203,10 +203,14 @@ async fn resolve_preview<R: tauri::Runtime>(
                 .lease
                 .ok_or_else(|| CommandError::new(ErrorCode::ConnectFailed, reconnect))?;
             let shared = app.state::<Arc<tauminus_ssh::SshHostFs>>();
-            Arc::new(ProjectFiles::new(
-                shared.captured(lease.key, lease.epoch, lease.connection),
-                Arc::new(fs::CharsetFileCodec),
-            ))
+            Arc::new(
+                ProjectFiles::new(
+                    shared.captured(lease.key, lease.epoch, lease.connection),
+                    Arc::new(fs::CharsetFileCodec),
+                )
+                .with_local_replacement(tauminus_pty::publish_local_replacement)
+                .with_new_local_file(tauminus_pty::publish_new_local_file),
+            )
         }
     };
     Ok(ResolvedPreview {
@@ -1074,10 +1078,14 @@ mod tests {
             }
         }
         fn files() -> Arc<ProjectFiles> {
-            Arc::new(ProjectFiles::new(
-                Arc::new(crate::LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
-                Arc::new(fs::CharsetFileCodec),
-            ))
+            Arc::new(
+                ProjectFiles::new(
+                    Arc::new(crate::LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
+                    Arc::new(fs::CharsetFileCodec),
+                )
+                .with_local_replacement(tauminus_pty::publish_local_replacement)
+                .with_new_local_file(tauminus_pty::publish_new_local_file),
+            )
         }
         fn reader() -> ProjectGit {
             ProjectGit::new(Arc::new(LocalHost::new()), Self::files())

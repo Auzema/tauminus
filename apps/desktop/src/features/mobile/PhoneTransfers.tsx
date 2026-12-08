@@ -6,6 +6,7 @@ import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { SftpPage } from "@/features/files/SftpPage.tsx";
 import { sharedQueue } from "@/features/files/shared-queue.ts";
+import { transferHostNames } from "@/features/files/transfer-text.ts";
 import { Transfers } from "@/features/files/TransferQueue.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { FilesClient, TransferView } from "@/ipc/index.ts";
@@ -26,10 +27,7 @@ function Queue({ client, shell, host }: { client: FilesClient; shell: Workbench;
   );
   const { view } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const links = useSyncExternalStore(shell.subscribe, () => shell.getState().hostLinks);
-  const names = useMemo(
-    () => new Map(view.hosts.map((item) => [item.id, item.label])),
-    [view.hosts],
-  );
+  const names = useMemo(() => transferHostNames(view.hosts), [view.hosts]);
   const [expanded, setExpanded] = useState(true);
   const [browse, setBrowse] = useState<{ row?: TransferView }>();
   const previousBrowse = useRef(browse);

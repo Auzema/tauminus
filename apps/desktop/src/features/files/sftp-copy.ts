@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { EntryView, FilesClient, Listing } from "@/ipc/index.ts";
+import type { EntryView, FilesClient, Listing, TransferView } from "@/ipc/index.ts";
+import { numberedCopyName } from "@/ipc/file-names.ts";
 import { joinPath } from "./files-store.ts";
+import { transferDestination } from "./transfer-text.ts";
 
 export interface Location {
   host: string;
@@ -10,7 +12,7 @@ export interface Location {
   path: string;
 }
 export type Picked = Pick<EntryView, "name" | "kind"> &
-  Partial<Pick<EntryView, "mode" | "modified">>;
+  Partial<Pick<EntryView, "mode" | "modified" | "size" | "digest" | "canReplace">>;
 async function listAt(client: FilesClient, loc: Location): Promise<Listing> {
   return loc.host ? client.list(handle(loc), loc.path) : client.localList(loc.path);
 }
@@ -39,6 +41,25 @@ export interface CopySource {
 interface PlannedEntry extends CopySource {
   depth: number;
 }
+
+export type ConflictChoice = "replace" | "skip" | "keepBoth";
+
+export interface CopyConflict {
+  index: number;
+  incoming: Picked;
+  existing: Picked;
+  canReplace: boolean;
+}
+
+type CopyDecision = {
+  name: string;
+  replace: Parameters<FilesClient["copyFile"]>[0]["replace"];
+};
+
+export type ChooseConflicts = (
+  conflicts: readonly CopyConflict[],
+  verify: (index: number) => Promise<boolean>,
+) => Promise<ReadonlyMap<number, ConflictChoice> | undefined>;
 
 const MAX_ENTRIES = 100_000;
 const MAX_PATH_CHARS = 16 * 1024 * 1024;
@@ -131,6 +152,157 @@ export async function copyRoots(
   await queuePlan(client, plan, dest, replace, ids, onDirectory);
 }
 
+export async function copyWithConflicts(
+  client: FilesClient,
+  roots: readonly CopySource[],
+  dest: Location,
+  choose: ChooseConflicts,
+  ids: number[],
+  onDirectory: () => void,
+  canQueue: () => boolean,
+  recordRoots: (roots: CopyRoot[]) => void,
+) {
+  if (roots.length === 0) return;
+  const plan = await planCopy(client, roots, dest);
+  const { path, entries } = await listAt(client, dest);
+  if (canonical(path) !== canonical(dest.path))
+    throw new Error("The destination folder changed. Choose it again.");
+  const occupied = new Map<string, Picked>(entries.map((entry) => [entry.name, entry]));
+  const listedFolded = new Set(entries.map(({ name }) => name.toLowerCase()));
+  const session = dest.host ? handle(dest) : null;
+  const canProbe = (name: string) => session === null || !name.includes("\\");
+  const candidates = new Set<string>();
+  for (const { depth, entry } of plan) {
+    if (depth === 0 && canProbe(entry.name) && listedFolded.has(entry.name.toLowerCase()))
+      candidates.add(entry.name);
+  }
+  const aliases = new Map<string, Picked>();
+  const names = [...candidates];
+  for (let start = 0; start < names.length; start += 64) {
+    // oxlint-disable-next-line no-await-in-loop -- bound destination lookups.
+    const found = await client.existingEntries(session, path, names.slice(start, start + 64));
+    for (const entry of found) {
+      if (occupied.has(entry.name)) occupied.set(entry.name, entry);
+      else aliases.set(entry.name, entry);
+    }
+  }
+  const reserved = new Set(occupied.keys());
+  const planned = new Set<string>();
+  const plannedFolded = new Set<string>();
+  const aliasKeys = new Set([...aliases.keys()].map((name) => name.toLowerCase()));
+  const reserveFolded = aliases.size > 0 && listedFolded.size === entries.length;
+  const conflicts: CopyConflict[] = [];
+  for (const [index, { entry, depth }] of plan.entries()) {
+    if (depth !== 0) continue;
+    const { name } = entry;
+    const folded = name.toLowerCase();
+    const existing = occupied.get(name) ?? aliases.get(name);
+    if (existing) {
+      conflicts.push({
+        index,
+        incoming: entry,
+        existing,
+        canReplace:
+          existing.kind === "file" &&
+          existing.canReplace === true &&
+          existing.size != null &&
+          entry.kind === "file" &&
+          !planned.has(name) &&
+          !(reserveFolded && aliasKeys.has(folded) && plannedFolded.has(folded)),
+      });
+    } else {
+      occupied.set(name, entry);
+    }
+    reserved.add(name);
+    planned.add(name);
+    plannedFolded.add(name.toLowerCase());
+  }
+  const byIndex = new Map(conflicts.map((conflict) => [conflict.index, conflict]));
+  const verified = new Map<number, Picked>();
+  const verify = async (index: number) => {
+    const conflict = byIndex.get(index);
+    if (!conflict?.canReplace || !canQueue()) return false;
+    const expected = conflict.existing;
+    verified.delete(index);
+    const [found] = await client.existingEntries(session, path, [expected.name], true);
+    if (
+      !canQueue() ||
+      !found?.digest ||
+      found.canReplace !== true ||
+      found.kind !== "file" ||
+      found.name !== expected.name ||
+      found.size !== expected.size ||
+      found.modified !== expected.modified ||
+      found.mode !== expected.mode
+    )
+      return false;
+    verified.set(index, found);
+    return true;
+  };
+  const choices = conflicts.length
+    ? await choose(conflicts, verify)
+    : new Map<number, ConflictChoice>();
+  if (!choices || !canQueue()) return;
+  const copies = new Map<number, CopyDecision | null>();
+  const counters = new Map<string, number>();
+  for (const conflict of conflicts) {
+    const choice = choices.get(conflict.index);
+    if (choice === "skip") {
+      copies.set(conflict.index, null);
+    } else if (choice === "replace" && conflict.canReplace) {
+      const { name, size, modified, mode, digest } = verified.get(conflict.index) ?? {};
+      if (!name || size == null || !digest)
+        throw new Error("The destination version is unavailable.");
+      copies.set(conflict.index, {
+        name,
+        replace: {
+          digest,
+          size: String(size),
+          modified: modified == null ? null : String(modified),
+          mode: mode ?? null,
+        },
+      });
+    } else if (choice === "keepBoth") {
+      const original = conflict.incoming.name;
+      const base = reserveFolded ? original.toLowerCase() : original;
+      let number = counters.get(base) ?? 0;
+      let name: string;
+      for (;;) {
+        number += 1;
+        name = numberedCopyName(original, number, conflict.incoming.kind === "dir");
+        if (reserved.has(name) || (reserveFolded && plannedFolded.has(name.toLowerCase())))
+          continue;
+        if (!canProbe(name) || !listedFolded.has(name.toLowerCase())) break;
+        // oxlint-disable-next-line no-await-in-loop -- check the candidate's spelling before reserving it.
+        const [taken] = await client.existingEntries(session, path, [name]);
+        if (!taken) break;
+      }
+      counters.set(base, number);
+      reserved.add(name);
+      plannedFolded.add(name.toLowerCase());
+      copies.set(conflict.index, { name, replace: null });
+    } else {
+      throw new Error("Choose an action for every name conflict.");
+    }
+  }
+  if (!canQueue()) return;
+  const queuedRoots = new Map<number, CopyRoot>();
+  for (const [index, { entry, source, depth }] of plan.entries()) {
+    const choice = copies.get(index);
+    if (depth === 0 && choice !== null) {
+      queuedRoots.set(index, {
+        host: source.host,
+        parent: source.path,
+        name: entry.name,
+        kind: entry.kind,
+        ...(choice ? { targetName: choice.name } : {}),
+      });
+    }
+  }
+  recordRoots([...queuedRoots.values()]);
+  await queuePlan(client, plan, dest, false, ids, onDirectory, copies, queuedRoots);
+}
+
 async function queuePlan(
   client: FilesClient,
   plan: readonly PlannedEntry[],
@@ -138,9 +310,12 @@ async function queuePlan(
   replace: boolean,
   ids: number[],
   onDirectory?: () => void,
+  choices?: ReadonlyMap<number, CopyDecision | null>,
+  roots?: ReadonlyMap<number, CopyRoot>,
 ) {
   const directories: { id: number; start: number; depth: number }[] = [];
   const parents = [dest.path];
+  let skippedDepth = Number.POSITIVE_INFINITY;
   async function seal(depth: number) {
     while (directories.length && directories[directories.length - 1]!.depth >= depth) {
       const dir = directories[directories.length - 1]!;
@@ -154,21 +329,42 @@ async function queuePlan(
     }
   }
   try {
-    for (const { entry, source, depth } of plan) {
+    for (const [index, { entry, source, depth }] of plan.entries()) {
+      if (depth > skippedDepth) continue;
+      skippedDepth = Number.POSITIVE_INFINITY;
       // oxlint-disable-next-line no-await-in-loop -- close completed subtrees in postorder.
       await seal(depth);
+      const choice = choices?.get(index);
+      if (choice === null) {
+        skippedDepth = depth;
+        continue;
+      }
+      const root = roots?.get(index);
+      const name = choice?.name ?? root?.targetName ?? entry.name;
       const path = joinPath(source.path, entry.name);
       const into = parents[depth]!;
-      const target = joinPath(into, entry.name);
+      const target = joinPath(into, name);
       if (entry.kind === "file") {
         // oxlint-disable-next-line no-await-in-loop -- queue each file in selection order.
-        ids.push(await copyFile(client, { ...source, path }, { ...dest, path: into }, replace));
+        const id = await (choices
+          ? client.copyFile({
+              from: source.host ? handle(source) : null,
+              path,
+              to: dest.host ? handle(dest) : null,
+              into,
+              name,
+              replace: choice?.replace ?? null,
+            })
+          : copyFile(client, { ...source, path }, { ...dest, path: into }, replace));
+        ids.push(id);
+        if (root) root.transfer = id;
         continue;
       }
       const mkdir = {
         kind: "transferMkdir" as const,
+        ...(depth === 0 && choice && { interactive: true }),
         parent: into,
-        name: entry.name,
+        name,
         local_source: !source.host,
         ...(source.host && { source_sessions: [handle(source)] }),
         mode: entry.mode ?? null,
@@ -182,6 +378,7 @@ async function queuePlan(
       const workPath = typeof result === "object" && result ? result.workPath : target;
       if (typeof id === "number") {
         ids.push(id);
+        if (root) root.transfer = id;
         directories.push({ id, start: ids.length, depth });
       }
       onDirectory?.();
@@ -201,6 +398,8 @@ export interface CopyRoot {
   parent: string;
   name: string;
   kind: Picked["kind"];
+  targetName?: string;
+  transfer?: number;
 }
 export interface CopyGroup {
   ids: number[];
@@ -256,7 +455,40 @@ class CopyRegistry {
     });
   }
 
+  // A conflict can be resolved while a later member of the batch is still queueing.
+  readonly #pendingNames = new Map<number, string | null>();
+
+  resolved = (row: TransferView) => {
+    const path = transferDestination(row).path;
+    const last = /^[a-z]:|^\\\\/i.test(path)
+      ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
+      : path.lastIndexOf("/");
+    const name = row.status.kind === "skipped" ? null : path.slice(last + 1);
+    const owner = this.#state.groups.find((group) =>
+      group.roots.some((root) => root.transfer === row.id),
+    );
+    if (!owner) {
+      if (this.#state.working) this.#pendingNames.set(row.id, name);
+      return;
+    }
+    const updated = this.#applyNames(owner, new Map([[row.id, name]]));
+    const groups = this.#state.groups.map((group) => (group === owner ? updated : group));
+    this.#publish({ ...this.#state, groups });
+  };
+
+  #applyNames(group: CopyGroup, names: ReadonlyMap<number, string | null>): CopyGroup {
+    const roots = group.roots.flatMap((root) => {
+      const name = root.transfer === undefined ? undefined : names.get(root.transfer);
+      return name === undefined ? [root] : name === null ? [] : [{ ...root, targetName: name }];
+    });
+    return { ...group, roots };
+  }
+
   finish(group: CopyGroup, listed: ReadonlySet<number> | undefined) {
+    if (this.#pendingNames.size) {
+      group = this.#applyNames(group, this.#pendingNames);
+      this.#pendingNames.clear();
+    }
     const previous = this.#state.groups;
     const groups = group.ids.length
       ? [...(listed ? previous.filter((g) => g.ids.some((id) => listed.has(id))) : previous), group]
@@ -285,6 +517,7 @@ export async function restartGroup(
   sourceFor: (host: string) => Location | undefined,
   ids: number[],
   created: () => void,
+  recordRoots?: (roots: CopyRoot[]) => void,
 ) {
   if (!folder.trim() || folder === "." || folder === ".." || /[/\\\0]/u.test(folder))
     throw new Error("Choose a new folder name, without path separators.");
@@ -336,6 +569,14 @@ export async function restartGroup(
     entries.push({ source, entry });
   }
   const plan = await planCopy(client, entries, { ...destination, path });
+  const restarted = new Map<number, CopyRoot>();
+  let rootIndex = 0;
+  for (const [index, entry] of plan.entries()) {
+    if (entry.depth !== 0) continue;
+    const root = group.roots[rootIndex++]!;
+    const { transfer: _previous, ...next } = root;
+    restarted.set(index, next);
+  }
   const mkdir = {
     kind: "transferMkdir" as const,
     parent: group.path,
@@ -365,8 +606,18 @@ export async function restartGroup(
   const { id: wrapper, workPath: work } = receipt;
   ids.push(wrapper);
   created();
+  recordRoots?.([...restarted.values()]);
   try {
-    await queuePlan(client, plan, { ...destination, path: work }, false, ids, created);
+    await queuePlan(
+      client,
+      plan,
+      { ...destination, path: work },
+      false,
+      ids,
+      created,
+      new Map(),
+      restarted,
+    );
     await client.localChange({ kind: "sealDirectory", id: wrapper, children: ids.slice(1) });
   } catch (error) {
     if (ids.length) await client.cancelGroup(ids);

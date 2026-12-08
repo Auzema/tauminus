@@ -6,6 +6,7 @@
 // them over a few ticks, and a drop can be simulated through
 // `window.tauminusTestDrop(paths)`.
 
+import { numberedCopyName } from "./file-names.ts";
 import type {
   ChangeSpec,
   DroppedFiles,
@@ -95,12 +96,15 @@ export interface FakeFilesOptions {
 
 /** A transfer the fake runs: its view and what it needs to land the file. */
 interface Job {
+  originalName: string;
   view: TransferView;
   publication?: number;
   directory?: { mode: number; modified: number; children?: number[]; publishAs?: string };
   source: Node;
   to: Tree;
   target: string;
+  conflicts: boolean;
+  overwrite: boolean;
   /** Steps taken so far; kept across a pause as the part file is. */
   step: number;
   /** When the current run began, in ms, for the speed. */
@@ -185,7 +189,8 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
           job.directory.children.some((id) => {
             const child = jobs.get(id);
             return (
-              child && (child.view.cleaning || !["completed", "cancelled"].includes(kind(child)))
+              child &&
+              (child.view.cleaning || !["completed", "cancelled", "skipped"].includes(kind(child)))
             );
           }))
       )
@@ -243,6 +248,17 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     }
     const done = Math.min(total, Math.ceil((total * job.step) / steps));
     if (done >= total) {
+      const existing = job.to.get(job.target);
+      if (job.conflicts && existing && (!job.overwrite || existing.dir)) {
+        set(job, {
+          status: {
+            kind: "conflict",
+            can_replace: !existing.dir,
+            reason: job.target + " already exists",
+          },
+        });
+        return;
+      }
       job.to.set(job.target, { ...job.source });
       set(job, { done, status: { kind: "completed" }, speed: null, secondsLeft: null });
       return;
@@ -282,6 +298,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     overwrite: boolean,
     directory?: Job["directory"],
     origins: readonly number[] = [],
+    chosenName?: string,
   ): number => {
     const host = sessions.get(id);
     if (id !== 0 && host === undefined) throw new Error("no such file session");
@@ -293,14 +310,15 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     const source = from.get(path);
     if (!source || (source.dir && directory === undefined))
       throw new Error(`${path} is not a file`);
-    const name = nameOf(path);
+    const name = chosenName ?? nameOf(path);
     const target = join(into, name);
-    if (!overwrite && to.has(target)) throw new Error(`${target} already exists`);
+    if (chosenName === undefined && !overwrite && to.has(target))
+      throw new Error(`${target} already exists`);
     const taken = [...jobs.values()].some(
       (j) =>
         j.target === target &&
         j.to === to &&
-        ["queued", "transferring", "paused"].includes(j.view.status.kind),
+        ["queued", "transferring", "paused", "conflict"].includes(j.view.status.kind),
     );
     if (taken) throw new Error(`${target} is already being transferred`);
     const transfer = next++;
@@ -334,10 +352,13 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       revision: 0,
     };
     jobs.set(transfer, {
+      originalName: nameOf(path),
       view,
       source,
       to,
       target,
+      conflicts: chosenName !== undefined,
+      overwrite,
       step: 0,
       since: 0,
       doneAtStart: 0,
@@ -366,7 +387,8 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
 
   const cancel = (transfer: number): boolean => {
     const job = jobs.get(transfer);
-    if (!job || !["queued", "transferring", "paused", "failed"].includes(kind(job))) return false;
+    if (!job || !["queued", "transferring", "paused", "failed", "conflict"].includes(kind(job)))
+      return false;
     // The part file goes with it, but not before the call answers: the row
     // says it is being cleaned, and a later tick ends that and, when the
     // options say the file stayed, sets the warning.
@@ -494,6 +516,18 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
           mode: item.mode,
         };
       }),
+    existingEntries: (session, folder, names, fingerprint = false) => {
+      const nodes = session === null ? local : remote;
+      const requested = new Set(names);
+      return settled(() => {
+        const matches = listing(nodes, folder).entries.filter(({ name }) => requested.has(name));
+        for (const entry of matches) {
+          entry.canReplace = entry.kind === "file";
+          entry.digest = fingerprint && entry.kind === "file" ? "00".repeat(32) : null;
+        }
+        return matches;
+      });
+    },
     localChange: (c) => settled(() => change(c, local)),
     pick: (folder) => Promise.resolve([folder ? "/home/me/photos" : "/home/me/notes.txt"]),
     localCopy: (path, into) => settled(() => start(0, "download", local, path, local, into, false)),
@@ -509,6 +543,50 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
         start(to, "copy", remote, path, remote, into, overwrite, undefined, [from]),
       );
     },
+    copyFile: (spec) =>
+      settled(() => {
+        const { from, to, path, into, name, replace } = spec;
+        if (from != null && !sessions.has(from)) throw new Error("no such file session");
+        return start(
+          to ?? from ?? 0,
+          to == null ? "download" : from == null ? "upload" : "copy",
+          from == null ? local : remote,
+          path,
+          to == null ? local : remote,
+          into,
+          replace != null,
+          undefined,
+          from != null && to != null ? [from] : [],
+          name,
+        );
+      }),
+    resolve: (transfer, revision, choice) =>
+      attempt(() => {
+        const job = jobs.get(transfer);
+        if (!job || kind(job) !== "conflict" || job.view.revision !== revision)
+          throw new Error("The conflict has changed.");
+        if (choice === "skip") {
+          set(job, { status: { kind: "skipped" } });
+          run();
+          return;
+        }
+        job.overwrite = choice === "replace";
+        if (choice === "keepBoth") {
+          const old = job.view.name;
+          const parent = job.target.slice(0, -old.length);
+          let name: string;
+          let count = 0;
+          do {
+            count += 1;
+            name = numberedCopyName(job.originalName, count);
+          } while (job.to.has(parent + name));
+          job.target = parent + name;
+          set(job, { name, destination: job.target });
+        }
+        job.step = 0;
+        set(job, { done: 0, status: { kind: "queued" } });
+        run();
+      }),
     // A read alone delivers nothing: a finished row stays until acknowledged.
     transfers: () => Promise.resolve([...jobs.values()].map((j) => j.view)),
     ackTransfers: (acks) => {
@@ -517,7 +595,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
         // A row still being cleaned, or changed since the revision, is not handled yet.
         if (
           job &&
-          ["completed", "cancelled"].includes(kind(job)) &&
+          ["completed", "cancelled", "skipped"].includes(kind(job)) &&
           !job.view.cleaning &&
           job.view.revision === revision
         ) {
@@ -536,7 +614,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     clearHistory: () => {
       let removed = 0;
       const directories = [...jobs.values()].filter(
-        (job) => job.directory && !["completed", "cancelled"].includes(kind(job)),
+        (job) => job.directory && !["completed", "cancelled", "skipped"].includes(kind(job)),
       );
       for (const [id, job] of jobs) {
         if (

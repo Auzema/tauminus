@@ -75,6 +75,7 @@ async fn an_sftp_only_account_stages_in_its_own_incoming_from_a_root_start() {
         local: source,
         remote: format!("{}/child", stage.work_path),
         host: "fixture".into(),
+        destination_login: None,
         overwrite: false,
         state: client.scratch.path("state"),
         resume: true,

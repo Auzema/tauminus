@@ -280,11 +280,32 @@ pub enum CreateKind {
     Dir,
 }
 
+/// Local filesystem adapter that publishes an approved replacement from a
+/// staging path. Its implementation verifies and restores the captured original.
+pub type PublishLocalReplacement = fn(
+    (&mut tempfile::TempPath, &std::fs::Metadata),
+    &std::path::Path,
+    crate::FileVersion,
+    &std::fs::Metadata,
+) -> Result<(), crate::ports::SftpError>;
+
+/// Native publication of a free destination. An exclusive-create fallback
+/// keeps its private stage when the visible copy is interrupted.
+pub type PublishNewLocal = fn(
+    &std::path::Path,
+    &std::path::Path,
+    &std::fs::Metadata,
+    Option<u32>,
+    &dyn Fn() -> bool,
+) -> Result<bool, crate::ports::SftpError>;
+
 /// Unified project file use case for local and remote hosts.
 pub struct ProjectFiles {
     hosts: Arc<dyn HostFs>,
     codec: Arc<dyn FileCodec>,
     nonce: AtomicU64,
+    publish_replacement: Option<PublishLocalReplacement>,
+    publish_new: Option<PublishNewLocal>,
 }
 
 impl std::fmt::Debug for ProjectFiles {
@@ -308,16 +329,35 @@ impl ProjectFiles {
             hosts,
             codec,
             nonce: AtomicU64::new(0),
+            publish_replacement: None,
+            publish_new: None,
         }
+    }
+
+    /// Enables approved replacements for downloads into the desktop filesystem.
+    #[must_use]
+    pub fn with_local_replacement(mut self, publish: PublishLocalReplacement) -> Self {
+        self.publish_replacement = Some(publish);
+        self
+    }
+
+    /// Supplies the desktop volume's exclusive free-name publication.
+    #[must_use]
+    pub fn with_new_local_file(mut self, publish: PublishNewLocal) -> Self {
+        self.publish_new = Some(publish);
+        self
     }
 
     /// Passive Inspector reads cannot authenticate or create a saved-host connection.
     #[must_use]
     pub fn live_only(&self) -> Self {
-        Self::new(
-            Arc::new(LiveFiles(Arc::clone(&self.hosts))),
-            Arc::clone(&self.codec),
-        )
+        Self {
+            hosts: Arc::new(LiveFiles(Arc::clone(&self.hosts))),
+            codec: Arc::clone(&self.codec),
+            nonce: AtomicU64::new(0),
+            publish_replacement: self.publish_replacement,
+            publish_new: self.publish_new,
+        }
     }
 
     /// A local Reveal selects the entry itself (including a symlink), after
@@ -719,7 +759,8 @@ impl ProjectFiles {
     /// Downloads one confined regular file into a new local destination. Inspect
     /// the prefix of the bytes being copied, including oversized files whose
     /// metadata view need not sniff their contents.
-    pub(crate) async fn download_to(
+    #[cfg(test)]
+    async fn download_to(
         &self,
         scope: &ProjectScope,
         path: &str,
@@ -727,6 +768,20 @@ impl ProjectFiles {
         progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
         cancel: &mut tokio::sync::watch::Receiver<()>,
     ) -> Result<(), String> {
+        self.download_to_with_options(scope, path, destination, None, progress, cancel)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn download_to_with_options(
+        &self,
+        scope: &ProjectScope,
+        path: &str,
+        destination: &std::path::Path,
+        approval: Option<crate::FileVersion>,
+        progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
+        cancel: &mut tokio::sync::watch::Receiver<()>,
+    ) -> Result<(), DownloadError> {
         use tokio::io::AsyncWriteExt;
         let fs = self.open_root(scope).await.map_err(|e| e.to_string())?;
         let (original, resolved) = confine_existing(fs.as_ref(), &scope.root, path)
@@ -737,7 +792,34 @@ impl ProjectFiles {
             .flatten()
             .any(|name| is_private_key(name, &[]))
         {
-            return Err(ProjectFilesError::PrivateKey.to_string());
+            return Err(ProjectFilesError::PrivateKey.to_string().into());
+        }
+        let existing = if approval.is_some() {
+            match tokio::fs::symlink_metadata(destination).await {
+                Ok(metadata) if metadata.is_file() => Some(metadata),
+                Ok(_) => return Err(DownloadError::Exists),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string().into()),
+            }
+        } else {
+            None
+        };
+        if let Some(approval) = approval
+            && !existing
+                .as_ref()
+                .is_some_and(|meta| approval.matches_local_metadata(meta))
+        {
+            return Err(DownloadError::Exists);
+        }
+        if approval.is_some()
+            && scope.host == HostRef::Local
+            && tokio::fs::canonicalize(destination)
+                .await
+                .is_ok_and(|target| target == std::path::Path::new(resolved.as_str()))
+        {
+            return Err("Choose a destination different from the source."
+                .to_owned()
+                .into());
         }
         let handle = fs
             .open_read(resolved.as_str())
@@ -801,8 +883,9 @@ impl ProjectFiles {
                 return Err("Source changed during download".to_owned());
             }
             output.flush().await.map_err(|e| e.to_string())?;
+            let file = output.into_std().await;
+            let mut publication_mode = None;
             if scope.host == HostRef::Local {
-                let file = output.into_std().await;
                 if let Some(stamp) = stat.entry.modified {
                     let time = std::time::UNIX_EPOCH
                         .checked_add(std::time::Duration::from_secs(stamp))
@@ -812,30 +895,82 @@ impl ProjectFiles {
                 #[cfg(unix)]
                 if let Some(mode) = stat.entry.mode {
                     use std::os::unix::fs::PermissionsExt as _;
-                    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
-                        .map_err(|e| e.to_string())?;
+                    let mode = existing
+                        .as_ref()
+                        .map_or(mode, |existing| mode & existing.permissions().mode());
+                    if self.publish_new.is_some() && approval.is_none() {
+                        publication_mode = Some(mode & 0o777);
+                    } else {
+                        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
-            } else {
-                drop(output);
             }
             if cancel.has_changed().unwrap_or(true) {
                 return Err("Transfer stopped".to_owned());
             }
-            Ok(stage)
+            let staged = file.metadata().map_err(|e| e.to_string())?;
+            Ok((stage, staged, file, publication_mode))
         }
         .await;
         let closed = handle.close().await;
-        let stage = result?;
+        let (mut stage, staged, original_handle, publication_mode) = result?;
+        #[cfg(not(unix))]
+        drop(original_handle);
         closed.map_err(|e| e.to_string())?;
-        if cancel.has_changed().unwrap_or(true) {
-            return Err("Transfer stopped".to_owned());
-        }
+        let publish_replacement = self.publish_replacement;
+        let publish_new = self.publish_new;
         let destination = destination.to_owned();
-        tokio::task::spawn_blocking(move || stage.persist_noclobber(destination))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || {
+            if cancel.has_changed().unwrap_or(true) {
+                return Err("Transfer stopped".to_owned().into());
+            }
+            if let (Some(approval), Some(existing)) = (approval, existing.as_ref()) {
+                let publish =
+                    publish_replacement.ok_or("Local replacement is unavailable".to_owned())?;
+                publish((&mut stage, &staged), &destination, approval, existing).map_err(
+                    |error| match error {
+                        crate::ports::SftpError::Exists(_) => DownloadError::Exists,
+                        error => error.to_string().into(),
+                    },
+                )?;
+            } else if let Some(publish) = publish_new {
+                match publish(&stage, &destination, &staged, publication_mode, &|| {
+                    cancel.has_changed().unwrap_or(true)
+                }) {
+                    Ok(moved) => {
+                        stage.disable_cleanup(true);
+                        #[cfg(unix)]
+                        if moved && let Some(mode) = publication_mode {
+                            use std::os::unix::fs::PermissionsExt as _;
+                            original_handle
+                                .set_permissions(std::fs::Permissions::from_mode(mode))
+                                .map_err(|e| e.to_string())?;
+                        }
+                        #[cfg(not(unix))]
+                        let _ = moved;
+                    }
+                    Err(crate::ports::SftpError::Exists(_)) => return Err(DownloadError::Exists),
+                    Err(crate::ports::SftpError::PublicationIncomplete(note)) => {
+                        stage.disable_cleanup(true);
+                        return Err(DownloadError::PublicationIncomplete(note));
+                    }
+                    Err(error) => return Err(error.to_string().into()),
+                }
+            } else {
+                stage.persist_noclobber(&destination).map_err(|error| {
+                    if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        DownloadError::Exists
+                    } else {
+                        error.to_string().into()
+                    }
+                })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Writes text to a file inside the project root via a staged file beside
@@ -1199,6 +1334,22 @@ fn publish_target(stat: &FsStat) -> PublishTarget {
             .mode
             .filter(|_| stat.entry.kind == EntryKind::File)
             .map(|mode| mode & 0o777),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DownloadError {
+    #[error("{0}")]
+    PublicationIncomplete(String),
+    #[error("The destination already exists or changed during the copy")]
+    Exists,
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<String> for DownloadError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
     }
 }
 

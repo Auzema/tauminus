@@ -279,9 +279,6 @@ impl LocalCopyStage {
         super::check_copy_name(name)?;
         let root = Root::open(parent.to_owned()).map_err(io::Error::other)?;
         let target = parent.join(name);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
         let holder_path = parent.join(super::copy_stage_name());
         let location = root.locate(&holder_path).map_err(io::Error::other)?;
         let leaf = location
@@ -331,6 +328,13 @@ impl LocalCopyStage {
         &self.file
     }
     pub fn publish(&self) -> io::Result<()> {
+        self.publish_as(self.target.file_name().ok_or(io::ErrorKind::InvalidInput)?)
+    }
+
+    /// Publishes the staged directory under another name in the held parent.
+    pub fn publish_as(&self, name: &OsStr) -> io::Result<()> {
+        super::check_copy_name(name)?;
+        let target = self.target.with_file_name(name);
         let source = relative_open(
             &self.holder,
             OsStr::new("contents"),
@@ -342,9 +346,12 @@ impl LocalCopyStage {
         )
         .map_err(io::Error::other)?;
         self.root
-            .locate(&self.target)
+            .locate(&target)
             .and_then(|to| to.rename_handle(&source, FILE_RENAME_INFORMATION, 0))
-            .map_err(io::Error::other)?;
+            .map_err(|error| match error {
+                FsError::AlreadyExists(_) => io::Error::from(io::ErrorKind::AlreadyExists),
+                error => io::Error::other(error),
+            })?;
         self.clean_holder();
         Ok(())
     }

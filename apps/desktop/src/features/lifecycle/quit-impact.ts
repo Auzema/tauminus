@@ -102,7 +102,8 @@ function activeTransferCount(transfers: readonly TransferView[]): number {
     if (
       transfer.status.kind === "transferring" ||
       transfer.status.kind === "queued" ||
-      transfer.status.kind === "paused"
+      transfer.status.kind === "paused" ||
+      transfer.status.kind === "conflict"
     ) {
       count += 1;
     }

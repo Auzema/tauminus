@@ -40,6 +40,8 @@ pub(super) async fn download(
     job: &Download,
     progress: watch::Sender<TransferProgress>,
     mut cancel: watch::Receiver<()>,
+    interactive: bool,
+    approval: Option<tauminus_app::FileVersion>,
 ) -> Result<u64, SftpError> {
     // One stat: the size it reports is the most this copies.
     let remote = sftp.stat_path(&job.remote).await?;
@@ -49,6 +51,18 @@ pub(super) async fn download(
     if job.max.is_some_and(|max| remote.size > max) {
         return Err(SftpError::TooLarge(job.remote.clone()));
     }
+    let baseline = if let Some(approval) = approval {
+        match tokio::fs::symlink_metadata(&job.local).await {
+            Ok(metadata) if approval.matches_local_metadata(&metadata) => Some(metadata),
+            Ok(_) => return Err(SftpError::Exists(job.local.display().to_string())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SftpError::Exists(job.local.display().to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
     if !job.overwrite && tokio::fs::symlink_metadata(&job.local).await.is_ok() {
         return Err(SftpError::Exists(job.local.display().to_string()));
     }
@@ -132,9 +146,42 @@ pub(super) async fn download(
     if let Some(seconds) = remote.modified {
         file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))?;
     }
+    let staged = file.metadata()?;
     #[cfg(not(unix))]
     drop(file);
-    let fresh = commit(&part, &job.local, job.overwrite).await?;
+    if cancel.has_changed().unwrap_or(true) {
+        return Err(SftpError::Cancelled);
+    }
+    let fresh = if let (Some(approval), Some(baseline)) = (approval, baseline) {
+        let stage = part.clone();
+        let destination = job.local.clone();
+        tokio::task::spawn_blocking(move || {
+            if cancel.has_changed().unwrap_or(true) {
+                return Err(SftpError::Cancelled);
+            }
+            tauminus_pty::publish_download_replacement(
+                &stage,
+                &staged,
+                &destination,
+                approval,
+                &baseline,
+            )
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        false
+    } else {
+        commit(
+            &part,
+            &job.local,
+            job.overwrite,
+            interactive,
+            staged,
+            remote.mode,
+            cancel,
+        )
+        .await?
+    };
     #[cfg(unix)]
     if fresh && let Some(mode) = remote.mode {
         use std::os::unix::fs::PermissionsExt as _;
@@ -255,6 +302,9 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             }
         }
         TransferJob::Upload(job) => {
+            if let Some(swap) = upload_swap(job) {
+                relay::reconcile_swap(sftp, &swap, false).await?;
+            }
             discard_remote(
                 sftp,
                 state_record(&job.state, record_name(&job.host, &job.remote)),
@@ -267,7 +317,7 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
         TransferJob::Copy(job) => {
             // A swap cut short leaves the original under another name:
             // it is put back first, or its loss is reported.
-            relay::reconcile_swap(sftp, job).await?;
+            relay::reconcile_swap(sftp, job, false).await?;
             discard_remote(
                 sftp,
                 state_record(&job.state, copy_record_name(&job.to_host, &job.to)),
@@ -426,7 +476,26 @@ async fn same_file(_open: &tokio::fs::File, path: &Path) -> bool {
 
 /// Puts a finished partial copy in place: replacing what is there only
 /// when asked to. True when the final name was created exclusively.
-async fn commit(part: &Path, local: &Path, overwrite: bool) -> Result<bool, SftpError> {
+async fn commit(
+    part: &Path,
+    local: &Path,
+    overwrite: bool,
+    interactive: bool,
+    staged: std::fs::Metadata,
+    mode: Option<u32>,
+    cancel: watch::Receiver<()>,
+) -> Result<bool, SftpError> {
+    if interactive && !overwrite {
+        let from = part.to_owned();
+        let to = local.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            tauminus_pty::publish_new_local_file(&from, &to, &staged, mode, &|| {
+                cancel.has_changed().unwrap_or(true)
+            })
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+    }
     match tokio::fs::hard_link(part, local).await {
         Ok(()) => {
             tokio::fs::remove_file(part).await?;
@@ -438,10 +507,11 @@ async fn commit(part: &Path, local: &Path, overwrite: bool) -> Result<bool, Sftp
         }
         // FAT, exFAT, and some network shares have no hard links.
         Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-            ) =>
+            if !interactive
+                && matches!(
+                    error.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                ) =>
         {
             if tokio::fs::symlink_metadata(local).await.is_ok() {
                 return Err(SftpError::Exists(local.display().to_string()));
@@ -663,7 +733,17 @@ pub(super) async fn upload(
     job: &Upload,
     progress: watch::Sender<TransferProgress>,
     mut cancel: watch::Receiver<()>,
+    interactive: bool,
+    approval: Option<tauminus_app::FileVersion>,
 ) -> Result<u64, SftpError> {
+    let swap = upload_swap(job);
+    if let Some(swap) = &swap {
+        relay::reconcile_swap(sftp, swap, interactive).await?;
+    } else if interactive && approval.is_some() {
+        return Err(SftpError::Server(
+            "The interactive upload is missing its destination login".into(),
+        ));
+    }
     let local = tokio::fs::metadata(&job.local).await?;
     if !local.is_file() {
         return Err(SftpError::Local(std::io::Error::other(format!(
@@ -671,16 +751,26 @@ pub(super) async fn upload(
             job.local.display()
         ))));
     }
-    // `lstat`: a link at the target is replaced by the file, never written
-    // through.
-    let existing = sftp
+    let lookup = sftp
         .raw
         .lstat(job.remote.as_str())
         .await
-        .ok()
-        .map(|a| a.attrs);
-    if !job.overwrite && existing.is_some() {
+        .map(|reply| reply.attrs);
+    let existing = if interactive {
+        target_state(lookup, job.overwrite)?
+    } else {
+        lookup.ok()
+    };
+    if !approval_matches(approval, existing.as_ref()) {
         return Err(SftpError::Exists(job.remote.clone()));
+    }
+    if let Some(attrs) = &existing {
+        if !job.overwrite || (interactive && (approval.is_none() || !attrs.is_regular())) {
+            return Err(SftpError::Exists(job.remote.clone()));
+        }
+    }
+    if interactive && job.overwrite {
+        sftp.require_exclusive_move().await?;
     }
     let now = Source {
         host: job.host.clone(),
@@ -714,8 +804,10 @@ pub(super) async fn upload(
         acked: &acked,
         uid: owner,
     };
+    let mut hashing = relay::Hashing::from(offset);
     let copied = tokio::select! {
-        copied = write_from(sftp, &handle, offset, now.size, &mut file, &progress, &saved) => copied,
+        copied = write_from(sftp, &handle, offset, now.size, &mut file, &progress,
+            (&saved, approval.map(|_| &mut hashing))) => copied,
         _ = cancel.changed() => Err(SftpError::Cancelled),
     };
     let copied = match copied {
@@ -738,24 +830,308 @@ pub(super) async fn upload(
         let _ = sftp.raw.close(handle.as_str()).await;
         return Err(SftpError::Changed);
     }
-    finish_upload(sftp, &handle, existing, &local).await?;
-    if job.overwrite {
+    if interactive && cancel.has_changed().unwrap_or(true) {
+        let _ = sftp.raw.close(handle.as_str()).await;
+        let _ = saved.save().await;
+        return Err(SftpError::Cancelled);
+    }
+    if let Some(swap) = swap.filter(|_| interactive && approval.is_some()) {
+        let meta = tauminus_app::ports::CopyMeta {
+            mode: Some(local_mode(&local)),
+            modified: local.modified().ok().and_then(|time| {
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|elapsed| elapsed.as_secs())
+            }),
+        };
+        relay::finish_upload(
+            sftp,
+            swap,
+            approval,
+            (now, record, part_record),
+            (part, handle, owner),
+            hashing,
+            meta,
+        )
+        .await?;
+        return Ok(copied);
+    }
+    // A source with an owner-unreadable final mode can still be transferred.
+    // Open the read handle while the private stage is readable; keep it through publication.
+    let stage_read = if interactive && !job.overwrite && local_mode(&local) & 0o400 == 0 {
+        Some(stage_reader(sftp, &part).await?)
+    } else {
+        None
+    };
+    finish_upload(sftp, &handle, existing.as_ref(), &local).await?;
+    if interactive {
+        if !job.overwrite {
+            publish_new(
+                sftp,
+                &part,
+                &job.remote,
+                &part_record,
+                Some(&cancel),
+                stage_read,
+            )
+            .await?;
+        } else {
+            sftp.move_exclusive(&part, &job.remote).await?;
+        }
+    } else if job.overwrite {
         sftp.rename_over(&part, &job.remote).await?;
-    } else if sftp
-        .raw
-        .rename(part.as_str(), job.remote.as_str())
-        .await
-        .is_err()
-    {
-        // A file appeared there meanwhile: SFTP 3's rename does not replace
-        // it, and neither does this.
-        let _ = sftp.raw.remove(part.as_str()).await;
-        return Err(SftpError::Exists(job.remote.clone()));
+    } else if let Err(error) = sftp.raw.rename(part.as_str(), job.remote.as_str()).await {
+        if sftp.raw.lstat(job.remote.as_str()).await.is_ok() {
+            return Err(SftpError::Exists(job.remote.clone()));
+        }
+        return Err(server_error(error));
     }
     let _ = tokio::fs::remove_file(&record).await;
     let _ = tokio::fs::remove_file(&part_record).await;
     let _ = tokio::fs::remove_file(owner_path(&record)).await;
     Ok(copied)
+}
+
+async fn stage_reader(sftp: &Sftp, part: &str) -> Result<(String, OpenGuard), SftpError> {
+    let handle = sftp
+        .raw
+        .open(part, OpenFlags::READ, FileAttributes::default())
+        .await
+        .map_err(server_error)?
+        .handle;
+    let guard = OpenGuard::new(sftp, None);
+    guard.set_handle(&handle);
+    Ok((handle, guard))
+}
+
+/// Copy an already completed stage using two open handles. A v3 RENAME
+/// failure does not identify why it refused an occupied probe name. EXCL
+/// establishes the no-replace contract on the actual destination instead.
+async fn publish_free_copy(
+    sftp: &Sftp,
+    part: &str,
+    target: &str,
+    stop: Option<&watch::Receiver<()>>,
+    reader: &mut Option<(String, OpenGuard)>,
+) -> Result<bool, SftpError> {
+    let cancelled = || stop.is_some_and(|s| s.has_changed().unwrap_or(true));
+    if cancelled() {
+        return Err(SftpError::Cancelled);
+    }
+    match sftp.try_move_exclusive(part, target).await {
+        Ok(true) => return Ok(false),
+        Ok(false) => {}
+        Err(e @ SftpError::Exists(_)) => return Err(e),
+        Err(error) => {
+            return Err(SftpError::PublicationIncomplete(format!(
+                "The server did not confirm the move from {part} to {target} ({error}). Check both names before retrying."
+            )));
+        }
+    }
+    if reader.is_none() {
+        *reader = Some(stage_reader(sftp, part).await?);
+    }
+    let source = reader.as_ref().ok_or(SftpError::Changed)?.0.as_str();
+    let attrs = sftp.raw.fstat(source).await.map_err(server_error)?.attrs;
+    let size = attrs.size.ok_or(SftpError::Changed)?;
+    if !attrs.is_regular() {
+        return Err(SftpError::Changed);
+    }
+    let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+    let permissions = Some(attrs.permissions.unwrap_or(0o600) & 0o777);
+    if cancelled() {
+        return Err(SftpError::Cancelled);
+    }
+    let create = sftp
+        .raw
+        .open(
+            target,
+            flags,
+            FileAttributes {
+                permissions: Some(0o600),
+                ..FileAttributes::default()
+            },
+        )
+        .await;
+    let output = match create {
+        Ok(opened) => opened.handle,
+        Err(error @ RawError::Status(_)) => {
+            if sftp.raw.lstat(target).await.is_ok() {
+                return Err(SftpError::Exists(target.to_owned()));
+            }
+            return Err(server_error(error));
+        }
+        Err(error) => {
+            return Err(SftpError::PublicationIncomplete(format!(
+                "The server did not confirm creation of {target} ({error}). Check the destination; the completed file is at {part}"
+            )));
+        }
+    };
+    let output_guard = OpenGuard::new(sftp, None);
+    output_guard.set_handle(&output);
+    let copied = async {
+        let opened = sftp
+            .raw
+            .fstat(output.as_str())
+            .await
+            .map_err(server_error)?
+            .attrs;
+        if !opened.is_regular()
+            || opened.size != Some(0)
+            || opened.permissions.is_none_or(|mode| mode & 0o7177 != 0)
+        {
+            return Err(SftpError::Changed);
+        }
+        let chunk = sftp.read_len.min(sftp.write_len);
+        let mut offset = 0;
+        while offset < size {
+            if cancelled() {
+                return Err(SftpError::Cancelled);
+            }
+            let count = u32::try_from((size - offset).min(u64::from(chunk))).unwrap_or(chunk);
+            let data = sftp
+                .raw
+                .read(source, offset, count)
+                .await
+                .map_err(server_error)?
+                .data;
+            if data.is_empty() || data.len() > count as usize {
+                return Err(SftpError::Changed);
+            }
+            if cancelled() {
+                return Err(SftpError::Cancelled);
+            }
+            let bytes = data.len() as u64;
+            sftp.raw
+                .write(output.as_str(), offset, data)
+                .await
+                .map_err(server_error)?;
+            offset += bytes;
+        }
+        let meta = FileAttributes {
+            permissions,
+            atime: attrs.atime.zip(attrs.mtime).map(|t| t.0),
+            mtime: attrs.atime.zip(attrs.mtime).map(|t| t.1),
+            ..FileAttributes::default()
+        };
+        // Some servers refuse SETSTAT on a newly created private file.
+        // The mode and size on the open handle decide whether it is usable.
+        let _ = sftp.raw.fsetstat(output.as_str(), meta).await;
+        let received = sftp
+            .raw
+            .fstat(output.as_str())
+            .await
+            .map_err(server_error)?
+            .attrs;
+        if received.size != Some(size)
+            || !received.is_regular()
+            || received
+                .permissions
+                .is_none_or(|mode| mode & 0o7777 & !permissions.unwrap_or(0o600) != 0)
+        {
+            return Err(SftpError::Changed);
+        }
+        sftp.raw
+            .close(output.as_str())
+            .await
+            .map_err(server_error)?;
+        output_guard.disarm();
+        if received.permissions.map(|p| p & 0o777) != permissions || received.mtime != attrs.mtime {
+            tracing::warn!(%target, requested_mode=?permissions, actual_mode=?received.permissions,
+                requested_time=?attrs.mtime, actual_time=?received.mtime, "published with server-provided metadata");
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = copied {
+        // The public name may now refer to somebody else's file. Do not
+        // reopen or unlink it; the completed stage remains available.
+        return Err(SftpError::PublicationIncomplete(format!(
+            "Could not finish {target} ({error}). The destination may be incomplete; the completed file is at {part}"
+        )));
+    }
+    Ok(true)
+}
+
+/// Retire the writable receipt before publication: a lost link reply may
+/// leave a public alias to the stage. Close any private reader before cleanup
+/// because some servers refuse to remove an open file.
+async fn publish_new(
+    sftp: &Sftp,
+    part: &str,
+    target: &str,
+    part_record: &Path,
+    stop: Option<&watch::Receiver<()>>,
+    mut reader: Option<(String, OpenGuard)>,
+) -> Result<(), SftpError> {
+    remove_if_file(part_record).await?;
+    let result = async {
+        if sftp.hardlink {
+            match sftp.hardlink(part, target).await {
+                Ok(()) => return Ok(true),
+                Err(RawError::Status(_)) => match sftp.raw.lstat(target).await {
+                    Ok(_) => return Err(SftpError::Exists(target.to_owned())),
+                    Err(missing) if relay::is_absent(&missing) => {}
+                    Err(lookup) => return Err(SftpError::PublicationIncomplete(format!(
+                        "Could not establish whether {target} exists ({lookup}). The staging name is at {part}"
+                    ))),
+                },
+                Err(error) => return Err(SftpError::PublicationIncomplete(format!(
+                    "The server did not confirm whether {target} was published ({error}). Check the destination and staging name {part}."
+                ))),
+            }
+        }
+        publish_free_copy(sftp, part, target, stop, &mut reader).await
+    }.await;
+    if let Some((handle, guard)) = reader {
+        match sftp.raw.close(handle.as_str()).await {
+            Ok(_) => guard.disarm(),
+            Err(error) => {
+                // The guard retries CLOSE without unlinking the staged name.
+                return match result {
+                    Err(SftpError::Exists(_)) => Err(SftpError::ConflictWithStage(format!(
+                        "{target} already exists. The server did not confirm closing {part} ({error}); the staged file is kept."
+                    ))),
+                    Err(previous) => Err(SftpError::PublicationIncomplete(format!(
+                        "{previous}. The close of {part} was not confirmed ({error}); check {target} and {part}."
+                    ))),
+                    Ok(_) => Err(SftpError::PublicationIncomplete(format!(
+                        "Published {target}, but the server did not confirm closing {part} ({error}). Check both names."
+                    ))),
+                };
+            }
+        }
+    }
+    match result {
+        Ok(true) => match sftp.raw.remove(part).await {
+            Ok(_) => Ok(()),
+            Err(e) if relay::is_absent(&e) => Ok(()),
+            Err(e) => Err(SftpError::PublicationIncomplete(format!(
+                "The file was published at {target}. Its staging name {part} could not be removed: {e}"
+            ))),
+        },
+        Ok(false) => Ok(()),
+        Err(e @ SftpError::Exists(_)) => {
+            remove_part(sftp, part).await?;
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn upload_swap(job: &Upload) -> Option<HostCopy> {
+    Some(HostCopy {
+        from: job.local.display().to_string(),
+        from_host: "local".into(),
+        from_login: String::new(),
+        to: job.remote.clone(),
+        to_host: job.host.clone(),
+        to_login: job.destination_login.clone()?,
+        overwrite: job.overwrite,
+        state: job.state.clone(),
+        resume: job.resume,
+        owner: job.owner,
+    })
 }
 
 /// Continues the partial upload its record names, when it may, or starts
@@ -798,6 +1174,36 @@ async fn prepare_part(
     fresh_part(sftp, (&job.remote, job.owner), record, part_record, now).await
 }
 
+fn approval_matches(
+    approval: Option<tauminus_app::FileVersion>,
+    existing: Option<&FileAttributes>,
+) -> bool {
+    approval.is_none_or(|approved| {
+        existing.is_some_and(|attributes| {
+            attributes.is_regular()
+                && attributes.size == Some(approved.size)
+                && attributes.mtime.map(u64::from) == approved.modified
+                && attributes.permissions.map(|mode| mode & 0o7777) == approved.mode
+        })
+    })
+}
+
+fn target_state(
+    lookup: Result<FileAttributes, russh_sftp::client::error::Error>,
+    replacing: bool,
+) -> Result<Option<FileAttributes>, SftpError> {
+    use russh_sftp::client::error::Error as RawError;
+    use russh_sftp::protocol::StatusCode;
+    match lookup {
+        Ok(attrs) if replacing && attrs.permissions.is_none() => Err(SftpError::Server(
+            "the destination host does not report the mode of the file to replace".into(),
+        )),
+        Ok(attrs) => Ok(Some(attrs)),
+        Err(RawError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
+        Err(error) => Err(server_error(error)),
+    }
+}
+
 /// Sets the finished file's permissions on its handle, so nothing at the
 /// path is followed, and closes it: the target's when it replaces one, the
 /// local file's for a new one, never with setuid, setgid, or sticky bits
@@ -805,7 +1211,7 @@ async fn prepare_part(
 async fn finish_upload(
     sftp: &Sftp,
     handle: &str,
-    existing: Option<FileAttributes>,
+    existing: Option<&FileAttributes>,
     local: &std::fs::Metadata,
 ) -> Result<(), SftpError> {
     let mode = existing
@@ -835,8 +1241,7 @@ async fn finish_upload(
     // Best effort: some servers refuse it (AWS Transfer by default), and
     // the file is the point; the handle closes either way.
     let _ = sftp.raw.fsetstat(handle, attrs).await;
-    sftp.raw.close(handle).await.map_err(server_error)?;
-    Ok(())
+    sftp.raw.close(handle).await.map(drop).map_err(server_error)
 }
 
 #[cfg(unix)]
@@ -1076,7 +1481,7 @@ async fn write_from(
     size: u64,
     file: &mut tokio::fs::File,
     progress: &watch::Sender<TransferProgress>,
-    saved: &PartRecord<'_>,
+    (saved, mut hashing): (&PartRecord<'_>, Option<&mut relay::Hashing>),
 ) -> Result<u64, SftpError> {
     /// How often the acknowledged prefix is saved, so a crash loses little.
     const SAVE_EVERY: u64 = 32 * 1024 * 1024;
@@ -1102,6 +1507,9 @@ async fn write_from(
         if read < len {
             // Shorter than when the upload began.
             return Err(SftpError::Changed);
+        }
+        if let Some(hashing) = hashing.as_deref_mut() {
+            hashing.feed(at, &chunk);
         }
         let raw = Arc::clone(&sftp.raw);
         let handle = handle.to_owned();
@@ -1360,6 +1768,7 @@ mod tests {
             local: "/home/me/x.txt".into(),
             remote: "/srv/x.txt".into(),
             host: "db".into(),
+            destination_login: None,
             overwrite: true,
             state: "/state".into(),
             resume: true,

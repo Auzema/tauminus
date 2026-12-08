@@ -61,9 +61,6 @@ impl LocalCopyStage {
         let parent = parent.canonicalize()?;
         let target = File::open(&parent)?;
         let device = target.metadata()?.dev();
-        if fs::symlink_metadata(parent.join(name)).is_ok() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
         let mut failure = io::Error::new(
             io::ErrorKind::PermissionDenied,
             "No protected staging directory on the destination filesystem",
@@ -121,11 +118,17 @@ impl LocalCopyStage {
         &self.file
     }
     pub fn publish(&self) -> io::Result<()> {
+        self.publish_as(&self.name)
+    }
+
+    /// Publishes the staged directory under another name in the held parent.
+    pub fn publish_as(&self, name: &OsStr) -> io::Result<()> {
+        super::check_copy_name(name)?;
         rename_exclusive(
             self.holder.as_raw_fd(),
             OsStr::new("contents"),
             self.target.as_raw_fd(),
-            &self.name,
+            name,
         )?;
         self.clean_holder();
         Ok(())

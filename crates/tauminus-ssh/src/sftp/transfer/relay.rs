@@ -12,20 +12,21 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::watch;
 
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use sha2::{Digest, Sha256};
 use tauminus_app::ports::{
-    BoxFuture, CopyMeta, EntryKind, HostCopy, RemoteEntry, RemoteMetadata, RemoteRead, RemoteWrite,
-    SftpError,
+    BoxFuture, CopyMeta, CopyPublication, EntryKind, HostCopy, RemoteEntry, RemoteMetadata,
+    RemoteRead, RemoteWrite, SftpError,
 };
 use tauminus_domain::{Source, Start, copy_mode, plan, remote_join, remote_parent};
 
 use super::{
-    OpenGuard, PartRecord, Recorded, copy_hosts, copy_record_name, create_private, fresh_part,
-    is_part_name, may_discard, open_private, open_resumable, owner_path, read_owner,
-    read_part_record, read_record, read_remote, remove_if_file, remove_part, resumable,
-    with_suffix, write_owner,
+    OpenGuard, PartRecord, Recorded, approval_matches, copy_hosts, copy_record_name,
+    create_private, fresh_part, is_part_name, may_discard, open_private, open_resumable,
+    owner_path, read_owner, read_part_record, read_record, read_remote, remove_if_file,
+    remove_part, resumable, target_state, with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
 
@@ -145,13 +146,13 @@ impl RemoteRead for Reader {
 /// order. `None` once the bytes are not known from the start: a part file
 /// that was continued (its prefix was written by an earlier run and is not
 /// read back), or a feed out of sequence.
-struct Hashing {
+pub(super) struct Hashing {
     sha: Option<Sha256>,
     upto: u64,
 }
 
 impl Hashing {
-    fn from(offset: u64) -> Self {
+    pub(super) fn from(offset: u64) -> Self {
         Self {
             sha: (offset == 0).then(Sha256::new),
             upto: offset,
@@ -159,7 +160,7 @@ impl Hashing {
     }
 
     /// Takes the bytes at `at`: the next ones, or the digest is dropped.
-    fn feed(&mut self, at: u64, data: &[u8]) {
+    pub(super) fn feed(&mut self, at: u64, data: &[u8]) {
         if self.upto != at {
             self.sha = None;
         }
@@ -184,8 +185,10 @@ struct Slot {
 }
 
 struct Writer {
+    interactive: bool,
     sftp: Sftp,
     job: HostCopy,
+    approval: Option<tauminus_app::FileVersion>,
     now: Source,
     record: PathBuf,
     part_record: PathBuf,
@@ -198,6 +201,43 @@ struct Writer {
     hashing: Mutex<Hashing>,
 }
 
+/// Publishes the part written by the upload pipeline through the same
+/// swap and recovery path as a host-to-host copy.
+pub(super) async fn finish_upload(
+    sftp: &Sftp,
+    job: HostCopy,
+    approval: Option<tauminus_app::FileVersion>,
+    (now, record, part_record): (Source, PathBuf, PathBuf),
+    (part, handle, owner): (String, String, Option<u32>),
+    hashing: Hashing,
+    meta: CopyMeta,
+) -> Result<(), SftpError> {
+    let size = now.size;
+    let writer = Writer {
+        interactive: true,
+        sftp: sftp.clone(),
+        job,
+        approval,
+        now,
+        record,
+        part_record,
+        slot: Mutex::new(Slot {
+            part,
+            handle,
+            owner,
+        }),
+        offset: AtomicU64::new(size),
+        acked: AtomicU64::new(size),
+        ended: AtomicBool::new(false),
+        hashing: Mutex::new(hashing),
+    };
+    let result = writer.finish(meta).await;
+    if result.is_err() {
+        writer.abort(writer.job.resume).await;
+    }
+    result
+}
+
 /// Opens the destination of `job`: the part file its record names when it
 /// may continue, else a new one. Nothing is replaced until
 /// [`RemoteWrite::finish`].
@@ -205,19 +245,27 @@ pub(in crate::sftp) async fn open_write(
     sftp: Sftp,
     job: &HostCopy,
     source: &RemoteEntry,
+    publication: CopyPublication,
 ) -> Result<Arc<dyn RemoteWrite>, SftpError> {
+    let (interactive, approval) = match publication {
+        CopyPublication::Standard => (false, None),
+        CopyPublication::Interactive(version) => (true, version),
+    };
     tokio::fs::create_dir_all(&job.state).await?;
     // A swap an earlier try left half done is settled before the target is
     // looked at: its path may be empty only because the file is aside.
-    reconcile_swap(&sftp, job).await?;
+    reconcile_swap(&sftp, job, interactive).await?;
     // `lstat`: a link at the target is replaced by the file, never written
     // through. Only a confirmed absence is an absent target.
     let existing = target_state(
         sftp.raw.lstat(job.to.as_str()).await.map(|a| a.attrs),
         job.overwrite,
     )?;
-    if !job.overwrite && existing.is_some() {
+    if (!job.overwrite && existing.is_some()) || !approval_matches(approval, existing.as_ref()) {
         return Err(SftpError::Exists(job.to.clone()));
+    }
+    if interactive && job.overwrite {
+        sftp.require_exclusive_move().await?;
     }
     let now = Source {
         host: copy_hosts(job),
@@ -263,8 +311,10 @@ pub(in crate::sftp) async fn open_write(
     };
     guard.disarm();
     Ok(Arc::new(Writer {
+        interactive,
         sftp,
         job: job.clone(),
+        approval,
         now,
         record,
         part_record,
@@ -285,22 +335,6 @@ pub(in crate::sftp) async fn open_write(
 /// is the lookup's own, and something that is there with no permissions
 /// reported (so not known to be anything but a regular file) cannot be
 /// replaced safely: the copy could widen it.
-fn target_state(
-    lookup: Result<FileAttributes, russh_sftp::client::error::Error>,
-    replacing: bool,
-) -> Result<Option<FileAttributes>, SftpError> {
-    use russh_sftp::client::error::Error as RawError;
-    use russh_sftp::protocol::StatusCode;
-    match lookup {
-        Ok(attrs) if replacing && attrs.permissions.is_none() => Err(SftpError::Server(
-            "the destination host does not report the mode of the file to replace".into(),
-        )),
-        Ok(attrs) => Ok(Some(attrs)),
-        Err(RawError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
-        Err(error) => Err(server_error(error)),
-    }
-}
-
 /// Removes the partial copy an old record names before a new record
 /// replaces it. Copies keep records of their own, so the old one is of a
 /// copy to this same target (maybe of another source): its partial file is
@@ -409,7 +443,7 @@ impl Writer {
     }
 
     fn swap_path(&self) -> PathBuf {
-        with_suffix(&self.record, ".swap")
+        swap_record(&self.job)
     }
 
     async fn clear_swap(&self) {
@@ -425,6 +459,7 @@ impl Writer {
         let written = write_swap(
             &self.swap_path(),
             &Swap {
+                exclusive: self.interactive,
                 state: SwapState::Published,
                 proof: None,
                 login: self.job.to_login.clone(),
@@ -473,7 +508,21 @@ impl Writer {
     /// whose permissions are not reported is put back, and the copy fails.
     async fn judge_aside(&self, old: &str) -> Result<Option<u32>, SftpError> {
         let looked = target_state(self.sftp.raw.lstat(old).await.map(|a| a.attrs), true);
+        if let Some(approval) = self.approval {
+            match tauminus_app::FileVersion::remote(&self.sftp, old).await {
+                Ok(Some(found)) if found == approval => {}
+                Ok(_) => {
+                    return Err(self
+                        .restore(old, SftpError::Exists(self.job.to.clone()))
+                        .await);
+                }
+                Err(error) => return Err(self.restore(old, error).await),
+            }
+        }
         match looked {
+            Ok(ref attrs) if !approval_matches(self.approval, attrs.as_ref()) => Err(self
+                .restore(old, SftpError::Exists(self.job.to.clone()))
+                .await),
             Ok(Some(attrs)) if attrs.is_symlink() => Ok(None),
             Ok(Some(attrs)) => Ok(attrs.permissions),
             Ok(None) => Ok(None),
@@ -485,20 +534,31 @@ impl Writer {
     /// something is at the target. Returns `error`, or one that names the
     /// file when it could not be put back.
     async fn restore(&self, old: &str, error: SftpError) -> SftpError {
-        match self.sftp.raw.rename(old, self.job.to.as_str()).await {
+        match self.move_file(old, &self.job.to).await {
             Ok(_) => {
                 self.clear_swap().await;
                 error
             }
             Err(back) => {
-                if matches!(error, SftpError::Closed) {
-                    return error;
+                if matches!(back, SftpError::Closed) || matches!(error, SftpError::Closed) {
+                    return SftpError::Closed;
                 }
                 SftpError::Server(format!(
-                    "{error}; the file that was to be replaced could not be put back \
-                     ({back}) and is kept as {old}"
+                    "{error}; the restore of {old} to {} was not confirmed ({back}). Check both paths before retrying.",
+                    self.job.to
                 ))
             }
+        }
+    }
+
+    async fn move_file(&self, from: &str, to: &str) -> Result<(), SftpError> {
+        if self.interactive {
+            return self.sftp.move_exclusive(from, to).await;
+        }
+        match self.sftp.raw.rename(from, to).await {
+            Ok(_) => Ok(()),
+            Err(error) if is_absent(&error) => Err(SftpError::Changed),
+            Err(error) => Err(server_error(error)),
         }
     }
 
@@ -512,13 +572,22 @@ impl Writer {
         mode: u32,
         meta: &CopyMeta,
         old: Option<&str>,
+        stop: Option<&watch::Receiver<()>>,
     ) -> (Result<(), SftpError>, Option<Proof>) {
+        let stage_read = if self.interactive && !self.job.overwrite && mode & 0o400 == 0 {
+            match super::stage_reader(&self.sftp, part).await {
+                Ok(opened) => Some(opened),
+                Err(error) => return (Err(error), None),
+            }
+        } else {
+            None
+        };
         let attrs = match self.prepare(handle, mode, meta).await {
             Ok(attrs) => attrs,
             Err(error) => return (Err(error), None),
         };
         let Some(old) = old else {
-            return (self.place(part, handle).await, None);
+            return (self.place(part, handle, stop, stage_read).await, None);
         };
         // The part file is final: its bytes, and its type, mode, owner,
         // time and size as the server reports them. The record says so
@@ -532,6 +601,7 @@ impl Writer {
         let recorded = write_swap(
             &self.swap_path(),
             &Swap {
+                exclusive: self.interactive,
                 state: SwapState::Moved,
                 proof,
                 login: self.job.to_login.clone(),
@@ -543,7 +613,7 @@ impl Writer {
         if let Err(error) = recorded {
             return (Err(error), None);
         }
-        (self.place(part, handle).await, proof)
+        (self.place(part, handle, stop, stage_read).await, proof)
     }
 
     /// Sets and verifies the open part file's mode and time. Returns its
@@ -578,8 +648,30 @@ impl Writer {
 
     /// Closes the part file and moves it to the target with a rename that
     /// fails if anything is there: [`SftpError::Exists`] then.
-    async fn place(&self, part: &str, handle: &str) -> Result<(), SftpError> {
+    async fn place(
+        &self,
+        part: &str,
+        handle: &str,
+        stop: Option<&watch::Receiver<()>>,
+        source: Option<(String, OpenGuard)>,
+    ) -> Result<(), SftpError> {
         self.sftp.raw.close(handle).await.map_err(server_error)?;
+        if self.interactive && !self.job.overwrite {
+            // No abort or retry may re-create a writable receipt for this path.
+            self.ended.store(true, Ordering::Relaxed);
+            return super::publish_new(
+                &self.sftp,
+                part,
+                &self.job.to,
+                &self.part_record,
+                stop,
+                source,
+            )
+            .await;
+        }
+        if self.interactive {
+            return self.sftp.move_exclusive(part, &self.job.to).await;
+        }
         if let Err(error) = self.sftp.raw.rename(part, self.job.to.as_str()).await {
             // The target is in the way only when it can be seen there. Any
             // other failure (a lost connection, a refusal) keeps the part
@@ -697,6 +789,14 @@ impl RemoteWrite for Writer {
     }
 
     fn finish(&self, meta: CopyMeta) -> BoxFuture<'_, Result<(), SftpError>> {
+        self.finish_until(meta, None)
+    }
+
+    fn finish_until(
+        &self,
+        meta: CopyMeta,
+        stop: Option<watch::Receiver<()>>,
+    ) -> BoxFuture<'_, Result<(), SftpError>> {
         Box::pin(async move {
             let (part, handle) = {
                 let slot = self.slot();
@@ -711,7 +811,9 @@ impl RemoteWrite for Writer {
                     .map(|a| a.attrs),
                 self.job.overwrite,
             )?;
-            if !self.job.overwrite && current.is_some() {
+            if (!self.job.overwrite && current.is_some())
+                || !approval_matches(self.approval, current.as_ref())
+            {
                 return self.conflict(&part, &handle).await;
             }
             // Replacing is a swap that fixes the file whose mode this
@@ -725,6 +827,11 @@ impl RemoteWrite for Writer {
             // under its `.tauminus-old-` name.
             let mut aside = None;
             let mut judged_by = None;
+            if !self.interactive && self.job.overwrite && current.is_some() {
+                self.sftp
+                    .require_exclusive_publication(&self.job.to, EntryKind::File)
+                    .await?;
+            }
             if self.job.overwrite && current.is_some() {
                 if current.as_ref().is_some_and(FileAttributes::is_dir) {
                     return Err(SftpError::Server(format!(
@@ -732,11 +839,6 @@ impl RemoteWrite for Writer {
                         self.job.to
                     )));
                 }
-                plan_publish(
-                    true,
-                    true,
-                    rename_refuses_existing(&self.sftp, &self.job.to).await?,
-                )?;
                 let name = aside_name(&self.job.to);
                 // The swap is written down before the target moves: a
                 // reply that is lost after the server did it must not leave
@@ -744,6 +846,7 @@ impl RemoteWrite for Writer {
                 write_swap(
                     &self.swap_path(),
                     &Swap {
+                        exclusive: self.interactive,
                         state: SwapState::Moved,
                         // Written again with the proof once the part file
                         // has its final mode and time.
@@ -754,26 +857,26 @@ impl RemoteWrite for Writer {
                     },
                 )
                 .await?;
-                match self
-                    .sftp
-                    .raw
-                    .rename(self.job.to.as_str(), name.as_str())
-                    .await
-                {
+                match self.move_file(&self.job.to, &name).await {
                     Ok(_) => {
                         judged_by = self.judge_aside(&name).await?;
                         aside = Some(name);
                     }
                     // Gone meanwhile: nothing was moved.
-                    Err(error) if is_absent(&error) => self.clear_swap().await,
+                    Err(SftpError::Changed) => {
+                        self.clear_swap().await;
+                        if self.interactive || self.approval.is_some() {
+                            return self.conflict(&part, &handle).await;
+                        }
+                    }
                     // Maybe done, maybe not: the record stays for the next
                     // try to settle.
-                    Err(error) => return Err(server_error(error)),
+                    Err(error) => return Err(error),
                 }
             }
             let mode = copy_mode(meta.mode, judged_by);
             let (published, proof) = self
-                .publish(&part, &handle, mode, &meta, aside.as_deref())
+                .publish(&part, &handle, mode, &meta, aside.as_deref(), stop.as_ref())
                 .await;
             match (published, aside) {
                 (Ok(()), None) => {
@@ -781,6 +884,11 @@ impl RemoteWrite for Writer {
                     Ok(())
                 }
                 (Ok(()), Some(old)) => self.finish_swap(&old, proof).await,
+                (Err(error @ SftpError::Exists(_)), None)
+                    if self.interactive && !self.job.overwrite =>
+                {
+                    Err(error)
+                }
                 (Err(SftpError::Exists(_)), None) if !self.job.overwrite => {
                     self.conflict(&part, &handle).await
                 }
@@ -860,6 +968,7 @@ enum SwapState {
 /// connection cut short is settled on the next try, and the original is
 /// never taken for an absent file.
 struct Swap {
+    exclusive: bool,
     state: SwapState,
     /// The finished part file's digest and attributes, written after its
     /// mode and time are set and before the rename that publishes it, so a
@@ -875,6 +984,8 @@ struct Swap {
 }
 
 const SWAP_VERSION: &str = "tauminus-swap 5";
+const STANDARD_SWAP: &str = "tauminus-swap 6";
+const EXCLUSIVE_SWAP: &str = "tauminus-exclusive-swap 6";
 
 /// The file a swap publishes: its bytes (SHA-256) and the attributes the
 /// server reported for the finished part file. A target is taken for it
@@ -952,7 +1063,12 @@ impl Proof {
 async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
     let hex = |text: &str| data_encoding::HEXLOWER.encode(text.as_bytes());
     let text = format!(
-        "{SWAP_VERSION}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        if swap.exclusive {
+            EXCLUSIVE_SWAP
+        } else {
+            STANDARD_SWAP
+        },
         match swap.state {
             SwapState::Moved => "moved",
             SwapState::Published => "published",
@@ -1005,9 +1121,13 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
         .await
         .map_err(|e| bad_swap(path, &format!("cannot be read ({e})")))?;
     let mut lines = text.lines();
-    if lines.next() != Some(SWAP_VERSION) {
-        return Err(bad_swap(path, "is of an unknown version or damaged"));
-    }
+    // Previous records did not distinguish interactive swaps. Recovery must
+    // protect a late arrival when settling one, including through Discard.
+    let exclusive = match lines.next() {
+        Some(EXCLUSIVE_SWAP | SWAP_VERSION) => true,
+        Some(STANDARD_SWAP) => false,
+        _ => return Err(bad_swap(path, "is of an unknown version or damaged")),
+    };
     let state = match lines.next() {
         Some("moved") => SwapState::Moved,
         Some("published") => SwapState::Published,
@@ -1036,6 +1156,7 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
         return Err(bad_swap(path, "has unexpected fields"));
     }
     Ok(Some(Swap {
+        exclusive,
         state,
         proof,
         login,
@@ -1052,6 +1173,15 @@ fn swap_record(job: &HostCopy) -> PathBuf {
     )
 }
 
+fn restore_error(error: SftpError, aside: &str, target: &str) -> SftpError {
+    match error {
+        SftpError::Closed => SftpError::Closed,
+        other => SftpError::Server(format!(
+            "{other}. Restore from {aside} to {target} was not confirmed. Check both paths before retrying."
+        )),
+    }
+}
+
 /// Settles a swap an earlier try left in the state folder, before anything
 /// looks at the target. The file moved aside goes back when the target is
 /// empty, so the next try judges the original and never an absent path. With
@@ -1060,7 +1190,11 @@ fn swap_record(job: &HostCopy) -> PathBuf {
 /// cannot be read or understood stops the copy before the destination is
 /// touched and is kept. Lookups that fail keep the record (and a lost link
 /// is [`SftpError::Closed`], so the queue tries again).
-pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), SftpError> {
+pub(super) async fn reconcile_swap(
+    sftp: &Sftp,
+    job: &HostCopy,
+    interactive: bool,
+) -> Result<(), SftpError> {
     let path = swap_record(job);
     let Some(swap) = read_swap(&path).await? else {
         return Ok(());
@@ -1082,11 +1216,18 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
         // The original is aside and the target is empty: put it back, in
         // whatever state the swap was cut.
         (false, true) => {
+            if interactive || swap.exclusive {
+                sftp.move_exclusive(&swap.aside, &swap.target)
+                    .await
+                    .map_err(|error| restore_error(error, &swap.aside, &swap.target))?;
+                done().await;
+                return Ok(());
+            }
             // The target was empty at the look, and only a rename that
             // fails on an existing file keeps it from replacing one that
             // appeared since. The swap was made on a server whose rename
             // does; one that changed since is not trusted to.
-            if !rename_refuses_existing(sftp, &swap.target).await? {
+            if !rename_refuses_existing(sftp, &swap.target, EntryKind::File).await? {
                 return Err(SftpError::Server(format!(
                     "the file a copy was to replace is kept as {aside}, and was not put back \
                      at {target} because this server's rename replaces files; move it back \
@@ -1261,32 +1402,35 @@ fn tag() -> u64 {
     rand::rng().random()
 }
 
-fn is_absent(error: &russh_sftp::client::error::Error) -> bool {
+pub(super) fn is_absent(error: &russh_sftp::client::error::Error) -> bool {
     use russh_sftp::client::error::Error as RawError;
     matches!(error, RawError::Status(s) if s.status_code == russh_sftp::protocol::StatusCode::NoSuchFile)
 }
 
-/// What a copy does with the target. An absent target is published with a
-/// rename that fails if one appears. A present one is swapped aside, which
-/// needs a rename that fails if its destination exists: a server whose
-/// rename replaces cannot do that safely, and the file is not replaced.
-fn plan_publish(
-    present: bool,
-    overwrite: bool,
-    rename_refuses_existing: bool,
-) -> Result<(), SftpError> {
-    if present && overwrite && !rename_refuses_existing {
-        return Err(SftpError::Server(
-            "this server cannot replace a file safely; delete it first or copy to another name"
-                .into(),
-        ));
+impl Sftp {
+    /// Publication needs an exclusive rename even when the destination was empty.
+    pub(in crate::sftp) async fn require_exclusive_publication(
+        &self,
+        target: &str,
+        kind: EntryKind,
+    ) -> Result<(), SftpError> {
+        if rename_refuses_existing(self, target, kind).await? {
+            Ok(())
+        } else {
+            Err(SftpError::Server(
+                "The server does not support exclusive rename for this transfer.".into(),
+            ))
+        }
     }
-    Ok(())
 }
 
 /// Whether this server's `rename` fails when its destination exists, tried
-/// on two new files beside the target and removed again.
-async fn rename_refuses_existing(sftp: &Sftp, target: &str) -> Result<bool, SftpError> {
+/// on two new entries of the same kind beside the target and removed again.
+async fn rename_refuses_existing(
+    sftp: &Sftp,
+    target: &str,
+    kind: EntryKind,
+) -> Result<bool, SftpError> {
     // Short names in the target's folder, not derived from its name: a
     // long file name leaves no room to add to it.
     let tag = u32::try_from(tag() & 0xffff_ffff).unwrap_or_default();
@@ -1298,22 +1442,40 @@ async fn rename_refuses_existing(sftp: &Sftp, target: &str) -> Result<bool, Sftp
     let mut made = Vec::new();
     let mut outcome = Ok(false);
     for name in [&a, &b] {
-        let created = sftp
-            .raw
-            .open(
-                name.as_str(),
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
-                FileAttributes {
-                    permissions: Some(0o600),
-                    ..FileAttributes::default()
-                },
-            )
-            .await;
-        match created {
-            Ok(opened) => {
-                let _ = sftp.raw.close(opened.handle.as_str()).await;
-                made.push(name.clone());
+        let created = if kind == EntryKind::Dir {
+            sftp.raw
+                .mkdir(
+                    name.as_str(),
+                    FileAttributes {
+                        permissions: Some(0o700),
+                        ..FileAttributes::default()
+                    },
+                )
+                .await
+                .map(drop)
+        } else {
+            match sftp
+                .raw
+                .open(
+                    name.as_str(),
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                    FileAttributes {
+                        permissions: Some(0o600),
+                        ..FileAttributes::default()
+                    },
+                )
+                .await
+            {
+                Ok(opened) => {
+                    made.push(name.clone());
+                    sftp.raw.close(opened.handle.as_str()).await.map(drop)
+                }
+                Err(error) => Err(error),
             }
+        };
+        match created {
+            Ok(()) if kind == EntryKind::Dir => made.push(name.clone()),
+            Ok(()) => {}
             Err(error) => {
                 outcome = Err(server_error(error));
                 break;
@@ -1321,10 +1483,32 @@ async fn rename_refuses_existing(sftp: &Sftp, target: &str) -> Result<bool, Sftp
         }
     }
     if outcome.is_ok() {
-        outcome = Ok(sftp.raw.rename(a.as_str(), b.as_str()).await.is_err());
+        outcome = match sftp.raw.rename(a.as_str(), b.as_str()).await {
+            Ok(_) => Ok(false),
+            // SFTP v3 reports an occupied basename as generic FAILURE. A
+            // lost reply or a failed probe cannot establish exclusivity.
+            Err(russh_sftp::client::error::Error::Status(status))
+                if status.status_code == russh_sftp::protocol::StatusCode::Failure =>
+            {
+                match sftp.raw.lstat(a.as_str()).await {
+                    Ok(_) => sftp
+                        .raw
+                        .lstat(b.as_str())
+                        .await
+                        .map(|_| true)
+                        .map_err(server_error),
+                    Err(error) => Err(server_error(error)),
+                }
+            }
+            Err(error) => Err(server_error(error)),
+        };
     }
     for name in &made {
-        let _ = sftp.raw.remove(name.as_str()).await;
+        if kind == EntryKind::Dir {
+            let _ = sftp.raw.rmdir(name.as_str()).await;
+        } else {
+            let _ = sftp.raw.remove(name.as_str()).await;
+        }
     }
     outcome
 }
@@ -1350,6 +1534,107 @@ fn check_mode(actual: Option<u32>, requested: u32) -> Result<(), SftpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unconfirmed_restore_preserves_disconnect_for_queue_reconnection() {
+        assert!(matches!(
+            restore_error(SftpError::Closed, "/saved", "/target"),
+            SftpError::Closed
+        ));
+        let denied = restore_error(
+            SftpError::Server("permission denied".into()),
+            "/saved",
+            "/target",
+        )
+        .to_string();
+        assert!(
+            denied.contains("/saved")
+                && denied.contains("/target")
+                && denied.contains("not confirmed")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overwriting_rename_is_refused_for_file_and_directory_publication() {
+        use russh_sftp::protocol::{Handle, Status, StatusCode};
+        use russh_sftp::server::{Handler, StatusReply};
+        use std::collections::HashSet;
+
+        struct Peer(Arc<Mutex<HashSet<String>>>);
+        fn ok(id: u32) -> Status {
+            Status {
+                id,
+                status_code: StatusCode::Ok,
+                error_message: String::new(),
+                language_tag: String::new(),
+            }
+        }
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "the in-memory server replies immediately"
+        )]
+        impl Handler for Peer {
+            type Error = StatusReply;
+            fn unimplemented(&self) -> StatusReply {
+                StatusCode::OpUnsupported.into()
+            }
+            async fn open(
+                &mut self,
+                id: u32,
+                path: String,
+                flags: OpenFlags,
+                _: FileAttributes,
+            ) -> Result<Handle, StatusReply> {
+                assert!(flags.contains(OpenFlags::EXCLUDE));
+                assert!(self.0.lock().unwrap().insert(path.clone()));
+                Ok(Handle { id, handle: path })
+            }
+            async fn close(&mut self, id: u32, _: String) -> Result<Status, StatusReply> {
+                Ok(ok(id))
+            }
+            async fn mkdir(
+                &mut self,
+                id: u32,
+                path: String,
+                _: FileAttributes,
+            ) -> Result<Status, StatusReply> {
+                assert!(self.0.lock().unwrap().insert(path));
+                Ok(ok(id))
+            }
+            async fn rename(
+                &mut self,
+                id: u32,
+                from: String,
+                to: String,
+            ) -> Result<Status, StatusReply> {
+                let mut entries = self.0.lock().unwrap();
+                assert!(from.starts_with("/out/.tmp-") && to.starts_with("/out/.tmp-"));
+                assert!(entries.remove(&from) && entries.contains(&to));
+                Ok(ok(id))
+            }
+            async fn remove(&mut self, id: u32, path: String) -> Result<Status, StatusReply> {
+                self.0.lock().unwrap().remove(&path);
+                Ok(ok(id))
+            }
+            async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, StatusReply> {
+                self.remove(id, path).await
+            }
+        }
+        let entries = Arc::new(Mutex::new(HashSet::from(["/out/other".to_owned()])));
+        let (client, peer) = tokio::io::duplex(65536);
+        russh_sftp::server::run(peer, Peer(entries.clone())).await;
+        let sftp = Sftp::from_stream(client, None).await.unwrap();
+        for kind in [EntryKind::File, EntryKind::Dir] {
+            let result = sftp.require_exclusive_publication("/out/new", kind).await;
+            assert!(
+                matches!(result, Err(SftpError::Server(reason)) if reason.contains("exclusive rename"))
+            );
+            assert_eq!(
+                *entries.lock().unwrap(),
+                HashSet::from(["/out/other".to_owned()])
+            );
+        }
+    }
 
     fn status(code: russh_sftp::protocol::StatusCode) -> russh_sftp::client::error::Error {
         russh_sftp::client::error::Error::Status(russh_sftp::protocol::Status {
@@ -1471,18 +1756,6 @@ mod tests {
             assert!(!proof.matches(&attrs));
         }
         assert_eq!(Proof::parse("6 07 384 1000 1001"), None, "a field short");
-    }
-
-    #[test]
-    fn a_server_whose_rename_replaces_cannot_replace_a_file_safely() {
-        assert!(plan_publish(true, true, true).is_ok());
-        let Err(SftpError::Server(why)) = plan_publish(true, true, false) else {
-            panic!("an existing file must not be replaced");
-        };
-        assert!(why.contains("cannot replace a file safely"), "{why}");
-        // An absent target, or no replacing, never needs it.
-        assert!(plan_publish(false, true, false).is_ok());
-        assert!(plan_publish(true, false, false).is_ok());
     }
 
     #[test]
