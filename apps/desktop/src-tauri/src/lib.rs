@@ -1595,8 +1595,8 @@ mod tests {
         // REUSE-IgnoreEnd
     }
 
-    /// The command list in `command_names.rs`, the commands registered with
-    /// specta, and the main window's capability must name the same commands.
+    /// Specta must register the app manifest's commands. The shipped desktop
+    /// bundle test verifies which of them the main webview needs.
     #[test]
     fn command_lists_agree() {
         let expected: BTreeSet<String> = COMMANDS.iter().map(ToString::to_string).collect();
@@ -1626,21 +1626,15 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&capability).expect("capability JSON");
         let permissions = parsed["permissions"].as_array().expect("a permission list");
         for permission in permissions {
-            let name = permission.as_str().expect("permissions by name");
+            let permission = permission.as_str().expect("permissions by name");
+            let name = permission
+                .strip_prefix("allow-")
+                .expect("main permissions must name app commands")
+                .replace('-', "_");
             assert!(
-                name.starts_with("allow-"),
-                "capabilities/main.json grants {name}, which is no app command"
+                registered.contains(&name),
+                "capabilities/main.json grants unregistered command {name}"
             );
         }
-        let granted: BTreeSet<String> = capability
-            .split("\"allow-")
-            .skip(1)
-            .filter_map(|rest| rest.split('"').next())
-            .map(|name| name.replace('-', "_"))
-            .collect();
-        assert_eq!(
-            granted, expected,
-            "capabilities/main.json vs command_names.rs"
-        );
     }
 }

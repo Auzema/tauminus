@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The one list of IPC command names. `build.rs` includes this file to generate
-// `allow-*` permissions, and a test checks it against the generated bindings
-// and the capability file, so the three cannot drift apart.
+// `build.rs` generates permissions for these registered commands. The main
+// webview receives only the permissions needed by the production bundle.
 
 /// Every IPC command the app exposes.
 const COMMANDS: &[&str] = &[

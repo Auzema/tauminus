@@ -253,7 +253,7 @@ function productionChunks() {
   return (bundle ??= buildChunks());
 }
 
-test("the main capability covers shipped command consumers and records known gaps", async () => {
+test("the main capability grants exactly the commands used by the shipped desktop", async () => {
   const chunks = await productionChunks();
   const maps = chunks.flatMap((chunk) => (chunk.map ? [chunk.map] : []));
   const bindings = readFileSync(join(desktop, "src/ipc/bindings.ts"), "utf8");
@@ -265,18 +265,7 @@ test("the main capability covers shipped command consumers and records known gap
   const commands = shippedCommands(bindings, maps);
   expect(compareGrants(commands, capability.permissions)).toEqual({
     withoutGrant: [],
-    // #226: native project-file contracts still exercise these seven commands.
-    // Runtime rename is registered, but has no shipped adapter call site yet.
-    withoutBundledConsumer: [
-      "fs_copy",
-      "fs_create",
-      "fs_read",
-      "fs_read_range",
-      "fs_rename",
-      "fs_stat",
-      "fs_write",
-      "runtime_rename",
-    ],
+    withoutBundledConsumer: [],
   });
 }, 600_000);
 
