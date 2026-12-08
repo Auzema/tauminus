@@ -16,6 +16,45 @@ async function opened(): Promise<FilesStore> {
 }
 
 describe("FilesStore", () => {
+  it("slows idle status reads, discovers external work, and resumes fast reads after a queue action", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ historyKeep: 0, steps: 5, tickMs: 1000 });
+      const reads = vi.spyOn(client, "transfers");
+      const ack = vi.spyOn(client, "ackTransfers");
+      const queue = new FilesStore(client, "", () => {});
+      const stop = queue.watchQueue(false);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(reads).toHaveBeenCalledTimes(1);
+
+      const session = await client.open("db", async () => ({ kind: "cancel" }));
+      const id = await client.upload(session.id, "/home/me/notes.txt", "/home/ops", false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(kinds(queue)).toEqual(["transferring"]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads).toHaveBeenCalledTimes(3);
+
+      await queue.pause(id);
+      const paused = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(reads).toHaveBeenCalledTimes(paused);
+      await queue.resume(id);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(kinds(queue)).toEqual(["completed"]);
+      const finished = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(reads).toHaveBeenCalledTimes(finished);
+      expect(ack).not.toHaveBeenCalled();
+
+      stop();
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(reads).toHaveBeenCalledTimes(finished);
+      await client.close(session.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an unseen completion for the queue at zero history and delivers changed snapshots once", async () => {
     vi.useFakeTimers();
     try {
@@ -28,7 +67,7 @@ describe("FilesStore", () => {
         remember: false,
       }));
       const id = await client.upload(session.id, "/home/me/notes.txt", "/home/ops", false);
-      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(10_000);
       expect(queue.getSnapshot().transfers.map((row) => row.status.kind)).toEqual(["completed"]);
       const unchanged = queue.getSnapshot().transfers;
       await queue.refreshQueue();
