@@ -373,12 +373,22 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
         .data_directory(config.data_directory.clone())
         .devtools(config.devtools)
         .disable_drag_drop_handler()
+        .on_page_load(move |_, payload| {
+            let url = payload.url().as_str();
+            if url != "about:blank" && allow_navigation(port, url) {
+                events(PreviewEvent::Page {
+                    address: url.to_owned(),
+                    loading: payload.event() == tauri::webview::PageLoadEvent::Started,
+                });
+            }
+        })
         .on_navigation(move |url| on_navigation.navigation(url))
         .on_new_window(move |url, _| on_window.new_window(&url))
         .on_download(move |_, event| on_download.download(&event))
         .on_permission_request(|_, _| PermissionResponse::Deny);
         let scale = window.scale_factor().map_err(host_error)?;
         let size = window.inner_size().map_err(host_error)?;
+        let hidden = bounds.width == 0.0 || bounds.height == 0.0;
         let bounds = clamp(
             bounds,
             f64::from(size.width) / scale,
@@ -399,6 +409,13 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
                     settings.set_javascript_can_open_windows_automatically(true);
                 }
             }) {
+                webview.close()?;
+                return Err(error);
+            }
+            Ok(webview)
+        });
+        let added = added.and_then(|webview| {
+            if hidden && let Err(error) = webview.hide() {
                 webview.close()?;
                 return Err(error);
             }
@@ -439,6 +456,9 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
 
     fn place(&self, label: &str, bounds: Bounds) -> Result<(), PreviewHostError> {
         let webview = self.webview(label)?;
+        if bounds.width == 0.0 || bounds.height == 0.0 {
+            return webview.hide().map_err(host_error);
+        }
         let window = webview.window();
         let scale = window.scale_factor().map_err(host_error)?;
         let size = window.inner_size().map_err(host_error)?;
@@ -452,7 +472,8 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
             .map_err(host_error)?;
         webview
             .set_size(LogicalSize::new(bounds.width, bounds.height))
-            .map_err(host_error)
+            .map_err(host_error)?;
+        webview.show().map_err(host_error)
     }
 
     fn close(&self, label: &str) -> Result<(), PreviewHostError> {
@@ -504,6 +525,8 @@ pub(crate) enum PreviewFailureClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum PreviewEventSpec {
+    /// A top-level page load on the checked loopback origin.
+    Page { address: String, loading: bool },
     /// A navigation, popup or download the view refused. `url` is cleaned,
     /// has no query, fragment or user part, and is cut to 200 bytes.
     /// `suppressed` counts the reports dropped since the last one sent.
@@ -518,6 +541,7 @@ pub(crate) enum PreviewEventSpec {
 impl From<PreviewEvent> for PreviewEventSpec {
     fn from(event: PreviewEvent) -> Self {
         match event {
+            PreviewEvent::Page { address, loading } => Self::Page { address, loading },
             PreviewEvent::Blocked { url, suppressed } => Self::Blocked { url, suppressed },
             PreviewEvent::Failed(failure) => {
                 let (class, message) = match failure {

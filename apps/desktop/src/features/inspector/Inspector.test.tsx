@@ -747,6 +747,13 @@ it("scans only on request and forwards one suggestion into the selected project'
     port: 3000,
   });
   expect(f.shell.forwards!.isRunning("dev", rule!.id!)).toBe(true);
+  await service.getByRole("button", { name: "Open preview" }).click();
+  expect(f.shell.workspace.activeTab).toMatchObject({
+    kind: "preview",
+    project: project.id,
+    host: "dev",
+    previewRule: rule!.id,
+  });
   const second = suggestions.getByRole("listitem").filter({ hasText: "worker" });
   await second.getByRole("button", { name: "Forward", exact: true }).click();
   await expect

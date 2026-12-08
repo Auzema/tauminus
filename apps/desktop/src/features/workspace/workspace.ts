@@ -62,6 +62,8 @@ export const HOME_TERMINAL: Placement = { host: null, project: HOME_PROJECT, kin
 export interface Tab extends Placement {
   /** Saved tunnel this preview tab uses. */
   readonly previewRule?: string;
+  /** Changes on an explicit reopen so a covering editor gives way to the tab. */
+  readonly previewRevision?: number;
   readonly folder?: string;
   readonly diff?: {
     revision: number;
@@ -107,18 +109,7 @@ export function tabName(name: string): string {
 
 /** `tab` with `name`, or with none when it is blank. O(1). */
 function withName(tab: Tab, name: string): Tab {
-  const next: Tab = {
-    ...(tab.diff ? { diff: tab.diff } : {}),
-    ...(tab.previewRule ? { previewRule: tab.previewRule } : {}),
-    id: tab.id,
-    ...(tab.folder !== undefined ? { folder: tab.folder } : {}),
-    host: tab.host,
-    project: tab.project,
-    kind: tab.kind,
-    root: tab.root,
-    focused: tab.focused,
-    ...(tab.opener === undefined ? {} : { opener: tab.opener }),
-  };
+  const { name: _previous, ...next } = tab;
   return name ? { ...next, name } : next;
 }
 
@@ -360,9 +351,11 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       (tab) => tab.kind === "preview" && tab.host === place.host && tab.project === place.project,
     );
     if (existing) {
-      if (rule !== undefined && rule !== existing.previewRule) {
-        this.#replaceTab({ ...existing, previewRule: rule });
-      }
+      this.#replaceTab({
+        ...existing,
+        ...(rule !== undefined && { previewRule: rule }),
+        previewRevision: (existing.previewRevision ?? 0) + 1,
+      });
       this.activateTab(existing.id);
       return existing.id;
     }
@@ -373,8 +366,19 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     });
   }
 
+  setPreviewRule(tabId: string, rule: string | undefined): void {
+    const tab = this.#byId.get(tabId);
+    if (tab?.kind !== "preview" || tab.previewRule === rule) return;
+    const { previewRule: _previous, ...rest } = tab;
+    this.#replaceTab(rule === undefined ? rest : { ...rest, previewRule: rule });
+  }
+
   newTab(placement: Placement, spec?: S, options?: TabOptions): Opened {
     if (this.#disposed) return CLOSED;
+    if (placement.kind === "preview") {
+      this.openPreview(placement, options?.previewRule, options);
+      return OPENED;
+    }
     if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
     this.#add(placement, pane(paneId), paneId, options);

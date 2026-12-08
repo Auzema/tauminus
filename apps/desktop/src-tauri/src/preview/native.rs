@@ -693,7 +693,11 @@ fn run_native(dir: &Path) {
     host.create(
         "preview-1",
         fixture.port,
-        bounds(),
+        Bounds {
+            width: 0.0,
+            height: 0.0,
+            ..bounds()
+        },
         Arc::new(move |event| sink.lock().unwrap().push(event)),
     )
     .expect("add_child works on the main window of the shipped configuration");
@@ -707,6 +711,10 @@ fn run_native(dir: &Path) {
     println!("engine: the page runs: {hello}");
     let probe = next_report(&mut app, &fixture, "preview", 30);
     println!("engine: probe {probe}");
+    host.place("preview-1", bounds()).unwrap();
+    assert!(events.lock().unwrap().iter().any(|event| {
+        matches!(event, PreviewEvent::Page { address, loading: false } if address == &format!("{origin}/probe"))
+    }), "the checked tab did not receive its loaded address");
     assert_eq!(probe["cookie"], "pv=1", "preview could not set its cookie");
     assert_eq!(probe["storage"], "1");
     assert_eq!(probe["tauri"], json!("undefined"), "window.__TAURI__");
@@ -808,7 +816,7 @@ fn run_native(dir: &Path) {
         .iter()
         .filter_map(|e| match e {
             PreviewEvent::Blocked { url, .. } => Some(url.clone()),
-            PreviewEvent::Failed(_) => None,
+            PreviewEvent::Failed(_) | PreviewEvent::Page { .. } => None,
         })
         .collect();
     println!("engine: blocked and reported {blocked:?}");

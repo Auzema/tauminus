@@ -601,7 +601,7 @@ fn the_preview_is_refused_while_the_native_checks_are_not_done() {
 fn the_tab_hears_dns_for_a_local_name_and_unknown_cause_over_ssh() {
     let class = |failure| match PreviewEventSpec::from(PreviewEvent::Failed(failure)) {
         PreviewEventSpec::Failed { class, message } => (class, message),
-        other @ PreviewEventSpec::Blocked { .. } => panic!("{other:?}"),
+        other => panic!("{other:?}"),
     };
     assert_eq!(
         class(PreviewFailure::from_connect("Name or service not known")).0,
@@ -862,7 +862,7 @@ fn the_engines_canonical_url_is_reported_omitted_or_without_its_query() {
         .iter()
         .filter_map(|e| match e {
             PreviewEvent::Blocked { url, .. } => Some(url.clone()),
-            PreviewEvent::Failed(_) => None,
+            PreviewEvent::Failed(_) | PreviewEvent::Page { .. } => None,
         })
         .collect();
     assert_eq!(

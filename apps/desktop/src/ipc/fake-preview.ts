@@ -148,13 +148,12 @@ export function addressPath(origin: string, destination: string, text: string): 
 }
 
 export function fakePreview(
-  rules: (rule: string) => FakeRule | undefined,
+  rules: (rule: string, project: string) => FakeRule | undefined,
   /** A reason to make the preview unavailable, as an unchecked platform is. */
   unavailable?: string,
 ): FakePreview {
   const open = new Map<string, FakePreviewView & { destination: string }>();
   const sinks = new Map<string, (event: PreviewEventSpec) => void>();
-  let confirmed = new Set<string>();
 
   const view = (id: string) => {
     const found = open.get(id);
@@ -173,13 +172,13 @@ export function fakePreview(
     }),
     async open(input: PreviewOpenInput, onEvent): Promise<PreviewOpenedSpec> {
       if (unavailable !== undefined) return fail("unsupported_platform", unavailable);
-      const rule = rules(input.rule);
+      const rule = rules(input.rule, input.project);
       if (rule === undefined || !rule.running) return fail("not_allowed", "Tunnel not running");
       if (rule.project !== input.project) {
         return fail("not_allowed", "this rule belongs to another project");
       }
       if (!rule.local) return fail("unsupported", "only a local rule has a preview");
-      if (rule.prod && !input.confirmProd && !confirmed.has(rule.destination)) {
+      if (rule.prod && !input.confirmProd) {
         return fail(
           "needs_confirmation",
           "a prod host asks first: this page can send requests to its service",
@@ -191,7 +190,6 @@ export function fakePreview(
       if (open.size >= MAX_PREVIEWS) {
         return fail("limit_reached", `at most ${MAX_PREVIEWS} previews can be open`);
       }
-      if (rule.prod) confirmed = confirmed.add(rule.destination);
       last += 1;
       const id = String(last);
       const port = 41_000 + last;
@@ -218,10 +216,13 @@ export function fakePreview(
         return fail("invalid_argument", "outside this preview");
       }
       found.path = path;
+      sinks.get(id)?.({ kind: "page", address: found.origin + path, loading: false });
       return undefined;
     },
     async reload(id) {
-      view(id).reloads += 1;
+      const found = view(id);
+      found.reloads += 1;
+      sinks.get(id)?.({ kind: "page", address: found.origin + found.path, loading: false });
     },
     async place(id, bounds) {
       view(id).bounds = bounds;
