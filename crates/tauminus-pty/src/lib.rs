@@ -58,7 +58,7 @@ pub use local_fs::{
     publish_download_replacement, publish_local_replacement, publish_new_local_file,
     publish_recorded_local_replacement, transfer_recovery,
 };
-pub use local_host::LocalHost;
+pub use local_host::{LocalHost, open_pinned_file};
 pub use shells::NativeShellFinder;
 
 /// Launches local shells with the operating system's PTY.

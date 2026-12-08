@@ -937,6 +937,18 @@ impl SftpPort for Sftp {
         ))
     }
 
+    fn upload_attempt<'a>(
+        &'a self,
+        job: &'a Upload,
+        progress: watch::Sender<TransferProgress>,
+        cancel: watch::Receiver<()>,
+        attempt: &'a mut tauminus_app::ports::UploadAttempt,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        Box::pin(transfer::upload_attempt(
+            self, job, progress, cancel, attempt,
+        ))
+    }
+
     fn open_read<'a>(
         &'a self,
         path: &'a str,

@@ -33,6 +33,16 @@ function canonical(path: string) {
   );
   return /^[A-Za-z]:|^\/\//.test(normalized) ? normalized.toLowerCase() : normalized;
 }
+
+/** A browser listing returns the resolved directory as well as its entries. */
+async function listSource(client: FilesClient, source: Location): Promise<Listing> {
+  const listing = await listAt(client, source);
+  // SFTP paths are case-sensitive on some servers. The saved path came
+  // from a server listing. Local picker paths may have native aliases.
+  if (source.host && listing.path.replace(/\/+$/u, "") !== source.path.replace(/\/+$/u, ""))
+    throw new Error("The source folder changed. Choose it again.");
+  return listing;
+}
 export interface CopySource {
   source: Location;
   entry: Picked;
@@ -110,7 +120,7 @@ async function planCopy(
     if (item.entry.kind !== "dir") continue;
     const source = { ...item.source, path: joinPath(item.source.path, item.entry.name) };
     // oxlint-disable-next-line no-await-in-loop -- bound listing memory and preserve selection order.
-    const { entries } = await listAt(client, source);
+    const { entries } = await listSource(client, source);
     count += entries.length;
     if (count > MAX_ENTRIES) throw new Error("The copy exceeds 100,000 entries.");
     for (let index = entries.length - 1; index >= 0; index--) {
@@ -544,7 +554,7 @@ export async function restartGroup(
     const key = JSON.stringify([source.host, source.path]);
     const listing = listings.get(key)!;
     if (!read.has(key)) {
-      for (const entry of (await listAt(client, source)).entries) {
+      for (const entry of (await listSource(client, source)).entries) {
         if (listing.has(entry.name)) listing.set(entry.name, entry);
       }
       read.add(key);

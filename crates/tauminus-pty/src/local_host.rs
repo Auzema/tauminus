@@ -285,8 +285,9 @@ fn dir_identity_sync(path: &Path) -> std::io::Result<DirIdentity> {
     process_job::directory_identity(path)
 }
 
+/// Open one regular file without following its final component, and identify the opened file.
 #[cfg(unix)]
-fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdentity)> {
+pub fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdentity)> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -305,8 +306,9 @@ fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdentity)
     ))
 }
 
+/// Open one regular file without following its final component, and identify the opened file.
 #[cfg(windows)]
-fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdentity)> {
+pub fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdentity)> {
     process_job::open_pinned_file(path)
 }
 

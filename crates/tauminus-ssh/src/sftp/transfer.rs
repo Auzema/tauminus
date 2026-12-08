@@ -274,7 +274,8 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
             Ok(plan(Some(&source), &source, size.min(acked)))
         }
         TransferJob::Upload(job) => {
-            let local = tokio::fs::metadata(&job.local).await?;
+            let (file, _) = open_upload_source(&job.local).await?;
+            let local = file.metadata().await?;
             let now = Source {
                 host: job.host.clone(),
                 path: format!("{}\n{}", job.remote, job.local.display()),
@@ -338,14 +339,8 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             if let Some(swap) = upload_swap(job) {
                 relay::reconcile_swap(sftp, &swap, false).await?;
             }
-            discard_remote(
-                sftp,
-                state_record(&job.state, record_name(&job.host, &job.remote)),
-                &job.remote,
-                job.owner,
-                |source| upload_is_for(source, job),
-            )
-            .await?;
+            let record = job.state.join(record_name(&job.host, &job.remote));
+            discard_upload(sftp, job, &record).await?;
         }
         TransferJob::Copy(job) => {
             // A swap cut short leaves the original under another name:
@@ -397,6 +392,147 @@ async fn discard_remote(
     remove_if_file(&part_record).await?;
     remove_if_file(&record).await?;
     remove_if_file(&owner_path(&record)).await?;
+    Ok(())
+}
+
+/// Cancellation revokes the current stage before contacting the server.
+async fn discard_upload(sftp: &Sftp, job: &Upload, record: &Path) -> Result<(), SftpError> {
+    if retire_upload_stage(job, record).await? {
+        discard_invalid_upload_part(sftp, record, &job.remote).await?;
+    }
+    Ok(())
+}
+
+/// Move the writable receipt out of resume discovery before remote cleanup.
+/// An older job leaves the active owner's records alone.
+async fn retire_upload_stage(job: &Upload, record: &Path) -> Result<bool, SftpError> {
+    if !may_discard(job.owner, read_owner(record).await)
+        || read_record(record)
+            .await
+            .is_some_and(|source| !upload_is_for(&source, job))
+    {
+        return Ok(false);
+    }
+    let active = with_suffix(record, ".part");
+    match tokio::fs::symlink_metadata(&active).await {
+        Ok(_) => archive_upload_receipt(job, record, &active).await?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    remove_if_file(record).await?;
+    remove_if_file(&owner_path(record)).await?;
+    Ok(true)
+}
+
+async fn archive_upload_receipt(
+    job: &Upload,
+    record: &Path,
+    active: &Path,
+) -> Result<(), SftpError> {
+    let (part, _, _) = read_part_record(active)
+        .await
+        .filter(|(part, _, _)| is_part_name(part, &job.remote))
+        .ok_or_else(|| {
+            SftpError::Local(std::io::Error::other("Invalid writable upload receipt"))
+        })?;
+    let directory = with_suffix(record, ".discards");
+    match tokio::fs::create_dir(&directory).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !tokio::fs::symlink_metadata(&directory).await?.is_dir() {
+                return Err(SftpError::Local(std::io::Error::other(
+                    "Invalid upload receipt directory",
+                )));
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let tag = part.rsplit_once('-').expect("validated stage name").1;
+    tokio::fs::rename(active, directory.join(tag)).await?;
+    Ok(())
+}
+
+/// Retry legacy and current deletion receipts independently of resume discovery.
+async fn discard_invalid_upload_part(
+    sftp: &Sftp,
+    record: &Path,
+    remote: &str,
+) -> Result<(), SftpError> {
+    let legacy = with_suffix(record, ".discard");
+    let legacy_result = match tokio::fs::symlink_metadata(&legacy).await {
+        Ok(_) => discard_receipt(sftp, &legacy, remote).await,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    };
+    // A locked legacy stage must not prevent other receipts from being processed.
+    if matches!(legacy_result, Err(SftpError::Closed)) {
+        return legacy_result;
+    }
+    let current_result = discard_stage_directory(sftp, record, remote).await;
+    current_result.and(legacy_result)
+}
+
+async fn discard_stage_directory(
+    sftp: &Sftp,
+    record: &Path,
+    remote: &str,
+) -> Result<(), SftpError> {
+    let directory = with_suffix(record, ".discards");
+    match tokio::fs::symlink_metadata(&directory).await {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(SftpError::Local(std::io::Error::other(
+                "Invalid upload receipt directory",
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    let mut entries = tokio::fs::read_dir(&directory).await?;
+    let mut failure = None;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|tag| tag.len() == 16 && tag.bytes().all(|ch| ch.is_ascii_hexdigit()))
+        {
+            return Err(SftpError::Local(std::io::Error::other(
+                "Invalid upload receipt name",
+            )));
+        }
+        match discard_receipt(sftp, &entry.path(), remote).await {
+            Ok(()) => {}
+            Err(SftpError::Closed) => return Err(SftpError::Closed),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    drop(entries);
+    tokio::fs::remove_dir(directory).await?;
+    Ok(())
+}
+
+async fn discard_receipt(sftp: &Sftp, pending: &Path, remote: &str) -> Result<(), SftpError> {
+    let (part, _, uid) = read_part_record(pending)
+        .await
+        .filter(|(part, _, _)| is_part_name(part, remote))
+        .ok_or_else(|| {
+            SftpError::Local(std::io::Error::other(
+                "Invalid pending upload cleanup receipt",
+            ))
+        })?;
+    remove_part_if(sftp, &part, |attrs| match (uid, attrs.uid) {
+        _ if attrs.permissions.unwrap_or(0) & 0o170_000 == 0 => Err(SftpError::Server(format!(
+            "Could not verify the file type of the upload stage at {part}. Its cleanup receipt was kept."
+        ))),
+        (Some(recorded), Some(current)) => Ok(recorded == current),
+        _ => Err(SftpError::Server(format!(
+            "Could not verify the owner of the upload stage at {part}. Its cleanup receipt was kept."
+        ))),
+    }).await?;
+    remove_if_file(pending).await?;
     Ok(())
 }
 
@@ -459,9 +595,20 @@ fn upload_is_for(source: &Source, job: &Upload) -> bool {
 /// Fine when it is not there; any other failure, such as a lost
 /// connection, is returned.
 async fn remove_part(sftp: &Sftp, part: &str) -> Result<(), SftpError> {
+    remove_part_if(sftp, part, |_| Ok(true)).await
+}
+
+async fn remove_part_if(
+    sftp: &Sftp,
+    part: &str,
+    can_remove: impl FnOnce(&FileAttributes) -> Result<bool, SftpError>,
+) -> Result<(), SftpError> {
     let gone = |error: &RawError| matches!(error, RawError::Status(s) if s.status_code == russh_sftp::protocol::StatusCode::NoSuchFile);
     match sftp.raw.lstat(part).await {
-        Ok(found) if found.attrs.is_regular() && !found.attrs.is_symlink() => {}
+        Ok(found)
+            if can_remove(&found.attrs)?
+                && found.attrs.is_regular()
+                && !found.attrs.is_symlink() => {}
         Ok(_) => return Ok(()),
         Err(error) if gone(&error) => return Ok(()),
         Err(error) => return Err(server_error(error)),
@@ -765,9 +912,101 @@ pub(super) async fn upload(
     sftp: &Sftp,
     job: &Upload,
     progress: watch::Sender<TransferProgress>,
-    mut cancel: watch::Receiver<()>,
+    cancel: watch::Receiver<()>,
     interactive: bool,
     approval: Option<tauminus_app::FileVersion>,
+) -> Result<u64, SftpError> {
+    let mut attempt = tauminus_app::ports::UploadAttempt {
+        interactive,
+        approval,
+        ..Default::default()
+    };
+    upload_attempt(sftp, job, progress, cancel, &mut attempt).await
+}
+
+struct PinnedUploadSource {
+    file: tokio::fs::File,
+    identity: tauminus_app::ports::DirIdentity,
+    metadata: std::fs::Metadata,
+}
+
+/// All reconnects of a queue run read the original open file.
+pub(super) async fn upload_attempt(
+    sftp: &Sftp,
+    job: &Upload,
+    progress: watch::Sender<TransferProgress>,
+    cancel: watch::Receiver<()>,
+    attempt: &mut tauminus_app::ports::UploadAttempt,
+) -> Result<u64, SftpError> {
+    let record = job.state.join(record_name(&job.host, &job.remote));
+    if attempt.retire_previous.load(Ordering::Acquire) {
+        retire_upload_stage(job, &record).await?;
+        attempt.retire_previous.store(false, Ordering::Release);
+    }
+    if attempt.source.is_none() {
+        let (file, identity) = open_upload_source(&job.local).await?;
+        let metadata = file.metadata().await?;
+        attempt.source = Some(Box::new(PinnedUploadSource {
+            file,
+            identity,
+            metadata,
+        }));
+    }
+    let source = attempt
+        .source
+        .as_deref()
+        .and_then(|source| source.downcast_ref::<PinnedUploadSource>())
+        .ok_or_else(|| {
+            SftpError::Local(std::io::Error::other(
+                "Upload source belongs to another adapter",
+            ))
+        })?;
+    let result = if upload_source_matches(source, &job.local).await {
+        upload_pinned(
+            sftp,
+            job,
+            progress,
+            cancel,
+            source,
+            (attempt.interactive, attempt.approval),
+            &record,
+        )
+        .await
+    } else {
+        Err(SftpError::Changed)
+    };
+    if matches!(result, Err(SftpError::Changed))
+        || (matches!(result, Err(SftpError::Closed))
+            && !upload_source_matches(source, &job.local).await)
+    {
+        if let Err(error) = retire_upload_stage(job, &record).await {
+            return Err(SftpError::UploadSourceChangedWithStage(error.to_string()));
+        }
+        if let Err(error) = discard_invalid_upload_part(sftp, &record, &job.remote).await {
+            return Err(SftpError::UploadSourceChangedWithStage(error.to_string()));
+        }
+        return Err(SftpError::Changed);
+    }
+    result
+}
+
+async fn upload_source_matches(source: &PinnedUploadSource, path: &Path) -> bool {
+    source.file.metadata().await.is_ok_and(|current| {
+        current.len() == source.metadata.len()
+            && modified_nanos(&current) == modified_nanos(&source.metadata)
+    }) && open_upload_source(path)
+        .await
+        .is_ok_and(|(_, id)| id == source.identity)
+}
+
+async fn upload_pinned(
+    sftp: &Sftp,
+    job: &Upload,
+    progress: watch::Sender<TransferProgress>,
+    mut cancel: watch::Receiver<()>,
+    source: &PinnedUploadSource,
+    (interactive, approval): (bool, Option<tauminus_app::FileVersion>),
+    record: &Path,
 ) -> Result<u64, SftpError> {
     let swap = upload_swap(job);
     if let Some(swap) = &swap {
@@ -777,12 +1016,15 @@ pub(super) async fn upload(
             "The interactive upload is missing its destination login".into(),
         ));
     }
-    let local = tokio::fs::metadata(&job.local).await?;
-    if !local.is_file() {
-        return Err(SftpError::Local(std::io::Error::other(format!(
-            "{} is not a file",
-            job.local.display()
-        ))));
+    let mut file = source.file.try_clone().await?;
+    let local = &source.metadata;
+    // Pending deletion is independent of the new writable stage. A closed
+    // session still goes through the original source check before reconnect.
+    if let Err(error) = discard_invalid_upload_part(sftp, record, &job.remote).await {
+        if matches!(error, SftpError::Closed) {
+            return Err(error);
+        }
+        tracing::warn!("earlier upload stage remains pending cleanup");
     }
     let lookup = sftp
         .raw
@@ -809,11 +1051,10 @@ pub(super) async fn upload(
         host: job.host.clone(),
         path: format!("{}\n{}", job.remote, job.local.display()),
         size: local.len(),
-        modified: modified_nanos(&local),
+        modified: modified_nanos(local),
     };
     tokio::fs::create_dir_all(&job.state).await?;
-    let record = job.state.join(record_name(&job.host, &job.remote));
-    let part_record = with_suffix(&record, ".part");
+    let part_record = with_suffix(record, ".part");
     let recorded = if job.resume {
         read_record(&record)
             .await
@@ -822,14 +1063,12 @@ pub(super) async fn upload(
         None
     };
     let (part, handle, offset, owner) =
-        prepare_part(sftp, job, recorded, &now, &record, &part_record).await?;
+        prepare_part(sftp, job, &mut file, recorded, &now, record, &part_record).await?;
     progress.send_replace(TransferProgress {
         done: offset,
         total: now.size,
         resumed_from: offset,
     });
-    let mut file = tokio::fs::File::open(&job.local).await?;
-    file.seek(std::io::SeekFrom::Start(offset)).await?;
     let acked = AtomicU64::new(offset);
     let saved = PartRecord {
         path: &part_record,
@@ -838,31 +1077,35 @@ pub(super) async fn upload(
         uid: owner,
     };
     let mut hashing = relay::Hashing::from(offset);
-    let copied = tokio::select! {
-        copied = write_from(sftp, &handle, offset, now.size, &mut file, &progress,
-            (&saved, approval.map(|_| &mut hashing))) => copied,
-        _ = cancel.changed() => Err(SftpError::Cancelled),
-    };
+    let copied = async {
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+        let copied = tokio::select! {
+            copied = write_from(sftp, &handle, offset, now.size, &mut file, &progress,
+                (&saved, approval.map(|_| &mut hashing))) => copied,
+            _ = cancel.changed() => Err(SftpError::Cancelled),
+        }?;
+        if !upload_source_matches(source, &job.local).await {
+            return Err(SftpError::Changed);
+        }
+        Ok(copied)
+    }
+    .await;
     let copied = match copied {
         Ok(copied) => copied,
         Err(error) => {
             let _ = sftp.raw.close(handle.as_str()).await;
+            if matches!(error, SftpError::Changed) {
+                return Err(error);
+            }
             if job.resume {
                 // A resume starts where every byte before is known written.
                 let _ = saved.save().await;
             } else {
-                // Nothing will come back for it: leave no partial file.
-                let _ = sftp.raw.remove(part.as_str()).await;
+                discard_upload(sftp, job, record).await?;
             }
             return Err(error);
         }
     };
-    // What was sent is what the file holds now, or it changed meanwhile.
-    let after = tokio::fs::metadata(&job.local).await?;
-    if after.len() != now.size || modified_nanos(&after) != now.modified {
-        let _ = sftp.raw.close(handle.as_str()).await;
-        return Err(SftpError::Changed);
-    }
     if interactive && cancel.has_changed().unwrap_or(true) {
         let _ = sftp.raw.close(handle.as_str()).await;
         let _ = saved.save().await;
@@ -870,7 +1113,7 @@ pub(super) async fn upload(
     }
     if let Some(swap) = swap.filter(|_| interactive && approval.is_some()) {
         let meta = tauminus_app::ports::CopyMeta {
-            mode: Some(local_mode(&local)),
+            mode: Some(local_mode(local)),
             modified: local.modified().ok().and_then(|time| {
                 time.duration_since(std::time::UNIX_EPOCH)
                     .ok()
@@ -881,7 +1124,7 @@ pub(super) async fn upload(
             sftp,
             swap,
             approval,
-            (now, record, part_record),
+            (now, record.to_owned(), part_record),
             (part, handle, owner),
             hashing,
             meta,
@@ -891,12 +1134,12 @@ pub(super) async fn upload(
     }
     // A source with an owner-unreadable final mode can still be transferred.
     // Open the read handle while the private stage is readable; keep it through publication.
-    let stage_read = if interactive && !job.overwrite && local_mode(&local) & 0o400 == 0 {
+    let stage_read = if interactive && !job.overwrite && local_mode(local) & 0o400 == 0 {
         Some(stage_reader(sftp, &part).await?)
     } else {
         None
     };
-    finish_upload(sftp, &handle, existing.as_ref(), &local).await?;
+    finish_upload(sftp, &handle, existing.as_ref(), local).await?;
     if interactive {
         if !job.overwrite {
             publish_new(
@@ -919,9 +1162,9 @@ pub(super) async fn upload(
         }
         return Err(server_error(error));
     }
-    let _ = tokio::fs::remove_file(&record).await;
+    let _ = tokio::fs::remove_file(record).await;
     let _ = tokio::fs::remove_file(&part_record).await;
-    let _ = tokio::fs::remove_file(owner_path(&record)).await;
+    let _ = tokio::fs::remove_file(owner_path(record)).await;
     Ok(copied)
 }
 
@@ -1150,6 +1393,7 @@ fn upload_swap(job: &Upload) -> Option<HostCopy> {
 async fn prepare_part(
     sftp: &Sftp,
     job: &Upload,
+    file: &mut tokio::fs::File,
     recorded: Option<(Source, Recorded)>,
     now: &Source,
     record: &Path,
@@ -1163,7 +1407,7 @@ async fn prepare_part(
         && let Start::Resume { offset } = plan(Some(source), now, size.min(*acked))
     {
         let from = tail_start(offset);
-        let here = read_local(&job.local, from, offset).await;
+        let here = read_local_range(file, from, offset).await;
         let there = read_remote(sftp, part, from, offset).await;
         if here.is_some()
             && here == there
@@ -1563,6 +1807,10 @@ async fn read_full(file: &mut tokio::fs::File, buffer: &mut [u8]) -> std::io::Re
 /// `[from, to)` of a local file, or `None` when it cannot be read whole.
 async fn read_local(path: &Path, from: u64, to: u64) -> Option<Vec<u8>> {
     let mut file = tokio::fs::File::open(path).await.ok()?;
+    read_local_range(&mut file, from, to).await
+}
+
+async fn read_local_range(file: &mut tokio::fs::File, from: u64, to: u64) -> Option<Vec<u8>> {
     file.seek(std::io::SeekFrom::Start(from)).await.ok()?;
     let mut buffer = vec![0_u8; usize::try_from(to - from).ok()?];
     file.read_exact(&mut buffer).await.ok()?;
@@ -1717,6 +1965,17 @@ async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
     options.open(path).await
 }
 
+/// Open the same kind of pinned regular file that the local Git adapter uses.
+async fn open_upload_source(
+    path: &Path,
+) -> std::io::Result<(tokio::fs::File, tauminus_app::ports::DirIdentity)> {
+    let path = path.to_owned();
+    let (file, id) = tokio::task::spawn_blocking(move || tauminus_pty::open_pinned_file(&path))
+        .await
+        .map_err(std::io::Error::other)??;
+    Ok((tokio::fs::File::from_std(file), id))
+}
+
 /// An existing private file, refusing a link in its place.
 async fn open_private(path: &Path) -> std::io::Result<tokio::fs::File> {
     let mut options = tokio::fs::OpenOptions::new();
@@ -1746,6 +2005,46 @@ async fn remove_if_file(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Seed the historical single-receipt format for adapter compatibility tests.
+#[cfg(test)]
+pub(super) async fn write_pending_upload_fixture(job: &Upload, part: &str, uid: Option<u32>) {
+    let record = job.state.join(record_name(&job.host, &job.remote));
+    PartRecord {
+        path: &with_suffix(&record, ".discard"),
+        part,
+        acked: &AtomicU64::new(2),
+        uid,
+    }
+    .save()
+    .await
+    .unwrap();
+}
+
+/// A partially acknowledged upload, encoded exactly as the adapter saves it.
+#[cfg(test)]
+pub(super) async fn write_active_upload_fixture(job: &Upload, part: &str, uid: u32) {
+    let record = job.state.join(record_name(&job.host, &job.remote));
+    let (file, _) = open_upload_source(&job.local).await.unwrap();
+    let metadata = file.metadata().await.unwrap();
+    let source = Source {
+        host: job.host.clone(),
+        path: format!("{}\n{}", job.remote, job.local.display()),
+        size: metadata.len(),
+        modified: modified_nanos(&metadata),
+    };
+    write_record(&record, &source).await.unwrap();
+    write_owner(&record, job.owner).await.unwrap();
+    PartRecord {
+        path: &with_suffix(&record, ".part"),
+        part,
+        acked: &AtomicU64::new(2),
+        uid: Some(uid),
+    }
+    .save()
+    .await
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -1848,6 +2147,24 @@ mod tests {
         ] {
             assert!(!is_part_name(&bad, "/srv/a"), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn resume_reads_the_original_upload_file_after_a_rename() {
+        let dir =
+            std::env::temp_dir().join(format!("tauminus-upload-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("notes");
+        std::fs::write(&path, b"orchid").unwrap();
+        let (mut file, id) = open_upload_source(&path).await.unwrap();
+
+        std::fs::rename(&path, dir.join("previous")).unwrap();
+        std::fs::write(&path, b"violet").unwrap();
+        assert_eq!(file.metadata().await.unwrap().len(), 6);
+        assert_eq!(read_local_range(&mut file, 1, 4).await.unwrap(), b"rch");
+        assert_ne!(id, open_upload_source(&path).await.unwrap().1);
+        drop(file);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

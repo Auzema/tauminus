@@ -2088,6 +2088,9 @@ pub enum SftpError {
     /// The source changed size while it was copied.
     #[error("the file changed while it was copied")]
     Changed,
+    /// The local upload source changed and its staged file still needs deletion.
+    #[error("the file changed while it was copied; partial upload cleanup is pending: {0}")]
+    UploadSourceChangedWithStage(String),
     #[error("{0} already exists")]
     Exists(String),
     #[error("{0} is larger than allowed here")]
@@ -2154,6 +2157,17 @@ pub struct Upload {
     pub resume: bool,
     /// Who owns the partial upload; see [`Download::owner`].
     pub owner: u64,
+}
+
+/// A new explicit run selects its source again. Automatic attempts share the
+/// open file and the one-time invalidation of the previous writable receipt.
+#[derive(Debug, Default)]
+pub struct UploadAttempt {
+    /// Owned by the SFTP adapter. The queue retains this token for the run.
+    pub source: Option<Box<dyn std::any::Any + Send + Sync>>,
+    pub retire_previous: Arc<std::sync::atomic::AtomicBool>,
+    pub interactive: bool,
+    pub approval: Option<crate::FileVersion>,
 }
 
 /// Low bits of an owner token that hold the queue item id; the bits above
@@ -2526,6 +2540,21 @@ pub trait SftpPort: Send + Sync + 'static {
         _approval: Option<crate::FileVersion>,
     ) -> BoxFuture<'a, Result<u64, SftpError>> {
         self.upload(job, progress, cancel)
+    }
+
+    /// Run one attempt with the state retained by the queue across reconnects.
+    fn upload_attempt<'a>(
+        &'a self,
+        job: &'a Upload,
+        progress: watch::Sender<TransferProgress>,
+        cancel: watch::Receiver<()>,
+        attempt: &'a mut UploadAttempt,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        if attempt.interactive {
+            self.upload_interactive(job, progress, cancel, attempt.approval)
+        } else {
+            self.upload(job, progress, cancel)
+        }
     }
 
     /// What running `job` now would do, without moving a byte: continue
