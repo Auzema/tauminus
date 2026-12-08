@@ -64,16 +64,16 @@ function uncachedBytes(
   return bytes;
 }
 
-// Keep unrelated changes buildable while #224 tracks these two known misses.
+// #224 still tracks Markdown and its preview. Bench enforces that budget as well.
 function enforceBudget(label: string, bench: boolean): boolean {
-  return bench || (label !== "Editor" && label !== "Markdown");
+  return bench || label !== "Markdown";
 }
 
-test("Bench enforces every budget and the default suite enforces other languages", () => {
+test("the editor budget is always enforced and Bench also enforces Markdown", () => {
   for (const label of ["Editor", "Markdown", "HTML"]) {
     expect(enforceBudget(label, true)).toBe(true);
   }
-  expect(enforceBudget("Editor", false)).toBe(false);
+  expect(enforceBudget("Editor", false)).toBe(true);
   expect(enforceBudget("Markdown", false)).toBe(false);
   expect(enforceBudget("HTML", false)).toBe(true);
 });
@@ -151,12 +151,20 @@ test("the editor chunk and each language chunk load only on first use", async ()
 
   const languageChunks = new Set<Chunk>();
   const cached = new Set([...startup, ...withEditor]);
+  const markdownPreview = importedRoot(
+    new Set([store]),
+    /features\/editor\/markdown-preview\.ts$/u,
+  );
   for (const [name, module] of LANGUAGES) {
     const language = owner(module);
     languageChunks.add(language);
     expect(cached.has(language), `${name} before first use`).toBe(false);
     const target = importedRoot(withEditor, module);
-    const closure = staticClosure([target], byFile);
+    // EditorPane displays the preview automatically on a normal Markdown open.
+    const closure = staticClosure(
+      name === "Markdown" ? [target, markdownPreview] : [target],
+      byFile,
+    );
     expect(closure.has(language), `${name} loaded by the editor`).toBe(true);
     checkBudget(name, closure, cached, 75_000);
   }
