@@ -6,6 +6,8 @@
 
 #![cfg(unix)]
 
+#[path = "sftp/demo_m8.rs"]
+mod demo_m8;
 mod support;
 
 use std::path::Path;
@@ -1521,7 +1523,7 @@ mod host_to_host {
 
     use super::*;
 
-    fn job(a: &Setup, b: &Setup, from: &str, to: &str) -> HostCopy {
+    pub(super) fn job(a: &Setup, b: &Setup, from: &str, to: &str) -> HostCopy {
         HostCopy {
             from: a.remote(from),
             from_host: "a".into(),
