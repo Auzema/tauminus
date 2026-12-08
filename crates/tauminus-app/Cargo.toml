@@ -26,6 +26,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tempfile = "3"
 tracing.workspace = true
+url = "2.5"
 zeroize.workspace = true
 
 [features]

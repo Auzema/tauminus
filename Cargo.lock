@@ -5557,6 +5557,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "url",
  "zeroize",
  "zmodem2",
 ]
