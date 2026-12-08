@@ -29,6 +29,7 @@ import { Spinner } from "@/design/Button.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
+import { calibrateBenchmarkEcho } from "@/ipc/sessions.ts";
 
 import { FrameCounter, type Summary, summarizeProbes, toHex } from "./stats.ts";
 import "./spinner.css";
@@ -50,6 +51,7 @@ interface ProbeTiming {
   inputAt: number;
   firstOutputAt: number | null;
   echoOutputAt: number | null;
+  echoMessageIndex: number | null;
   echoParsedAt: number | null;
   finishedAt: number;
   rendered: boolean;
@@ -139,23 +141,26 @@ export async function probe(
   return new Promise((resolve) => {
     // Each native IPC message has its own ArrayBuffer. The scheduler may
     // split it into subarrays, preserving that buffer through the write callback.
-    const arrivals = new WeakMap<ArrayBufferLike, number>();
+    const arrivals = new WeakMap<
+      ArrayBufferLike,
+      { outputAt: number; messageIndex: number | null }
+    >();
     let firstOutputAt: number | null = null;
     let hadKey = matchingCell();
-    let cellEcho: { outputAt: number; parsedAt: number } | undefined;
+    let cellEcho: { outputAt: number; messageIndex: number | null; parsedAt: number } | undefined;
     let matchedEcho: typeof cellEcho;
     pane.benchmarkOutput = {
-      received(data) {
-        const at = epoch();
-        firstOutputAt ??= at;
-        arrivals.set(data.buffer, at);
+      received(data, messageIndex) {
+        const outputAt = epoch();
+        firstOutputAt ??= outputAt;
+        arrivals.set(data.buffer, { outputAt, messageIndex: messageIndex ?? null });
       },
       parsed(chunk) {
         const hasKey = matchingCell();
         if (!hasKey) cellEcho = undefined;
         else if (!hadKey && chunk.includes(byte)) {
-          const outputAt = arrivals.get(chunk.buffer);
-          if (outputAt !== undefined) cellEcho = { outputAt, parsedAt: epoch() };
+          const arrival = arrivals.get(chunk.buffer);
+          if (arrival) cellEcho = { ...arrival, parsedAt: epoch() };
         }
         hadKey = hasKey;
         if (cellEcho && matchingCursor()) {
@@ -178,6 +183,7 @@ export async function probe(
         inputAt: performance.timeOrigin + started,
         firstOutputAt,
         echoOutputAt: matchedEcho?.outputAt ?? null,
+        echoMessageIndex: matchedEcho?.messageIndex ?? null,
         echoParsedAt: matchedEcho?.parsedAt ?? null,
         finishedAt: performance.timeOrigin + finished,
         rendered: painted,
@@ -214,6 +220,15 @@ export function note(controller: Pick<TerminalController, "terminal">, text: str
   type(controller, `xtask flood note ${toHex(`${new Date().toISOString()} ${text}`)} ${marker}`);
 }
 
+let calibrationId = 0;
+
+async function calibrate(quiet: TerminalController | undefined) {
+  const channel = quiet?.benchmarkChannel;
+  const id = quiet?.sessionId;
+  if (channel === undefined || id === undefined) return null;
+  return calibrateBenchmarkEcho(id, channel, ++calibrationId);
+}
+
 export async function scenario(
   name: string,
   quiet: TerminalController | undefined,
@@ -222,6 +237,7 @@ export async function scenario(
   done: () => boolean,
   timeoutMs: number,
 ): Promise<ScenarioResult> {
+  const clockStart = await calibrate(quiet);
   const counter = new FrameCounter();
   let workFinished = Number.POSITIVE_INFINITY;
   const firstFrame = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
@@ -265,6 +281,8 @@ export async function scenario(
   const endedAt = performance.timeOrigin + lastFrame;
   if (quiet && probes.length) {
     const timing = {
+      clockStart,
+      clockEnd: await calibrate(quiet),
       completionObservedAt: completed ? performance.timeOrigin + workFinished : null,
       lastFrameAt: endedAt,
       p99Probe,

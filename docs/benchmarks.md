@@ -540,6 +540,24 @@ row render when `rendered` is true, or the timeout callback otherwise. Both
 outcomes count toward p99.
 The completion timestamp is when the benchmark observes the flood marker.
 
+In a native terminal benchmark, `echoMessageIndex` identifies the ordered output
+message that wrote the matching cell. A split write retains its parent message
+index. Missing metadata and ambiguous echoes leave it null. Match that index
+and the quiet channel in `clockStart` and `clockEnd` to `bench echo dispatch` in
+`app.log`. Tauri records the sample before dispatching the original raw payload.
+
+The native clock counts milliseconds from a Rust `Instant`. Each calibration
+in the timing note brackets its matching native sample by webview times
+`before` and `after`. For a calibration at native time C and a dispatch at D,
+the dispatch falls between `before + D - C` and `after + D - C` in webview
+time, subject to clock drift and the resolution of the webview timer. Compare
+both calibrations around the scenario. A round trip reported as zero still has
+uncertainty of a timer tick.
+Subtract these bounds from `echoOutputAt` to bound dispatch-to-receipt latency.
+A missing or nonunique channel/index match, a channel change, or incompatible
+clock bounds leaves the split unknown. The input-to-render budget uses the
+original webview clock throughout.
+
 Probes alternate two ASCII letters and erase each with a backspace. A
 delayed echo of one letter cannot satisfy a probe for the other. If both
 letters are outstanding, the probe repeats the latest one, records

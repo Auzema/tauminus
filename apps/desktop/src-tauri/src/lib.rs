@@ -5,6 +5,8 @@
 //! exposes the use cases to the webview as IPC commands.
 
 mod agents;
+#[cfg(feature = "bench-terminal-trace")]
+mod bench_echo;
 mod clipboard;
 mod cloud;
 mod commands;
@@ -389,6 +391,8 @@ pub(crate) fn bounded_invoke_handler<R: tauri::Runtime>(
             invoke.resolver.reject(error);
             return true;
         }
+        #[cfg(feature = "bench-terminal-trace")]
+        bench_echo::calibrate(&invoke.message);
         inner(invoke)
     }
 }
@@ -1454,6 +1458,8 @@ pub fn run() -> anyhow::Result<()> {
 
     let builder = specta_builder();
     let app = tauri::Builder::default();
+    #[cfg(feature = "bench-terminal-trace")]
+    let app = bench_echo::configure(app);
     #[cfg(all(target_os = "linux", feature = "bench-session-load"))]
     let app = agents::session_load::configure(app);
     app

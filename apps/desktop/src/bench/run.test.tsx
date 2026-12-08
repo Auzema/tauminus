@@ -118,10 +118,10 @@ afterEach(() => {
   }
 });
 
-function output(pane: ProbePane, text: string) {
+function output(pane: ProbePane, text: string, messageIndex?: number) {
   const data = new TextEncoder().encode(text);
   const trace = pane.benchmarkOutput;
-  trace?.received(data);
+  trace?.received(data, messageIndex);
   pane.terminal.write(data, () => trace?.parsed(data));
 }
 
@@ -145,6 +145,7 @@ it.each(["echo", "wrong", "silent", "overwritten"] as const)(
     expect(timing.firstOutputAt !== null).toBe(reply !== "silent");
     expect(timing.echoOutputAt !== null).toBe(matched);
     expect(timing.echoParsedAt !== null).toBe(matched);
+    expect(timing.echoMessageIndex).toBeNull();
     const stages = [
       timing.inputAt,
       timing.firstOutputAt,
@@ -168,12 +169,12 @@ it("attributes the echo to its IPC message even when an earlier message and a la
   // The scheduler can split a single IPC message and parse it after another arrives.
   const bytes = new TextEncoder().encode("\x07X\x1b[D");
   const beforeEcho = performance.timeOrigin + performance.now();
-  trace.received(bytes);
+  trace.received(bytes, 7);
   const afterEcho = performance.timeOrigin + performance.now();
   await new Promise<void>((done) => setTimeout(done, 10));
   // A later IPC message positions the cursor after the already-written key.
   const move = new TextEncoder().encode("\x1b[C");
-  trace.received(move);
+  trace.received(move, 8);
   const bell = bytes.subarray(0, 1);
   const echo = bytes.subarray(1);
   pane.terminal.write(bell, () => trace.parsed(bell));
@@ -188,6 +189,7 @@ it("attributes the echo to its IPC message even when an earlier message and a la
   pane.terminal.write(move, () => trace.parsed(move));
   const sample = await timing;
   expect(sample.rendered).toBe(true);
+  expect(sample.echoMessageIndex).toBe(7);
   expect(sample.firstOutputAt).toBeLessThan(beforeEcho);
   expect(sample.echoOutputAt).toBeGreaterThanOrEqual(beforeEcho);
   expect(sample.echoOutputAt).toBeLessThanOrEqual(afterEcho);
@@ -211,13 +213,15 @@ it("ignores a title containing the key when that letter was already in the cell"
 it("recognises the new echo when the preceding backspace arrives in the same output", async () => {
   const pane = await readyPane();
   let erase = "";
+  let index = 0;
   pane.terminal.onData((input) => {
     if (input === "\u007f") erase = "\b \b";
-    else output(pane, erase + input);
+    else output(pane, erase + input, index++);
   });
   expect((await probe(pane)).rendered).toBe(true);
   const next = await probe(pane);
   expect(next.rendered).toBe(true);
+  expect(next.echoMessageIndex).toBe(1);
   expect(pane.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
     "ready> " + next.key,
   );
@@ -232,7 +236,7 @@ it("does not count a timed-out input's late echo as the next probe", async () =>
       return;
     }
     inputs.push(input);
-    if (inputs.length >= 2) output(pane, inputs.length === 2 ? inputs[0]! : input);
+    if (inputs.length >= 2) output(pane, inputs.length === 2 ? inputs[0]! : input, inputs.length);
   });
   expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: false });
   const second = await probe(pane);
@@ -246,6 +250,7 @@ it("does not count a timed-out input's late echo as the next probe", async () =>
   expect(repeated.ambiguous).toBe(true);
   expect(repeated.rendered).toBe(false);
   expect(repeated.echoOutputAt).toBeNull();
+  expect(repeated.echoMessageIndex).toBeNull();
   expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: true });
 }, 10_000);
 

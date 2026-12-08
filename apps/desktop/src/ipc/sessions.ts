@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 import {
   type AgentKeyView,
@@ -44,6 +44,23 @@ export type {
   TabWindowView,
   TopologyView,
 };
+
+/** Marks the quiet benchmark channel at native dispatch, outside the measured scenario. */
+export async function calibrateBenchmarkEcho(id: number, channel: number, sequence: number) {
+  const before = performance.timeOrigin + performance.now();
+  try {
+    await invoke(
+      "session_acknowledge",
+      { id, bytes: 0 },
+      {
+        headers: { "x-tauminus-bench-output": `${channel}/${sequence}` },
+      },
+    );
+  } catch {
+    return null;
+  }
+  return { channel, sequence, before, after: performance.timeOrigin + performance.now() };
+}
 
 /**
  * What a session runs: a shell of This computer in a project's folder, or a
@@ -275,7 +292,7 @@ export class SessionCommandError extends Error {
 
 export interface SessionEvents {
   /** Called with each batch of terminal output, in order. */
-  onOutput(data: Uint8Array): void;
+  onOutput(data: Uint8Array, messageIndex?: number): void;
   /**
    * Called once when the session ends. `lost` says the connection went
    * away first: the remote shell may still be there to connect to again.
@@ -295,6 +312,8 @@ export interface TerminalSession {
   /** The tmux pane this control-mode terminal successfully attached. */
   readonly tmuxPane?: number;
   readonly id: number;
+  /** Raw output callback used to correlate the native terminal benchmark. */
+  readonly benchmarkChannel?: number;
   write(data: string): Promise<void>;
   /** Validates the reported agent question again at the receiving writer. */
   answerQuestion?(key: AgentKeyView, revision: string, hotkey: string): Promise<void>;
@@ -441,9 +460,15 @@ export const tauriSessions: SessionClient = {
     if (spec.kind === "unavailable") {
       throw new SessionCommandError({ code: "not_found", message: spec.message });
     }
+    let benchmarkChannel: number | undefined;
     const channels = () => {
       const output = new Channel<ArrayBuffer>();
-      output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer));
+      if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && spec.kind === "local") {
+        benchmarkChannel = output.id;
+        let index = 0;
+        // Tauri calls onmessage in index order, including empty messages.
+        output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer), index++);
+      } else output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer));
       const exit = new Channel<SessionExit>();
       exit.onmessage = (event) => events.onExit(event.exitCode, event.lost);
       return [output, exit] as const;
@@ -520,6 +545,7 @@ export const tauriSessions: SessionClient = {
     }
     return {
       ...session,
+      ...(benchmarkChannel === undefined ? {} : { benchmarkChannel }),
       write: (data) => done(commands.sessionWrite(id, data)),
       answerQuestion: (key, revision, hotkey) =>
         done(commands.agentAnswer(key, id, revision, hotkey)),
