@@ -178,7 +178,10 @@ export function ProjectPorts({
                 {running || starting ? "Stop" : "Start"}
               </Button>
               {conflict && (
-                <Button size="sm" onClick={() => shell.hostActions.openHostTools(host!.id, false, "Tunnels")}>
+                <Button
+                  size="sm"
+                  onClick={() => shell.hostActions.openHostTools(host!.id, false, "Tunnels")}
+                >
                   Choose another port
                 </Button>
               )}

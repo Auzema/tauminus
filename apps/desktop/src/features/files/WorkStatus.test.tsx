@@ -27,7 +27,11 @@ it("opens failed work and all running tunnels from their status bar buttons", as
     openTransferQueue = vi.fn<Workbench["hostActions"]["openTransferQueue"]>();
   const page = await render(
     <WorkStatus
-      shell={{ files, forwards, hostActions: {openHostTools, openTransferQueue, unlockVaultThen: () => {}} }}
+      shell={{
+        files,
+        forwards,
+        hostActions: { openHostTools, openTransferQueue, unlockVaultThen: () => {} },
+      }}
     />,
   );
   await page.getByRole("button", { name: "1 failed transfer" }).click();
@@ -50,9 +54,7 @@ it("shows unreadable tunnel status until a newer read succeeds", async () => {
       shell={{
         files: undefined,
         forwards,
-        hostActions: {        openHostTools,
-        openTransferQueue: () => {},
-        unlockVaultThen: () => {},},
+        hostActions: { openHostTools, openTransferQueue: () => {}, unlockVaultThen: () => {} },
       }}
     />,
   );

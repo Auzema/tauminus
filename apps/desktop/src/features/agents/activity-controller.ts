@@ -3,7 +3,7 @@
 
 import type { AgentKeyView } from "@/ipc/index.ts";
 import { ACTIVITY_RANK } from "@/features/terminal/activity.ts";
-import { TerminalController } from "@/features/terminal/controller.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { isLive } from "@/features/workspace/close-tab.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
@@ -15,34 +15,36 @@ import type { Workbench } from "@/app/workbench.ts";
 
 /** Follows live agent sessions and marks the results shown in this window. */
 export class AgentActivityController {
-get #state(): WindowState { return this.#app.getState(); }
-
-readonly #app: Workbench;
-
-constructor(app: Workbench) {
-this.#app = app;
-
-}
-
-#stopConversations: (() => void) | undefined;
-
-/** Stops the Agents seen watcher. */
-  #stopSeenWatch: (() => void) | undefined;
-
-/** The result keys a `seen` call is already in flight for, so none repeats. */
-  readonly #seenPending = new Set<string>();
-
-/** Keys whose `seen` was rejected, with the result serial it was blocked at: not retried until the next tab change, visibility change or new result. */
-  readonly #seenBlocked = new Map<string, string>();
-
-/** The shown session key the watcher last saw, so the session becoming shown clears the override once. */
-  shownAgent: string | undefined;
-
-setNeedsInputOpen(open: boolean): void {
-    if (this.#state.needsInputOpen !== open) this.#app.setState({ ...this.#state, needsInputOpen: open });
+  get #state(): WindowState {
+    return this.#app.getState();
   }
 
-#livePlainAgentKey(pane: PaneId): AgentKeyView | undefined {
+  readonly #app: Workbench;
+
+  constructor(app: Workbench) {
+    this.#app = app;
+  }
+
+  #stopConversations: (() => void) | undefined;
+
+  /** Stops the Agents seen watcher. */
+  #stopSeenWatch: (() => void) | undefined;
+
+  /** The result keys a `seen` call is already in flight for, so none repeats. */
+  readonly #seenPending = new Set<string>();
+
+  /** Keys whose `seen` was rejected, with the result serial it was blocked at: not retried until the next tab change, visibility change or new result. */
+  readonly #seenBlocked = new Map<string, string>();
+
+  /** The shown session key the watcher last saw, so the session becoming shown clears the override once. */
+  shownAgent: string | undefined;
+
+  setNeedsInputOpen(open: boolean): void {
+    if (this.#state.needsInputOpen !== open)
+      this.#app.setState({ ...this.#state, needsInputOpen: open });
+  }
+
+  #livePlainAgentKey(pane: PaneId): AgentKeyView | undefined {
     const terminal = this.#app.workspace.terminal(pane);
     const spec = terminal?.spec;
     return spec?.kind === "plain-agent" && isLive(terminal?.getStatus().kind)
@@ -50,7 +52,7 @@ setNeedsInputOpen(open: boolean): void {
       : undefined;
   }
 
-/** Route each report to its live pane, or to its session tab while another tmux window is shown. */
+  /** Route each report to its live pane, or to its session tab while another tmux window is shown. */
   #markAgentActivity(row: AgentRowView, activity: "waiting" | "error"): void {
     const plain = this.plainAgentPane(row.key);
     if (plain) {
@@ -75,10 +77,13 @@ setNeedsInputOpen(open: boolean): void {
     if (this.#app.workspace.activeTab?.id === tab.id) return;
     const marks = this.#state.unshownWindowActivity;
     if (ACTIVITY_RANK[activity] <= ACTIVITY_RANK[marks.get(tab.id) ?? "idle"]) return;
-    this.#app.setState({ ...this.#state, unshownWindowActivity: new Map(marks).set(tab.id, activity) });
+    this.#app.setState({
+      ...this.#state,
+      unshownWindowActivity: new Map(marks).set(tab.id, activity),
+    });
   }
 
-/**
+  /**
    * Finds the open tab and live pane carrying a plain agent's key. O(p).
    */
   plainAgentPane(key: AgentKeyView): { tab: Tab; pane: PaneId } | undefined {
@@ -93,7 +98,7 @@ setNeedsInputOpen(open: boolean): void {
     return undefined;
   }
 
-/**
+  /**
    * Marks a finished result seen once the user is shown it: its tab is the
    * active tab with a live attached client and the window is visible. One
    * watcher for the whole app; a result already in flight is not sent twice,
@@ -175,7 +180,8 @@ setNeedsInputOpen(open: boolean): void {
       try {
         followTerminals();
         const visible =
-          !this.#app.start.getSnapshot().open && !(typeof document !== "undefined" && document.hidden);
+          !this.#app.start.getSnapshot().open &&
+          !(typeof document !== "undefined" && document.hidden);
         const text = visible ? shownKey() : undefined;
         // A different session became the shown one: retry blocked results, and
         // drop the memory-only unread override for the session now shown.
@@ -264,17 +270,17 @@ setNeedsInputOpen(open: boolean): void {
     check();
   }
 
-watchSessions(): void {
-this.#startSeenWatch();
-this.#stopConversations = this.#app.agentSessions?.subscribe(() => {
+  watchSessions(): void {
+    this.#startSeenWatch();
+    this.#stopConversations = this.#app.agentSessions?.subscribe(() => {
       this.#app.workspace.forEachTerminal((terminal, pane) =>
         rememberPaneConversation(this.#app, pane, terminal),
       );
     });
-}
+  }
 
-dispose(): void {
-this.#stopConversations?.();
-this.#stopSeenWatch?.();
-}
+  dispose(): void {
+    this.#stopConversations?.();
+    this.#stopSeenWatch?.();
+  }
 }

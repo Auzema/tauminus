@@ -446,7 +446,9 @@ export function SnippetsPage({
                   <button
                     type="button"
                     className={button}
-                    onClick={() => void shell.terminalInput.automaticInput.confirm(result.confirmId!)}
+                    onClick={() =>
+                      void shell.terminalInput.automaticInput.confirm(result.confirmId!)
+                    }
                   >
                     Confirm and send
                   </button>

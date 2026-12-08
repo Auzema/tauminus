@@ -312,7 +312,9 @@ describe("broadcast at authentication prompts", () => {
       await write(prompt, "\r\n$ ");
       expect(prompt.atSecretPrompt).toBe(false);
       release({ kind: "allowed" });
-      await vi.waitFor(() => expect(app.terminalInput.automaticInput.getSnapshot()).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(app.terminalInput.automaticInput.getSnapshot()).toHaveLength(1),
+      );
       expect(typed).not.toHaveBeenCalled();
     },
   );
@@ -332,7 +334,9 @@ describe("broadcast at authentication prompts", () => {
       app.terminalInput.broadcast.toggle(changed);
       app.terminalInput.broadcast.toggle(changed);
       release({ kind: "allowed" });
-      await vi.waitFor(() => expect(app.terminalInput.automaticInput.getSnapshot()).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(app.terminalInput.automaticInput.getSnapshot()).toHaveLength(1),
+      );
       expect(typed).not.toHaveBeenCalled();
       one.terminal.input("y");
       await vi.waitFor(() => expect(typed).toHaveBeenCalledExactlyOnceWith("y"));
@@ -409,7 +413,9 @@ describe("broadcast at authentication prompts", () => {
       release();
       const complete = () =>
         prompt === "redrawn"
-          ? app.terminalInput.automaticInput.getSnapshot().some((row) => row.action === "Completion")
+          ? app.terminalInput.automaticInput
+              .getSnapshot()
+              .some((row) => row.action === "Completion")
           : writes.get(two.sessionId!)?.join("") === "tus x\r";
       await vi.waitFor(() => expect(complete()).toBe(true));
       for (const pane of [one, two])
@@ -734,12 +740,16 @@ describe("broadcast at authentication prompts", () => {
       app.terminalInput.broadcast.remove(peer!);
       expect(acknowledge).toBeTypeOf("function");
       expect(app.terminalInput.broadcast.getSnapshot().has(peer!)).toBe(true);
-      expect(app.terminalInput.broadcast.targets(paneIds(app.workspace.activeTab!.root)[0]!)).not.toContain(peer);
+      expect(
+        app.terminalInput.broadcast.targets(paneIds(app.workspace.activeTab!.root)[0]!),
+      ).not.toContain(peer);
       one.terminal.input("y");
       expect(document.querySelectorAll('[data-testid="broadcast-badge"]')).toHaveLength(2);
       if (order === "writer first") held.get(two.sessionId!)!.answer(true);
       acknowledge!();
-      await vi.waitFor(() => expect(app.terminalInput.broadcast.getSnapshot().has(peer!)).toBe(false));
+      await vi.waitFor(() =>
+        expect(app.terminalInput.broadcast.getSnapshot().has(peer!)).toBe(false),
+      );
       if (order === "removal first") held.get(two.sessionId!)!.answer(true);
       expect(writes.get(two.sessionId!)).toEqual(order === "writer first" ? ["x"] : []);
       await vi.waitFor(() =>

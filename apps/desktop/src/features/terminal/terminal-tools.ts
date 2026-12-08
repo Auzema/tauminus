@@ -4,9 +4,12 @@
 import { inheritedConnection } from "@/features/hosts/host-edit.ts";
 import type { GuardRequest } from "@/features/terminal/command-guard.ts";
 import type { SendReport } from "@/features/terminal/auto-input.ts";
-import { TerminalController } from "@/features/terminal/controller.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
-import { suggestibleShell, type HistorySuggestionSource } from "@/features/complete/history-suggestion.ts";
+import {
+  suggestibleShell,
+  type HistorySuggestionSource,
+} from "@/features/complete/history-suggestion.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import type { Opened, Tab } from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -15,9 +18,21 @@ import { type Capture, SendLimiter } from "@/features/triggers/captures-store.ts
 import type { FiredBatch, TriggerSource } from "@/features/terminal/trigger-watcher.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { HighlightSource } from "@/features/terminal/highlighter.ts";
-import { type HistoryClient, type ProjectView, type SessionSpec, type FiredView, type TextClipboard, SessionCommandError } from "@/ipc/index.ts";
+import {
+  type HistoryClient,
+  type ProjectView,
+  type SessionSpec,
+  type FiredView,
+  type TextClipboard,
+  SessionCommandError,
+} from "@/ipc/index.ts";
 import type { SnippetTarget, WindowState, WorkbenchOptions } from "@/app/window-state.ts";
-import { specFor, savedHostId, sessionHost, paneProjectPath } from "@/features/workspace/session-place.ts";
+import {
+  specFor,
+  savedHostId,
+  sessionHost,
+  paneProjectPath,
+} from "@/features/workspace/session-place.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
 /** Characters of a fired line the app's notice shows. */
@@ -25,43 +40,48 @@ const NOTICE_CHARS = 160;
 
 /** Terminal history, snippets, recordings and clipboard actions for this window. */
 export class TerminalTools {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench, options: WorkbenchOptions) {
-this.#app = app;
-this.#clipboard = options.clipboard;
-this.historyClient = options.history;
-}
+  constructor(app: Workbench, options: WorkbenchOptions) {
+    this.#app = app;
+    this.#clipboard = options.clipboard;
+    this.historyClient = options.history;
+  }
 
-readonly #sends = new SendLimiter();
+  readonly #sends = new SendLimiter();
 
-readonly notices = new SendLimiter(5000, Number.POSITIVE_INFINITY, false);
+  readonly notices = new SendLimiter(5000, Number.POSITIVE_INFINITY, false);
 
-/** As the backend limits system notifications, so most calls are not made. */
+  /** As the backend limits system notifications, so most calls are not made. */
   readonly #systemNotices = new SendLimiter(30_000, Number.POSITIVE_INFINITY, false);
 
-openCaptures(): void {
+  openCaptures(): void {
     this.#app.savedWorkspaces.closeStart(false);
     this.#app.setState({ ...this.#state, capturesOpen: true });
   }
 
-closeCaptures(): void {
+  closeCaptures(): void {
     this.#app.setState({ ...this.#state, capturesOpen: false });
     this.#app.focusActivePane();
   }
 
-#stopHistoryPolicy: (() => void) | undefined;
+  #stopHistoryPolicy: (() => void) | undefined;
 
-readonly #clipboard: TextClipboard | undefined;
+  readonly #clipboard: TextClipboard | undefined;
 
-readonly historyClient: HistoryClient | undefined;
+  readonly historyClient: HistoryClient | undefined;
 
-openFileInTerminal(project: ProjectView, path: string, reader: string | null = null): Opened {
+  openFileInTerminal(project: ProjectView, path: string, reader: string | null = null): Opened {
     // No control sequence or command separator may come from a filename.
     if (/[\p{Cc}\p{Cf}]/u.test(path))
-      return this.#app.say({ ok: false, reason: "This path contains terminal control characters." });
+      return this.#app.say({
+        ok: false,
+        reason: "This path contains terminal control characters.",
+      });
     if (project.host !== null) {
       const host = this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === project.host);
       const launch = host && specFor(host);
@@ -104,11 +124,13 @@ openFileInTerminal(project: ProjectView, path: string, reader: string | null = n
     const whenRunning = () => {
       if (preparing || cancelled) return;
       preparing = true;
-      void import("@/app/file-pager.ts").then(({ filePagerCommand }) => filePagerCommand(project.path, path, reader)).then(send, () => {
-        stopFocus();
-        stopStatus?.();
-        this.#app.toast("Could not prepare the file pager.");
-      });
+      void import("@/app/file-pager.ts")
+        .then(({ filePagerCommand }) => filePagerCommand(project.path, path, reader))
+        .then(send, () => {
+          stopFocus();
+          stopStatus?.();
+          this.#app.toast("Could not prepare the file pager.");
+        });
     };
     stopStatus = pane.subscribe(() => {
       const status = pane.getStatus().kind;
@@ -130,7 +152,7 @@ openFileInTerminal(project: ProjectView, path: string, reader: string | null = n
     return opened;
   }
 
-/**
+  /**
    * Does what the triggers one scan fired ask. Notify shows the app's
    * notice once a rule a scan, with the line (secrets hidden), at most every
    * 5 s, and asks the backend for a system one, which it words itself, at
@@ -195,7 +217,7 @@ openFileInTerminal(project: ProjectView, path: string, reader: string | null = n
     }
   }
 
-/** Where a pane's highlight rules come from: its saved host's, or the defaults. */
+  /** Where a pane's highlight rules come from: its saved host's, or the defaults. */
   highlightsFor(spec: SessionSpec | undefined): HighlightSource & TriggerSource {
     const client = this.#app.triggers?.client;
     const host = savedHostId(spec) ?? null;
@@ -218,7 +240,7 @@ openFileInTerminal(project: ProjectView, path: string, reader: string | null = n
     };
   }
 
-/** Every pane matches again with the rules saved now. */
+  /** Every pane matches again with the rules saved now. */
   refreshHighlights(): void {
     this.#sends.reset();
     this.notices.reset();
@@ -226,7 +248,7 @@ openFileInTerminal(project: ProjectView, path: string, reader: string | null = n
     this.#app.workspace.forEachTerminal((controller) => controller.refreshHighlights());
   }
 
-/** Open sessions, including temporarily unavailable panes, so a run can report each one. */
+  /** Open sessions, including temporarily unavailable panes, so a run can report each one. */
   snippetTargets(): SnippetTarget[] {
     const targets: SnippetTarget[] = [];
     for (const tab of this.#app.workspace.getSnapshot().tabs) {
@@ -251,16 +273,17 @@ openFileInTerminal(project: ProjectView, path: string, reader: string | null = n
     return targets;
   }
 
-chooseSnippet(id: string): void {
+  chooseSnippet(id: string): void {
     const pane = this.#app.workspace.activeTab?.focused;
     const target = this.snippetTargets().find((item) => item.pane === pane);
     if (!target) return;
     this.#app.hostActions.openHostTools(target.host, false, "Terminal tools");
     const tools = this.#state.hostTools;
-    if (tools) this.#app.setState({ ...this.#state, hostTools: { ...tools, snippet: { id, target } } });
+    if (tools)
+      this.#app.setState({ ...this.#state, hostTools: { ...tools, snippet: { id, target } } });
   }
 
-/** Snapshot the session before rendering variables; a replacement stream cannot inherit a run. */
+  /** Snapshot the session before rendering variables; a replacement stream cannot inherit a run. */
   async sendSnippet(
     target: SnippetTarget,
     text: string,
@@ -344,7 +367,7 @@ chooseSnippet(id: string): void {
     );
   }
 
-/**
+  /**
    * Starts recording the focused pane, from what it shows now, or stops.
    * The very first recording makes the vault's recordings key, so a locked
    * vault is opened first; without a vault there is nothing to seal to.
@@ -373,7 +396,8 @@ chooseSnippet(id: string): void {
         ?.project ?? null;
     try {
       const sessionKey = await this.historySession(pane);
-      if (this.#app.workspace.terminal(pane) !== controller || controller.sessionId !== session) return;
+      if (this.#app.workspace.terminal(pane) !== controller || controller.sessionId !== session)
+        return;
       const recording = await client.start(
         session,
         { cols: controller.terminal.cols, rows: controller.terminal.rows },
@@ -400,16 +424,18 @@ chooseSnippet(id: string): void {
           }
         });
       } else if (error instanceof SessionCommandError && error.code === "not_found") {
-        this.#app.hosts.notify("Recordings are sealed to the vault: create one first (Open the vault)");
+        this.#app.hosts.notify(
+          "Recordings are sealed to the vault: create one first (Open the vault)",
+        );
       } else {
         this.#app.hosts.notify(`Could not start recording: ${messageOf(error)}`);
       }
     }
   }
 
-#recordingWatch: ReturnType<typeof setInterval> | undefined;
+  #recordingWatch: ReturnType<typeof setInterval> | undefined;
 
-/**
+  /**
    * While a pane records, checks every few seconds that it still does: the
    * backend stops a recording the disk cannot keep up with, or one that
    * reached its size, and the pane's badge should say so.
@@ -441,12 +467,12 @@ chooseSnippet(id: string): void {
     }, 3000);
   }
 
-/** The history client, when this window keeps one. */
+  /** The history client, when this window keeps one. */
   get history(): HistoryClient | undefined {
     return this.historyClient;
   }
 
-putHistoryOnInput(pane: PaneId | undefined, session: number | undefined, text: string): void {
+  putHistoryOnInput(pane: PaneId | undefined, session: number | undefined, text: string): void {
     const controller = pane === undefined ? undefined : this.#app.workspace.terminal(pane);
     if (
       !controller ||
@@ -470,7 +496,7 @@ putHistoryOnInput(pane: PaneId | undefined, session: number | undefined, text: s
     );
   }
 
-suggestionsFor(pane: PaneId, spec: SessionSpec | undefined): HistorySuggestionSource {
+  suggestionsFor(pane: PaneId, spec: SessionSpec | undefined): HistorySuggestionSource {
     const host = spec?.kind === "host" ? spec.hostId : "";
     const local = !spec || spec.kind === "local";
     // A default may have changed since launch. Without an explicit local
@@ -497,7 +523,8 @@ suggestionsFor(pane: PaneId, spec: SessionSpec | undefined): HistorySuggestionSo
           this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.startup,
         );
         const library = this.#app.snippets?.getSnapshot();
-        if (ids.size && library && !library.loaded && !library.error) await this.#app.snippets?.load();
+        if (ids.size && library && !library.loaded && !library.error)
+          await this.#app.snippets?.load();
         const snippets =
           this.#app.snippets
             ?.getSnapshot()
@@ -520,11 +547,11 @@ suggestionsFor(pane: PaneId, spec: SessionSpec | undefined): HistorySuggestionSo
     };
   }
 
-readonly #historyWindow = crypto.randomUUID();
+  readonly #historyWindow = crypto.randomUUID();
 
-readonly #tabHistory = new Map<string, Set<string>>();
+  readonly #tabHistory = new Map<string, Set<string>>();
 
-/** Includes sessions whose pane exited or was removed while this tab stayed open. */
+  /** Includes sessions whose pane exited or was removed while this tab stayed open. */
   async historySessionsForTab(tab: Tab): Promise<string[]> {
     const live = await Promise.all(paneIds(tab.root).map((pane) => this.historySession(pane)));
     return [
@@ -535,7 +562,7 @@ readonly #tabHistory = new Map<string, Set<string>>();
     ];
   }
 
-#mayRecordHistory(host: string | undefined): boolean {
+  #mayRecordHistory(host: string | undefined): boolean {
     if (!this.#app.settings.recordHistory) return false;
     if (host === undefined) return true;
     const { status, view, pendingDeletes } = this.#app.hosts.getSnapshot();
@@ -550,7 +577,7 @@ readonly #tabHistory = new Map<string, Set<string>>();
     );
   }
 
-/** Scope ordinary PTYs to this app instance and persistent runtimes to their canonical key. */
+  /** Scope ordinary PTYs to this app instance and persistent runtimes to their canonical key. */
   async historySession(paneId: PaneId): Promise<string | null> {
     const tab = this.#app.workspace
       .getSharedSnapshot()
@@ -571,7 +598,7 @@ readonly #tabHistory = new Map<string, Set<string>>();
     return key;
   }
 
-/** Records against the pane that ran the command, even when another project has focus. */
+  /** Records against the pane that ran the command, even when another project has focus. */
   recorderFor(
     paneId: PaneId,
     spec: SessionSpec | undefined,
@@ -610,17 +637,17 @@ readonly #tabHistory = new Map<string, Set<string>>();
     };
   }
 
-/** Puts `text` on the system clipboard. */
+  /** Puts `text` on the system clipboard. */
   async writeClipboardText(text: string): Promise<void> {
     if (!this.#clipboard) throw new Error("Clipboard unavailable");
     await this.#clipboard.writeText(text);
   }
 
-copyText(text: string): void {
+  copyText(text: string): void {
     this.#clipboard?.writeText(text).catch((error: unknown) => console.warn("copy failed", error));
   }
 
-copySelection(): void {
+  copySelection(): void {
     const selection = this.#app.activeController()?.terminal.getSelection();
     if (selection) {
       this.#clipboard
@@ -629,7 +656,7 @@ copySelection(): void {
     }
   }
 
-pasteClipboard(): void {
+  pasteClipboard(): void {
     const controller = this.#app.activeController();
     this.#clipboard
       ?.readText()
@@ -638,24 +665,25 @@ pasteClipboard(): void {
       .catch((error: unknown) => console.warn("paste failed", error));
   }
 
-watchHistoryPolicy(): void {
-const discardDisabled = () =>
+  watchHistoryPolicy(): void {
+    const discardDisabled = () =>
       this.#app.workspace.forEachTerminal((pane) => {
         if (!this.#mayRecordHistory(savedHostId(pane.spec))) pane.discardPendingHistory();
       });
-const stopApp = this.#app.settings.onAppChange(discardDisabled);
-const stopHosts = this.#app.hosts.subscribe(discardDisabled);
-this.#stopHistoryPolicy = () => {
+    const stopApp = this.#app.settings.onAppChange(discardDisabled);
+    const stopHosts = this.#app.hosts.subscribe(discardDisabled);
+    this.#stopHistoryPolicy = () => {
       stopApp();
       stopHosts();
     };
-}
+  }
 
-dispose(): void {
-clearInterval(this.#recordingWatch);
-this.#stopHistoryPolicy?.();
-}
-retainHistory(tabs: readonly Tab[]): void {
-for (const tabId of this.#tabHistory.keys()) if (!tabs.some((tab) => tab.id === tabId)) this.#tabHistory.delete(tabId);
-}
+  dispose(): void {
+    clearInterval(this.#recordingWatch);
+    this.#stopHistoryPolicy?.();
+  }
+  retainHistory(tabs: readonly Tab[]): void {
+    for (const tabId of this.#tabHistory.keys())
+      if (!tabs.some((tab) => tab.id === tabId)) this.#tabHistory.delete(tabId);
+  }
 }

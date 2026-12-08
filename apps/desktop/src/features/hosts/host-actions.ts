@@ -13,38 +13,44 @@ import { describeRule } from "@/features/forwards/rules.ts";
 import type { ConnectionView, HostView, LocalShellView } from "@/ipc/index.ts";
 import type { QuitTransfersState } from "@/features/lifecycle/quit-impact.ts";
 import type { WindowState } from "@/app/window-state.ts";
-import { type PaneProtocol, paneOf, savedHostId, sessionHost } from "@/features/workspace/session-place.ts";
+import {
+  type PaneProtocol,
+  paneOf,
+  savedHostId,
+  sessionHost,
+} from "@/features/workspace/session-place.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import { layerOpen } from "@/design/focus.ts";
 
 /** Opens host tools, reviews and host session actions. */
 export class HostActions {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench) {
-this.#app = app;
+  constructor(app: Workbench) {
+    this.#app = app;
+  }
 
-}
-
-/** The last `hostSessions` answer per host and protocol, returned again while the counts hold. O(H). */
+  /** The last `hostSessions` answer per host and protocol, returned again while the counts hold. O(H). */
   readonly #sessionsSeen = new Map<string, HostSessions>();
 
-/** A connect waiting for the user to review a synced host. */
+  /** A connect waiting for the user to review a synced host. */
   #afterReview: { retry: () => void; host: string | undefined } | undefined;
 
-/** A connect waiting for the vault to unlock. */
+  /** A connect waiting for the vault to unlock. */
   #afterUnlock: (() => void) | undefined;
 
-/** Shows the hosts other devices changed, then runs `retry` once the
+  /** Shows the hosts other devices changed, then runs `retry` once the
    * user accepts `host`, or any host when it is not known. */
   reviewSyncThen(retry: () => void, host?: string): void {
     this.#afterReview = { retry, host };
     this.#app.settings.open({ group: "security" });
   }
 
-/** The sync dialog accepted `hosts`: run what waited for one of them. */
+  /** The sync dialog accepted `hosts`: run what waited for one of them. */
   syncReviewed(hosts: readonly string[]): void {
     const after = this.#afterReview;
     if (!after || hosts.length === 0) return;
@@ -54,20 +60,20 @@ this.#app = app;
     after.retry();
   }
 
-/** Opens the files of a saved host, closing any others first. */
+  /** Opens the files of a saved host, closing any others first. */
   openFiles(host: HostView): void {
     if (!this.#app.files) return;
     this.openHostTools(host.id, false, "SFTP");
   }
 
-/** Starts or stops a saved rule, with the forwarding list open to show it. */
+  /** Starts or stops a saved rule, with the forwarding list open to show it. */
   toggleForward(hostId: string, ruleId: string): void {
     if (!this.#app.forwards) return;
     this.openHostTools(hostId, false, "Tunnels");
     void this.#app.forwards.toggle(hostId, ruleId);
   }
 
-/** The saved host the focused pane opened over SSH or Mosh, if any. */
+  /** The saved host the focused pane opened over SSH or Mosh, if any. */
   focusedHost(): HostView | undefined {
     const spec = this.#app.workspace.focusedSpec();
     return spec?.kind === "host" || spec?.kind === "mosh"
@@ -75,7 +81,7 @@ this.#app = app;
       : undefined;
   }
 
-/** The focused pane types its host's password, after an unlock if need be. */
+  /** The focused pane types its host's password, after an unlock if need be. */
   fillPassword(): void {
     const controller = this.#app.activeController();
     if (!controller) return;
@@ -84,7 +90,7 @@ this.#app = app;
     });
   }
 
-openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id ?? null): void {
+  openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id ?? null): void {
     this.openHostTools(host, false, "Terminal tools");
     const tools = this.#state.hostTools;
     if (tools?.section === "Terminal tools" && tools.host === host) {
@@ -92,7 +98,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     }
   }
 
-/** Opens the vault, then runs `retry` once it is unlocked. Retries at
+  /** Opens the vault, then runs `retry` once it is unlocked. Retries at
    * once when the vault is already open, for example from another pane. */
   unlockVaultThen(retry: () => void): void {
     void this.#app.vault.retryOrAsk(retry, () => {
@@ -101,7 +107,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     });
   }
 
-/** Run the action that was waiting for the vault to unlock. */
+  /** Run the action that was waiting for the vault to unlock. */
   vaultUnlocked(): void {
     const retry = this.#afterUnlock;
     if (!retry) return;
@@ -109,7 +115,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     retry();
   }
 
-/**
+  /**
    * What the open panes of saved host `hostId` over `protocol` observe of
    * its connection. A pane opened over another protocol, before the host's
    * protocol changed, is not one of them:
@@ -156,7 +162,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     return next;
   }
 
-/**
+  /**
    * Opens again every pane of saved host `hostId` over `protocol` whose
    * session failed or lost its connection, through that pane's own open. A pane after
    * a loss keeps its screen. Running, opening and ended panes are left as
@@ -174,7 +180,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     return started;
   }
 
-/**
+  /**
    * Calls `listener` when a pane of `hostId` over `protocol` changes status
    * or the panes change. The panes watched follow the workspace. O(T) per
    * workspace change.
@@ -199,7 +205,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     };
   }
 
-/**
+  /**
    * Why a saved host is not connected. The host link decides when a pane
    * watches it; otherwise a live pane outweighs a failed one, and an
    * ordinary exit gives no connection evidence.
@@ -242,7 +248,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     return connected ? undefined : reason;
   }
 
-/**
+  /**
    * The shells a new terminal on This computer may start, the default
    * first (spec 7.2-R2). Read whenever the launcher opens, so preflight
    * refreshes and default changes are visible immediately. Empty
@@ -252,7 +258,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     return (this.#app.tabs.sessionClient.localShells?.() ?? Promise.resolve([])).catch(() => []);
   }
 
-/** Checks only after this explicit Host tools action. Cached reads never run probes. */
+  /** Checks only after this explicit Host tools action. Cached reads never run probes. */
   async checkEnvironment(host: string | null, label: string): Promise<void> {
     if (!this.#app.preflight) return;
     try {
@@ -263,12 +269,12 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     }
   }
 
-/** Opens Settings on the Terminal group, scoped to a saved host; App for This computer. */
+  /** Opens Settings on the Terminal group, scoped to a saved host; App for This computer. */
   openHostSettings(hostId: string | null): void {
     this.#app.settings.open({ group: "terminal", ...(hostId === null ? {} : { host: hostId }) });
   }
 
-/**
+  /**
    * Add host from where the tree is not shown: the tree shows, in the
    * sheet of a narrow window, and its dialog opens in `mode`.
    */
@@ -282,7 +288,7 @@ openTerminalTools(tab: "History" | "Session logs", host = this.focusedHost()?.id
     });
   }
 
-openTransferQueue(): void {
+  openTransferQueue(): void {
     this.#app.settings.controller.close();
     this.#app.setState({
       ...this.#state,
@@ -290,13 +296,14 @@ openTransferQueue(): void {
     });
   }
 
-openHostTools(
+  openHostTools(
     id: string | null,
     edit = false,
     section?: "SFTP" | "Tunnels" | "Terminal tools",
     tunnelProject?: string,
   ): void {
-    if (id !== null && !this.#app.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) return;
+    if (id !== null && !this.#app.hosts.getSnapshot().view.hosts.some((host) => host.id === id))
+      return;
     this.#app.settings.controller.close();
     this.#app.setState({
       ...this.#state,
@@ -309,7 +316,7 @@ openHostTools(
     });
   }
 
-/**
+  /**
    * Opens Host tools at the form of group `id`, or of a new group when `id`
    * is null, with `host` as the target. A group with no host is reached here.
    */
@@ -321,7 +328,7 @@ openHostTools(
     this.#app.setState({ ...this.#state, hostTools: { host, edit: false, group: id } });
   }
 
-openVault(vaultTab: "Identities" | "Known hosts" = "Identities"): void {
+  openVault(vaultTab: "Identities" | "Known hosts" = "Identities"): void {
     this.#app.settings.controller.close();
     this.#app.setState({
       ...this.#state,
@@ -334,7 +341,7 @@ openVault(vaultTab: "Identities" | "Known hosts" = "Identities"): void {
     });
   }
 
-closeHostTools(): void {
+  closeHostTools(): void {
     this.#afterUnlock = undefined;
     const openedVault = this.#state.hostTools?.section === "Keys & vaults";
     this.#app.setState({ ...this.#state, hostTools: undefined });
@@ -344,7 +351,7 @@ closeHostTools(): void {
       });
   }
 
-/**
+  /**
    * Opens the guard helper dialog on saved host `id`: the launcher's action
    * for an agent that is unavailable for want of the helper (ADR 0045).
    */
@@ -353,11 +360,11 @@ closeHostTools(): void {
     this.#app.setState({ ...this.#state, guardHelper: id });
   }
 
-closeGuardHelper(): void {
+  closeGuardHelper(): void {
     this.#app.setState({ ...this.#state, guardHelper: undefined });
   }
 
-/**
+  /**
    * Opens the question that comes before a saved host is deleted: what is
    * open on it, and whether to detach or end that. A host already gone, or
    * with a delete pending, asks nothing.
@@ -368,13 +375,13 @@ closeGuardHelper(): void {
     this.#app.setState({ ...this.#state, deletingHost: id });
   }
 
-/** Closes the delete question and deletes nothing. */
+  /** Closes the delete question and deletes nothing. */
   cancelDeleteHost(): void {
     if (this.#state.deletingHost === undefined) return;
     this.#app.setState({ ...this.#state, deletingHost: undefined });
   }
 
-/** Panes that belong to the host, including those in a shared tab under Home. */
+  /** Panes that belong to the host, including those in a shared tab under Home. */
   #hostPanes(id: string): { tab: Tab; panes: PaneId[]; closes: boolean }[] {
     return this.#app.workspace.getSnapshot().tabs.flatMap((tab) => {
       const all = paneIds(tab.root);
@@ -386,7 +393,7 @@ closeGuardHelper(): void {
     });
   }
 
-/**
+  /**
    * What deleting host `id` touches now: its tabs, the live sessions in
    * them, the tunnels that listen and the transfers that are not finished.
    * `transfers` is what the last read of them said. O(T + P) for T tabs and
@@ -419,7 +426,7 @@ closeGuardHelper(): void {
     });
   }
 
-/**
+  /**
    * Deletes saved host `id` after the question was answered: `end` ends
    * the host's tmux and Herdr sessions first, `detach` leaves them running.
    * Its other sessions end with their tabs, which close, and the host's
@@ -433,7 +440,8 @@ closeGuardHelper(): void {
       throw new Error("this host was already deleted");
     }
     const selected = this.#selectionIsOn(id);
-    const label = this.#app.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.label ?? id;
+    const label =
+      this.#app.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.label ?? id;
     if (how === "end")
       await this.#endHostSessions(this.#hostPanes(id).flatMap(({ panes }) => panes));
     let failure: unknown;
@@ -452,12 +460,13 @@ closeGuardHelper(): void {
       else for (const pane of panes) this.#app.workspace.closePane(pane);
     }
     this.#app.workspace.rehomeTerminals(id);
-    if (this.#state.deletingHost === id) this.#app.setState({ ...this.#state, deletingHost: undefined });
+    if (this.#state.deletingHost === id)
+      this.#app.setState({ ...this.#state, deletingHost: undefined });
     if (selected) this.#fallBackToHome();
     if (failure !== undefined) this.#app.toast(`${label}: ${messageOf(failure)}`);
   }
 
-/**
+  /**
    * Ends each distinct live runtime session of the selected panes, one after the other
    * so no two sign-in questions overlap. Throws at the first one it could
    * not end.
@@ -486,7 +495,7 @@ closeGuardHelper(): void {
     }
   }
 
-/** Whether what the person looks at belongs to saved host `id`. */
+  /** Whether what the person looks at belongs to saved host `id`. */
   #selectionIsOn(id: string): boolean {
     const active = this.#app.workspace.activeTab;
     if (active && this.#app.tabs.tabPlace(active).host === id) return true;
@@ -498,7 +507,7 @@ closeGuardHelper(): void {
     );
   }
 
-/** Shows Home once the host that was shown is gone. */
+  /** Shows Home once the host that was shown is gone. */
   #fallBackToHome(): void {
     const home = this.#app.projects
       .getSnapshot()
@@ -507,15 +516,16 @@ closeGuardHelper(): void {
     if (home) this.#app.tabs.selectProject(home);
   }
 
-/** The editor that `addHost` opened closed. */
+  /** The editor that `addHost` opened closed. */
   addHostDone(): void {
     if (!this.#state.addingHost) return;
     this.#app.setState({ ...this.#state, addingHost: false });
   }
 
-watchReview(): void {
-this.#app.settings.controller.subscribe(() => {
-      if (this.#app.settings.controller.request?.group !== "security") this.#afterReview = undefined;
+  watchReview(): void {
+    this.#app.settings.controller.subscribe(() => {
+      if (this.#app.settings.controller.request?.group !== "security")
+        this.#afterReview = undefined;
     });
-}
+  }
 }

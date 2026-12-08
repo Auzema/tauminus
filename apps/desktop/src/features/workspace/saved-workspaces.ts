@@ -2,12 +2,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { connectionOf } from "@/features/hosts/host-status.ts";
-import { TerminalController } from "@/features/terminal/controller.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
-import { HOME_PROJECT, HOME_TERMINAL, MAX_PANES, MAX_PANES_PER_TAB, type Placement } from "@/features/workspace/workspace.ts";
+import {
+  HOME_PROJECT,
+  HOME_TERMINAL,
+  MAX_PANES,
+  MAX_PANES_PER_TAB,
+  type Placement,
+} from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
-import type { LoadedWorkspaceView, PaneLaunchSpec, PaneTreeSpec, ProjectView, RecentsClient, SessionSpec, SessionKeyView, WorkspacesClient } from "@/ipc/index.ts";
+import type {
+  LoadedWorkspaceView,
+  PaneLaunchSpec,
+  PaneTreeSpec,
+  ProjectView,
+  RecentsClient,
+  SessionSpec,
+  SessionKeyView,
+  WorkspacesClient,
+} from "@/ipc/index.ts";
 import type { WorkspaceAction, WindowState, WorkbenchOptions } from "@/app/window-state.ts";
 import { serialDevice, specFor, plainSshSpec } from "@/features/workspace/session-place.ts";
 import type { Workbench } from "@/app/workbench.ts";
@@ -69,31 +84,33 @@ export function asksUser(terminal: TerminalController | undefined): boolean {
 
 /** Restores and saves this window’s workspaces and recent projects. */
 export class SavedWorkspaces {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench, options: WorkbenchOptions) {
-this.#app = app;
-this.#recents = options.recents;
-}
+  constructor(app: Workbench, options: WorkbenchOptions) {
+    this.#app = app;
+    this.#recents = options.recents;
+  }
 
-/** Stops saving the open tabs, once restoring started it. */
+  /** Stops saving the open tabs, once restoring started it. */
   #workspaceClient: WorkspacesClient | undefined;
 
-#drainWorkspace: (() => Promise<void>) | undefined;
+  #drainWorkspace: (() => Promise<void>) | undefined;
 
-#stopSaving: (() => void) | undefined;
+  #stopSaving: (() => void) | undefined;
 
-/** Tells the saver that what is kept of a pane changed by itself. */
+  /** Tells the saver that what is kept of a pane changed by itself. */
   paneSpecChanged: (() => void) | undefined;
 
-/** The saved workspace held for Restore session, and the tab launch opened instead. */
+  /** The saved workspace held for Restore session, and the tab launch opened instead. */
   #heldWorkspace: HeldWorkspace | undefined;
 
-readonly #recents: RecentsClient | undefined;
+  readonly #recents: RecentsClient | undefined;
 
-/**
+  /**
    * Shows Start in place of the sidebar and the work area, and reads the
    * recent projects again. The tabs stay open behind it.
    */
@@ -104,14 +121,14 @@ readonly #recents: RecentsClient | undefined;
     void this.#readRecents();
   }
 
-/** Puts Start away and, with `focus`, hands the keyboard to the active pane. */
+  /** Puts Start away and, with `focus`, hands the keyboard to the active pane. */
   closeStart(focus = true): void {
     if (!this.#app.start.getSnapshot().open) return;
     this.#app.start.setOpen(false);
     if (focus) this.#app.focusActivePane();
   }
 
-async #readRecents(): Promise<void> {
+  async #readRecents(): Promise<void> {
     const client = this.#recents;
     if (!client) {
       this.#app.start.setRecents({ kind: "ready", ids: [] });
@@ -127,13 +144,13 @@ async #readRecents(): Promise<void> {
     }
   }
 
-/** Saved tabs are opening; each one turns active, which is not a use. */
+  /** Saved tabs are opening; each one turns active, which is not a use. */
   openingSaved = false;
 
-/** The project noted last, so showing it again writes nothing. */
+  /** The project noted last, so showing it again writes nothing. */
   #notedRecent: string | undefined;
 
-/** Puts a project first among the recent ones. Home is not noted. */
+  /** Puts a project first among the recent ones. Home is not noted. */
   noteRecent(project: string): void {
     if (!this.#recents || project === HOME_PROJECT || project === this.#notedRecent) return;
     this.#notedRecent = project;
@@ -148,18 +165,18 @@ async #readRecents(): Promise<void> {
     this.#recentWrites.add(write);
   }
 
-/** Notes on their way to state.db; a read of the recents waits for them. */
+  /** Notes on their way to state.db; a read of the recents waits for them. */
   readonly #recentWrites = new Set<Promise<void>>();
 
-/** Only tabs in the saved workspace can supply session identities for recovery. */
+  /** Only tabs in the saved workspace can supply session identities for recovery. */
   readonly #restoredProjects = new Map<
     string,
     { host: string | null; tmux: Map<string, { key: SessionKeyView; witness: number }> }
   >();
 
-readonly #dismissedSpaces = new Set<string>();
+  readonly #dismissedSpaces = new Set<string>();
 
-canCheckRestoredSpace(project: ProjectView): boolean {
+  canCheckRestoredSpace(project: ProjectView): boolean {
     if (
       !this.#app.inventory ||
       !project.host ||
@@ -174,12 +191,12 @@ canCheckRestoredSpace(project: ProjectView): boolean {
     return !this.#app.hostLinks || connection === "connected" || connection === "connecting";
   }
 
-checkRestoredSpace(project: ProjectView): void {
+  checkRestoredSpace(project: ProjectView): void {
     if (project.host && this.canCheckRestoredSpace(project))
       void this.#app.inventory?.checkRestoredSpaces(project.host);
   }
 
-missingSpaceSessions(
+  missingSpaceSessions(
     project: ProjectView,
   ): readonly { key: SessionKeyView; witness: number }[] | undefined {
     if (!this.canCheckRestoredSpace(project) || !project.host || project.origin.kind !== "herdr")
@@ -202,32 +219,33 @@ missingSpaceSessions(
     });
   }
 
-dismissMissingSpace(project: ProjectView): void {
+  dismissMissingSpace(project: ProjectView): void {
     this.#dismissedSpaces.add(project.id);
     this.#app.setState({ ...this.#state });
   }
 
-get canForgetRecent(): boolean {
+  get canForgetRecent(): boolean {
     return this.#recents !== undefined;
   }
 
-freshTerminalForMissingSpace(project: ProjectView): void {
+  freshTerminalForMissingSpace(project: ProjectView): void {
     if (this.missingSpaceSessions(project) && this.#app.tabs.newTerminalIn(project).ok)
       this.dismissMissingSpace(project);
   }
 
-reopenMissingSpaceTmux(project: ProjectView): void {
+  reopenMissingSpaceTmux(project: ProjectView): void {
     const sessions = this.missingSpaceSessions(project);
     if (!project.host || !sessions?.length) return;
     const placement: Placement = { host: project.host, project: project.id, kind: "terminal" };
     let allOpened = true;
     for (const { key, witness } of sessions) {
-      if (!this.#app.tabs.attachRuntimeSession(project.host, key, witness, placement).ok) allOpened = false;
+      if (!this.#app.tabs.attachRuntimeSession(project.host, key, witness, placement).ok)
+        allOpened = false;
     }
     if (allOpened) this.dismissMissingSpace(project);
   }
 
-async forgetMissingSpace(project: ProjectView): Promise<void> {
+  async forgetMissingSpace(project: ProjectView): Promise<void> {
     if (!this.#recents || !this.missingSpaceSessions(project)) return;
     try {
       await Promise.allSettled(this.#recentWrites);
@@ -241,7 +259,7 @@ async forgetMissingSpace(project: ProjectView): Promise<void> {
     }
   }
 
-/**
+  /**
    * Reads the workspace the backend kept, then opens it, or with `restore`
    * false (the person chose a new terminal at launch) opens one terminal in
    * Home and holds it for Restore session. A held workspace stays in the
@@ -299,7 +317,7 @@ async forgetMissingSpace(project: ProjectView): Promise<void> {
     if (usable && result.saving) this.#startSaving(client);
   }
 
-/**
+  /**
    * Says on Start what the restore left. Everything opened: the workspace is
    * open. Some tabs did not come back: the rest is open and Start lists
    * what stayed saved. Nothing usable opened, or the workspace could not be
@@ -347,11 +365,11 @@ async forgetMissingSpace(project: ProjectView): Promise<void> {
     return true;
   }
 
-#missingNote(result: OpenedSaved): string {
+  #missingNote(result: OpenedSaved): string {
     return result.notes.join("; ") || "nothing was kept";
   }
 
-/**
+  /**
    * Decides whether the first-launch hint shows in this window, and marks
    * it shown on the device the first time it does, so it shows once: a
    * later launch that again finds nothing saved does not bring it back.
@@ -360,7 +378,9 @@ async forgetMissingSpace(project: ProjectView): Promise<void> {
    */
   #markHint(): void {
     const show =
-      this.#app.start.getSnapshot().firstLaunch && this.#app.settings.read && !this.#app.settings.hintShown;
+      this.#app.start.getSnapshot().firstLaunch &&
+      this.#app.settings.read &&
+      !this.#app.settings.hintShown;
     this.#app.start.setHintHidden(!show);
     if (show) {
       this.#keepHintShown().catch((error: unknown) =>
@@ -369,13 +389,13 @@ async forgetMissingSpace(project: ProjectView): Promise<void> {
     }
   }
 
-async #keepHintShown(): Promise<void> {
+  async #keepHintShown(): Promise<void> {
     const client = this.#app.settings.client;
     if (!client) return;
     this.#app.settings.take(await client.set("start.hintShown", true));
   }
 
-/**
+  /**
    * Closes the first-launch hint. It hides at once; the mark that keeps it
    * closed on later launches is saved again in case the launch's save
    * failed, and a failure is reported.
@@ -390,7 +410,7 @@ async #keepHintShown(): Promise<void> {
     }
   }
 
-/**
+  /**
    * Restore session: opens the workspace held at launch next to the tabs
    * open now, shows its active tab, and from then on saves the open tabs as
    * a restore at launch does. Does nothing when no workspace is held.
@@ -442,10 +462,10 @@ async #keepHintShown(): Promise<void> {
     }
   }
 
-/** Start stays open while Restore session opens tabs and decides its outcome. */
+  /** Start stays open while Restore session opens tabs and decides its outcome. */
   #keepStart = false;
 
-repairFolder(pane: PaneId, folder: string): string | undefined {
+  repairFolder(pane: PaneId, folder: string): string | undefined {
     const terminal = this.#app.workspace.terminal(pane);
     return terminal?.retryInFolder(folder, () => {
       this.#app.workspace.confirmPaneFolder(
@@ -456,7 +476,7 @@ repairFolder(pane: PaneId, folder: string): string | undefined {
     });
   }
 
-finishRestorePath(confirmed = false): void {
+  finishRestorePath(confirmed = false): void {
     const repair = this.#state.restorePath;
     this.#app.setState({ ...this.#state, restorePath: undefined });
     if (!repair || !confirmed) return;
@@ -469,7 +489,7 @@ finishRestorePath(confirmed = false): void {
     } else terminal?.retryInProjectFolder();
   }
 
-/**
+  /**
    * Why the held workspace cannot open now, or undefined when it can. The
    * panes it needs are those of every tab that can fit a tab at all, and
    * the window gives up the launch terminal when Restore session would
@@ -495,7 +515,7 @@ finishRestorePath(confirmed = false): void {
     } free. Close some panes, then choose Restore session again`;
   }
 
-/**
+  /**
    * Closes the terminal launch opened when it is still as launch left it:
    * one pane in which nothing was typed. Restore session then brings back
    * the kept tabs in its place, so each launch and restore does not add
@@ -510,7 +530,7 @@ finishRestorePath(confirmed = false): void {
     this.#app.workspace.closeTab(tab.id);
   }
 
-/**
+  /**
    * Opens the tabs the backend kept and reports what came back. It saves
    * nothing and starts no saver: the caller settles the outcome first, then
    * calls `#startSaving` only when something usable is open. A pane of a saved host opens as the host is saved now; one
@@ -800,7 +820,7 @@ finishRestorePath(confirmed = false): void {
     return result(true);
   }
 
-/**
+  /**
    * Saves the open tabs on every change, from now on. Called once a restore
    * is settled and only when something usable is open: a snapshot held for
    * retry (nothing usable opened, or unreadable) is never written over, and
@@ -838,15 +858,15 @@ finishRestorePath(confirmed = false): void {
       });
   }
 
-get namedWorkspaces(): WorkspacesClient | undefined {
+  get namedWorkspaces(): WorkspacesClient | undefined {
     return this.#workspaceClient;
   }
 
-setWorkspaceAction(action: WorkspaceAction | undefined): void {
+  setWorkspaceAction(action: WorkspaceAction | undefined): void {
     this.#app.setState({ ...this.#state, workspaceAction: action });
   }
 
-async saveNamedWorkspace(name: string): Promise<void> {
+  async saveNamedWorkspace(name: string): Promise<void> {
     if (!this.#workspaceClient) throw new Error("Workspace storage is unavailable.");
     await this.#workspaceClient.saveNamed(
       name,
@@ -858,9 +878,9 @@ async saveNamedWorkspace(name: string): Promise<void> {
     );
   }
 
-#switchingNamed = false;
+  #switchingNamed = false;
 
-async openNamedWorkspace(id: string): Promise<void> {
+  async openNamedWorkspace(id: string): Promise<void> {
     if (this.#switchingNamed) throw new Error("Another workspace is opening.");
     this.#switchingNamed = true;
     try {
@@ -872,7 +892,9 @@ async openNamedWorkspace(id: string): Promise<void> {
       if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
       this.#planNamedSwitch(loaded);
       const opening: Promise<void>[] = [];
-      this.#app.workspace.forEachTerminal((terminal) => opening.push(terminal.waitForRuntimeOpen()));
+      this.#app.workspace.forEachTerminal((terminal) =>
+        opening.push(terminal.waitForRuntimeOpen()),
+      );
       try {
         await Promise.all(opening);
       } catch (error) {
@@ -929,7 +951,7 @@ async openNamedWorkspace(id: string): Promise<void> {
     }
   }
 
-#planNamedSwitch(loaded: LoadedWorkspaceView): ReadonlyMap<string, PaneId> {
+  #planNamedSwitch(loaded: LoadedWorkspaceView): ReadonlyMap<string, PaneId> {
     const ports = new Map<
       string,
       { id: PaneId; port: Extract<SessionSpec, { kind: "serial" }>["port"] }
@@ -990,16 +1012,16 @@ async openNamedWorkspace(id: string): Promise<void> {
     return reuse;
   }
 
-dispose(): void {
-this.#workspaceClient = undefined;
-this.#stopSaving?.();
-}
-watchStart(): void {
-// Start gives way to the work it led to: another active tab, or a
+  dispose(): void {
+    this.#workspaceClient = undefined;
+    this.#stopSaving?.();
+  }
+  watchStart(): void {
+    // Start gives way to the work it led to: another active tab, or a
     // picked project or host. The project shown is noted as recent.
     // O(1) per change, and O(P) to place a newly active tab.
     let startTab = this.#app.workspace.getSnapshot().activeTabId;
-this.#app.workspace.subscribe(() => {
+    this.#app.workspace.subscribe(() => {
       const active = this.#app.workspace.activeTab;
       if (active?.id === startTab) return;
       startTab = active?.id;
@@ -1007,8 +1029,8 @@ this.#app.workspace.subscribe(() => {
       const project = active ? this.#app.tabs.tabPlace(active).project : null;
       if (project !== null && !this.openingSaved) this.noteRecent(project);
     });
-let startPicked = [this.#state.pickedProject, this.#state.pickedHost?.id];
-this.#app.subscribe(() => {
+    let startPicked = [this.#state.pickedProject, this.#state.pickedHost?.id];
+    this.#app.subscribe(() => {
       const picked = [this.#state.pickedProject, this.#state.pickedHost?.id];
       if (picked[0] === startPicked[0] && picked[1] === startPicked[1]) return;
       startPicked = picked;
@@ -1016,5 +1038,5 @@ this.#app.subscribe(() => {
         this.closeStart();
       }
     });
-}
+  }
 }

@@ -249,7 +249,12 @@ export function IdentityDetails({
               Reload assignments
             </button>
           )}
-          <button type="button" className="tm-btn" disabled={busy} onClick={() => setConfirm(false)}>
+          <button
+            type="button"
+            className="tm-btn"
+            disabled={busy}
+            onClick={() => setConfirm(false)}
+          >
             Cancel
           </button>
           <button

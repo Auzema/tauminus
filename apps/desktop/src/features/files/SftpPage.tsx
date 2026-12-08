@@ -101,7 +101,9 @@ export function SftpPage({
   initialQueueOpen = false,
 }: {
   client: FilesClient;
-  shell: { hostActions: Pick<Workbench["hostActions"], "unlockVaultThen"> } & Partial<Pick<Workbench, "settings">>;
+  shell: { hostActions: Pick<Workbench["hostActions"], "unlockVaultThen"> } & Partial<
+    Pick<Workbench, "settings">
+  >;
   target: string;
   hosts: readonly Pick<HostView, "id" | "label" | "protocol">[];
   links: ReadonlyMap<string, LinkView>;

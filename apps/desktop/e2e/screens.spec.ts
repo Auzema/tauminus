@@ -102,7 +102,7 @@ export const SCREENS: readonly Screen[] = [
     scenario: "first-launch",
     open: async (page) => {
       await palette(page).runPersistently("snippets");
-      await expect(dialogs(page).snippets).toBeVisible();
+      await expect(page.getByRole("tabpanel", { name: "Snippets" })).toBeVisible();
     },
   },
   {
@@ -110,7 +110,7 @@ export const SCREENS: readonly Screen[] = [
     scenario: "first-launch",
     open: async (page) => {
       await palette(page).runPersistently("recordings: play back");
-      await expect(dialogs(page).recordings).toBeVisible();
+      await expect(page.getByRole("tabpanel", { name: "Session logs" })).toBeVisible();
     },
   },
   {
@@ -118,7 +118,10 @@ export const SCREENS: readonly Screen[] = [
     scenario: "first-launch",
     open: async (page) => {
       await palette(page).runPersistently("Highlight sets and triggers");
-      await dialogs(page).highlightSets.getByRole("button", { name: "New set" }).click();
+      await page
+        .getByRole("region", { name: "Highlights and triggers" })
+        .getByRole("button", { name: "New set" })
+        .click();
     },
   },
 ];

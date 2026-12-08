@@ -501,7 +501,9 @@ describe("Workbench broadcast", () => {
     await show(app);
     const targets = app.terminalTools.snippetTargets();
     await vi.waitFor(() =>
-      expect(app.terminalTools.snippetTargets().every((target) => target.session !== undefined)).toBe(true),
+      expect(
+        app.terminalTools.snippetTargets().every((target) => target.session !== undefined),
+      ).toBe(true),
     );
     const selected = app.terminalTools.snippetTargets()[0]!;
     await app.terminalTools.sendSnippet(
@@ -512,7 +514,9 @@ describe("Workbench broadcast", () => {
       () => {},
       () => true,
     );
-    expect(app.terminalTools.snippetTargets().map((t) => t.pane)).toEqual(targets.map((t) => t.pane));
+    expect(app.terminalTools.snippetTargets().map((t) => t.pane)).toEqual(
+      targets.map((t) => t.pane),
+    );
     expect(app.terminalInput.broadcast.getSnapshot().size).toBe(0);
   });
 });

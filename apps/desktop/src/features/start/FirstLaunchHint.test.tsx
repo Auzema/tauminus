@@ -42,7 +42,9 @@ async function launch(
   });
   shells.push(made);
   await made.settings.load();
-  await made.savedWorkspaces.restoreWorkspace(fakeWorkspace(options.storage ? { storage: options.storage } : {}));
+  await made.savedWorkspaces.restoreWorkspace(
+    fakeWorkspace(options.storage ? { storage: options.storage } : {}),
+  );
   return made;
 }
 

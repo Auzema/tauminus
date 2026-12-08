@@ -87,7 +87,9 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
                     variant={
                       closing.impact.ends || closing.impact.closesPort ? "danger" : "primary"
                     }
-                    onClick={() => void shell.tabs.answerCloseTab(closing.impact.ends ? "end" : "close")}
+                    onClick={() =>
+                      void shell.tabs.answerCloseTab(closing.impact.ends ? "end" : "close")
+                    }
                   >
                     {closing.impact.ends
                       ? "End process"

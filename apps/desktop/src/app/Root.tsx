@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { HeldCallNotice } from "@/features/agents/HeldCallNotice.tsx";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
 import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
@@ -61,6 +70,10 @@ import { paneProjectPath, sessionHost } from "@/features/workspace/session-place
 import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
 import { ConnectionCounts } from "@/features/hosts/ConnectionCounts.tsx";
 
+const SerialPortDialog = lazy(async () => ({
+  default: (await import("@/features/serial/SerialPortDialog.tsx")).SerialPortDialog,
+}));
+
 /**
  * The window's content: the frame, its sidebar, the tab bar and panes in the
  * work area, the palette and the feature dialogs. The shell and every terminal
@@ -77,7 +90,10 @@ export function Root({
   editor?: EditorStore;
 }) {
   const { workspace } = shell;
-  const serialOpen = useSyncExternalStore(shell.serialPicker.subscribe, shell.serialPicker.getSnapshot);
+  const serialOpen = useSyncExternalStore(
+    shell.serialPicker.subscribe,
+    shell.serialPicker.getSnapshot,
+  );
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
   const focusedController = active ? workspace.terminal(active.focused) : undefined;
@@ -130,7 +146,9 @@ export function Root({
   // The project the Inspector shows, and whose open file covers the work area.
   const project =
     picked ??
-    projects.projects.find((p) => p.id === (active ? shell.tabs.tabPlace(active).project : undefined));
+    projects.projects.find(
+      (p) => p.id === (active ? shell.tabs.tabPlace(active).project : undefined),
+    );
   const editing = useSyncExternalStore(
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
@@ -165,7 +183,12 @@ export function Root({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // A dialog, sheet, menu or listbox from the design primitives owns the keyboard.
-      if (!event.defaultPrevented && !shell.getState().paletteOpen && !shell.serialPicker.getSnapshot() && !layerOpen()) {
+      if (
+        !event.defaultPrevented &&
+        !shell.getState().paletteOpen &&
+        !shell.serialPicker.getSnapshot() &&
+        !layerOpen()
+      ) {
         shell.handleKey(event);
       }
     };
@@ -584,7 +607,11 @@ export function Root({
       <Palette shell={shell} />
       {serialOpen && shell.serial && (
         <Suspense fallback={null}>
-          <SerialPortDialog client={shell.serial} onOpen={(port) => shell.tabs.openSerial(port)} onClose={() => shell.serialPicker.setOpen(false)} />
+          <SerialPortDialog
+            client={shell.serial}
+            onOpen={(port) => shell.tabs.openSerial(port)}
+            onClose={() => shell.serialPicker.setOpen(false)}
+          />
         </Suspense>
       )}
       <TooltipLayer />
@@ -678,7 +705,9 @@ function HostSidebar({ shell }: { shell: Workbench }) {
             label="Host tools"
             className="shrink-0"
             icon={<Layers />}
-            onClick={() => shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null)}
+            onClick={() =>
+              shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null)
+            }
           />
           <Button
             size="sm"
@@ -808,7 +837,11 @@ function EmptyState({
             >
               <Icon name={row.icon} className="size-4 text-muted group-hover:text-accent" />
               <span className="flex-1">{row.label}</span>
-              {row.hint && <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">{row.hint}</kbd>}
+              {row.hint && (
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  {row.hint}
+                </kbd>
+              )}
             </button>
           ))}
         </div>
@@ -839,7 +872,9 @@ function MissingSpaceBanner({ shell, project }: { shell: Workbench; project: Pro
     },
     [shell],
   );
-  const eligible = useSyncExternalStore(subscribe, () => shell.savedWorkspaces.canCheckRestoredSpace(project));
+  const eligible = useSyncExternalStore(subscribe, () =>
+    shell.savedWorkspaces.canCheckRestoredSpace(project),
+  );
   const link = useSyncExternalStore(subscribe, () =>
     project.host ? shell.getState().hostLinks.get(project.host) : undefined,
   );
@@ -850,7 +885,10 @@ function MissingSpaceBanner({ shell, project }: { shell: Workbench; project: Pro
     if (eligible && !inventory?.scanning) shell.savedWorkspaces.checkRestoredSpace(project);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new connection or inventory invalidates the previous desktop observation.
   }, [shell, project, eligible, link, inventory?.view, inventory?.scanning]);
-  const count = useSyncExternalStore(subscribe, () => shell.savedWorkspaces.missingSpaceSessions(project)?.length);
+  const count = useSyncExternalStore(
+    subscribe,
+    () => shell.savedWorkspaces.missingSpaceSessions(project)?.length,
+  );
   if (count === undefined || project.origin.kind !== "herdr") return null;
   return (
     <section
@@ -880,7 +918,11 @@ function MissingSpaceBanner({ shell, project }: { shell: Workbench; project: Pro
       >
         Remove from recent
       </Button>
-      <Button size="sm" variant="ghost" onClick={() => shell.savedWorkspaces.dismissMissingSpace(project)}>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => shell.savedWorkspaces.dismissMissingSpace(project)}
+      >
         Dismiss
       </Button>
     </section>

@@ -858,7 +858,11 @@ export function HostToolsDialog({
                         onCopy={(text) => shell.terminalTools.copyText(text)}
                         onInsert={(text) => {
                           onClose();
-                          shell.terminalTools.putHistoryOnInput(inputTarget.pane, inputTarget.session, text);
+                          shell.terminalTools.putHistoryOnInput(
+                            inputTarget.pane,
+                            inputTarget.session,
+                            text,
+                          );
                         }}
                       />
                     ) : (

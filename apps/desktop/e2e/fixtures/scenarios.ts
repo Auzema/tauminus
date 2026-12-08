@@ -113,7 +113,7 @@ export const SCENARIOS: Record<ScenarioName, Scenario> = {
     setup: async (page) => {
       for (let count = 2; count <= 4; count += 1) {
         // oxlint-disable-next-line no-await-in-loop -- each split waits for the last
-        await palette(page).run("Split pane right", { focused: true });
+        await palette(page).run("Split pane down", { focused: true });
         // oxlint-disable-next-line no-await-in-loop -- each split waits for the last
         await expect(frame(page).panes).toHaveCount(count);
       }

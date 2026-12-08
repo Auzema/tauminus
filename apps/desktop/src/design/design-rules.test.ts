@@ -247,14 +247,20 @@ test("every reference role has a Tailwind color", () => {
 });
 
 test("the desktop uses feature controllers and current component classes", () => {
-  for (const retired of ["shell.ts", "LegacyDialogs.tsx", "legacy-bridge.ts"]) expect(existsSync(join(src, "app", retired)), retired).toBe(false);
+  const retired = ["shell.ts", "LegacyDialogs.tsx", "legacy-bridge.ts"];
+  expect(retired.filter((file) => existsSync(join(src, "app", file)))).toEqual([]);
+  const oldImport =
+    /(?:from\s*|import\s*(?:\(\s*)?)["\x27][^"\x27]*(?:LegacyDialogs|legacy-bridge|app\/shell)(?:\.[tj]sx?)?["\x27]/u;
+  const oldClass = /(?:^|\s)(?:btn|modal|panel|chip)(?:\s|$)/u;
   const modules = files(src, /\.tsx?$/u).filter((file) => !/\.test\.tsx?$/u.test(file));
-  for (const file of modules) {
+  const offenders = modules.filter((file) => {
     const text = readFileSync(file, "utf8");
-    expect(text, file).not.toMatch(/(?:from\s*|import\s*\()\s*["\x27][^"\x27]*(?:LegacyDialogs|legacy-bridge|app\/shell)\.[tj]sx?["\x27]/u);
-    if (file.endsWith(".tsx")) {
-      const classes = text.matchAll(/(?:className=|const\s+(?:button|BUTTON|FIELD)\s*=\s*)["\x60]([^"\x60]*)["\x60]/gu);
-      for (const [, value] of classes) expect(value, file).not.toMatch(/(?:^|\s)(?:btn|modal|panel|chip)(?:\s|$)/u);
-    }
-  }
+    if (oldImport.test(text)) return true;
+    if (!file.endsWith(".tsx")) return false;
+    const classes = text.matchAll(
+      /(?:className=\s*(?:\{\s*(?:cx\(\s*)?)?|const\s+(?:button|BUTTON|FIELD)\s*=\s*)["\x27\x60]([^"\x27\x60]*)["\x27\x60]/gu,
+    );
+    return Array.from(classes).some(([, value]) => oldClass.test(value ?? ""));
+  });
+  expect(offenders).toEqual([]);
 });

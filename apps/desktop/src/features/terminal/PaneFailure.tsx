@@ -94,7 +94,11 @@ export function PaneFailure({
           </button>
         )}
         {code === "needs_review" && onReview && (
-          <button type="button" onClick={() => onReview(onRetry)} className="tm-btn tm-btn-primary mr-2">
+          <button
+            type="button"
+            onClick={() => onReview(onRetry)}
+            className="tm-btn tm-btn-primary mr-2"
+          >
             Review the change
           </button>
         )}

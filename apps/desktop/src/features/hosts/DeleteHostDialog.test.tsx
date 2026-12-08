@@ -147,7 +147,8 @@ async function setup(options: { tunnel?: boolean } = {}) {
 }
 
 const question = () => page.getByRole("dialog", { name: "Delete work from Tauminus?" });
-const savedLabels = (app: Workbench) => app.hosts.getSnapshot().view.hosts.map((item) => item.label);
+const savedLabels = (app: Workbench) =>
+  app.hosts.getSnapshot().view.hosts.map((item) => item.label);
 
 describe("the question before a host is deleted", () => {
   it("asks nothing for a host that is not saved", async () => {
@@ -181,11 +182,13 @@ describe("the question before a host is deleted", () => {
       const shared = app.workspace.activeTab!;
       const survivor = shared.focused;
       await waitFor(() =>
-        expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toEqual([
-          "work",
-        ]),
+        expect(
+          app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
+        ).toEqual(["work"]),
       );
-      expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).tabs).toEqual([]);
+      expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).tabs).toEqual(
+        [],
+      );
       app.hostActions.askDeleteHost(host.id);
       const dialog = question();
       const list = dialog.getByRole("list", { name: "Open on work" });
@@ -259,10 +262,9 @@ describe("the question before a host is deleted", () => {
         );
       }
       await waitFor(() =>
-        expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toEqual([
-          "build",
-          "deploy",
-        ]),
+        expect(
+          app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
+        ).toEqual(["build", "deploy"]),
       );
       app.hostActions.askDeleteHost(host.id);
       const dialog = question();
@@ -368,7 +370,9 @@ describe("detach and end", () => {
     // The fake host's first session has two windows: two panes in one tab.
     const { app, host } = await withTmux("$0", 1_700_000_100);
     await waitFor(() =>
-      expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toHaveLength(1),
+      expect(
+        app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
+      ).toHaveLength(1),
     );
     const tab = app.workspace.getSnapshot().tabs.find((t) => app.tabs.tabPlace(t).host === host.id);
     await waitFor(() => expect(tab && paneIds(tab.root).length).toBe(2));

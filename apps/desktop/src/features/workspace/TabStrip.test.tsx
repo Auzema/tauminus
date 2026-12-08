@@ -1065,7 +1065,7 @@ describe("TabStrip", () => {
       stopBits: 1,
       flow: "none",
     });
-    expect(app.workspace.activeTab).toMatchObject({host: null, project: "home"});
+    expect(app.workspace.activeTab).toMatchObject({ host: null, project: "home" });
     const serial = app.workspace.activeTab!.id;
     await expect.element(page.getByRole("img", { name: "Serial port /dev/ttyUSB0" })).toBeVisible();
     expect(origin(serial)?.getAttribute("data-origin")).toBe("serial");

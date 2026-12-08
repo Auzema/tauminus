@@ -57,7 +57,12 @@ function TunnelCount({ store, open }: { store: ForwardsStore; open: () => void }
 export function WorkStatus({
   shell,
 }: {
-  shell: Pick<Workbench, "files" | "forwards"> & {hostActions: Pick<Workbench["hostActions"], "unlockVaultThen" | "openTransferQueue" | "openHostTools">};
+  shell: Pick<Workbench, "files" | "forwards"> & {
+    hostActions: Pick<
+      Workbench["hostActions"],
+      "unlockVaultThen" | "openTransferQueue" | "openHostTools"
+    >;
+  };
 }) {
   return (
     <>

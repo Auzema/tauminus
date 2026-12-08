@@ -161,7 +161,12 @@ export function StartScreen({ shell }: { shell: Workbench }) {
               : "Launch opens a local terminal."}{" "}
             Change it in Settings, Workspace.
           </span>
-          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => shell.savedWorkspaces.closeStart()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            onClick={() => shell.savedWorkspaces.closeStart()}
+          >
             Close
           </Button>
         </div>

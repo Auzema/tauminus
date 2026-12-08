@@ -99,7 +99,9 @@ describe("attaching a session by its key", () => {
   it("opens one tab, with a pane for each window of a two-window session", async () => {
     const { app, host } = await setup();
     const before = app.workspace.getSnapshot().tabs.length;
-    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
+      true,
+    );
     await waitFor(() => expect(app.workspace.paneCount).toBe(before + 2));
     expect(app.workspace.getSnapshot().tabs).toHaveLength(before + 1);
     await waitFor(() => expect(app.workspace.getSnapshot().tabs.at(-1)!.root.kind).toBe("split"));
@@ -1586,7 +1588,9 @@ describe("Detach from tmux, chosen by the person", () => {
     app.commands.run("tmux.detach");
     await waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
     // Attaching the key by name from the palette, not the tab's own button.
-    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
+      true,
+    );
     await waitFor(() => expect(attaches()).toHaveLength(before + 1));
     await waitFor(() => expect(app.tabs.focusedDetached()).toBe(false));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
@@ -1616,9 +1620,9 @@ describe("Detach from tmux, chosen by the person", () => {
       // attached by itself.
       // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
       await waitFor(() =>
-        expect(live ? app.runtimeTabs.focused()?.kind === "control" : app.tabs.focusedDetached()).toBe(
-          true,
-        ),
+        expect(
+          live ? app.runtimeTabs.focused()?.kind === "control" : app.tabs.focusedDetached(),
+        ).toBe(true),
       );
       // oxlint-disable-next-line no-await-in-loop -- a moment for anything extra
       await settle();
@@ -1918,7 +1922,9 @@ describe("closing a tab of a session", () => {
     );
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
     // The key is free: the same session attaches again.
-    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    expect(app.tabs.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(
+      true,
+    );
   });
 
   it("closes the session of a tmux client on a PTY with its terminal", async () => {

@@ -52,7 +52,11 @@ export function ForwardFields({
   const update = (index: number, patch: Partial<RuleRow>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   return (
-    <details ref={detailsRef} className="rounded border border-line bg-surface-2 px-3 py-2 mb-3" open={rows.length > 0}>
+    <details
+      ref={detailsRef}
+      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
+      open={rows.length > 0}
+    >
       <summary className="cursor-pointer select-none">
         Port forwarding{rows.length > 0 ? ` (${rows.length})` : ""}
       </summary>

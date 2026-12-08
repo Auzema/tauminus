@@ -71,7 +71,10 @@ describe("default shell", () => {
     );
 
     // The launcher lists the new default first, and the next terminal starts it.
-    expect((await app.hostActions.localShells())[0]).toMatchObject({ path: "/usr/bin/fish", default: true });
+    expect((await app.hostActions.localShells())[0]).toMatchObject({
+      path: "/usr/bin/fish",
+      default: true,
+    });
     expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     await vi.waitFor(() => expect(fakeInventory.launches).toHaveLength(2));
     expect(fakeInventory.launches[1]).toEqual({ host: null, shell: "/usr/bin/fish" });

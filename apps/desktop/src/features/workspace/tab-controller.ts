@@ -1,17 +1,57 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { AgentStartView, AnswerSpec, HostView, ProjectView, ProjectsClient, PromptKind, SessionClient, SessionSpec, SerialSpec, SessionKeyView } from "@/ipc/index.ts";
-import { TerminalController } from "@/features/terminal/controller.ts";
-import { type ClosingPane, type CloseImpact, closeImpact, isLive } from "@/features/workspace/close-tab.ts";
-import { type Direction, type PaneId, minSpan, paneIds, splitPane as splitLayout } from "@/features/workspace/layout.ts";
-import { HOME_PROJECT, HOME_TERMINAL, type Opened, type Placement, type Tab } from "@/features/workspace/workspace.ts";
+import type {
+  AgentStartView,
+  AnswerSpec,
+  HostView,
+  ProjectView,
+  ProjectsClient,
+  PromptKind,
+  SessionClient,
+  SessionSpec,
+  SerialSpec,
+  SessionKeyView,
+} from "@/ipc/index.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
+import {
+  type ClosingPane,
+  type CloseImpact,
+  closeImpact,
+  isLive,
+} from "@/features/workspace/close-tab.ts";
+import {
+  type Direction,
+  type PaneId,
+  minSpan,
+  paneIds,
+  splitPane as splitLayout,
+} from "@/features/workspace/layout.ts";
+import {
+  HOME_PROJECT,
+  HOME_TERMINAL,
+  type Opened,
+  type Placement,
+  type Tab,
+} from "@/features/workspace/workspace.ts";
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { plainAgentSpec } from "@/app/agent-conversation.ts";
-import type { CloseChoice, WindowState, LaunchPlace, NewTabTarget, WorkbenchOptions } from "@/app/window-state.ts";
-import { type TabPlace, placeKey, localSpec, specFor, sessionHost } from "@/features/workspace/session-place.ts";
+import type {
+  CloseChoice,
+  WindowState,
+  LaunchPlace,
+  NewTabTarget,
+  WorkbenchOptions,
+} from "@/app/window-state.ts";
+import {
+  type TabPlace,
+  placeKey,
+  localSpec,
+  specFor,
+  sessionHost,
+} from "@/features/workspace/session-place.ts";
 import { asksUser } from "@/features/workspace/saved-workspaces.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
@@ -23,24 +63,26 @@ const NO_ROOM: Record<Direction, string> = {
 
 /** Creates, places and closes the tabs of this window. */
 export class TabController {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench, options: WorkbenchOptions) {
-this.#app = app;
-this.#projects = options.projects;
-this.sessionClient = options.sessions;
-this.#defaultRuntime = options.defaultRuntime ?? (() => "plain");
-}
+  constructor(app: Workbench, options: WorkbenchOptions) {
+    this.#app = app;
+    this.#projects = options.projects;
+    this.sessionClient = options.sessions;
+    this.#defaultRuntime = options.defaultRuntime ?? (() => "plain");
+  }
 
-/** The tab each project showed last, keyed by host and project. */
+  /** The tab each project showed last, keyed by host and project. */
   readonly #lastTab = new Map<string, string>();
 
-/** Cancels an active SSH prompt raised by End process if the tab closes or disposes. */
+  /** Cancels an active SSH prompt raised by End process if the tab closes or disposes. */
   #cancelClosePrompt: (() => void) | undefined;
 
-/**
+  /**
    * What New terminal makes on a host. No setting stores a host's default
    * runtime yet (spec 22.2, a host-scope setting), so a window without a
    * resolver opens a plain terminal. `tmux` makes a detached session and
@@ -48,17 +90,17 @@ this.#defaultRuntime = options.defaultRuntime ?? (() => "plain");
    */
   readonly #defaultRuntime: (hostId: string) => "plain" | "tmux";
 
-readonly #projects: ProjectsClient | undefined;
+  readonly #projects: ProjectsClient | undefined;
 
-readonly sessionClient: SessionClient;
+  readonly sessionClient: SessionClient;
 
-/** The pane that fills the maximised tab: focus on another pane restores the tab. */
+  /** The pane that fills the maximised tab: focus on another pane restores the tab. */
   #maximizedPane: PaneId | undefined;
 
-/** The room the panes of the shown tab have, once a tab has been drawn. */
+  /** The room the panes of the shown tab have, once a tab has been drawn. */
   #workArea: { width: number; height: number } | undefined;
 
-/**
+  /**
    * A pane the backend refused because its key is open already: the tab that
    * holds the key is selected, and this pane, which opened nothing, closes.
    * Only the pane goes: its siblings in a restored split stay, with the
@@ -71,7 +113,9 @@ readonly sessionClient: SessionClient;
       return;
     }
     const tab = this.#app.runtimeTabs.openTab(spec.hostId, spec.key);
-    const own = this.#app.workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(paneId));
+    const own = this.#app.workspace
+      .getSnapshot()
+      .tabs.find((t) => paneIds(t.root).includes(paneId));
     if (!tab || tab.id === own?.id) {
       this.#app.hosts.notify(`${spec.label}: this session is already open`);
       return;
@@ -83,13 +127,13 @@ readonly sessionClient: SessionClient;
     });
   }
 
-/** A new session where a session that is gone was, an explicit choice. */
+  /** A new session where a session that is gone was, an explicit choice. */
   newSessionFrom(paneId: PaneId, spec: SessionSpec): void {
     if (spec.kind !== "runtime" && spec.kind !== "runtime-new") return;
     this.opened(this.#app.runtimeTabs.newSession(paneId, spec.hostId, spec.label));
   }
 
-/**
+  /**
    * Attaches the session `key` names on a saved host, in a tab. A key that is
    * open selects its tab and sends nothing to the backend. Never creates.
    * `placement` is where the tab belongs: the host's tabs by default. Says why
@@ -120,7 +164,7 @@ readonly sessionClient: SessionClient;
     return opened.selected ? opened : this.opened(opened);
   }
 
-/** Makes a detached session on a host and attaches it, an explicit choice. */
+  /** Makes a detached session on a host and attaches it, an explicit choice. */
   newRuntimeSession(
     hostId: string,
     options: { name?: string; project?: ProjectView } = {},
@@ -138,7 +182,7 @@ readonly sessionClient: SessionClient;
     );
   }
 
-#newSessionSpec(
+  #newSessionSpec(
     host: HostView,
     project: ProjectView | undefined,
   ): Extract<SessionSpec, { kind: "runtime-new" }> {
@@ -151,7 +195,7 @@ readonly sessionClient: SessionClient;
     };
   }
 
-/**
+  /**
    * What a new terminal on a saved host opens: a plain connection, or, where
    * the host's default runtime is tmux, a detached session that is made and
    * attached.
@@ -167,14 +211,14 @@ readonly sessionClient: SessionClient;
     return this.#newSessionSpec(host, project);
   }
 
-agentRuntime(host: string | null, configured?: string): "plain" | "tmux" {
+  agentRuntime(host: string | null, configured?: string): "plain" | "tmux" {
     if (host === null) return "plain";
     return configured === "plain" || configured === "tmux"
       ? configured
       : this.#defaultRuntime(host);
   }
 
-openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opened {
+  openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opened {
     return this.opened(
       this.#app.workspace.newTab(
         { host: request.hostId, project: request.projectId ?? HOME_PROJECT, kind: "agent" },
@@ -184,19 +228,19 @@ openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opene
     );
   }
 
-/** The control client of the focused pane, or `pty` when tmux draws it. */
+  /** The control client of the focused pane, or `pty` when tmux draws it. */
   focusedRuntime(): { kind: "control"; control: number } | { kind: "pty" } | undefined {
     return this.#app.runtimeTabs.focused();
   }
 
-/** Detach the focused control-mode tab on purpose; it stays, detached. */
+  /** Detach the focused control-mode tab on purpose; it stays, detached. */
   detachRuntime(): void {
     const focused = this.#app.workspace.activeTab?.focused;
     const done = focused === undefined ? undefined : this.#app.runtimeTabs.detach(focused);
     done?.catch((error: unknown) => this.#app.hosts.notify(`tmux: ${messageOf(error)}`));
   }
 
-/** Open full tmux view for the focused control-mode tab: tmux's own client in a PTY. */
+  /** Open full tmux view for the focused control-mode tab: tmux's own client in a PTY. */
   openFullTmuxView(): void {
     const tab = this.#app.workspace.activeTab;
     if (!tab) return;
@@ -205,25 +249,25 @@ openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opene
       .catch((error: unknown) => this.#app.hosts.notify(`tmux: ${messageOf(error)}`));
   }
 
-/** The focused tab is a detached session: it can attach again. */
+  /** The focused tab is a detached session: it can attach again. */
   focusedDetached(): boolean {
     const focused = this.#app.workspace.activeTab?.focused;
     return focused !== undefined && this.#app.runtimeTabs.detachedPane(focused) !== undefined;
   }
 
-/** Attach the focused detached tab again, by its key and witness. */
+  /** Attach the focused detached tab again, by its key and witness. */
   attachRuntimeAgain(): void {
     const focused = this.#app.workspace.activeTab?.focused;
     if (focused !== undefined) this.#app.runtimeTabs.attachAgain(focused);
   }
 
-/** Opens the chosen port in Home on This computer. */
-openSerial(port: SerialSpec): void {
-this.#app.serialPicker.setOpen(false);
-this.connect({kind: "serial", port});
-}
+  /** Opens the chosen port in Home on This computer. */
+  openSerial(port: SerialSpec): void {
+    this.#app.serialPicker.setOpen(false);
+    this.connect({ kind: "serial", port });
+  }
 
-/**
+  /**
    * Where the host tree lists a tab: under the host its sessions run on
    * (rule H1). A tab kept in Home whose panes all reach one saved host
    * lists under that host, with no project there. The tab model needs a
@@ -232,7 +276,9 @@ this.connect({kind: "serial", port});
    */
   tabPlace(tab: Tab): TabPlace {
     if (tab.host !== null) return { host: tab.host, project: tab.project };
-    const reached = paneIds(tab.root).map((id) => sessionHost(this.#app.workspace.terminal(id)?.spec));
+    const reached = paneIds(tab.root).map((id) =>
+      sessionHost(this.#app.workspace.terminal(id)?.spec),
+    );
     const first = reached[0];
     if (!first || reached.some((host) => host?.id !== first.id)) {
       return { host: null, project: tab.project };
@@ -240,7 +286,7 @@ this.connect({kind: "serial", port});
     return { host: first.id, project: null, hostLabel: first.label };
   }
 
-/**
+  /**
    * Selects a project from the host tree: shows the tab it showed last, else
    * its first tab, else marks it picked. A project's tabs are the ones the
    * tree lists under it. O(P) for P panes.
@@ -264,7 +310,7 @@ this.connect({kind: "serial", port});
     this.#app.setState({ ...this.#state, pickedProject: project.id, pickedHost: undefined });
   }
 
-/**
+  /**
    * Shows a tab the user chose and focuses its pane. A picked project gives
    * way, also when the tab was active already and the workspace sees no
    * change.
@@ -278,7 +324,7 @@ this.connect({kind: "serial", port});
     this.#app.focusActivePane();
   }
 
-/**
+  /**
    * Shows the open tab of a session and focuses the pane that draws tmux pane
    * `%pane`, whichever pane of the tab had focus. A window under the bar is
    * shown first. With `pane` unknown the tab keeps its own focus. False when
@@ -301,13 +347,13 @@ this.connect({kind: "serial", port});
     return true;
   }
 
-showTabFromPalette(tabId: string): void {
+  showTabFromPalette(tabId: string): void {
     this.showTab(tabId);
     if (this.#app.workspace.activeTab?.id !== tabId) return;
     this.revealTab(tabId);
   }
 
-/** Opens the branches containing the tab and scrolls its row into view. */
+  /** Opens the branches containing the tab and scrolls its row into view. */
   revealTab(tabId: string): void {
     const tab = this.#app.workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
     if (!tab) return;
@@ -317,7 +363,7 @@ showTabFromPalette(tabId: string): void {
     this.#app.tree.reveal(host, project, tabId);
   }
 
-/**
+  /**
    * Where a tab runs, as the close question and Session info say it: its
    * host, then its project's folder, else the project's name. O(H + P).
    */
@@ -336,7 +382,7 @@ showTabFromPalette(tabId: string): void {
     return where ? `${host}: ${where}` : host;
   }
 
-/**
+  /**
    * Closes a tab, first asking when that ends or detaches what runs in it.
    * A tab whose sessions all ended or never opened closes at once. O(p).
    */
@@ -353,7 +399,7 @@ showTabFromPalette(tabId: string): void {
     this.#app.setState({ ...this.#state, closing: { tabId, impact, endPanes } });
   }
 
-/**
+  /**
    * Closes the focused pane of the active tab, first asking as Close tab
    * does when that ends or detaches what runs in it. The last pane closes
    * its tab, so that question is Close tab's. O(p).
@@ -376,11 +422,11 @@ showTabFromPalette(tabId: string): void {
     this.#app.setState({ ...this.#state, closing: { tabId: tab.id, paneId, impact, endPanes } });
   }
 
-tabCloseImpact(tab: Tab): CloseImpact {
+  tabCloseImpact(tab: Tab): CloseImpact {
     return closeImpact(paneIds(tab.root).map((id) => this.closingPane(id)));
   }
 
-/** Saves the removal before closing the tabs the user confirmed. */
+  /** Saves the removal before closing the tabs the user confirmed. */
   async removeProject(project: ProjectView, confirmedTabs: readonly string[]): Promise<void> {
     await this.#app.projects.remove(project.id);
     for (const tab of this.#app.workspace.getSnapshot().tabs) {
@@ -396,7 +442,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     }
   }
 
-/** One pane as the close question sees it. O(1). */
+  /** One pane as the close question sees it. O(1). */
   closingPane(paneId: PaneId): ClosingPane {
     const terminal = this.#app.workspace.terminal(paneId);
     const status = terminal?.getStatus();
@@ -411,7 +457,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     };
   }
 
-/**
+  /**
    * Answers the close question: `cancel` keeps everything open, `detach` or
    * `close` closes the tab or pane (detaching persistent sessions), and `end`
    * ends each distinct live runtime session on the host before closing.
@@ -438,9 +484,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     const currentPanes =
       tab === undefined
         ? []
-        : this.runtimeEndPanes(
-            closing.paneId === undefined ? paneIds(tab.root) : [closing.paneId],
-          );
+        : this.runtimeEndPanes(closing.paneId === undefined ? paneIds(tab.root) : [closing.paneId]);
     const targets = new Set([...currentPanes, ...closing.endPanes]);
     if (targets.size === 0) {
       this.#app.setState({ ...this.#state, closing: undefined });
@@ -492,7 +536,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     }
   }
 
-/**
+  /**
    * Live runtime panes, including creates whose verified key has yet to arrive. O(p).
    */
   runtimeEndPanes(candidates: readonly PaneId[]): PaneId[] {
@@ -513,7 +557,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     return targets;
   }
 
-#askClosePrompt(
+  #askClosePrompt(
     token: { readonly tabId: string; readonly paneId?: PaneId },
     prompt: PromptKind,
     withdrawn?: AbortSignal,
@@ -555,7 +599,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     });
   }
 
-/**
+  /**
    * Shows only the focused pane of a split tab, or all its panes again. The
    * layout, its sizes and every session stay as they are. O(1).
    */
@@ -580,14 +624,14 @@ tabCloseImpact(tab: Tab): CloseImpact {
     this.#app.focusActivePane();
   }
 
-/** Shows the Session info of a tab, or hides it with `undefined`. */
+  /** Shows the Session info of a tab, or hides it with `undefined`. */
   showSessionInfo(tabId: string | undefined): void {
     if (this.#state.sessionInfo === tabId) return;
     this.#app.setState({ ...this.#state, sessionInfo: tabId });
     if (tabId === undefined) this.#app.focusActivePane();
   }
 
-/**
+  /**
    * Opens a terminal tab in a project: a shell of This computer in its
    * folder, or a connection to its saved host. `shell`, a path
    * {@link localShells} listed, starts that shell instead of the default
@@ -614,7 +658,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     );
   }
 
-/**
+  /**
    * New tab in the strip's place: a terminal in the shown project, a new
    * connection for a host's tabs listed with no project, also once the last
    * of them closed, else a local terminal. `shell` picks a shell of This
@@ -625,7 +669,7 @@ tabCloseImpact(tab: Tab): CloseImpact {
     return this.#openTabTarget(this.#newTabTarget(), shell);
   }
 
-async #openTabTarget(target: NewTabTarget, shell?: string): Promise<Opened> {
+  async #openTabTarget(target: NewTabTarget, shell?: string): Promise<Opened> {
     if (target.kind === "project") return this.newTerminalIn(target.project, shell);
     if (target.kind === "host") {
       const host = this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === target.hostId);
@@ -638,7 +682,7 @@ async #openTabTarget(target: NewTabTarget, shell?: string): Promise<Opened> {
     return this.newLocalTerminal(shell);
   }
 
-openTabLauncher(opener: HTMLElement, project?: ProjectView, menuId?: string): void {
+  openTabLauncher(opener: HTMLElement, project?: ProjectView, menuId?: string): void {
     if (this.#state.tabLauncher?.at.opener === opener) {
       this.closeTabLauncher(true);
       return;
@@ -646,24 +690,27 @@ openTabLauncher(opener: HTMLElement, project?: ProjectView, menuId?: string): vo
     const rect = opener.getBoundingClientRect();
     const at = { x: rect.left + 16, y: rect.bottom + 2, opener };
     const target = project ? ({ kind: "project", project } as const) : this.#newTabTarget();
-    this.#app.setState({ ...this.#state, tabLauncher: { at, target, menuId, fromStrip: !project } });
+    this.#app.setState({
+      ...this.#state,
+      tabLauncher: { at, target, menuId, fromStrip: !project },
+    });
   }
 
-closeTabLauncher(refocus: boolean): void {
+  closeTabLauncher(refocus: boolean): void {
     const launcher = this.#state.tabLauncher;
     if (!launcher) return;
     this.#app.setState({ ...this.#state, tabLauncher: undefined });
     if (refocus) launcher.at.opener.focus();
   }
 
-/** Opens in the context named when the launcher was opened, checked again at activation. */
+  /** Opens in the context named when the launcher was opened, checked again at activation. */
   async openLauncherShell(target: NewTabTarget, shell?: string): Promise<Opened> {
     const { unavailable } = this.launchPlace(target);
     if (unavailable) return this.#app.say({ ok: false, reason: unavailable });
     return this.#openTabTarget(target, shell);
   }
 
-/**
+  /**
    * Where New tab opens, for the launcher's head (spec 7.2): the host, the
    * folder, and why nothing opens there when it cannot. O(H + P).
    */
@@ -688,18 +735,19 @@ closeTabLauncher(refocus: boolean): void {
       return { host: label, hostId, path, unavailable: `${label} is ${state}` };
     }
     const spec = specFor(host);
-    const reason = typeof spec === "string" ? spec : this.#app.hostActions.disconnectedReason(hostId);
+    const reason =
+      typeof spec === "string" ? spec : this.#app.hostActions.disconnectedReason(hostId);
     const unavailable = reason === undefined ? missing : `${host.label}: ${reason}`;
     return { host: host.label, hostId, path, unavailable };
   }
 
-#currentProject(project: ProjectView): ProjectView | undefined {
+  #currentProject(project: ProjectView): ProjectView | undefined {
     return this.#app.projects
       .getSnapshot()
       .projects.find((p) => p.id === project.id && p.host === project.host);
   }
 
-/** Where New tab opens. O(H + P). */
+  /** Where New tab opens. O(H + P). */
   #newTabTarget(): NewTabTarget {
     const active = this.#app.workspace.activeTab;
     const { pickedProject: picked, pickedHost } = this.#state;
@@ -725,7 +773,7 @@ closeTabLauncher(refocus: boolean): void {
     return { kind: "local" };
   }
 
-/** Connects to a saved host in a new tab, or says why it cannot. */
+  /** Connects to a saved host in a new tab, or says why it cannot. */
   connectHost(host: HostView): Opened {
     const spec = this.#terminalSpec(host);
     if (typeof spec === "string") {
@@ -735,7 +783,7 @@ closeTabLauncher(refocus: boolean): void {
     return this.connect(spec);
   }
 
-/**
+  /**
    * Opens a session in a new tab in Home on This computer. At the pane
    * limit it opens nothing and says why.
    */
@@ -743,7 +791,7 @@ closeTabLauncher(refocus: boolean): void {
     return this.opened(this.#app.workspace.newTab(HOME_TERMINAL, spec));
   }
 
-/**
+  /**
    * Opens a shell of This computer in Home, whatever tab is active: the
    * Start row promises the home folder. At the pane limit it opens nothing
    * and says why.
@@ -752,7 +800,7 @@ closeTabLauncher(refocus: boolean): void {
     return this.connect({ kind: "local", project: HOME_PROJECT });
   }
 
-/**
+  /**
    * Opens a shell of This computer in a new terminal tab: in the active
    * tab's project when that tab is on This computer and the project is
    * still in the list, else in Home. A list that cannot be read leaves the
@@ -784,7 +832,7 @@ closeTabLauncher(refocus: boolean): void {
     return this.opened(this.#app.workspace.newTab(placement, localSpec(project, shell)));
   }
 
-/**
+  /**
    * Splits the focused pane. At the pane limit it opens nothing and says
    * why.
    */
@@ -799,21 +847,22 @@ closeTabLauncher(refocus: boolean): void {
       }
     }
     // The new pane shows beside the others, so a maximised pane gives way.
-    if (this.#state.maximized !== undefined) this.#app.setState({ ...this.#state, maximized: undefined });
+    if (this.#state.maximized !== undefined)
+      this.#app.setState({ ...this.#state, maximized: undefined });
     return this.opened(this.#app.workspace.split(direction));
   }
 
-opened(opened: Opened): Opened {
+  opened(opened: Opened): Opened {
     if (opened.ok) this.#app.focusActivePane();
     return this.#app.say(opened);
   }
 
-/** Where the panes of the shown tab are drawn, in px; splits are judged against it. */
+  /** Where the panes of the shown tab are drawn, in px; splits are judged against it. */
   setWorkArea = (space: { width: number; height: number }): void => {
     this.#workArea = space;
   };
 
-/**
+  /**
    * A pane is watched while the user can see it: in the shown tab, and not
    * hidden by a maximised pane. The others collect activity. O(P), P ≤ 64.
    */
@@ -822,7 +871,9 @@ opened(opened: Opened): Opened {
     const { maximized, unshownWindowActivity } = this.#state;
     if (unshownWindowActivity.size) {
       const retained = new Map(
-        [...unshownWindowActivity].filter(([id]) => id !== activeTabId && this.#app.workspace.tab(id)),
+        [...unshownWindowActivity].filter(
+          ([id]) => id !== activeTabId && this.#app.workspace.tab(id),
+        ),
       );
       if (retained.size !== unshownWindowActivity.size)
         this.#app.setState({ ...this.#state, unshownWindowActivity: retained });
@@ -836,7 +887,7 @@ opened(opened: Opened): Opened {
     }
   }
 
-/**
+  /**
    * A pane hidden by a maximised tab that asks a question (a password, a
    * failed connect, a production check) shows every pane again, so the
    * question is seen and can take focus. Focus stays where it was. O(p).
@@ -851,15 +902,15 @@ opened(opened: Opened): Opened {
     }
   }
 
-watchSelection(): void {
-// The tab each project showed last, and a picked project gives way to
+  watchSelection(): void {
+    // The tab each project showed last, and a picked project gives way to
     // the active tab once another tab becomes active. Closing the last tab
     // of a project leaves that project picked, so its strip stays empty
     // instead of showing another project's tabs; closing the last tab a
     // host lists with no project leaves that host picked. O(1) per change.
     let activeSeen: string | undefined;
-let placeSeen: TabPlace | undefined;
-this.#app.workspace.subscribe(() => {
+    let placeSeen: TabPlace | undefined;
+    this.#app.workspace.subscribe(() => {
       const active = this.#app.workspace.activeTab;
       if (active?.id === activeSeen) return;
       const left = this.#app.workspace.getSnapshot().tabs.some((t) => t.id === activeSeen)
@@ -881,14 +932,16 @@ this.#app.workspace.subscribe(() => {
         this.#app.setState({ ...this.#state, pickedProject: picked, pickedHost: host });
       }
     });
-// A maximised pane, a close question or Session info ends with its tab,
+    // A maximised pane, a close question or Session info ends with its tab,
     // and a pane's close question with its pane; a maximised tab left with
     // one pane shows it as it is, and one whose focus moved to another pane
     // shows all its panes again. O(t + p) per change.
     this.#app.workspace.subscribe(() => {
       const { closing, maximized, sessionInfo } = this.#state;
       const tabOf = (id: string | undefined) =>
-        id === undefined ? undefined : this.#app.workspace.getSnapshot().tabs.find((t) => t.id === id);
+        id === undefined
+          ? undefined
+          : this.#app.workspace.getSnapshot().tabs.find((t) => t.id === id);
       const max = tabOf(maximized);
       const asked = closing && tabOf(closing.tabId);
       const next = {
@@ -911,7 +964,9 @@ this.#app.workspace.subscribe(() => {
         this.#app.setState({ ...this.#state, ...next });
       }
     });
-}
+  }
 
-cancelClose(): void {this.#cancelClosePrompt?.();}
+  cancelClose(): void {
+    this.#cancelClosePrompt?.();
+  }
 }

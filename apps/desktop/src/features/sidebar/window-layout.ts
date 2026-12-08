@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { messageOf } from "@/features/hosts/hosts-store.ts";
-import { DEFAULT_SIDEBAR, type SidebarForm, type SidebarLayout, clampWidth, sanitize } from "@/features/sidebar/sidebar-layout.ts";
+import {
+  DEFAULT_SIDEBAR,
+  type SidebarForm,
+  type SidebarLayout,
+  clampWidth,
+  sanitize,
+} from "@/features/sidebar/sidebar-layout.ts";
 import type { LayoutClient } from "@/ipc/index.ts";
 import { type FrameMode, INSPECTOR_WIDTH, clampInspector } from "@/app/frame.ts";
 import { LatestSave } from "@/app/latest-save.ts";
@@ -32,21 +38,23 @@ export function legacySidebar(storage: Storage | undefined): SidebarLayout {
 
 /** Loads and saves this device’s sidebar and inspector layout. */
 export class WindowLayout {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench, options: WorkbenchOptions) {
-this.#app = app;
-this.#layout = options.layout;
-}
+  constructor(app: Workbench, options: WorkbenchOptions) {
+    this.#app = app;
+    this.#layout = options.layout;
+  }
 
-readonly #layout: LayoutClient | undefined;
+  readonly #layout: LayoutClient | undefined;
 
-/** The user changed the sidebar, so a load that finishes later keeps the change. */
+  /** The user changed the sidebar, so a load that finishes later keeps the change. */
   #sidebarTouched = false;
 
-/** Writes the sidebar one save at a time; a failed save is written again. */
+  /** Writes the sidebar one save at a time; a failed save is written again. */
   readonly #sidebarSave = new LatestSave<SidebarLayout>(
     async (sidebar) => {
       await this.#layout?.saveSidebar({ form: sidebar.form, width: sidebar.width });
@@ -54,17 +62,18 @@ readonly #layout: LayoutClient | undefined;
     (error) => this.#app.hosts.notify(`The sidebar layout could not be saved: ${messageOf(error)}`),
   );
 
-/** As for the sidebar: a change the user made wins over a late load, and saves run one at a time. */
+  /** As for the sidebar: a change the user made wins over a late load, and saves run one at a time. */
   #inspectorTouched = false;
 
-readonly #inspectorSave = new LatestSave<number>(
+  readonly #inspectorSave = new LatestSave<number>(
     async (width) => {
       await this.#layout?.saveInspector({ width });
     },
-    (error) => this.#app.hosts.notify(`The Inspector layout could not be saved: ${messageOf(error)}`),
+    (error) =>
+      this.#app.hosts.notify(`The Inspector layout could not be saved: ${messageOf(error)}`),
   );
 
-/**
+  /**
    * Loads this device's sidebar from `state.db`. A device with none keeps
    * the form an older build left and saves it, so the choice moves into
    * `state.db` once. A change the user made while it loaded wins. A failed
@@ -85,7 +94,7 @@ readonly #inspectorSave = new LatestSave<number>(
     else void this.#saveSidebar(this.#state.sidebar);
   }
 
-/**
+  /**
    * Sets the sidebar's form and the tree's width, the width clamped, and
    * saves them for this device. O(1); saves run one at a time and only the
    * latest waiting one is written. The same layout again saves nothing,
@@ -101,16 +110,16 @@ readonly #inspectorSave = new LatestSave<number>(
     void this.#saveSidebar(sidebar);
   }
 
-setSidebarForm(form: SidebarForm): void {
+  setSidebarForm(form: SidebarForm): void {
     this.setSidebar({ ...this.#state.sidebar, form });
   }
 
-/** Resolves whether `sidebar` is stored; true when there is no store to write to. */
+  /** Resolves whether `sidebar` is stored; true when there is no store to write to. */
   #saveSidebar(sidebar: SidebarLayout): Promise<boolean> {
     return this.#layout ? this.#sidebarSave.save(sidebar) : Promise.resolve(true);
   }
 
-/**
+  /**
    * Loads this device's Inspector width from `state.db`. A device with none
    * keeps the default. A change the user made while it loaded wins. A failed
    * load keeps the default and says why.
@@ -128,7 +137,7 @@ setSidebarForm(form: SidebarForm): void {
     this.#app.setState({ ...this.#state, inspectorWidth: clampInspector(saved.width) });
   }
 
-/**
+  /**
    * Sets the Inspector's width, clamped to 200 to 460 px, and saves it for
    * this device. O(1); saves run one at a time and only the latest waiting
    * one is written. The same width again saves nothing, unless the last save
@@ -143,12 +152,12 @@ setSidebarForm(form: SidebarForm): void {
     void this.#saveInspector(next);
   }
 
-/** Resolves whether `width` is stored; true when there is no store to write to. */
+  /** Resolves whether `width` is stored; true when there is no store to write to. */
   #saveInspector(width: number): Promise<boolean> {
     return this.#layout ? this.#inspectorSave.save(width) : Promise.resolve(true);
   }
 
-/**
+  /**
    * Reset layout (spec 7.5-R2): the sidebar back to the tree at its default
    * width, the Inspector at its default width, every split of every tab
    * even, and a maximised pane back among its tab's. Sizes only: every tab
@@ -193,7 +202,7 @@ setSidebarForm(form: SidebarForm): void {
     );
   }
 
-/** The frame's layout changed. A sheet that no longer applies closes. */
+  /** The frame's layout changed. A sheet that no longer applies closes. */
   setFrameMode(mode: FrameMode): void {
     if (this.#state.frameMode === mode) return;
     this.#app.workspace.setLayoutClass(mode === "narrow" ? "phone" : "desktop");
@@ -204,12 +213,12 @@ setSidebarForm(form: SidebarForm): void {
     });
   }
 
-setNavSheet(open: boolean): void {
+  setNavSheet(open: boolean): void {
     if (this.#state.navSheet === open) return;
     this.#app.setState({ ...this.#state, navSheet: open });
   }
 
-/**
+  /**
    * Shows the tree where the user sees it: the sheet of a narrow window,
    * which saves nothing, else the docked tree, which is saved. With
    * `focus`, the tree's search takes the keyboard.
@@ -220,7 +229,7 @@ setNavSheet(open: boolean): void {
     if (focus) this.#app.setState({ ...this.#state, treeFocus: this.#state.treeFocus + 1 });
   }
 
-/**
+  /**
    * `hosts.toggle`: a narrow window opens or closes the tree's sheet over
    * the rail; else the sidebar switches between the tree and the rail. The
    * sidebar never disappears.
@@ -230,6 +239,4 @@ setNavSheet(open: boolean): void {
     if (frameMode === "narrow") this.setNavSheet(!navSheet);
     else this.setSidebarForm(sidebar.form === "tree" ? "rail" : "tree");
   }
-
-
 }

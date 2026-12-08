@@ -64,7 +64,10 @@ async function mount(shell: Workbench) {
   );
   return controllers;
 }
-async function openSnippets(shell: Workbench, host?: ReturnType<Workbench["hostActions"]["focusedHost"]>) {
+async function openSnippets(
+  shell: Workbench,
+  host?: ReturnType<Workbench["hostActions"]["focusedHost"]>,
+) {
   await render(
     <SnippetsPage
       shell={shell}
@@ -622,7 +625,9 @@ it("a clean production run asks for its host name, and declining writes no bytes
   await mount(shell);
   const target = shell.terminalTools.snippetTargets()[0]!;
   const denied = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[4]>();
-  const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(async () => false);
+  const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(
+    async () => false,
+  );
   await shell.terminalTools.sendSnippet(target, "pwd\r", false, confirm, denied, () => true);
   expect(confirm).toHaveBeenCalledWith(
     expect.objectContaining({ typed: true, host: "db-prod", text: "pwd\n" }),
@@ -641,6 +646,7 @@ it("a clean production run asks for its host name, and declining writes no bytes
 });
 
 const osc633 = (mark: string) => "\x1b]633;" + mark + "\x07";
+const bytes = (text: string) => new TextEncoder().encode(text);
 
 it.each([false, true])(
   "uses only the replacement connection's prompt after retry (marked replacement: %s)",
@@ -656,7 +662,6 @@ it.each([false, true])(
     });
     const writes: string[] = [];
     let connection: Parameters<SessionClient["open"]>[2];
-    const bytes = (text: string) => new TextEncoder().encode(text);
     const prompt = osc633("A") + "$ " + osc633("B");
     let finishOpen!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -699,25 +704,31 @@ it.each([false, true])(
     expect(pane!.snippetPrompt).toBeUndefined();
     finishOpen();
     await vi.waitFor(() => expect(pane!.status.kind).toBe("running"));
-    const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(async () => true);
+    const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(
+      async () => true,
+    );
     const report = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[4]>();
     const run = (text: string) =>
-      shell.terminalTools.sendSnippet(shell.terminalTools.snippetTargets()[0]!, text, false, confirm, report, () => true);
+      shell.terminalTools.sendSnippet(
+        shell.terminalTools.snippetTargets()[0]!,
+        text,
+        false,
+        confirm,
+        report,
+        () => true,
+      );
     await run("pwd\r");
     connection!.onOutput(bytes(osc633("C") + osc633("D;0") + "\r\nnext" + prompt));
     await vi.waitFor(() => expect(line()).toContain("next$"));
     await run("date\r");
-    if (marked) {
-      expect(confirm).toHaveBeenCalledTimes(2);
-      expect(confirm).toHaveBeenLastCalledWith(
-        expect.objectContaining({ host: "db-prod", typed: true, text: "date\n" }),
-      );
-      expect(writes).toEqual(["pwd\r", "date\r"]);
-    } else {
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "skipped" }));
-      expect(writes).toEqual(["pwd\r"]);
-    }
+    expect(confirm).toHaveBeenCalledTimes(marked ? 2 : 1);
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ host: "db-prod", typed: true, text: marked ? "date\n" : "pwd\n" }),
+    );
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: marked ? "sent" : "skipped" }),
+    );
+    expect(writes).toEqual(marked ? ["pwd\r", "date\r"] : ["pwd\r"]);
   },
 );
 
@@ -774,7 +785,9 @@ it.each([
     const [pane] = await mount(shell);
     const target = shell.terminalTools.snippetTargets()[0]!;
     const show = (text: string) => new Promise<void>((done) => pane!.terminal.write(text, done));
-    const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(async () => true);
+    const confirm = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[3]>(
+      async () => true,
+    );
     const report = vi.fn<Parameters<Workbench["terminalTools"]["sendSnippet"]>[4]>();
     const run = (cmd: string) =>
       shell.terminalTools.sendSnippet(target, cmd + "\r", false, confirm, report, () => true);
@@ -792,6 +805,7 @@ it.each([
       await refused();
       await show(primary);
       await refused();
+      // oxlint-disable-next-line vitest/no-conditional-expect -- the unmarked origin exits here
       expect(confirm).toHaveBeenCalledTimes(1);
       return;
     }

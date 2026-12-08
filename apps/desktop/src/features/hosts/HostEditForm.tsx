@@ -1099,7 +1099,10 @@ function GuardFields({
 }) {
   const set = (patch: Partial<GuardFieldsState>) => onChange({ ...value, ...patch });
   return (
-    <details className="rounded border border-line bg-surface-2 px-3 py-2 mb-3" open={value.enabled === "on"}>
+    <details
+      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
+      open={value.enabled === "on"}
+    >
       <summary className="cursor-pointer select-none">Prod guard</summary>
       <div className="mt-2">
         <Field label="Check commands before they run">
@@ -1348,7 +1351,10 @@ export function HighlightFields({
   const byId = new Map(sets.map((s) => [s.id, s]));
   const left = sets.filter((s) => !value.includes(s.id));
   return (
-    <details className="rounded border border-line bg-surface-2 px-3 py-2 mb-3" open={value.length > 0 || inherited.length > 0}>
+    <details
+      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
+      open={value.length > 0 || inherited.length > 0}
+    >
       <summary className="cursor-pointer select-none">Highlight sets</summary>
       <div className="mt-2 flex flex-col gap-1">
         {value.length === 0 && (

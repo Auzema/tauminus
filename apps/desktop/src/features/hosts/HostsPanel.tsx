@@ -452,7 +452,11 @@ export function HostsPanel({
     { label: "Keep as project", icon: <FolderPlus />, run: () => keepSpace(project) },
     { label: "New terminal", icon: <TerminalMark />, reason: SPACE_NOT_KEPT },
     "sep",
-    { label: "Copy folder path", icon: <Copy />, run: () => shell.terminalTools.copyText(project.path) },
+    {
+      label: "Copy folder path",
+      icon: <Copy />,
+      run: () => shell.terminalTools.copyText(project.path),
+    },
   ];
 
   const tmuxEntries = (session: SessionRef, project: ProjectView | undefined): MenuEntry[] => [

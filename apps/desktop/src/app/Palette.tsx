@@ -170,14 +170,25 @@ function PaletteDialog({
           {!status && (
             <div aria-hidden="true" className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">↑</kbd>
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">↓</kbd> Move
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  ↑
+                </kbd>
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  ↓
+                </kbd>{" "}
+                Move
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">Enter</kbd> Run
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  Enter
+                </kbd>{" "}
+                Run
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">Esc</kbd> Close
+                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                  Esc
+                </kbd>{" "}
+                Close
               </span>
             </div>
           )}
@@ -256,7 +267,9 @@ function PaletteDialog({
                     </span>
                   )}
                   {chord && (
-                    <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted shrink-0">{displayChord(chord, shell.platform)}</kbd>
+                    <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted shrink-0">
+                      {displayChord(chord, shell.platform)}
+                    </kbd>
                   )}
                 </button>
               );

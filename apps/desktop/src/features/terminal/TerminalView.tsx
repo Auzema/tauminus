@@ -195,7 +195,11 @@ export function TerminalView({
         ) : controller.spec.kind === "unavailable" && controller.openFresh ? (
           <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
             <output className="min-w-0 flex-1">{status.message}</output>
-            <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+            <button
+              type="button"
+              className="tm-btn tm-btn-ghost tm-btn-sm"
+              onClick={controller.openFresh}
+            >
               New terminal
             </button>
           </div>
@@ -485,7 +489,11 @@ function CachedPane({
           Show live session
         </button>
         {controller.openFresh && (
-          <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -505,7 +513,11 @@ function CachedPane({
           {controller.openFresh && " Open a new terminal to type."}
         </output>
         {controller.openFresh && (
-          <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -523,7 +535,11 @@ function CachedPane({
           it confirms the redraw is complete.
         </output>
         {controller.openFresh && (
-          <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -541,7 +557,11 @@ function CachedPane({
           session&apos;s own, read only until the session says it is complete.
         </output>
         {controller.openFresh && (
-          <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -566,7 +586,11 @@ function CachedPane({
           Show live screen
         </button>
         {controller.openFresh && (
-          <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+          <button
+            type="button"
+            className="tm-btn tm-btn-ghost tm-btn-sm"
+            onClick={controller.openFresh}
+          >
             New terminal
           </button>
         )}
@@ -601,7 +625,11 @@ function CachedPane({
         </button>
       )}
       {controller.openFresh && canOpen && (
-        <button type="button" className="tm-btn tm-btn-ghost tm-btn-sm" onClick={controller.openFresh}>
+        <button
+          type="button"
+          className="tm-btn tm-btn-ghost tm-btn-sm"
+          onClick={controller.openFresh}
+        >
           New terminal
         </button>
       )}

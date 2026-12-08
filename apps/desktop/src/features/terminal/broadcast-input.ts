@@ -3,7 +3,7 @@
 
 import { AutomaticInput } from "@/features/terminal/auto-input.ts";
 import { tauriAgents, type AgentInputGuardView } from "@/ipc/index.ts";
-import { TerminalController } from "@/features/terminal/controller.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -56,24 +56,27 @@ function noop(): void {}
 
 /** Routes terminal input through broadcast membership, session and authentication checks. */
 export class BroadcastInput {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench, options: WorkbenchOptions) {
-this.#app = app;
-this.automaticInput = new AutomaticInput(options.gateInput ?? tauriAgents.gateInput);
-}
+  constructor(app: Workbench, options: WorkbenchOptions) {
+    this.#app = app;
+    this.automaticInput = new AutomaticInput(options.gateInput ?? tauriAgents.gateInput);
+  }
 
-/** The panes that type together. */
+  /** The panes that type together. */
   readonly broadcast = new Broadcast(
     (pane) => this.#app.workspace.terminal(pane)?.invalidateInput(),
-    (error) => this.#app.hosts.notify(`Broadcast selection could not be updated: ${messageOf(error)}`),
+    (error) =>
+      this.#app.hosts.notify(`Broadcast selection could not be updated: ${messageOf(error)}`),
   );
 
-readonly automaticInput: AutomaticInput;
+  readonly automaticInput: AutomaticInput;
 
-/** Settles once a host pane's session is up and its startup snippets typed. */
+  /** Settles once a host pane's session is up and its startup snippets typed. */
   readonly #ready = new WeakMap<
     TerminalController,
     {
@@ -81,10 +84,10 @@ readonly automaticInput: AutomaticInput;
     }
   >();
 
-/** When each kind of skipped-input notice was last shown, so each shows at most every 2 s. */
+  /** When each kind of skipped-input notice was last shown, so each shows at most every 2 s. */
   readonly #heldBackAt = new Map<string, number>();
 
-/**
+  /**
    * Panes where the user is typing a secret, with the screen row it is typed
    * on. It ends at Enter, Ctrl+C or Ctrl+D, or once the cursor leaves that row:
    * a `*` echo stays on the prompt's row, a timed-out prompt or a new shell
@@ -92,10 +95,10 @@ readonly automaticInput: AutomaticInput;
    */
   readonly #secret = new Map<PaneId, number>();
 
-/** A prompt can appear and disappear while a native gate check is in flight. */
+  /** A prompt can appear and disappear while a native gate check is in flight. */
   readonly #authRevision = new WeakMap<TerminalController, number>();
 
-/**
+  /**
    * Keys held after a line went out, with whether the source showed an
    * authentication prompt at any moment while they were held.
    */
@@ -109,13 +112,13 @@ readonly automaticInput: AutomaticInput;
     }
   >();
 
-/** False from each start of a host pane's session until its startup snippets are typed. */
+  /** False from each start of a host pane's session until its startup snippets are typed. */
   readonly #startupTyped = new WeakMap<TerminalController, boolean>();
 
-/** Broadcast panes the maximised tab hid while their source was typed into. */
+  /** Broadcast panes the maximised tab hid while their source was typed into. */
   readonly #missed = new Set<PaneId>();
 
-/**
+  /**
    * Sends what the user typed in `from` to the other panes of its tab it
    * broadcasts with. For half a second after any line, keys wait: a
    * password typed ahead of its prompt must be judged once the prompt
@@ -130,7 +133,7 @@ readonly automaticInput: AutomaticInput;
     this.#route(from, data, this.#inputRoute(from, paused ? [] : reached));
   }
 
-#inputRoute(from: PaneId, peers: readonly PaneId[], acceptance = false): Route {
+  #inputRoute(from: PaneId, peers: readonly PaneId[], acceptance = false): Route {
     const source = this.#app.workspace.terminal(from);
     const pending = source?.pendingCompletion;
     return {
@@ -151,7 +154,7 @@ readonly automaticInput: AutomaticInput;
     };
   }
 
-/**
+  /**
    * The panes of `from`'s tab it broadcasts to now, and whether a maximised
    * tab pauses them. No side effects. O(P).
    */
@@ -163,7 +166,7 @@ readonly automaticInput: AutomaticInput;
     return { reached, paused: this.#state.maximized === tab.id };
   }
 
-/** Completion belongs to the focused terminal and its selected peers. */
+  /** Completion belongs to the focused terminal and its selected peers. */
   #acceptTarget(pane: PaneId, source: boolean): boolean {
     const tab = this.#app.workspace.activeTab;
     const controller = this.#app.workspace.terminal(pane);
@@ -181,13 +184,13 @@ readonly automaticInput: AutomaticInput;
     return false;
   }
 
-/** The panes a key `route` allowed can reach now. O(P). */
+  /** The panes a key `route` allowed can reach now. O(P). */
   #targetsOf(from: PaneId, route: Route): PaneId[] {
     const { reached, paused } = this.#reachOf(from);
     return paused ? [] : reached.filter((pane) => route.peers.has(pane));
   }
 
-/** Sends or holds `data` along `route`, the route it had when it was typed. */
+  /** Sends or holds `data` along `route`, the route it had when it was typed. */
   #route(from: PaneId, data: string, route: Route): void {
     const held = this.#held.get(from);
     if (data === "\u0003") {
@@ -199,14 +202,15 @@ readonly automaticInput: AutomaticInput;
     } else if (held) {
       // Judged on arrival too: the screen before this key's echo may show a
       // prompt that is gone by the time the hold ends.
-      if (this.#latched(from) || this.#app.workspace.terminal(from)?.atSecretPrompt) held.secret = true;
+      if (this.#latched(from) || this.#app.workspace.terminal(from)?.atSecretPrompt)
+        held.secret = true;
       held.keys.push({ data, route });
       return;
     }
     this.#deliver(from, data, route);
   }
 
-/**
+  /**
    * A prompt that echoes `*` may stop matching after the first key, so
    * authentication input stays local until the user finishes that line.
    */
@@ -305,7 +309,7 @@ readonly automaticInput: AutomaticInput;
     if (line) this.#hold(from);
   }
 
-/**
+  /**
    * Holds `from`'s keys for {@link HOLD_MS}. They are sent only if the source
    * showed no authentication prompt while they were held: checked as each key
    * arrives, on every screen update, and at release. A batch that met a prompt
@@ -354,7 +358,7 @@ readonly automaticInput: AutomaticInput;
     this.#held.set(from, held);
   }
 
-/**
+  /**
    * A pane takes broadcast keys while its session runs, once that start's
    * startup snippets were typed: keys sent while it connects would wait and
    * arrive before them.
@@ -365,13 +369,13 @@ readonly automaticInput: AutomaticInput;
     );
   }
 
-/** The absolute buffer row of `pane`'s cursor, or undefined without a terminal. */
+  /** The absolute buffer row of `pane`'s cursor, or undefined without a terminal. */
   #cursorRow(pane: PaneId): number | undefined {
     const buffer = this.#app.workspace.terminal(pane)?.terminal.buffer.active;
     return buffer ? buffer.baseY + buffer.cursorY : undefined;
   }
 
-#latch(pane: PaneId): void {
+  #latch(pane: PaneId): void {
     if (this.#secret.has(pane)) return;
     const row = this.#cursorRow(pane);
     if (row === undefined) return;
@@ -379,7 +383,7 @@ readonly automaticInput: AutomaticInput;
     void this.#app.workspace.terminal(pane)?.invalidateInput();
   }
 
-/** Whether `pane` is still in the secret it started: same row, not ended. */
+  /** Whether `pane` is still in the secret it started: same row, not ended. */
   #latched(pane: PaneId): boolean {
     const row = this.#secret.get(pane);
     if (row === undefined) return false;
@@ -388,7 +392,7 @@ readonly automaticInput: AutomaticInput;
     return false;
   }
 
-/** Drops `pane`'s secret latch and any keys held for it. */
+  /** Drops `pane`'s secret latch and any keys held for it. */
   forget(pane: PaneId): void {
     this.#secret.delete(pane);
     const held = this.#held.get(pane);
@@ -399,14 +403,14 @@ readonly automaticInput: AutomaticInput;
     }
   }
 
-#authenticationHeldBack(kind: string, message: string): void {
+  #authenticationHeldBack(kind: string, message: string): void {
     const now = Date.now();
     if (now - (this.#heldBackAt.get(kind) ?? 0) < 2000) return;
     this.#heldBackAt.set(kind, now);
     this.#app.hosts.notify(message);
   }
 
-/**
+  /**
    * Startup belongs to the first connection attempt. A lookup from that
    * stream cannot send its result after a reconnect.
    */
@@ -463,7 +467,7 @@ readonly automaticInput: AutomaticInput;
     });
   }
 
-/**
+  /**
    * Hidden panes stop or start being watched, and a restore says once when
    * broadcast panes missed input while they were hidden. O(P).
    */
@@ -480,50 +484,53 @@ readonly automaticInput: AutomaticInput;
     this.#missed.clear();
   }
 
-
-bindPane(paneId: PaneId, controller: TerminalController): void {
-        controller.terminal.onWriteParsed(() => {
-          if (this.broadcast.has(paneId) && controller.atSecretPrompt) {
-            this.#authRevision.set(controller, (this.#authRevision.get(controller) ?? 0) + 1);
-            void controller.invalidateInput();
-          }
-        });
-        controller.setInputListener(
-          (data) => this.#broadcastFrom(paneId, data),
-          (data, valid, deliver, validated) => {
-            if (!this.#acceptTarget(paneId, true)) return undefined;
-            const { reached, paused } = this.#reachOf(paneId);
-            const route = this.#inputRoute(paneId, paused ? [] : reached, true);
-            const session = controller.sessionId;
-            // The native write refuses it once the line it was accepted on
-            // is gone, as `valid` does here.
-            const sourceAdmission = this.automaticInput.send(
-              controller,
-              "Completion",
-              deliver,
-              () => valid() && this.#acceptTarget(paneId, true),
-              false,
-              false,
-              false,
-              undefined,
-              session === undefined
-                ? []
-                : [{ session, epoch: controller.inputEpoch, seen: route.sourceSeen ?? null }],
-            );
-            // Peers type the suffix only once it reached this pane's shell
-            // at the prompt it was accepted for.
-            this.#route(paneId, data, { ...route, sourceAdmission: validated });
-            return sourceAdmission;
-          },
+  bindPane(paneId: PaneId, controller: TerminalController): void {
+    controller.terminal.onWriteParsed(() => {
+      if (this.broadcast.has(paneId) && controller.atSecretPrompt) {
+        this.#authRevision.set(controller, (this.#authRevision.get(controller) ?? 0) + 1);
+        void controller.invalidateInput();
+      }
+    });
+    controller.setInputListener(
+      (data) => this.#broadcastFrom(paneId, data),
+      (data, valid, deliver, validated) => {
+        if (!this.#acceptTarget(paneId, true)) return undefined;
+        const { reached, paused } = this.#reachOf(paneId);
+        const route = this.#inputRoute(paneId, paused ? [] : reached, true);
+        const session = controller.sessionId;
+        // The native write refuses it once the line it was accepted on
+        // is gone, as `valid` does here.
+        const sourceAdmission = this.automaticInput.send(
+          controller,
+          "Completion",
+          deliver,
+          () => valid() && this.#acceptTarget(paneId, true),
+          false,
+          false,
+          false,
+          undefined,
+          session === undefined
+            ? []
+            : [{ session, epoch: controller.inputEpoch, seen: route.sourceSeen ?? null }],
         );
-}
+        // Peers type the suffix only once it reached this pane's shell
+        // at the prompt it was accepted for.
+        this.#route(paneId, data, { ...route, sourceAdmission: validated });
+        return sourceAdmission;
+      },
+    );
+  }
 
-retain(open: ReadonlySet<PaneId>): void {
-this.broadcast.retain(open);
-for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
-}
+  retain(open: ReadonlySet<PaneId>): void {
+    this.broadcast.retain(open);
+    for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
+  }
 
-isStarting(pane: TerminalController): boolean { return this.#startupTyped.get(pane) === false; }
+  isStarting(pane: TerminalController): boolean {
+    return this.#startupTyped.get(pane) === false;
+  }
 
-readyFor(pane: TerminalController): Promise<number | undefined> | undefined { return this.#ready.get(pane)?.promise; }
+  readyFor(pane: TerminalController): Promise<number | undefined> | undefined {
+    return this.#ready.get(pane)?.promise;
+  }
 }

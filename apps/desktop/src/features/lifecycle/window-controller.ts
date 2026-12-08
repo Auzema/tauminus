@@ -5,35 +5,46 @@ import { liveState } from "@/features/hosts/host-status.ts";
 import { snapshotOf } from "@/features/hosts/host-axes.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { LifecycleStatus } from "@/ipc/index.ts";
-import { effectiveCloseBehavior, effectiveMinimizeBehavior } from "@/features/settings-dialog/readers.ts";
-import { type QuitImpact, type QuitTransfersState, computeQuitImpact } from "@/features/lifecycle/quit-impact.ts";
+import {
+  effectiveCloseBehavior,
+  effectiveMinimizeBehavior,
+} from "@/features/settings-dialog/readers.ts";
+import {
+  type QuitImpact,
+  type QuitTransfersState,
+  computeQuitImpact,
+} from "@/features/lifecycle/quit-impact.ts";
 import type { WindowState, WorkbenchOptions } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
 /** Tracks window lifecycle, confirmed runtimes and the effects of quitting. */
 export class WindowLifecycle {
-get #state(): WindowState { return this.#app.getState(); }
+  get #state(): WindowState {
+    return this.#app.getState();
+  }
 
-readonly #app: Workbench;
+  readonly #app: Workbench;
 
-constructor(app: Workbench) {
-this.#app = app;
+  constructor(app: Workbench) {
+    this.#app = app;
+  }
 
-}
+  #stopLifecycle: (() => void) | undefined;
 
-#stopLifecycle: (() => void) | undefined;
+  #quitRefreshTimer: ReturnType<typeof setInterval> | undefined;
 
-#quitRefreshTimer: ReturnType<typeof setInterval> | undefined;
+  #quitDialogEpoch = 0;
 
-#quitDialogEpoch = 0;
+  #quitTransferInFlight = false;
 
-#quitTransferInFlight = false;
+  readonly #linkUnsubs = new Map<string, () => void>();
 
-readonly #linkUnsubs = new Map<string, () => void>();
-
-#applyLifecycleStatus(status: LifecycleStatus): void {
+  #applyLifecycleStatus(status: LifecycleStatus): void {
     const closeBehavior = effectiveCloseBehavior(this.#app.settings.views, status.trayAvailable);
-    const minimizeBehavior = effectiveMinimizeBehavior(this.#app.settings.views, status.trayAvailable);
+    const minimizeBehavior = effectiveMinimizeBehavior(
+      this.#app.settings.views,
+      status.trayAvailable,
+    );
     this.#app.setState({
       ...this.#state,
       lifecycleStatus: status,
@@ -43,7 +54,7 @@ readonly #linkUnsubs = new Map<string, () => void>();
     });
   }
 
-/** Updates tray availability without overwriting live window maximize state. */
+  /** Updates tray availability without overwriting live window maximize state. */
   #applyTrayAvailability(trayAvailable: boolean, linuxTrayFallback: boolean): void {
     const closeBehavior = effectiveCloseBehavior(this.#app.settings.views, trayAvailable);
     const minimizeBehavior = effectiveMinimizeBehavior(this.#app.settings.views, trayAvailable);
@@ -60,7 +71,7 @@ readonly #linkUnsubs = new Map<string, () => void>();
     });
   }
 
-syncWindowBehaviors(): void {
+  syncWindowBehaviors(): void {
     const trayAvailable = this.#state.lifecycleStatus.trayAvailable;
     const closeBehavior = effectiveCloseBehavior(this.#app.settings.views, trayAvailable);
     const minimizeBehavior = effectiveMinimizeBehavior(this.#app.settings.views, trayAvailable);
@@ -72,7 +83,7 @@ syncWindowBehaviors(): void {
     }
   }
 
-#syncHostLinks(): void {
+  #syncHostLinks(): void {
     const hosts = this.#app.hosts.getSnapshot().view.hosts;
     const activeIds = new Set(hosts.filter((h) => h.protocol === "ssh").map((h) => h.id));
     this.#app.inventory?.sync([...activeIds]);
@@ -124,13 +135,13 @@ syncWindowBehaviors(): void {
     }
   }
 
-#impactWatchers = 0;
+  #impactWatchers = 0;
 
-#watchingImpact(): boolean {
+  #watchingImpact(): boolean {
     return this.#state.quitDialogOpen || this.#impactWatchers > 0;
   }
 
-#stopQuitRefresh(): void {
+  #stopQuitRefresh(): void {
     this.#quitDialogEpoch += 1;
     this.#quitTransferInFlight = false;
     if (this.#quitRefreshTimer !== undefined) {
@@ -139,7 +150,7 @@ syncWindowBehaviors(): void {
     }
   }
 
-#refreshQuitTransfers(): void {
+  #refreshQuitTransfers(): void {
     if (!this.#app.files || this.#quitTransferInFlight) return;
     const epoch = this.#quitDialogEpoch;
     this.#quitTransferInFlight = true;
@@ -163,7 +174,7 @@ syncWindowBehaviors(): void {
       });
   }
 
-/**
+  /**
    * Keeps live host links, port forwards, and SFTP transfers refreshed while an
    * impact view (such as the app-update restart confirmation) is visible.
    */
@@ -201,7 +212,7 @@ syncWindowBehaviors(): void {
     };
   }
 
-/**
+  /**
    * Requests Quit through the native lifecycle cancellation path (same as tray
    * Quit) so any pending Close probe is invalidated before opening the Quit
    * confirmation dialog.
@@ -216,7 +227,7 @@ syncWindowBehaviors(): void {
     this.openQuitDialog();
   }
 
-/** Opens the Quit impact confirmation dialog and refreshes active forwards and transfers. */
+  /** Opens the Quit impact confirmation dialog and refreshes active forwards and transfers. */
   openQuitDialog(): void {
     this.#stopQuitRefresh();
     const quitTransfers: QuitTransfersState = this.#app.files
@@ -238,7 +249,7 @@ syncWindowBehaviors(): void {
     }
   }
 
-closeQuitDialog(): void {
+  closeQuitDialog(): void {
     if (!this.#state.quitDialogOpen) return;
     this.#stopQuitRefresh();
     this.#app.setState({
@@ -249,7 +260,7 @@ closeQuitDialog(): void {
     this.#app.focusActivePane();
   }
 
-confirmQuit(): void {
+  confirmQuit(): void {
     this.#stopQuitRefresh();
     this.#app.setState({
       ...this.#state,
@@ -261,13 +272,13 @@ confirmQuit(): void {
     });
   }
 
-minimizeWindow(): void {
+  minimizeWindow(): void {
     void this.#app.lifecycle?.minimize().catch((error: unknown) => {
       console.warn("window minimize failed", error);
     });
   }
 
-toggleWindowMaximize(): void {
+  toggleWindowMaximize(): void {
     if (!this.#app.lifecycle) return;
     void this.#app.lifecycle.toggleMaximize().then(
       (windowMaximized) =>
@@ -283,7 +294,7 @@ toggleWindowMaximize(): void {
     );
   }
 
-requestCloseWindow(): void {
+  requestCloseWindow(): void {
     if (this.#app.lifecycle) {
       void this.#app.lifecycle.requestClose().catch((error: unknown) => {
         console.warn("window close request failed", error);
@@ -295,7 +306,7 @@ requestCloseWindow(): void {
     }
   }
 
-/** Computes the current Quit impact summary for the Quit dialog. */
+  /** Computes the current Quit impact summary for the Quit dialog. */
   quitImpact(formatTime?: (ms: number) => string): QuitImpact {
     let activeForwards = 0;
     if (this.#app.forwards) {
@@ -317,8 +328,8 @@ requestCloseWindow(): void {
     });
   }
 
-watchLifecycle(options: WorkbenchOptions): void {
-if (options.lifecycle) {
+  watchLifecycle(options: WorkbenchOptions): void {
+    if (options.lifecycle) {
       this.#stopLifecycle = options.lifecycle.watch((event) => {
         if (event.kind === "quitRequested") {
           this.openQuitDialog();
@@ -342,16 +353,16 @@ if (options.lifecycle) {
         (error: unknown) => console.warn("lifecycle status failed", error),
       );
     }
-this.#syncHostLinks();
-this.#app.hosts.subscribe(() => {
+    this.#syncHostLinks();
+    this.#app.hosts.subscribe(() => {
       this.#syncHostLinks();
     });
-}
+  }
 
-dispose(): void {
-this.#stopQuitRefresh();
-this.#stopLifecycle?.();
-for (const unsub of this.#linkUnsubs.values()) unsub();
-this.#linkUnsubs.clear();
-}
+  dispose(): void {
+    this.#stopQuitRefresh();
+    this.#stopLifecycle?.();
+    for (const unsub of this.#linkUnsubs.values()) unsub();
+    this.#linkUnsubs.clear();
+  }
 }

@@ -228,7 +228,9 @@ export function registerCommands(shell: Workbench): void {
     () => (shell.settings.available ? undefined : "Settings are not available in this window"),
     "App",
   );
-  add("app.quit", "Quit Tauminus", "Navigate", ["exit", "close"], () => shell.windowLifecycle.requestQuit());
+  add("app.quit", "Quit Tauminus", "Navigate", ["exit", "close"], () =>
+    shell.windowLifecycle.requestQuit(),
+  );
 
   add(
     "tab.new",
@@ -424,7 +426,9 @@ export function registerCommands(shell: Workbench): void {
       : "The focused pane is not a tmux session in control mode");
   const noRuntime = () =>
     missing(shell.runtime, "tmux") ??
-    (shell.tabs.focusedRuntime() === undefined ? "The focused pane is not a tmux session" : undefined);
+    (shell.tabs.focusedRuntime() === undefined
+      ? "The focused pane is not a tmux session"
+      : undefined);
   const runtimeCall =
     (call: (client: RuntimeClient, control: number) => Promise<unknown>) => () => {
       const focused = shell.tabs.focusedRuntime();
@@ -529,7 +533,12 @@ export function registerCommands(shell: Workbench): void {
     "Port forwarding",
     "Host tools",
     ["tunnel", "ssh -L"],
-    () => shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null, false, "Tunnels"),
+    () =>
+      shell.hostActions.openHostTools(
+        shell.hostActions.focusedHost()?.id ?? null,
+        false,
+        "Tunnels",
+      ),
     () => missing(shell.forwards, "Port forwarding"),
   );
   add(
@@ -537,10 +546,22 @@ export function registerCommands(shell: Workbench): void {
     "Snippets",
     "Host tools",
     ["saved commands"],
-    () => shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null, false, "Terminal tools"),
+    () =>
+      shell.hostActions.openHostTools(
+        shell.hostActions.focusedHost()?.id ?? null,
+        false,
+        "Terminal tools",
+      ),
     () => missing(shell.snippets, "Snippets"),
   );
-  add("serial.open", "Open a serial port", "Host tools", ["com", "tty"], () => shell.serialPicker.setOpen(true), () => missing(shell.serial, "Serial"));
+  add(
+    "serial.open",
+    "Open a serial port",
+    "Host tools",
+    ["com", "tty"],
+    () => shell.serialPicker.setOpen(true),
+    () => missing(shell.serial, "Serial"),
+  );
   add(
     "recordings.open",
     "Recordings: play back recorded sessions",

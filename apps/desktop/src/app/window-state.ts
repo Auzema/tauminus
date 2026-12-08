@@ -1,7 +1,42 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { AgentsClient, GuardClient, AnswerSpec, FilesClient, ForwardsClient, HistoryClient, HostLinkClient, SessionInventoryClient, HostsClient, LayoutClient, LifecycleClient, LifecycleStatus, LinkOpener, LinkView, ProjectView, ProjectsClient, PromptKind, RecentsClient, InstallClient, HostDependenciesClient, PreflightClient, SessionClient, RecordingsClient, SerialClient, SnippetsClient, SyncClient, MigrationNoticeClient, RuntimeClient, TriggersClient, UpdatesClient, ClipboardGateClient, TextClipboard, VaultClient, SettingsClient } from "@/ipc/index.ts";
+import type {
+  AgentsClient,
+  GuardClient,
+  AnswerSpec,
+  FilesClient,
+  ForwardsClient,
+  HistoryClient,
+  HostLinkClient,
+  SessionInventoryClient,
+  HostsClient,
+  LayoutClient,
+  LifecycleClient,
+  LifecycleStatus,
+  LinkOpener,
+  LinkView,
+  ProjectView,
+  ProjectsClient,
+  PromptKind,
+  RecentsClient,
+  InstallClient,
+  HostDependenciesClient,
+  PreflightClient,
+  SessionClient,
+  RecordingsClient,
+  SerialClient,
+  SnippetsClient,
+  SyncClient,
+  MigrationNoticeClient,
+  RuntimeClient,
+  TriggersClient,
+  UpdatesClient,
+  ClipboardGateClient,
+  TextClipboard,
+  VaultClient,
+  SettingsClient,
+} from "@/ipc/index.ts";
 import type { Keymap } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import type { Activity } from "@/features/terminal/activity.ts";
@@ -13,7 +48,10 @@ import type { LiveSnapshot } from "@/features/hosts/host-axes.ts";
 import type { AddHostMode } from "@/features/hosts/add-host.ts";
 import type { SidebarLayout } from "@/features/sidebar/sidebar-layout.ts";
 import type { FrameMode } from "@/app/frame.ts";
-import type { EffectiveCloseBehavior, MinimizeBehavior } from "@/features/settings-dialog/readers.ts";
+import type {
+  EffectiveCloseBehavior,
+  MinimizeBehavior,
+} from "@/features/settings-dialog/readers.ts";
 import type { LastConfirmedRuntime, QuitTransfersState } from "@/features/lifecycle/quit-impact.ts";
 
 export type PaletteScope = "all" | "projects";
@@ -177,53 +215,53 @@ export type NewTabTarget =
   | { kind: "local" };
 
 export interface WorkbenchOptions {
-    gateInput?: AgentsClient["gateInput"];
-    agents?: () => Promise<AgentsClient>;
-    guard?: () => Promise<GuardClient>;
-    preflight?: PreflightClient | undefined;
-    dependencies?: HostDependenciesClient | undefined;
-    installs?: InstallClient | undefined;
-    sessions: SessionClient;
-    hosts: HostsClient;
-    hostLinks?: HostLinkClient;
-    /** The session inventory; without it the host tree scans nothing. */
-    inventory?: SessionInventoryClient;
-    /** The agent sessions store's client; without it the Agents region is hidden. */
-    agentSessions?: AgentsClient;
-    vault: VaultClient;
-    links?: LinkOpener;
-    userAgent: string;
-    storage: Storage | undefined;
-    root: HTMLElement;
-    clipboard: TextClipboard | undefined;
-    /** Backend-enforced OSC 52 clipboard policy gate. */
-    clipboardGate?: ClipboardGateClient | undefined;
-    /** Where commands are recorded; none keeps no history. */
-    history?: HistoryClient;
-    /** The projects; without them a new local terminal takes its tab's project as it is. */
-    projects?: ProjectsClient;
-    /** The device layout; without it the host tree's open branches are not kept. */
-    layout?: LayoutClient;
-    /** Window lifecycle and system tray; without it Close/Quit run in-page only. */
-    lifecycle?: LifecycleClient;
-    forwards?: ForwardsClient;
-    files?: FilesClient;
-    snippets?: SnippetsClient;
-    sync?: SyncClient;
-    triggers?: TriggersClient;
-    serial?: SerialClient;
-    recordings?: RecordingsClient;
-    runtime?: RuntimeClient;
-    /** The notice for settings this build dropped, shown once at start. */
-    migrationNotice?: MigrationNoticeClient;
-    /** What New terminal makes on a host; plain when absent. */
-    defaultRuntime?: (hostId: string) => "plain" | "tmux";
-    zmodem?: ZmodemClient;
-    renderer?: RendererPreference;
-    /** New versions; none never looks. */
-    updates?: UpdatesClient;
-    /** The settings store; without it Settings is unavailable and the appearance stays as it is. */
-    settings?: SettingsClient;
-    /** The recent projects; without them Start lists none and nothing is noted. */
-    recents?: RecentsClient;
-  }
+  gateInput?: AgentsClient["gateInput"];
+  agents?: () => Promise<AgentsClient>;
+  guard?: () => Promise<GuardClient>;
+  preflight?: PreflightClient | undefined;
+  dependencies?: HostDependenciesClient | undefined;
+  installs?: InstallClient | undefined;
+  sessions: SessionClient;
+  hosts: HostsClient;
+  hostLinks?: HostLinkClient;
+  /** The session inventory; without it the host tree scans nothing. */
+  inventory?: SessionInventoryClient;
+  /** The agent sessions store's client; without it the Agents region is hidden. */
+  agentSessions?: AgentsClient;
+  vault: VaultClient;
+  links?: LinkOpener;
+  userAgent: string;
+  storage: Storage | undefined;
+  root: HTMLElement;
+  clipboard: TextClipboard | undefined;
+  /** Backend-enforced OSC 52 clipboard policy gate. */
+  clipboardGate?: ClipboardGateClient | undefined;
+  /** Where commands are recorded; none keeps no history. */
+  history?: HistoryClient;
+  /** The projects; without them a new local terminal takes its tab's project as it is. */
+  projects?: ProjectsClient;
+  /** The device layout; without it the host tree's open branches are not kept. */
+  layout?: LayoutClient;
+  /** Window lifecycle and system tray; without it Close/Quit run in-page only. */
+  lifecycle?: LifecycleClient;
+  forwards?: ForwardsClient;
+  files?: FilesClient;
+  snippets?: SnippetsClient;
+  sync?: SyncClient;
+  triggers?: TriggersClient;
+  serial?: SerialClient;
+  recordings?: RecordingsClient;
+  runtime?: RuntimeClient;
+  /** The notice for settings this build dropped, shown once at start. */
+  migrationNotice?: MigrationNoticeClient;
+  /** What New terminal makes on a host; plain when absent. */
+  defaultRuntime?: (hostId: string) => "plain" | "tmux";
+  zmodem?: ZmodemClient;
+  renderer?: RendererPreference;
+  /** New versions; none never looks. */
+  updates?: UpdatesClient;
+  /** The settings store; without it Settings is unavailable and the appearance stays as it is. */
+  settings?: SettingsClient;
+  /** The recent projects; without them Start lists none and nothing is noted. */
+  recents?: RecentsClient;
+}

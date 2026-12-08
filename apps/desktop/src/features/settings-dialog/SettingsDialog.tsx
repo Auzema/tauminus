@@ -741,12 +741,17 @@ export function SettingsDialog({
               Identities can store secrets in the local vault or refer to a password manager. Manage
               their sources in Keys &amp; vaults.
             </p>
-            <Button size="sm" onClick={() => leave.current?.(() => historyShell.hostActions.openVault())}>
+            <Button
+              size="sm"
+              onClick={() => leave.current?.(() => historyShell.hostActions.openVault())}
+            >
               Keys &amp; vaults
             </Button>
             <Button
               size="sm"
-              onClick={() => leave.current?.(() => historyShell.hostActions.openVault("Known hosts"))}
+              onClick={() =>
+                leave.current?.(() => historyShell.hostActions.openVault("Known hosts"))
+              }
             >
               Known hosts
             </Button>

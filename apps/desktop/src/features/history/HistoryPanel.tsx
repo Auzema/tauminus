@@ -178,7 +178,11 @@ export function HistoryPanel({
             </select>
           </label>
           {archive && clearState === "idle" && (
-            <button type="button" className="tm-btn tm-btn-sm" onClick={() => setClearState("confirm")}>
+            <button
+              type="button"
+              className="tm-btn tm-btn-sm"
+              onClick={() => setClearState("confirm")}
+            >
               Delete history for {archive.label}
             </button>
           )}

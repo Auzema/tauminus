@@ -437,7 +437,9 @@ describe("named workspaces", () => {
       ],
     });
     const incompatible = (await store.listNamed()).find((item) => item.name === "Other settings")!;
-    await expect(app.savedWorkspaces.openNamedWorkspace(incompatible.id)).rejects.toThrow("different settings");
+    await expect(app.savedWorkspaces.openNamedWorkspace(incompatible.id)).rejects.toThrow(
+      "different settings",
+    );
     expect(app.activeController()).toBe(original);
   });
 

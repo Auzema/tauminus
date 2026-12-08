@@ -146,7 +146,7 @@ test("finds same-named saved projects by host and path in the scoped palette", a
   await expect(search.options).toHaveCount(1);
   await search.input.press("Enter");
   await expect(dialogs(page).named("Find a project or tab")).toHaveCount(0);
-  await expect(page.getByText("No open tabs in Synapse.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "No open tabs in Synapse" })).toBeVisible();
   await expect(frame(page).tabs).toHaveCount(0);
 });
 
@@ -240,7 +240,8 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
       await search.input.fill("maximise pane");
       await expect(search.options.first().locator("kbd")).toHaveText(maximize);
       await search.input.press("Enter");
-      await expect(frame(page).panes).toHaveCount(1);
+      await expect(frame(page).panes).toHaveCount(2);
+      await expect(frame(page).panes.filter({ visible: true })).toHaveCount(1);
       await expect(frame(page).terminalInput).toBeFocused();
       await page.keyboard.press(openKey);
       await search.input.fill("restore panes");
@@ -248,7 +249,7 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
       await expect(search.options.first().locator("kbd")).toHaveText(maximize);
       await search.input.press("Escape");
       await page.keyboard.press(maximizeKey);
-      await expect(frame(page).panes).toHaveCount(2);
+      await expect(frame(page).panes.filter({ visible: true })).toHaveCount(2);
     });
   });
 }
