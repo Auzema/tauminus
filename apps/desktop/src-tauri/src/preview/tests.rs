@@ -19,7 +19,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Manager, WebviewWindowBuilder};
 
 use super::*;
-use crate::{Paths, install, specta_builder};
+use crate::{Paths, install, invoke_handler};
 
 include!("../command_names.rs");
 
@@ -161,7 +161,7 @@ fn app_with_real_access(name: &str) -> (App<tauri::test::MockRuntime>, PathBuf) 
     // `test = true` leaves out the Info.plist that `run` already embeds on
     // macOS; embedding it twice in one binary does not compile there.
     let app = mock_builder()
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(invoke_handler())
         .build(tauri::generate_context!(test = true))
         .unwrap();
     install(

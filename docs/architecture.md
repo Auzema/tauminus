@@ -666,6 +666,26 @@ backend RSS was 193.99 MiB, WebKit RSS was 633.01 MiB and combined idle
 CPU was 1.87% of one core. The same job measured 174.62 MiB of backend
 RSS with a single quiet PTY. [Linux report and raw artifact](https://github.com/hofang42/tauminus/actions/runs/48033323749)
 
+A Debian 12 / WSL2 run with WebKitGTK 2.50.6 and Xvfb on a Ryzen 5 6600H
+compared the release at `48e8b968` with a dispatcher that collects Specta
+command metadata only for binding export. Both builds used the same frontend.
+The first pair ran the baseline first. The repeat used the same binaries in
+reverse order.
+
+| Run | Backend peak RSS, 1 / 64 tabs | WebKit peak RSS, 1 / 64 tabs | Combined idle CPU, 1 / 64 tabs | Status p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 187.08 / 208.94 MiB | 289.86 / 652.79 MiB | 2.77% / 3.67% | 24.08 ms |
+| Direct dispatcher | 184.30 / 205.41 MiB | 288.68 / 639.36 MiB | 2.88% / 4.52% | 55.06 ms |
+| Direct dispatcher, repeat | 182.13 / 203.71 MiB | 290.73 / 668.96 MiB | 3.80% / 4.45% | 78.77 ms |
+| Baseline, repeat | 186.62 / 208.11 MiB | 293.63 / 675.29 MiB | 2.58% / 4.86% | 121.38 ms |
+
+Full-load backend RSS fell by 3.54 and 4.40 MiB. The executable mapping
+accounted for 2,504 and 2,220 KiB of those differences. All four runs kept 64
+streams, refused the 65th at both boundaries and delivered 40 status probes
+each. The second baseline failed the 100 ms latency check. All four exceeded
+the backend RSS and combined idle CPU budgets, and CPU and latency changed
+direction between pairs. [Four raw reports and sampling details](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7525321419)
+
 **Keep the cap at 64 attached streams.** Even one tab exceeded both
 budgets on this runner. Lowering the cap would restrict sessions while
 leaving the measured baseline over budget. On all three runs the 65th

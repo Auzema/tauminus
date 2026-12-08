@@ -101,7 +101,7 @@ use tauminus_app::{Bounds, PreviewEvent, PreviewHost};
 use tauri::{App, Manager, Wry};
 
 use super::*;
-use crate::{Paths, install, specta_builder};
+use crate::{Paths, install, invoke_handler};
 
 // Tauri only serves the packaged document when custom-protocol is enabled.
 #[cfg(not(dev))]
@@ -730,7 +730,7 @@ fn native_app_with(
     };
     let mut app = tauri::Builder::<Wry>::default()
         .any_thread()
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(invoke_handler())
         .setup(move |app| {
             setup(app);
             install(app, paths);

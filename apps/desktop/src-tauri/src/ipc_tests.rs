@@ -13,7 +13,7 @@ use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop
 use tauri::webview::InvokeRequest;
 use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
-use crate::{Paths, install, specta_builder};
+use crate::{Paths, install, invoke_handler};
 
 mod identity_delete;
 mod oversized_inputs;
@@ -52,9 +52,7 @@ pub(crate) fn app_with_builder(
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
     let app = builder
-        .invoke_handler(crate::bounded_invoke_handler(
-            specta_builder().invoke_handler(),
-        ))
+        .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .build(mock_context(noop_assets()))
         .unwrap();
     // In place of the system's dialog, which the mock runtime has not.
@@ -1329,7 +1327,7 @@ fn an_unreadable_host_file_is_reported_and_left_alone() {
     std::fs::write(dir.join("config/hosts.json"), "{ not json").unwrap();
     let _cleanup = Scratch(dir.clone());
     let app = mock_builder()
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     install(
@@ -1377,7 +1375,7 @@ fn a_host_saved_with_an_ipv6_address_new_input_refuses_lists_and_can_be_correcte
     .unwrap();
     let _cleanup = Scratch(dir.clone());
     let app = mock_builder()
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     install(
@@ -2309,7 +2307,7 @@ fn projects_with(
     home: Option<std::path::PathBuf>,
 ) -> App<tauri::test::MockRuntime> {
     let app = mock_builder()
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     install(
@@ -2655,7 +2653,7 @@ fn unreadable_settings_turn_avatars_off() {
     std::fs::write(dir.join("config/settings.json"), "{ not json").unwrap();
     let scratch = Scratch(dir.clone());
     let app = mock_builder()
-        .invoke_handler(specta_builder().invoke_handler())
+        .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     install(

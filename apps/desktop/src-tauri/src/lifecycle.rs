@@ -1545,7 +1545,7 @@ mod tests {
             )
         };
         let app = mock_builder()
-            .invoke_handler(crate::specta_builder().invoke_handler())
+            .invoke_handler(crate::invoke_handler())
             .manage(LifecycleState::default())
             .manage(workspaces::CloseGate::default())
             .manage(workspaces::WorkspacesState::Ready(open()))
