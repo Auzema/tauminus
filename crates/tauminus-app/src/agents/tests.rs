@@ -223,12 +223,16 @@ struct World {
 }
 
 fn world() -> World {
+    world_with_clock(|| HostTime(7))
+}
+
+fn world_with_clock(clock: impl Fn() -> HostTime + Send + Sync + 'static) -> World {
     let runtime = Arc::new(FakeRuntime::default());
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let agents = Arc::new(AgentSessions::new(
         Arc::clone(&runtime) as Arc<dyn AgentRuntime>,
         Arc::clone(&sessions),
-        || HostTime(7),
+        clock,
     ));
     World {
         agents,
@@ -681,6 +685,48 @@ async fn eventually(until: impl Fn() -> bool) {
 }
 
 const EVERY: Duration = Duration::from_millis(5);
+
+#[tokio::test(start_paused = true)]
+async fn ten_quiet_minutes_of_running_process_checks_preserve_the_working_row() {
+    let started = Instant::now();
+    let world = world_with_clock(move || {
+        HostTime(7 + u64::try_from(started.elapsed().as_millis()).unwrap())
+    });
+    let web = host("web");
+    world.agents.set_tracking(&web, HOOKS);
+    let key = world.agents.start(request(&web)).await.unwrap();
+    world.agents.journal(&web, hook(1, 1, HookReport::Working));
+    let before = row(&world.agents, &key).state;
+    assert_eq!(
+        (before.activity(), before.result()),
+        (Activity::Working, None)
+    );
+
+    let check = Arc::new(FakeCheck::default());
+    let minute = Duration::from_secs(60);
+    let follower = world
+        .agents
+        .follow_processes(web, Arc::clone(&check) as _, minute);
+    tokio::task::yield_now().await;
+    for _ in 0..10 {
+        tokio::time::advance(minute).await;
+        tokio::task::yield_now().await;
+    }
+    let asks = check.asks.lock().unwrap();
+    assert_eq!(asks.len(), 11, "one initial check and ten minute ticks");
+    assert!(
+        asks.iter()
+            .all(|targets| targets.len() == 1 && targets[0].key == key)
+    );
+    let shown = row(&world.agents, &key);
+    assert!(shown.tracking.process);
+    assert_eq!(
+        (shown.state.activity(), shown.state.result()),
+        (Activity::Working, None)
+    );
+    assert_eq!(shown.state.changed_at(), before.changed_at());
+    follower.abort();
+}
 
 /// A detached agent's process that ends reaches its row from the check itself:
 /// the poller asks the host for the pane the record holds, with its pid, and a
