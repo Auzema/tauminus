@@ -254,17 +254,31 @@ jobs:
         env:
           VITE_TAUMINUS_BENCH: "1"
         run: pnpm test src/bench
-      - run: pnpm e2e
+      - name: Run browser tests, including the chained EPIC demo
+        id: browser-tests
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: browser-results.xml
+        run: pnpm e2e --retries=0 --reporter=github,list,junit
       - run: pnpm exec vite build
 
       # The in-memory shell used by e2e must never ship.
       - name: Check the production bundle has no test shell
         run: "! grep -rl 'command not found' dist/assets"
 
+      - name: Retain Linux browser results and any EPIC failure trace
+        if: ${{ !cancelled() && steps.browser-tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-results-linux
+          path: |
+            apps/desktop/browser-results.xml
+            apps/desktop/test-results/demo-epic-*/trace.zip
+          retention-days: 7
+
 
   # Run the exit gate independently of the full frontend suite and its lint checks.
   m9-demo:
-    name: M9 demo (${{ matrix.os }})
+    name: Milestone demos (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -286,8 +300,25 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - id: chromium
+        run: pnpm exec playwright install --with-deps chromium
       - run: pnpm e2e demo-m9.spec.ts
+      # Frontend already runs this journey on Linux as part of the full browser suite.
+      - name: Run the chained EPIC demo
+        id: epic
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' && runner.os != 'Linux' }}
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: epic-results.xml
+        run: pnpm e2e demo-epic.spec.ts --workers=1 --retries=0 --reporter=github,list,junit
+      - name: Retain EPIC demo results and any failure trace
+        if: ${{ !cancelled() && steps.epic.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: epic-demo-${{ matrix.os }}
+          path: |
+            apps/desktop/epic-results.xml
+            apps/desktop/test-results/demo-epic-*/trace.zip
+          retention-days: 7
 
   policy:
     name: Licenses, advisories, spelling

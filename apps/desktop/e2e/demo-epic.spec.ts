@@ -132,7 +132,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await inspector.locator('[data-file-path="README.md"]').click();
     const editor = page.getByRole("textbox", { name: "Edit README.md" });
     await expect(editor).toHaveText("# Demo");
-    await editor.press("Control+End");
+    await editor.press("ControlOrMeta+End");
     const line = "Checked the project session.";
     await page.keyboard.insertText(line + "\n");
     await expect.poll(repository.contents).toBe(readme + line + "\n");
