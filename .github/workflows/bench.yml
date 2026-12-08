@@ -153,8 +153,6 @@ jobs:
 
       - name: Check cold editor and language bundle costs
         if: ${{ !cancelled() }}
-        env:
-          TAUMINUS_BENCH_BUNDLE: "1"
         working-directory: apps/desktop
         run: pnpm exec vitest run --project build src/features/editor/bundle.test.ts
 

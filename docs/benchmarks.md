@@ -153,17 +153,23 @@ or select a language. It sums the gzip level 9 sizes of the files reached by
 static imports, including any facade. It counts each file once, excluding files
 already loaded at startup and, for languages, by the editor.
 
+The Windows production build at `cc2eed1d` produced these totals from the
+emitted import graph. [Measured source](https://github.com/KKloudTarus/tauminus/tree/cc2eed1d92179aadd0e5c61dc0afc285b9075faf)
+
 | First use | Uncached gzip bytes | Budget | Result |
 | --- | ---: | ---: | --- |
-| Editor | 109,837 | < 110,000 | Passed |
-| Plain Markdown with its automatic preview | 64,828 | < 75,000 | Passed |
-| Markdown with its automatic preview and embedded JavaScript | 98,216 | < 75,000 | Missed (#224) |
-| HTML without embedded JavaScript | 33,396 | < 75,000 | Passed |
-| HTML with embedded JavaScript | 70,390 | < 75,000 | Passed |
+| Editor | 109,889 | < 110,000 | Passed |
+| Plain Markdown with its automatic preview | 47,951 | < 75,000 | Passed |
+| Markdown with its automatic preview and embedded JavaScript | 74,337 | < 75,000 | Passed |
+| HTML without embedded JavaScript | 28,582 | < 75,000 | Passed |
+| HTML with embedded JavaScript | 54,968 | < 75,000 | Passed |
 
-These measurements are from `bf6ff4f7`. The earlier build at `7d7bbf30`
-left 156 B of editor headroom and exceeded the plain Markdown budget by
-22,817 B. [Earlier production bundle results](https://github.com/hofang42/tauminus/actions/runs/48053832248)
+Mixed Markdown was 663 B below its budget. A separate Chromium run at
+`682e6234` fetched 74,350 uncached gzip bytes for a document containing
+both a script and a style. [Chromium measurement on the PR head](https://github.com/KKloudTarus/tauminus/pull/573)
+
+The earlier build at `7d7bbf30` left 156 B of editor headroom and exceeded
+the plain Markdown budget by 22,817 B. [Earlier production bundle results](https://github.com/hofang42/tauminus/actions/runs/48053832248)
 
 Run `pnpm exec vitest run --project build src/features/editor/bundle.test.ts`
 from `apps/desktop` to reproduce the totals. Opening Find or selecting text
@@ -172,9 +178,10 @@ to 109,673 B. That build measured 12,495 B for the automatic preview and
 962,826 B for startup, editor and Markdown combined, counting each file
 once. [Production build and Chromium search tests](https://github.com/hofang42/tauminus/actions/runs/48041503447)
 
-In a Windows production build based on `7d7bbf30`, loading JavaScript only
-when the HTML parser encounters a script or event handler changed the cold
-Markdown costs below. Each row includes the automatic preview. Chromium
+Before #573, a Windows production build based on `7d7bbf30` delayed loading
+JavaScript until the HTML parser encountered a script or event handler. The
+table below shows how that changed the cold Markdown costs. Each row includes
+the automatic preview. Chromium
 requested the same assets that the production import graph predicted.
 
 | Markdown contents | Before (gzip B) | After (gzip B) |
@@ -182,10 +189,9 @@ requested the same assets that the production import graph predicted.
 | Plain Markdown, an HTML section, or a CSS style block | 97,817 | 64,828 |
 | A JavaScript block, alone or alongside a CSS style block | 97,817 | 98,216 |
 
-Adding a script to an open Markdown document fetched another 33,388 B.
-The default suite enforces the plain Markdown budget and reports the
-remaining script case tracked in #224. The Bench workflow sets
-`TAUMINUS_BENCH_BUNDLE=1` to enforce every budget.
+In that earlier build, adding a script to an open Markdown document fetched
+another 33,388 B. The production bundle test now enforces the editor and every
+language budget on each run, including Markdown and HTML with embedded JavaScript.
 
 ## 2026-10-21: local shell output through the full pipeline
 
