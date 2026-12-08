@@ -726,7 +726,7 @@ export const commands = {
 	 */
 	forwardDuplicate: (host: string, ruleId: string) => typedError<ForwardSpec, CommandError>(__TAURI_INVOKE("forward_duplicate", { host, ruleId })),
 	/**  Every rule that ran or failed since the app started. */
-	forwardsStatus: () => __TAURI_INVOKE<ForwardState[]>("forwards_status"),
+	forwardsStatus: (waitIfEmpty: boolean | null) => __TAURI_INVOKE<ForwardState[]>("forwards_status", { waitIfEmpty }),
 	/**
 	 *  Whether the preview is available on this platform. The tab shows the
 	 *  reason instead of a view when it is not.

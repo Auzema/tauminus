@@ -957,6 +957,53 @@ impl RuleSource for Saved {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn empty_status_waiters_wake_on_start_apply_and_auto_restore() {
+    let db = login("db", "db.internal");
+    let rule = ForwardRule {
+        auto_start: true,
+        ..local("auto", 8080)
+    };
+    let saved = Saved(Some(vec![rule.clone()]));
+    for action in ["start", "apply", "restore"] {
+        let rig = rig(FakeConnector {
+            delay: Duration::from_secs(2),
+            ..FakeConnector::default()
+        });
+        let change = async {
+            match action {
+                "start" => go(&rig, &db, &rule).await.unwrap(),
+                "apply" => apply(&rig, &db, &rule).await.unwrap(),
+                _ => {
+                    let mark = rig.forwards.host_mark(&db.host);
+                    let results = rig.forwards.restore(&db, mark, prompter(), &saved).await;
+                    *results[0].1.as_ref().unwrap()
+                }
+            }
+        };
+        let observe = async {
+            tokio::join!(
+                rig.forwards.wait_while_empty(),
+                rig.forwards.wait_while_empty(),
+            );
+            assert!(state(&rig, "auto").starting);
+            rig.forwards.wait_while_empty().await;
+        };
+        let (seen, port) = tokio::join!(
+            biased;
+            tokio::time::timeout(Duration::from_secs(1), observe),
+            change
+        );
+        seen.expect("all idle windows should see Starting before login finishes");
+        assert_eq!(port, 8080);
+    }
+    let rig = rig(FakeConnector::default());
+    let before = Instant::now();
+    rig.forwards.wait_while_empty().await;
+    let elapsed = before.elapsed();
+    assert!((Duration::from_secs(10)..Duration::from_secs(11)).contains(&elapsed));
+}
+
 #[tokio::test]
 async fn a_rule_with_auto_start_comes_back_after_a_reconnect_and_one_without_does_not() {
     let rig = rig(FakeConnector::default());

@@ -553,11 +553,15 @@ pub(crate) fn forward_stop(
 #[specta::specta]
 pub(crate) async fn forwards_status<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    wait_if_empty: Option<bool>,
 ) -> Vec<ForwardState> {
     use tauri::Manager;
+    let forwards = app.state::<Arc<Forwards>>();
+    if wait_if_empty == Some(true) {
+        forwards.wait_while_empty().await;
+    }
     let hosts = app.state::<crate::hosts::Hosts>();
     let gate = app.state::<crate::sync::Gate>();
-    let forwards = app.state::<Arc<Forwards>>();
     let book = hosts.book().ok();
     let mut reviews = std::collections::HashMap::new();
     if let Some(book) = book {

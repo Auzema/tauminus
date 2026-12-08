@@ -35,11 +35,7 @@ export function ruleKey(host: string, rule: string): string {
 
 const CANCEL: AnswerSpec = { kind: "cancel" };
 
-/**
- * Forwarding as the UI sees it, outside React. Status comes from the
- * backend; while something watches, it is read once a second, which costs
- * one call listing at most a few hundred rules.
- */
+/** Forwarding as the UI sees it, shared by this window's watchers. */
 export class ForwardsStore {
   readonly #client: ForwardsClient;
   readonly #listeners = new Set<() => void>();
@@ -55,7 +51,8 @@ export class ForwardsStore {
   #watchers = 0;
   #read = 0;
   #published = 0;
-  #timer: ReturnType<typeof setInterval> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #waiting = false;
   /** Asks to unlock the vault, then runs `retry`. */
   readonly #unlock: (retry: () => void) => void;
 
@@ -71,12 +68,11 @@ export class ForwardsStore {
 
   getSnapshot = (): ForwardsState => this.#state;
 
-  /** Reads status once a second until the returned function is called. */
+  /** Watches for the first rule and polls existing rules once a second. */
   watch(): () => void {
     this.#watchers += 1;
     if (this.#watchers === 1) {
       void this.refresh();
-      this.#timer = setInterval(() => void this.refresh(), 1000);
     }
     let done = false;
     return () => {
@@ -84,16 +80,32 @@ export class ForwardsStore {
       done = true;
       this.#watchers -= 1;
       if (this.#watchers === 0 && this.#timer !== undefined) {
-        clearInterval(this.#timer);
+        clearTimeout(this.#timer);
         this.#timer = undefined;
       }
     };
   }
 
-  async refresh(): Promise<void> {
+  #schedulePoll(): void {
+    if (this.#watchers === 0 || this.#timer !== undefined) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      const waitIfEmpty = this.#state.running.size === 0 && this.#state.statusError === undefined;
+      if (!waitIfEmpty || !this.#waiting) void this.#readStatus(waitIfEmpty);
+    }, 1000);
+  }
+
+  refresh(): Promise<void> {
+    return this.#readStatus(false);
+  }
+
+  async #readStatus(waitIfEmpty: boolean): Promise<void> {
+    // Keep polling active rows and errors even if an earlier read is slow.
+    if (waitIfEmpty) this.#waiting = true;
+    else this.#schedulePoll();
     const read = ++this.#read;
     try {
-      const states = await this.#client.status();
+      const states = await this.#client.status(waitIfEmpty);
       if (read < this.#published) return;
       this.#published = read;
       // Entries that did not change keep their object, so rows that read
@@ -116,6 +128,9 @@ export class ForwardsStore {
       this.#published = read;
       const statusError = messageOf(error);
       if (statusError !== this.#state.statusError) this.#set({ ...this.#state, statusError });
+    } finally {
+      if (waitIfEmpty) this.#waiting = false;
+      this.#schedulePoll();
     }
   }
 
