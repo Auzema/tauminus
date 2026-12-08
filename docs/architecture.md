@@ -601,6 +601,28 @@ Bounds, with F = 64 KiB the flush size and C = 64 KiB the largest PTY read:
   reader holds (C), the reader's buffer (C), the batcher (F), and bytes in
   flight (H + F + C). That is 832 KiB, or 52 MiB for 64 sessions.
 
+### Native session load
+
+The Linux Bench job opens 64 local PTY tabs in the release desktop. Each has
+an agent screen tap and an xterm.js instance. A private loopback OpenSSH
+server accepts 20 host links and an exec channel per link for the journal.
+The fixture supplies hook lines and restores 500 additional detached
+records, 25 per host. The normal Agents list renders all 564 records.
+
+After terminal output stops, the sampler reads Linux process counters for
+60 elapsed seconds. It reports peak resident memory for the backend and
+the sum of its WebKit children separately. Idle CPU combines their user
+and kernel ticks as a percentage of one core. The SSH server, shells and
+sampler run outside those totals. The test times 40 distinct hook lines
+through the journal reader, list subscription and React row. The clock
+stops when the native webview reports the expected row label after layout,
+so it includes the return trip to Rust. The 38th sorted value is p95.
+
+The report is `bench-out/session-load.json`. The workflow also checks the
+832 KiB bound from the production PTY queue and flow-control limits and
+measures the screen model separately at 200 columns by 50 rows. The
+agent tap can queue another 256 KiB of output per attached screen.
+
 ### Ending a session
 
 `close` signals the pump, which calls the stream's `Terminator` directly
@@ -628,7 +650,7 @@ every session.
 `tauminus-agents` reads an agent pane's output for screen rules and OSC
 reports ([ADR 0037](adr/0037-agent-status-from-events.md)). It plugs into the
 pump as a second tap next to the recording tap (`TapKind::Agent`), behind the
-`ScreenModel` port, and nothing is wired to the desktop yet.
+`ScreenModel` port. The desktop installs it when an agent stream is attached.
 
 ```
 Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)─► worker task

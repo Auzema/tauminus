@@ -23,6 +23,11 @@ on:
       - ci/bench*
       - ci/idle.sh
       - apps/desktop/src/bench/**
+      - apps/desktop/src-tauri/src/agents/session_load.rs
+      - crates/tauminus-pty/src/**
+      - crates/tauminus-app/src/session.rs
+      - crates/tauminus-app/src/host_links.rs
+      - crates/tauminus-agents/src/journal.rs
       - apps/desktop/src/features/editor/**
       - apps/desktop/src/features/inspector/*iff*
       - xtask/src/flood.rs
@@ -62,7 +67,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
-            libayatana-appindicator3-dev librsvg2-dev xvfb xdotool dbus
+            libayatana-appindicator3-dev librsvg2-dev xvfb xdotool dbus openssh-server
+          sudo install -d -m 0755 /run/sshd
 
       # rustup reads rust-toolchain.toml and installs the pinned compiler.
       - name: Install Rust toolchain
@@ -91,8 +97,9 @@ jobs:
       # builds from source; Git Bash's perl lacks them. `&&`: pwsh checks only
       # the last command's exit code.
       - name: Build the benchmark binaries
+        id: binaries
         run: >-
-          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-session-load
           && cargo build --release --locked -p xtask
 
       # A desktop session has a D-Bus session bus; without one, WebKitGTK
@@ -111,6 +118,17 @@ jobs:
         run: |
           bash ci/bench.sh target/release/tauminus-desktop target/release bench-out
           bash ci/idle.sh tauminus Tauminus bench-out target/release/tauminus-desktop
+
+      - name: Measure 64 streams and 500 detached agents (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.binaries.outcome == 'success' }}
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          python3 -B ci/bench_session_load_test.py
+          cargo test --release --locked -p tauminus-pty default_pty_pipeline_bound_is_832_kib_per_stream
+          cargo test --release --locked -p tauminus-agents --test memory -- --nocapture
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            python3 -B ci/bench_session_load.py target/release/tauminus-desktop bench-out
 
       - name: Run the benchmark (Windows)
         if: runner.os == 'Windows'
