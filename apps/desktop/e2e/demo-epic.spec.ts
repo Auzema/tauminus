@@ -295,6 +295,50 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(ui.focusedScreen).toContainText("window 0: editor");
     await expect.poll(attached).toEqual(expected);
   });
+  await test.step("Download the host log from the phone and reopen the local destination", async () => {
+    const nav = page.getByRole("navigation", { name: "Workspace views" });
+    await nav.getByRole("button", { name: "More", exact: true }).tap();
+    const projectTools = page.getByRole("region", { name: projectPlace, exact: true });
+    await projectTools.getByRole("button", { name: "Transfers", exact: true }).tap();
+    const transfers = page.getByRole("main", { name: "Transfers" });
+    await transfers.getByRole("button", { name: "New transfer" }).tap();
+    const source = transfers.getByRole("region", { name: "Source", exact: true });
+    await source.getByRole("combobox", { name: "Source host" }).selectOption(host);
+    await expect(source.getByRole("textbox", { name: "Source path" })).toHaveValue("/home/ops");
+    const log = source.getByRole("row").filter({ hasText: "app.log" });
+    await expect(log.getByRole("gridcell", { name: "5.0 MB" })).toBeVisible();
+    await transfers.getByRole("button", { name: "Next: destination" }).tap();
+    const dest = transfers.getByRole("region", { name: "Destination", exact: true });
+    const destHost = dest.getByRole("combobox", { name: "Destination host" });
+    await destHost.selectOption({ label: "This computer" });
+    const destPath = dest.getByRole("textbox", { name: "Destination path" });
+    const received = dest.getByRole("row").filter({ hasText: "app.log" });
+    await expect(destPath).toHaveValue("/home/me");
+    await expect(dest.getByText("notes.txt", { exact: true })).toBeVisible();
+    await expect(received).toHaveCount(0);
+    await transfers.getByRole("button", { name: "Next: files" }).tap();
+    await log.tap();
+    await transfers.getByRole("button", { name: "Next: review" }).tap();
+    await expect(transfers.getByRole("definition")).toHaveText([
+      host + ":/home/ops",
+      "This computer:/home/me",
+      "app.log",
+    ]);
+    await transfers.getByRole("button", { name: "Start transfer" }).tap();
+    await transfers.getByRole("button", { name: "Back to transfers" }).tap();
+    const row = transfers.getByRole("listitem").filter({ hasText: "app.log" });
+    await expect(row.getByText("Completed", { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: "Reveal app.log in destination" }).tap();
+    await expect(destHost.locator("option:checked")).toHaveText("This computer");
+    await expect(destPath).toHaveValue("/home/me");
+    await expect(received).toHaveAttribute("aria-selected", "true");
+    await expect(received.getByRole("gridcell", { name: "5.0 MB" })).toBeVisible();
+    await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
+    await expectWorkspace();
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
+    await expect(ui.focusedScreen).toContainText("window 0: editor");
+    await expect.poll(attached).toEqual(expected);
+  });
   expect(
     await page.evaluate(() =>
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
