@@ -18,6 +18,7 @@ use crate::{Paths, install, invoke_handler};
 
 #[cfg(target_os = "linux")]
 mod clipboard;
+mod diff_note_delivery;
 mod identity_delete;
 mod inspector_reads;
 mod local_transfer;
@@ -25,6 +26,7 @@ mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
 mod recording_playback;
+mod s3_sync;
 mod saved_host_status;
 #[cfg(target_os = "linux")]
 mod session_discovery;
@@ -289,12 +291,7 @@ fn identity_delete_preserves_the_identity_when_the_host_book_cannot_open() {
         std::fs::write(config.join("hosts.json"), b"broken host inventory").unwrap();
     });
     assert!(call(&app, "hosts_list", json!({})).is_err());
-    call(
-        &app,
-        "vault_create",
-        json!({"password":"test vault password"}),
-    )
-    .unwrap();
+    create_checked_vault(&app, "test vault password");
     let id = call(
         &app,
         "identity_save",
@@ -395,6 +392,12 @@ fn app_with_saved_credentials(
 #[derive(Clone)]
 struct SecretFlowCanaries(Vec<&'static str>);
 
+/// Check the create reply and later mock IPC replies for this fixture's vault password.
+fn create_checked_vault(app: &App<tauri::test::MockRuntime>, password: &'static str) {
+    assert!(app.manage(SecretFlowCanaries(vec![password])));
+    call(app, "vault_create", json!({"password": password})).unwrap();
+}
+
 impl SecretFlowCanaries {
     /// On Linux the parent observes both streams through process exit. Only the child runs the fixture.
     #[expect(
@@ -480,7 +483,6 @@ impl SecretFlowCanaries {
 }
 
 #[test]
-#[should_panic(expected = "secret in hosts_list")]
 fn the_reply_check_detects_an_escaped_marker_in_a_returned_host_label() {
     const MARKER: &str = r"fixture-228\reply";
     let (app, _scratch) = app("decoded-host-label");
@@ -491,8 +493,15 @@ fn the_reply_check_detects_an_escaped_marker_in_a_returned_host_label() {
     )
     .unwrap();
     assert_eq!(saved["hosts"][0]["label"], MARKER);
-    app.manage(SecretFlowCanaries(vec![MARKER]));
-    call(&app, "hosts_list", json!({})).unwrap();
+    create_checked_vault(&app, MARKER);
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        call(&app, "hosts_list", json!({}))
+    }))
+    .expect_err("the listed host label contains the fixture's vault password");
+    assert_eq!(
+        failure.downcast_ref::<String>().map(String::as_str),
+        Some("secret in hosts_list")
+    );
 }
 
 #[test]
@@ -2016,6 +2025,10 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
         call(app, "vault_create", json!({"password": "vault password 1"})).unwrap();
         let status = call(app, "sync_status", json!({})).unwrap();
         assert_eq!(status["setup"]["kind"], "off");
+        // This fixture explicitly drives each sync and checks the review state between passes.
+        let mut preferences = status["preferences"].clone();
+        preferences["automatic"] = false.into();
+        call(app, "sync_preferences", json!({"preferences": preferences})).unwrap();
     }
     let host = share_a_host(&a, &target);
 
@@ -2367,12 +2380,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
 #[test]
 fn a_password_manager_reference_needs_the_user_s_own_yes() {
     let (app, _dir) = app("refs");
-    call(
-        &app,
-        "vault_create",
-        json!({"password": "vault password 1"}),
-    )
-    .unwrap();
+    create_checked_vault(&app, "vault password 1");
     let reference =
         json!({"password": {"manager": "onePassword", "reference": "op://Ops/db/password"}});
     let save = |identity: Value| call(&app, "identity_save", json!({ "identity": identity }));
@@ -3206,7 +3214,7 @@ fn project_move_syncs_the_saved_host_order_to_the_second_devices_disk() {
             json!({"input": {"host": null, "path": path.to_str().unwrap(), "name": name}}),
         )
         .unwrap();
-        call(app, "vault_create", json!({"password": "vault password 1"})).unwrap();
+        create_checked_vault(app, "vault password 1");
     }
     let shared = dir_a.0.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
@@ -3629,12 +3637,7 @@ fn the_open_tree_branches_load_back_from_state_db() {
 fn a_project_finds_a_live_connection_without_the_vault() {
     use tauminus_app::{BookLogins, LoginSource};
     let (app, _dir) = app("gated-live-key");
-    call(
-        &app,
-        "vault_create",
-        json!({"password": "vault password 1"}),
-    )
-    .unwrap();
+    create_checked_vault(&app, "vault password 1");
     let identity = call(
         &app,
         "identity_save",
@@ -5635,7 +5638,7 @@ fn host_metadata_omission_clear_and_favourite_edits_use_the_saved_record() {
 #[test]
 fn keys_page_ipc_exposes_only_public_metadata() {
     let (app, _dir) = app("keys-page-metadata");
-    call(&app, "vault_create", json!({"password":"correct horse"})).unwrap();
+    create_checked_vault(&app, "correct horse");
     call(
         &app,
         "identity_save",

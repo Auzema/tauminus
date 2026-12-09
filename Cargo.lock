@@ -5596,6 +5596,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "base64 0.23.1",
+ "flate2",
  "glob",
  "minisign-verify",
  "nix 0.28.0",

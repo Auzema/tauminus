@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::Path;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tauminus_app::SessionManager;
+use tauminus_app::ports::{PaneSignal, TerminalEvent, TerminalInput};
+use tauminus_domain::agent_status::{Evidence, Stamp};
+use tauminus_domain::osc_status::StatusState;
+use tauminus_domain::{SessionId, SessionKey, SessionMeta};
+use tauri::ipc::Channel;
+use tauri::test::MockRuntime;
+use tauri::{App, Manager as _};
+
+use super::{
+    SecretFlowCanaries, attach_terminal, call, git_test_project, init_test_git, run_test_git,
+    save_password_identity,
+};
+use crate::agents::{AgentKeyView, AgentsState, app_with_test_agents};
+
+struct Pane {
+    id: SessionId,
+    _output: tokio::sync::mpsc::Sender<TerminalEvent>,
+    received: mpsc::Receiver<TerminalInput>,
+}
+
+impl Pane {
+    fn close_and_check_empty(&self, app: &App<MockRuntime>) {
+        call(app, "session_close", json!({"id": self.id.get()})).unwrap();
+        assert!(matches!(
+            self.received.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+}
+
+fn open_pane(app: &App<MockRuntime>, project: &str, folder: &Path) -> Pane {
+    let started = call(
+        app,
+        "agent_start",
+        json!({"request": {
+            "hostId": null, "cli": "claude-code", "args": [], "projectId": project, "folder": folder
+        }}),
+    )
+    .unwrap();
+    let view: AgentKeyView = serde_json::from_value(started).unwrap();
+    let key = SessionKey::try_from(view).unwrap();
+    let (id, output, mut writer) = tauri::async_runtime::block_on(async {
+        attach_terminal(
+            &app.state::<Arc<SessionManager>>(),
+            SessionMeta {
+                agent: true,
+                ..SessionMeta::local()
+            },
+            Channel::new(|_| Ok(())),
+        )
+    });
+    let agents = &app.state::<AgentsState>().sessions;
+    agents.attach(agents.reserve(&key).unwrap(), id).unwrap();
+    let row = agents.row(&key).unwrap();
+    assert_eq!(row.project.unwrap().as_str(), project);
+    assert_eq!(row.attached, Some(id));
+    assert!(row.pane.is_some());
+    let stamp = Stamp {
+        seq: 1,
+        at: row.state.changed_at(),
+    };
+    agents
+        .pane(
+            id,
+            &PaneSignal::Evidence {
+                evidence: Evidence::Osc7501(stamp, StatusState::Idle),
+                rule: None,
+            },
+        )
+        .unwrap();
+
+    let (observed, received) = mpsc::channel();
+    tauri::async_runtime::spawn(async move {
+        while let Some(message) = writer.recv().await {
+            if let Some((input, delivery)) = message.at_writer() {
+                observed.send(input).unwrap();
+                if let Some(delivery) = delivery {
+                    delivery.finished();
+                }
+            }
+        }
+    });
+    Pane {
+        id,
+        _output: output,
+        received,
+    }
+}
+
+fn save_staged_note(app: &App<MockRuntime>, project: &str, folder: &Path) -> Value {
+    const PATH: &str = "release.md";
+    std::fs::write(folder.join(PATH), "Release date\n").unwrap();
+    run_test_git(folder, &["add", "--", PATH]);
+    let diff = call(
+        app,
+        "git_diff",
+        json!({"projectId": project, "path": PATH, "scope": "staged"}),
+    )
+    .unwrap();
+    let line = &diff["content"]["hunks"][0]["lines"][0];
+    assert_eq!(line["kind"], "addition");
+    call(
+        app,
+        "git_diff_notes_save",
+        json!({"note": {
+            "id": null, "projectId": project, "path": PATH, "side": "new",
+            "startLine": line["newLine"], "endLine": line["newLine"], "quoted": line["text"],
+            "body": "Please check Friday."
+        }}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn only_the_selected_agent_pane_receives_the_prepared_line_note() {
+    const MASTER: &str = "fixture-228-line-note-master";
+    const PASSWORD: &str = r"fixture-228\line-note-password";
+    const NOTE: &str = "release.md:L1\n> Release date\nPlease check Friday.";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(only_the_selected_agent_pane_receives_the_prepared_line_note) {
+        return;
+    }
+    let (app, scratch) = app_with_test_agents("diff-note-writers");
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
+    let folder = scratch.0.join("release");
+    init_test_git(&folder);
+    let project = git_test_project(&app, &folder);
+    let other = open_pane(&app, &project, &folder);
+    let selected = open_pane(&app, &project, &folder);
+    assert_ne!(other.id, selected.id);
+    let allowed = json!({"kind": "allowed"});
+    for pane in [&other, &selected] {
+        let verdict = call(
+            &app,
+            "agent_gate_user_send",
+            json!({"session": pane.id.get()}),
+        )
+        .unwrap();
+        assert_eq!(verdict, allowed);
+    }
+
+    let saved = save_staged_note(&app, &project, &folder);
+    let scope = json!({"projectId": project});
+    let prepare = || call(&app, "git_diff_notes_prepare_send", scope.clone()).unwrap();
+    let prepared = prepare();
+    assert_eq!(
+        prepared,
+        json!({"payload": NOTE, "notes": [{"id": saved["id"], "revision": 1}]})
+    );
+    let text = prepared["payload"].as_str().unwrap();
+    let paste = format!("\x1b[200~{text}\x1b[201~");
+    let session = selected.id.get();
+    let send = |epoch: u32| {
+        call(
+            &app,
+            "agent_write_user_send",
+            json!({"session": session, "data": paste,
+                "guards": [{"session": session, "epoch": epoch, "seen": null}]}),
+        )
+    };
+    call(
+        &app,
+        "agent_input_changed",
+        json!({"session": session, "epoch": 2}),
+    )
+    .unwrap();
+    assert_eq!(
+        send(1).unwrap(),
+        json!({"kind": "skipped", "confirmation": null, "busy": false,
+            "reason": "the pane's broadcast or sign-in state changed before the input was sent"})
+    );
+    for pane in [&other, &selected] {
+        assert!(matches!(
+            pane.received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    assert_eq!(prepare(), prepared);
+
+    assert_eq!(send(2).unwrap(), allowed);
+    let received = selected
+        .received
+        .try_recv()
+        .expect("selected writer accepted the paste");
+    assert!(matches!(received, TerminalInput::Text(value) if value == paste));
+    let consume = json!({"projectId": project, "notes": prepared["notes"]});
+    assert_eq!(call(&app, "git_diff_notes_consume", consume).unwrap(), 1);
+    assert!(prepare().is_null());
+
+    selected.close_and_check_empty(&app);
+    assert_eq!(
+        send(2).unwrap_err(),
+        json!({"code": "not_found", "class": null,
+            "message": format!("{} does not exist or has ended", selected.id)})
+    );
+    other.close_and_check_empty(&app);
+}

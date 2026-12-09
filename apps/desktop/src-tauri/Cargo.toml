@@ -95,6 +95,8 @@ webkit2gtk = { version = "3", features = ["v2_24"] }
 arboard.workspace = true
 
 [dev-dependencies]
+# Inspect the deflated payload of an encrypted object captured by the test bucket.
+flate2 = "1.1.10"
 # The in-memory state store the inventory tests read through.
 tauminus-app = { workspace = true, features = ["testing"] }
 # The glob the Tauri runtime matches capability labels with, for the

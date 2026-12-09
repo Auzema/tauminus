@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -12,6 +13,8 @@ use tauminus_app::state::SESSION_ROWS;
 use tauminus_domain::TransferStatus;
 use tauri::test::MockRuntime;
 use tauri::{App, Manager as _};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 use super::status_subscriptions::{app_with_events, expect_delivery};
 use super::{SecretFlowCanaries, call};
@@ -148,9 +151,113 @@ fn check_upload(app: &App<MockRuntime>, host: &str, local: &Path, remote: &Path)
         json!({"code": "not_found", "message": "no such file session", "class": null})
     );
     let remaining = call(app, "transfers_status", json!({})).unwrap();
-    assert_eq!(remaining.as_array().unwrap().len(), 1);
-    assert_eq!(remaining[0]["id"], transfer);
+    assert_eq!(remaining, rows);
     assert!(std::fs::read_dir(refused).unwrap().next().is_none());
+}
+
+async fn exchange_forward_http(service: TcpListener, port: u16, canaries: &SecretFlowCanaries) {
+    const PAGE: &str =
+        include_str!("../../../../../crates/tauminus-ssh/tests/fixtures/m8-index.html");
+    let request =
+        format!("GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+        PAGE.len()
+    );
+    let serve = async {
+        // The startup reachability probe opens the service and closes it without a request.
+        let (mut peer, received) = loop {
+            let (mut peer, _) = service.accept().await.unwrap();
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).await.unwrap();
+            if !received.is_empty() {
+                break (peer, received);
+            }
+        };
+        canaries.check("request at the forwarded service", &received);
+        assert!(
+            received == request.as_bytes(),
+            "wrong request at the service"
+        );
+        peer.write_all(response.as_bytes()).await.unwrap();
+    };
+    let fetch = async {
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).await.unwrap();
+        canaries.check("response from the local tunnel", &received);
+        assert!(
+            received == response.as_bytes(),
+            "wrong response from the tunnel"
+        );
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(serve, fetch)
+    })
+    .await
+    .expect("request and response through the saved forward");
+}
+
+fn check_local_forward(app: &App<MockRuntime>, host: &str, canaries: &SecretFlowCanaries) {
+    let service =
+        tauri::async_runtime::block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).unwrap();
+    let service_port = service.local_addr().unwrap().port();
+    let shape = json!({
+        "kind": "local", "bind": "loopback", "port": 0, "toHost": "127.0.0.1", "toPort": service_port
+    });
+    let mut draft = shape.clone();
+    draft["label"] = json!("M8 page");
+    let saved = call(
+        app,
+        "host_edit_forward",
+        json!({"id": host, "edit": {"kind": "save", "rule": draft}}),
+    )
+    .unwrap();
+    let rule = saved["hosts"][0]["forwards"][0]["id"].as_str().unwrap();
+    let status = || call(app, "forwards_status", json!({"waitIfEmpty": false})).unwrap();
+    assert_eq!(status(), json!([]));
+    let started = call(
+        app,
+        "forward_start",
+        json!({"host": host, "ruleId": rule, "onPrompt": "__CHANNEL__:61"}),
+    )
+    .unwrap();
+    let port: u16 = serde_json::from_value(started).unwrap();
+    assert_ne!(port, 0);
+    assert_ne!(port, service_port);
+    tauri::async_runtime::block_on(exchange_forward_http(service, port, canaries));
+
+    let rows = status();
+    let [row] = rows.as_array().unwrap().as_slice() else {
+        panic!("expected one active local tunnel")
+    };
+    assert_eq!(row["host"], host);
+    assert_eq!(row["rule"], rule);
+    assert_eq!(row["running"], shape);
+    assert_eq!(row["port"], port);
+    assert_eq!(row["phase"], "active");
+    assert_eq!(row["transportConnected"], true);
+    assert_eq!(row["exposed"], false);
+    assert_eq!(row["total"], 1);
+    assert_eq!(
+        call(app, "forward_stop", json!({"host": host, "ruleId": rule})).unwrap(),
+        true
+    );
+    assert_eq!(status(), json!([]));
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Err(error) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+                assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("stopped tunnel releases its loopback port");
+    });
 }
 
 fn check_stored(
@@ -343,6 +450,7 @@ fn saved_session_rescan_and_attach_publish_only_public_session_state() {
 
     check_stored(&app, &canaries, &host, &key, witness, folder);
     check_upload(&app, &host, &scratch.0, Path::new(folder));
+    check_local_forward(&app, &host, &canaries);
     for (_, event) in events.try_iter() {
         canaries.check_json("remaining discovery callbacks", &event);
     }

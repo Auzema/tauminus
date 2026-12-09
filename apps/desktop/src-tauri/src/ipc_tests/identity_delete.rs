@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{app, call};
+use super::{app, call, create_checked_vault};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tauminus_app::ports::{BoxFuture, Merged, SyncData, SyncError, SyncPart, SyncRemote};
@@ -9,7 +9,7 @@ use tauminus_domain::{Host, HostId, HostName, Label};
 use tauri::Manager as _;
 
 fn create_identity(app: &tauri::App<tauri::test::MockRuntime>) -> Value {
-    call(app, "vault_create", json!({"password": "vault password 1"})).unwrap();
+    create_checked_vault(app, "vault password 1");
     call(
         app,
         "identity_save",
