@@ -546,7 +546,9 @@ mod tests {
     use super::*;
     use crate::import::tests::{book_in, scratch};
 
-    use tauminus_domain::{Group, GroupId, HostId, IdentityId, Label, MAX_GROUPS, Settings, UserName};
+    use tauminus_domain::{
+        Group, GroupId, HostId, IdentityId, Label, MAX_GROUPS, Settings, UserName,
+    };
     use tauminus_import::Parsed;
 
     fn group(id: &str, name: &str, parent: Option<&str>, port: Option<u16>) -> Group {
@@ -970,7 +972,9 @@ mod tests {
         };
         let serialized = serde_json::to_string(&preview).unwrap();
         assert!(!serialized.contains("fixture-code-"));
-        let done = apply(&import, &book, preview.token, vec![0, 1]).await.unwrap();
+        let done = apply(&import, &book, preview.token, vec![0, 1])
+            .await
+            .unwrap();
         assert_eq!(done.result.added, 2);
         assert_eq!(done.ignored_fields, credentials);
         let saved = book_in(&dir).await.snapshot().await;

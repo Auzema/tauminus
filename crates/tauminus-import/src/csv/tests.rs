@@ -275,7 +275,11 @@ fn missing_parent_keeps_the_explicit_folder() {
     assert_eq!(parsed.hosts[1].folder, ["Lab", "West"]);
     assert_eq!(parsed.hosts[2].folder, ["Detached"]);
     assert_eq!(
-        parsed.hosts.iter().map(|h| h.folder_truncated).collect::<Vec<_>>(),
+        parsed
+            .hosts
+            .iter()
+            .map(|h| h.folder_truncated)
+            .collect::<Vec<_>>(),
         [false, false, true]
     );
 }
