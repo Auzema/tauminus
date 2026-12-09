@@ -49,6 +49,10 @@ pub(crate) struct CloudMachineView {
     client_token: String,
     expires_at: u32,
     address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleanup_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_instance_id: Option<String>,
 }
 
 impl CloudMachineView {
@@ -65,6 +69,8 @@ impl CloudMachineView {
                 .try_into()
                 .map_err(|_| invalid("Invalid instance expiry"))?,
             address: m.address.clone(),
+            cleanup_reason: None,
+            original_instance_id: None,
         })
     }
 }
@@ -108,8 +114,15 @@ impl Machines {
             client_token: receipt.client_token.clone(),
             expires_at: u64::from(receipt.expires_at),
             address: None,
+            gce_settings: None,
         };
-        self.verified(&expected).await.map_err(failed)
+        let current = self.verified(&expected).await.map_err(failed)?;
+        if matches!(current.scope, CloudMachineScope::Google(_))
+            && let Some(reason) = Book::open(&self.directory)?.view(&current)?.cleanup_reason
+        {
+            return Err(failed(reason));
+        }
+        Ok(current)
     }
 
     async fn list(&self, scope: &CloudMachineScope) -> Result<CloudMachineInventory, CommandError> {
@@ -182,6 +195,13 @@ impl Machines {
                     "The provider's launch expiry differs from the reserved expiry.",
                 ));
             }
+            let verified;
+            let existing = if matches!(existing.scope, CloudMachineScope::Google(_)) {
+                verified = self.verified(existing).await.map_err(failed)?;
+                &verified
+            } else {
+                existing
+            };
             book.observed(existing, now()?)?;
             return book.view(existing);
         }
@@ -285,7 +305,7 @@ impl CloudMachineAsk {
                     subnet,
                 },
             ) => format!(
-                "Google Cloud project: {}\nZone: {}\nType: {machine_type}\nSubnet: {subnet}\nImage: debian-cloud/debian-12\nOS Login enabled. No service account. Compute Engine deletes the VM and boot disk at expiry.",
+                "Google Cloud project: {}\nZone: {}\nType: {machine_type}\nSubnet: {subnet}\nImage: debian-cloud/debian-12\nOS Login enabled. No service account. Compute Engine schedules deletion of the VM and its boot disk at expiry. Stopping or suspending the VM early clears the termination time. Disk charges continue until the disks are deleted. Check Compute Engine and clean up any remaining VM and disks manually.",
                 s.project, s.zone
             ),
             _ => unreachable!("validated provider settings"),
@@ -444,28 +464,36 @@ async fn approved_termination(
     machine: &CloudMachineView,
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
-    let target = machines.current(machine).await?;
-    let question = match &target.scope {
-        CloudMachineScope::Ec2(scope) => format!(
-            "Permanently terminate EC2 instance {} for worktree {} in account {}, region {}, profile {}?",
-            target.instance_id, target.worktree, scope.account, scope.region, scope.profile
-        ),
-        CloudMachineScope::Google(scope) => format!(
-            "Permanently delete Google Cloud instance tauminus-{} (ID {}) for worktree {} in project {}, zone {}? Compute Engine also deletes disks marked for automatic deletion, including the boot disk.",
-            target.client_token, target.instance_id, target.worktree, scope.project, scope.zone
-        ),
+    let scope = match &machine.scope {
+        CloudMachineScope::Ec2(scope) => scope,
+        CloudMachineScope::Google(scope) => {
+            let book = Book::open(&machines.directory)?;
+            let identity = match book.original_id(&machine.scope, &machine.client_token) {
+                Some(id) => format!(
+                    "Compare it with original instance ID {id}. If the IDs differ, leave the current VM in place."
+                ),
+                None => "This device has no recorded original instance ID. Verify the ID against the original launch records before deleting.".into(),
+            };
+            return Err(failed(format!(
+                "Clean up manually in Compute Engine. In project {}, zone {}, find tauminus-{} (inventory ID {}). {identity} Check remaining disks and charges.",
+                scope.project, scope.zone, machine.client_token, machine.instance_id
+            )));
+        }
     };
-    consent(question).await?;
+    let target = machines.current(machine).await?;
+    consent(format!(
+        "Permanently terminate EC2 instance {} for worktree {} in account {}, region {}, profile {}?",
+        target.instance_id, target.worktree, scope.account, scope.region, scope.profile
+    ))
+    .await?;
     let mut book = Book::open(&machines.directory)?;
-    // EC2 can acknowledge shutting-down before the instance disappears.
-    // Keep the observed reservation until reconciliation checks the native token.
+    // EC2 can acknowledge shutdown before removal. Reconcile the original native token later.
     book.observed(&target, now()?)?;
-    machines.terminate(&target).await.map_err(failed)?;
-    // GCE confirms absence after synchronous deletion. EC2 only acknowledges shutdown.
-    if matches!(target.scope, CloudMachineScope::Google(_)) {
-        book.release(&target.client_token)?;
-    }
-    Ok(())
+    machines
+        .clis
+        .ec2_terminate(&target.map_scope(|_| scope.provider()))
+        .await
+        .map_err(failed)
 }
 
 #[derive(Serialize, Type)]
@@ -482,11 +510,18 @@ pub(crate) async fn cloud_machine_ssh(
     machines: State<'_, Machines>,
     machine: CloudMachineView,
 ) -> Result<CloudMachineSshView, CommandError> {
-    let target = machines.current(&machine).await?;
+    prepare_ssh(&machines, &machine).await
+}
+
+async fn prepare_ssh(
+    machines: &Machines,
+    machine: &CloudMachineView,
+) -> Result<CloudMachineSshView, CommandError> {
+    let target = machines.current(machine).await?;
     if target.expires_at <= u64::from(now()?) {
         return Err(failed("The machine has expired."));
     }
-    let key = machines.console(&target).await.map_err(failed)?;
+    let (target, key) = machines.console(&target).await.map_err(failed)?;
     if target.expires_at <= u64::from(now()?) {
         return Err(failed(
             "The machine expired while retrieving its console key.",

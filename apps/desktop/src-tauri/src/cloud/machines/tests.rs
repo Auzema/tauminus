@@ -370,6 +370,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     assert_ne!(replacement.client_token, launch.client_token);
     book.observed(
         &Receipt {
+            gce_settings: None,
             scope: replacement.scope.clone(),
             worktree: corrected.worktree.clone(),
             expires_at: replacement.expires_at,
@@ -397,6 +398,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
 fn console_pin_is_immutable_and_the_config_requires_it() {
     let dir = Scratch::new();
     let m = Receipt {
+        gce_settings: None,
         scope: ask("a").scope,
         instance_id: "i-01234567".into(),
         client_token: "approved".into(),
@@ -424,6 +426,7 @@ fn console_pin_is_immutable_and_the_config_requires_it() {
 fn openssh_resolves_the_generated_config_and_finds_the_console_key() {
     let dir = Scratch::new();
     let m = Receipt {
+        gce_settings: None,
         scope: ask("a").scope,
         instance_id: "i-01234567".into(),
         client_token: "fixture".into(),
@@ -559,6 +562,7 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     assert!(!fresh);
     assert_eq!(retry, one);
     let machine = Receipt {
+        gce_settings: None,
         scope: one.scope,
         worktree: one.worktree,
         instance_id: "i-01234567".into(),
@@ -642,6 +646,9 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
                 "default",
                 "/work/task-a",
                 "1 hours",
+                "Stopping or suspending the VM early clears the termination time",
+                "Disk charges continue",
+                "manually",
             ] {
                 assert!(message.contains(expected), "{message}");
             }
@@ -694,12 +701,20 @@ set -eu
 cd "$(dirname "$0")"
 case "$3" in
   list) cat inventory ;;
+  describe) cat instance ;;
+  get-serial-port-output) cat serial; cp after-serial instance ;;
   create)
-    echo create >> writes
     while [ "$#" -gt 0 ]; do
       if [ "$1" = --labels ]; then printf '%s' "$2" > labels; fi
+      if [ "$1" = --termination-time ]; then printf '%s' "$2" > expiry; fi
       shift
     done
+    if [ -f deny ]; then
+      echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource:" >&2
+      echo " - Required 'compute.instances.create' permission for the requested project" >&2
+      exit 1
+    fi
+    echo create >> writes
     printf 'interrupted receipt' ;;
   *) exit 3 ;;
 esac
@@ -720,6 +735,14 @@ esac
         "worktree":"notes","checkout":"/work/task","machineType":"e2-micro","subnet":"default","ttlHours":1
     })).unwrap();
     let folder = Path::new("/work/task");
+    std::fs::write(dir.0.join("deny"), []).unwrap();
+    let denied = start().create(&request, folder).await.unwrap_err();
+    assert!(denied.message.contains("rejected"), "{}", denied.message);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ledger.join("reservations.json")).unwrap()).unwrap();
+    assert!(saved["reservations"].as_array().unwrap().is_empty());
+    let denied_labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+    std::fs::remove_file(dir.0.join("deny")).unwrap();
     assert!(start().create(&request, folder).await.is_err());
     assert!(
         start()
@@ -730,6 +753,7 @@ esac
             .contains("pending")
     );
     let labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+    assert_ne!(denied_labels, labels);
     let fields: std::collections::BTreeMap<_, _> = labels
         .split(',')
         .map(|s| s.split_once('=').unwrap())
@@ -737,17 +761,140 @@ esac
     let token = fields["tauminus-launch"];
     let zone = "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a";
     let name = format!("tauminus-{token}");
-    let inventory = serde_json::json!([{"id":"123456", "name":name, "zone":zone,
-        "selfLink":format!("{zone}/instances/{name}"), "labels":fields}]);
+    let expiry = std::fs::read_to_string(dir.0.join("expiry")).unwrap();
+    let subnet = "https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/default";
+    let row = serde_json::json!({"id":"123456", "name":name, "zone":zone,
+        "selfLink":format!("{zone}/instances/{name}"), "labels":fields,
+        "scheduling":{"terminationTime":expiry,"instanceTerminationAction":"DELETE"},
+        "disks":[{"boot":true,"autoDelete":true}], "serviceAccounts":[],
+        "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
+        "machineType":format!("{zone}/machineTypes/e2-micro"),
+        "networkInterfaces":[{"subnetwork":subnet,"accessConfigs":[{"natIP":"192.0.2.9"}]}]});
+    let publish = |vm: &serde_json::Value| {
+        std::fs::write(dir.0.join("instance"), serde_json::to_vec(vm).unwrap()).unwrap();
+        std::fs::write(dir.0.join("inventory"), serde_json::to_vec(&[vm]).unwrap()).unwrap();
+    };
+    for (path, changed) in [
+        ("/scheduling/terminationTime", serde_json::Value::Null),
+        (
+            "/scheduling/terminationTime",
+            serde_json::json!("2020-01-01T00:00:00Z"),
+        ),
+        (
+            "/scheduling/instanceTerminationAction",
+            serde_json::json!("STOP"),
+        ),
+        (
+            "/serviceAccounts",
+            serde_json::json!([{"email":"synthetic@example.invalid"}]),
+        ),
+        ("/disks/0/autoDelete", serde_json::json!(false)),
+        (
+            "/machineType",
+            serde_json::json!(format!("{zone}/machineTypes/e2-standard-8")),
+        ),
+        (
+            "/networkInterfaces/0/subnetwork",
+            serde_json::json!(subnet.replace("default", "other")),
+        ),
+        ("/metadata/items/0/key", serde_json::json!("other")),
+        ("/metadata/items/0/value", serde_json::json!("FALSE")),
+    ] {
+        let mut vm = row.clone();
+        *vm.pointer_mut(path).unwrap() = changed;
+        publish(&vm);
+        assert!(start().create(&request, folder).await.is_err(), "{path}");
+        let inventory = start().list(&request.scope).await.unwrap();
+        let [listed] = inventory.machines.as_slice() else {
+            panic!("missing cleanup row for {path}")
+        };
+        assert_eq!(listed.instance_id, "123456");
+        assert_eq!(listed.original_instance_id, None);
+        assert!(
+            listed.cleanup_reason.is_some()
+                && listed.checkout.is_none()
+                && listed.project_id.is_none()
+        );
+        assert!(prepare_ssh(&start(), listed).await.is_err(), "{path}");
+        assert!(!ledger.join("pins").exists());
+    }
+    publish(&row);
+    let mut changed_after_listing = row.clone();
+    changed_after_listing["scheduling"]["instanceTerminationAction"] = serde_json::json!("STOP");
     std::fs::write(
-        dir.0.join("inventory"),
-        serde_json::to_vec(&inventory).unwrap(),
+        dir.0.join("instance"),
+        serde_json::to_vec(&changed_after_listing).unwrap(),
     )
     .unwrap();
+    assert!(start().create(&request, folder).await.is_err());
+    publish(&row);
+    let pending = start()
+        .list(&request.scope)
+        .await
+        .unwrap()
+        .machines
+        .pop()
+        .unwrap();
+    let cleanup = approved_termination(&start(), &pending, async |_| panic!("no cloud delete"))
+        .await
+        .unwrap_err();
+    assert!(cleanup.message.contains("no recorded original instance ID"));
     let recovered = start().create(&request, folder).await.unwrap();
     assert_eq!(recovered.instance_id, "123456");
     assert_eq!(recovered.client_token, token);
     assert_eq!(recovered.checkout.as_deref(), Some("/work/task"));
+    assert!(recovered.cleanup_reason.is_none());
+    assert_eq!(recovered.original_instance_id.as_deref(), Some("123456"));
+    let cleanup = approved_termination(&start(), &recovered, async |_| {
+        panic!("GCE must never ask to dispatch a delete")
+    })
+    .await
+    .unwrap_err();
+    for value in [
+        "Compute Engine",
+        "example-project",
+        "us-central1-a",
+        &name,
+        "123456",
+    ] {
+        assert!(cleanup.message.contains(value), "{}", cleanup.message);
+    }
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9";
+    std::fs::write(
+        dir.0.join("serial"),
+        format!("TAUMINUS_GCE_HOST_KEY_V1 123456 {token} {key}\n"),
+    )
+    .unwrap();
+    let mut moved = row.clone();
+    moved["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = serde_json::json!("192.0.2.18");
+    std::fs::write(dir.0.join("after-serial"), serde_json::to_vec(&moved).unwrap()).unwrap();
+    let ssh = prepare_ssh(&start(), &recovered).await.unwrap();
+    assert_eq!(ssh.address, "192.0.2.18");
+    assert_eq!(ssh.host_key, key);
+    let mut replacement = row.clone();
+    replacement["id"] = serde_json::json!("654321");
+    publish(&replacement);
+    let listed = start()
+        .list(&request.scope)
+        .await
+        .unwrap()
+        .machines
+        .pop()
+        .unwrap();
+    assert!(
+        listed
+            .cleanup_reason
+            .as_deref()
+            .unwrap()
+            .contains("different VM")
+    );
+    assert_eq!(listed.original_instance_id.as_deref(), Some("123456"));
+    assert!(start().current(&listed).await.is_err());
+    let cleanup = approved_termination(&start(), &listed, async |_| panic!("no cloud delete"))
+        .await
+        .unwrap_err();
+    assert!(cleanup.message.contains("original instance ID 123456"));
+    assert!(start().create(&request, folder).await.is_err());
     assert_eq!(
         std::fs::read_to_string(dir.0.join("writes")).unwrap(),
         "create\n"

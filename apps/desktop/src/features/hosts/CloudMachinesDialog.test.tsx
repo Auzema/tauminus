@@ -270,7 +270,13 @@ it("finds tagged instances in a user-specified scope with no saved scope", async
 it("reviews a Google VM for a registered checkout and uses its receipt for SSH and cleanup", async () => {
   const client = fixture();
   const google = { project: "example-project", zone: "us-central1-a" };
-  const target = { ...machine, scope: google, instanceId: "12345", checkout: "/work/docs-b" };
+  const target = {
+    ...machine,
+    scope: google,
+    instanceId: "12345",
+    originalInstanceId: "12345",
+    checkout: "/work/docs-b",
+  };
   client.scopes.mockResolvedValue([google]);
   client.list.mockResolvedValue({ machines: [target], incomplete: false });
   client.create.mockResolvedValue(target);
@@ -278,6 +284,15 @@ it("reviews a Google VM for a registered checkout and uses its receipt for SSH a
   expect(notify).toHaveBeenCalledOnce();
   expect(client.list).toHaveBeenCalledWith(google);
   await button("New Google Cloud machine").click();
+  await expect
+    .element(page.getByText(/Stopping or suspending it early clears the termination time/u))
+    .toBeVisible();
+  await expect
+    .element(page.getByText(/Disk charges continue until the disks are deleted/u))
+    .toBeVisible();
+  await expect
+    .element(page.getByText(/manually clean up any remaining VM and disks/u))
+    .toBeVisible();
   await button("Local project").click();
   await page.getByRole("option", { name: /Docs/u }).click();
   await button("Checkout").click();
@@ -303,6 +318,54 @@ it("reviews a Google VM for a registered checkout and uses its receipt for SSH a
   await expect
     .element(page.getByText("SSH host key pinned from the Google Cloud console."))
     .toBeVisible();
-  await button("Review termination").click();
-  expect(client.terminate).toHaveBeenCalledWith(target);
+  await page.getByText("Manual cleanup in Compute Engine").click();
+  await expect.element(page.getByText(google.project, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(google.zone, { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("tauminus-" + target.clientToken, { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText(target.instanceId, { exact: true }).last()).toBeVisible();
+  expect(button("Review termination").query()).toBeNull();
+  expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("keeps a Google VM with changed terms visible for manual cleanup and prevents SSH", async () => {
+  const client = fixture();
+  const google = { project: "example-project", zone: "us-central1-a" };
+  const reason = "The name now identifies a different VM. Review both IDs in Compute Engine.";
+  const changed = {
+    ...machine,
+    scope: google,
+    instanceId: "54321",
+    originalInstanceId: "12345",
+    cleanupReason: reason,
+  };
+  client.scopes.mockResolvedValue([google]);
+  client.list.mockResolvedValue({ machines: [changed], incomplete: false });
+  await show(client);
+  await expect.element(page.getByText(reason)).toBeVisible();
+  await expect.element(button("Prepare pinned SSH")).toHaveAttribute("aria-disabled", "true");
+  await page.getByText("Manual cleanup in Compute Engine").click();
+  await expect.element(page.getByText(changed.originalInstanceId, { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText(/If the IDs differ, leave the current VM in place/u))
+    .toBeVisible();
+  expect(button("Review termination").query()).toBeNull();
+  expect(client.ssh).not.toHaveBeenCalled();
+  expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("asks for original launch records when this device only has the inventory ID", async () => {
+  const client = fixture();
+  const google = { project: "example-project", zone: "us-central1-a" };
+  client.scopes.mockResolvedValue([google]);
+  client.list.mockResolvedValue({
+    machines: [{ ...machine, scope: google, instanceId: "54321" }],
+    incomplete: false,
+  });
+  await show(client);
+  await page.getByText("Manual cleanup in Compute Engine").click();
+  await expect.element(page.getByText(/no recorded original instance ID/u)).toBeVisible();
+  await expect.element(page.getByText(/against the original launch records/u)).toBeVisible();
+  expect(client.terminate).not.toHaveBeenCalled();
 });

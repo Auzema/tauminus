@@ -210,8 +210,10 @@ export function CloudMachinesDialog({
             {google ? (
               <p>
                 Launch one billable Debian 12 VM in your Google Cloud project. Compute Engine
-                schedules deletion of the VM and its boot disk at expiry. Use a subnet with SSH
-                access and an existing OS Login account and SSH public key.
+                schedules deletion of the VM and its boot disk at expiry. Stopping or suspending it
+                early clears the termination time. Disk charges continue until the disks are
+                deleted. Check Compute Engine and manually clean up any remaining VM and disks. Use
+                a subnet with SSH access and an existing OS Login account and SSH public key.
               </p>
             ) : (
               <>
@@ -336,7 +338,7 @@ export function CloudMachinesDialog({
               {inventory.machines.map((machine) => {
                 const key = machineKey(machine);
                 const worktree = projects.find((entry) => entry.id === machine.projectId);
-                const ssh = pinned?.key === key ? pinned.ssh : undefined;
+                const ssh = !machine.cleanupReason && pinned?.key === key ? pinned.ssh : undefined;
                 const expiry = new Date(machine.expiresAt * 1000);
                 return (
                   <li key={key} className="flex flex-col gap-1 rounded-md border border-line p-2">
@@ -348,13 +350,15 @@ export function CloudMachinesDialog({
                         (worktree ? `${worktree.name} — ${worktree.path}` : machine.worktree)}
                     </span>
                     <span>
-                      Expiry <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
+                      {machine.cleanupReason ? "Requested expiry" : "Expiry"}{" "}
+                      <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
                     </span>
+                    {machine.cleanupReason && <p role="alert">{machine.cleanupReason}</p>}
                     <span>{machine.address ?? "Waiting for an instance address"}</span>
                     <div className="flex flex-wrap gap-2">
                       <Button
                         size="sm"
-                        disabled={locked || !machine.address}
+                        disabled={locked || !machine.address || Boolean(machine.cleanupReason)}
                         onClick={() =>
                           void run(async () =>
                             setPinned({ key, ssh: await store.client.ssh(machine) }),
@@ -363,22 +367,48 @@ export function CloudMachinesDialog({
                       >
                         Prepare pinned SSH
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={locked}
-                        onClick={() =>
-                          void run(async () => {
-                            await store.client.terminate(machine);
-                            setNotice(
-                              `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
-                            );
-                            await store.refresh();
-                          })
-                        }
-                      >
-                        Review termination
-                      </Button>
+                      {"project" in machine.scope ? (
+                        <details>
+                          <summary>Manual cleanup in Compute Engine</summary>
+                          <p>
+                            Open VM instances in Google Cloud project{" "}
+                            <code>{machine.scope.project}</code>, zone{" "}
+                            <code>{machine.scope.zone}</code>. Find{" "}
+                            <code>tauminus-{machine.clientToken}</code> (inventory ID{" "}
+                            <code>{machine.instanceId}</code>).{" "}
+                            {machine.originalInstanceId ? (
+                              <>
+                                Compare it with the original instance ID{" "}
+                                <code>{machine.originalInstanceId}</code>. If the IDs differ, leave
+                                the current VM in place.
+                              </>
+                            ) : (
+                              <>
+                                This device has no recorded original instance ID. Verify the ID
+                                against the original launch records before deleting.
+                              </>
+                            )}{" "}
+                            Review any remaining disks and their charges.
+                          </p>
+                        </details>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={locked}
+                          onClick={() =>
+                            void run(async () => {
+                              await store.client.terminate(machine);
+                              setNotice(
+                                `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
+                              );
+                              await store.refresh();
+                            })
+                          }
+                        >
+                          Review termination
+                        </Button>
+                      )}
                     </div>
                     {ssh && (
                       <div className="mt-1 break-all" aria-live="polite">

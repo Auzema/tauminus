@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use tauminus_cloud::machines::LaunchState;
 
 use super::{
-    CloudMachineAsk, CloudMachineScope, CloudMachineView, CommandError, ErrorCode, Launch, Receipt,
-    failed,
+    CloudMachineAsk, CloudMachineScope, CloudMachineSettings, CloudMachineView, CommandError,
+    ErrorCode, Launch, Receipt, failed,
 };
 
 const LIMIT: usize = 4;
@@ -33,6 +33,20 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
+    fn matches(&self, m: &Receipt) -> bool {
+        self.ask.scope.same_location(&m.scope)
+            && self.ask.tag() == m.worktree
+            && u64::from(self.expiry) == m.expires_at
+            && self.instance_id.as_ref().is_none_or(|id| id == &m.instance_id)
+            && match &self.ask.settings {
+                CloudMachineSettings::Ec2 { .. } => matches!(m.scope, CloudMachineScope::Ec2(_)),
+                CloudMachineSettings::Google { machine_type, subnet } => m
+                    .gce_settings
+                    .as_ref()
+                    .is_some_and(|s| &s.machine_type == machine_type && &s.subnet == subnet),
+            }
+    }
+
     fn launch(&self) -> Launch {
         Launch {
             scope: self.ask.scope.clone(),
@@ -117,17 +131,44 @@ impl Book {
         self.ledger.scopes.clone()
     }
 
+    pub(super) fn original_id(&self, scope: &CloudMachineScope, token: &str) -> Option<&str> {
+        self.ledger
+            .reservations
+            .iter()
+            .find(|r| r.token == token && r.ask.scope.same_location(scope))?
+            .instance_id
+            .as_deref()
+    }
+
     pub(super) fn view(&self, m: &Receipt) -> Result<CloudMachineView, CommandError> {
         let mut view = CloudMachineView::from_provider(m)?;
-        if let Some(r) = self.ledger.reservations.iter().find(|r| {
-            r.token == m.client_token
-                && r.ask.tag() == m.worktree
-                && m.expires_at == u64::from(r.expiry)
-                && r.ask.scope.same_location(&view.scope)
-                && r.instance_id.as_ref().is_none_or(|id| id == &m.instance_id)
-        }) {
-            view.project_id = Some(r.ask.worktree.clone());
-            view.checkout = r.ask.checkout.clone();
+        if let Some(r) = self
+            .ledger
+            .reservations
+            .iter()
+            .find(|r| r.token == m.client_token)
+        {
+            if matches!(m.scope, CloudMachineScope::Google(_)) && r.ask.scope.same_location(&m.scope)
+            {
+                view.original_instance_id.clone_from(&r.instance_id);
+            }
+            if r.matches(m) {
+                view.project_id = Some(r.ask.worktree.clone());
+                view.checkout = r.ask.checkout.clone();
+            } else if matches!(m.scope, CloudMachineScope::Google(_)) {
+                let reason = if view
+                    .original_instance_id
+                    .as_ref()
+                    .is_some_and(|id| id != &m.instance_id)
+                {
+                    "The name now identifies a different VM. Review both IDs in Compute Engine."
+                } else {
+                    tauminus_cloud::gce::UNVERIFIED
+                };
+                view.cleanup_reason = Some(reason.into());
+            }
+        } else if matches!(m.scope, CloudMachineScope::Google(_)) && m.gce_settings.is_none() {
+            view.cleanup_reason = Some(tauminus_cloud::gce::UNVERIFIED.into());
         }
         Ok(view)
     }
@@ -331,16 +372,11 @@ impl Book {
             // Inventory can include machines originally started by another desktop.
             return Ok(());
         };
-        if !r.ask.scope.same_location(&m.scope)
-            || r.ask.tag() != m.worktree
-            || u64::from(r.expiry) != m.expires_at
-            || r.instance_id
-                .as_ref()
-                .is_some_and(|id| id != &m.instance_id)
-        {
-            return Err(failed(
-                "The provider acknowledged a different instance for this reservation.",
-            ));
+        if !r.matches(m) {
+            return Err(failed(match m.scope {
+                CloudMachineScope::Google(_) => tauminus_cloud::gce::UNVERIFIED,
+                CloudMachineScope::Ec2(_) => "The provider acknowledged a different instance for this reservation.",
+            }));
         }
         r.instance_id = Some(m.instance_id.clone());
         r.observed_at = r.observed_at.max(at);

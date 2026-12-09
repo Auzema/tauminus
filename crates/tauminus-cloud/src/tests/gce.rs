@@ -30,9 +30,18 @@ fn row(request: &GceLaunch) -> Value {
         request.scope.project, request.scope.zone
     );
     let name = format!("tauminus-{}", request.client_token);
+    let end = time::OffsetDateTime::from_unix_timestamp(i64::try_from(request.expires_at).unwrap())
+        .unwrap().format(&time::format_description::well_known::Rfc3339).unwrap();
+    let project = format!("https://www.googleapis.com/compute/v1/projects/{}", request.scope.project);
     json!({"zone":zone, "name":name, "id":"904281", "selfLink":format!("{zone}/instances/{name}"),
+        "machineType":format!("{zone}/machineTypes/{}", request.machine_type),
+        "scheduling":{"terminationTime":end,"instanceTerminationAction":"DELETE"},
+        "disks":[{"boot":true,"autoDelete":true}], "serviceAccounts":[],
+        "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
         "labels":{"tauminus-owner":"worktree-v1", "tauminus-worktree":request.worktree, "tauminus-launch":request.client_token,
-            "tauminus-expiry":request.expires_at.to_string()}, "networkInterfaces":[{"networkIP":"10.0.0.2","accessConfigs":[{"natIP":"192.0.2.5"}]}]})
+            "tauminus-expiry":request.expires_at.to_string()},
+        "networkInterfaces":[{"subnetwork":format!("{project}/regions/us-central1/subnetworks/{}",request.subnet),
+            "networkIP":"10.0.0.2","accessConfigs":[{"natIP":"192.0.2.5"}]}]})
 }
 
 fn put(dir: &Dir, filename: &str, value: &Value) {
@@ -70,29 +79,38 @@ case "$action" in
     cat created ;;
   describe) cat instance ;;
   list) cat listed ;;
-  get-serial-port-output) cat serial ;;
-  delete) printf '[]' > listed ;;
+  get-serial-port-output) cat serial; [ ! -f after-serial ] || cp after-serial instance ;;
   *) exit 3 ;;
 esac"#,
     );
 }
 
 #[tokio::test]
-async fn google_launch_inventory_serial_pin_and_cleanup_use_the_approved_project_and_zone() {
+async fn google_launch_inventory_and_serial_pin_use_the_approved_terms_and_final_address() {
     let dir = Dir::new("google-lifecycle");
     let request = launch();
     fixture(&dir, &request);
     let clis = dir.clis();
+    let mut ack = row(&request);
+    ack.as_object_mut().unwrap().remove("serviceAccounts");
+    put(&dir, "created", &json!([ack]));
     let found = clis.gce_create(&request).await.unwrap();
     assert_eq!(found.address.as_deref(), Some("192.0.2.5"));
     let listed = clis.gce_machines(&request.scope).await.unwrap();
     assert!(!listed.incomplete);
     assert_eq!(listed.machines.as_slice(), std::slice::from_ref(&found));
-    assert_eq!(clis.gce_host_key(&found).await.unwrap(), KEY);
-    clis.gce_terminate(&found).await.unwrap();
+    let mut changed = row(&request);
+    changed["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = json!("192.0.2.9");
+    put(&dir, "after-serial", &changed);
+    let (current, key) = clis.gce_host_key(&found).await.unwrap();
+    assert_eq!(key, KEY);
+    assert_eq!(current.address.as_deref(), Some("192.0.2.9"));
+    changed["id"] = json!("904282");
+    put(&dir, "after-serial", &changed);
+    assert!(clis.gce_host_key(&found).await.is_err());
     assert_eq!(
         clis.gce_launch_state(&request.scope, TOKEN).await.unwrap(),
-        LaunchState::Absent
+        LaunchState::Active
     );
     let log = dir.log("gcloud");
     for line in log.lines() {
@@ -102,8 +120,10 @@ async fn google_launch_inventory_serial_pin_and_cleanup_use_the_approved_project
         }
     }
     let first = log.lines().next().unwrap();
+    assert!(!log.contains("instances|delete|"));
     for arg in [
         "--image-project|debian-cloud|--image-family|debian-12|",
+        "machineType,scheduling,serviceAccounts,disks,metadata)",
         "--no-service-account|--no-scopes|",
         "--boot-disk-auto-delete|",
         "--termination-time|2036-07-18T13:20:00Z|",
@@ -140,6 +160,10 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     assert_eq!(dir.log("gcloud"), "");
     request.subnet = "default".into();
     let expected = clis.gce_create(&request).await.unwrap();
+    let mut unscheduled = row(&request);
+    unscheduled["scheduling"]["terminationTime"] = Value::Null;
+    put(&dir, "created", &json!([unscheduled]));
+    assert!(matches!(clis.gce_create(&request).await, Err(CreateError::Uncertain(_))));
     let mut damaged = row(&request);
     damaged["labels"]["tauminus-worktree"] = Value::Null;
     damaged["id"] = json!("904282");
@@ -153,7 +177,7 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     let mut replacement = row(&request);
     replacement["id"] = json!("904283");
     put(&dir, "instance", &replacement);
-    assert!(clis.gce_terminate(&expected).await.is_err());
+    assert!(clis.gce_machine(&expected).await.is_err());
     assert!(clis.gce_host_key(&expected).await.is_err());
     let log = dir.log("gcloud");
     assert!(
@@ -186,13 +210,11 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
     let expected = clis.gce_create(&request).await.unwrap();
     let replace_links = |zone: &str, project: &str| {
         let mut actual = row(&request);
-        for name in ["zone", "selfLink"] {
-            let uri = actual[name]
-                .as_str()
-                .unwrap()
-                .replace("example-project", project)
+        for path in ["/zone", "/selfLink", "/machineType", "/networkInterfaces/0/subnetwork"] {
+            let resource = actual.pointer_mut(path).unwrap();
+            let uri = resource.as_str().unwrap().replace("example-project", project)
                 .replace("us-central1-a", zone);
-            actual[name] = json!(uri);
+            *resource = json!(uri);
         }
         actual
     };
@@ -207,13 +229,13 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
         "instance",
         &replace_links("us-central1-a", "111111111"),
     );
-    assert!(clis.gce_terminate(&expected).await.is_err());
+    assert!(clis.gce_machine(&expected).await.is_err());
     put(
         &dir,
         "instance",
         &replace_links("us-central1-b", "987654321"),
     );
-    assert!(clis.gce_terminate(&expected).await.is_err());
+    assert!(clis.gce_machine(&expected).await.is_err());
     std::fs::write(dir.0.join("refuse-project"), b"").unwrap();
     put(
         &dir,
@@ -228,4 +250,39 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
             .contains("projects|describe|example-project|")
     );
     assert!(!dir.log("gcloud").contains("instances|delete|"));
+}
+
+#[tokio::test]
+async fn only_an_insert_specific_rejection_releases_a_new_google_launch() {
+    let dir = Dir::new("google-create-rejections");
+    let request = launch();
+    dir.cli("gcloud", r#"cd "$(dirname "$0")"
+cat refusal >&2
+[ ! -f partial ] || cat partial
+exit 1"#);
+    for (detail, definitive) in [
+        ("Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project", true),
+        ("HTTPError 403: Permission 'compute.instances.create' denied on resource 'project'", true),
+        ("Could not fetch resource:\n - Quota 'CPUS' exceeded. Limit: 4", true),
+        ("Could not fetch resource:\n - Required 'compute.zoneOperations.get' permission for the operation", false),
+        ("Could not fetch resource:\n - Quota 'READ_REQUESTS' exceeded. Limit: 60", false),
+        ("Could not fetch resource:\n - The resource already exists", false),
+        ("Connection reset while awaiting the operation", false),
+        ("Could not fetch resource:\n - Required 'compute.instances.create' permission for one instance\n - Uncertain status for another", false),
+    ] {
+        std::fs::write(dir.0.join("refusal"), format!("ERROR: (gcloud.compute.instances.create) {detail}\n")).unwrap();
+        let error = dir.clis().gce_create(&request).await.unwrap_err();
+        assert_eq!(matches!(error, CreateError::Rejected(_)), definitive, "{detail}");
+    }
+    let denial = "ERROR: (gcloud.compute.instances.create) Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project\n";
+    let mut clipped = denial.as_bytes().to_vec();
+    clipped.resize(64 * 1024, b' ');
+    std::fs::write(dir.0.join("refusal"), clipped).unwrap();
+    assert!(matches!(
+        dir.clis().gce_create(&request).await,
+        Err(CreateError::Uncertain(_))
+    ));
+    std::fs::write(dir.0.join("refusal"), denial).unwrap();
+    std::fs::write(dir.0.join("partial"), r#"[{"id":"904281"}]"#).unwrap();
+    assert!(matches!(dir.clis().gce_create(&request).await, Err(CreateError::Uncertain(_))));
 }

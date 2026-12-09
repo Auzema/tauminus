@@ -217,6 +217,25 @@ pub async fn run_with_env(
     max_out: usize,
     reserve: usize,
 ) -> Result<Run, String> {
+    run_with_stderr(name, program, args, env, deadline, max_out, reserve)
+        .await
+        .map(|(run, _)| run)
+}
+
+/// Runs the same bounded command and returns its private stderr for classifying a provider response.
+/// An incomplete diagnostic is omitted. The bytes may contain credentials and must stay private.
+///
+/// # Errors
+/// Returns the same launch, output-size and timeout errors as [`run_with_env`].
+pub async fn run_with_stderr(
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    env: ChildEnv<'_>,
+    deadline: Duration,
+    max_out: usize,
+    reserve: usize,
+) -> Result<(Run, Option<Zeroizing<Vec<u8>>>), String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -250,7 +269,7 @@ pub async fn run_with_env(
         let mut err = Zeroizing::new(Vec::new());
         let mut out_reader = (&mut stdout).take(max_out as u64 + 1);
         let mut err_reader = (&mut stderr).take(MAX_STDERR);
-        let (read, _) = tokio::join!(
+        let (read, diagnostic_read) = tokio::join!(
             out_reader.read_to_end(&mut out),
             err_reader.read_to_end(&mut err),
         );
@@ -259,9 +278,10 @@ pub async fn run_with_env(
             return Err(format!("{name} printed more than Tauminus reads"));
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        Ok::<_, String>((status, out, err))
+        let complete = diagnostic_read.is_ok() && (err.len() as u64) < MAX_STDERR;
+        Ok::<_, String>((status, out, err, complete))
     };
-    let (status, stdout, err) = tokio::time::timeout(deadline, work)
+    let (status, stdout, err, complete) = tokio::time::timeout(deadline, work)
         .await
         .map_err(|_| format!("{name} took longer than {} s", deadline.as_secs()))??;
     let error = Zeroizing::new(String::from_utf8_lossy(&err).into_owned());
@@ -271,11 +291,14 @@ pub async fn run_with_env(
         .find(|l| !l.is_empty())
         .map(|l| shown(l, MAX_ERROR))
         .unwrap_or_default();
-    Ok(Run {
-        status,
-        stdout,
-        error,
-    })
+    Ok((
+        Run {
+            status,
+            stdout,
+            error,
+        },
+        complete.then_some(err),
+    ))
 }
 
 /// Text from a CLI as it may be shown: control characters, those that

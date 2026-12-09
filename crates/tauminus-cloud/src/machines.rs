@@ -46,6 +46,8 @@ pub struct Machine<S> {
     pub client_token: String,
     pub expires_at: u64,
     pub address: Option<String>,
+    /// Present only when Compute Engine confirms the effective launch policy.
+    pub gce_settings: Option<crate::gce::GceSettings>,
 }
 
 pub type Ec2Machine = Machine<Ec2Scope>;
@@ -59,6 +61,7 @@ impl<S> Machine<S> {
             client_token: self.client_token,
             expires_at: self.expires_at,
             address: self.address,
+            gce_settings: self.gce_settings,
         }
     }
 }
@@ -555,6 +558,7 @@ fn parse_machine(scope: &Ec2Scope, row: &Value) -> Result<Ec2Machine, String> {
         client_token: token.into(),
         expires_at: expiry,
         address,
+        gce_settings: None,
     })
 }
 

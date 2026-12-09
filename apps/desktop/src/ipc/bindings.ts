@@ -1587,6 +1587,8 @@ export type CloudMachineView = {
 	clientToken: string,
 	expiresAt: number,
 	address: string | null,
+	cleanupReason?: string | null,
+	originalInstanceId?: string | null,
 };
 
 export type CloudMoved = {

@@ -31,7 +31,15 @@ pub struct GceLaunch {
 }
 
 pub type GceMachine = Machine<GceScope>;
-const FIELDS: &str = "--format=json(id,name,selfLink,zone,labels,networkInterfaces)";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GceSettings {
+    pub machine_type: String,
+    pub subnet: String,
+}
+
+const FIELDS: &str = "--format=json(id,name,selfLink,zone,labels,networkInterfaces,machineType,scheduling,serviceAccounts,disks,metadata)";
+pub const UNVERIFIED: &str = "The effective Google Cloud launch settings could not be verified. Review this VM in Compute Engine for manual cleanup.";
 const MANAGED: &str = "worktree-v1";
 const BOOTSTRAP: &str = include_str!("gce-bootstrap.sh");
 
@@ -140,6 +148,50 @@ fn identity<'a>(
     ))
 }
 
+fn effective_settings(
+    scope: &GceScope,
+    number: Option<&str>,
+    row: &Value,
+    expiry: u32,
+) -> Option<GceSettings> {
+    let scheduling = &row["scheduling"];
+    let end = OffsetDateTime::parse(scheduling["terminationTime"].as_str()?, &Rfc3339).ok()?;
+    let [boot] = row["disks"].as_array()?.as_slice() else {
+        return None;
+    };
+    let [nic] = row["networkInterfaces"].as_array()?.as_slice() else {
+        return None;
+    };
+    let mut login_keys = row["metadata"]["items"].as_array()?.iter().filter(|item| {
+        item["key"]
+            .as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case("enable-oslogin"))
+    });
+    let login = login_keys.next()?;
+    if end.unix_timestamp() != i64::from(expiry)
+        || end.nanosecond() != 0
+        || scheduling["instanceTerminationAction"] != "DELETE"
+        || boot["boot"] != true
+        || boot["autoDelete"] != true
+        || row
+            .get("serviceAccounts")
+            .is_some_and(|accounts| !accounts.as_array().is_some_and(Vec::is_empty))
+        || login["key"] != "enable-oslogin"
+        || !login["value"].as_str()?.eq_ignore_ascii_case("TRUE")
+        || login_keys.next().is_some()
+    {
+        return None;
+    }
+    let machine_type = scoped_resource(&row["machineType"], &scope.project, number)?
+        .strip_prefix(&format!("zones/{}/machineTypes/", scope.zone))?;
+    let subnet = scoped_resource(&nic["subnetwork"], &scope.project, number)?
+        .strip_prefix(&format!("regions/{}/subnetworks/", scope.region()?))?;
+    (name(machine_type) && name(subnet)).then(|| GceSettings {
+        machine_type: machine_type.into(),
+        subnet: subnet.into(),
+    })
+}
+
 fn machine(project: &str, number: Option<&str>, row: &Value) -> Result<GceMachine, String> {
     let (scope, instance_id, instance) = identity(project, number, row)?;
     let labels = &row["labels"];
@@ -169,8 +221,10 @@ fn machine(project: &str, number: Option<&str>, row: &Value) -> Result<GceMachin
         .transpose()
         .map_err(|_| "Invalid Google Cloud address")?
         .map(|ip| ip.to_string());
+    let gce_settings = effective_settings(&scope, number, row, expires_at);
     Ok(Machine {
         scope,
+        gce_settings,
         instance_id,
         worktree: worktree.into(),
         client_token: client_token.into(),
@@ -179,19 +233,84 @@ fn machine(project: &str, number: Option<&str>, row: &Value) -> Result<GceMachin
     })
 }
 
+// A failed operation poll can follow a successful insert. Only an insert-specific
+// rejection from gcloud establishes that this single-instance create was refused.
+fn rejected_create(stderr: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(stderr) else {
+        return false;
+    };
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(header) = lines
+        .find(|line| line.starts_with("ERROR:"))
+        .and_then(|line| line.strip_prefix("ERROR: (gcloud.compute.instances.create) "))
+    else {
+        return false;
+    };
+    let detail = if header == "Could not fetch resource:" || header == "Could not create resource:" {
+        let Some(line) = lines.next().and_then(|line| line.strip_prefix("- ")) else {
+            return false;
+        };
+        line
+    } else {
+        header
+    };
+    if lines.any(|line| line.starts_with("ERROR:") || line.starts_with("- ")) {
+        return false;
+    }
+    let detail = detail
+        .strip_prefix("PERMISSION_DENIED: ")
+        .or_else(|| detail.strip_prefix("HTTPError 403: "))
+        .unwrap_or(detail);
+    let quota = detail
+        .strip_prefix("Quota '")
+        .and_then(|message| message.split_once("' exceeded."));
+    detail.starts_with("Required 'compute.instances.create' permission for ")
+        || detail.starts_with("Permission 'compute.instances.create' denied on resource")
+        || matches!(
+            quota,
+            Some(("CPUS" | "INSTANCES" | "IN_USE_ADDRESSES" | "DISKS_TOTAL_GB", _))
+        )
+        || detail.starts_with("Invalid value for field 'resource.")
+}
+
 impl Clis {
-    async fn gce_run(&self, scope: &GceScope, args: &[&str]) -> Result<tauminus_cli::Run, String> {
-        scope.validate()?;
-        let program = self.find(&GCLOUD)?;
+    async fn gce_run(
+        &self,
+        scope: &GceScope,
+        args: &[&str],
+    ) -> Result<tauminus_cli::Run, CreateError> {
+        use CreateError::{Rejected, Uncertain};
+        scope.validate().map_err(Rejected)?;
+        let program = self.find(&GCLOUD).map_err(Rejected)?;
         let mut command = vec!["compute", "instances"];
         command.extend_from_slice(args);
         command.extend_from_slice(&["--project", &scope.project, "--quiet"]);
-        let run = self.command(&GCLOUD, &program, &command).await?;
+        let (run, stderr) = tauminus_cli::run_with_stderr(
+            GCLOUD.name,
+            &program,
+            &command,
+            tauminus_cli::ChildEnv {
+                set: &[],
+                remove: &[],
+            },
+            self.deadline,
+            crate::MAX_OUTPUT,
+            0,
+        )
+        .await
+        .map_err(Uncertain)?;
         if !run.status.success() {
-            return Err(format!(
+            if args[0] == "create"
+                && run.status.code() == Some(1)
+                && run.stdout.iter().all(u8::is_ascii_whitespace)
+                && stderr.as_ref().is_some_and(|text| rejected_create(text))
+            {
+                return Err(Rejected("Google Cloud rejected the create request. Check the create permission, quota and launch settings before retrying.".into()));
+            }
+            return Err(Uncertain(format!(
                 "gcloud did not confirm {} ({}). Check the project inventory.",
                 args[0], run.status
-            ));
+            )));
         }
         Ok(run)
     }
@@ -207,8 +326,15 @@ impl Clis {
             .as_array()
             .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
         let numeric = rows.iter().take(MAX_INSTANCES).any(|row| {
-            ["zone", "selfLink"].iter().any(|key| {
-                project_resource(&row[*key]).is_some_and(|(owner, _)| {
+            [
+                &row["zone"],
+                &row["selfLink"],
+                &row["machineType"],
+                &row["networkInterfaces"][0]["subnetwork"],
+            ]
+            .into_iter()
+            .any(|resource| {
+                project_resource(resource).is_some_and(|(owner, _)| {
                     !owner.is_empty() && owner.bytes().all(|c| c.is_ascii_digit())
                 })
             })
@@ -248,12 +374,12 @@ impl Clis {
         &self,
         scope: &GceScope,
         args: &[&str],
-    ) -> Result<(Value, bool, Option<String>), String> {
+    ) -> Result<(Value, bool, Option<String>), CreateError> {
         let run = self.gce_run(scope, args).await?;
-        let json =
-            serde_json::from_slice(&run.stdout).map_err(|_| "gcloud returned unreadable JSON")?;
+        let json = serde_json::from_slice(&run.stdout)
+            .map_err(|_| CreateError::Uncertain("gcloud returned unreadable JSON".into()))?;
         let number = self.gce_project_number(&scope.project, &json).await;
-        // Unverifiable numeric rows cannot authorize capacity, SSH or deletion.
+        // Unverifiable numeric rows cannot authorize capacity or SSH.
         // Other rows may carry a fully verified textual project ID.
         let incomplete = !run.error.is_empty() || number.is_err();
         Ok((json, incomplete, number.unwrap_or_default()))
@@ -328,8 +454,7 @@ impl Clis {
                     FIELDS,
                 ],
             )
-            .await
-            .map_err(Uncertain)?;
+            .await?;
         let Some([row]) = reply.as_array().map(Vec::as_slice) else {
             return Err(Uncertain(
                 "gcloud did not acknowledge exactly one instance".into(),
@@ -344,6 +469,11 @@ impl Clis {
             return Err(Uncertain(
                 "Google Cloud acknowledged a different reservation".into(),
             ));
+        }
+        if !found.gce_settings.as_ref().is_some_and(|settings| {
+            settings.machine_type == launch.machine_type && settings.subnet == launch.subnet
+        }) {
+            return Err(Uncertain(UNVERIFIED.into()));
         }
         Ok(found)
     }
@@ -362,7 +492,8 @@ impl Clis {
                     FIELDS,
                 ],
             )
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         let rows = reply
             .as_array()
             .ok_or("Expected a Google Cloud instance list")?;
@@ -416,7 +547,8 @@ impl Clis {
                     FIELDS,
                 ],
             )
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         if warning {
             return Err("Google Cloud returned an incomplete name lookup".into());
         }
@@ -449,7 +581,8 @@ impl Clis {
                     FIELDS,
                 ],
             )
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         let actual = machine(&expected.scope.project, number.as_deref(), &row)?;
         if actual.scope != expected.scope
             || actual.instance_id != expected.instance_id
@@ -459,10 +592,21 @@ impl Clis {
         {
             return Err("The Google Cloud instance ID or ownership labels changed.".into());
         }
+        if actual.gce_settings.is_none()
+            || expected
+                .gce_settings
+                .as_ref()
+                .is_some_and(|settings| actual.gce_settings.as_ref() != Some(settings))
+        {
+            return Err(UNVERIFIED.into());
+        }
         Ok(actual)
     }
 
-    pub async fn gce_host_key(&self, expected: &GceMachine) -> Result<String, String> {
+    pub async fn gce_host_key(
+        &self,
+        expected: &GceMachine,
+    ) -> Result<(GceMachine, String), String> {
         let current = self.gce_machine(expected).await?;
         let instance = format!("tauminus-{}", current.client_token);
         let run = self
@@ -479,7 +623,8 @@ impl Clis {
                     "0",
                 ],
             )
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         if run.stdout.len() > 1024 * 1024 {
             return Err("Google Cloud serial output exceeds 1 MiB".into());
         }
@@ -490,27 +635,6 @@ impl Clis {
             current.instance_id, current.client_token
         );
         let key = marked_ed25519(console, &marker)?;
-        self.gce_machine(&current).await?;
-        Ok(key)
-    }
-
-    pub async fn gce_terminate(&self, expected: &GceMachine) -> Result<(), String> {
-        let current = self.gce_machine(expected).await?;
-        let instance = format!("tauminus-{}", current.client_token);
-        self.gce_run(
-            &current.scope,
-            &["delete", &instance, "--zone", &current.scope.zone],
-        )
-        .await?;
-        if self
-            .gce_launch_state(&current.scope, &current.client_token)
-            .await?
-            != LaunchState::Absent
-        {
-            return Err(
-                "Google Cloud has not confirmed removal. Refresh the project inventory.".into(),
-            );
-        }
-        Ok(())
+        Ok((self.gce_machine(&current).await?, key))
     }
 }

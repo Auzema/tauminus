@@ -14,7 +14,7 @@ pub(crate) struct Ec2Scope {
 }
 
 impl Ec2Scope {
-    fn provider(&self) -> ProviderEc2Scope {
+    pub(super) fn provider(&self) -> ProviderEc2Scope {
         ProviderEc2Scope {
             profile: self.profile.clone(),
             account: self.account.clone(),
@@ -251,32 +251,19 @@ impl Machines {
         }
     }
 
-    pub(super) async fn console(&self, expected: &Receipt) -> Result<String, String> {
+    pub(super) async fn console(&self, expected: &Receipt) -> Result<(Receipt, String), String> {
         match &expected.scope {
             CloudMachineScope::Ec2(s) => {
                 self.clis
                     .ec2_host_key(&expected.clone().map_scope(|_| s.provider()))
                     .await
+                    .map(|key| (expected.clone(), key))
             }
             CloudMachineScope::Google(s) => {
                 self.clis
                     .gce_host_key(&expected.clone().map_scope(|_| s.provider()))
                     .await
-            }
-        }
-    }
-
-    pub(super) async fn terminate(&self, expected: &Receipt) -> Result<(), String> {
-        match &expected.scope {
-            CloudMachineScope::Ec2(s) => {
-                self.clis
-                    .ec2_terminate(&expected.clone().map_scope(|_| s.provider()))
-                    .await
-            }
-            CloudMachineScope::Google(s) => {
-                self.clis
-                    .gce_terminate(&expected.clone().map_scope(|_| s.provider()))
-                    .await
+                    .map(|(m, key)| (m.map_scope(CloudMachineScope::from), key))
             }
         }
     }
