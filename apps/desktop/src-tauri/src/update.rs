@@ -536,7 +536,7 @@ pub(crate) fn is_newer_version(candidate: &str, running: &str) -> Result<bool, S
 /// Builds the Windows installer executable and argument list for passive
 /// installation with automatic relaunch after completion, matching
 /// `tauri-plugin-updater`'s default passive mode for both NSIS and MSI.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg(any(windows, all(test, debug_assertions)))]
 pub(crate) fn windows_installer_command(
     manifest: &StagedManifest,
     installer_path: &Path,
@@ -1191,7 +1191,7 @@ where
 
 /// Retries launching a recovered staged update offline, reverifying its
 /// signature and version first and keeping it recoverable if launch fails.
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 pub(crate) fn retry_recovered_update<F>(
     updates: &Updates,
     pubkey_b64: &str,
@@ -1390,7 +1390,7 @@ async fn download_with_timeouts(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 async fn download(
     update: Update,
     progress: Channel<u8>,

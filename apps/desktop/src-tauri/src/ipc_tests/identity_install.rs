@@ -181,7 +181,7 @@ fn confirmed_install_writes_only_the_selected_public_key() {
         assert_eq!(install.join().unwrap(), Ok(Value::Null));
     });
     assert!(deliveries.try_recv().is_err(), "unexpected second prompt");
-    let installed = fs::read(path).unwrap();
-    canaries.check("fixture destination", &installed);
-    assert_eq!(installed, [EXISTING, PUBLIC.as_bytes(), b"\n"].concat());
+    let contents = fs::read(path).unwrap();
+    canaries.check("fixture destination", &contents);
+    assert_eq!(contents, [EXISTING, PUBLIC.as_bytes(), b"\n"].concat());
 }

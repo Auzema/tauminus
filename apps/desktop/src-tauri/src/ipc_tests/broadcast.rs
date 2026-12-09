@@ -13,6 +13,46 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 
 use super::{SecretFlowCanaries, app, attach_terminal, call, save_password_identity};
 
+fn shared_input(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    source: u64,
+    peer: u64,
+    data: &str,
+    epoch: u32,
+) -> serde_json::Value {
+    // The broadcast UI retries an unqueued, busy write with the same guards.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut wait = Duration::from_millis(10);
+    loop {
+        let reply = call(
+            app,
+            "agent_write_input",
+            json!({
+                "session": peer, "data": data, "confirmed": null,
+                "guards": [
+                    {"session": peer, "epoch": 1, "seen": null},
+                    {"session": source, "epoch": epoch, "seen": null}
+                ]
+            }),
+        )
+        .unwrap();
+        if reply["busy"] != true || Instant::now() + wait > deadline {
+            break reply;
+        }
+        std::thread::park_timeout(wait);
+        wait = (wait * 2).min(Duration::from_millis(100));
+    }
+}
+
+fn input_changed(app: &tauri::App<tauri::test::MockRuntime>, id: u64, epoch: u32) {
+    call(
+        app,
+        "agent_input_changed",
+        json!({"session": id, "epoch": epoch}),
+    )
+    .unwrap();
+}
+
 #[test]
 fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_in() {
     const MASTER: &str = "fixture-228-broadcast-master";
@@ -78,58 +118,32 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
         let reply = call(&app, "session_write", json!({"id": source, "data": data})).unwrap();
         assert!(reply.is_null());
     };
-    let shared = |data: &str, epoch: u32| {
-        // The broadcast UI retries an unqueued, busy write with the same guards.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut wait = Duration::from_millis(10);
-        loop {
-            let reply = call(
-                &app,
-                "agent_write_input",
-                json!({
-                    "session": peer, "data": data, "confirmed": null,
-                    "guards": [
-                        {"session": peer, "epoch": 1, "seen": null},
-                        {"session": source, "epoch": epoch, "seen": null}
-                    ]
-                }),
-            )
-            .unwrap();
-            if reply["busy"] != true || Instant::now() + wait > deadline {
-                break reply;
-            }
-            std::thread::park_timeout(wait);
-            wait = (wait * 2).min(Duration::from_millis(100));
-        }
-    };
-    let changed = |id, epoch| {
-        call(
-            &app,
-            "agent_input_changed",
-            json!({"session": id, "epoch": epoch}),
-        )
-        .unwrap();
-    };
     for id in [source, peer] {
-        changed(id, 1);
+        input_changed(&app, id, 1);
     }
     focused(BEFORE);
-    assert_eq!(shared(BEFORE, 1), json!({"kind":"allowed"}));
+    assert_eq!(
+        shared_input(&app, source, peer, BEFORE, 1),
+        json!({"kind":"allowed"})
+    );
 
     show(b"Password: ");
-    changed(source, 2);
+    input_changed(&app, source, 2);
     focused(TYPED);
     assert_eq!(
-        shared("public gate control\r", 2),
+        shared_input(&app, source, peer, "public gate control\r", 2),
         json!({
             "kind": "skipped", "busy": false, "confirmation": null,
             "reason": "the terminal is asking for a password or another secret"
         })
     );
     show(b"\r\n$ ");
-    changed(source, 3);
+    input_changed(&app, source, 3);
     focused(AFTER);
-    assert_eq!(shared(AFTER, 3), json!({"kind":"allowed"}));
+    assert_eq!(
+        shared_input(&app, source, peer, AFTER, 3),
+        json!({"kind":"allowed"})
+    );
     for id in [source, peer] {
         call(&app, "session_close", json!({"id":id})).unwrap();
     }

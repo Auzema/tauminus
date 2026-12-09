@@ -952,7 +952,10 @@ mod signed {
             postpone_ready(&updates).unwrap_err().code,
             ErrorCode::StoreFailed
         );
-        assert!(std::fs::read(staging_dir.join("staged.json")).unwrap() == original);
+        assert!(
+            std::fs::read(staging_dir.join("staged.json")).unwrap() == original,
+            "failed Later changed the saved manifest"
+        );
         assert_eq!(
             std::fs::read(staging_dir.join("staged.bin")).unwrap(),
             bundle
