@@ -84,7 +84,7 @@ impl HostExec for LocalHost {
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         if *host == HostRef::Local {
-            local_run(&self.slots, request, None)
+            local_run(&self.slots, request, None, None)
         } else {
             Box::pin(async { Err(ExecError::Unreachable(REMOTE.to_owned())) })
         }
@@ -240,7 +240,15 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.0, request, cancel)
+        local_run(&self.0, request, cancel, None)
+    }
+
+    fn run_worktree_move(
+        &self,
+        request: ExecRequest,
+        git_dir: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        local_run(&self.0, request, None, Some(git_dir))
     }
 }
 
@@ -403,6 +411,7 @@ fn local_run(
     slots: &Arc<Semaphore>,
     request: ExecRequest,
     cancel: Option<watch::Receiver<bool>>,
+    move_git_dir: Option<String>,
 ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
     Box::pin(async move {
         let deadline = tokio::time::Instant::now() + request.timeout;
@@ -424,6 +433,20 @@ fn local_run(
                     () = cancelled => (),
                 }
             };
+            // The owner that reaps Git also owns its locks if the caller goes away.
+            let _move_locks = move_git_dir
+                .map(|dir| {
+                    verify_pins(&request.dispatch_pins)?;
+                    let lock_error = |error| {
+                        ExecError::ScopeChanged(format!("could not lock the checkout: {error}"))
+                    };
+                    let mut locks =
+                        crate::local_fs::GitLocks::open(Path::new(&dir)).map_err(lock_error)?;
+                    locks.lock(Path::new("index.lock")).map_err(lock_error)?;
+                    locks.lock(Path::new("HEAD.lock")).map_err(lock_error)?;
+                    Ok::<_, ExecError>(locks)
+                })
+                .transpose()?;
             Box::pin(run_local(request, deadline, cancellation)).await
         })
         .await
@@ -2659,6 +2682,38 @@ mod cancellation_tests {
     impl Drop for GitTestRepo {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn worktree_move_holds_the_checkout_locks_until_its_child_exits() {
+        let repo = GitTestRepo::new("worktree-move-locks").await;
+        repo.git(&["commit", "--allow-empty", "-m", "fixture"])
+            .await;
+        let git_dir = repo.0.join(".git");
+        let local = LocalHost::new();
+        let bound = local.bind(&HostRef::Local, false).await.unwrap();
+        let original = repo.git(&["symbolic-ref", "HEAD"]).await;
+        // Run each competing Git writer as the child so it observes exactly the
+        // lock interval surrounding a move, without timing a second process.
+        for args in [
+            &["symbolic-ref", "HEAD", "refs/heads/other"][..],
+            &["read-tree", "--empty"],
+        ] {
+            let mut argv = vec![
+                "git".into(),
+                "-C".into(),
+                repo.0.to_str().unwrap().to_owned(),
+            ];
+            argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+            let result = bound
+                .run_worktree_move(ExecRequest::new(argv), git_dir.to_str().unwrap().into())
+                .await
+                .unwrap();
+            assert_ne!(result.code, Some(0));
+            assert_eq!(repo.git(&["symbolic-ref", "HEAD"]).await, original);
+            assert!(!git_dir.join("HEAD.lock").exists());
+            assert!(!git_dir.join("index.lock").exists());
         }
     }
 
@@ -6307,7 +6362,7 @@ exec git "$@"
                         ["sh", "-c", script, "sh", path.to_str().unwrap()].map(str::to_owned),
                     );
                 }
-                let result = local_run(&self.local.slots, request, cancel).await;
+                let result = local_run(&self.local.slots, request, cancel, None).await;
                 if let Some(effect) = effect {
                     effect.await?;
                 }
