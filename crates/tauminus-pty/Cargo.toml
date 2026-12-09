@@ -38,7 +38,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "ti
 
 [target.'cfg(windows)'.dependencies]
 # Maintained by Microsoft, MIT OR Apache-2.0; preserves DACLs of captured files.
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
+windows-sys = { version = "0.101", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 filedescriptor = "0.8.3"

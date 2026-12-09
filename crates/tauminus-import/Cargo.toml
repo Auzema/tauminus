@@ -19,7 +19,7 @@ tauminus-charset.workspace = true
 
 # PuTTY's sessions in the registry, read only.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry"] }
 
 [lints]
 workspace = true

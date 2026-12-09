@@ -46,7 +46,7 @@ nix = { version = "0.28", default-features = false, features = ["signal", "user"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through tokio and russh.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_NetworkManagement_IpHelper",

@@ -351,7 +351,8 @@ mod sys {
             let mut buffer = vec![0_u8; length as usize + 1];
             let mut size = length;
             // SAFETY: the buffer is writable for `size` bytes.
-            if unsafe { GetUserNameExA(NameUserPrincipal, buffer.as_mut_ptr(), &raw mut size) } {
+            if unsafe { GetUserNameExA(NameUserPrincipal, buffer.as_mut_ptr(), &raw mut size) } != 0
+            {
                 return Ok(buffer);
             }
         }
