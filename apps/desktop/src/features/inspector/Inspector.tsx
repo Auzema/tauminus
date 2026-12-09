@@ -1046,8 +1046,9 @@ function Preview({
         } else {
           const file = await tree.client.read(tree.project.id, path, scope);
           if (!active) return;
-          if (file.kind === "image") {
-            setStatus("Image file. Open it in the editor to preview.");
+          if (file.kind === "image" || file.kind === "pdf") {
+            const format = file.kind === "pdf" ? "PDF" : "Image";
+            setStatus(`${format} file. Open it in the editor to preview.`);
             return;
           }
           if (file.kind === "metadataOnly") {

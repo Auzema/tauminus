@@ -12,6 +12,7 @@ import { act } from "react";
 import { Workbench } from "@/app/workbench.ts";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
@@ -2089,6 +2090,31 @@ it("drops a numbered destination when the project host changes before confirmati
     .element(view.getByRole("button", { name: "Confirm", exact: true }))
     .not.toBeInTheDocument();
   expect(mutate).not.toHaveBeenCalled();
+});
+
+it("previews a PDF inline without showing its source and opens it in the editor", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const path = "manual.pdf";
+  const source = "%PDF-1.4\n%%EOF";
+  await f.files.write(project.id, path, source);
+  f.shell.settings.take(await fakeSettings().set("files.preview", "preview"));
+  const view = await render(<Inspector {...f} project={project} visible editor={editor} />);
+  await view.getByRole("treeitem", { name: /manual\.pdf/ }).click();
+
+  const preview = view.getByRole("region", { name: "Preview manual.pdf" });
+  await expect
+    .element(preview.getByText("PDF file. Open it in the editor to preview."))
+    .toBeVisible();
+  await expect.element(preview.getByRole("textbox")).toHaveValue("");
+  await preview.getByRole("button", { name: "Open in editor" }).click();
+  await vi.waitFor(() =>
+    expect(editor.getSnapshot().docs.get(project.id)).toMatchObject({
+      path,
+      body: { kind: "pdf", bytes: new TextEncoder().encode(source) },
+    }),
+  );
+  await expect.element(preview).not.toBeInTheDocument();
 });
 
 it("opens a file in the editor, and answers the editor's Reveal in tree and View diff", async () => {
