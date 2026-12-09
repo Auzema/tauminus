@@ -864,7 +864,11 @@ describe("File or cloud", () => {
       const choose = page.getByRole("button", { name: /MobaXterm/ });
       await choose.click();
       const preview = page.getByRole("region", { name: "MobaXterm import preview" });
-      await preview.getByRole("checkbox", { name: /builder@second\.moba\.internal:2202/ }).click();
+      await preview
+        .getByRole("checkbox", {
+          name: /moba-web, second\.moba\.internal:2202.*vault identity first-key.*fallback builder/,
+        })
+        .click();
       await made.app.hosts.saveGroup({ ...build, settings: changed });
       await preview.getByRole("button", { name: "Import selected hosts" }).click();
       await expect
@@ -878,12 +882,12 @@ describe("File or cloud", () => {
       await choose.click();
       const updated = preview.getByRole("checkbox", { name: /second\.moba\.internal/ });
       await expect
-        .element(
-          preview.getByText(changed.user + "@second.moba.internal:" + changed.port, {
-            exact: false,
-          }),
-        )
-        .toBeVisible();
+        .element(updated)
+        .toHaveAccessibleName(
+          new RegExp(
+            `moba-web, second\\.moba\\.internal:${changed.port}.*vault identity ${changed.identity}.*fallback ${changed.user}`,
+          ),
+        );
       await updated.click();
       await preview.getByRole("button", { name: "Import selected hosts" }).click();
       await expect
