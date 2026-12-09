@@ -145,23 +145,42 @@ fn modern_supervised_codex_refuses_native_windows_and_unusable_vendor_paths() {
     }
 }
 
+#[test]
+fn guarded_codex_matches_only_the_two_verified_releases() {
+    let req = request(AgentCli::Codex, &[]);
+    for (version, admitted) in [
+        ("0.172.0", true),
+        ("0.173.0", false),
+        ("0.174.0", true),
+        ("0.174.0-rc.1", false),
+        ("0.174.1", false),
+    ] {
+        let agent = FoundAgent {
+            executable: "/vendor/codex".into(),
+            version: Some(version.into()),
+        };
+        let plan = plan_guarded_codex(
+            &agent,
+            &req,
+            "/guard/helper",
+            "/guard/socket",
+            "/guard/spool",
+        );
+        if admitted {
+            assert_eq!(&plan.unwrap().argv[..2], ["/guard/helper", "codex"]);
+        } else {
+            assert_eq!(plan, Err(LaunchError::UnsupportedCodexVersion), "{version}");
+        }
+    }
+}
+
 #[tokio::test]
-async fn the_modern_supervised_route_cannot_grant_full_access_or_run_on_a_guarded_host() {
+async fn the_modern_supervised_route_cannot_grant_full_access_on_a_saved_host() {
     let agent = FoundAgent {
         executable: "/vendor/codex".into(),
         version: Some("0.174.0".into()),
     };
     let mut req = request(AgentCli::Codex, &[]);
-    assert_eq!(
-        plan_guarded_codex(
-            &agent,
-            &req,
-            "/verified/helper",
-            "/guard/socket",
-            "/guard/spool"
-        ),
-        Err(LaunchError::UnsupportedCodexVersion)
-    );
     req.mode = AgentMode::FullAccess;
     assert_eq!(
         plan_supervised_codex(&agent, &req, "/verified/helper"),

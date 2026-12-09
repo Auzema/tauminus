@@ -245,18 +245,29 @@ it.each([
   },
 );
 
+it("offers Codex 0.174.0 on a guarded host with an installed helper", async () => {
+  const { shell, hostId, view, open } = await launcherOn(install);
+  await view.unmount();
+  const inventory = await shell.preflight!.get(hostId);
+  const probe = inventory.probes.find((p) => p.group === "codex")!;
+  probe.data = [{ ...probe.data[0]!, version: "0.174.0" }];
+  const reopened = await open();
+  await expect.element(codex(reopened)).toBeInTheDocument();
+  await expect.element(codex(reopened)).not.toHaveAttribute("aria-disabled", "true");
+});
+
 it("disables Codex on a guarded host when an unverified version is installed", async () => {
   const { shell, hostId, view, open } = await launcherOn(install);
   await view.unmount();
   const inventory = await shell.preflight!.get(hostId);
   const codexProbe = inventory.probes.find((p) => p.group === "codex")!;
-  codexProbe.data = [{ ...codexProbe.data[0]!, version: "0.174.0" }];
+  codexProbe.data = [{ ...codexProbe.data[0]!, version: "0.173.0" }];
   const reopened = await open();
   await expect
     .element(codex(reopened))
     .toHaveAttribute(
       "data-reason",
-      "Guarded Codex requires the verified Codex CLI version 0.172.0.",
+      "Guarded Codex requires Codex CLI 0.172.0 or 0.174.0.",
     );
   await expect.element(codex(reopened)).toHaveAttribute("aria-disabled", "true");
 });

@@ -7,7 +7,8 @@ use super::{
 use tauminus_domain::{
     HostPath,
     agent_launch::{
-        AgentMode, SUPERVISED_CODEX_VERSIONS, first_disallowed_guarded_codex_arg, is_plain_path,
+        AgentMode, GUARDED_CODEX_VERSIONS, SUPERVISED_CODEX_VERSIONS,
+        first_disallowed_guarded_codex_arg, is_plain_path,
     },
 };
 
@@ -48,7 +49,11 @@ pub fn plan_guarded_codex(
     if request.mode != AgentMode::Supervised {
         return Err(LaunchError::NoRevocableMode);
     }
-    if found.version.as_deref() != Some("0.172.0") {
+    if !found
+        .version
+        .as_deref()
+        .is_some_and(|v| GUARDED_CODEX_VERSIONS.contains(&v))
+    {
         return Err(LaunchError::UnsupportedCodexVersion);
     }
     if !plain(&found.executable) {

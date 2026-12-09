@@ -422,8 +422,8 @@ export function Launcher({
     if (row.guardedLaunch.state !== "available") return row.guardedLaunch.reason;
     if (group === "codex" && inventory?.host === hostId) {
       const version = inventory.value.probes.find((p) => p.group === "codex")?.data[0]?.version;
-      if (version !== "0.172.0") {
-        return "Guarded Codex requires the verified Codex CLI version 0.172.0.";
+      if (version !== "0.172.0" && version !== "0.174.0") {
+        return "Guarded Codex requires Codex CLI 0.172.0 or 0.174.0.";
       }
     }
     return undefined;

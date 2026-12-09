@@ -29,7 +29,9 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::{SigSet, Signal};
 use serde_json::{Value, json};
-use tauminus_domain::agent_launch::{SUPERVISED_CODEX_VERSIONS, is_plain_path};
+use tauminus_domain::agent_launch::{
+    GUARDED_CODEX_VERSIONS, SUPERVISED_CODEX_VERSIONS, is_plain_path,
+};
 
 use crate::{check, reason::Reason, sys, wire::Key};
 
@@ -125,7 +127,7 @@ impl ApprovalPath {
             return false;
         };
         match self {
-            Self::Broker(_) => version == "0.172.0",
+            Self::Broker(_) => GUARDED_CODEX_VERSIONS.contains(&version),
             Self::User => SUPERVISED_CODEX_VERSIONS.contains(&version),
         }
     }

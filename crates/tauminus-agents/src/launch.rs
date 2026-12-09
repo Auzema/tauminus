@@ -106,7 +106,7 @@ pub enum LaunchError {
     UnsupportedClaudeVersion,
     #[error("guarded Codex can only launch on a POSIX host")]
     NotPosixCodex,
-    #[error("guarded Codex requires the verified Codex CLI version 0.172.0")]
+    #[error("guarded Codex requires Codex CLI 0.172.0 or 0.174.0")]
     UnsupportedCodexVersion,
     #[error(
         "Remove --no-daemon from the preset. Guarded Codex uses --remote to connect to the guard helper."

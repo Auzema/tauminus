@@ -241,6 +241,9 @@ impl fmt::Display for LaunchToken {
     }
 }
 
+/// Exact releases admitted by the guarded launcher and the broker handshake.
+pub const GUARDED_CODEX_VERSIONS: &[&str] = &["0.172.0", "0.174.0"];
+
 /// Codex releases checked with the offline supervised TUI policy fixture.
 /// The launcher and helper both require an exact match.
 pub const SUPERVISED_CODEX_VERSIONS: &[&str] = &[
