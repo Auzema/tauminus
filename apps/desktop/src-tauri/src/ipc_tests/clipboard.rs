@@ -10,17 +10,27 @@ use tauri::{Manager as _, ipc::Channel};
 
 use super::{SecretFlowCanaries, app, attach_terminal, call, save_password_identity, setting};
 
+const MASTER: &str = "fixture-228-clipboard-master";
+const PASSWORD: &str = r"fixture-228\clipboard-password";
+const PRIVATE_CLIP: &str = "fixture-228-private-selection";
+
+fn clipboard_canaries() -> SecretFlowCanaries {
+    SecretFlowCanaries(vec![MASTER, PASSWORD, PRIVATE_CLIP])
+}
+
 #[test]
 #[ignore = "uses a private Xvfb display and its own OS clipboard"]
 fn saved_credentials_stay_private_when_clipboard_access_changes() {
+    if clipboard_canaries()
+        .checked_child(saved_credentials_stay_private_when_clipboard_access_changes)
+    {
+        return;
+    }
     crate::preview::on_private_display(
         "ipc_tests::clipboard::saved_credentials_stay_private_when_clipboard_access_changes",
         |_| {
-            const MASTER: &str = "fixture-228-clipboard-master";
-            const PASSWORD: &str = r"fixture-228\clipboard-password";
-            const PRIVATE_CLIP: &str = "fixture-228-private-selection";
             let (app, _scratch) = app("clipboard-secret-flow");
-            app.manage(SecretFlowCanaries(vec![MASTER, PASSWORD, PRIVATE_CLIP]));
+            app.manage(clipboard_canaries());
             let identity = save_password_identity(&app, MASTER, PASSWORD);
             let hosts = call(
                 &app,
@@ -112,4 +122,30 @@ fn saved_credentials_stay_private_when_clipboard_access_changes() {
             assert_eq!(os.get_text().unwrap(), "public terminal copy");
         },
     );
+}
+
+#[test]
+#[ignore = "uses a private Xvfb display"]
+#[expect(
+    clippy::print_stderr,
+    reason = "the private-display child must write the control marker to stderr"
+)]
+fn private_display_stderr_reaches_the_process_check() {
+    const MARKER: &str = "fixture-228-private-display-stderr-control";
+    let result = std::panic::catch_unwind(|| {
+        SecretFlowCanaries(vec![MARKER])
+            .checked_child(private_display_stderr_reaches_the_process_check)
+    });
+    match result {
+        Ok(false) => crate::preview::on_private_display(
+            "ipc_tests::clipboard::private_display_stderr_reaches_the_process_check",
+            |_| eprintln!("{MARKER}"),
+        ),
+        Ok(true) => panic!("the parent accepted a private-display marker on stderr"),
+        // Some xvfb-run versions redirect the child's stderr to their own stdout.
+        Err(failure) => assert!(matches!(
+            failure.downcast_ref::<String>().map(String::as_str),
+            Some("secret in fixture stderr" | "secret in fixture stdout")
+        )),
+    }
 }

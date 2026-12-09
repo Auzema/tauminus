@@ -407,7 +407,8 @@ impl SecretFlowCanaries {
             return false;
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture", "--color", "never"])
+            .args(["--exact", name, "--include-ignored", "--nocapture"])
+            .args(["--color", "never"])
             .env(CHILD, name)
             .output()
             .unwrap();

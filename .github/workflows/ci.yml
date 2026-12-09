@@ -124,8 +124,12 @@ jobs:
         shell: bash
         run: |
           cargo test --workspace --locked -- --color never | tee "$RUNNER_TEMP/rust-tests.log"
-          clipboard=ipc_tests::clipboard::saved_credentials_stay_private_when_clipboard_access_changes
-          cargo test --locked -p tauminus-desktop --lib "$clipboard" -- --exact --ignored --color never | tee -a "$RUNNER_TEMP/rust-tests.log"
+          for clipboard_case in \
+            saved_credentials_stay_private_when_clipboard_access_changes \
+            private_display_stderr_reaches_the_process_check; do
+            cargo test --locked -p tauminus-desktop --lib "ipc_tests::clipboard::$clipboard_case" \
+              -- --exact --ignored --color never | tee -a "$RUNNER_TEMP/rust-tests.log"
+          done
           python3 ci/secret_flow.py native "$RUNNER_TEMP/rust-tests.log"
           echo 'verified=true' >> "$GITHUB_OUTPUT"
 
