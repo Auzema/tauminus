@@ -130,6 +130,9 @@
   font-size: var(--tm-fs-2xs);
   overflow-wrap: anywhere;
 }
+.inspector-head-meta > output {
+  max-width: 100%;
+}
 .inspector-git-error {
   max-height: 30vh;
   overflow: auto;
@@ -137,11 +140,15 @@
   font-size: var(--tm-fs-xs);
 }
 .inspector-branch {
-  display: inline-flex;
-  min-width: 0;
+  display: flex;
   align-items: center;
   gap: var(--tm-space-1);
   font-family: var(--tm-font-mono);
+}
+.inspector-branch > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .inspector-branch svg {
   width: 11px;
@@ -150,6 +157,7 @@
 }
 .inspector-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--tm-space-1);
   padding: var(--tm-space-1) var(--tm-space-2);
@@ -157,7 +165,7 @@
 }
 .inspector-search {
   display: flex;
-  flex: 1;
+  flex: 1 1 7.5rem;
   align-items: center;
   gap: var(--tm-space-1);
   min-width: 0;

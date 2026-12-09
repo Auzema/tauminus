@@ -64,7 +64,7 @@ export function FilesHead({
               <span className="inspector-branch">
                 <GitBranch />
                 <span className="sr-only">Branch </span>
-                <span>{git.name}</span>
+                <span title={git.name}>{git.name}</span>
               </span>
             ) : git.kind === "none" ? (
               <span>Not a repository</span>
