@@ -95,7 +95,9 @@ fn a_selected_account_edited_while_the_inventory_writer_is_held_is_not_published
         drop(writer);
         let result = save.await;
         assert_eq!(disk.load().await.unwrap().0.hosts().count(), 0);
-        let failure = result.err().expect("a changed CSV account needs a fresh selection");
+        let failure = result
+            .err()
+            .expect("a changed CSV account needs a fresh selection");
         assert!(
             failure.message.contains("changed") || failure.message.contains("refresh"),
             "unexpected save failure: {failure:?}"
