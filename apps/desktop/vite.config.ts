@@ -7,6 +7,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { grammarTables } from "./scripts/grammar-tables.ts";
+import { pdfDecoders } from "./scripts/pdf-decoders.ts";
 
 // Port and watch settings follow the Tauri Vite template: the Tauri CLI
 // expects a fixed dev server port and rebuilds Rust on its own.
@@ -23,7 +24,13 @@ function revision(): string {
 
 export default defineConfig({
   define: { TAUMINUS_BUILD_REVISION: JSON.stringify(revision()) },
-  plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss(), grammarTables()],
+  plugins: [
+    react(),
+    babel({ presets: [reactCompilerPreset()] }),
+    tailwindcss(),
+    grammarTables(),
+    pdfDecoders(),
+  ],
   resolve: {
     tsconfigPaths: true,
   },

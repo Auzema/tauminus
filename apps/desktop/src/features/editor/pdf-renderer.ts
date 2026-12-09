@@ -15,6 +15,7 @@ export function openPdf(bytes: Uint8Array) {
   const task = getDocument({
     data: bytes.slice(),
     worker,
+    wasmUrl: new URL(`${import.meta.env.BASE_URL}pdf-decoders/`, document.baseURI).href,
     useWorkerFetch: false,
     useWasm: false,
     enableXfa: false,
