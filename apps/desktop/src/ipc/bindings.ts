@@ -1552,35 +1552,32 @@ export type CloudMachineAsk_Deserialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	checkout?: string | null,
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
 	ttlHours: number,
-};
+} & CloudMachineSettings;
 
 export type CloudMachineAsk_Serialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	checkout?: string | null,
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
 	ttlHours: number,
-};
+} & CloudMachineSettings;
 
 export type CloudMachineInventory = {
 	machines: CloudMachineView[],
 	incomplete: boolean,
 };
 
-export type CloudMachineScope = {
-	profile: string,
-	account: string,
-	region: string,
+export type CloudMachineScope = Ec2Scope | GceScope;
+
+export type CloudMachineSettings = {
+	imageId: string,
+	instanceType: string,
+	subnetId: string,
+	securityGroupId: string,
+	keyName: string,
+} | {
+	machineType: string,
+	subnet: string,
 };
 
 export type CloudMachineSshView = {
@@ -1760,6 +1757,12 @@ export type DroppedFiles_Serialize = {
 };
 
 /**  A character set a host's shell may speak, by its WHATWG name. */
+export type Ec2Scope = {
+	profile: string,
+	account: string,
+	region: string,
+};
+
 export type EncodingSpec = "UTF-8" | "windows-1252" | "windows-1251" | "KOI8-R" | "ISO-8859-2" | "Shift_JIS" | "EUC-JP" | "gb18030" | "Big5" | "EUC-KR";
 
 export type EndView = 
@@ -2169,6 +2172,11 @@ export type FsWriteView = {
 	entry: FsEntryView,
 	sha256: string,
 	bytesWritten: number | null,
+};
+
+export type GceScope = {
+	project: string,
+	zone: string,
 };
 
 export type GitBranchView = {

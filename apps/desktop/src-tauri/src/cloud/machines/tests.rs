@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::provider::Ec2Scope;
 use super::*;
 
 struct Scratch(PathBuf);
@@ -16,21 +17,26 @@ impl Drop for Scratch {
 }
 
 fn ask(id: &str) -> CloudMachineAsk {
-    CloudMachineAsk {
-        scope: CloudMachineScope {
-            profile: "dev".into(),
-            account: "123456789012".into(),
-            region: "eu-west-1".into(),
-        },
-        worktree: id.into(),
-        checkout: None,
-        image_id: "ami-01234567".into(),
-        instance_type: "t3.micro".into(),
-        subnet_id: "subnet-01234567".into(),
-        security_group_id: "sg-01234567".into(),
-        key_name: "dev".into(),
-        ttl_hours: 1,
-    }
+    serde_json::from_value(serde_json::json!({
+        "scope": { "profile": "dev", "account": "123456789012", "region": "eu-west-1" },
+        "worktree": id, "imageId": "ami-01234567", "instanceType": "t3.micro",
+        "subnetId": "subnet-01234567", "securityGroupId": "sg-01234567",
+        "keyName": "dev", "ttlHours": 1
+    }))
+    .unwrap()
+}
+
+fn setting(ask: &CloudMachineAsk, field: &str, value: &str) -> CloudMachineAsk {
+    let mut json = serde_json::to_value(ask).unwrap();
+    json[field] = serde_json::json!(value);
+    serde_json::from_value(json).unwrap()
+}
+
+fn aws_scope(scope: &mut CloudMachineScope) -> &mut Ec2Scope {
+    let CloudMachineScope::Ec2(s) = scope else {
+        panic!("expected EC2 scope")
+    };
+    s
 }
 
 #[cfg(unix)]
@@ -77,7 +83,7 @@ esac
     );
     let folder = Path::new("/work/a");
     let mut request = ask("project-a");
-    request.image_id = "ami-bad".into();
+    request = setting(&request, "imageId", "ami-bad");
     assert!(
         service
             .create(&request, folder)
@@ -88,7 +94,7 @@ esac
     );
     assert!(!ledger.join("reservations.json").exists());
     assert!(!dir.0.join("launches").exists());
-    request.image_id = "ami-01234567".into();
+    request = setting(&request, "imageId", "ami-01234567");
     std::fs::write(dir.0.join("mode"), "reject").unwrap();
     assert!(
         service
@@ -98,13 +104,12 @@ esac
             .message
             .contains("InsufficientInstanceCapacity")
     );
-    request.image_id = "ami-76543210".into();
+    request = setting(&request, "imageId", "ami-76543210");
     std::fs::write(dir.0.join("mode"), "ambiguous").unwrap();
     assert!(service.create(&request, folder).await.is_err());
     std::fs::write(dir.0.join("mode"), "reject").unwrap();
     assert!(service.create(&request, folder).await.is_err());
-    let mut changed = request.clone();
-    changed.subnet_id = "subnet-76543210".into();
+    let changed = setting(&request, "subnetId", "subnet-76543210");
     assert!(service.create(&changed, folder).await.is_err());
     std::fs::write(dir.0.join("mode"), "success").unwrap();
     let receipt = service.create(&request, folder).await.unwrap();
@@ -179,7 +184,7 @@ fn a_restart_reuses_the_exact_reservation_and_aliases_cannot_bypass_quota() {
     );
     for i in 1..4 {
         let mut next = ask(&format!("project-{i}"));
-        next.scope.profile = "alias".into();
+        aws_scope(&mut next.scope).profile = "alias".into();
         after
             .reserve(&next, &PathBuf::from(format!("/work/{i}")), &[], 20)
             .unwrap();
@@ -216,7 +221,8 @@ async fn a_shutdown_ack_keeps_an_expired_reservation_until_ec2_confirms_terminat
                 {"Key":"tauminus:expires","Value":launch.expires_at.to_string()}]
     });
     let inventory = |rows: Vec<serde_json::Value>| {
-        json!({"Reservations":[{"OwnerId":request.scope.account,"Instances":rows}]}).to_string()
+        json!({"Reservations":[{"OwnerId":request.scope.location().0,"Instances":rows}]})
+            .to_string()
     };
     let empty = inventory(vec![]);
     let write = |name, value| std::fs::write(dir.0.join(name), value).unwrap();
@@ -292,7 +298,7 @@ esac
             .await
             .unwrap_err()
             .message
-            .contains("EC2 still has this launch")
+            .contains("provider still has this launch")
     );
     write("token", empty);
     assert!(
@@ -338,8 +344,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
         book.reserve(&request, folder, &[], 20).unwrap(),
         (launch.clone(), false)
     );
-    let mut corrected = request.clone();
-    corrected.instance_type = "t3.small".into();
+    let corrected = setting(&request, "instanceType", "t3.small");
     assert!(book.reserve(&corrected, folder, &[], 20).is_err());
     assert!(
         book.reconcile(&request, folder, &[], 5000, |_, _| ready(Ok(Active)))
@@ -364,7 +369,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     assert!(fresh);
     assert_ne!(replacement.client_token, launch.client_token);
     book.observed(
-        &Ec2Machine {
+        &Receipt {
             scope: replacement.scope.clone(),
             worktree: corrected.worktree.clone(),
             expires_at: replacement.expires_at,
@@ -391,8 +396,8 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
 #[test]
 fn console_pin_is_immutable_and_the_config_requires_it() {
     let dir = Scratch::new();
-    let m = Ec2Machine {
-        scope: (&ask("a").scope).into(),
+    let m = Receipt {
+        scope: ask("a").scope,
         instance_id: "i-01234567".into(),
         client_token: "approved".into(),
         worktree: "a".into(),
@@ -418,8 +423,8 @@ fn console_pin_is_immutable_and_the_config_requires_it() {
 #[cfg(target_os = "linux")]
 fn openssh_resolves_the_generated_config_and_finds_the_console_key() {
     let dir = Scratch::new();
-    let m = Ec2Machine {
-        scope: (&ask("a").scope).into(),
+    let m = Receipt {
+        scope: ask("a").scope,
         instance_id: "i-01234567".into(),
         client_token: "fixture".into(),
         worktree: "a".into(),
@@ -553,7 +558,7 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     let (retry, fresh) = book.reserve(&first, first_path, &[], 30).unwrap();
     assert!(!fresh);
     assert_eq!(retry, one);
-    let machine = Ec2Machine {
+    let machine = Receipt {
         scope: one.scope,
         worktree: one.worktree,
         instance_id: "i-01234567".into(),
@@ -574,12 +579,12 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     let mut book = Book::open(&dir.0).unwrap();
     for i in 0..32 {
         let mut r = ask(&format!("tree-{i}"));
-        r.scope.account = format!("{i:012}");
+        aws_scope(&mut r.scope).account = format!("{i:012}");
         let (_, fresh) = book.reserve(&r, Path::new(&r.worktree), &[], 100).unwrap();
         assert!(fresh);
     }
     let mut next = ask("new");
-    next.scope.account = "999999999999".into();
+    aws_scope(&mut next.scope).account = "999999999999".into();
     assert!(book.reserve(&next, Path::new("new"), &[], 101).is_err());
     let scope = book.scopes()[0].clone();
     for state in [Absent, Active] {
@@ -596,7 +601,7 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     );
     assert_eq!(book.scopes().len(), 32);
     book.forget(&scope, 101, |s, token| {
-        assert_eq!(s, (&scope).into());
+        assert_eq!(s, scope);
         assert!(!token.is_empty());
         ready(Ok(Terminated))
     })
@@ -610,5 +615,141 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
             .reserve(&next, Path::new("new"), &[], 102)
             .unwrap()
             .1
+    );
+}
+
+#[tokio::test]
+async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change() {
+    let dir = Scratch::new();
+    let service = Machines::new(
+        dir.0.clone(),
+        Clis::in_dirs(vec![], std::time::Duration::from_secs(1)),
+    );
+    let mut request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":"us-central1-a"},
+        "worktree":"example","checkout":"/work/task-a","machineType":"e2-micro","subnet":"default","ttlHours":1
+    })).unwrap();
+    let denied = approved_create(
+        &service,
+        &request,
+        || std::future::ready(Ok(PathBuf::from("/work/task-a"))),
+        async |message| {
+            for expected in [
+                "billable Google Cloud",
+                "example-project",
+                "us-central1-a",
+                "e2-micro",
+                "default",
+                "/work/task-a",
+                "1 hours",
+            ] {
+                assert!(message.contains(expected), "{message}");
+            }
+            Err(CommandError::new(ErrorCode::Cancelled, "Cancelled"))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Cancelled);
+    assert!(!dir.0.exists());
+    let path = Path::new("/work/task-a");
+    let (first, fresh) = Book::open(&dir.0)
+        .unwrap()
+        .reserve(&request, path, &[], 100)
+        .unwrap();
+    assert!(fresh);
+    let mut book = Book::open(&dir.0).unwrap();
+    assert_eq!(
+        book.reserve(&request, path, &[], 101).unwrap(),
+        (first, false)
+    );
+    assert!(book.reserve(&ask("ec2"), path, &[], 101).is_err());
+    let CloudMachineScope::Google(ref mut scope) = request.scope else {
+        panic!("expected Google scope")
+    };
+    scope.zone = "us-central1-b".into();
+    for index in 1..=4 {
+        let checkout = format!("/work/other-{index}");
+        request.checkout = Some(checkout.clone());
+        let result = book.reserve(&request, Path::new(&checkout), &[], 102);
+        if index == 4 {
+            assert_eq!(result.unwrap_err().code, ErrorCode::LimitReached);
+        } else {
+            assert!(result.unwrap().1);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_paid_request() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let cli = dir.0.join("gcloud");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$3" in
+  list) cat inventory ;;
+  create)
+    echo create >> writes
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = --labels ]; then printf '%s' "$2" > labels; fi
+      shift
+    done
+    printf 'interrupted receipt' ;;
+  *) exit 3 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.0.join("inventory"), "[]").unwrap();
+    let ledger = dir.0.join("ledger");
+    let start = || {
+        Machines::new(
+            ledger.clone(),
+            Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
+        )
+    };
+    let request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":"us-central1-a"},
+        "worktree":"notes","checkout":"/work/task","machineType":"e2-micro","subnet":"default","ttlHours":1
+    })).unwrap();
+    let folder = Path::new("/work/task");
+    assert!(start().create(&request, folder).await.is_err());
+    assert!(
+        start()
+            .create(&request, folder)
+            .await
+            .unwrap_err()
+            .message
+            .contains("pending")
+    );
+    let labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+    let fields: std::collections::BTreeMap<_, _> = labels
+        .split(',')
+        .map(|s| s.split_once('=').unwrap())
+        .collect();
+    let token = fields["tauminus-launch"];
+    let zone = "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a";
+    let name = format!("tauminus-{token}");
+    let inventory = serde_json::json!([{"id":"123456", "name":name, "zone":zone,
+        "selfLink":format!("{zone}/instances/{name}"), "labels":fields}]);
+    std::fs::write(
+        dir.0.join("inventory"),
+        serde_json::to_vec(&inventory).unwrap(),
+    )
+    .unwrap();
+    let recovered = start().create(&request, folder).await.unwrap();
+    assert_eq!(recovered.instance_id, "123456");
+    assert_eq!(recovered.client_token, token);
+    assert_eq!(recovered.checkout.as_deref(), Some("/work/task"));
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("writes")).unwrap(),
+        "create\n"
     );
 }

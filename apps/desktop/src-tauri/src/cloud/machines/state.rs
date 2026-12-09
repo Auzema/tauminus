@@ -6,11 +6,11 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauminus_cloud::machines::Ec2LaunchState;
+use tauminus_cloud::machines::LaunchState;
 
 use super::{
-    CloudMachineAsk, CloudMachineScope, CloudMachineView, CommandError, Ec2Launch, Ec2Machine,
-    ErrorCode, failed,
+    CloudMachineAsk, CloudMachineScope, CloudMachineView, CommandError, ErrorCode, Launch, Receipt,
+    failed,
 };
 
 const LIMIT: usize = 4;
@@ -33,16 +33,11 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
-    fn launch(&self) -> Ec2Launch {
-        let a = &self.ask;
-        Ec2Launch {
-            scope: (&a.scope).into(),
-            image_id: a.image_id.clone(),
-            instance_type: a.instance_type.clone(),
-            subnet_id: a.subnet_id.clone(),
-            security_group_id: a.security_group_id.clone(),
-            key_name: a.key_name.clone(),
-            worktree: a.tag(),
+    fn launch(&self) -> Launch {
+        Launch {
+            scope: self.ask.scope.clone(),
+            settings: self.ask.settings.clone(),
+            worktree: self.ask.tag(),
             client_token: self.token.clone(),
             expires_at: u64::from(self.expiry),
         }
@@ -69,10 +64,6 @@ pub(super) fn private_dir(path: &Path) -> std::io::Result<()> {
         dir.mode(0o700);
     }
     dir.recursive(true).create(path)
-}
-
-fn same_location(a: &CloudMachineScope, b: &CloudMachineScope) -> bool {
-    a.account == b.account && a.region == b.region
 }
 
 impl Book {
@@ -126,13 +117,13 @@ impl Book {
         self.ledger.scopes.clone()
     }
 
-    pub(super) fn view(&self, m: &Ec2Machine) -> Result<CloudMachineView, CommandError> {
+    pub(super) fn view(&self, m: &Receipt) -> Result<CloudMachineView, CommandError> {
         let mut view = CloudMachineView::from_provider(m)?;
         if let Some(r) = self.ledger.reservations.iter().find(|r| {
             r.token == m.client_token
                 && r.ask.tag() == m.worktree
                 && m.expires_at == u64::from(r.expiry)
-                && same_location(&r.ask.scope, &view.scope)
+                && r.ask.scope.same_location(&view.scope)
                 && r.instance_id.as_ref().is_none_or(|id| id == &m.instance_id)
         }) {
             view.project_id = Some(r.ask.worktree.clone());
@@ -145,10 +136,10 @@ impl Book {
         &mut self,
         scope: &CloudMachineScope,
         now: u32,
-        probe: impl Fn(super::Ec2Scope, String) -> F + Send,
+        probe: impl Fn(CloudMachineScope, String) -> F + Send,
     ) -> Result<(), CommandError>
     where
-        F: Future<Output = Result<Ec2LaunchState, String>> + Send,
+        F: Future<Output = Result<LaunchState, String>> + Send,
     {
         // Quota includes every profile for this account and region. Incomplete
         // and active observations keep the saved scope and every pending token.
@@ -156,22 +147,30 @@ impl Book {
             .ledger
             .reservations
             .iter()
-            .filter(|r| same_location(&r.ask.scope, scope))
+            .filter(|r| r.ask.scope.same_quota(scope))
         {
-            match probe(scope.into(), r.token.clone()).await.map_err(failed)? {
-                Ec2LaunchState::Terminated => {}
-                Ec2LaunchState::Absent
+            let target = if scope.same_location(&r.ask.scope) {
+                scope
+            } else {
+                &r.ask.scope
+            };
+            match probe(target.clone(), r.token.clone())
+                .await
+                .map_err(failed)?
+            {
+                LaunchState::Terminated => {}
+                LaunchState::Absent
                     if now.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS => {}
                 _ => {
                     return Err(failed(
-                        "This AWS scope still has an active or unresolved launch.",
+                        "This cloud scope still has an active or unresolved launch.",
                     ));
                 }
             }
         }
         self.ledger
             .reservations
-            .retain(|r| !same_location(&r.ask.scope, scope));
+            .retain(|r| !r.ask.scope.same_quota(scope));
         self.ledger.scopes.retain(|saved| saved != scope);
         self.save()
     }
@@ -180,17 +179,17 @@ impl Book {
         &mut self,
         ask: &CloudMachineAsk,
         folder: &Path,
-        rows: &[Ec2Machine],
+        rows: &[Receipt],
         now: u32,
-        probe: impl Fn(super::Ec2Scope, String) -> F + Send,
+        probe: impl Fn(CloudMachineScope, String) -> F + Send,
     ) -> Result<(), CommandError>
     where
-        F: Future<Output = Result<Ec2LaunchState, String>> + Send,
+        F: Future<Output = Result<LaunchState, String>> + Send,
     {
         let tag = ask.tag();
         let mut released = Vec::new();
         for r in &self.ledger.reservations {
-            let same_scope = same_location(&ask.scope, &r.ask.scope);
+            let same_scope = ask.scope.same_quota(&r.ask.scope);
             let same_worktree = r.ask.tag() == tag || r.folder == folder;
             if !(same_scope || same_worktree)
                 || (same_scope && rows.iter().any(|m| m.client_token == r.token))
@@ -199,23 +198,29 @@ impl Book {
             }
             // A changed ownership tag hides a live instance from the inventory.
             // Ask for its immutable EC2 client token before releasing the slot.
-            let scope = if same_scope { &ask.scope } else { &r.ask.scope };
-            let state = probe(scope.into(), r.token.clone()).await.map_err(failed)?;
+            let scope = if ask.scope.same_location(&r.ask.scope) {
+                &ask.scope
+            } else {
+                &r.ask.scope
+            };
+            let state = probe(scope.clone(), r.token.clone())
+                .await
+                .map_err(failed)?;
             match state {
-                Ec2LaunchState::Terminated => released.push(r.token.clone()),
-                Ec2LaunchState::Absent
+                LaunchState::Terminated => released.push(r.token.clone()),
+                LaunchState::Absent
                     if now.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS =>
                 {
                     released.push(r.token.clone());
                 }
-                Ec2LaunchState::Active if same_worktree => {
+                LaunchState::Active if same_worktree => {
                     return Err(failed(
-                        "EC2 still has this launch, but its owned instance is missing from inventory. Check its tags or retry after EC2 updates.",
+                        "The provider still has this launch, but its owned instance is missing from inventory. Check its tags or retry after inventory updates.",
                     ));
                 }
-                Ec2LaunchState::Absent if same_worktree && r.instance_id.is_some() => {
+                LaunchState::Absent if same_worktree && r.instance_id.is_some() => {
                     return Err(failed(
-                        "EC2 previously acknowledged this instance. Its current state is unavailable. Refresh the inventory.",
+                        "The provider previously acknowledged this instance. Its current state is unavailable. Refresh the inventory.",
                     ));
                 }
                 _ => {}
@@ -234,16 +239,16 @@ impl Book {
         &mut self,
         ask: &CloudMachineAsk,
         folder: &Path,
-        rows: &[Ec2Machine],
+        rows: &[Receipt],
         now: u32,
-    ) -> Result<(Ec2Launch, bool), CommandError> {
+    ) -> Result<(Launch, bool), CommandError> {
         let tag = ask.tag();
-        // Account and region own capacity, including when two profiles are aliases.
+        // Count verified and pending launches in the same AWS account/region or Google project.
         let scoped = self
             .ledger
             .reservations
             .iter()
-            .filter(|r| same_location(&r.ask.scope, &ask.scope));
+            .filter(|r| r.ask.scope.same_quota(&ask.scope));
         let prior = self
             .ledger
             .reservations
@@ -259,18 +264,19 @@ impl Book {
                 .iter()
                 .any(|m| m.worktree == tag && m.client_token != r.token)
             {
-                return Err(failed("Another EC2 machine owns this worktree."));
+                return Err(failed("Another cloud machine owns this worktree."));
             }
             if rows.iter().any(|m| {
                 m.client_token == r.token
-                    && (m.worktree != tag
+                    && (!r.ask.scope.same_location(&m.scope)
+                        || m.worktree != tag
                         || m.expires_at != u64::from(r.expiry)
                         || r.instance_id
                             .as_ref()
                             .is_some_and(|id| id != &m.instance_id))
             }) {
                 return Err(failed(
-                    "EC2 returned a different identity or ownership tags for the reserved launch.",
+                    "The provider returned a different identity or ownership tags for the reserved launch.",
                 ));
             }
             let launch = r.launch();
@@ -278,7 +284,7 @@ impl Book {
             return Ok((launch, false));
         }
         if rows.iter().any(|m| m.worktree == tag) {
-            return Err(failed("An EC2 instance already owns this worktree."));
+            return Err(failed("An instance already owns this worktree."));
         }
         let pending = scoped
             .filter(|r| !rows.iter().any(|m| m.client_token == r.token))
@@ -286,7 +292,7 @@ impl Book {
         if rows.len().saturating_add(pending) >= LIMIT {
             return Err(CommandError::new(
                 ErrorCode::LimitReached,
-                "Four machines or unresolved launches already occupy this EC2 account and region.",
+                "Four machines or unresolved launches already occupy this cloud quota.",
             ));
         }
         let expiry = now
@@ -305,7 +311,7 @@ impl Book {
         if !self.ledger.scopes.contains(&ask.scope) {
             if self.ledger.scopes.len() >= MAX_SCOPES {
                 return Err(failed(
-                    "The machine inventory already contains 32 AWS scopes. Forget an empty scope before adding another.",
+                    "The machine inventory already contains 32 cloud scopes. Forget an empty scope before adding another.",
                 ));
             }
             self.ledger.scopes.push(ask.scope.clone());
@@ -315,7 +321,7 @@ impl Book {
         Ok((launch, true))
     }
 
-    pub(super) fn observed(&mut self, m: &Ec2Machine, at: u32) -> Result<(), CommandError> {
+    pub(super) fn observed(&mut self, m: &Receipt, at: u32) -> Result<(), CommandError> {
         let Some(r) = self
             .ledger
             .reservations
@@ -325,8 +331,7 @@ impl Book {
             // Inventory can include machines originally started by another desktop.
             return Ok(());
         };
-        if r.ask.scope.account != m.scope.account
-            || r.ask.scope.region != m.scope.region
+        if !r.ask.scope.same_location(&m.scope)
             || r.ask.tag() != m.worktree
             || u64::from(r.expiry) != m.expires_at
             || r.instance_id
@@ -334,7 +339,7 @@ impl Book {
                 .is_some_and(|id| id != &m.instance_id)
         {
             return Err(failed(
-                "EC2 acknowledged a different instance for this reservation.",
+                "The provider acknowledged a different instance for this reservation.",
             ));
         }
         r.instance_id = Some(m.instance_id.clone());
@@ -342,7 +347,7 @@ impl Book {
         self.save()
     }
 
-    pub(super) fn rejected(&mut self, token: &str) -> Result<(), CommandError> {
+    pub(super) fn release(&mut self, token: &str) -> Result<(), CommandError> {
         self.ledger.reservations.retain(|r| r.token != token);
         self.save()
     }

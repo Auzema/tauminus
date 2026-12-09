@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! EC2 desktop lifecycle. A reservation is durable before the first paid request.
+//! Desktop cloud-machine lifecycle. A reservation is durable before the first paid request.
 
+mod provider;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -11,10 +12,12 @@ mod trust;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) use provider::{CloudMachineScope, CloudMachineSettings};
+use provider::{Launch, Receipt};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_cloud::Clis;
-use tauminus_cloud::machines::{Ec2CreateError, Ec2Inventory, Ec2Launch, Ec2Machine, Ec2Scope};
+use tauminus_cloud::machines::{CreateError, Ec2Launch, Inventory};
 use tauri::State;
 
 use crate::ipc::{CommandError, ErrorCode};
@@ -22,35 +25,14 @@ use crate::projects::ProjectsState;
 use state::Book;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CloudMachineScope {
-    profile: String,
-    account: String,
-    region: String,
-}
-
-impl From<&CloudMachineScope> for Ec2Scope {
-    fn from(s: &CloudMachineScope) -> Self {
-        Self {
-            profile: s.profile.clone(),
-            account: s.account.clone(),
-            region: s.region.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CloudMachineAsk {
     scope: CloudMachineScope,
     worktree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkout: Option<String>,
-    image_id: String,
-    instance_type: String,
-    subnet_id: String,
-    security_group_id: String,
-    key_name: String,
+    #[serde(flatten)]
+    settings: CloudMachineSettings,
     ttl_hours: u8,
 }
 
@@ -70,13 +52,9 @@ pub(crate) struct CloudMachineView {
 }
 
 impl CloudMachineView {
-    fn from_provider(m: &Ec2Machine) -> Result<Self, CommandError> {
+    fn from_provider(m: &Receipt) -> Result<Self, CommandError> {
         Ok(Self {
-            scope: CloudMachineScope {
-                profile: m.scope.profile.clone(),
-                account: m.scope.account.clone(),
-                region: m.scope.region.clone(),
-            },
+            scope: m.scope.clone(),
             worktree: m.worktree.clone(),
             project_id: None,
             checkout: None,
@@ -85,7 +63,7 @@ impl CloudMachineView {
             expires_at: m
                 .expires_at
                 .try_into()
-                .map_err(|_| invalid("Invalid EC2 expiry"))?,
+                .map_err(|_| invalid("Invalid instance expiry"))?,
             address: m.address.clone(),
         })
     }
@@ -115,20 +93,23 @@ impl Machines {
         Self { directory, clis }
     }
 
-    async fn inventory(&self, scope: &CloudMachineScope) -> Result<Ec2Inventory, CommandError> {
-        self.clis.ec2_machines(&scope.into()).await.map_err(failed)
+    async fn inventory(
+        &self,
+        scope: &CloudMachineScope,
+    ) -> Result<Inventory<CloudMachineScope>, CommandError> {
+        scope.inventory(&self.clis).await.map_err(failed)
     }
 
-    async fn current(&self, receipt: &CloudMachineView) -> Result<Ec2Machine, CommandError> {
-        let expected = Ec2Machine {
-            scope: (&receipt.scope).into(),
+    async fn current(&self, receipt: &CloudMachineView) -> Result<Receipt, CommandError> {
+        let expected = Receipt {
+            scope: receipt.scope.clone(),
             instance_id: receipt.instance_id.clone(),
             worktree: receipt.worktree.clone(),
             client_token: receipt.client_token.clone(),
             expires_at: u64::from(receipt.expires_at),
             address: None,
         };
-        self.clis.ec2_machine(&expected).await.map_err(failed)
+        self.verified(&expected).await.map_err(failed)
     }
 
     async fn list(&self, scope: &CloudMachineScope) -> Result<CloudMachineInventory, CommandError> {
@@ -155,13 +136,13 @@ impl Machines {
         let inventory = self.inventory(scope).await?;
         if inventory.incomplete || !inventory.machines.is_empty() {
             return Err(failed(
-                "Only a fully checked, empty AWS scope can be forgotten.",
+                "Only a fully checked, empty cloud scope can be forgotten.",
             ));
         }
         let clis = self.clis.clone();
         book.forget(scope, now()?, move |scope, token| {
             let clis = clis.clone();
-            async move { clis.ec2_launch_state(&scope, &token).await }
+            async move { scope.launch_state(&clis, &token).await }
         })
         .await
     }
@@ -180,7 +161,7 @@ impl Machines {
                 .any(|m| u32::try_from(m.expires_at).is_err())
         {
             return Err(failed(
-                "EC2 returned an incomplete inventory. Resolve unreadable instances before launching.",
+                "The provider returned an incomplete inventory. Resolve unreadable instances before launching.",
             ));
         }
         let rows = inventory.machines;
@@ -188,7 +169,7 @@ impl Machines {
         let clis = self.clis.clone();
         book.reconcile(ask, folder, &rows, time, move |scope, token| {
             let clis = clis.clone();
-            async move { clis.ec2_launch_state(&scope, &token).await }
+            async move { scope.launch_state(&clis, &token).await }
         })
         .await?;
         let (request, fresh) = book.reserve(ask, folder, &rows, now()?)?;
@@ -204,16 +185,23 @@ impl Machines {
             book.observed(existing, now()?)?;
             return book.view(existing);
         }
-        let machine = match self.clis.ec2_create(&request).await {
+        // A Compute Engine name is reusable after deletion. If the first dispatch
+        // lost its receipt, recover that VM from inventory without creating another.
+        if !fresh && matches!(ask.scope, CloudMachineScope::Google(_)) {
+            return Err(failed(
+                "A Google Cloud launch is pending. Refresh its inventory before retrying.",
+            ));
+        }
+        let machine = match request.create(&self.clis).await {
             Ok(machine) => machine,
-            Err(Ec2CreateError::Rejected(reason)) => {
+            Err(CreateError::Rejected(reason)) => {
                 // A rejection on a retry says nothing about the first dispatch.
                 if fresh {
-                    book.rejected(&request.client_token)?;
+                    book.release(&request.client_token)?;
                 }
                 return Err(failed(reason));
             }
-            Err(Ec2CreateError::Uncertain(reason)) => return Err(failed(reason)),
+            Err(CreateError::Uncertain(reason)) => return Err(failed(reason)),
         };
         book.observed(&machine, now()?)?;
         book.view(&machine)
@@ -239,60 +227,74 @@ pub(crate) struct CloudMachineInventory {
 impl CloudMachineAsk {
     fn tag(&self) -> String {
         use sha2::{Digest as _, Sha256};
-        match &self.checkout {
-            None => self.worktree.clone(),
-            Some(checkout) => {
-                let mut hash = Sha256::new();
-                hash.update(self.worktree.as_bytes());
-                hash.update([0]);
-                hash.update(checkout.as_bytes());
-                use std::fmt::Write as _;
-                let mut tag = String::from("task-");
-                for byte in hash.finalize() {
-                    write!(&mut tag, "{byte:02x}").expect("writing to String");
-                }
-                tag
-            }
+        let google = matches!(self.scope, CloudMachineScope::Google(_));
+        if !google && self.checkout.is_none() {
+            return self.worktree.clone();
         }
+        let mut hash = Sha256::new();
+        hash.update(self.worktree.as_bytes());
+        hash.update([0]);
+        if let Some(checkout) = &self.checkout {
+            hash.update(checkout.as_bytes());
+        }
+        let digest = hash.finalize();
+        // GCE label values have a 63-byte limit. Preserve existing EC2 checkout tags.
+        let bytes = if google { &digest[..28] } else { &digest[..] };
+        use std::fmt::Write as _;
+        let mut tag = String::from("task-");
+        for byte in bytes {
+            write!(&mut tag, "{byte:02x}").expect("writing to String");
+        }
+        tag
     }
 
     fn validate(&self) -> Result<(), CommandError> {
-        if !(1..=24).contains(&self.ttl_hours)
-            || !safe_word(&self.worktree, 128)
-            || !safe_word(&self.scope.profile, 64)
-            || self.scope.account.len() != 12
-            || !self.scope.account.bytes().all(|b| b.is_ascii_digit())
-            || !safe_word(&self.scope.region, 32)
-            || ![
-                &self.image_id,
-                &self.instance_type,
-                &self.subnet_id,
-                &self.security_group_id,
-                &self.key_name,
-            ]
-            .iter()
-            .all(|s| safe_word(s, 255))
-        {
-            return Err(invalid(
-                "Invalid EC2 scope, worktree, launch settings or 1–24 hour expiry.",
-            ));
+        if !(1..=24).contains(&self.ttl_hours) || !safe_word(&self.worktree, 128) {
+            return Err(invalid("Invalid worktree or 1–24 hour expiry."));
         }
-        Ok(())
+        Launch {
+            scope: self.scope.clone(),
+            settings: self.settings.clone(),
+            worktree: self.tag(),
+            client_token: "0".repeat(32),
+            expires_at: 1,
+        }
+        .validate()
+        .map_err(|s| invalid(&s))
     }
 
     fn question(&self, folder: &Path) -> String {
+        let settings = match (&self.scope, &self.settings) {
+            (
+                CloudMachineScope::Ec2(s),
+                CloudMachineSettings::Ec2 {
+                    image_id,
+                    instance_type,
+                    subnet_id,
+                    security_group_id,
+                    key_name,
+                },
+            ) => format!(
+                "AWS profile: {}\nAccount: {}\nRegion: {}\nAMI: {image_id}\nType: {instance_type}\nSubnet: {subnet_id}\nSecurity group: {security_group_id}\nSSH key pair: {key_name}",
+                s.profile, s.account, s.region
+            ),
+            (
+                CloudMachineScope::Google(s),
+                CloudMachineSettings::Google {
+                    machine_type,
+                    subnet,
+                },
+            ) => format!(
+                "Google Cloud project: {}\nZone: {}\nType: {machine_type}\nSubnet: {subnet}\nImage: debian-cloud/debian-12\nOS Login enabled. No service account. Compute Engine deletes the VM and boot disk at expiry.",
+                s.project, s.zone
+            ),
+            _ => unreachable!("validated provider settings"),
+        };
         format!(
-            "Create one billable EC2 instance?\n\nProject: {}\nFolder: {}\nAWS profile: {}\nAccount: {}\nRegion: {}\nAMI: {}\nType: {}\nSubnet: {}\nSecurity group: {}\nSSH key pair: {}\nExpiry: {} hours\n\nAWS bills this account until the instance is terminated.",
+            "Create one billable {} instance?\n\nProject: {}\nFolder: {}\n{settings}\nExpiry: {} hours",
+            self.scope.provider(),
             self.worktree,
             folder.display(),
-            self.scope.profile,
-            self.scope.account,
-            self.scope.region,
-            self.image_id,
-            self.instance_type,
-            self.subnet_id,
-            self.security_group_id,
-            self.key_name,
             self.ttl_hours
         )
     }
@@ -443,12 +445,27 @@ async fn approved_termination(
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
     let target = machines.current(machine).await?;
-    consent(format!("Permanently terminate EC2 instance {} for worktree {} in account {}, region {}, profile {}?", target.instance_id,target.worktree,target.scope.account,target.scope.region,target.scope.profile)).await?;
+    let question = match &target.scope {
+        CloudMachineScope::Ec2(scope) => format!(
+            "Permanently terminate EC2 instance {} for worktree {} in account {}, region {}, profile {}?",
+            target.instance_id, target.worktree, scope.account, scope.region, scope.profile
+        ),
+        CloudMachineScope::Google(scope) => format!(
+            "Permanently delete Google Cloud instance tauminus-{} (ID {}) for worktree {} in project {}, zone {}? Compute Engine also deletes disks marked for automatic deletion, including the boot disk.",
+            target.client_token, target.instance_id, target.worktree, scope.project, scope.zone
+        ),
+    };
+    consent(question).await?;
     let mut book = Book::open(&machines.directory)?;
     // EC2 can acknowledge shutting-down before the instance disappears.
     // Keep the observed reservation until reconciliation checks the native token.
     book.observed(&target, now()?)?;
-    machines.clis.ec2_terminate(&target).await.map_err(failed)
+    machines.terminate(&target).await.map_err(failed)?;
+    // GCE confirms absence after synchronous deletion. EC2 only acknowledges shutdown.
+    if matches!(target.scope, CloudMachineScope::Google(_)) {
+        book.release(&target.client_token)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Type)]
@@ -469,15 +486,15 @@ pub(crate) async fn cloud_machine_ssh(
     if target.expires_at <= u64::from(now()?) {
         return Err(failed("The machine has expired."));
     }
-    let key = machines.clis.ec2_host_key(&target).await.map_err(failed)?;
+    let key = machines.console(&target).await.map_err(failed)?;
     if target.expires_at <= u64::from(now()?) {
         return Err(failed(
-            "The machine expired while EC2 was retrieving its console key.",
+            "The machine expired while retrieving its console key.",
         ));
     }
     let address = target
         .address
         .as_deref()
-        .ok_or_else(|| failed("EC2 has no machine address yet."))?;
+        .ok_or_else(|| failed("The instance has no address yet."))?;
     trust::config(&machines.directory, &target, address, &key)
 }

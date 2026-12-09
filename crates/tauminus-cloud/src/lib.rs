@@ -16,6 +16,7 @@ use tauminus_app::ports::BoxFuture;
 use tauminus_cli::Finder;
 use tokio::sync::Semaphore;
 
+pub mod gce;
 pub mod machines;
 mod parse;
 
