@@ -61,6 +61,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
   const [checked, setChecked] = useState<{
     spec: typeof spec;
     status: typeof status;
+    refresh: number;
     reason: string | null;
     retryable?: boolean;
   }>();
@@ -69,12 +70,12 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
   useEffect(() => {
     if (view === "chat") return undefined;
     let active = true;
+    const request = { spec, status, refresh };
     void shell.chat.availability(controller).then(
       (result) => {
         if (active)
           setChecked({
-            spec,
-            status,
+            ...request,
             reason: result.available ? null : result.reason || "Structured resume is unavailable.",
             retryable: result.retryable === true,
           });
@@ -82,8 +83,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
       () => {
         if (active)
           setChecked({
-            spec,
-            status,
+            ...request,
             reason: "Could not verify structured resume for this session.",
           });
       },
@@ -92,7 +92,10 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
       active = false;
     };
   }, [controller, shell, spec, status, view, refresh]);
-  const capability = checked?.spec === spec && checked.status === status ? checked : undefined;
+  const capability =
+    checked?.spec === spec && checked.status === status && checked.refresh === refresh
+      ? checked
+      : undefined;
   const pending = state?.pending ?? false;
   return (
     <>
@@ -112,13 +115,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
         )}
       </Suspense>
       {view === "cli" && capability?.retryable && (
-        <Button
-          size="sm"
-          onClick={() => {
-            setChecked(undefined);
-            setRefresh((count) => count + 1);
-          }}
-        >
+        <Button size="sm" onClick={() => setRefresh((count) => count + 1)}>
           Check chat availability
         </Button>
       )}
