@@ -77,6 +77,49 @@ pub(crate) fn app_with_builder(
 }
 
 #[test]
+fn forwards_status_returns_the_failed_rule_to_the_webview() {
+    let (app, _scratch) = app("forward-status-snapshot");
+    let status = || call(&app, "forwards_status", json!({"waitIfEmpty": false})).unwrap();
+    let saved = call(
+        &app,
+        "host_save",
+        json!({"host": {
+            "label": "Forward fixture", "address": "127.0.0.1", "settings": {"user": "fixture"},
+            "forwards": [{"label": "Local fixture", "kind": "dynamic", "bind": "loopback", "port": 0}]
+        }}),
+    )
+    .unwrap();
+    let host = saved["hosts"][0]["id"].as_str().unwrap();
+    let rule = saved["hosts"][0]["forwards"][0]["id"].as_str().unwrap();
+    assert_eq!(status(), json!([]));
+
+    // A disabled link records a failed start without opening a connection.
+    call(&app, "link_disable", json!({"id": host, "disabled": true})).unwrap();
+    let refused = call(
+        &app,
+        "forward_start",
+        json!({"host": host, "ruleId": rule, "onPrompt": "__CHANNEL__:1"}),
+    )
+    .unwrap_err();
+    assert_eq!(refused["code"], "not_allowed", "{refused}");
+
+    let rows = status();
+    let [row] = rows.as_array().unwrap().as_slice() else {
+        panic!("expected exactly one attempted forward: {rows}");
+    };
+    assert_eq!(row["host"], host);
+    assert_eq!(row["rule"], rule);
+    assert_eq!(row["phase"], "failed");
+    assert_eq!(row["transportConnected"], false);
+
+    assert_eq!(
+        call(&app, "forward_stop", json!({"host": host, "ruleId": rule})).unwrap(),
+        false
+    );
+    assert_eq!(status(), json!([]));
+}
+
+#[test]
 fn history_ipc_hides_a_token_in_search_output_and_recent_commands() {
     const MASTER: &str = "fixture-228-history-master";
     const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
