@@ -1734,6 +1734,7 @@ export type CsvRow = {
 	name: string,
 	address: string,
 	user: string | null,
+	identity: string | null,
 	port: number,
 	group: string[],
 	folderAvailable: boolean,

@@ -104,6 +104,8 @@ pub fn sensitive(header: &str) -> bool {
         "passphrase",
         "passcode",
         "onetimecode",
+        "2facode",
+        "mfacode",
         "secret",
         "token",
         "privatekey",
@@ -113,10 +115,7 @@ pub fn sensitive(header: &str) -> bool {
     .iter()
     .any(|word| key.contains(word))
         && key != "credentialusername"
-        || matches!(
-            key.as_str(),
-            "pwd" | "pin" | "otp" | "totp" | "hotp" | "2facode" | "mfacode"
-        )
+        || short_credential(&key)
         || header
             .split(|c: char| !c.is_ascii_alphabetic())
             .any(has_credential_word)
@@ -125,13 +124,14 @@ pub fn sensitive(header: &str) -> bool {
         || key.starts_with("hotp")
 }
 
+fn short_credential(word: &str) -> bool {
+    ["pwd", "pin", "otp", "totp", "hotp"]
+        .iter()
+        .any(|name| word.eq_ignore_ascii_case(name))
+}
+
 /// ASCII words may be joined in camel case, including an acronym before a title-case word.
 fn has_credential_word(part: &str) -> bool {
-    let credential = |word: &str| {
-        ["pin", "otp", "totp", "hotp"]
-            .iter()
-            .any(|kind| word.eq_ignore_ascii_case(kind))
-    };
     let bytes = part.as_bytes();
     let mut start = 0;
     for at in 1..bytes.len() {
@@ -139,13 +139,13 @@ fn has_credential_word(part: &str) -> bool {
             && (bytes[at - 1].is_ascii_lowercase()
                 || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
         {
-            if credential(&part[start..at]) {
+            if short_credential(&part[start..at]) {
                 return true;
             }
             start = at;
         }
     }
-    credential(&part[start..])
+    short_credential(&part[start..])
 }
 
 /// The first source column matching each conventional name.

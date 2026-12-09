@@ -103,6 +103,7 @@ pub(crate) struct CsvRow {
     name: String,
     address: String,
     user: Option<String>,
+    identity: Option<String>,
     port: u16,
     group: Vec<String>,
     folder_available: bool,
@@ -265,6 +266,7 @@ async fn prepare(
                 .as_ref()
                 .map(|u| shown(u.as_str()))
                 .or_else(|| local_user.as_deref().map(shown)),
+            identity: state.identity.as_ref().map(|id| id.as_str().to_owned()),
             port: state.port,
             folder_available: state.folder_available,
             folder_shortened,
@@ -439,6 +441,8 @@ async fn apply(
 
 #[cfg(test)]
 mod tests {
+    mod identity;
+
     use super::*;
     use crate::import::tests::{book_in, scratch};
     use tauminus_import::Parsed;
@@ -743,7 +747,7 @@ mod tests {
         let book = book_in(&dir).await;
         let import = CsvImport::default();
         let source: Arc<str> =
-            "Name,Host,Passcode,OTP,TOTP,One-time PIN,Login OTP,DeskPinHint,DeskOTPValue,LabTotpField,LabHOTPValue\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c,fixture-code-d,fixture-code-e,fixture-code-f,fixture-code-g,fixture-code-h,fixture-code-i\n".into();
+            "Name,Host,Passcode,OTP,TOTP,One-time PIN,Login OTP,DeskPinHint,DeskOTPValue,LabTotpField,LabHOTPValue,Desk Pwd\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c,fixture-code-d,fixture-code-e,fixture-code-f,fixture-code-g,fixture-code-h,fixture-code-i,fixture-code-j\n".into();
         let preview = {
             let mut session = import.0.lock().await;
             let preview = prepare(&mut session, &book, Arc::clone(&source), None)
@@ -778,7 +782,8 @@ mod tests {
                 "DeskPinHint",
                 "DeskOTPValue",
                 "LabTotpField",
-                "LabHOTPValue"
+                "LabHOTPValue",
+                "Desk Pwd"
             ]
         );
         let saved = book_in(&dir).await.snapshot().await;

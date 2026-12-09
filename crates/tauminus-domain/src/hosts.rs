@@ -1134,7 +1134,7 @@ impl Inventory {
     /// The vault identity a host logs in with: its own, or the nearest
     /// group's. O(d).
     pub fn identity(&self, id: &HostId) -> Result<Option<IdentityId>, HostsError> {
-        Ok(self.chain(id)?.iter().find_map(|s| s.identity.clone()))
+        self.effective_identity(id, None)
     }
 
     /// The identity a connect to `id` logs in with, in the one order every
@@ -1150,7 +1150,28 @@ impl Inventory {
         id: &HostId,
         fallback: Option<&IdentityId>,
     ) -> Result<Option<IdentityId>, HostsError> {
-        Ok(self.identity(id)?.or_else(|| fallback.cloned()))
+        let host = self
+            .host(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        Ok(self.effective_identity_for(host, fallback))
+    }
+
+    /// Resolves the identity for a host, including a draft that has not been inserted.
+    #[must_use]
+    pub fn effective_identity_for(
+        &self,
+        host: &Host,
+        fallback: Option<&IdentityId>,
+    ) -> Option<IdentityId> {
+        host.settings
+            .identity
+            .as_ref()
+            .or_else(|| {
+                self.ancestry(host.group.as_ref())
+                    .find_map(|g| g.settings.identity.as_ref())
+            })
+            .or(fallback)
+            .cloned()
     }
 
     /// Whether a host forwards the agent, by its own setting or the nearest

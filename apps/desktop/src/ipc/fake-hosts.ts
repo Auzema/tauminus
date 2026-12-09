@@ -176,6 +176,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         address,
         name,
         user: get("user") || null,
+        identity: null,
         port: Number(get("port")) || 22,
         group: get("group").split("/").filter(Boolean),
         folderAvailable: true,

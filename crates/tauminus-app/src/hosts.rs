@@ -308,13 +308,22 @@ pub struct FileImportRow {
     pub state: ConfigState,
     pub user: Option<UserName>,
     pub port: u16,
+    pub identity: Option<IdentityId>,
     pub folder_available: bool,
 }
 
 impl FileImportRow {
-    fn check_login(&self, inventory: &Inventory, host: &Host) -> Result<(), HostsError> {
+    fn check_login(
+        &self,
+        inventory: &Inventory,
+        host: &Host,
+        fallback: Option<&IdentityId>,
+    ) -> Result<(), HostsError> {
         let (user, port) = inventory.login_for(host);
-        if self.user != user || self.port != port {
+        if self.user != user
+            || self.port != port
+            || self.identity != inventory.effective_identity_for(host, fallback)
+        {
             return Err(HostsError::Target(format!(
                 "the SSH login for {} changed; refresh the preview and select the host again",
                 host.label.as_str()
@@ -1327,7 +1336,9 @@ impl HostBook {
     pub fn link_settings(&self, id: &HostId) -> LinkSettings {
         self.link_settings
             .get()
-            .map_or_else(LinkSettings::default, |source| source.link_settings(id))
+            .map_or_else(LinkSettings::default, |source| {
+                source.link_settings(Some(id))
+            })
     }
 
     /// The identity of `id` in `inventory`: its own or a group's, else the
@@ -1459,6 +1470,10 @@ impl HostBook {
         let labels: std::collections::HashSet<_> =
             inventory.hosts().map(|h| h.label.as_str()).collect();
         let free = MAX_GROUPS.saturating_sub(inventory.groups().count());
+        let default_identity = self
+            .link_settings
+            .get()
+            .and_then(|source| source.link_settings(None).identity);
         let root = groups.get(&(None, root)).copied();
         Ok(entries
             .iter()
@@ -1502,6 +1517,8 @@ impl HostBook {
                             state,
                             user,
                             port,
+                            identity: inventory
+                                .effective_identity_for(&host, default_identity.as_ref()),
                             folder_available: fits && missing <= free,
                         }
                     }
@@ -1509,6 +1526,7 @@ impl HostBook {
                         state: ConfigState::Problem(reason),
                         user: None,
                         port: entry.port.unwrap_or(22),
+                        identity: None,
                         folder_available: fits && missing <= free,
                     },
                 }
@@ -1689,7 +1707,8 @@ impl HostBook {
                         inventory, &top, &folder, &mut made, &mut fresh,
                     )?);
                     if let Some(rows) = expected {
-                        rows[at].check_login(inventory, &host)?;
+                        let fallback = self.link_settings(&host.id).identity;
+                        rows[at].check_login(inventory, &host, fallback.as_ref())?;
                     }
                     let id = host.id.clone();
                     match inventory.put_host(host) {

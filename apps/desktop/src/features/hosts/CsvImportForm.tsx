@@ -67,6 +67,7 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
           old.name !== row.name ||
           old.address !== row.address ||
           old.user !== row.user ||
+          old.identity !== row.identity ||
           old.port !== row.port
         )
           return;
@@ -186,8 +187,11 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
                     }}
                   />
                   <span>
-                    Item {row.sourceItem}: {row.name}, {row.user && `${row.user}@`}
+                    Item {row.sourceItem}: {row.name},{" "}
+                    {row.identity === null && row.user && `${row.user}@`}
                     {row.address}:{row.port}
+                    {row.identity !== null &&
+                      `, SSH user from vault identity ${row.identity} when set${row.user ? ` (fallback ${row.user})` : ""}`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
