@@ -24,6 +24,7 @@ const PASSPHRASE: &str = "passphrase-swordfish-4";
 /// A private key body: any part of it showing would be a leak.
 const KEY_BODY: &str = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUtUFJJVkFURS1LRVktNQ";
 const COMMAND: &str = "mysql --password=command-secret-6";
+const TOKEN: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
 const PLAIN_OUTPUT: &str = "fixture-228-preserved-history-output";
 const OUTPUT: &str = r#"{"password":"output-secret-7"}"#;
 
@@ -139,8 +140,8 @@ async fn no_secret_reaches_a_file_or_a_log() {
         session: None,
         label: "db".into(),
         at_ms: i64::try_from(now).unwrap(),
-        command: COMMAND.into(),
-        output: format!("{PLAIN_OUTPUT} {OUTPUT}"),
+        command: format!("{COMMAND} {TOKEN}"),
+        output: format!("{PLAIN_OUTPUT} {OUTPUT} {TOKEN}"),
         exit: Some(0),
     };
     let all = HistoryQuery {
@@ -154,34 +155,15 @@ async fn no_secret_reaches_a_file_or_a_log() {
     );
     // Check the ordinary write while the database and its live journal are on disk.
     assert!(dir.join("history.db").metadata().unwrap().len() > 0);
-    scan(&dir, &logs, shown.clone(), &[]);
+    scan(&dir, &logs, &shown, &[]);
     vault.lock().await;
     assert_eq!(history.record(entry).await.unwrap(), Recorded::Sealed);
     // Unlock imports and consumes the pending log.
-    let pending = std::fs::read(dir.join("history.pending")).unwrap();
-    assert!(!pending.is_empty());
-    assert!(
-        !pending
-            .windows(PLAIN_OUTPUT.len())
-            .any(|w| w == PLAIN_OUTPUT.as_bytes())
-    );
+    assert!(dir.join("history.pending").metadata().unwrap().len() > 0);
+    scan(&dir, &logs, &shown, &[]);
     assert!(vault.unlock(secret("not the password")).await.is_err());
     vault.unlock_with_keychain().await.unwrap();
-    let hits = history.search(all).await.unwrap();
-    assert_eq!(hits.len(), 2);
-    // What the history keeps, decrypted: the password in the command is
-    // hidden before it is stored, sealed or not.
-    for hit in &hits {
-        assert!(
-            !hit.command.contains("command-secret-6"),
-            "a password reached the history: {}",
-            hit.command
-        );
-        let output = history.output(hit.id).await.unwrap().expect("saved output");
-        assert!(output.contains(PLAIN_OUTPUT));
-        assert!(!output.contains("output-secret-7"));
-        assert!(!output.contains("command-secret-6"));
-    }
+    check_decrypted_history(&history, all).await;
     let keys = vault.history_keys().await.unwrap();
     let hex = |bytes: &[u8]| {
         bytes.iter().fold(String::new(), |mut out, b| {
@@ -201,16 +183,37 @@ async fn no_secret_reaches_a_file_or_a_log() {
         !logs.0.lock().unwrap().is_empty(),
         "the run logged something to scan"
     );
-    scan(&dir, &logs, shown, &key_texts);
+    scan(&dir, &logs, &shown, &key_texts);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+async fn check_decrypted_history(history: &History, all: HistoryQuery) {
+    let hits = history.search(all).await.unwrap();
+    assert_eq!(hits.len(), 2);
+    // What the history keeps, decrypted: the password in the command is
+    // hidden before it is stored, sealed or not.
+    for hit in hits {
+        assert!(hit.command.starts_with("mysql "));
+        assert!(!hit.command.contains(TOKEN));
+        assert!(
+            !hit.command.contains("command-secret-6"),
+            "a password reached the history: {}",
+            hit.command
+        );
+        let output = history.output(hit.id).await.unwrap().expect("saved output");
+        assert!(output.contains(PLAIN_OUTPUT));
+        assert!(!output.contains(TOKEN));
+        assert!(!output.contains("output-secret-7"));
+        assert!(!output.contains("command-secret-6"));
+    }
+}
+
 /// Fails on any secret in the logs, in `shown`, or in a file in `dir`.
-fn scan(dir: &std::path::Path, logs: &Captured, shown: String, keys: &[String]) {
+fn scan(dir: &std::path::Path, logs: &Captured, shown: &str, keys: &[String]) {
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     let mut places = vec![
         ("the logs".to_owned(), logs.into_bytes()),
-        ("Debug of credentials".to_owned(), shown.into_bytes()),
+        ("Debug of credentials".to_owned(), shown.as_bytes().to_vec()),
     ];
     for file in std::fs::read_dir(dir).unwrap() {
         let path = file.unwrap().path();
@@ -228,6 +231,7 @@ fn scan(dir: &std::path::Path, logs: &Captured, shown: String, keys: &[String]) 
             PASSWORD,
             PASSPHRASE,
             KEY_BODY,
+            TOKEN,
             PLAIN_OUTPUT,
             "command-secret-6",
             "output-secret-7",
