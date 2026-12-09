@@ -2147,6 +2147,8 @@ impl TryFrom<AgentInputGuardView> for tauminus_app::agents::InputGuard {
     }
 }
 
+/// A busy write can be retried after the caller rechecks its target because only
+/// the queue or transport prevented delivery.
 #[derive(Debug, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum AgentInputGateView {
@@ -2154,8 +2156,6 @@ pub(crate) enum AgentInputGateView {
     Skipped {
         reason: String,
         confirmation: Option<AgentInputConfirmationView>,
-        /// Only the queue or the transport stood in the way: the same write
-        /// may succeed once the caller has checked its target again.
         busy: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[specta(optional)]

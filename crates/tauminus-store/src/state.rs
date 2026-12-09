@@ -75,6 +75,10 @@ use rusqlite::{
 };
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::state::{
+    DIFF_NOTE_DELIVERY_CONFLICT, DiffNoteRecord, DiffNoteSideRecord, MAX_DIFF_NOTE_BYTES,
+    MAX_DIFF_NOTES_PER_PROJECT, check_delivery_versions, check_diff_note,
+};
+use tauminus_app::state::{
     DeviceClass, InstallRunRecord, InventoryCacheRecord, MAX_ID_BYTES, MAX_INSTALL_RUNS,
     MAX_INVENTORY_HOSTS, MAX_LAYOUT_BYTES, MAX_MAPPINGS, MAX_NAME_BYTES, MAX_NAMED_TABS,
     MAX_PANE_TREE_BYTES, MAX_PATH_BYTES, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS,
@@ -82,10 +86,6 @@ use tauminus_app::state::{
     ProjectSelectionRecord, QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore,
     TabRecord, WorkspaceRecord, WorkspaceSet, check_import, check_inventory, check_key,
     check_layout, check_lookup, check_pane_tree, check_seen, check_set, check_setting,
-};
-use tauminus_app::state::{
-    DIFF_NOTE_DELIVERY_CONFLICT, DiffNoteRecord, DiffNoteSideRecord, MAX_DIFF_NOTE_BYTES,
-    MAX_DIFF_NOTES_PER_PROJECT, check_delivery_versions, check_diff_note,
 };
 use tauminus_app::workspaces::CURRENT_WORKSPACE;
 

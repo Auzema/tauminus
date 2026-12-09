@@ -25,8 +25,12 @@ const PROTOCOL: &str = "OpenCode returned an unsupported ACP response.";
 const LOAD_LIMIT: usize = 16 * 1024 * 1024;
 
 fn text_hash(text: &str) -> String {
+    digest_hex(Sha256::new_with_prefix(text.as_bytes()))
+}
+
+fn digest_hex(hash: Sha256) -> String {
     let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(text.as_bytes()) {
+    for byte in hash.finalize() {
         write!(hex, "{byte:02x}").expect("writing to a string");
     }
     hex
@@ -126,6 +130,8 @@ struct History {
     lines: VecDeque<(String, ChatLine)>,
     bytes: usize,
     last_user: Option<String>,
+    user_hash: Sha256,
+    user_bytes: usize,
     last_assistant: Option<String>,
 }
 
@@ -152,7 +158,7 @@ impl History {
             session: session.to_owned(),
             user: user.clone(),
             assistant: assistant.clone(),
-            user_hash: text_hash(self.text(user)?),
+            user_hash: digest_hex(self.user_hash.clone()),
             assistant_hash: text_hash(self.text(assistant)?),
         })
     }
@@ -168,7 +174,11 @@ impl History {
             .filter(|id| crate::agents::chat::opencode::id(id, "msg_"))
             .ok_or(WRONG)?;
         if user {
-            self.last_user = Some(id.into());
+            if self.last_user.as_deref() != Some(id) {
+                self.last_user = Some(id.into());
+                self.user_hash = Sha256::new();
+                self.user_bytes = 0;
+            }
             self.last_assistant = None;
         } else {
             self.last_assistant = Some(id.into());
@@ -177,6 +187,18 @@ impl History {
             return Ok(());
         }
         let text = update["content"]["text"].as_str().ok_or(PROTOCOL)?;
+        // Verify the whole reviewed batch even when the chat displays only its prefix.
+        let text = if user {
+            let display_left = ASSISTANT_LIMIT.saturating_sub(self.user_bytes);
+            self.user_bytes = self.user_bytes.saturating_add(text.len());
+            if self.user_bytes > super::super::MAX_INPUT_BYTES {
+                return Err("An OpenCode message exceeds the chat input limit.");
+            }
+            self.user_hash.update(text.as_bytes());
+            &text[..text.floor_char_boundary(display_left)]
+        } else {
+            text
+        };
         if text.is_empty() {
             return Ok(());
         }
@@ -336,7 +358,7 @@ impl Loaded {
                         if latest.user == previous.user
                             || latest.assistant == previous.assistant
                             || assistant_id.as_deref() != Some(latest.assistant.as_str())
-                            || saved.text(&latest.user) != Some(text.as_str())
+                            || latest.user_hash != text_hash(&text)
                             || saved.text(&latest.assistant) != Some(response.as_str())
                         {
                             return Err(
@@ -428,16 +450,19 @@ mod tests {
         let completed = loaded.turn.subscribe();
         let (_owner, retired) = watch::channel(());
         let peer = loaded.start("gen".into(), retired, |_| true);
-        let mut receipt = peer.send("Reviewed note".into()).unwrap();
         let wait = async |name: &str| {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(Duration::from_secs(30), async {
                 while !folder.join(name).exists() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .unwrap();
+            .unwrap_or_else(|_| panic!("ACP fixture did not reach {name}"));
         };
+        // A real ACP peer has completed initialization before it receives a large prompt.
+        wait("ready").await;
+        let reviewed = format!("{}📝tail", "a".repeat(256 * 1024));
+        let mut receipt = peer.send(reviewed.clone()).unwrap();
         for (arrived, release) in [("streamed", "finish"), ("loading", "saved")] {
             wait(arrived).await;
             assert!(peer.busy());
@@ -455,6 +480,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!peer.busy());
+        assert_eq!(completed.borrow().user_hash, text_hash(&reviewed));
         assert_eq!(completed.borrow().assistant_hash, text_hash("Part two"));
         let lost = peer.send("Unconfirmed note".into()).unwrap();
         let response = tokio::time::timeout(Duration::from_secs(5), lost)
@@ -464,7 +490,7 @@ mod tests {
         assert!(response.is_err());
         assert_eq!(
             std::fs::read_to_string(folder.join("accepted")).unwrap(),
-            "Reviewed note\nUnconfirmed note\n"
+            format!("{reviewed}\nUnconfirmed note\n")
         );
     }
 

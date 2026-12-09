@@ -395,7 +395,7 @@ export const commands = {
 	agentGateInput: (session: SessionHandle, confirmed: {
 	key: AgentKeyView,
 	stamp: string,
-} | null) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_gate_input", { session, confirmed })),
+} | null) => typedError<AgentInputGateView_Serialize, CommandError>(__TAURI_INVOKE("agent_gate_input", { session, confirmed })),
 	/**
 	 *  Admits one automatic write to the live session. It goes out only if its
 	 *  transport takes it at once and its `guards` still hold there; a busy
@@ -405,14 +405,14 @@ export const commands = {
 	agentWriteInput: (session: SessionHandle, data: string, confirmed: {
 	key: AgentKeyView,
 	stamp: string,
-} | null, guards: AgentInputGuardView[]) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_write_input", { session, data, confirmed, guards })),
+} | null, guards: AgentInputGuardView[]) => typedError<AgentInputGateView_Serialize, CommandError>(__TAURI_INVOKE("agent_write_input", { session, data, confirmed, guards })),
 	/**  Checks a live agent before a user-requested send. */
-	agentGateUserSend: (session: SessionHandle, offerConfirmation: boolean | null) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_gate_user_send", { session, offerConfirmation })),
+	agentGateUserSend: (session: SessionHandle, offerConfirmation: boolean | null) => typedError<AgentInputGateView_Serialize, CommandError>(__TAURI_INVOKE("agent_gate_user_send", { session, offerConfirmation })),
 	/**  Writes an explicit send only while the target and pane guards still hold. */
 	agentWriteUserSend: (session: SessionHandle, data: string, guards: AgentInputGuardView[], confirmed: {
 	key: AgentKeyView,
 	stamp: string,
-} | null, offerConfirmation: boolean | null) => typedError<AgentInputGateView, CommandError>(__TAURI_INVOKE("agent_write_user_send", { session, data, guards, confirmed, offerConfirmation })),
+} | null, offerConfirmation: boolean | null) => typedError<AgentInputGateView_Serialize, CommandError>(__TAURI_INVOKE("agent_write_user_send", { session, data, guards, confirmed, offerConfirmation })),
 	/**
 	 *  The pane of `session` left or joined a broadcast, or its sign-in state
 	 *  changed: an automatic write the view decided before `epoch` is refused
@@ -1205,12 +1205,23 @@ export type AgentInputConfirmationView = {
 	stamp: string,
 };
 
-export type AgentInputGateView = { kind: "allowed" } | { kind: "skipped"; reason: string; confirmation: AgentInputConfirmationView | null; 
 /**
- *  Only the queue or the transport stood in the way: the same write
- *  may succeed once the caller has checked its target again.
+ *  A busy write can be retried after the caller rechecks its target because only
+ *  the queue or transport prevented delivery.
  */
-busy: boolean; uncertain?: boolean | null };
+export type AgentInputGateView = AgentInputGateView_Serialize | AgentInputGateView_Deserialize;
+
+/**
+ *  A busy write can be retried after the caller rechecks its target because only
+ *  the queue or transport prevented delivery.
+ */
+export type AgentInputGateView_Deserialize = ({ kind: "allowed" }) & { busy?: never; confirmation?: never; reason?: never; uncertain?: never } | { kind: "skipped"; reason: string; confirmation: AgentInputConfirmationView | null; busy: boolean; uncertain?: boolean | null };
+
+/**
+ *  A busy write can be retried after the caller rechecks its target because only
+ *  the queue or transport prevented delivery.
+ */
+export type AgentInputGateView_Serialize = ({ kind: "allowed" }) & { busy?: never; confirmation?: never; reason?: never; uncertain?: never } | { kind: "skipped"; reason: string; confirmation: AgentInputConfirmationView | null; busy: boolean; uncertain?: boolean | null };
 
 /**
  *  What the view decided an automatic write on, for one pane's session:

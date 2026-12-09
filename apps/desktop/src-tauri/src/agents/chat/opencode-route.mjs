@@ -11,12 +11,14 @@ const sleep = new Int32Array(new SharedArrayBuffer(4));
 
 function textHash(api, message) {
   const hash = createHash("sha256");
+  // Match the native chat input bound for a complete batch of reviewed notes.
+  const limit = message.role === "user" ? 2_463_598 : 64 * 1024;
   let size = 0;
   for (const part of api.state.part(message.id)) {
     if (part.type !== "text") continue;
     if (part.messageID !== message.id || part.sessionID !== message.sessionID) return;
     size += Buffer.byteLength(part.text);
-    if (size > 64 * 1024) return;
+    if (size > limit) return;
     hash.update(part.text);
   }
   if (size) return hash.digest("hex");

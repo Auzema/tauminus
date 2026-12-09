@@ -580,7 +580,10 @@ pub fn check_key(what: &'static str, value: &str) -> Result<(), StateError> {
 
 /// # Errors
 /// Rejects an invalid or repeated note revision before a delivery can be reserved.
-pub fn check_delivery_versions(project: &str, versions: &[(String, u32)]) -> Result<(), StateError> {
+pub fn check_delivery_versions(
+    project: &str,
+    versions: &[(String, u32)],
+) -> Result<(), StateError> {
     check_key("project id", project)?;
     if versions.len() > MAX_DIFF_NOTES_PER_PROJECT {
         return Err(StateError::Limit {

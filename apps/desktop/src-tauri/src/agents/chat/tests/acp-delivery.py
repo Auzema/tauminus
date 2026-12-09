@@ -48,6 +48,7 @@ def prompt():
     return request["id"], text
 
 
+Path("ready").touch()
 request_id, question = prompt()
 chunk("agent_message_chunk", "msg_answer", "Part ")
 Path("streamed").touch()

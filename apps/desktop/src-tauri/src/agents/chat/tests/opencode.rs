@@ -51,12 +51,12 @@ async fn excessive_unverified_startup_output_refuses_the_switch() {
 }
 
 // No prompts are submitted. The public import format seeds completed turns for the real TUI and ACP.
-fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str)]) {
+fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str, &str)]) {
     let model = json!({"modelID":"fixture","providerID":"offline"});
     let mut messages = Vec::new();
     let created = 1_700_000_000_000_u64;
     let mut updated = created;
-    for &(number, reply) in turns {
+    for &(number, question, reply) in turns {
         let user = format!("msg_{:026}", number * 10 + 1);
         let assistant = format!("msg_{:026}", number * 10 + 2);
         let now = created + u64::from(number) * 100;
@@ -68,7 +68,7 @@ fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str)]) {
         };
         messages.push(json!({
             "info":{"id":user,"sessionID":session,"role":"user","agent":"build","model":model,"time":{"created":now}},
-            "parts":[part(&user, number*10, &format!("Question {number}"))]
+            "parts":[part(&user, number*10, question)]
         }));
         messages.push(json!({
             "info":{"id":assistant,"sessionID":session,"role":"assistant","parentID":user,"agent":"build","mode":"build",
@@ -162,8 +162,8 @@ fn native_opencode_handoff_preserves_the_displayed_turn() {
     );
     let folder = root.join("project");
     fs::create_dir(&folder).unwrap();
-    seed(&exe, &folder, FIRST, &[(1, "Saved reply 1")]);
-    seed(&exe, &folder, SECOND, &[(2, "Saved reply 2")]);
+    seed(&exe, &folder, FIRST, &[(1, "Question 1", "Saved reply 1")]);
+    seed(&exe, &folder, SECOND, &[(2, "Question 2", "Saved reply 2")]);
     // This second, user-configured TUI plugin navigates using the real route API, like the session picker.
     let prefs = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("opencode");
     fs::create_dir_all(&prefs).unwrap();
@@ -291,7 +291,7 @@ export default {id:'test-session-picker',tui(api){
         );
     });
 
-    let replace_history = |turns: &[(u32, &str)]| {
+    let replace_history = |turns: &[(u32, &str, &str)]| {
         let deleted = Command::new(&exe)
             .args(["session", "delete", SECOND])
             .current_dir(&folder)
@@ -307,7 +307,7 @@ export default {id:'test-session-picker',tui(api){
     let mut retry = resume;
     retry["key"] = resumed["key"].clone();
     retry["generation"] = again["generation"].clone();
-    replace_history(&[(2, "Changed under the same message ID")]);
+    replace_history(&[(2, "Question 2", "Changed under the same message ID")]);
     let error = call(&app, "agent_chat_resume_raw", retry.clone()).unwrap_err();
     assert!(
         error["message"]
@@ -316,7 +316,12 @@ export default {id:'test-session-picker',tui(api){
             .contains("could not confirm")
     );
 
-    replace_history(&[(2, "Saved reply 2"), (3, "Late completed reply")]);
+    let preview = "n".repeat(64 * 1024 - 1);
+    let large_note = format!("{preview}📝reviewed tail");
+    replace_history(&[
+        (2, "Question 2", "Saved reply 2"),
+        (3, &large_note, "Late completed reply"),
+    ]);
     fs::remove_file(folder.join("observed.json")).unwrap();
     let recovered = call(&app, "agent_chat_resume_raw", retry).unwrap();
     assert_eq!(recovered["conversation"], SECOND);
@@ -328,7 +333,7 @@ export default {id:'test-session-picker',tui(api){
         latest["history"],
         json!([
             {"user":true,"text":"Question 2"},{"user":false,"text":"Saved reply 2"},
-            {"user":true,"text":"Question 3"},{"user":false,"text":"Late completed reply"}
+            {"user":true,"text":preview},{"user":false,"text":"Late completed reply"}
         ])
     );
     call(

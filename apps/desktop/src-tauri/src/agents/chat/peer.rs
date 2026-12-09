@@ -234,9 +234,6 @@ impl Peer {
         &self,
         text: String,
     ) -> Result<oneshot::Receiver<Result<(), &'static str>>, &'static str> {
-        if self.busy.is_some() && text.len() > ASSISTANT_LIMIT {
-            return Err("This OpenCode message exceeds the 64 KiB verified replay limit.");
-        }
         let (answer, received) = oneshot::channel();
         if self
             .busy

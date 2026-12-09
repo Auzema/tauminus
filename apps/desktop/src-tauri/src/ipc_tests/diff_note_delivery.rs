@@ -160,6 +160,17 @@ fn only_the_selected_agent_pane_receives_the_prepared_line_note() {
     let text = prepared["payload"].as_str().unwrap();
     let paste = format!("\x1b[200~{text}\x1b[201~");
     let session = selected.id.get();
+    let reserve = |pending: bool| {
+        call(
+            &app,
+            "git_diff_notes_set_pending",
+            json!({
+                "projectId": project, "notes": prepared["notes"], "pending": pending
+            }),
+        )
+    };
+    reserve(true).unwrap();
+    assert!(reserve(true).is_err());
     let send = |epoch: u32| {
         call(
             &app,
@@ -187,6 +198,8 @@ fn only_the_selected_agent_pane_receives_the_prepared_line_note() {
     }
     assert_eq!(prepare(), prepared);
 
+    reserve(false).unwrap();
+    reserve(true).unwrap();
     assert_eq!(send(2).unwrap(), allowed);
     let received = selected
         .received
