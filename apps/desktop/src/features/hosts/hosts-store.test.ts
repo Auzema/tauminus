@@ -573,7 +573,7 @@ describe("HostsStore", () => {
     const picked: HostsClient = { ...client, importFrom: async () => null };
     const cancelled = new HostsStore(picked);
     await cancelled.load();
-    expect(await cancelled.importFrom("csv")).toBeNull();
+    expect(await cancelled.importFrom("puttyExport")).toBeNull();
     expect(cancelled.getSnapshot().notice).toBeUndefined();
   });
 
@@ -591,9 +591,9 @@ describe("HostsStore", () => {
       }),
     });
     await store.load();
-    await store.importFrom("csv");
+    await store.importFrom("puttyExport");
     const notice = store.getSnapshot().notice ?? "";
-    expect(notice).toMatch(/^Imported 0 hosts from a CSV file; skipped 60: h0 \(x\)/);
+    expect(notice).toMatch(/^Imported 0 hosts from a PuTTY .reg export; skipped 60: h0 \(x\)/);
     expect(notice).toMatch(/h49 \(x\), and 10 more$/);
   });
 

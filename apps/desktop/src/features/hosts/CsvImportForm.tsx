@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useEffect, useRef, useState } from "react";
+
+import { Button } from "@/design/Button.tsx";
+import type { CsvField, CsvPreview } from "@/ipc/index.ts";
+
+import { type HostsStore, messageOf } from "./hosts-store.ts";
+
+const DESTINATIONS: Record<CsvField, string> = {
+  name: "Name",
+  host: "Host address",
+  user: "User",
+  port: "Port",
+  group: "Folder",
+  protocol: "Protocol",
+  id: "Container ID",
+  parent: "Parent ID",
+  nodeType: "Node type",
+};
+function isField(value: string): value is CsvField {
+  return Object.hasOwn(DESTINATIONS, value);
+}
+
+const PAGE = 50;
+
+export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolean }) {
+  const [preview, setPreview] = useState<CsvPreview>();
+  const [chosen, setChosen] = useState(new Map<string, number>());
+  const [page, setPage] = useState(0);
+  const [working, setWorking] = useState(false);
+  const selectionStarted = useRef(false);
+  const [error, setError] = useState<string>();
+  const owner = useRef<{ alive: boolean; token?: number }>({ alive: false });
+  useEffect(() => {
+    const current = owner.current;
+    current.alive = true;
+    return () => {
+      current.alive = false;
+      if (current.token !== undefined) void store.csvDiscard(current.token).catch(() => {});
+    };
+  }, [store]);
+
+  const receive = (next: CsvPreview, previous?: CsvPreview) => {
+    if (!owner.current.alive) {
+      void store.csvDiscard(next.token).catch(() => {});
+      return;
+    }
+    owner.current.token = next.token;
+    setPreview(next);
+    const selectedItems =
+      previous && selectionStarted.current
+        ? new Map(
+            previous.rows
+              .filter((row, at) => chosen.get(row.name) === at)
+              .map((row) => [row.sourceItem, row]),
+          )
+        : undefined;
+    const first = new Map<string, number>();
+    next.rows.forEach((row, i) => {
+      if (row.problem !== null || first.has(row.name)) return;
+      if (selectedItems) {
+        const old = selectedItems.get(row.sourceItem);
+        if (
+          !old ||
+          old.name !== row.name ||
+          old.address !== row.address ||
+          old.user !== row.user ||
+          old.identity !== row.identity ||
+          old.port !== row.port
+        )
+          return;
+      }
+      first.set(row.name, i);
+    });
+    selectionStarted.current ||= next.rows.some((row) => row.problem === null);
+    setChosen(first);
+    setPage(0);
+  };
+  const run = async (action: () => Promise<void>) => {
+    if (busy || working) return;
+    setWorking(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (failure) {
+      if (owner.current.alive && store.getSnapshot().backgroundImport?.kind !== "failed")
+        setError(messageOf(failure));
+    } finally {
+      if (owner.current.alive) setWorking(false);
+    }
+  };
+  const choose = async () => {
+    if (preview) await store.csvDiscard(preview.token);
+    delete owner.current.token;
+    selectionStarted.current = false;
+    setPreview(undefined);
+    const next = await store.csvPreview();
+    if (next) receive(next);
+  };
+  const remap = async (at: number, field: CsvField | null) => {
+    if (!preview) return;
+    const fields = preview.columns.map((col, i) =>
+      i === at ? field : col.field === field ? null : col.field,
+    );
+    receive(await store.csvRemap(preview.token, fields), preview);
+  };
+  const apply = async () => {
+    if (!preview) return;
+    await store.csvImport(preview.token, [...chosen.values()]);
+    delete owner.current.token;
+    if (owner.current.alive) setPreview(undefined);
+  };
+  const disabled = working || busy;
+  return (
+    <div className="mt-2 space-y-2">
+      <Button size="sm" disabled={disabled} onClick={() => void run(choose)}>
+        A CSV file…
+      </Button>
+      {error && <p role="alert">{error}</p>}
+      {preview && (
+        <section aria-label="CSV import preview" className="space-y-2 text-sm">
+          <Button
+            size="sm"
+            disabled={disabled}
+            onClick={() =>
+              void run(async () => {
+                receive(
+                  await store.csvRemap(
+                    preview.token,
+                    preview.columns.map((col) => col.field),
+                  ),
+                  preview,
+                );
+              })
+            }
+          >
+            Refresh preview
+          </Button>
+          <fieldset className="grid gap-1">
+            <legend>Map CSV columns</legend>
+            {preview.columns.map((column, i) => (
+              // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
+              <label key={i} className="flex flex-wrap items-center gap-2">
+                <span>{column.name}</span>
+                <select
+                  aria-label={`Column ${i + 1}: ${column.name}`}
+                  disabled={disabled || column.locked}
+                  value={column.field ?? ""}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    void run(() => remap(i, isField(value) ? value : null));
+                  }}
+                >
+                  <option value="">{column.locked ? "Ignore credential" : "Ignore"}</option>
+                  {Object.entries(DESTINATIONS).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </fieldset>
+          {preview.omittedColumns > 0 && (
+            <p>{preview.omittedColumns} additional columns omitted.</p>
+          )}
+          {preview.omittedRows > 0 && <p>{preview.omittedRows} additional rows omitted.</p>}
+          <fieldset>
+            <legend>Choose hosts ({chosen.size} selected)</legend>
+            {preview.rows.length === 0 && <p>No host rows in this file.</p>}
+            {preview.rows.slice(page * PAGE, (page + 1) * PAGE).map((row, offset) => {
+              const i = page * PAGE + offset;
+              const selected = chosen.get(row.name);
+              return (
+                <label key={row.sourceItem} className="flex items-start gap-2 break-words">
+                  <input
+                    type="checkbox"
+                    disabled={disabled || row.problem !== null}
+                    checked={selected === i}
+                    onChange={(event) => {
+                      const next = new Map(chosen);
+                      if (event.target.checked) next.set(row.name, i);
+                      else next.delete(row.name);
+                      setChosen(next);
+                    }}
+                  />
+                  <span>
+                    Item {row.sourceItem}: {row.name},{" "}
+                    {row.identity === null && row.user && `${row.user}@`}
+                    {row.address}:{row.port}
+                    {row.identity !== null &&
+                      `, SSH user from vault identity ${row.identity} when set${row.user ? ` (fallback ${row.user})` : ""}`}
+                    {row.group.length > 0 && `, folder ${row.group.join("/")}`}
+                    {row.folderShortened && " (source folder shortened)"}
+                    {!row.folderAvailable && " (requested folder cannot be created)"}
+                    {row.problem && ` (${row.problem})`}
+                    {selected !== undefined &&
+                      selected !== i &&
+                      ` (duplicate of item ${preview.rows[selected]?.sourceItem})`}
+                  </span>
+                </label>
+              );
+            })}
+          </fieldset>
+          {preview.rows.length > PAGE && (
+            <div className="flex gap-2">
+              <Button size="sm" disabled={page === 0 || disabled} onClick={() => setPage(page - 1)}>
+                Previous hosts
+              </Button>
+              <Button
+                size="sm"
+                disabled={(page + 1) * PAGE >= preview.rows.length || disabled}
+                onClick={() => setPage(page + 1)}
+              >
+                Next hosts
+              </Button>
+            </div>
+          )}
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={disabled || chosen.size === 0}
+            onClick={() => void run(apply)}
+          >
+            Import selected hosts
+          </Button>
+        </section>
+      )}
+    </div>
+  );
+}

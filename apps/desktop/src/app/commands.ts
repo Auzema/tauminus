@@ -96,7 +96,6 @@ const IMPORTS = {
   "hosts.importPuttyExport": "puttyExport",
   "hosts.importMobaXterm": "mobaXterm",
   "hosts.importSecureCrt": "secureCrt",
-  "hosts.importCsv": "csv",
 } as const satisfies Record<string, ImportKind>;
 
 const NO_TAB = "No tab is open";
@@ -496,12 +495,21 @@ export function registerCommands(shell: Workbench): void {
   add("hosts.import", "Import hosts from ~/.ssh/config", "Host tools", ["import", "migrate"], () =>
     shell.hostActions.addHost("sshConfig"),
   );
+  add(
+    "hosts.importCsv",
+    "Import hosts from a CSV file",
+    "Host tools",
+    ["import", "migrate"],
+    () => {
+      shell.windowLayout.showTree();
+      shell.hostActions.addHost("fileOrCloud");
+    },
+  );
   for (const [id, label] of [
     ["hosts.importPutty", "Import hosts from PuTTY on this computer"],
     ["hosts.importPuttyExport", "Import hosts from a PuTTY .reg export"],
     ["hosts.importMobaXterm", "Import hosts from MobaXterm"],
     ["hosts.importSecureCrt", "Import hosts from SecureCRT"],
-    ["hosts.importCsv", "Import hosts from a CSV file"],
   ] as const) {
     add(id, label, "Host tools", ["import", "migrate"], () => {
       shell.windowLayout.showTree();

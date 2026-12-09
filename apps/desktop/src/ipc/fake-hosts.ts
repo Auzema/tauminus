@@ -6,6 +6,8 @@
 // full rules and its tests cover them.
 
 import type {
+  CsvField,
+  CsvPreview,
   GuardClass,
   GuardFinding,
   GuardVerdict,
@@ -153,6 +155,42 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   let order: string[] = readStoredOrder(storage);
   let next = 1;
   const id = () => `id${next++}`;
+  let csvToken = 0;
+  let csvList: CsvPreview | null = null;
+  const observeCsv = (fields: (CsvField | null)[]): CsvPreview => {
+    const columns = ["Label", "Machine", "User", "Port", "Folder", "Password"].map((name, i) => ({
+      name,
+      field: fields[i] ?? null,
+      locked: i === 5,
+    }));
+    const rows = [
+      ["web", "first.example", "ops", "2222", "prod/eu"],
+      ["web", "second.example", "dev", "2200", "lab"],
+      ["db", "db.example", "reader", "22", "data"],
+    ].map((values, i) => {
+      const get = (field: CsvField) => values[fields.indexOf(field)] ?? "";
+      const address = get("host"),
+        name = get("name") || address;
+      return {
+        sourceItem: i + 1,
+        address,
+        name,
+        user: get("user") || null,
+        identity: null,
+        port: Number(get("port")) || 22,
+        group: get("group").split("/").filter(Boolean),
+        folderAvailable: true,
+        folderShortened: false,
+        problem: !address
+          ? "no host name is set"
+          : hosts.some((h) => h.label === name)
+            ? "already saved"
+            : null,
+      };
+    });
+    csvList = { token: ++csvToken, columns, rows, omittedColumns: 0, omittedRows: 0 };
+    return csvList;
+  };
   let cloudToken = 0;
   let configToken = 0;
 
@@ -528,6 +566,76 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         skippedCount: skipped.length,
         view: view(),
         durabilityWarning: null,
+      };
+    },
+    csvPreview: async () => observeCsv(["name", null, "user", "port", "group", null]),
+    csvRemap: async (token, fields) => {
+      if (!csvList || csvList.token !== token || fields[5])
+        throw new Error("this CSV preview has changed");
+      return observeCsv(fields);
+    },
+    csvDiscard: async (token) => {
+      if (csvList?.token === token) csvList = null;
+    },
+    csvImport: async (token, chosen) => {
+      if (!csvList || csvList.token !== token) throw new Error("this CSV preview has changed");
+      const skipped: { alias: string; reason: string }[] = [];
+      const wanted = new Set(chosen);
+      const names = new Set(csvList.rows.filter((_, i) => wanted.has(i)).map((r) => r.name));
+      let added = 0;
+      for (const [i, row] of csvList.rows.entries()) {
+        const reason =
+          row.problem ??
+          (!wanted.has(i)
+            ? names.has(row.name)
+              ? "duplicate name"
+              : "not selected"
+            : hosts.some((h) => h.label === row.name)
+              ? "already saved"
+              : null);
+        if (reason) {
+          skipped.push({ alias: row.name, reason: `item ${row.sourceItem}: ${reason}` });
+          continue;
+        }
+        let parent: string | null = null;
+        for (const name of ["CSV import", ...row.group]) {
+          let group: GroupView | undefined = groups.find(
+            (g) => g.parent === parent && g.name === name,
+          );
+          if (!group) {
+            group = { id: id(), name, parent, settings: {} };
+            groups = [...groups, group];
+          }
+          parent = group.id;
+        }
+        saveHost(
+          {
+            ...FROM_FILE[0],
+            label: row.name,
+            address: row.address,
+            group: parent,
+            settings: { user: row.user, port: row.port },
+            forwards: [],
+          },
+          false,
+        );
+        added += 1;
+      }
+      const ignoredFields = csvList.columns.filter((c) => c.field === null).map((c) => c.name);
+      csvList = null;
+      return {
+        result: {
+          added,
+          skipped: skipped.slice(0, 50),
+          skippedCount: skipped.length,
+          view: view(),
+          durabilityWarning: null,
+        },
+        ignoredFields,
+        folderChanges: [],
+        folderChangeCount: 0,
+        omittedColumns: 0,
+        omittedRows: 0,
       };
     },
     cloudPreview: async (ask) => {

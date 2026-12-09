@@ -1549,7 +1549,7 @@ pub(crate) async fn ssh_config_aliases(config: State<'_, SshConfig>) -> Result<u
 
 /// Skipped hosts listed to the view, and the longest name or reason shown:
 /// a file may skip thousands, each with text it chose.
-const MAX_SKIPPED: usize = 50;
+pub(crate) const MAX_SKIPPED: usize = 50;
 const MAX_SKIPPED_TEXT: usize = 128;
 
 /// What an import did, for the view. Past 50 skipped hosts, the rest are
