@@ -3178,6 +3178,20 @@ pub trait BoundHostExec: Send + Sync + 'static {
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>>;
 
+    /// Hold this local checkout's Git index and HEAD locks through dispatch
+    /// pin verification, relocation and child exit.
+    fn run_worktree_move(
+        &self,
+        _request: ExecRequest,
+        _git_dir: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unresolved(
+                "guarded Git worktree move unavailable".into(),
+            ))
+        })
+    }
+
     fn run(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         self.run_cancellable(request, None)
     }
