@@ -35,6 +35,28 @@ fn completed(status: &Value, setup: &Value) -> bool {
         && status["last"].get("error").is_some_and(Value::is_null)
 }
 
+fn check_saved_vault(canaries: &SecretFlowCanaries, stored: &[u8]) {
+    canaries.check("saved vault", stored);
+    let vault: Value = serde_json::from_slice(stored).expect("saved vault must be JSON");
+    canaries.check_json("decoded saved vault", &vault);
+}
+
+#[test]
+fn saved_vault_checks_the_decoded_json_string() {
+    let canaries = SecretFlowCanaries(vec![PASSWORD]);
+    let saved = |label| serde_json::to_vec(&json!({"identities": [{"label": label}]})).unwrap();
+    check_saved_vault(&canaries, &saved(LABEL));
+
+    let leaked = saved(PASSWORD);
+    let failure = std::panic::catch_unwind(|| check_saved_vault(&canaries, &leaked))
+        .expect_err("the saved vault contains the escaped fixture password");
+    assert!(
+        failure.downcast_ref::<String>().map(String::as_str)
+            == Some("secret in decoded saved vault"),
+        "the failure should identify only the decoded receiver"
+    );
+}
+
 fn check_bucket(bucket: &Bucket, canaries: &SecretFlowCanaries, snippet_id: &str) {
     let seen = bucket.seen.lock().unwrap();
     assert!(seen.iter().all(|(_, _, signed)| *signed));
@@ -100,10 +122,8 @@ fn saved_s3_sync_delivers_status_and_the_encrypted_snippet() {
     .unwrap();
     assert_eq!(created["setup"], setup);
     call(&app, "vault_lock", json!({})).unwrap();
-    canaries.check(
-        "saved vault",
-        &std::fs::read(scratch.0.join("config/vault.json")).unwrap(),
-    );
+    let stored = std::fs::read(scratch.0.join("config/vault.json")).unwrap();
+    check_saved_vault(&canaries, &stored);
     call(&app, "vault_unlock", json!({"password":MASTER})).unwrap();
     let vault = app.state::<Arc<Vault>>();
     let saved = tauri::async_runtime::block_on(vault.sync_setup())
