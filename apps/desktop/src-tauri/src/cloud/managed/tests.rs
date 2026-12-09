@@ -6,6 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    net::IpAddr,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -126,6 +127,31 @@ impl Provider for Fake {
         Ok(())
     }
 }
+// Send malformed wire messages directly to the loopback HTTP receiver.
+async fn raw_status(endpoint: &Endpoint, token: &str, body: &[u8]) -> u16 {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let url = tauri::Url::parse(endpoint.as_str()).unwrap();
+    let port = url.port().unwrap();
+    let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let headers = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        url.path(),
+        body.len()
+    );
+    socket.write_all(headers.as_bytes()).await.unwrap();
+    socket.write_all(body).await.unwrap();
+    let mut first = String::new();
+    BufReader::new(socket).read_line(&mut first).await.unwrap();
+    first
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 async fn server(
     path: &Path,
     provider: &Fake,
@@ -203,13 +229,10 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             );
             assert_eq!(fake.0.borrow().creates, 0);
             let url=desktop.endpoint().unwrap();
-            let tls=rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions().and_then(BuilderVerifierExt::with_platform_verifier).unwrap().with_no_client_auth();
-            let raw=Client::builder().no_proxy().tls_backend_preconfigured(tls).build().unwrap();
-            let bad=raw.post(url.clone()).bearer_auth("wrong").json(&Request::List).send().await.unwrap();
-            assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
-            let extra=raw.post(url).bearer_auth(TOKEN).json(&serde_json::json!({"action":"create","checkoutId":"ab".repeat(32),"ttlHours":1,"approvalId":"cd".repeat(16),"approvedAt":now,"credentials":"synthetic"})).send().await.unwrap();
-            assert_eq!(extra.status(),reqwest::StatusCode::BAD_REQUEST);
+            let bad = raw_status(&url, "wrong", &serde_json::to_vec(&Request::List).unwrap()).await;
+            assert_eq!(bad, 401);
+            let extra = serde_json::json!({"action":"create","checkoutId":"ab".repeat(32),"ttlHours":1,"approvalId":"cd".repeat(16),"approvedAt":now,"credentials":"synthetic"});
+            assert_eq!(raw_status(&url, TOKEN, &serde_json::to_vec(&extra).unwrap()).await, 400);
             assert_eq!(fake.0.borrow().creates,0);
             fake.0.borrow_mut().lose_reply = true;
             assert!(
@@ -343,7 +366,7 @@ async fn definitive_refusals_free_capacity_but_an_uncertain_dispatch_survives_re
     assert_eq!(
         leases
             .iter()
-            .filter(|l| l.status == ManagedStatus::Pending)
+            .filter(|l| l.status == WireStatus::Pending)
             .count(),
         1
     );
@@ -486,7 +509,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
         assert!(
             leases
                 .iter()
-                .any(|l| l.lease_id == unknown.lease_id && l.status == ManagedStatus::Unverified)
+                .any(|l| l.lease_id == unknown.lease_id && l.status == WireStatus::Unverified)
         );
         assert!(leases.contains(&healthy));
         assert_eq!(
@@ -517,7 +540,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
     assert!(
         leases
             .iter()
-            .any(|l| l.lease_id == unknown.lease_id && l.status == ManagedStatus::Unverified)
+            .any(|l| l.lease_id == unknown.lease_id && l.status == WireStatus::Unverified)
     );
     assert_eq!(
         service
@@ -538,7 +561,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
     };
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].lease_id, unknown.lease_id);
-    assert_eq!(leases[0].status, ManagedStatus::Unverified);
+    assert_eq!(leases[0].status, WireStatus::Unverified);
     assert!(!fake.0.borrow().machines[&unknown.lease_id].terminated);
 }
 
@@ -584,9 +607,9 @@ async fn interrupted_first_observation_releases_only_undispatched_capacity_on_re
     };
     assert_eq!(leases.len(), 4);
     assert!(
-        leases.iter().any(
-            |l| l.checkout_id == format!("{:064x}", 1) && l.status == ManagedStatus::Unverified
-        )
+        leases
+            .iter()
+            .any(|l| l.checkout_id == format!("{:064x}", 1) && l.status == WireStatus::Unverified)
     );
     assert!(
         leases

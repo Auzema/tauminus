@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod ipc;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -24,7 +26,7 @@ const MAX_LEDGER: usize = 512 * 1024;
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AzureAsk {
-    scope: AzureScope,
+    scope: ipc::AzureScope,
     project: String,
     checkout: Option<String>,
     image: String,
@@ -205,7 +207,7 @@ impl AzureAsk {
             write!(&mut checkout, "{byte:02x}").expect("writing a digest into a String");
         }
         let request = AzureLaunch {
-            scope: self.scope.canonical(),
+            scope: AzureScope::from(self.scope.clone()).canonical(),
             token: format!("{:032x}", rand::random::<u128>()),
             checkout,
             expiry: at
@@ -366,7 +368,7 @@ pub(crate) async fn azure_machine_create<R: tauri::Runtime>(
     azure: State<'_, Azure>,
     projects: State<'_, ProjectsState>,
     ask: AzureAsk,
-) -> Result<AzureMachine, CommandError> {
+) -> Result<ipc::AzureMachine, CommandError> {
     create(
         &azure,
         &ask,
@@ -374,13 +376,14 @@ pub(crate) async fn azure_machine_create<R: tauri::Runtime>(
         async |q| super::machines::approve(app, q, "Create Azure VM").await,
     )
     .await
+    .map(Into::into)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn azure_machine_scopes(
     azure: State<'_, Azure>,
-) -> Result<Vec<AzureScope>, CommandError> {
+) -> Result<Vec<ipc::AzureScope>, CommandError> {
     let book = Book::open(&azure.directories.azure)?;
     let mut out = Vec::new();
     for r in book.rows {
@@ -388,19 +391,20 @@ pub(crate) async fn azure_machine_scopes(
             out.push(r.request.scope);
         }
     }
-    Ok(out)
+    Ok(out.into_iter().map(Into::into).collect())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn azure_machine_list(
     azure: State<'_, Azure>,
-    scope: AzureScope,
-) -> Result<AzureInventory, CommandError> {
+    scope: ipc::AzureScope,
+) -> Result<ipc::AzureInventory, CommandError> {
     azure
         .clis
-        .azure_machines(&scope.canonical())
+        .azure_machines(&AzureScope::from(scope).canonical())
         .await
+        .map(Into::into)
         .map_err(failed)
 }
 
@@ -408,11 +412,11 @@ pub(crate) async fn azure_machine_list(
 #[specta::specta]
 pub(crate) async fn azure_machine_cleanup_page(
     azure: State<'_, Azure>,
-    machine: AzureMachine,
+    machine: ipc::AzureMachine,
 ) -> Result<String, CommandError> {
     azure
         .clis
-        .azure_cleanup_page(&machine)
+        .azure_cleanup_page(&machine.into())
         .await
         .map_err(failed)
 }
@@ -429,8 +433,9 @@ pub(crate) struct AzureSsh {
 #[specta::specta]
 pub(crate) async fn azure_machine_ssh(
     azure: State<'_, Azure>,
-    machine: AzureMachine,
+    machine: ipc::AzureMachine,
 ) -> Result<AzureSsh, CommandError> {
+    let machine = AzureMachine::from(machine);
     if machine.expiry <= now()? {
         return Err(failed("The Azure VM has expired"));
     }

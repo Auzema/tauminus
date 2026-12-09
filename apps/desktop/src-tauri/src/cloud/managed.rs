@@ -8,23 +8,20 @@ use crate::{
     ipc::{CommandError, ErrorCode},
     projects::ProjectsState,
 };
-use reqwest::{Client, Url, redirect::Policy};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use specta::Type;
 use std::{
     fs,
     io::{Read as _, Write as _},
-    net::IpAddr,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauminus_app::ports::HostExec as _;
 use tauminus_cloud::managed::{
-    ENDPOINT, Lease, ManagedStatus, Reply, Request, hex_id, valid_console_key, valid_id,
+    Lease, ManagedStatus as WireStatus, Reply, Request, hex_id, valid_console_key, valid_id,
 };
+use tauminus_cloud::managed_http::Endpoint;
 use tauri::State;
 
 fn failed(msg: impl Into<String>) -> CommandError {
@@ -52,35 +49,17 @@ impl Managed {
             token: None,
         }
     }
-    fn endpoint(&self) -> Result<Url, CommandError> {
-        let mut url = Url::parse(
+    fn endpoint(&self) -> Result<Endpoint, CommandError> {
+        Endpoint::parse(
             self.endpoint
                 .as_deref()
                 .ok_or_else(|| failed("Configure a managed service endpoint."))?,
         )
-        .map_err(|_| failed("Invalid managed service endpoint."))?;
-        let loopback = url
-            .host_str()
-            .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !url.has_host()
-            || (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(failed(
-                "Use an HTTPS operator endpoint or an HTTP loopback fixture.",
-            ));
-        }
-        let path = format!("{}{}", url.path().trim_end_matches('/'), ENDPOINT);
-        url.set_path(&path);
-        Ok(url)
+        .map_err(failed)
     }
     async fn credential(
         &self,
-        endpoint: &Url,
+        endpoint: &Endpoint,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, CommandError> {
         #[cfg(test)]
         if let Some(token) = &self.token {
@@ -102,44 +81,9 @@ impl Managed {
     async fn call(&self, request: &Request) -> Result<Reply, CommandError> {
         let endpoint = self.endpoint()?;
         let credential = self.credential(&endpoint).await?;
-        let token = std::str::from_utf8(&credential)
-            .ok()
-            .filter(|s| s.len() >= 32 && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or_else(|| failed("Invalid managed account credential."))?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .and_then(BuilderVerifierExt::with_platform_verifier)
-            .map_err(|_| failed("Could not configure operator TLS."))?
-            .with_no_client_auth();
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .tls_backend_preconfigured(tls)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .build()
-            .map_err(|_| failed("Could not configure the managed service client."))?;
-        let mut response=client.post(endpoint).bearer_auth(token).json(request).send().await.map_err(|_|failed("The managed service did not confirm the request. Check its inventory before retrying."))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(failed(format!(
-                "The managed service refused or could not confirm the request (HTTP {}).",
-                status.as_u16()
-            )));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        tauminus_cloud::managed_http::call(endpoint, &credential, request)
             .await
-            .map_err(|_| failed("Incomplete managed service reply."))?
-        {
-            if chunk.len() > 32768 - bytes.len() {
-                return Err(failed("The managed service reply is too large."));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| failed("Unexpected managed service reply."))
+            .map_err(failed)
     }
     fn namespace(&self) -> Result<Vec<u8>, CommandError> {
         let path = self.dir.join("installation");
@@ -237,6 +181,26 @@ pub(crate) struct ManagedAsk {
 }
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub(crate) enum ManagedStatus {
+    Pending,
+    Unverified,
+    Active,
+    Terminating,
+}
+
+impl From<WireStatus> for ManagedStatus {
+    fn from(status: WireStatus) -> Self {
+        match status {
+            WireStatus::Pending => Self::Pending,
+            WireStatus::Unverified => Self::Unverified,
+            WireStatus::Active => Self::Active,
+            WireStatus::Terminating => Self::Terminating,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ManagedLease {
     lease_id: String,
     checkout_id: String,
@@ -256,7 +220,7 @@ impl TryFrom<Lease> for ManagedLease {
                 .expires_at
                 .try_into()
                 .map_err(|_| failed("Invalid managed expiry."))?,
-            status: lease.status,
+            status: lease.status.into(),
         })
     }
 }
