@@ -720,6 +720,33 @@ export class TabController {
     if (refocus) launcher.at.opener.focus();
   }
 
+  /** Worktree creation uses the project and path named when New tab opened. */
+  launcherWorktreeReason(target: NewTabTarget): string | undefined {
+    if (target.kind !== "project" || target.project.host !== null || target.project.home) {
+      return "Select a saved local project other than Home to create a task worktree.";
+    }
+    const current = this.#currentProject(target.project);
+    if (!current || current.path !== target.project.path) {
+      return "The project folder changed or was removed. Reopen New tab.";
+    }
+    return undefined;
+  }
+
+  openLauncherWorktree(target: NewTabTarget): void {
+    const reason = this.launcherWorktreeReason(target);
+    if (reason) {
+      this.#app.hosts.notify(reason);
+      return;
+    }
+    if (target.kind === "project") {
+      this.#app.setState({ ...this.#state, launcherWorktree: target.project });
+    }
+  }
+
+  closeLauncherWorktree(): void {
+    this.#app.setState({ ...this.#state, launcherWorktree: undefined });
+  }
+
   /** Opens in the context named when the launcher was opened, checked again at activation. */
   async openLauncherShell(target: NewTabTarget, shell?: string): Promise<Opened> {
     const { unavailable } = this.launchPlace(target);

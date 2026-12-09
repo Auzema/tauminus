@@ -111,6 +111,7 @@ export interface WindowState {
   paletteOpen: boolean;
   paletteScope: PaletteScope;
   tabLauncher: TabLauncher | undefined;
+  launcherWorktree?: ProjectView | undefined;
   /** The sidebar's form and the tree's width, saved per device in `state.db`. */
   sidebar: SidebarLayout;
   /** The Inspector's width, saved per device in `state.db`. */

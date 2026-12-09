@@ -74,6 +74,9 @@ async function setup({
     home: "/home/me",
     folders: [
       { host: null, path: "/home/me" },
+      { host: null, path: "/home/me/notes" },
+      { host: null, path: "/home/me/archive" },
+      { host: null, path: "/home/me/moved" },
       { host: saved.id, path: projectPath },
     ],
     hosts: () => [saved.id],
@@ -1295,6 +1298,75 @@ async function openLauncher() {
 }
 
 describe("New tab launcher", () => {
+  it("creates the task under the local project named by New tab", async () => {
+    const { app } = await setup();
+    const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const { added: archive } = await app.projects.add({
+      path: "/home/me/archive",
+      name: "Archive",
+    });
+    const [archiveTab] = open(app, archive, 1);
+    open(app, notes, 1);
+    await show(app);
+    await openLauncher();
+    // The current tab changes, but the open menu still names Notes.
+    app.tabs.showTab(archiveTab!);
+    await page.getByRole("menuitem", { name: "Create task worktree…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("from-new-tab");
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("treeitem", { name: "task/from-new-tab", exact: true }))
+      .toBeVisible();
+    expect(await app.projects.taskWorktrees(notes.id)).toEqual([
+      { branch: "task/from-new-tab", path: "/home/me/notes-task-from-new-tab" },
+    ]);
+    expect(await app.projects.taskWorktrees(archive.id)).toEqual([]);
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
+  });
+
+  it("refuses a retargeted project until New tab is opened for its current folder", async () => {
+    const { app } = await setup();
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    open(app, added, 1);
+    await show(app);
+    await openLauncher();
+    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
+    await app.projects.setPath(added.id, "/home/me/moved");
+    await expect.element(action).toHaveAttribute("aria-disabled", "true");
+    expect(rowDescription(action.element())).toBe(
+      "The project folder changed or was removed. Reopen New tab.",
+    );
+    expect(await app.projects.taskWorktrees(added.id)).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await openLauncher();
+    await action.click();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("fresh");
+    await expect
+      .element(dialog.getByText("/home/me/moved-task-fresh", { exact: true }))
+      .toBeVisible();
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(await app.projects.taskWorktrees(added.id)).toEqual([
+      { branch: "task/fresh", path: "/home/me/moved-task-fresh" },
+    ]);
+  });
+
+  it("explains why a remote project's New tab cannot create a worktree", async () => {
+    const { app, api } = await setup();
+    open(app, api, 1);
+    await show(app);
+    await openLauncher();
+    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
+    await expect.element(action).toHaveAttribute("aria-disabled", "true");
+    expect(rowDescription(action.element())).toBe(
+      "Select a saved local project other than Home to create a task worktree.",
+    );
+    expect(await app.projects.taskWorktrees(api.id)).toEqual([]);
+  });
+
   it("returns focus on Escape and a noninteractive outside press", async () => {
     const { app, api } = await setup();
     open(app, api, 1);
@@ -1352,6 +1424,7 @@ describe("New tab launcher", () => {
       "zsh",
       "fish",
       "Coding agent",
+      "Create task worktree…",
       "Web preview",
       "Host settings",
     ]);
@@ -1365,6 +1438,13 @@ describe("New tab launcher", () => {
     await userEvent.keyboard("{Enter}");
     expect(launcher()).not.toBeNull();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(focusedRow()).toBe("Create task worktree…");
+    expect(rowDescription(document.activeElement!)).toBe(
+      "Select a saved local project other than Home to create a task worktree.",
+    );
+    await userEvent.keyboard("{Enter}");
+    expect(launcher()).not.toBeNull();
     await userEvent.keyboard("{ArrowDown}");
     expect(focusedRow()).toBe("Web preview");
     expect(document.activeElement!.getAttribute("aria-disabled")).not.toBe("true");
