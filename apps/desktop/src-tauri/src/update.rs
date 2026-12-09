@@ -328,6 +328,7 @@ fn view(update: &Update) -> UpdateView {
 fn failed(error: &tauri_plugin_updater::Error) -> CommandError {
     use tauri_plugin_updater::Error;
 
+    tracing::warn!("desktop updater operation failed");
     // Transport and manifest errors can include the complete URL or other remote input.
     let message = match error {
         Error::Reqwest(err) if err.is_connect() || err.is_timeout() => {

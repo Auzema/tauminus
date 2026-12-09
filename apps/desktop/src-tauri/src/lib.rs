@@ -1503,11 +1503,13 @@ fn remove_retired_ai_settings(config_dir: &std::path::Path) {
 fn init_logging() {
     let configured =
         EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    // The updater logs raw manifests at verbose levels, including private download URLs.
-    // Apply its ceiling independently of even a more specific TAUMINUS_LOG directive.
+    // Plugin records can include remote input at any level, including in parse errors.
     let ceiling = Targets::new()
         .with_default(tracing::Level::TRACE)
-        .with_target("tauri_plugin_updater", tracing::Level::INFO);
+        .with_target(
+            "tauri_plugin_updater",
+            tracing_subscriber::filter::LevelFilter::OFF,
+        );
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer())
         .with(configured)

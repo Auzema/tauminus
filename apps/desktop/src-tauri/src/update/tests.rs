@@ -73,6 +73,7 @@ mod loopback {
     /// Serves `latest.json`, announcing 99.0.0 with `signature`, and `bundle`,
     /// over HTTP on 127.0.0.1 until the test process ends. Returns the
     /// `latest.json` URL.
+    #[cfg(debug_assertions)]
     pub(super) fn serve(bundle: Vec<u8>, signature: &str) -> String {
         serve_with_bundle_response(bundle, signature, Ok("200 OK"))
     }
@@ -82,17 +83,29 @@ mod loopback {
         signature: &str,
         bundle_response: Result<&'static str, ErrorKind>,
     ) -> String {
+        serve_platform(
+            bundle,
+            bundle_response,
+            |url| json!({"url": url, "signature": signature}),
+        )
+    }
+
+    fn serve_platform(
+        bundle: Vec<u8>,
+        bundle_response: Result<&'static str, ErrorKind>,
+        platform: impl FnOnce(String) -> Value,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let url = format!(
+            "http://fixture-private-user:fixture-private-pass@{address}/fixture-private-bundle.MSI?token=fixture-private-update#fixture-private-fragment"
+        );
         let latest = json!({
             "version": "99.0.0",
             "notes": "",
             "pub_date": "2026-10-27T00:00:00Z",
             "platforms": {
-                "tauminus-test": {
-                    "url": format!("http://fixture-private-user:fixture-private-pass@{address}/fixture-private-bundle.MSI?token=fixture-private-update#fixture-private-fragment"),
-                    "signature": signature,
-                },
+                "tauminus-test": platform(url),
             },
         })
         .to_string()
@@ -167,9 +180,13 @@ mod loopback {
         if std::env::var(CHILD).as_deref() == Ok(TEST) {
             crate::init_logging();
             let mut settings = app_settings();
-            settings["endpoints"] = json!([serve(Vec::new(), signature)]);
-            // Only the test manifest endpoint uses loopback HTTP, including in release builds.
-            settings["dangerousInsecureTransportProtocol"] = json!(true);
+            settings["endpoints"] = json!([serve_with_bundle_response(
+                Vec::new(),
+                signature,
+                Ok("404 Not Found"),
+            )]);
+            // Test the default development transport policy and the packaged logger on loopback.
+            settings["dangerousInsecureTransportProtocol"] = json!(!cfg!(debug_assertions));
             let app = updater_app(settings);
             let update = tauri::async_runtime::block_on(async {
                 app.handle()
@@ -188,7 +205,27 @@ mod loopback {
                 update.download_url.query() == Some("token=fixture-private-update"),
                 "missing fixture download URL"
             );
-            tracing::info!(target: "tauri_plugin_updater::updater", "{INFO}");
+            let progress = tauri::ipc::Channel::new(|_| Ok(()));
+            let failed = tauri::async_runtime::block_on(super::super::download_with_timeouts(
+                update,
+                progress,
+                Duration::from_secs(10),
+                Duration::from_secs(1),
+            ));
+            assert!(failed.is_err(), "the unavailable fixture bundle must fail");
+
+            let mut settings = app_settings();
+            settings["dangerousInsecureTransportProtocol"] = json!(!cfg!(debug_assertions));
+            settings["endpoints"] =
+                json!([serve_platform(Vec::new(), Ok("200 OK"), Value::String,)]);
+            let app = updater_app(settings);
+            let public = crate::ipc_tests::call(&app, "update_check", json!({})).unwrap_err();
+            assert_eq!(public["code"], "protocol_error");
+            assert!(
+                public["message"] == "the update could not be completed",
+                "unexpected public check error"
+            );
+            tracing::info!("{INFO}");
             tracing::debug!("{DEBUG}");
             tracing::trace!("{TRACE}");
             return;
@@ -219,7 +256,13 @@ mod loopback {
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{filter:?}: {stdout}{stderr}");
             let logged = |message: &str| stdout.contains(message) || stderr.contains(message);
-            assert!(logged(INFO), "missing updater info receipt for {filter:?}");
+            assert!(logged(INFO), "missing desktop info receipt for {filter:?}");
+            let safe_failures = stdout.matches("desktop updater operation failed").count()
+                + stderr.matches("desktop updater operation failed").count();
+            assert_eq!(
+                safe_failures, 2,
+                "missing public failure receipts for {filter:?}"
+            );
             assert_eq!(logged(DEBUG), debug, "desktop debug receipt for {filter:?}");
             assert_eq!(logged(TRACE), trace, "desktop trace receipt for {filter:?}");
         }

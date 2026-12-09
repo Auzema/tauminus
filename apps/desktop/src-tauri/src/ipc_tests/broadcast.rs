@@ -53,6 +53,11 @@ fn input_changed(app: &tauri::App<tauri::test::MockRuntime>, id: u64, epoch: u32
     .unwrap();
 }
 
+fn write_focused(app: &tauri::App<tauri::test::MockRuntime>, source: u64, data: &str) {
+    let reply = call(app, "session_write", json!({"id": source, "data": data})).unwrap();
+    assert!(reply.is_null());
+}
+
 #[test]
 fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_in() {
     const MASTER: &str = "fixture-228-broadcast-master";
@@ -114,14 +119,10 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
         canaries.check("broadcast terminal output", &shown);
         assert!(shown == bytes, "unexpected terminal output");
     };
-    let focused = |data: &str| {
-        let reply = call(&app, "session_write", json!({"id": source, "data": data})).unwrap();
-        assert!(reply.is_null());
-    };
     for id in [source, peer] {
         input_changed(&app, id, 1);
     }
-    focused(BEFORE);
+    write_focused(&app, source, BEFORE);
     assert_eq!(
         shared_input(&app, source, peer, BEFORE, 1),
         json!({"kind":"allowed"})
@@ -129,7 +130,7 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
 
     show(b"Password: ");
     input_changed(&app, source, 2);
-    focused(TYPED);
+    write_focused(&app, source, TYPED);
     assert_eq!(
         shared_input(&app, source, peer, "public gate control\r", 2),
         json!({
@@ -139,7 +140,7 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
     );
     show(b"\r\n$ ");
     input_changed(&app, source, 3);
-    focused(AFTER);
+    write_focused(&app, source, AFTER);
     assert_eq!(
         shared_input(&app, source, peer, AFTER, 3),
         json!({"kind":"allowed"})
