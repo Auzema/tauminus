@@ -171,4 +171,5 @@ fn saved_s3_sync_delivers_status_and_the_encrypted_snippet() {
         event["preferences"]["automatic"] == true && completed(event, &setup)
     });
     check_bucket(&bucket, &canaries, id);
+    super::status_subscriptions::finish_status(&app, &events, &canaries, vec![]);
 }
