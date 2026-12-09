@@ -691,11 +691,11 @@ export const commands = {
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
 	cloudMachineScopes: () => typedError<CloudMachineScope[], CommandError>(__TAURI_INVOKE("cloud_machine_scopes")),
-	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
+	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
-	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
-	cloudMachineTerminate: (machine: CloudMachineView) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
-	cloudMachineSsh: (machine: CloudMachineView) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
+	cloudMachineTerminate: (machine: CloudMachineView_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
+	cloudMachineSsh: (machine: CloudMachineView_Deserialize) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
 	/**
 	 *  Returns the running application's version string and any staged update
 	 *  recovered on startup that can be retried offline. Only re-inspects the
@@ -1562,8 +1562,15 @@ export type CloudMachineAsk_Serialize = {
 	ttlHours: number,
 } & CloudMachineSettings;
 
-export type CloudMachineInventory = {
-	machines: CloudMachineView[],
+export type CloudMachineInventory = CloudMachineInventory_Serialize | CloudMachineInventory_Deserialize;
+
+export type CloudMachineInventory_Deserialize = {
+	machines: CloudMachineView_Deserialize[],
+	incomplete: boolean,
+};
+
+export type CloudMachineInventory_Serialize = {
+	machines: CloudMachineView_Serialize[],
 	incomplete: boolean,
 };
 
@@ -1578,11 +1585,26 @@ export type CloudMachineSshView = {
 	configPath: string,
 };
 
-export type CloudMachineView = {
+export type CloudMachineView = CloudMachineView_Serialize | CloudMachineView_Deserialize;
+
+export type CloudMachineView_Deserialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	projectId?: string | null,
 	checkout?: string | null,
+	instanceId: string,
+	clientToken: string,
+	expiresAt: number,
+	address: string | null,
+	cleanupReason?: string | null,
+	originalInstanceId?: string | null,
+};
+
+export type CloudMachineView_Serialize = {
+	scope: CloudMachineScope,
+	worktree: string,
+	projectId: string | null,
+	checkout: string | null,
 	instanceId: string,
 	clientToken: string,
 	expiresAt: number,
