@@ -123,6 +123,7 @@ export function registerCommands(shell: Workbench): void {
       | "workspace.saveAs"
       | "workspace.open"
       | "workspace.delete"
+      | "device.view"
       | "workspace.retained",
     label: string,
     group: CommandGroup,
@@ -149,6 +150,16 @@ export function registerCommands(shell: Workbench): void {
       act();
       shell.focusActivePane();
     };
+
+  add(
+    "device.view",
+    "View a local mobile emulator",
+    "Host tools",
+    ["android", "ios", "simulator", "device", "screen"],
+    () => shell.setState({ ...shell.getState(), deviceViewOpen: true }),
+    () => missing(shell.deviceView, "Local emulator view"),
+    "This computer",
+  );
 
   const needWorkspaces = () =>
     shell.savedWorkspaces.namedWorkspaces ? undefined : "Workspace storage is unavailable";

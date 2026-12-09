@@ -11,6 +11,7 @@ mod clipboard;
 mod cloud;
 mod commands;
 mod config_import;
+mod device_view;
 mod diff_notes;
 mod drops;
 mod files;
@@ -81,6 +82,8 @@ macro_rules! registered_commands {
         $registry![
             commands::session_open,
             commands::local_shells,
+            device_view::device_view_list,
+            device_view::device_view_capture,
             preflight::preflight_run,
             preflight::inventory_get,
             inventory::inventory_scan::<tauri::Wry>,

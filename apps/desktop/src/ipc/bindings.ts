@@ -25,6 +25,8 @@ export const commands = {
 	 *  (spec 7.2-R2). Nothing is run to find them.
 	 */
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
+	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
+	deviceViewCapture: (platform: LocalDeviceViewPlatform, id: string) => typedError<string, CommandError>(__TAURI_INVOKE("device_view_capture", { platform, id })),
 	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
 	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
@@ -3056,6 +3058,14 @@ export type LoadedWorkspaceView_Serialize = {
 	 *  are and drops the others.
 	 */
 	failedTabs: FailedTabView[],
+};
+
+export type LocalDeviceViewPlatform = "android" | "ios";
+
+export type LocalDeviceViewTarget = {
+	platform: LocalDeviceViewPlatform,
+	id: string,
+	name: string,
 };
 
 /**  A shell This computer offers a new terminal. */

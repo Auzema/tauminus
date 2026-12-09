@@ -8,6 +8,8 @@
 const COMMANDS: &[&str] = &[
     "session_open",
     "local_shells",
+    "device_view_list",
+    "device_view_capture",
     "preflight_run",
     "inventory_get",
     "inventory_scan",

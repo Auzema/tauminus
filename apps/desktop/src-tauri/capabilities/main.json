@@ -7,6 +7,8 @@
   "permissions": [
     "allow-session-open",
     "allow-local-shells",
+    "allow-device-view-list",
+    "allow-device-view-capture",
     "allow-preflight-run",
     "allow-inventory-get",
     "allow-inventory-scan",
