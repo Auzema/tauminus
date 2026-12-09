@@ -72,6 +72,7 @@ const COMMANDS: &[&str] = &[
     "trigger_set_save",
     "trigger_set_delete",
     "projects_list",
+    "local_terminal_project_ids",
     "project_add",
     "project_rename",
     "project_set_path",

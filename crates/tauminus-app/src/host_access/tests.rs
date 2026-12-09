@@ -1938,6 +1938,10 @@ impl HostStore for MemoryHosts {
 struct MemoryProjects(AtomicUsize);
 
 impl ProjectStore for MemoryProjects {
+    fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        self.load()
+    }
+
     fn load(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
         Box::pin(async { Ok(ProjectList::default()) })
     }

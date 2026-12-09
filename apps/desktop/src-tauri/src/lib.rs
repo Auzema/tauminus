@@ -159,6 +159,7 @@ macro_rules! registered_commands {
             triggers::trigger_set_save,
             triggers::trigger_set_delete,
             projects::projects_list,
+            projects::local_terminal_project_ids,
             projects::project_add,
             projects::project_rename,
             projects::project_set_path,

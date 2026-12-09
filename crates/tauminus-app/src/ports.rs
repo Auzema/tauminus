@@ -2732,6 +2732,8 @@ pub trait ProjectStore: Send + Sync + 'static {
     }
     /// An empty list when nothing was saved yet.
     fn load(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
+    /// Reads the last committed list without changing the version used by a pending save.
+    fn read_committed(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
     fn save<'a>(
         &'a self,
         projects: &'a tauminus_domain::ProjectList,

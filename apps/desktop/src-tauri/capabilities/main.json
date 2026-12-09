@@ -63,6 +63,7 @@
     "allow-trigger-set-save",
     "allow-trigger-set-delete",
     "allow-projects-list",
+    "allow-local-terminal-project-ids",
     "allow-project-add",
     "allow-project-rename",
     "allow-project-set-path",

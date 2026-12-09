@@ -454,10 +454,27 @@ fn project_id(id: &str) -> Result<ProjectId, CommandError> {
 #[specta::specta]
 pub(crate) async fn projects_list(
     state: State<'_, ProjectsState>,
+    refresh: Option<bool>,
 ) -> Result<Vec<ProjectView>, CommandError> {
     let projects = state.projects()?;
-    projects.refresh().await?;
+    if refresh == Some(true) {
+        projects.refresh().await?;
+    }
     Ok(views(projects).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn local_terminal_project_ids(
+    state: State<'_, ProjectsState>,
+) -> Result<Vec<String>, CommandError> {
+    Ok(state
+        .projects()?
+        .local_terminal_project_ids()
+        .await?
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect())
 }
 
 /// Adds a project after checking that the folder exists and can be listed,
