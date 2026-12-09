@@ -115,7 +115,7 @@ fn wait_for_held(folder: &Path) {
     }
 }
 
-fn wait_for_pending_raw(mut requested: tokio::sync::watch::Receiver<bool>) {
+fn wait_for_pending_raw(mut requested: watch::Receiver<bool>) {
     tauri::async_runtime::block_on(async {
         drop(
             tokio::time::timeout(Duration::from_secs(5), requested.wait_for(|yes| *yes))

@@ -159,7 +159,7 @@ fn orphaned_sdk_writer_is_reconciled_before_any_absent_row_retry() {
     tauri::async_runtime::block_on(async {
         let context = context(root);
         let (_lifetime, live) = watch::channel(());
-        let mut peer = Peer::start(
+        let peer = Peer::start(
             Arc::clone(&context),
             SID,
             "replacement".into(),
