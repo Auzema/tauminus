@@ -482,13 +482,23 @@ export class HostsStore {
           ...(done.ignoredFields.length
             ? [`Ignored fields: ${done.ignoredFields.join(", ")}`]
             : []),
+          ...done.folderChanges,
+          ...(done.folderChangeCount > done.folderChanges.length
+            ? [
+                `${done.folderChangeCount - done.folderChanges.length} more hosts saved in a different folder`,
+              ]
+            : []),
           ...(done.omittedColumns ? [`${done.omittedColumns} further columns omitted`] : []),
           ...(done.omittedRows ? [`${done.omittedRows} further rows omitted`] : []),
         ];
         return {
           result: done.result,
           notice: details.join(". "),
-          partial: done.ignoredFields.length > 0 || done.omittedColumns > 0 || done.omittedRows > 0,
+          partial:
+            done.folderChangeCount > 0 ||
+            done.ignoredFields.length > 0 ||
+            done.omittedColumns > 0 ||
+            done.omittedRows > 0,
         };
       },
       true,

@@ -953,6 +953,23 @@ impl Inventory {
         })
     }
 
+    /// The nearest user and port that apply to this host, including its group's
+    /// settings. An absent user takes the local account when connecting.
+    pub fn login_for(&self, host: &Host) -> (Option<UserName>, u16) {
+        let mut user = host.settings.user.clone();
+        let mut port = host.settings.port;
+        for group in self.ancestry(host.group.as_ref()) {
+            if user.is_some() && port.is_some() {
+                break;
+            }
+            if user.is_none() {
+                user.clone_from(&group.settings.user);
+            }
+            port = port.or(group.settings.port);
+        }
+        (user, port.unwrap_or(22))
+    }
+
     pub fn resolve(&self, id: &HostId, local_user: &UserName) -> Result<SshTarget, HostsError> {
         let mut target = self.resolve_route(id, local_user)?;
         target.session = self.session(id)?;
@@ -988,8 +1005,8 @@ impl Inventory {
             };
         }
         let invalid = |e: &dyn fmt::Display| HostsError::Target(e.to_string());
-        let user = nearest!(user).unwrap_or(local_user).clone();
-        let port = nearest!(port).copied().unwrap_or(22);
+        let (user, port) = self.login_for(host);
+        let user = user.unwrap_or_else(|| local_user.clone());
         let destination =
             Endpoint::new(user, host.address.clone(), port).map_err(|e| invalid(&e))?;
         let path = chain

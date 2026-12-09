@@ -816,7 +816,11 @@ describe("File or cloud", () => {
     await expect.element(apply).toHaveAttribute("aria-disabled", "true");
     await expect.element(page.getByRole("combobox", { name: "Column 6: Password" })).toBeDisabled();
     await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
-    await expect.element(page.getByText(/duplicate of item 1/)).toBeVisible();
+    const alternate = "Item 2: web, dev@second.example:2200, folder lab (duplicate of item 1)";
+    await expect.element(page.getByText(alternate, { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("checkbox", { name: alternate, exact: true }))
+      .not.toBeChecked();
     await page.getByRole("checkbox", { name: /Item 2/ }).click();
     await page.getByRole("checkbox", { name: /Item 3/ }).click();
     const folder = page.getByRole("combobox", { name: "Column 5: Folder" });
@@ -829,7 +833,7 @@ describe("File or cloud", () => {
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent(
-        "Imported 1 host from a CSV file; skipped 2: web (not selected), db (not selected). Ignored fields: Password",
+        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password",
       );
     expect(writes).toEqual([[1]]);
     const [host] = savedHosts(made);
@@ -843,6 +847,79 @@ describe("File or cloud", () => {
     ).toBe("lab");
     expect(made.tried).toEqual([]);
     expect(made.opened).toEqual([]);
+  });
+
+  it("requires a new choice when remapping a folder changes the inherited SSH port", async () => {
+    const writes: number[][] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const green = fields.indexOf("group") === 2;
+          const [first] = next.rows;
+          if (!first) throw new Error("the CSV fixture must contain a host");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                user: "operator",
+                group: [green ? "Green" : "Blue"],
+                port: green ? 2202 : 2201,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(page.getByRole("checkbox", { name: /first.example:2201.*Blue/ }))
+      .toBeChecked();
+    await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
+    const changed = page.getByRole("checkbox", { name: /first.example:2202.*Green/ });
+    await expect.element(changed).not.toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([]);
+    await changed.click();
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => writes).toEqual([[0]]);
+  });
+
+  it("reports a mapped folder omitted from an otherwise successful save", async () => {
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvImport(token, chosen) {
+          const saved = await client.csvImport(token, chosen);
+          return {
+            ...saved,
+            result: { ...saved.result, skipped: [], skippedCount: 0 },
+            ignoredFields: [],
+            folderChangeCount: 1,
+            folderChanges: ["item 1 (web): requested CSV import/Blue, saved in CSV import"],
+          };
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Imported 2 hosts from a CSV file. item 1 (web): requested CSV import/Blue, saved in CSV import",
+      );
   });
 
   it("requires a new choice after clearing and restoring the address mapping", async () => {

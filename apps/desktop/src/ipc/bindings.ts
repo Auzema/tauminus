@@ -1640,10 +1640,12 @@ export type CsvColumn = {
 	locked: boolean,
 };
 
-/**  The host property read from a source column. */
+/**  CSV field names exposed by desktop IPC. */
 export type CsvField = "name" | "host" | "port" | "user" | "group" | "protocol" | "id" | "parent" | "nodeType";
 
 export type CsvImported = {
+	folderChangeCount: number,
+	folderChanges: string[],
 	result: ImportResult,
 	ignoredFields: string[],
 	omittedColumns: number,
@@ -1665,6 +1667,7 @@ export type CsvRow = {
 	user: string | null,
 	port: number,
 	group: string[],
+	folderAvailable: boolean,
 	problem: string | null,
 };
 

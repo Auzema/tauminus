@@ -178,6 +178,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         user: get("user") || null,
         port: Number(get("port")) || 22,
         group: get("group").split("/").filter(Boolean),
+        folderAvailable: true,
         problem: !address
           ? "no host name is set"
           : hosts.some((h) => h.label === name)
@@ -577,17 +578,21 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     csvImport: async (token, chosen) => {
       if (!csvList || csvList.token !== token) throw new Error("this CSV preview has changed");
       const skipped: { alias: string; reason: string }[] = [];
+      const wanted = new Set(chosen);
+      const names = new Set(csvList.rows.filter((_, i) => wanted.has(i)).map((r) => r.name));
       let added = 0;
       for (const [i, row] of csvList.rows.entries()) {
         const reason =
           row.problem ??
-          (!chosen.includes(i)
-            ? "not selected"
+          (!wanted.has(i)
+            ? names.has(row.name)
+              ? "duplicate name"
+              : "not selected"
             : hosts.some((h) => h.label === row.name)
               ? "already saved"
               : null);
         if (reason) {
-          skipped.push({ alias: row.name, reason });
+          skipped.push({ alias: row.name, reason: `item ${row.sourceItem}: ${reason}` });
           continue;
         }
         let parent: string | null = null;
@@ -619,12 +624,14 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       return {
         result: {
           added,
-          skipped,
+          skipped: skipped.slice(0, 50),
           skippedCount: skipped.length,
           view: view(),
           durabilityWarning: null,
         },
         ignoredFields,
+        folderChanges: [],
+        folderChangeCount: 0,
         omittedColumns: 0,
         omittedRows: 0,
       };

@@ -302,18 +302,19 @@ pub enum ConfigState {
     Problem(String),
 }
 
+/// Host settings and import outcome for one mapped file record.
+#[derive(Clone, Debug)]
+pub struct FileImportRow {
+    pub state: ConfigState,
+    pub user: Option<UserName>,
+    pub port: u16,
+    pub folder_available: bool,
+}
+
 /// What importing each of `entries` would do to `inventory`, in their order
 /// (spec 4.4-R2): the checks [`HostBook::import_entries`] makes. O(H + n).
 pub fn config_states_in(inventory: &Inventory, entries: &[ConfigHost]) -> Vec<ConfigState> {
-    import_states(inventory, entries, Repeats::NameOrAddress)
-}
-
-fn import_states(
-    inventory: &Inventory,
-    entries: &[ConfigHost],
-    repeats: Repeats,
-) -> Vec<ConfigState> {
-    let saved = (repeats == Repeats::NameOrAddress).then(|| Saved::of(inventory));
+    let saved = Saved::of(inventory);
     let labels: std::collections::HashSet<&str> =
         inventory.hosts().map(|h| h.label.as_str()).collect();
     // An entry is only read here; the id it would get is made on import.
@@ -332,12 +333,9 @@ fn import_states(
                 Ok(host) if labels.contains(host.label.as_str()) => {
                     ConfigState::Added(host.label.as_str().to_owned())
                 }
-                Ok(host) => saved
-                    .as_ref()
-                    .and_then(|saved| saved.find(&host))
-                    .map_or(ConfigState::New, |label| {
-                        ConfigState::Added(label.to_owned())
-                    }),
+                Ok(host) => saved.find(&host).map_or(ConfigState::New, |label| {
+                    ConfigState::Added(label.to_owned())
+                }),
             }
         })
         .collect()
@@ -1422,16 +1420,76 @@ impl HostBook {
         Ok(config_states_in(&self.saved_now().await?, entries))
     }
 
-    /// File imports allow different profiles at the same address.
-    pub async fn file_import_states(
+    /// Each file row as it would be saved. Groups that would be created have
+    /// default settings and inherit from the deepest existing ancestor.
+    pub async fn file_import_rows(
         &self,
+        root: &str,
         entries: &[ConfigHost],
-    ) -> Result<Vec<ConfigState>, HostBookError> {
-        Ok(import_states(
-            &self.saved_now().await?,
-            entries,
-            Repeats::Name,
-        ))
+    ) -> Result<Vec<FileImportRow>, HostBookError> {
+        let inventory = self.saved_now().await?;
+        let groups: HashMap<_, _> = inventory
+            .groups()
+            .map(|g| ((g.parent.as_ref(), g.name.as_str()), g))
+            .collect();
+        let labels: std::collections::HashSet<_> =
+            inventory.hosts().map(|h| h.label.as_str()).collect();
+        let free = MAX_GROUPS.saturating_sub(groups.len());
+        let root = groups.get(&(None, root)).copied();
+        Ok(entries
+            .iter()
+            .map(|entry| {
+                let mut group = root;
+                let mut missing = usize::from(root.is_none());
+                let mut fits = true;
+                for part in &entry.folder {
+                    if Label::parse(part).is_err() {
+                        fits = false;
+                        break;
+                    }
+                    if missing == 0
+                        && let Some(child) = groups.get(&(group.map(|g| &g.id), part.as_str()))
+                    {
+                        group = Some(*child);
+                        continue;
+                    }
+                    missing += 1;
+                }
+                let checked = entry.problem.clone().map_or_else(
+                    || {
+                        HostId::parse("preview")
+                            .and_then(|id| host_from_config(id, entry.clone()))
+                            .map_err(|e| e.to_string())
+                    },
+                    Err,
+                );
+                match checked {
+                    Ok(mut host) => {
+                        host.group = group.map(|g| g.id.clone());
+                        let (user, port) = inventory.login_for(&host);
+                        let state = if labels.contains(host.label.as_str()) {
+                            ConfigState::Added(host.label.as_str().to_owned())
+                        } else if root.is_none() && free == 0 {
+                            ConfigState::Problem("the group list is full".to_owned())
+                        } else {
+                            ConfigState::New
+                        };
+                        FileImportRow {
+                            state,
+                            user,
+                            port,
+                            folder_available: fits && missing <= free,
+                        }
+                    }
+                    Err(reason) => FileImportRow {
+                        state: ConfigState::Problem(reason),
+                        user: None,
+                        port: entry.port.unwrap_or(22),
+                        folder_available: fits && missing <= free,
+                    },
+                }
+            })
+            .collect())
     }
 
     /// The list as the store holds it now, for a preview: the file is

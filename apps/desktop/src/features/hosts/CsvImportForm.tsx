@@ -169,13 +169,14 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
                     }}
                   />
                   <span>
-                    Item {row.sourceItem} · {row.name} · {row.user && `${row.user}@`}
+                    Item {row.sourceItem}: {row.name}, {row.user && `${row.user}@`}
                     {row.address}:{row.port}
-                    {row.group.length > 0 && ` · ${row.group.join("/")}`}
-                    {row.problem && ` · ${row.problem}`}
+                    {row.group.length > 0 && `, folder ${row.group.join("/")}`}
+                    {!row.folderAvailable && " (requested folder cannot be created)"}
+                    {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&
                       selected !== i &&
-                      ` · duplicate of item ${preview.rows[selected]?.sourceItem}`}
+                      ` (duplicate of item ${preview.rows[selected]?.sourceItem})`}
                   </span>
                 </label>
               );

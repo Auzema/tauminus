@@ -28,10 +28,7 @@ const MAX_ROWS: usize = 20_000;
 const MAX_FIELDS: usize = 256;
 
 /// The host property read from a source column.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize, specta::Type,
-)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CsvField {
     Name,
     Host,
@@ -105,6 +102,8 @@ pub fn sensitive(header: &str) -> bool {
         "password",
         "passwd",
         "passphrase",
+        "passcode",
+        "onetimecode",
         "secret",
         "token",
         "privatekey",
@@ -114,7 +113,13 @@ pub fn sensitive(header: &str) -> bool {
     .iter()
     .any(|word| key.contains(word))
         && key != "credentialusername"
-        || matches!(key.as_str(), "pwd" | "pin")
+        || matches!(
+            key.as_str(),
+            "pwd" | "pin" | "otp" | "totp" | "hotp" | "2facode" | "mfacode"
+        )
+        || key.starts_with("otp")
+        || key.starts_with("totp")
+        || key.starts_with("hotp")
 }
 
 /// The first source column matching each conventional name.

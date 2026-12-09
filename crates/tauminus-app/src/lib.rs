@@ -77,7 +77,7 @@ pub use host_access::{
     BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshBroker, SshHosts,
 };
 pub use hosts::{
-    ConfigState, Duplicated, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP, ImportReport,
+    ConfigState, Duplicated, FileImportRow, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP, ImportReport,
     PolicyMarks, Reading, config_states_in,
 };
 pub use local::{LocalShells, UnknownShell};
