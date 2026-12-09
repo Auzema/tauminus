@@ -212,7 +212,13 @@ impl Machines {
                 "A Google Cloud launch is pending. Refresh its inventory before retrying.",
             ));
         }
-        let machine = match request.create(&self.clis).await {
+        let result = request
+            .create(&self.clis, |id| {
+                book.record_gce_insert(&request.client_token, id)
+                    .map_err(|e| e.message)
+            })
+            .await;
+        let machine = match result {
             Ok(machine) => machine,
             Err(CreateError::Rejected(reason)) => {
                 // A rejection on a retry says nothing about the first dispatch.

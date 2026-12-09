@@ -945,3 +945,88 @@ esac
         "create\n"
     );
 }
+
+#[tokio::test]
+async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipts() {
+    let dir = Scratch::new();
+    let folder = Path::new("/work/google");
+    let request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":"us-central1-a"},
+        "worktree":"example","machineType":"e2-micro","subnet":"default","ttlHours":1
+    }))
+    .unwrap();
+    let mut book = Book::open(&dir.0).unwrap();
+    let (launch, _) = book.reserve(&request, folder, &[], 100).unwrap();
+    let (ec2, _) = book
+        .reserve(&ask("legacy-ec2"), Path::new("/work/ec2"), &[], 100)
+        .unwrap();
+    let ledger = dir.0.join("reservations.json");
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let replacement = Receipt {
+        scope: request.scope.clone(),
+        worktree: launch.worktree.clone(),
+        client_token: launch.client_token.clone(),
+        expires_at: launch.expires_at,
+        instance_id: "904282".into(),
+        address: None,
+        gce_settings: Some(tauminus_cloud::gce::GceSettings {
+            machine_type: "e2-micro".into(),
+            subnet: "default".into(),
+        }),
+    };
+    book.record_gce_insert(&launch.client_token, "904281")
+        .unwrap();
+    drop(book);
+    let mut book = Book::open(&dir.0).unwrap();
+    let listed = book.view(&replacement).unwrap();
+    assert_eq!(listed.original_instance_id.as_deref(), Some("904281"));
+    assert_eq!(listed.instance_id, "904282");
+    assert!(listed.project_id.is_none() && listed.cleanup_reason.is_some());
+    assert!(
+        book.observed(&replacement, 101, ReceiptSource::Inventory)
+            .is_err()
+    );
+    assert!(
+        book.reserve(&request, folder, std::slice::from_ref(&replacement), 101)
+            .is_err()
+    );
+    drop(book);
+    let service = Machines::new(
+        dir.0.clone(),
+        Clis::in_dirs(vec![], std::time::Duration::from_secs(1)),
+    );
+    let cleanup = approved_termination(&service, &listed, async |_| panic!("no GCE delete"))
+        .await
+        .unwrap_err();
+    assert!(
+        cleanup.message.contains("inventory ID 904282")
+            && cleanup.message.contains("original instance ID 904281")
+    );
+
+    for (r, id) in legacy["reservations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(["904282", "i-01234567"])
+    {
+        r.as_object_mut().unwrap().remove("gce_insert_confirmed");
+        r["instance_id"] = serde_json::json!(id);
+        r["create_confirmed"] = serde_json::json!(true);
+    }
+    std::fs::write(&ledger, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut book = Book::open(&dir.0).unwrap();
+    assert_eq!(
+        book.original_id(&ec2.scope, &ec2.client_token),
+        Some("i-01234567")
+    );
+    book.observed(&replacement, 102, ReceiptSource::Inventory)
+        .unwrap();
+    let listed = book.view(&replacement).unwrap();
+    assert_eq!(listed.original_instance_id, None);
+    drop(book);
+    let cleanup = approved_termination(&service, &listed, async |_| panic!("no GCE delete"))
+        .await
+        .unwrap_err();
+    assert!(cleanup.message.contains("no recorded original instance ID"));
+}

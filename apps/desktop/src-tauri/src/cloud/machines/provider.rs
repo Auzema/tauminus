@@ -221,14 +221,18 @@ impl Launch {
         self.request().map(|_| ())
     }
 
-    pub(super) async fn create(&self, clis: &Clis) -> Result<Receipt, CreateError> {
+    pub(super) async fn create(
+        &self,
+        clis: &Clis,
+        record_gce_target: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Receipt, CreateError> {
         match self.request().map_err(CreateError::Rejected)? {
             Request::Ec2(r) => clis
                 .ec2_create(&r)
                 .await
                 .map(|m| m.map_scope(CloudMachineScope::from)),
             Request::Google(r) => clis
-                .gce_create(&r)
+                .gce_create_recording_target(&r, record_gce_target)
                 .await
                 .map(|m| m.map_scope(CloudMachineScope::from)),
         }

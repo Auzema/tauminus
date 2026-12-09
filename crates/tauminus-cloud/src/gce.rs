@@ -39,6 +39,7 @@ pub struct GceSettings {
 }
 
 const FIELDS: &str = "--format=json(id,name,selfLink,zone,labels,networkInterfaces,machineType,scheduling,serviceAccounts,disks,metadata)";
+const INSERT_FIELDS: &str = "--format=json(id,name,selfLink,zone,operationType,targetLink,targetId,status,error,httpErrorStatusCode)";
 pub const UNVERIFIED: &str = "The effective Google Cloud launch settings could not be verified. Review this VM in Compute Engine for manual cleanup.";
 const IMAGE_PROJECT: &str = "debian-cloud";
 const IMAGE_FAMILY: &str = "debian-12";
@@ -114,6 +115,13 @@ fn scoped_resource<'a>(url: &'a Value, project: &str, number: Option<&str>) -> O
     (owner == project || Some(owner) == number).then_some(path)
 }
 
+fn immutable_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| {
+        id.parse::<u64>()
+            .is_ok_and(|v| v != 0 && v.to_string() == *id)
+    })
+}
+
 fn identity<'a>(
     project: &str,
     number: Option<&str>,
@@ -133,13 +141,7 @@ fn identity<'a>(
     if scoped_resource(&row["selfLink"], project, number) != Some(path.as_str()) {
         return Err("Google Cloud instance and zone links disagree".into());
     }
-    let id = row["id"]
-        .as_str()
-        .filter(|id| {
-            id.parse::<u64>()
-                .is_ok_and(|v| v != 0 && v.to_string() == *id)
-        })
-        .ok_or("Missing immutable Google Cloud instance ID")?;
+    let id = immutable_id(&row["id"]).ok_or("Missing immutable Google Cloud instance ID")?;
     Ok((
         GceScope {
             project: project.into(),
@@ -491,6 +493,7 @@ impl Clis {
             [
                 &row["zone"],
                 &row["selfLink"],
+                &row["targetLink"],
                 &row["machineType"],
                 &row["disks"][0]["source"],
                 &row["networkInterfaces"][0]["subnetwork"],
@@ -548,7 +551,114 @@ impl Clis {
         Ok((json, incomplete, number.unwrap_or_default()))
     }
 
+    // The synchronous create command returns an instance fetched by reusable name.
+    // Only the insert operation binds this launch to an immutable instance ID.
+    async fn gce_insert_target(
+        &self,
+        scope: &GceScope,
+        instance: &str,
+        insert: &Value,
+        mut number: Option<String>,
+        record: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<String, CreateError> {
+        use CreateError::{Rejected, Uncertain};
+        let unknown = || {
+            Uncertain(
+                "Cannot verify the Google Cloud insert operation. Check the project inventory."
+                    .into(),
+            )
+        };
+        let op_name = insert["name"]
+            .as_str()
+            .filter(|s| name(s))
+            .ok_or_else(unknown)?;
+        let op_id = immutable_id(&insert["id"]).ok_or_else(unknown)?;
+        let zone = format!("zones/{}", scope.zone);
+        let op_path = format!("{zone}/operations/{op_name}");
+        let target_path = format!("{zone}/instances/{instance}");
+        let mut target = None;
+        let mut record = Some(record);
+        let wait = async {
+            let mut op = insert.clone();
+            loop {
+                let path =
+                    |field: &str| scoped_resource(&op[field], &scope.project, number.as_deref());
+                if op["name"] != op_name
+                    || immutable_id(&op["id"]) != Some(op_id)
+                    || op["operationType"] != "insert"
+                    || path("selfLink") != Some(&op_path)
+                    || path("zone") != Some(&zone)
+                    || path("targetLink") != Some(&target_path)
+                    || !matches!(op["status"].as_str(), Some("PENDING" | "RUNNING" | "DONE"))
+                {
+                    return Err(unknown());
+                }
+                if !op["error"].is_null() || !op["httpErrorStatusCode"].is_null() {
+                    if op["status"] == "DONE"
+                        && op["error"]["errors"].as_array().is_some_and(|errors| {
+                            !errors.is_empty()
+                                && errors.iter().all(|e| e["code"] == "QUOTA_EXCEEDED")
+                        })
+                    {
+                        return Err(Rejected("Google Cloud rejected the insert because its allocation quota was exceeded.".into()));
+                    }
+                    return Err(unknown());
+                }
+                if !op["targetId"].is_null() {
+                    let id = immutable_id(&op["targetId"]).ok_or_else(unknown)?;
+                    if target.as_deref().is_some_and(|previous| previous != id) {
+                        return Err(unknown());
+                    }
+                    if let Some(record) = record.take() {
+                        record(id).map_err(Uncertain)?;
+                        target = Some(id.to_owned());
+                    }
+                }
+                if op["status"] == "DONE" {
+                    return target.ok_or_else(unknown);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                op = self
+                    .run(
+                        &GCLOUD,
+                        &[
+                            "compute",
+                            "operations",
+                            "describe",
+                            op_name,
+                            "--zone",
+                            &scope.zone,
+                            "--project",
+                            &scope.project,
+                            INSERT_FIELDS,
+                            "--quiet",
+                        ],
+                    )
+                    .await
+                    .map_err(|_| unknown())?;
+                if number.is_none() {
+                    number = self
+                        .gce_project_number(&scope.project, &op)
+                        .await
+                        .map_err(Uncertain)?;
+                }
+            }
+        };
+        tokio::time::timeout(self.deadline, wait)
+            .await
+            .map_err(|_| unknown())?
+    }
+
     pub async fn gce_create(&self, launch: &GceLaunch) -> Result<GceMachine, CreateError> {
+        self.gce_create_recording_target(launch, |_| Ok(())).await
+    }
+
+    /// Records the insert target before an instance lookup or another operation read can fail.
+    pub async fn gce_create_recording_target(
+        &self,
+        launch: &GceLaunch,
+        record_target: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<GceMachine, CreateError> {
         use CreateError::{Rejected, Uncertain};
         launch.validate().map_err(Rejected)?;
         let timestamp = i64::try_from(launch.expires_at)
@@ -614,37 +724,33 @@ impl Clis {
                     "enable-oslogin=TRUE",
                     "--metadata-from-file",
                     &metadata,
-                    FIELDS,
+                    "--async",
+                    INSERT_FIELDS,
                 ],
             )
             .await?;
-        let Some([row]) = reply.as_array().map(Vec::as_slice) else {
+        let Some([insert]) = reply.as_array().map(Vec::as_slice) else {
             return Err(Uncertain(
-                "gcloud did not acknowledge exactly one instance".into(),
+                "gcloud did not acknowledge exactly one insert operation".into(),
             ));
         };
-        let found = machine(&launch.scope.project, number.as_deref(), row).map_err(Uncertain)?;
-        if found.scope != launch.scope
-            || found.worktree != launch.worktree
-            || found.client_token != launch.client_token
-            || found.expires_at != launch.expires_at
-        {
-            return Err(Uncertain(
-                "Google Cloud acknowledged a different reservation".into(),
-            ));
-        }
-        if !found.gce_settings.as_ref().is_some_and(|settings| {
-            settings.machine_type == launch.machine_type && settings.subnet == launch.subnet
-        }) {
-            return Err(Uncertain(UNVERIFIED.into()));
-        }
-        if !self
-            .approved_boot_disk(&launch.scope, number.as_deref(), row)
-            .await
-        {
-            return Err(Uncertain(UNVERIFIED.into()));
-        }
-        Ok(found)
+        let instance_id = self
+            .gce_insert_target(&launch.scope, &instance, insert, number, record_target)
+            .await?;
+        self.gce_machine(&Machine {
+            scope: launch.scope.clone(),
+            instance_id,
+            worktree: launch.worktree.clone(),
+            client_token: launch.client_token.clone(),
+            expires_at: launch.expires_at,
+            address: None,
+            gce_settings: Some(GceSettings {
+                machine_type: launch.machine_type.clone(),
+                subnet: launch.subnet.clone(),
+            }),
+        })
+        .await
+        .map_err(Uncertain)
     }
 
     pub async fn gce_machines(&self, scope: &GceScope) -> Result<Inventory<GceScope>, String> {

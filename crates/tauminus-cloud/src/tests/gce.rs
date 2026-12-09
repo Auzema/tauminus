@@ -53,6 +53,14 @@ fn put(dir: &Dir, filename: &str, value: &Value) {
     std::fs::write(dir.0.join(filename), serde_json::to_vec(value).unwrap()).unwrap();
 }
 
+fn insert(request: &GceLaunch) -> Value {
+    let instance = row(request);
+    let zone = instance["zone"].as_str().unwrap();
+    json!({"id":"517", "name":"operation-fixture", "zone":zone,
+        "selfLink":format!("{zone}/operations/operation-fixture"), "operationType":"insert",
+        "targetLink":instance["selfLink"], "targetId":instance["id"], "status":"DONE"})
+}
+
 fn fixture(dir: &Dir, r: &GceLaunch) {
     let instance = row(r);
     let source = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture";
@@ -68,7 +76,8 @@ fn fixture(dir: &Dir, r: &GceLaunch) {
     );
     put(dir, "instance", &instance);
     put(dir, "listed", &json!([instance]));
-    put(dir, "created", &json!([instance]));
+    put(dir, "created", &json!([insert(r)]));
+    put(dir, "operation", &insert(r));
     std::fs::write(
         dir.0.join("serial"),
         format!("boot\r\nTAUMINUS_GCE_HOST_KEY_V1 904281 {TOKEN} {KEY}\r\n"),
@@ -88,6 +97,10 @@ fi
 case "$2:$3" in
   disks:list) cat disks; exit 0 ;;
   images:list) cat images; exit 0 ;;
+  operations:describe)
+    [ "$4" = operation-fixture ] || exit 3
+    if [ -f refuse-operation ]; then cat refuse-operation >&2; exit 1; fi
+    cat operation; exit 0 ;;
 esac
 [ "$2" = instances ] || exit 3
 action=$3
@@ -114,7 +127,7 @@ async fn google_launch_inventory_and_serial_pin_use_the_approved_terms_and_final
     let clis = dir.clis();
     let mut ack = row(&request);
     ack.as_object_mut().unwrap().remove("serviceAccounts");
-    put(&dir, "created", &json!([ack]));
+    put(&dir, "instance", &ack);
     let found = clis.gce_create(&request).await.unwrap();
     assert_eq!(found.address.as_deref(), Some("192.0.2.5"));
     let listed = clis.gce_machines(&request.scope).await.unwrap();
@@ -151,7 +164,7 @@ async fn google_launch_inventory_and_serial_pin_use_the_approved_terms_and_final
     assert!(!log.contains("instances|delete|"));
     for arg in [
         "--image-project|debian-cloud|--image-family|debian-12|",
-        "machineType,scheduling,serviceAccounts,disks,metadata)",
+        "--async|--format=json(id,name,selfLink,zone,operationType,targetLink,targetId,status,error,httpErrorStatusCode)",
         "--no-service-account|--no-scopes|",
         "--boot-disk-auto-delete|",
         "--termination-time|2036-07-18T13:20:00Z|",
@@ -190,7 +203,7 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     let expected = clis.gce_create(&request).await.unwrap();
     let mut unscheduled = row(&request);
     unscheduled["scheduling"]["terminationTime"] = Value::Null;
-    put(&dir, "created", &json!([unscheduled]));
+    put(&dir, "instance", &unscheduled);
     assert!(matches!(
         clis.gce_create(&request).await,
         Err(CreateError::Uncertain(_))
@@ -225,11 +238,123 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     }
     replacement["selfLink"] =
         json!("https://www.googleapis.com/compute/v1/projects/other/zones/other/instances/other");
-    put(&dir, "created", &json!([replacement]));
+    put(&dir, "instance", &replacement);
     assert!(matches!(
         clis.gce_create(&request).await,
         Err(CreateError::Uncertain(_))
     ));
+}
+
+#[tokio::test]
+async fn google_create_keeps_the_insert_target_when_the_instance_name_is_reused() {
+    let dir = Dir::new("google-insert-target");
+    let request = launch();
+    fixture(&dir, &request);
+    let mut pending = insert(&request);
+    pending["status"] = json!("RUNNING");
+    pending.as_object_mut().unwrap().remove("targetId");
+    put(&dir, "created", &json!([pending]));
+    let mut replacement = row(&request);
+    replacement["id"] = json!("904282");
+    put(&dir, "instance", &replacement);
+    put(&dir, "listed", &json!([replacement]));
+    let mut original = None;
+    let clis = dir.clis();
+    let result = clis
+        .gce_create_recording_target(&request, |id| {
+            original = Some(id.to_owned());
+            Ok(())
+        })
+        .await;
+    assert!(matches!(result, Err(CreateError::Uncertain(_))));
+    assert_eq!(original.as_deref(), Some("904281"));
+    assert_eq!(
+        clis.gce_machines(&request.scope).await.unwrap().machines[0].instance_id,
+        "904282"
+    );
+    let log = dir.log("gcloud");
+    assert!(log.contains(
+        "operations|describe|operation-fixture|--zone|us-central1-a|--project|example-project|"
+    ));
+    assert!(log.contains("instances|describe|") && !log.contains("instances|delete|"));
+    assert_eq!(log.matches("instances|create|").count(), 1);
+}
+
+#[tokio::test]
+async fn google_create_requires_a_scoped_insert_to_record_an_original_id() {
+    let dir = Dir::new("google-insert-proof");
+    let request = launch();
+    fixture(&dir, &request);
+    let op = insert(&request);
+    for (field, value) in [
+        ("targetId", Value::Null),
+        ("targetId", json!("0")),
+        ("operationType", json!("delete")),
+        ("id", json!("not-an-id")),
+        (
+            "targetLink",
+            json!(
+                op["targetLink"]
+                    .as_str()
+                    .unwrap()
+                    .replace("example-project", "another-project")
+            ),
+        ),
+        (
+            "selfLink",
+            json!(
+                op["selfLink"]
+                    .as_str()
+                    .unwrap()
+                    .replace("us-central1-a", "us-central1-b")
+            ),
+        ),
+    ] {
+        let mut invalid = op.clone();
+        invalid[field] = value;
+        put(&dir, "created", &json!([invalid]));
+        let result = dir
+            .clis()
+            .gce_create_recording_target(&request, |_| panic!("unproven {field}"))
+            .await;
+        assert!(matches!(result, Err(CreateError::Uncertain(_))), "{field}");
+    }
+    assert!(!dir.log("gcloud").contains("instances|describe|"));
+}
+
+#[tokio::test]
+async fn google_insert_quota_refusal_and_failed_operation_read_have_distinct_outcomes() {
+    let dir = Dir::new("google-operation-errors");
+    let request = launch();
+    fixture(&dir, &request);
+    let mut op = insert(&request);
+    op["status"] = json!("PENDING");
+    op.as_object_mut().unwrap().remove("targetId");
+    put(&dir, "created", &json!([op]));
+    let mut refused = op.clone();
+    refused["status"] = json!("DONE");
+    refused["error"] =
+        json!({"errors":[{"code":"QUOTA_EXCEEDED","message":"Quota 'N2_CPUS' exceeded."}]});
+    put(&dir, "operation", &refused);
+    let clis = dir.clis();
+    assert!(matches!(
+        clis.gce_create_recording_target(&request, |_| panic!("failed insert"))
+            .await,
+        Err(CreateError::Rejected(_))
+    ));
+    std::fs::write(dir.0.join("refuse-operation"), "Quota 'N2_CPUS' exceeded.").unwrap();
+    op["targetId"] = json!("904281");
+    put(&dir, "created", &json!([op]));
+    let mut original = None;
+    let result = clis
+        .gce_create_recording_target(&request, |id| {
+            original = Some(id.to_owned());
+            Ok(())
+        })
+        .await;
+    assert!(matches!(result, Err(CreateError::Uncertain(_))));
+    assert_eq!(original.as_deref(), Some("904281"));
+    assert!(!dir.log("gcloud").contains("instances|describe|"));
 }
 
 #[tokio::test]

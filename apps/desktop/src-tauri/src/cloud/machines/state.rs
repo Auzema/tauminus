@@ -33,9 +33,11 @@ pub(super) struct Reservation {
     expiry: u32,
     #[serde(default)]
     instance_id: Option<String>,
-    // Older ledgers recorded inventory observations and create receipts in the same field.
     #[serde(default)]
     create_confirmed: bool,
+    // A legacy GCE create_confirmed receipt came from a lookup by reusable name.
+    #[serde(default)]
+    gce_insert_confirmed: bool,
     #[serde(default)]
     observed_at: u32,
 }
@@ -157,7 +159,14 @@ impl Book {
         self.ledger
             .reservations
             .iter()
-            .find(|r| r.create_confirmed && r.token == token && r.ask.scope.same_location(scope))?
+            .find(|r| {
+                r.token == token
+                    && r.ask.scope.same_location(scope)
+                    && match scope {
+                        CloudMachineScope::Google(_) => r.gce_insert_confirmed,
+                        CloudMachineScope::Ec2(_) => r.create_confirmed,
+                    }
+            })?
             .instance_id
             .as_deref()
     }
@@ -170,7 +179,7 @@ impl Book {
             .iter()
             .find(|r| r.token == m.client_token)
         {
-            if r.create_confirmed
+            if r.gce_insert_confirmed
                 && matches!(m.scope, CloudMachineScope::Google(_))
                 && r.ask.scope.same_location(&m.scope)
             {
@@ -370,6 +379,7 @@ impl Book {
             expiry,
             instance_id: None,
             create_confirmed: false,
+            gce_insert_confirmed: false,
             observed_at: 0,
         };
         let launch = entry.launch();
@@ -385,6 +395,26 @@ impl Book {
         self.ledger.reservations.push(entry);
         self.save()?;
         Ok((launch, true))
+    }
+
+    pub(super) fn record_gce_insert(&mut self, token: &str, id: &str) -> Result<(), CommandError> {
+        let r = self
+            .ledger
+            .reservations
+            .iter_mut()
+            .find(|r| r.token == token && matches!(r.ask.scope, CloudMachineScope::Google(_)))
+            .ok_or_else(|| failed("Missing Google Cloud launch reservation."))?;
+        if r.instance_id
+            .as_deref()
+            .is_some_and(|previous| previous != id)
+        {
+            return Err(failed(
+                "The Google Cloud insert target differs from the saved instance ID.",
+            ));
+        }
+        r.instance_id = Some(id.to_owned());
+        r.gce_insert_confirmed = true;
+        self.save()
     }
 
     pub(super) fn observed(
@@ -411,7 +441,8 @@ impl Book {
             }));
         }
         r.instance_id = Some(m.instance_id.clone());
-        r.create_confirmed |= matches!(source, ReceiptSource::Create);
+        r.create_confirmed |=
+            matches!(source, ReceiptSource::Create) && matches!(m.scope, CloudMachineScope::Ec2(_));
         r.observed_at = r.observed_at.max(at);
         self.save()
     }
