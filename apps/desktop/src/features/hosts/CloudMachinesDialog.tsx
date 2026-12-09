@@ -16,6 +16,8 @@ import { type ProjectView, SessionCommandError } from "@/ipc/index.ts";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import { type CloudMachinesStore, machineKey, scopeLabel } from "./cloud-machines-store.ts";
 import { messageOf } from "./hosts-store.ts";
+import { AzureMachinesPanel } from "./AzureMachinesPanel.tsx";
+import { azureMachines } from "@/ipc/azure-machines.ts";
 
 type LaunchField = keyof Omit<CloudMachineAsk, "scope" | "worktree" | "checkout" | "ttlHours">;
 const launchFields: [LaunchField, string, string][] = [
@@ -78,6 +80,8 @@ export function CloudMachinesDialog({
 }) {
   const inventory = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [creating, setCreating] = useState(false);
+  const [azure, setAzure] = useState(false);
+  const [azureBusy, setAzureBusy] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ProjectView>();
   const [checkout, setCheckout] = useState<string>();
   const [checkouts, setCheckouts] = useState<readonly TaskWorktreeView[]>();
@@ -121,7 +125,7 @@ export function CloudMachinesDialog({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [pinned, setPinned] = useState<{ key: string; ssh: CloudMachineSshView }>();
-  const locked = busy || inventory.loading;
+  const locked = azureBusy || busy || inventory.loading;
 
   function switchForm(show: boolean) {
     setCreating(show);
@@ -186,11 +190,23 @@ export function CloudMachinesDialog({
       size="md"
       onClose={onClose}
       dismissBlocked={
-        busy && !inventory.loading ? "Wait for the current request to finish" : undefined
+        (azureBusy || busy) && !inventory.loading
+          ? "Wait for the current request to finish"
+          : undefined
       }
     >
       <div className="flex flex-col gap-3">
-        {creating ? (
+        <Button disabled={locked} onClick={() => setAzure(!azure)}>
+          {azure ? "Back to EC2" : "Azure DevTest Labs"}
+        </Button>
+        {azure ? (
+          <AzureMachinesPanel
+            client={azureMachines}
+            onBusy={setAzureBusy}
+            projects={projects}
+            listCheckouts={listCheckouts}
+          />
+        ) : creating ? (
           <form onSubmit={create} className="flex flex-col gap-3">
             <p>
               Launch one billable EC2 instance in your AWS account. The expiry timer runs inside the

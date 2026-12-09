@@ -229,4 +229,5 @@ esac"#,
     );
 }
 
+mod azure;
 mod machines;

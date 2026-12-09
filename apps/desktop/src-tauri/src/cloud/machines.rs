@@ -6,7 +6,7 @@
 mod state;
 #[cfg(test)]
 mod tests;
-mod trust;
+pub(super) mod trust;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -303,7 +303,7 @@ impl CloudMachineAsk {
     }
 }
 
-async fn approve<R: tauri::Runtime>(
+pub(super) async fn approve<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     question: String,
     action: &'static str,

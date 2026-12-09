@@ -246,6 +246,11 @@ macro_rules! registered_commands {
             cloud::machines::cloud_machine_create::<tauri::Wry>,
             cloud::machines::cloud_machine_terminate::<tauri::Wry>,
             cloud::machines::cloud_machine_ssh,
+            cloud::azure::azure_machine_scopes,
+            cloud::azure::azure_machine_list,
+            cloud::azure::azure_machine_create::<tauri::Wry>,
+            cloud::azure::azure_machine_ssh,
+            cloud::azure::azure_machine_cleanup_page,
             update::update_version::<tauri::Wry>,
             update::update_check::<tauri::Wry>,
             update::update_install,
@@ -1215,6 +1220,10 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
     app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
+    app.manage(cloud::azure::Azure::new(
+        config_dir.join("azure-worktree-machines"),
+        tauminus_cloud::Clis::new(),
+    ));
     app.manage(cloud::machines::Machines::new(
         config_dir.join("worktree-machines"),
         tauminus_cloud::Clis::new(),

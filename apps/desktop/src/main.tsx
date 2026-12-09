@@ -164,6 +164,11 @@ await shell.savedWorkspaces.restoreWorkspace(workspaces, shell.settings.launchMo
 await Promise.all([shell.projects.load(), shell.windowLayout.loadDeviceTree()]);
 void shell.snippets?.load();
 void shell.cloudMachines?.startup((message) => shell.hosts.notify(message));
+if (import.meta.env.MODE !== "e2e") {
+  void import("@/ipc/azure-machines.ts").then(({ azureMachines, scanAzureLabs }) =>
+    scanAzureLabs(azureMachines, (message) => shell.hosts.notify(message)),
+  );
+}
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));
 void shell.triggers?.load();
 void shell.updates?.startup();

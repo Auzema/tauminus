@@ -692,6 +692,11 @@ export const commands = {
 	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
 	cloudMachineTerminate: (machine: CloudMachineView) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
 	cloudMachineSsh: (machine: CloudMachineView) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	azureMachineScopes: () => typedError<AzureScope[], CommandError>(__TAURI_INVOKE("azure_machine_scopes")),
+	azureMachineList: (scope: AzureScope) => typedError<AzureInventory, CommandError>(__TAURI_INVOKE("azure_machine_list", { scope })),
+	azureMachineCreate: (ask: AzureAsk) => typedError<AzureMachine, CommandError>(__TAURI_INVOKE("azure_machine_create", { ask })),
+	azureMachineSsh: (machine: AzureMachine) => typedError<AzureSsh, CommandError>(__TAURI_INVOKE("azure_machine_ssh", { machine })),
+	azureMachineCleanupPage: (machine: AzureMachine) => typedError<string, CommandError>(__TAURI_INVOKE("azure_machine_cleanup_page", { machine })),
 	/**
 	 *  Returns the running application's version string and any staged update
 	 *  recovered on startup that can be retried offline. Only re-inspects the
@@ -1396,6 +1401,47 @@ export type ApprovalView = {
 };
 
 export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
+
+export type AzureAsk = {
+	scope: AzureScope,
+	project: string,
+	checkout: string | null,
+	image: string,
+	size: string,
+	network: string,
+	subnet: string,
+	login: string,
+	publicKey: string,
+	ttlHours: number,
+};
+
+export type AzureInventory = {
+	machines: AzureMachine[],
+	incomplete: boolean,
+};
+
+/**  A provider-verified lab VM receipt. */
+export type AzureMachine = {
+	scope: AzureScope,
+	name: string,
+	identity: string,
+	token: string,
+	checkout: string,
+	expiry: number,
+};
+
+/**  An existing DevTest Lab in a specific subscription. */
+export type AzureScope = {
+	subscription: string,
+	group: string,
+	lab: string,
+};
+
+export type AzureSsh = {
+	address: string,
+	configPath: string,
+	hostKey: string,
+};
 
 /**
  *  A file's identity as a save compares it: size, modification time (seconds
