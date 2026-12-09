@@ -1567,18 +1567,10 @@ export type CloudMachineInventory = {
 	incomplete: boolean,
 };
 
+/**  The original AWS object remains valid in saved reservations and IPC requests. */
 export type CloudMachineScope = Ec2Scope | GceScope;
 
-export type CloudMachineSettings = {
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
-} | {
-	machineType: string,
-	subnet: string,
-};
+export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { machineType?: never; subnet?: never } | ({ machineType: string; subnet: string }) & { imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; subnetId?: never };
 
 export type CloudMachineSshView = {
 	address: string,
@@ -1756,13 +1748,13 @@ export type DroppedFiles_Serialize = {
 	y: number | null,
 };
 
-/**  A character set a host's shell may speak, by its WHATWG name. */
 export type Ec2Scope = {
 	profile: string,
 	account: string,
 	region: string,
 };
 
+/**  A character set a host's shell may speak, by its WHATWG name. */
 export type EncodingSpec = "UTF-8" | "windows-1252" | "windows-1251" | "KOI8-R" | "ISO-8859-2" | "Shift_JIS" | "EUC-JP" | "gb18030" | "Big5" | "EUC-KR";
 
 export type EndView = 
