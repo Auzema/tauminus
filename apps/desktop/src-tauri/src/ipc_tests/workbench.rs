@@ -1,0 +1,276 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tauminus_app::workspaces::{CONNECTION_NOT_SAVED, CURRENT_WORKSPACE};
+use tauri::test::MockRuntime;
+use tauri::{App, Manager as _};
+
+use super::status_subscriptions::app_with_events;
+use super::{
+    SecretFlowCanaries, call, init_test_git, run_test_git, save_password_identity, setting,
+};
+use crate::{settings::StateDb, workspaces::CloseGate};
+
+const MASTER: &str = "fixture-228-workbench-master";
+const PASSWORD: &str = "fixture-228-workbench-password";
+const ORIGIN_TOKEN: &str = "fixture-228-workbench-origin";
+const OLD_PROXY: &str = "fixture-228-workbench-old-proxy";
+
+fn open_project(app: &App<MockRuntime>, dir: &Path) -> Value {
+    let root = dir.join("workbench");
+    init_test_git(&root);
+    let origin = format!("https://fixture:{ORIGIN_TOKEN}@build.invalid/workbench.git");
+    run_test_git(&root, &["remote", "add", "origin", &origin]);
+    let browse = call(app, "project_browse", json!({"path": dir})).unwrap();
+    let folder = browse["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|folder| folder["name"] == "workbench")
+        .unwrap();
+    assert!(folder["project"].is_null());
+    let path = folder["path"].as_str().unwrap();
+    let check_path = || {
+        call(
+            app,
+            "project_check_path",
+            json!({"target": {"kind": "host", "host": null}, "path": path}),
+        )
+        .unwrap()
+    };
+    assert_eq!(check_path(), json!({"kind": "ok", "path": path}));
+    let added = call(app, "project_add", json!({"input": {"path": path}})).unwrap();
+    let id = added["added"]["id"].as_str().unwrap();
+    assert_eq!(added["added"]["path"], path);
+    let renamed = call(
+        app,
+        "project_rename",
+        json!({"id": id, "name": "Workbench"}),
+    )
+    .unwrap();
+    let project = renamed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    assert_eq!(project["name"], "Workbench");
+    assert_eq!(project["path"], path);
+    assert_eq!(
+        check_path(),
+        json!({"kind": "taken", "project": {"id": id, "name": "Workbench"}})
+    );
+    let checked = call(app, "project_check", json!({"id": id})).unwrap();
+    assert!(checked["problem"].is_null());
+    assert_eq!(checked["git"]["branch"], "main");
+    let git_root = Path::new(checked["git"]["root"].as_str().unwrap());
+    assert_eq!(
+        git_root.canonicalize().unwrap(),
+        root.canonicalize().unwrap()
+    );
+    assert_eq!(checked["git"], added["git"]);
+    project.clone()
+}
+
+fn check_identity_settings(app: &App<MockRuntime>, identity: &Value) {
+    const KEY: &str = "connections.identity";
+    let saved = call(
+        app,
+        "host_save",
+        json!({"host": {"label": "Build", "address": "build.invalid",
+            "settings": {"user": "ops", "identity": identity}}}),
+    )
+    .unwrap();
+    let row = &saved["hosts"][0];
+    assert_eq!(row["settings"]["identity"], *identity);
+    let host = row["id"].as_str().unwrap();
+    let selected = json!({"text": identity});
+    let inherited = call(app, "settings_set", json!({"id": KEY, "value": selected})).unwrap();
+    assert_eq!(setting(&inherited, KEY)["value"], selected);
+    let empty = json!({"text": ""});
+    let local = call(
+        app,
+        "settings_override",
+        json!({"host": host, "id": KEY, "value": empty}),
+    )
+    .unwrap();
+    assert_eq!(setting(&local, KEY)["source"], "host");
+    assert_eq!(setting(&local, KEY)["value"], empty);
+    let overrides = call(app, "settings_overrides", json!({})).unwrap();
+    assert_eq!(
+        overrides,
+        json!([{"host": host, "values": [{"id": KEY, "value": empty}]}])
+    );
+    let cleared = call(
+        app,
+        "settings_clear_override",
+        json!({"host": host, "id": KEY}),
+    )
+    .unwrap();
+    assert_eq!(setting(&cleared, KEY)["source"], "app");
+    assert_eq!(setting(&cleared, KEY)["value"], selected);
+    let settled = call(app, "settings_settled", json!({})).unwrap();
+    assert_eq!(settled["pending"], false);
+    assert_eq!(setting(&settled["settings"], KEY)["value"], selected);
+    let reset = call(app, "settings_reset", json!({"id": KEY})).unwrap();
+    assert_eq!(setting(&reset, KEY)["source"], "default");
+    assert_eq!(setting(&reset, KEY)["value"], empty);
+}
+
+fn import_split(app: &App<MockRuntime>) -> (String, Value) {
+    let legacy = json!([{"id": "old", "name": "Imported", "tabs": [{
+        "kind": "split", "direction": "row", "sizes": [40, 60], "children": [
+            {"kind": "pane", "spec": {"kind": "local"}},
+            {"kind": "pane", "spec": {"kind": "ssh", "jumps": [], "proxyCommand": OLD_PROXY,
+                "destination": {"user": "ops", "host": "build.invalid", "port": 2222}}}
+        ]
+    }]}]);
+    let report = call(
+        app,
+        "workspace_import_legacy",
+        json!({"raw": legacy.to_string()}),
+    )
+    .unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "deleteKey": true, "imported": ["Imported"], "skipped": [], "kept": null,
+            "converted": [{"workspace": "Imported", "endpoint": "ops@build.invalid:2222"}]
+        })
+    );
+    let named = call(app, "workspace_named_list", json!({})).unwrap();
+    assert_eq!(named.as_array().unwrap().len(), 1);
+    assert_eq!(named[0]["name"], "Imported");
+    let id = named[0]["id"].as_str().unwrap();
+    let mut loaded = call(app, "workspace_named_load", json!({"id": id})).unwrap();
+    let workspace = loaded["workspace"].take();
+    assert_eq!(workspace["tabs"].as_array().unwrap().len(), 1);
+    let tab = &workspace["tabs"][0];
+    assert_eq!(tab["projectId"], "home");
+    assert_eq!(
+        tab["tree"],
+        json!({
+            "kind": "split", "direction": "row", "sizes": [40.0, 60.0], "children": [
+                {"kind": "pane", "launch": {"kind": "local", "folder": null}},
+                {"kind": "pane", "launch": {"kind": "unavailable", "reason": "connectionNotSaved",
+                    "label": CONNECTION_NOT_SAVED, "conversation": null}}
+            ]
+        })
+    );
+    (id.to_owned(), workspace)
+}
+
+fn save_desktop_ratios(app: &App<MockRuntime>, tab: &str) {
+    let ratios = json!({"root:row(p,p)": [35.0, 65.0]});
+    let save = |sizes: &Value| {
+        call(
+            app,
+            "layout_save_pane_ratios",
+            json!({"device": "desktop", "tab": tab, "ratios": sizes}),
+        )
+    };
+    assert_eq!(save(&ratios).unwrap(), Value::Null);
+    let invalid = save(&json!({"root:row(p,p)": [100]})).unwrap_err();
+    assert_eq!(invalid["code"], "invalid_argument");
+    let read = |device: &str| call(app, "layout_pane_ratios", json!({"device": device})).unwrap();
+    assert_eq!(read("desktop"), json!({(tab): ratios}));
+    assert_eq!(read("phone"), json!({}));
+}
+
+#[test]
+fn workbench_restores_only_public_project_and_workspace_state() {
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, ORIGIN_TOKEN, OLD_PROXY]);
+    if canaries.checked_child(workbench_restores_only_public_project_and_workspace_state) {
+        return;
+    }
+    let (app, dir, events) = app_with_events("workbench-secret-flow");
+    app.manage(canaries);
+    let identity = save_password_identity(&app, MASTER, PASSWORD);
+    check_identity_settings(&app, &identity);
+    let missing = call(
+        &app,
+        "project_connect",
+        json!({"host": "retired", "onPrompt": "__CHANNEL__:44"}),
+    )
+    .unwrap_err();
+    assert_eq!(missing["code"], "not_found");
+    let project = open_project(&app, &dir.0);
+    let (snapshot, mut workspace) = import_split(&app);
+    save_desktop_ratios(&app, workspace["tabs"][0]["id"].as_str().unwrap());
+
+    let shell = json!({
+        "id": "project-shell", "title": "Project shell", "hostId": null,
+        "projectId": project["id"], "kind": "terminal", "folder": project["path"],
+        "tree": {"kind": "pane", "launch": {"kind": "local", "folder": project["path"]}}
+    });
+    workspace["activeTab"] = shell["id"].clone();
+    workspace["selections"] = json!([{"projectId": project["id"], "tabId": shell["id"]}]);
+    workspace["tabs"].as_array_mut().unwrap().push(shell);
+    let saved = call(
+        &app,
+        "workspace_named_save",
+        json!({"name": "Workbench", "workspace": workspace}),
+    )
+    .unwrap();
+    assert_eq!(saved, Value::Null);
+    assert_eq!(
+        call(&app, "workspace_named_delete", json!({"id": snapshot})).unwrap(),
+        Value::Null
+    );
+    let named = call(&app, "workspace_named_list", json!({})).unwrap();
+    assert_eq!(named.as_array().unwrap().len(), 1);
+    assert_eq!(named[0]["name"], "Workbench");
+    let deleted = call(&app, "workspace_named_load", json!({"id": snapshot})).unwrap_err();
+    assert_eq!(deleted["code"], "not_found");
+
+    assert_eq!(
+        call(
+            &app,
+            "workspace_on_close",
+            json!({"onClose": "__CHANNEL__:43"})
+        )
+        .unwrap(),
+        Value::Null
+    );
+    let gate = app.state::<CloseGate>();
+    assert_eq!(gate.begin(), Some(true));
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (43, Value::Null)
+    );
+    assert_eq!(
+        call(&app, "workspace_save", json!({"workspace": workspace})).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        call(&app, "workspace_closed", json!({})).unwrap(),
+        Value::Null
+    );
+
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            gate.answered(Duration::from_secs(30)),
+        )
+        .await
+        .expect("the view acknowledged the close");
+    });
+
+    // Loading also flushes the queue. Read the store first to check the close handshake.
+    let db = app.state::<StateDb>();
+    let store = db.store.as_ref().unwrap();
+    let tabs = tauri::async_runtime::block_on(store.tabs(CURRENT_WORKSPACE.to_owned())).unwrap();
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[1].id, "project-shell");
+    assert_eq!(tabs[1].project_id.as_deref(), project["id"].as_str());
+    let restored = call(&app, "workspace_load", json!({})).unwrap();
+    assert_eq!(
+        restored,
+        json!({"workspace": workspace, "missingHosts": [], "unreadableTabs": [], "failedTabs": []})
+    );
+    assert_eq!(events.try_iter().count(), 0);
+}

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tauri::http::HeaderMap;
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
 use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
 use tauri::webview::InvokeRequest;
@@ -24,6 +25,7 @@ mod recording_playback;
 mod saved_host_status;
 mod status_subscriptions;
 mod transfer_recovery;
+mod workbench;
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -342,6 +344,25 @@ fn attach_terminal(
     (session, send, writer)
 }
 
+fn save_password_identity(
+    app: &App<tauri::test::MockRuntime>,
+    master: &str,
+    password: &str,
+) -> Value {
+    call(app, "vault_create", json!({"password": master})).unwrap();
+    let identity = call(
+        app,
+        "identity_save",
+        json!({"identity": {"name": "Build user", "user": "ops", "password": password}}),
+    )
+    .unwrap();
+    let identities = call(app, "identities_list", json!({})).unwrap();
+    assert!(identity.is_string());
+    assert_eq!(identities[0]["id"], identity);
+    assert_eq!(identities[0]["hasPassword"], true);
+    identity
+}
+
 #[derive(Clone)]
 struct SecretFlowCanaries(Vec<&'static str>);
 
@@ -476,6 +497,15 @@ fn call_from(
     cmd: &str,
     args: Value,
 ) -> Result<Value, Value> {
+    invoke_from(webview, cmd, InvokeBody::Json(args), HeaderMap::new())
+}
+
+fn invoke_from(
+    webview: &WebviewWindow<tauri::test::MockRuntime>,
+    cmd: &str,
+    body: InvokeBody,
+    headers: HeaderMap,
+) -> Result<Value, Value> {
     let reply = get_ipc_response(
         webview,
         InvokeRequest {
@@ -490,8 +520,8 @@ fn call_from(
             }
             .parse()
             .unwrap(),
-            body: InvokeBody::Json(args),
-            headers: tauri::http::HeaderMap::default(),
+            body,
+            headers,
             invoke_key: INVOKE_KEY.to_string(),
         },
     )
@@ -3617,30 +3647,45 @@ pub(crate) fn call_raw_write(
     body: InvokeBody,
 ) -> Result<Value, Value> {
     let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
-    let mut headers = tauri::http::HeaderMap::new();
+    let mut headers = HeaderMap::new();
     headers.insert(
         crate::fs::FS_WRITE_META_HEADER,
         tauri::http::HeaderValue::from_str(&meta.to_string()).unwrap(),
     );
-    get_ipc_response(
-        &webview,
-        InvokeRequest {
-            cmd: cmd.into(),
-            callback: CallbackFn(0),
-            error: CallbackFn(1),
-            url: if cfg!(windows) {
-                "http://tauri.localhost"
-            } else {
-                "tauri://localhost"
-            }
-            .parse()
-            .unwrap(),
-            body,
-            headers,
-            invoke_key: INVOKE_KEY.to_string(),
-        },
-    )
-    .map(|body| body.deserialize().unwrap())
+    invoke_from(&webview, cmd, body, headers)
+}
+
+const FILE_MASTER: &str = "fixture-228-project-write-master";
+const FILE_PASSWORD: &str = "fixture-228-project-write-password";
+
+#[test]
+fn raw_write_checks_both_success_and_refusal_replies() {
+    for (name, marker, body) in [
+        (
+            "raw-write-success",
+            "bytesWritten",
+            InvokeBody::Raw(b"public".to_vec()),
+        ),
+        (
+            "raw-write-refusal",
+            "invalid_argument",
+            InvokeBody::Json(json!({})),
+        ),
+    ] {
+        let (app, _dir, _root, project, _scope) = editor_project(name, mock_builder());
+        // A public field or error code makes the corresponding reply a positive control.
+        app.manage(SecretFlowCanaries(vec![marker]));
+        let meta = json!({"projectId": project, "path": "control.txt", "encoding": "UTF-8",
+            "bom": false, "lineEnding": "lf", "replace": true});
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            call_fs_write(&app, &meta, body)
+        }))
+        .expect_err("the response contained a control marker");
+        assert_eq!(
+            failure.downcast_ref::<String>().map(String::as_str),
+            Some("secret in fs_write")
+        );
+    }
 }
 
 fn assert_project_file_payloads(
@@ -3707,6 +3752,10 @@ fn assert_project_file_payloads(
 
 #[test]
 fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
+    let canaries = SecretFlowCanaries(vec![FILE_MASTER, FILE_PASSWORD]);
+    if canaries.checked_child(fs_commands_list_read_write_and_confine_paths_over_raw_ipc) {
+        return;
+    }
     let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let streamed = Arc::clone(&captured);
     let builder = mock_builder().channel_interceptor(move |_, CallbackFn(id), _, body| {
@@ -3717,6 +3766,8 @@ fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
         true
     });
     let (app, dir) = app_with_builder("fs-commands", |_| {}, builder);
+    app.manage(canaries);
+    save_password_identity(&app, FILE_MASTER, FILE_PASSWORD);
     let project_root = dir.0.join("project");
     std::fs::create_dir_all(&project_root).unwrap();
     let added = call(
@@ -5052,7 +5103,13 @@ fn editor_project(
 
 #[test]
 fn inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one() {
+    let canaries = SecretFlowCanaries(vec![FILE_MASTER, FILE_PASSWORD]);
+    if canaries.checked_child(inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one) {
+        return;
+    }
     let (app, _dir, root, project_id, scope) = editor_project("inspector-write", mock_builder());
+    app.manage(canaries);
+    save_password_identity(&app, FILE_MASTER, FILE_PASSWORD);
     let context = scope["context"].clone();
     let resolved = scope["root"].as_str().unwrap().to_owned();
     // What the read reported: its size and hash; no time, so only those count.
