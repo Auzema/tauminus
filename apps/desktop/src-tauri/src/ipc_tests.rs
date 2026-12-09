@@ -81,13 +81,21 @@ pub(crate) fn app_with_builder(
 
 #[test]
 fn forwards_status_returns_the_failed_rule_to_the_webview() {
+    const MASTER: &str = "fixture-228-forward-master";
+    const PASSWORD: &str = r"fixture-228\forward-password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(forwards_status_returns_the_failed_rule_to_the_webview) {
+        return;
+    }
     let (app, _scratch) = app("forward-status-snapshot");
+    app.manage(canaries);
+    let identity = save_password_identity(&app, MASTER, PASSWORD);
     let status = || call(&app, "forwards_status", json!({"waitIfEmpty": false})).unwrap();
     let saved = call(
         &app,
         "host_save",
         json!({"host": {
-            "label": "Forward fixture", "address": "127.0.0.1", "settings": {"user": "fixture"},
+            "label": "Forward fixture", "address": "127.0.0.1", "settings": {"user": "fixture", "identity": identity},
             "forwards": [{"label": "Local fixture", "kind": "dynamic", "bind": "loopback", "port": 0}]
         }}),
     )
@@ -1684,7 +1692,16 @@ fn a_host_saved_with_an_ipv6_address_new_input_refuses_lists_and_can_be_correcte
 
 #[test]
 fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
+    const MASTER: &str = "fixture-228-trigger-master";
+    const PASSWORD: &str = r"fixture-228\trigger-password";
+    const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, TOKEN]);
+    if canaries.checked_child(triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text) {
+        return;
+    }
     let (app, _dir) = app("triggers");
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
     let rule = |pattern: &str, action: Value| json!({"name": pattern, "pattern": pattern, "enabled": true, "action": action});
     let sets = call(
         &app,
@@ -1716,7 +1733,7 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
         json!({"handle": handle, "lines": [
             "ERROR only colours",
             "deploy done in 3s",
-            "login ok, token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            format!("login ok, token={TOKEN}"),
             "Continue? [y/N]",
         ]}),
     )
@@ -1726,10 +1743,7 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
     assert_eq!(rules, [0, 1, 2]);
     // A captured line comes back with the secret hidden, as history hides it.
     let captured = fired[1]["text"].as_str().unwrap();
-    assert!(
-        !captured.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
-        "{captured}"
-    );
+    assert!(!captured.contains(TOKEN), "{captured}");
 
     // No system notification while the window has focus; then one, made of
     // the rule's name only, and not again within 30 s.
