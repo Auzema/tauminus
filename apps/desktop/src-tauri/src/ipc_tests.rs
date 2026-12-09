@@ -303,6 +303,10 @@ struct SecretFlowCanaries(Vec<&'static str>);
 
 impl SecretFlowCanaries {
     /// On Linux the parent observes both streams through process exit. Only the child runs the fixture.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the synchronous libtest parent waits for both output streams and the child exit"
+    )]
     fn checked_child(&self, fixture: impl Fn()) -> bool {
         const CHILD: &str = "TAUMINUS_TEST_SECRET_FLOW_CHILD";
         let qualified = std::any::type_name_of_val(&fixture);
@@ -345,6 +349,10 @@ impl SecretFlowCanaries {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the positive control must write its marker to stderr"
+)]
 fn the_process_check_detects_a_fixture_marker_on_stderr() {
     const MARKER: &str = "fixture-228-process-stderr-control";
     let canaries = SecretFlowCanaries(vec![MARKER]);
