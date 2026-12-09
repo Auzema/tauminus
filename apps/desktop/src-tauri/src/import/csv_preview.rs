@@ -931,7 +931,12 @@ mod tests {
                 .await
                 .unwrap();
             let error = book
-                .import_reviewed_file_by("MobaXterm", entries, version, Instant::now() + IMPORT_LIMIT)
+                .import_reviewed_file_by(
+                    "MobaXterm",
+                    entries,
+                    version,
+                    Instant::now() + IMPORT_LIMIT,
+                )
                 .await
                 .unwrap_err();
             assert!(matches!(
