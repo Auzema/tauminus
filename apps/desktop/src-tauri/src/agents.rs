@@ -42,6 +42,8 @@ pub(crate) mod plain;
 pub(crate) mod session_load;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::runtime::app_with_test_agents;
 
 /// Whether a capability can be used, and why not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
