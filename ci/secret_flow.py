@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 # Full libtest names, including the integration tests with no module prefix.
 NATIVE = (
     "no_secret_reaches_a_file_or_a_log",
+    "ipc_tests::clipboard::saved_credentials_stay_private_when_clipboard_access_changes",
     "tests::a_guard_panic_keeps_its_payload_out_of_the_process_output",
     "ipc_tests::the_process_check_detects_a_fixture_marker_on_stderr",
     "the_helper_never_writes_the_command_outside_the_desktop_link",

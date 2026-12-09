@@ -16,6 +16,8 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, invoke_handler};
 
+#[cfg(target_os = "linux")]
+mod clipboard;
 mod identity_delete;
 mod inspector_reads;
 mod local_transfer;

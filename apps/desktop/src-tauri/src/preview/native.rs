@@ -632,7 +632,7 @@ fn verify_private(dir: &Path) {
 /// the engine reads those variables when it starts. The profile the engine
 /// keeps for the shipped identifier then lands in the directory and not
 /// in the developer's home (the check is in the module docs).
-fn on_private_display(test: &str, run: fn(&Path)) {
+pub(crate) fn on_private_display(test: &str, run: fn(&Path)) {
     const COMPLETED: &str = "child-completed";
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let dir = PathBuf::from(dir);
@@ -666,6 +666,7 @@ fn on_private_display(test: &str, run: fn(&Path)) {
             "--exact",
             "--ignored",
             "--test-threads=1",
+            "--format=terse", // Only the parent reports the named case to the CI receiver ledger.
             "--nocapture",
         ])
         .env(CHILD_DIR, &dir)
