@@ -17,6 +17,10 @@ function documentBytes() {
     ),
     ...pages.map((data) => `<< /Length ${data.length} >>\nstream\n${data}endstream`),
   ];
+  return pdfBytes(objects);
+}
+
+function pdfBytes(objects: string[]) {
   let text = "%PDF-1.4\n";
   const offsets = ["0000000000 65535 f "];
   for (const [index, object] of objects.entries()) {
@@ -24,9 +28,59 @@ function documentBytes() {
     text += `${index + 1} 0 obj\n${object}\nendobj\n`;
   }
   const start = text.length;
-  text += `xref\n0 7\n${offsets.join("\n")}\ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF`;
+  text += `xref\n0 ${offsets.length}\n${offsets.join("\n")}\ntrailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF`;
   return Array.from(new TextEncoder().encode(text));
 }
+
+function appearance(rgb: string) {
+  const paint = `${rgb} rg 0 0 30 30 re f\n`;
+  return `<< /Type /XObject /Subtype /Form /BBox [0 0 30 30] /Resources << >> /Length ${paint.length} >>\nstream\n${paint}endstream`;
+}
+
+test("paints saved stamp and widget appearances as part of the page", async ({ page }) => {
+  const bytes = pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+    "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Annots [5 0 R 6 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>",
+    "<< /Type /Annot /Subtype /Stamp /Rect [10 40 40 70] /F 4 /AP << /N 7 0 R >> >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (Next) /Rect [60 40 90 70] /F 4 /AP << /N 8 0 R >> /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+    appearance("1 0 0"),
+    appearance("0 0 1"),
+  ]);
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    { groups: [], hosts: [], projects: [], files: [{ project: "home", name: "stamp.pdf", bytes }] },
+  );
+  await page.goto("/");
+  await page
+    .getByRole("region", { name: "Project Inspector" })
+    .locator('[data-file-path="stamp.pdf"]')
+    .click();
+  const preview = page.getByRole("region", { name: "PDF preview of stamp.pdf" });
+  const canvas = preview.getByRole("img", { name: "PDF page 1" });
+  await expect(canvas).toBeVisible();
+  const pixels = await canvas.evaluate((el: HTMLCanvasElement) => {
+    const context = el.getContext("2d")!;
+    return [0.25, 0.75].map((x) =>
+      Array.from(context.getImageData(el.width * x, el.height * 0.45, 1, 1).data),
+    );
+  });
+  expect(pixels).toEqual([
+    [255, 0, 0, 255],
+    [0, 0, 255, 255],
+  ]);
+  await expect(preview.getByRole("button")).toHaveCount(2);
+  await expect(preview.locator('a, input, textarea, select, [contenteditable="true"]')).toHaveCount(
+    0,
+  );
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("Missing PDF page bounds");
+  await canvas.click({ position: { x: box.width * 0.75, y: box.height * 0.45 } });
+  await expect(preview.getByText("Page 1 of 2")).toBeVisible();
+});
 
 test("opens a PDF from the selected remote project", async ({ page }) => {
   const seed: Seed = {

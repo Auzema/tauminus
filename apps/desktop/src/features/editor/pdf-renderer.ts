@@ -56,5 +56,6 @@ export function paintPdfPage(page: PDFPageProxy, canvas: HTMLCanvasElement) {
   const viewport = page.getViewport({ scale });
   canvas.width = Math.max(1, Math.ceil(viewport.width));
   canvas.height = Math.max(1, Math.ceil(viewport.height));
-  return page.render({ canvas, viewport, annotationMode: AnnotationMode.DISABLE });
+  // Paint saved appearances into the page bitmap without mounting an interactive annotation layer.
+  return page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE });
 }
