@@ -661,6 +661,30 @@ pub(crate) async fn project_create_worktree(
         .map_err(invalid)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_remove_worktree(
+    state: State<'_, ProjectsState>,
+    id: String,
+    expected_path: String,
+    branch: String,
+    path: String,
+) -> Result<String, CommandError> {
+    state
+        .projects()?
+        .remove_task_worktree(
+            &project_id(&id)?,
+            &expected_path,
+            &branch,
+            &path,
+            Arc::new(tauminus_pty::LocalProjectFs::new()),
+            rand::random(),
+        )
+        .await
+        .map(|path| path.to_string())
+        .map_err(invalid)
+}
+
 /// The forge of a project's `origin` remote. The remote itself stays in the
 /// backend: it can hold a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]

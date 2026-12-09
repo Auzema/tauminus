@@ -70,6 +70,7 @@
     "allow-project-check",
     "allow-project-task-worktrees",
     "allow-project-create-worktree",
+    "allow-project-remove-worktree",
     "allow-project-forge",
     "allow-forge-avatar",
     "allow-project-browse",

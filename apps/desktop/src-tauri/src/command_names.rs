@@ -79,6 +79,7 @@ const COMMANDS: &[&str] = &[
     "project_check",
     "project_task_worktrees",
     "project_create_worktree",
+    "project_remove_worktree",
     "project_forge",
     "forge_avatar",
     "project_browse",
