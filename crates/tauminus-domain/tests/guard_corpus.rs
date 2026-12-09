@@ -42,8 +42,20 @@ fn prod() -> Policy {
 
 /// The corpus as `docs/prod-guard.md` counts it. A line added to either
 /// file raises its count here too.
-const DANGEROUS_LINES: usize = 502;
-const SAFE_LINES: usize = 266;
+const DANGEROUS_LINES: usize = 528;
+const SAFE_LINES: usize = 276;
+
+#[test]
+fn documentation_counts_match_the_guard_corpus() {
+    let docs = include_str!("../../../docs/prod-guard.md");
+    for (count, description) in [(DANGEROUS_LINES, "dangerous"), (SAFE_LINES, "ordinary")] {
+        let prefix = format!("- {count} {description} lines");
+        assert!(
+            docs.lines().any(|line| line.starts_with(&prefix)),
+            "{prefix}"
+        );
+    }
+}
 
 #[test]
 fn every_dangerous_line_is_flagged_with_its_rule() {

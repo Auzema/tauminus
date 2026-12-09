@@ -504,3 +504,31 @@ pipe-to-shell	git fetch --st --submodule-prefix -- --upload-pack=git-upload-pack
 pipe-to-shell	git pull -Sj origin -- --upload-pack=README
 pipe-to-shell	git pull -- --upload-pack=git-upload-pack
 pipe-to-shell	git pull -q -- --upload-pack=git-upload-pack example.invalid
+
+# Guard policy decisions for literal and symbolic inputs (#595).
+pipe-to-shell	gawk -l "$SOURCE/0" '{print}' <<< 'notes'
+opaque	vim.basic -c AuditNotes notes.txt
+opaque	vim.tiny -c AuditNotes notes.txt
+opaque	evim -c AuditNotes notes.txt
+opaque	gview --cmd AuditNotes notes.txt
+opaque	vimx +AuditNotes notes.txt
+opaque	gvim -bg -fixture notes.txt
+opaque	gvim --gtk-fixture notes.txt
+opaque	vim -c 'keepjumps AuditNotes' notes.txt
+opaque	vim -c 'noautocmd AuditNotes' notes.txt
+opaque	vim -c 'global/heading/number' notes.txt
+opaque	vim -c 'set number "notes<NL>AuditNotes' notes.txt
+pipe-to-shell	ex -s <<< 'set number'
+pipe-to-shell	ex -s < notes.txt
+pipe-to-shell	git -c alias.review=fixture-action review
+pipe-to-shell	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.review GIT_CONFIG_VALUE_0=fixture-action git status
+pipe-to-shell	env GIT_EXTERNAL_DIFF=fixture-diff git status
+pipe-to-shell	GIT_EDITOR=fixture-editor git status
+pipe-to-shell	sudo GIT_ASKPASS=fixture-prompt git status
+pipe-to-shell	make -f "$SOURCE/stdin" <<< 'notes'
+pipe-to-shell	python3 "$SOURCE/$NAME" < notes.txt
+pipe-to-shell	awk -i "$SOURCE/0" '{print}' <<< 'notes'
+pipe-to-shell	vim --remote-expr '2 + 2'
+pipe-to-shell	vim -s - <<< 'notes'
+pipe-to-shell	python3 "$SOURCE/run.py" <<< notes
+pipe-to-shell	python3 -- - -m report <<< notes

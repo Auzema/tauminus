@@ -169,17 +169,26 @@ earlier command, such as `GIT_PAGER`, can make a reader run a program. A
 deny pattern meets a command another command runs over its first 64
 arguments only. The guard never logs a line it checks.
 
-Custom Git pagers and Git SSH command overrides ask for confirmation.
-With stdin attached, a program-file operand that starts with a shell
-expansion and has no literal slash also asks.
+The guard checks Git's inline aliases and program-selecting environment settings.
+A literal status alias with ordinary status flags can run. Other inline alias targets
+ask because Git can interpret the caller's remaining arguments according to that
+target. Ordinary editor filenames, numeric jumps and simple Ex display, write and
+quit commands can run. An Ex command outside those recognized forms, an ambiguous
+GUI option value or an Ex session reading redirected commands asks.
+
+With stdin attached, an unresolved program operand asks when it could select an
+option or stdin. A fixed ordinary filename in a file option or after an explicit
+end-of-options marker can still name a script while stdin carries data. Named awk scripts,
+includes and libraries are part of the existing trust boundary for files on the
+host. The guard checks visible inline sources and stdin separately.
 
 ## Tests
 
 `crates/tauminus-domain/tests/guard/` holds the corpus that CI runs:
 
-- 502 dangerous lines, each with the rule it must trigger. None may be
+- 528 dangerous lines, each with the rule it must trigger. None may be
   missed, and none may get a Clean verdict.
-- 266 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
+- 276 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
   positive rate of about 0.4%. The test fails above 3%.
 
 Unit tests cover the lexer, every rule, patterns, incomplete input, random

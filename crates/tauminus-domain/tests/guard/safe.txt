@@ -233,7 +233,7 @@ gawk --version
 awk -f lib.awk -f main.awk file
 awk -F: -f prog.awk file
 gawk -pprof.out '{print}' file
-printf '' | python3 "$SCRIPT_DIR/run.py"
+printf '' | python3 -- "$SCRIPT_DIR/run.py"
 gawk -W assign x=1 'BEGIN { print x }'
 GIT_PAGER=less git log
 GIT_PAGER=cat git log
@@ -268,3 +268,15 @@ vim --startuptime /tmp/vim.log file.txt
 vim -- -c '1,$!true' file.txt
 git clone -q -- https://example.invalid/r -u
 git archive --format=tar --remote=origin HEAD
+
+# Guard policy decisions for literal and symbolic inputs (#595).
+vim.basic +42 notes.txt
+vim.tiny -c 'set number' notes.txt
+rvim notes.txt
+gvim -bg ivory -c 'set number' notes.txt
+gvim --display display0 -- notes.txt
+git -c alias.st=status st --short
+GIT_EDITOR=vim git status
+GIT_AUTHOR_NAME=Reader git status
+gawk -i notes.awk -l fixture '{print}' notes.txt
+vim -- vim "$NOTE"

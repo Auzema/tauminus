@@ -232,9 +232,8 @@ impl Pair {
         }
     }
 
-    /// A check of the flagged command by the agent, held. Returns its
-    /// connection and the approval's id and revision.
-    fn hold(&mut self) -> (ConnId, u64, u64) {
+    /// Sends command text through both protocol receivers, entirely in memory.
+    fn check(&mut self, command: &str) -> ConnId {
         let conn = self.next_conn;
         self.next_conn += 1;
         let now = self.helper_now();
@@ -245,11 +244,18 @@ impl Pair {
             agent: Key::new(AGENT).unwrap(),
             session: None,
             cwd: Text::new("/srv".to_owned()).unwrap(),
-            command: Text::new(FLAGGED.to_owned()).unwrap(),
+            command: Text::new(command.to_owned()).unwrap(),
         };
         self.helper.request(now, now, conn, request);
         self.helper_out();
         self.pump();
+        conn
+    }
+
+    /// A check of the flagged command by the agent, held. Returns its
+    /// connection and the approval's id and revision.
+    fn hold(&mut self) -> (ConnId, u64, u64) {
+        let conn = self.check(FLAGGED);
         let approval = self
             .events
             .iter()
@@ -295,6 +301,54 @@ impl Pair {
                 _ => false,
             })
             .collect()
+    }
+}
+
+#[test]
+fn editor_git_and_program_inputs_reach_the_matching_policy_receiver() {
+    let mut pair = Pair::live();
+    for command in [
+        "vim.basic -c 'set number' notes.txt",
+        r#"vim -- vim "$NOTE""#,
+        "git -c alias.st=status st --short",
+        "gawk -f notes.awk notes.txt",
+        "python3 --check-hash-based-pycs default notes.py <<< 'data'",
+        "python3 -q notes.py <<< '0'",
+    ] {
+        let conn = pair.check(command);
+        assert_eq!(pair.reply_of(conn), Some(Reply::allow()), "{command}");
+        assert!(!pair.events.iter().any(|e| matches!(e, Out::Approval(_))));
+    }
+    for command in [
+        "vim.basic -c AuditNotes notes.txt",
+        "gvim -bg -fixture notes.txt",
+        "git -c alias.review=fixture-action review",
+        "GIT_EXTERNAL_DIFF=fixture-diff git status",
+        "ex -s <<< 'set number'",
+        "python3 \"$SOURCE/$NAME\" < notes.txt",
+        "python3 --check-hash-based-pycs default <<< 'notes'",
+        "python3 -qi notes.py <<< '0'",
+    ] {
+        let conn = pair.check(command);
+        assert_eq!(pair.reply_of(conn), None, "{command}");
+        let approval = pair
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Out::Approval(approval) => Some(approval),
+                _ => None,
+            })
+            .expect("the desktop receives a held request");
+        assert_eq!(approval.command, command);
+        assert_eq!(approval.revision, 1);
+        pair.answer(
+            approval.id.id,
+            approval.revision,
+            desktop_wire::Choice::Deny,
+        );
+        pair.pump();
+        assert_eq!(pair.reply_of(conn), Some(Reply::deny(Reason::DeniedByUser)));
+        pair.events.clear();
     }
 }
 

@@ -410,6 +410,14 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         "eval ".repeat(MAX_LINE / 5),
         "bash -c ".repeat(MAX_LINE / 8),
         "python -c x; ".repeat(MAX_LINE / 13),
+        format!(
+            "git {}status",
+            "-c alias.st=status ".repeat((MAX_LINE - 10) / 19)
+        ),
+        format!(
+            "vim -c '{}set number'",
+            "set number | ".repeat((MAX_LINE - 20) / 13)
+        ),
         // One command with interpreter words among its arguments and many input redirects.
         format!(
             "echo {}{}",
@@ -1795,8 +1803,61 @@ fn git_config_editor_and_crontab_ask_and_safe_inputs_stay_clean() {
 }
 
 #[test]
+fn equivalent_editor_names_and_gui_options_keep_literal_controls_clean() {
+    for name in [
+        "vim.basic",
+        "vim.tiny",
+        "vim.nox",
+        "vim.gtk3",
+        "evim",
+        "eview",
+        "gview",
+        "gex",
+        "gvimdiff",
+        "vimx",
+        "rvim",
+        "rview",
+        "rgvim",
+        "rgview",
+    ] {
+        let ordinary = format!("{name} -c 'set number' notes.txt");
+        assert_eq!(on().check(&ordinary).class, VerdictClass::Clean, "{name}");
+        let unknown = format!("{name} -c AuditNotes notes.txt");
+        assert_eq!(on().check(&unknown).class, VerdictClass::Ask, "{name}");
+    }
+    for option in [
+        "-fn",
+        "-font",
+        "-geom",
+        "-geometry",
+        "-bg",
+        "-background",
+        "-fg",
+        "-foreground",
+        "--role",
+        "--display",
+        "--name",
+        "--class",
+        "--screen",
+    ] {
+        let ordinary = format!("gvim {option} fixture -c 'set number' notes.txt");
+        assert_eq!(on().check(&ordinary).class, VerdictClass::Clean, "{option}");
+        let ambiguous = format!("gvim {option} -fixture notes.txt");
+        assert_eq!(on().check(&ambiguous).class, VerdictClass::Ask, "{option}");
+    }
+}
+
+#[test]
 fn ordinary_guard_arguments_stay_clean() {
     let safe = [
+        "git -c alias.st='status --short' st",
+        "git -c core.editor=vim status",
+        "GIT_SEQUENCE_EDITOR=nvim git status",
+        "GIT_AUTHOR_NAME=Reader git status",
+        r#"vim -- vim "$NOTE""#,
+        "gawk -i rules.awk -l fixture '{print}' notes.txt",
+        "gawk --load=fixture -f rules.awk notes.txt",
+        "gvim -c 'keepjumps silent set number' notes.txt",
         "git commit -c HEAD",
         "git grep -c pattern",
         "git clone -bmenu https://example.invalid/r",
@@ -1835,11 +1896,241 @@ fn ordinary_guard_arguments_stay_clean() {
         "vim -- -c '1,$!true' file.txt",
         "vim -c 'write! file.txt'",
         "vim -c 'set number | set relativenumber'",
-        r#"printf '' | python3 "$SCRIPT_DIR/run.py""#,
+        r#"printf '' | python3 -- "$SCRIPT_DIR/run.py""#,
         "gawk -W assign x=1 'BEGIN { print x }'",
     ];
     for line in safe {
         let verdict = on().check(line);
         assert_eq!(verdict.class, VerdictClass::Clean, "{line:?}: {verdict:?}");
+    }
+}
+
+#[test]
+fn git_status_aliases_preserve_host_denies_and_the_caller_arguments() {
+    for alias in [
+        "git -c alias.st=status st -- notes.txt",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=status git st -- notes.txt",
+        "git -c alias.unused=status -c alias.st=status st -- notes.txt",
+        "git -c ALIAS.ST=status st -- notes.txt",
+    ] {
+        for pattern in ["git status *", "git status -- notes.txt", "git push *"] {
+            let policy = Policy {
+                deny: vec![Pattern::parse(pattern).unwrap()],
+                ..on()
+            };
+            let direct = policy.check("git status -- notes.txt");
+            let resolved = policy.check(alias);
+            assert_eq!(resolved.class, direct.class, "{alias}: {pattern}");
+            assert_eq!(
+                resolved.findings.iter().any(|f| f.rule == Rule::Denied),
+                direct.findings.iter().any(|f| f.rule == Rule::Denied)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_status_alias_preserves_git_global_options_and_argument_boundaries() {
+    for (alias, direct, deny) in [
+        (
+            "git -C /fixture -c alias.st=status st -- notes.txt",
+            "git -C /fixture status -- notes.txt",
+            "git -C /fixture status -- notes.txt",
+        ),
+        (
+            "git -c alias.st=status -C /fixture st -- notes.txt",
+            "git -C /fixture status -- notes.txt",
+            "git -C /fixture status -- notes.txt",
+        ),
+        (
+            "git --git-dir=/fixture -calias.st=status st -- notes.txt",
+            "git --git-dir=/fixture status -- notes.txt",
+            "git --git-dir=/fixture status -- notes.txt",
+        ),
+        (
+            "git -C '/work notes' -c color.ui=false -c alias.st=status st -- 'two notes'",
+            "git -C '/work notes' -c color.ui=false status -- 'two notes'",
+            "git -C /work notes -c color.ui=false status -- two notes",
+        ),
+        (
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=status git -C /fixture st -- notes.txt",
+            "git -C /fixture status -- notes.txt",
+            "git -C /fixture status -- notes.txt",
+        ),
+    ] {
+        let policy = Policy {
+            deny: vec![Pattern::parse(deny).unwrap()],
+            ..on()
+        };
+        for command in [direct, alias] {
+            assert!(
+                policy
+                    .check(command)
+                    .findings
+                    .iter()
+                    .any(|f| f.rule == Rule::Denied),
+                "{command}"
+            );
+        }
+        assert_eq!(on().check(alias).class, VerdictClass::Clean, "{alias}");
+    }
+}
+
+#[test]
+fn a_status_alias_keeps_symbolic_and_literal_arguments_distinct_for_host_denies() {
+    let policy = Policy {
+        deny: vec![Pattern::parse("git -C /protected status *").unwrap()],
+        ..on()
+    };
+    for (direct, alias, expected) in [
+        (
+            r#"git -C "$PROJECT" status -- notes.txt"#,
+            r#"git -C "$PROJECT" -c alias.st=status st -- notes.txt"#,
+            VerdictClass::Ask,
+        ),
+        (
+            "git -C '$PROJECT' status -- notes.txt",
+            "git -C '$PROJECT' -c alias.st=status st -- notes.txt",
+            VerdictClass::Clean,
+        ),
+        (
+            "git -C /other status -- notes.txt",
+            "git -C /other -c alias.st=status st -- notes.txt",
+            VerdictClass::Clean,
+        ),
+    ] {
+        assert_eq!(policy.check(direct).class, expected, "{direct}");
+        assert_eq!(policy.check(alias).class, expected, "{alias}");
+    }
+}
+
+#[test]
+fn python_option_values_keep_attached_stdin_in_its_program_or_data_role() {
+    for input in [
+        "python3 --check-hash-based-pycs default <<< 'notes'",
+        "python3 --check-hash-based-pycs never -- - <<< 'notes'",
+        "python3 --fixture-option fixture-value <<< 'notes'",
+    ] {
+        assert_ne!(on().check(input).class, VerdictClass::Clean, "{input}");
+    }
+    for input in [
+        "python3 --check-hash-based-pycs default notes.py <<< 'data'",
+        "python3 -I -W default -X dev notes.py <<< 'data'",
+        "python3 -- notes.py --fixture-option <<< 'data'",
+    ] {
+        assert_eq!(on().check(input).class, VerdictClass::Clean, "{input}");
+    }
+}
+
+#[test]
+fn python_inspection_reads_attached_stdin_after_the_initial_program() {
+    for line in [
+        "python3 -i notes.py <<< '0'",
+        "python3 -qi -c pass <<< '0'",
+        "python3 -Ii -m fixture_module < notes.txt",
+        "pypy3 -i notes.py <<< '0'",
+        "python3 -im fixture_module <<< '0'",
+    ] {
+        let verdict = on().check(line);
+        assert_eq!(verdict.class, VerdictClass::Ask, "{line}");
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == Rule::PipeToShell),
+            "{line}"
+        );
+    }
+    for line in [
+        "python3 -i notes.py",
+        "python3 -I notes.py <<< 'data'",
+        "python3 notes.py -i <<< 'data'",
+        "python3 -c pass -i <<< 'data'",
+        "python3 -qcpass -i <<< 'data'",
+        "python3 -qWignore notes.py <<< 'data'",
+        "python3 -qX importtime notes.py <<< 'data'",
+        "python3 -X importtime notes.py <<< 'data'",
+        "python3 -Wignore notes.py <<< 'data'",
+        "python3 -- -i <<< 'data'",
+    ] {
+        assert_eq!(on().check(line).class, VerdictClass::Clean, "{line}");
+    }
+}
+
+#[test]
+fn git_keeps_builtin_precedence_over_an_inline_alias() {
+    let policy = Policy {
+        deny: vec![Pattern::parse("git status").unwrap()],
+        ..on()
+    };
+    for name in [
+        "version",
+        "diff",
+        "clone",
+        "config",
+        "tag",
+        "check-ref-format",
+        "hash-object",
+    ] {
+        let direct = policy.check(&format!("git {name}"));
+        let same_name = policy.check(&format!("git -c alias.{name}=status {name}"));
+        assert_eq!(same_name.class, direct.class, "{name}");
+        assert_eq!(direct.class, VerdictClass::Clean);
+    }
+}
+
+#[test]
+fn an_alias_for_a_version_dependent_git_command_preserves_both_possible_roles() {
+    let policy = Policy {
+        deny: vec![Pattern::parse("git status").unwrap()],
+        ..on()
+    };
+    assert_eq!(policy.check("git switch").class, VerdictClass::Clean);
+    assert_eq!(
+        policy.check("git -c alias.switch=status switch").class,
+        VerdictClass::Ask
+    );
+}
+
+#[test]
+fn canonical_editor_host_denies_cover_named_aliases() {
+    let policy = Policy {
+        deny: vec![Pattern::parse("vim notes.txt").unwrap()],
+        ..on()
+    };
+    for name in ["vim", "vim.basic", "vim.tiny", "gview", "vi"] {
+        let denied = policy.check(&format!("{name} notes.txt"));
+        assert!(
+            denied.findings.iter().any(|f| f.rule == Rule::Denied),
+            "{name}"
+        );
+        assert_eq!(
+            policy.check(&format!("{name} other.txt")).class,
+            VerdictClass::Clean
+        );
+    }
+}
+
+#[test]
+fn only_stdin_redirects_supply_ex_commands() {
+    for input in ["<notes.txt", "0<notes.txt", "<&3", "0<>notes.txt", "0>&3"] {
+        assert_eq!(
+            on().check(&format!("ex -s {input}")).class,
+            VerdictClass::Ask,
+            "{input}"
+        );
+    }
+    for other_fd in [
+        "2<notes.txt",
+        "3<&4",
+        "2>notes.txt",
+        "0>notes.txt",
+        "0>&notes.txt",
+        "0>&-",
+        "3<<<notes",
+        "3<<END\nnotes\nEND",
+    ] {
+        assert_eq!(
+            on().check(&format!("ex -s {other_fd}")).class,
+            VerdictClass::Clean,
+            "{other_fd}"
+        );
     }
 }

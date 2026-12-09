@@ -556,6 +556,7 @@ impl Policy {
         }
         let mut analysis = Analysis {
             policy: self,
+            status_aliases: BTreeMap::new(),
             findings: Vec::new(),
             commands: 0,
             quoted: false,
@@ -606,6 +607,8 @@ impl Policy {
 )]
 struct Analysis<'a> {
     policy: &'a Policy,
+    /// Literal inline status aliases for the current command, when host denies apply.
+    status_aliases: BTreeMap<String, String>,
     findings: Vec<Finding>,
     commands: usize,
     /// Reading a quoted argument as a possible script: only rules that need
@@ -829,7 +832,7 @@ impl Analysis<'_> {
                 self.flag(Rule::Unreadable, text);
                 break;
             }
-            let attached_stdin = command.input.is_some() || reads_pipe_or_process(command);
+            let attached_stdin = command.stage > 0 || command.stdin_redirect;
             for words in segments(&command.words) {
                 self.command(command, words, attached_stdin, depth);
             }
@@ -910,7 +913,9 @@ impl Analysis<'_> {
         // Set before the quoted arguments are read: `parallel 'rm -rf x'`.
         let outer = self.fed;
         self.fed |= feeds(&words[start..]);
+        let outer_aliases = std::mem::take(&mut self.status_aliases);
         self.command_in(command, words, start, attached_stdin, depth);
+        self.status_aliases = outer_aliases;
         self.fed = outer;
     }
 
@@ -969,6 +974,8 @@ impl Analysis<'_> {
         // still shows its command. A name that is dangerous with no
         // arguments, such as `reboot`, counts there only after a word that
         // runs what follows, or `grep reboot` would ask.
+        let editor =
+            effective.filter(|&index| canonical_editor(basename(&words[index].text)).is_some());
         let mut runs = false;
         for at in start..words.len() {
             if self.done {
@@ -978,7 +985,11 @@ impl Analysis<'_> {
             let scanned = Some(at) != effective;
             // `git rm` is git's own command, not rm.
             let git = at > start && basename(&words[at - 1].text) == "git";
-            if !word.opaque() && !git {
+            // The selected editor classifies its own arguments. A second editor
+            // name in that argv can be a filename, including after a delimiter.
+            let editor_operand = editor.is_some_and(|index| at > index)
+                && canonical_editor(basename(&word.text)).is_some();
+            if !word.opaque() && !git && !editor_operand {
                 let end = if scanned {
                     words.len().min(at + 1 + SCAN_ARGS)
                 } else {
@@ -999,7 +1010,9 @@ impl Analysis<'_> {
     /// Inspects `git` global config/exec flags (`-c`, `--config-env`,
     /// `--exec-path`) before the subcommand so `-c core.pager='sh -c ...'`
     /// or `-c alias.x='!...'` cannot bypass `TEXT` skipping in `deferred()`.
-    fn git_exec(&mut self, args: &[Word], depth: usize) {
+    fn git_exec(&mut self, words: &[Word], depth: usize) {
+        let args = &words[1..];
+        let mut configs = Vec::new();
         let mut at = 0;
         while let Some(word) = args.get(at) {
             let text = word.text.as_str();
@@ -1010,16 +1023,23 @@ impl Analysis<'_> {
                 at += 2;
                 continue;
             }
-            if text == "-c" {
-                if let Some(entry) = args.get(at + 1) {
-                    self.git_config_entry(entry, &entry.text, depth);
+            if let Some(joined) = text.strip_prefix("-c") {
+                let end = at + if joined.is_empty() { 2 } else { 1 };
+                let entry = if joined.is_empty() {
+                    args.get(at + 1).map(|value| (value, value.text.as_str()))
+                } else {
+                    Some((word, joined))
+                };
+                if let Some((value, entry)) = entry {
+                    self.git_config_entry(value, entry, depth);
+                    if !self.policy.deny.is_empty()
+                        && let Some((key, _)) = entry.split_once('=')
+                    {
+                        // Index into words, including the executable at zero.
+                        configs.push((key, at + 1..end + 1));
+                    }
                 }
-                at += 2;
-                continue;
-            }
-            if let Some(entry) = text.strip_prefix("-c").filter(|s| !s.is_empty()) {
-                self.git_config_entry(word, entry, depth);
-                at += 1;
+                at = end;
                 continue;
             }
             if long_option(text, "--config-env") {
@@ -1044,6 +1064,7 @@ impl Analysis<'_> {
                 at += 1;
                 continue;
             }
+            self.git_status_alias(words, at + 1, &configs);
             self.git_subcommand_exec(text, &args[at + 1..], depth);
             break;
         }
@@ -1119,6 +1140,60 @@ impl Analysis<'_> {
         );
     }
 
+    /// Match the resolved action without reparsing operands. Git consumes the
+    /// alias declaration, while repository options and argument metadata remain.
+    fn git_status_alias(
+        &mut self,
+        words: &[Word],
+        at: usize,
+        configs: &[(&str, std::ops::Range<usize>)],
+    ) {
+        let name = &words[at].text;
+        if self.status_aliases.is_empty() {
+            return;
+        }
+        let Some(alias) = self.status_aliases.get(&name.to_ascii_lowercase()) else {
+            return;
+        };
+        if GIT_CORE_COMMANDS
+            .split_ascii_whitespace()
+            .any(|builtin| builtin == name)
+        {
+            return;
+        }
+        let mut direct = words[..at].to_vec();
+        direct.extend(alias.split_ascii_whitespace().map(|literal| Word {
+            text: literal.to_owned(),
+            raw: literal.to_owned(),
+            ..Word::default()
+        }));
+        direct.extend_from_slice(&words[at + 1..]);
+
+        if self.git_alias_denied(&direct) {
+            self.flag(Rule::Denied, &join(&direct));
+            return;
+        }
+        let key = format!("alias.{name}");
+        let mut without_declaration = Vec::new();
+        let mut start = 0;
+        for (_, range) in configs.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&key)) {
+            without_declaration.extend_from_slice(&direct[start..range.start]);
+            start = range.end;
+        }
+        if start != 0 {
+            without_declaration.extend_from_slice(&direct[start..]);
+            if self.git_alias_denied(&without_declaration) {
+                self.flag(Rule::Denied, &join(&without_declaration));
+            }
+        }
+    }
+
+    fn git_alias_denied(&mut self, words: &[Word]) -> bool {
+        let unknown = words[1..].iter().any(Word::opaque)
+            && self.policy.deny.iter().any(|p| p.is_command("git"));
+        unknown || self.denied(&[&join(words)]) || self.denied_forms(words, true)
+    }
+
     fn git_command_value(&mut self, word: &Word, depth: usize) {
         if word.opaque() {
             self.flag(Rule::Opaque, &word.text);
@@ -1144,7 +1219,21 @@ impl Analysis<'_> {
 
     fn git_config_value(&mut self, key: &str, val: &str, entry: &str, depth: usize) {
         let key_lower = key.to_ascii_lowercase();
-        let alias_bang = key_lower.starts_with("alias.") && val.starts_with('!');
+        let alias = key_lower.starts_with("alias.");
+        if alias && !val.starts_with('!') {
+            // Git aliases receive the caller's remaining arguments. A status alias
+            // always selects that builtin. Other targets may reinterpret the tail.
+            let mut words = val.split_ascii_whitespace();
+            if words.next() != Some("status")
+                || !words.all(|word| matches!(word, "-s" | "--short" | "-b" | "--branch"))
+            {
+                self.flag(Rule::PipeToShell, entry);
+            } else if !self.policy.deny.is_empty() {
+                self.status_aliases
+                    .insert(key_lower[6..].to_owned(), val.to_owned());
+            }
+            return;
+        }
         let is_fsmonitor = key_lower == "core.fsmonitor";
         let setting = key_lower.rsplit_once('.').map(|(_, name)| name);
         let is_filter_cmd = key_lower.starts_with("filter.")
@@ -1156,7 +1245,7 @@ impl Analysis<'_> {
         if (is_fsmonitor || is_filter_cmd) && non_cmd_value {
             return;
         }
-        let exec_key = alias_bang
+        let exec_key = alias
             || is_filter_cmd
             || matches!(
                 key_lower.as_str(),
@@ -1186,15 +1275,21 @@ impl Analysis<'_> {
             return;
         }
         let first_cmd = cmd.split_whitespace().next().map_or("", basename);
-        let always_exec = alias_bang
+        let always_exec = alias
             || is_fsmonitor
             || is_filter_cmd
+            || (matches!(key_lower.as_str(), "core.editor" | "sequence.editor")
+                && !matches!(
+                    val.trim(),
+                    "vi" | "vim" | "nvim" | "nano" | "true" | "false" | ":"
+                ))
             || ((key_lower == "core.pager" || key_lower.starts_with("pager."))
                 && !is_simple_git_pager(cmd))
             || matches!(
                 key_lower.as_str(),
                 "core.sshcommand"
                     | "core.hookspath"
+                    | "core.askpass"
                     | "diff.external"
                     | "gpg.program"
                     | "include.path"
@@ -1210,7 +1305,7 @@ impl Analysis<'_> {
 
     /// Inspects editor command flags (`-c`, `--cmd`, `+cmd`) for shell
     /// escapes such as `vim -c '!...'` or `nvim +'term ...'`.
-    fn editor(&mut self, name: &str, args: &[Word], depth: usize) {
+    fn editor(&mut self, name: &str, args: &[Word], attached_stdin: bool, depth: usize) {
         const LONG_VALUES: &[&str] = &[
             "--startuptime",
             "--log",
@@ -1220,10 +1315,8 @@ impl Analysis<'_> {
             "--gui-dialog-file",
             "--listen",
             "--server",
-            "--remote-send",
-            "--remote-expr",
         ];
-        let mut ex_mode = name == "ex";
+        let mut ex_mode = matches!(name, "ex" | "gex");
         let mut at = 0;
         while let Some(word) = args.get(at) {
             let text = word.text.as_str();
@@ -1236,7 +1329,28 @@ impl Analysis<'_> {
             let (option, value) = text
                 .split_once('=')
                 .map_or((text, None), |(option, value)| (option, Some(value)));
-            if option.eq_ignore_ascii_case("--cmd") {
+            if option.eq_ignore_ascii_case("--remote-send")
+                || option.eq_ignore_ascii_case("--remote-expr")
+            {
+                self.flag(Rule::PipeToShell, option);
+                at += 1 + usize::from(value.is_none());
+            } else if gui_display_option(option) {
+                // GTK consumes these before Vim interprets its own options.
+                // An option-like separate value is ambiguous across builds.
+                let literal = match value {
+                    Some(value) => !value.is_empty(),
+                    None => args
+                        .get(at + 1)
+                        .is_some_and(|v| !v.text.is_empty() && !v.text.starts_with(['-', '+'])),
+                };
+                if !literal {
+                    self.flag(Rule::Opaque, text);
+                }
+                at += 1 + usize::from(value.is_none());
+            } else if option.starts_with("--gtk-") || option.starts_with("--gdk-") {
+                self.flag(Rule::Opaque, text);
+                at += 1;
+            } else if option.eq_ignore_ascii_case("--cmd") {
                 if let Some(value) = value {
                     self.editor_command(word, value, depth);
                     at += 1;
@@ -1261,11 +1375,19 @@ impl Analysis<'_> {
             } else {
                 at += self.editor_short_options(word, args.get(at + 1), &mut ex_mode, depth);
             }
-            for consumed in &args[begin..at.min(args.len())] {
-                if consumed.opaque() {
+            for (offset, consumed) in args[begin..at.min(args.len())].iter().enumerate() {
+                let option = consumed.text.split('=').next().unwrap_or_default();
+                let gtk_value = offset != 0
+                    && (gui_display_option(option)
+                        || option.starts_with("--gtk-")
+                        || option.starts_with("--gdk-"));
+                if consumed.opaque() || gtk_value {
                     self.flag(Rule::Opaque, &consumed.text);
                 }
             }
+        }
+        if ex_mode && attached_stdin {
+            self.flag(Rule::PipeToShell, name);
         }
     }
 
@@ -1311,7 +1433,12 @@ impl Analysis<'_> {
                     flags = flags.trim_start_matches(|ch: char| ch.is_ascii_digit());
                 }
                 'q' | 't' => return usize::from(flags.is_empty()) + 1,
-                's' if !*ex_mode => return 2,
+                's' if !*ex_mode => {
+                    if next.is_some_and(is_stdin_source) {
+                        self.flag(Rule::PipeToShell, "-s");
+                    }
+                    return 2;
+                }
                 'i' | 'T' | 'u' | 'U' | 'w' | 'W' | 'P' => return 2,
                 'V' => return 1,
                 _ => {}
@@ -1328,6 +1455,7 @@ impl Analysis<'_> {
         if !self.spend(raw_cmd, depth) {
             return;
         }
+        let before = self.findings.len();
         let mut remaining = raw_cmd;
         loop {
             let trimmed = ex_command_body(remaining);
@@ -1380,6 +1508,10 @@ impl Analysis<'_> {
             };
             remaining = rest;
         }
+        // Include text beyond a potential Ex comment in the literal grammar.
+        if self.findings.len() == before && !raw_cmd.split(['|', '\n']).all(ordinary_ex_segment) {
+            self.flag(Rule::Opaque, raw_cmd);
+        }
     }
 
     fn make_stdin(&mut self, command: &Command, args: &[Word], attached_stdin: bool, depth: usize) {
@@ -1429,24 +1561,114 @@ impl Analysis<'_> {
             self.awk_interpreter(command, args, attached_stdin, depth);
             return;
         }
-        if let Some(code) = inline_code(name, args) {
-            self.foreign(&code, depth);
+        if !is_program_interpreter(name) {
             return;
         }
-        if !is_program_interpreter(name)
-            || args
-                .iter()
-                .any(|w| matches!(w.text.as_str(), "-m" | "--module"))
-        {
+        let inline: &[&str] = match name {
+            "perl" | "ruby" | "luajit" => &["-e", "-E"],
+            "lua" => &["-e"],
+            "node" | "nodejs" | "deno" | "bun" => &["-e", "-p", "--eval", "--print"],
+            "php" => &["-r"],
+            _ => &[],
+        };
+        let python = name.starts_with("python") || matches!(name, "pypy" | "pypy3");
+        let mut words = args.iter();
+        let mut inline_program = false;
+        let mut after_options = false;
+        while let Some(word) = words.next() {
+            let text = word.text.as_str();
+            if !after_options && text == "--" {
+                after_options = true;
+                continue;
+            }
+            if !after_options && inline.contains(&text) {
+                if let Some(code) = words.next() {
+                    self.foreign(&code.text, depth);
+                }
+                inline_program = true;
+                continue;
+            }
+            if !after_options && text.starts_with('-') && text != "-" {
+                if python && self.python_option(text, &mut words, attached_stdin, depth) {
+                    return;
+                }
+                continue;
+            }
+            // Arguments following the program are data. Before an explicit
+            // delimiter, a runtime-selected first character can be an option.
+            if !inline_program
+                && (is_stdin_program_source(word, attached_stdin)
+                    || (attached_stdin && !after_options && leads_with_expansion(word)))
+            {
+                self.scan_stdin_program(command, &join(args), depth);
+            }
             return;
         }
-        let operand = subcommand(args, &["-m", "-W", "-X"]);
-        let reads_stdin = operand.map_or(attached_stdin, |word| {
-            is_stdin_program_source(word, attached_stdin)
-        });
-        if reads_stdin {
+        if attached_stdin && !inline_program {
             self.scan_stdin_program(command, &join(args), depth);
         }
+    }
+
+    /// Consume a Python option. A script or module selector ends option parsing.
+    fn python_option(
+        &mut self,
+        text: &str,
+        words: &mut std::slice::Iter<'_, Word>,
+        attached_stdin: bool,
+        depth: usize,
+    ) -> bool {
+        if let Some(long) = text.strip_prefix("--") {
+            match long {
+                "module" => return true,
+                "check-hash-based-pycs" => {
+                    words.next();
+                }
+                "version"
+                | "help"
+                | "help-env"
+                | "help-xoptions"
+                | "help-all"
+                | "check-hash-based-pycs=always"
+                | "check-hash-based-pycs=never"
+                | "check-hash-based-pycs=default" => {}
+                _ if attached_stdin => self.flag(Rule::Opaque, text),
+                _ => {}
+            }
+            return false;
+        }
+
+        let mut flags = text[1..].chars();
+        while let Some(flag) = flags.next() {
+            match flag {
+                // Inspection reads stdin after a file, inline program, or module.
+                'i' if attached_stdin => self.flag(Rule::PipeToShell, text),
+                'c' => {
+                    let code = flags.as_str();
+                    if !code.is_empty() {
+                        self.foreign(code, depth);
+                    } else if let Some(value) = words.next() {
+                        self.foreign(&value.text, depth);
+                    }
+                    return true;
+                }
+                'm' => return true,
+                'W' | 'X' => {
+                    if flags.as_str().is_empty() {
+                        words.next();
+                    }
+                    break;
+                }
+                'b' | 'B' | 'd' | 'E' | 'h' | 'i' | 'I' | 'O' | 'P' | 'q' | 'R' | 's' | 'S'
+                | 'u' | 'v' | 'V' | 'x' | '?' => {}
+                _ => {
+                    if attached_stdin {
+                        self.flag(Rule::Opaque, text);
+                    }
+                    break;
+                }
+            }
+        }
+        false
     }
 
     fn awk_interpreter(
@@ -1684,17 +1906,35 @@ impl Analysis<'_> {
                 continue;
             };
             match name {
-                "GIT_PAGER" | "GIT_SSH_COMMAND" => {
+                "GIT_PAGER"
+                | "GIT_SSH_COMMAND"
+                | "GIT_SSH"
+                | "GIT_EDITOR"
+                | "GIT_SEQUENCE_EDITOR"
+                | "GIT_ASKPASS"
+                | "GIT_EXTERNAL_DIFF" => {
                     if word.opaque() {
                         self.flag(Rule::Opaque, &word.text);
                     } else {
-                        let key = if name == "GIT_PAGER" {
-                            "core.pager"
-                        } else {
-                            "core.sshCommand"
+                        let key = match name {
+                            "GIT_PAGER" => "core.pager",
+                            "GIT_EDITOR" => "core.editor",
+                            "GIT_SEQUENCE_EDITOR" => "sequence.editor",
+                            "GIT_ASKPASS" => "core.askpass",
+                            "GIT_EXTERNAL_DIFF" => "diff.external",
+                            _ => "core.sshcommand",
                         };
                         self.git_config_value(key, value, &word.text, depth);
                     }
+                }
+                "GIT_PROXY_COMMAND"
+                | "GIT_EXEC_PATH"
+                | "GIT_TEMPLATE_DIR"
+                | "GIT_CONFIG"
+                | "GIT_CONFIG_PARAMETERS"
+                | "GIT_CONFIG_GLOBAL"
+                | "GIT_CONFIG_SYSTEM" => {
+                    self.flag(Rule::PipeToShell, &word.text);
                 }
                 "VIMINIT" | "EXINIT" => self.editor_command(word, value, depth),
                 _ if name.starts_with("GIT_CONFIG_") => {
@@ -1980,9 +2220,20 @@ impl Analysis<'_> {
                     flag(self, Rule::PipeToShell);
                 }
             }
-            "git" if !bare => self.git_exec(args, depth),
-            "vim" | "nvim" | "vi" | "ex" | "view" | "vimdiff" | "nvimdiff" | "gvim" => {
-                self.editor(name, args, depth);
+            "git" if !bare => self.git_exec(words, depth),
+            name if let Some(canonical) = canonical_editor(name) => {
+                if name != canonical && self.policy.deny.iter().any(|p| p.may_name(canonical, true))
+                {
+                    let mut invocation = words.to_vec();
+                    canonical.clone_into(&mut invocation[0].text);
+                    canonical.clone_into(&mut invocation[0].raw);
+                    let unknown = args.iter().any(Word::opaque)
+                        && self.policy.deny.iter().any(|p| p.is_command(canonical));
+                    if unknown || self.denied_forms(&invocation, true) {
+                        self.flag(Rule::Denied, &join(words));
+                    }
+                }
+                self.editor(name, args, attached_stdin, depth);
             }
             "make" | "gmake" | "bmake" | "nmake" => {
                 self.make_stdin(command, args, attached_stdin, depth);
@@ -2378,6 +2629,19 @@ fn subcommand<'a>(args: &'a [Word], values: &[&str]) -> Option<&'a Word> {
     args.get(skip_options(args, values))
 }
 
+/// Long-standing core Git commands take precedence over aliases. For optional
+/// or newer commands the guarded host's Git build is unknown, so a visible
+/// alias can still require confirmation under a matching host deny.
+const GIT_CORE_COMMANDS: &str = "
+add am apply archive bisect blame branch bundle cat-file check-attr check-ref-format checkout
+cherry cherry-pick clean clone commit config describe diff diff-files diff-index diff-tree fetch
+fetch-pack fmt-merge-msg for-each-ref format-patch fsck gc grep hash-object help init init-db log
+ls-files ls-remote ls-tree merge merge-base merge-file merge-index merge-tree mv pack-objects
+pack-refs prune pull push read-tree rebase receive-pack reflog remote reset rev-list rev-parse
+revert rm send-pack show show-branch show-ref stash status symbolic-ref tag update-index
+update-ref update-server-info upload-archive upload-pack var verify-pack verify-tag version
+write-tree";
+
 const GIT_GLOBAL_VALUES: &[&str] = &[
     "-C",
     "--attr-source",
@@ -2646,6 +2910,67 @@ fn ex_command_body(mut text: &str) -> &str {
     }
 }
 
+fn canonical_editor(name: &str) -> Option<&'static str> {
+    match name {
+        "nvim" | "nvimdiff" => Some("nvim"),
+        "ex" | "gex" => Some("ex"),
+        "vim" | "vi" | "view" | "vimdiff" | "gvim" | "vim.basic" | "vim.tiny" | "vim.nox"
+        | "vim.gtk" | "vim.gtk3" | "vim.motif" | "vim.athena" | "evim" | "eview" | "gview"
+        | "gvimdiff" | "vimx" | "rvim" | "rview" | "rgvim" | "rgview" => Some("vim"),
+        _ => None,
+    }
+}
+
+fn gui_display_option(option: &str) -> bool {
+    matches!(
+        option,
+        "-fn"
+            | "-font"
+            | "-geom"
+            | "-geometry"
+            | "-bg"
+            | "-background"
+            | "-fg"
+            | "-foreground"
+            | "--role"
+            | "--display"
+            | "--name"
+            | "--class"
+            | "--screen"
+    )
+}
+
+/// Literal startup operations whose complete arguments have ordinary editor roles.
+fn ordinary_ex_segment(segment: &str) -> bool {
+    let mut words = segment
+        .trim_start()
+        .trim_start_matches(':')
+        .split_ascii_whitespace();
+    let Some(name) =
+        words.find(|word| !matches!(*word, "silent" | "silent!" | "keepjumps" | "noautocmd"))
+    else {
+        return true;
+    };
+    match name {
+        "set" | "setlocal" => words.all(|option| {
+            matches!(
+                option,
+                "number" | "nonumber" | "relativenumber" | "norelativenumber" | "list" | "nolist"
+            )
+        }),
+        "w" | "w!" | "write" | "write!" => {
+            words.next().is_none_or(|path| {
+                path.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'_' | b'-'))
+            }) && words.next().is_none()
+        }
+        "q" | "q!" | "quit" | "quit!" | "wq" | "x" | "p" | "print" | "number" => {
+            words.next().is_none()
+        }
+        _ => false,
+    }
+}
+
 fn ex_range_end(text: &str) -> &str {
     if let Some(rest) = text.strip_prefix(['%', '*']) {
         return rest;
@@ -2750,8 +3075,22 @@ fn is_stdin_source(word: &Word) -> bool {
 }
 
 fn is_stdin_program_source(word: &Word, attached_stdin: bool) -> bool {
-    is_stdin_source(word)
-        || (attached_stdin && leads_with_expansion(word) && !word.text.contains('/'))
+    if is_stdin_source(word) {
+        return true;
+    }
+    if !attached_stdin || !word.opaque() {
+        return false;
+    }
+    // A quoted expansion followed by a fixed ordinary filename still names
+    // one script. A directory, stdin name, or descriptor number can select stdin.
+    let named_file = word.text.rsplit_once('/').is_some_and(|(_, file)| {
+        !matches!(file, "" | "." | ".." | "-" | "stdin")
+            && !file.bytes().all(|b| b.is_ascii_digit())
+            && file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    });
+    word.split || word.glob || word.history || !named_file
 }
 
 /// Preserve the argument's own leading expansion when it shares an option word.
@@ -2794,13 +3133,13 @@ impl AwkScan<'_> {
             }
             return (true, false);
         }
-        if long_option(opt, "--include") {
+        if long_option(opt, "--include") || long_option(opt, "--load") {
             self.file_reads_stdin |=
                 val.is_some_and(|word| is_stdin_program_source(word, self.attached_stdin));
             return (true, false);
         }
         (
-            ["--field-separator", "--assign", "--load"]
+            ["--field-separator", "--assign"]
                 .iter()
                 .any(|name| long_option(opt, name)),
             false,
@@ -2828,8 +3167,8 @@ impl AwkScan<'_> {
                 // Optional-argument gawk flags (`d::`, `D::`, `L::`, `o::`, `p::`)
                 // attach their value only within this word.
                 'p' | 'o' | 'd' | 'D' | 'L' => return (false, 1),
-                'F' | 'v' | 'l' | 'Z' => return (false, if rest.is_empty() { 2 } else { 1 }),
-                'f' | 'E' | 'e' | 'i' => {
+                'F' | 'v' | 'Z' => return (false, if rest.is_empty() { 2 } else { 1 }),
+                'f' | 'E' | 'e' | 'i' | 'l' => {
                     let (val, consumed) = if rest.is_empty() {
                         (args.get(at + 1).cloned(), 2)
                     } else {
@@ -2839,6 +3178,7 @@ impl AwkScan<'_> {
                         'f' => "--file",
                         'E' => "--exec",
                         'i' => "--include",
+                        'l' => "--load",
                         _ => "--source",
                     };
                     let (_, stop) = self.record_named_option(flag, val.as_ref());
@@ -2879,13 +3219,6 @@ impl AwkScan<'_> {
     }
 }
 
-fn reads_pipe_or_process(command: &Command) -> bool {
-    command.stage > 0
-        || command.redirects.iter().any(|r| {
-            r.kind == RedirectKind::Read && (r.target.process || is_stdin_source(&r.target))
-        })
-}
-
 fn is_program_interpreter(name: &str) -> bool {
     name.starts_with("python")
         || matches!(
@@ -2902,23 +3235,6 @@ fn is_program_interpreter(name: &str) -> bool {
                 | "bun"
                 | "php"
         )
-}
-
-/// The code a language interpreter runs from its arguments.
-fn inline_code(name: &str, args: &[Word]) -> Option<String> {
-    let flags: &[&str] = match name {
-        n if n.starts_with("python") || n == "pypy" || n == "pypy3" => &["-c"],
-        "perl" | "ruby" | "lua" | "luajit" => &["-e", "-E"],
-        "node" | "nodejs" | "deno" | "bun" => &["-e", "-p", "--eval", "--print"],
-        "php" => &["-r"],
-        _ => return None,
-    };
-    let code: Vec<&str> = args
-        .windows(2)
-        .filter(|pair| flags.contains(&pair[0].text.as_str()))
-        .map(|pair| pair[1].text.as_str())
-        .collect();
-    (!code.is_empty()).then(|| code.join("\n"))
 }
 
 /// The word's value starts with an expansion, so its first character, and

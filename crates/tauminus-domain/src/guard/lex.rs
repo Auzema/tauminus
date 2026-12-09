@@ -75,6 +75,8 @@ pub(super) struct Command {
     pub(super) stage: usize,
     /// Text a here-document or here-string feeds to standard input.
     pub(super) input: Option<String>,
+    /// A redirection selects input for descriptor zero, including a file or fd.
+    pub(super) stdin_redirect: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,9 +112,9 @@ pub(super) fn lex(src: &str) -> Script {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
-    Redirect(RedirectKind),
-    HereDoc { strip_tabs: bool },
-    HereString,
+    Redirect(RedirectKind, bool),
+    HereDoc { strip_tabs: bool, stdin: bool },
+    HereString { stdin: bool },
 }
 
 struct HereDoc {
@@ -120,6 +122,7 @@ struct HereDoc {
     command: usize,
     delimiter: String,
     strip_tabs: bool,
+    stdin: bool,
     /// An unquoted delimiter: the body's substitutions run.
     expands: bool,
 }
@@ -278,7 +281,7 @@ impl Lexer {
                 if self.peek() == Some('>') {
                     self.i += 1;
                 }
-                self.redirect = Some(Pending::Redirect(RedirectKind::Write));
+                self.redirect = Some(Pending::Redirect(RedirectKind::Write, false));
             }
             _ => {
                 self.end_command(false);
@@ -307,6 +310,12 @@ impl Lexer {
                     .iter()
                     .all(|&(c, quoted)| !quoted && c.is_ascii_digit())
         });
+        let zero = self
+            .word
+            .as_ref()
+            .is_some_and(|w| w.chars.iter().all(|&(ch, _)| ch == '0'));
+        let stdin = c == '<' && (!descriptor || zero);
+        self.command.stdin_redirect |= stdin;
         if descriptor {
             self.word = None;
         } else {
@@ -319,25 +328,31 @@ impl Lexer {
                 match self.peek() {
                     Some('<') => {
                         self.i += 1;
-                        Pending::HereString
+                        Pending::HereString { stdin }
                     }
                     Some('-') => {
                         self.i += 1;
-                        Pending::HereDoc { strip_tabs: true }
+                        Pending::HereDoc {
+                            strip_tabs: true,
+                            stdin,
+                        }
                     }
-                    _ => Pending::HereDoc { strip_tabs: false },
+                    _ => Pending::HereDoc {
+                        strip_tabs: false,
+                        stdin,
+                    },
                 }
             }
             ('<' | '>', Some('&')) => {
                 self.i += 1;
-                Pending::Redirect(RedirectKind::Dup)
+                Pending::Redirect(RedirectKind::Dup, c == '>' && descriptor && zero)
             }
             ('<', Some('>')) | ('>', Some('>' | '|')) => {
                 self.i += 1;
-                Pending::Redirect(RedirectKind::Write)
+                Pending::Redirect(RedirectKind::Write, false)
             }
-            ('<', _) => Pending::Redirect(RedirectKind::Read),
-            _ => Pending::Redirect(RedirectKind::Write),
+            ('<', _) => Pending::Redirect(RedirectKind::Read, false),
+            _ => Pending::Redirect(RedirectKind::Write, false),
         };
         self.redirect = Some(pending);
     }
@@ -686,7 +701,12 @@ impl Lexer {
 
     fn redirected(&mut self, pending: Pending, target: Word) {
         match pending {
-            Pending::Redirect(kind) => {
+            Pending::Redirect(kind, dup_to_stdin) => {
+                // A descriptor duplicated onto zero can be readable regardless
+                // of the operator spelling. A literal output filename cannot.
+                self.command.stdin_redirect |= dup_to_stdin
+                    && (target.opaque()
+                        || target.text.trim_end_matches('-').parse::<u32>().is_ok());
                 // `>&file` writes to a file; `>&2` and `>&-` duplicate.
                 let kind = if kind == RedirectKind::Dup
                     && !target.text.is_empty()
@@ -698,13 +718,15 @@ impl Lexer {
                 };
                 self.command.redirects.push(Redirect { kind, target });
             }
-            Pending::HereDoc { strip_tabs } => self.heredocs.push(HereDoc {
+            Pending::HereDoc { strip_tabs, stdin } => self.heredocs.push(HereDoc {
+                stdin,
                 command: self.script.commands.len(),
                 expands: !target.raw.contains(['\'', '"', '\\']),
                 delimiter: target.text,
                 strip_tabs,
             }),
-            Pending::HereString => {
+            Pending::HereString { stdin: false } => {}
+            Pending::HereString { stdin: true } => {
                 let input = self.command.input.get_or_insert_with(String::new);
                 input.push_str(&target.text);
                 input.push('\n');
@@ -756,6 +778,9 @@ impl Lexer {
                 // Quotes are plain text in a body; `$(...)` inside them runs.
                 let body: String = body.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
                 self.script.scanned.push(body);
+            }
+            if !doc.stdin {
+                continue;
             }
             let target = if doc.command < self.script.commands.len() {
                 &mut self.script.commands[doc.command]
