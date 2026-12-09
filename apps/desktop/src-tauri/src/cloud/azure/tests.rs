@@ -79,7 +79,9 @@ else:sys.exit(2)
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let state = fixture(root);
-        let path = Path::new("/checkout-a");
+        let checkout = root.join("checkout-a");
+        fs::create_dir(&checkout).unwrap();
+        let path = checkout.as_path();
         let form = ask();
         let old = form.request(path, now().unwrap()).unwrap();
         fs::write(root.join("token"), &old.token).unwrap();
@@ -94,7 +96,7 @@ else:sys.exit(2)
         drop(book);
         let mut next = form;
         next.scope.lab = "lab-b".into();
-        let resolve = || async { Ok(PathBuf::from("/checkout-a")) };
+        let resolve = || async { Ok(path.to_owned()) };
         for outcome in [
             "failed",
             "partial",
@@ -149,6 +151,57 @@ else:sys.exit(2)
         assert_eq!(book.rows[0].identity, Some(vm.identity));
     }
     #[tokio::test]
+    async fn replacing_the_directory_or_git_identity_at_the_approved_path_never_dispatches() {
+        for mode in ["directory", "git-directory", "gitfile", "gitfile-content"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let state = fixture(root);
+            let checkout = root.join("checkout");
+            fs::create_dir(&checkout).unwrap();
+            let git = checkout.join(".git");
+            if mode == "git-directory" {
+                fs::create_dir(&git).unwrap();
+            }
+            if mode.starts_with("gitfile") {
+                fs::write(&git, "gitdir: ../original").unwrap();
+            }
+            let mut form = ask();
+            form.scope.lab = "lab-b".into();
+            let error = create(
+                &state,
+                &form,
+                || async { Ok(checkout.clone()) },
+                async |question| {
+                    assert!(question.contains(checkout.to_str().unwrap()));
+                    match mode {
+                        "directory" => {
+                            fs::rename(&checkout, root.join("old-dir")).unwrap();
+                            fs::create_dir(&checkout).unwrap();
+                        }
+                        "git-directory" => {
+                            fs::rename(&git, root.join("old-git")).unwrap();
+                            fs::create_dir(&git).unwrap();
+                        }
+                        "gitfile" => {
+                            fs::rename(&git, root.join("old-git")).unwrap();
+                            fs::write(&git, "gitdir: ../original").unwrap();
+                        }
+                        _ => fs::write(&git, "gitdir: ../replacement").unwrap(),
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.message.contains("changed during confirmation"),
+                "{mode}: {error:?}"
+            );
+            assert!(!root.join("posts").exists());
+            assert!(!state.directories.azure.join("reservations.json").exists());
+        }
+    }
+    #[tokio::test]
     async fn a_lab_changed_during_approval_never_receives_creation() {
         let temp = tempfile::tempdir().unwrap();
         let state = fixture(temp.path());
@@ -157,7 +210,7 @@ else:sys.exit(2)
         let err = create(
             &state,
             &form,
-            || async { Ok(PathBuf::from("/checkout-a")) },
+            || async { Ok(temp.path().to_owned()) },
             async |question| {
                 assert!(question.contains(FIRST));
                 fs::write(temp.path().join("identity"), SECOND).unwrap();
@@ -191,10 +244,12 @@ case "$1 $2" in "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-
         Clis::in_dirs(vec![dir.path().into()], std::time::Duration::from_secs(3)),
     );
     let form = ask();
+    let checkout = dir.path().join("checkout-a");
+    fs::create_dir(&checkout).unwrap();
     let err = create(
         &state,
         &form,
-        || async { Ok(PathBuf::from("/checkout-a")) },
+        || async { Ok(checkout.clone()) },
         async |question| {
             for value in [
                 "/checkout-a",
@@ -220,13 +275,12 @@ case "$1 $2" in "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-
         || {
             let n = calls.get();
             calls.set(n + 1);
-            async move {
-                Ok(PathBuf::from(if n == 0 {
-                    "/checkout-a"
-                } else {
-                    "/different"
-                }))
-            }
+            let path = if n == 0 {
+                checkout.clone()
+            } else {
+                dir.path().join("different")
+            };
+            async move { Ok(path) }
         },
         async |_| Ok(()),
     )
@@ -248,7 +302,7 @@ case "$1 $2" in
 "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.DevTestLab/labs/lab","uniqueIdentifier":"11111111-2222-3333-4444-dddddddddddd","location":"eastus"}' ;;
 "lab vm") echo '[]' ;;
 "rest --method") echo sent >> dispatches
-  if [ -f deny ]; then echo 'ERROR: Forbidden({"error":{"code":"AuthorizationFailed"}})' >&2; else echo 'No response' >&2; fi
+  if [ -f deny ]; then python3 -c 'import json,sys;print("ERROR: Forbidden("+json.dumps({"error":{"message":"private-provider-detail"*400,"code":"AuthorizationFailed"}})+")",file=sys.stderr)'; else echo 'No response' >&2; fi
   exit 1 ;;
 *) exit 3 ;;
 esac"#).unwrap();
@@ -258,12 +312,14 @@ esac"#).unwrap();
         Clis::in_dirs(vec![dir.path().into()], std::time::Duration::from_secs(3)),
     );
     let form = ask();
-    let folder = || async { Ok(PathBuf::from("/work/a")) };
+    let folder = || async { Ok(dir.path().to_owned()) };
     fs::write(dir.path().join("deny"), "").unwrap();
-    assert!(
-        create(&state, &form, folder, async |_| Ok(()))
-            .await
-            .is_err()
+    let denied = create(&state, &form, folder, async |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        denied.message,
+        "Azure denied this launch. Check lab permissions and policy."
     );
     assert!(
         Book::open(&state.directories.azure)

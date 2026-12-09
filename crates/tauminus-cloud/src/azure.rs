@@ -200,25 +200,33 @@ impl std::fmt::Display for AzureCreateError {
 }
 impl std::error::Error for AzureCreateError {}
 
-fn classify_create(error: &str) -> AzureCreateError {
-    // az rest formats an immediate non-success HTTP reply as "Forbidden({?})".
-    // Only decode a complete service envelope. Never expose the body.
-    let error = error.strip_prefix("ERROR: ").unwrap_or(error);
-    let code = error
-        .strip_prefix("Forbidden(")
-        .and_then(|s| s.strip_suffix(')'))
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    if matches!(
-        code.as_ref().and_then(|v| v["error"]["code"].as_str()),
-        Some("AuthorizationFailed" | "RequestDisallowedByPolicy")
-    ) {
-        return AzureCreateError::Rejected(
-            "Azure denied this launch. Check lab permissions and policy.".into(),
-        );
+const LAUNCH_DENIED: &str = "Azure denied this launch. Check lab permissions and policy.";
+const LAUNCH_UNCONFIRMED: &str =
+    "Azure did not confirm creation. Refresh the lab inventory before another launch.";
+
+fn launch_error(bytes: &[u8], complete: bool) -> String {
+    // A clipped service envelope or lost response cannot release the reservation.
+    #[derive(Deserialize)]
+    struct Body<'a> {
+        #[serde(borrow)]
+        error: Code<'a>,
     }
-    AzureCreateError::Unconfirmed(
-        "Azure did not confirm creation. Refresh the lab inventory before another launch.".into(),
-    )
+    #[derive(Deserialize)]
+    struct Code<'a> {
+        code: &'a str,
+    }
+    let body = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| complete)
+        .map(str::trim)
+        .map(|s| s.strip_prefix("ERROR: ").unwrap_or(s))
+        .and_then(|s| s.strip_prefix("Forbidden("))
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| serde_json::from_str::<Body<'_>>(s).ok());
+    match body.map(|b| b.error.code) {
+        Some("AuthorizationFailed" | "RequestDisallowedByPolicy") => LAUNCH_DENIED.into(),
+        _ => LAUNCH_UNCONFIRMED.into(),
+    }
 }
 
 struct Command {
@@ -274,17 +282,25 @@ impl Clis {
             "--output",
             output,
         ]);
-        tauminus_cli::run(
+        let summary = if command.starts_with(&["rest", "--method", "post"]) {
+            launch_error
+        } else {
+            tauminus_cli::display_error
+        };
+        tauminus_cli::run_with_error_summary(
             "az",
             &cli.program,
             &args,
-            &[
-                ("AZURE_CORE_COLLECT_TELEMETRY", "no"),
-                ("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"),
-            ],
+            tauminus_cli::ChildEnv {
+                set: &[
+                    ("AZURE_CORE_COLLECT_TELEMETRY", "no"),
+                    ("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no"),
+                ],
+                remove: &[],
+            },
             self.deadline,
-            4 * 1024 * 1024,
-            0,
+            (4 * 1024 * 1024, 0),
+            summary,
         )
         .await
     }
@@ -454,7 +470,11 @@ impl Clis {
             .await
             .map_err(Unconfirmed)?;
         if !run.status.success() {
-            return Err(classify_create(&run.error));
+            return Err(if run.error == LAUNCH_DENIED {
+                Rejected(run.error)
+            } else {
+                Unconfirmed(run.error)
+            });
         }
         let row = self.lab_row(s, &name).await.map_err(|_| Unconfirmed("Azure accepted the request. The VM receipt is not available yet. Refresh the lab inventory.".into()))?;
         let m = parse(s, &row).map_err(Unconfirmed)?;

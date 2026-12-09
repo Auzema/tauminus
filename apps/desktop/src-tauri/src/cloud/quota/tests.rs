@@ -109,8 +109,10 @@ fn aws_ask() -> CloudMachineAsk {
 fn azure_ask(checkout: Option<&str>) -> AzureAsk {
     serde_json::from_value(json!({"scope":{"subscription":"11111111-2222-3333-4444-555555555555","group":"rg","lab":"lab"},"project":"project-a","checkout":checkout,"image":"Canonical:ubuntu:server:latest","size":"Standard_B2s","network":"labnet","subnet":"workers","login":"worker","publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9","ttlHours":1})).unwrap()
 }
-async fn folder() -> Result<PathBuf, CommandError> {
-    Ok(PathBuf::from("/work/project"))
+fn project(root: &Path) -> PathBuf {
+    let path = root.join("work/project");
+    fs::create_dir_all(&path).unwrap();
+    path
 }
 async fn approved(question: String) -> Result<(), CommandError> {
     assert!(question.contains("/work/"));
@@ -120,6 +122,8 @@ async fn approved(question: String) -> Result<(), CommandError> {
 #[tokio::test]
 async fn aws_in_flight_and_ambiguous_after_restart_block_azure_until_the_native_token_settles() {
     let f = Fixture::new();
+    let path = project(f.root.path());
+    let folder = || async { Ok(path.clone()) };
     let (ec2, az) = f.clients();
     let a = aws_ask();
     let b = azure_ask(None);
@@ -174,6 +178,8 @@ async fn aws_in_flight_and_ambiguous_after_restart_block_azure_until_the_native_
 #[tokio::test]
 async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     let f = Fixture::new();
+    let path = project(f.root.path());
+    let folder = || async { Ok(path.clone()) };
     let (ec2, az) = f.clients();
     f.mode("success");
     machines::approved_create(&ec2, &aws_ask(), folder, approved)
@@ -187,10 +193,11 @@ async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     );
     assert!(f.writes("azure-writes").is_empty());
     // Distinct registered sibling checkouts in the same project have independent slots.
-    let sibling = Path::new("/work/sibling");
+    let sibling = f.root.path().join("work/sibling");
+    fs::create_dir(&sibling).unwrap();
     azure::create(
         &az,
-        &azure_ask(Some("/work/sibling")),
+        &azure_ask(sibling.to_str()),
         || async { Ok(sibling.to_owned()) },
         approved,
     )

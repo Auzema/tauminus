@@ -178,3 +178,35 @@ async fn azure_refusals_and_a_damaged_sibling_preserve_healthy_identity() {
     std::fs::write(d.0.join("console"), "ssh-ed25519 untrusted\n").unwrap();
     assert!(c.azure_console(&m).await.is_err());
 }
+
+#[tokio::test]
+async fn incomplete_or_oversized_authorization_errors_never_release_an_unknown_launch() {
+    let d = Dir::new("azure-denial-boundary");
+    let r = request();
+    fixture(&d, &r);
+    let cli = std::fs::read_to_string(d.0.join("az")).unwrap();
+    let cli = cli.replace(
+        "  : > created ;;",
+        "  if [ -f response ]; then cat response >&2; exit 1; fi\n  : > created ;;",
+    );
+    assert!(cli.contains("cat response"));
+    std::fs::write(d.0.join("az"), cli).unwrap();
+    let c = d.clis();
+    let lab = c.azure_lab(&r.scope).await.unwrap();
+    let natural = |n: usize| {
+        format!(
+            "ERROR: Forbidden({{\"error\":{{\"message\":\"{}\",\"code\":\"AuthorizationFailed\"}}}})",
+            "private".repeat(n)
+        )
+    };
+    for reply in [
+        natural(10_000),
+        format!("{} trailing", natural(80)),
+        "ERROR: Forbidden(".to_owned(),
+    ] {
+        std::fs::write(d.0.join("response"), reply).unwrap();
+        let err = c.azure_create(&r, &lab).await.unwrap_err();
+        assert!(matches!(err, AzureCreateError::Unconfirmed(_)));
+        assert!(!err.to_string().contains("private"));
+    }
+}

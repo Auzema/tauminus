@@ -15,13 +15,12 @@ use sha2::{Digest as _, Sha256};
 use specta::Type;
 use std::{
     fs,
-    io::{Read as _, Write as _},
+    io::Write as _,
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauminus_app::ports::HostExec as _;
 use tauminus_cloud::managed::{
     ENDPOINT, Lease, ManagedStatus, Reply, Request, hex_id, valid_console_key, valid_id,
 };
@@ -175,50 +174,12 @@ impl Managed {
         Ok(bytes)
     }
     async fn checkout_id(&self, project: &str, folder: &Path) -> Result<String, CommandError> {
-        let local = tauminus_pty::LocalHost::new()
-            .bind(&tauminus_domain::HostRef::Local, false)
-            .await
-            .map_err(|_| failed("Could not identify the local checkout."))?;
         let mut hash = Sha256::new();
         hash.update(self.namespace()?);
         hash.update(project.as_bytes());
         hash.update([0]);
         hash.update(folder.as_os_str().as_encoded_bytes());
-        let git = folder.join(".git");
-        for path in [folder, git.as_path()] {
-            let text = path
-                .to_str()
-                .ok_or_else(|| failed("Invalid checkout path."))?;
-            let metadata = match fs::symlink_metadata(path) {
-                Ok(m) => m,
-                Err(e) if path == git && e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(failed("Could not identify the checkout.")),
-            };
-            let id = if metadata.is_dir() {
-                local
-                    .dir_identity(text)
-                    .await
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| failed("Could not identify the checkout directory."))?
-            } else if path == git && metadata.is_file() {
-                let (f, id) = tauminus_pty::open_pinned_file(path)
-                    .map_err(|_| failed("Could not pin the checkout's Git link."))?;
-                let mut bytes = Vec::new();
-                f.take(8193)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| failed("Could not read the checkout's Git link."))?;
-                if bytes.len() > 8192 {
-                    return Err(failed("Invalid Git link."));
-                }
-                hash.update(bytes);
-                id
-            } else {
-                return Err(failed("Unexpected checkout or Git link type."));
-            };
-            hash.update(id.device.to_le_bytes());
-            hash.update(id.inode.to_le_bytes());
-        }
+        super::checkout::hash_identity(folder, &mut hash).await?;
         Ok(hex_id(&hash.finalize()))
     }
 }

@@ -257,10 +257,12 @@ where
     F: Future<Output = Result<PathBuf, CommandError>>,
 {
     let folder = resolve().await?;
+    let identity = super::checkout::identity(&folder).await?;
     let request = ask.request(&folder, now()?)?;
     let lab = azure.clis.azure_lab(&request.scope).await.map_err(failed)?;
     consent(ask.question(&folder, &lab)).await?;
-    if resolve().await? != folder {
+    let current = resolve().await?;
+    if current != folder || super::checkout::identity(&current).await? != identity {
         return Err(failed("The checkout changed during confirmation"));
     }
     let mut books = azure.directories.lock()?;
