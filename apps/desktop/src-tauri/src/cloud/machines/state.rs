@@ -81,7 +81,14 @@ struct Ledger {
 pub(super) struct Book {
     directory: PathBuf,
     ledger: Ledger,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Book {
+    fn drop(&mut self) {
+        // A concurrently spawned CLI can still hold a copy of the descriptor before exec.
+        let _ = self.lock.unlock();
+    }
 }
 
 pub(super) fn private_dir(path: &Path) -> std::io::Result<()> {
@@ -106,7 +113,12 @@ impl Book {
             .map_err(failed)?;
         lock.try_lock()
             .map_err(|e| failed(format!("Cloud inventory is busy or unavailable: {e}")))?;
-        let ledger = match File::open(dir.join("reservations.json")) {
+        let mut book = Self {
+            directory: dir.to_owned(),
+            ledger: Ledger::default(),
+            lock,
+        };
+        match File::open(dir.join("reservations.json")) {
             Ok(file) => {
                 let mut buf = Vec::new();
                 file.take(MAX_LEDGER_BYTES as u64 + 1)
@@ -115,16 +127,12 @@ impl Book {
                 if buf.len() > MAX_LEDGER_BYTES {
                     return Err(failed("Machine ledger exceeds its limit"));
                 }
-                serde_json::from_slice(&buf).map_err(failed)?
+                book.ledger = serde_json::from_slice(&buf).map_err(failed)?;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(failed(err)),
-        };
-        Ok(Self {
-            directory: dir.to_owned(),
-            ledger,
-            _lock: lock,
-        })
+        }
+        Ok(book)
     }
 
     fn save(&self) -> Result<(), CommandError> {
@@ -411,5 +419,20 @@ impl Book {
     pub(super) fn release(&mut self, token: &str) -> Result<(), CommandError> {
         self.ledger.reservations.retain(|r| r.token != token);
         self.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Book;
+
+    #[test]
+    fn dropping_the_book_releases_the_lock_even_with_a_duplicate_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = Book::open(dir.path()).unwrap();
+        let _inherited = book.lock.try_clone().unwrap();
+        assert!(Book::open(dir.path()).is_err());
+        drop(book);
+        Book::open(dir.path()).unwrap();
     }
 }

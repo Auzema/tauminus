@@ -865,7 +865,11 @@ esac
     let cleanup = approved_termination(&start(), &pending, async |_| panic!("no cloud delete"))
         .await
         .unwrap_err();
-    assert!(cleanup.message.contains("no recorded original instance ID"));
+    assert!(
+        cleanup.message.contains("no recorded original instance ID"),
+        "{}",
+        cleanup.message
+    );
     let recovered = start().create(&request, folder).await.unwrap();
     assert_eq!(recovered.instance_id, "123456");
     assert_eq!(recovered.client_token, token);
@@ -924,7 +928,11 @@ esac
     let cleanup = approved_termination(&start(), &listed, async |_| panic!("no cloud delete"))
         .await
         .unwrap_err();
-    assert!(cleanup.message.contains("no recorded original instance ID"));
+    assert!(
+        cleanup.message.contains("no recorded original instance ID"),
+        "{}",
+        cleanup.message
+    );
     assert!(start().create(&request, folder).await.is_err());
     assert_eq!(
         std::fs::read_to_string(dir.0.join("writes")).unwrap(),
