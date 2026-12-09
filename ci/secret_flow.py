@@ -4,7 +4,6 @@
 """Verify the named secret-flow receivers actually passed in the Linux CI run."""
 
 import argparse
-from collections import Counter
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -16,6 +15,7 @@ NATIVE = (
     "ipc_tests::the_process_check_detects_a_fixture_marker_on_stderr",
     "the_helper_never_writes_the_command_outside_the_desktop_link",
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
+    "ipc_tests::recording_playback::snippet::saved_snippet_output_reaches_the_recording_export",
     "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
     "ipc_tests::local_transfer::local_project_transfer_reports_progress_and_preserves_both_copies",
     "sftp_round_trip_reports_public_progress_across_reconnect",
@@ -34,6 +34,7 @@ NATIVE = (
     "ipc_tests::inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one",
     "ipc_tests::host_login_says_who_a_host_signs_in_as_before_it_is_saved",
     "ipc_tests::saved_host_status::saved_host_views_hide_stale_paths_and_install_tokens",
+    "ipc_tests::session_discovery::saved_session_rescan_and_attach_publish_only_public_session_state",
     "ipc_tests::workbench::workbench_restores_only_public_project_and_workspace_state",
     "git::tests::a_token_in_the_address_is_hidden_in_errors",
     "state::tests::plaintext_state_schema_has_only_reviewed_fields",
@@ -60,13 +61,12 @@ EPIC_FILE = "demo-epic.spec.ts"
 
 
 def missing_native(lines):
-    expected = {f"test {case} ... ok": case for case in NATIVE}
-    counts = Counter()
+    results = {f"test {case}": [] for case in NATIVE}
     for line in lines:
-        case = expected.get(line.rstrip("\r\n"))
-        if case is not None:
-            counts[case] += 1
-    return [case for case in NATIVE if counts[case] != 1]
+        name, _, outcome = line.rstrip("\r\n").rpartition(" ... ")
+        if name in results and outcome.partition(",")[0] != "ignored":
+            results[name].append(outcome)
+    return [case for case in NATIVE if results[f"test {case}"] != ["ok"]]
 
 
 def missing_browser(browser, name=DIAGNOSTICS, filename=DIAGNOSTICS_FILE):

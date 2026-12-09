@@ -1,0 +1,349 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tauminus_app::Files;
+use tauminus_app::state::SESSION_ROWS;
+use tauminus_domain::TransferStatus;
+use tauri::test::MockRuntime;
+use tauri::{App, Manager as _};
+
+use super::status_subscriptions::{app_with_events, expect_delivery};
+use super::{SecretFlowCanaries, call};
+use crate::settings::StateDb;
+
+// Use the same owned loopback sshd and key generator as the M3/M4 transport tests.
+#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
+mod sshd;
+
+const MASTER: &str = "fixture-228-discovery-master";
+const PHRASE: &str = r"fixture-228\discovery-key-passphrase";
+
+const UPLOAD_BODY: &str = r"fixture-228\upload-private-body";
+
+struct PrivateTmux<'a> {
+    binary: PathBuf,
+    root: &'a Path,
+}
+
+impl PrivateTmux<'_> {
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(["-f", "/dev/null", "-L", "default"])
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("HOME", self.root)
+            .env("TMUX_TMPDIR", self.root)
+            .stdout(Stdio::null());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) {
+        assert!(self.command().args(args).status().unwrap().success());
+    }
+}
+
+impl Drop for PrivateTmux<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .command()
+            .arg("kill-server")
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn assert_session(view: &Value, window: &str, folder: &str) -> Value {
+    assert!(view["failure"].is_null());
+    let [row] = view["sessions"].as_array().unwrap().as_slice() else {
+        panic!("expected one discovered session")
+    };
+    assert_eq!(row["runtime"], "tmux");
+    assert_eq!(row["name"], "build");
+    assert_eq!(row["windows"][0]["name"], window);
+    assert_eq!(row["windows"][0]["panes"], 1);
+    assert_eq!(row["paneDirectories"][0]["currentDir"], folder);
+    assert!(row["witness"].as_f64().unwrap() > 0.0);
+    assert!(row["windows"][0]["id"].is_u64());
+    json!({"instance": row["instance"], "runtimeId": row["id"]})
+}
+
+fn save_host(app: &App<MockRuntime>, port: u16, key_file: &Path) -> String {
+    call(app, "vault_create", json!({"password": MASTER})).unwrap();
+    let identity = call(
+        app,
+        "identity_save",
+        json!({"identity": {
+            "name": "Build identity", "user": sshd::current_user(), "passphrase": PHRASE,
+            "privateKey": std::fs::read_to_string(key_file).unwrap()
+        }}),
+    )
+    .unwrap();
+    std::fs::remove_file(key_file).unwrap();
+    let saved = call(
+        app,
+        "host_save",
+        json!({"host": {
+            "label": "Build host", "address": "127.0.0.1",
+            "settings": {"port": port, "identity": identity, "identityAgent": "none"}
+        }}),
+    )
+    .unwrap();
+    assert_eq!(saved["hosts"][0]["settings"]["identity"], identity);
+    saved["hosts"][0]["id"].as_str().unwrap().to_owned()
+}
+
+fn check_upload(app: &App<MockRuntime>, host: &str, local: &Path, remote: &Path) {
+    let source = local.join("release.txt");
+    std::fs::write(&source, UPLOAD_BODY).unwrap();
+    let opened = call(
+        app,
+        "sftp_open",
+        json!({"host": host, "onPrompt": "__CHANNEL__:51", "onClosed": "__CHANNEL__:52"}),
+    )
+    .unwrap();
+    let session = opened["id"].as_u64().unwrap();
+    let upload = |into: &Path| {
+        call(
+            app,
+            "transfer_upload",
+            json!({"id": session, "local": source, "into": into, "overwrite": false}),
+        )
+    };
+    let mut notices = app.state::<Arc<Files>>().notice_events();
+    let transfer = upload(remote).unwrap().as_u64().unwrap();
+    let (_, status) = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), notices.recv())
+            .await
+            .expect("upload completion notice")
+            .unwrap()
+    });
+    assert_eq!(status, TransferStatus::Completed);
+    let rows = call(app, "transfers_status", json!({})).unwrap();
+    let [row] = rows.as_array().unwrap().as_slice() else {
+        panic!("expected one upload")
+    };
+    let destination = remote.join("release.txt");
+    assert_eq!(row["id"], transfer);
+    assert_eq!(row["session"], session);
+    assert_eq!(row["direction"], "upload");
+    assert_eq!(row["status"]["kind"], "completed");
+    assert_eq!(row["source"], json!(source));
+    assert_eq!(row["destination"], json!(destination));
+    assert!(
+        std::fs::read(destination).unwrap() == UPLOAD_BODY.as_bytes(),
+        "wrong uploaded file contents"
+    );
+
+    call(app, "sftp_close", json!({"id": session})).unwrap();
+    let refused = remote.join("closed-session");
+    std::fs::create_dir(&refused).unwrap();
+    assert_eq!(
+        upload(&refused).unwrap_err(),
+        json!({"code": "not_found", "message": "no such file session", "class": null})
+    );
+    let remaining = call(app, "transfers_status", json!({})).unwrap();
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["id"], transfer);
+    assert!(std::fs::read_dir(refused).unwrap().next().is_none());
+}
+
+fn check_stored(
+    app: &App<MockRuntime>,
+    canaries: &SecretFlowCanaries,
+    host: &str,
+    key: &Value,
+    witness: &Value,
+    folder: &str,
+) {
+    let db = app.state::<StateDb>();
+    let store = db.store.as_ref().unwrap();
+    let stored =
+        tauri::async_runtime::block_on(store.inventory(format!("{SESSION_ROWS}ssh:{host}")))
+            .unwrap()
+            .unwrap();
+    let document: Value = serde_json::from_str(&stored.payload).unwrap();
+    canaries.check_json("SQLite session inventory", &document);
+    let [row] = document["sessions"].as_array().unwrap().as_slice() else {
+        panic!("expected one persisted session")
+    };
+    assert_eq!(row["instance"], key["instance"]);
+    assert_eq!(row["id"], key["runtimeId"]);
+    assert_eq!(row["witness"].as_f64(), witness.as_f64());
+    assert_eq!(row["name"], "build");
+    assert_eq!(row["windows"][0]["name"], "review");
+    assert_eq!(row["panes"][0]["current_dir"], folder);
+}
+
+fn start_remote<'a>(
+    binary: &Path,
+    binary_dir: &Path,
+    host_dir: &'a sshd::Scratch,
+    folder: &str,
+) -> (sshd::Sshd, PrivateTmux<'a>) {
+    let dir = host_dir.0.to_str().unwrap();
+    sshd::keygen(
+        &host_dir.0,
+        &["-q", "-t", "ed25519", "-N", PHRASE, "-f", "identity"],
+    );
+    let sshd = sshd::Sshd::start(
+        binary,
+        &[&host_dir.path("identity.pub")],
+        None,
+        sshd::SshdOptions {
+            extra: vec![
+                "Subsystem sftp internal-sftp".into(),
+                format!(
+                    "SetEnv PATH={}:/usr/bin:/bin HOME={dir} TMUX_TMPDIR={dir} XDG_RUNTIME_DIR={dir}",
+                    binary_dir.display()
+                ),
+            ],
+            ..sshd::SshdOptions::default()
+        },
+    );
+    let tmux = PrivateTmux {
+        binary: binary_dir.join("tmux"),
+        root: &host_dir.0,
+    };
+    tmux.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "build",
+        "-n",
+        "editor",
+        "-c",
+        folder,
+        "/bin/sleep",
+        "180",
+    ]);
+    (sshd, tmux)
+}
+
+fn connect_saved_host(
+    app: &App<MockRuntime>,
+    host: &str,
+    events: &std::sync::mpsc::Receiver<(u32, Value)>,
+    canaries: &SecretFlowCanaries,
+) {
+    let subscription = call(
+        app,
+        "link_status",
+        json!({"id": host, "onStatus": "__CHANNEL__:31"}),
+    )
+    .unwrap();
+    call(
+        app,
+        "link_reconnect",
+        json!({"id": host, "onPrompt": "__CHANNEL__:32"}),
+    )
+    .unwrap();
+    expect_delivery(events, canaries, [31], |v| {
+        v["connection"]["kind"] == "connected"
+            && v["runtimes"]
+                .as_array()
+                .is_some_and(|runtimes| runtimes.iter().any(|runtime| runtime == "tmux"))
+    });
+    call(
+        app,
+        "link_status_release",
+        json!({"id": host, "subscription": subscription}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn saved_session_rescan_and_attach_publish_only_public_session_state() {
+    let Some(binary) = sshd::sshd_binary() else {
+        return;
+    };
+    let canaries = SecretFlowCanaries(vec![
+        MASTER,
+        PHRASE,
+        "BEGIN OPENSSH PRIVATE KEY",
+        UPLOAD_BODY,
+    ]);
+    if canaries.checked_child(saved_session_rescan_and_attach_publish_only_public_session_state) {
+        return;
+    }
+    let host_dir = sshd::Scratch::new("discovery-host");
+    let binary_dir = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .find(|dir| dir.join("tmux").is_file());
+    let Some(binary_dir) = binary_dir else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs tmux");
+        return;
+    };
+    let folder = host_dir.path("build folder");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.to_str().unwrap();
+
+    let (sshd, tmux) = start_remote(&binary, &binary_dir, &host_dir, folder);
+
+    let (app, scratch, events) = app_with_events("saved-session-discovery");
+    app.manage(canaries.clone());
+    std::fs::write(
+        scratch.0.join("config/known_hosts"),
+        format!("[127.0.0.1]:{} {}", sshd.port, sshd.host_public_key()),
+    )
+    .unwrap();
+    let host = save_host(&app, sshd.port, &host_dir.path("identity"));
+    let read = |command| call(&app, command, json!({"hostId": host})).unwrap();
+    assert_eq!(read("inventory_sessions_get")["sessions"], json!([]));
+
+    connect_saved_host(&app, &host, &events, &canaries);
+    let scan = read("inventory_scan");
+    let key = assert_session(&scan, "editor", folder);
+    assert_eq!(scan["sessions"][0]["attached"], 0);
+    let witness = &scan["sessions"][0]["witness"];
+    let window = &scan["sessions"][0]["windows"][0]["id"];
+    let attempt = call(
+        &app,
+        "host_open_begin",
+        json!({"hostId": host, "kind": "runtime"}),
+    )
+    .unwrap();
+    let attached = call(
+        &app,
+        "runtime_attach",
+        json!({
+            "id": host, "attempt": attempt, "key": key, "witness": witness,
+            "size": {"cols": 80, "rows": 24}, "onTopology": "__CHANNEL__:41",
+            "onOutput": "__CHANNEL__:42", "onExit": "__CHANNEL__:43", "onPrompt": "__CHANNEL__:44"
+        }),
+    )
+    .unwrap();
+    assert_eq!(attached["path"], "control");
+    assert_eq!(attached["key"], key);
+    assert_eq!(attached["witness"], *witness);
+    assert_eq!(attached["windows"][0]["window"], *window);
+    assert_eq!(attached["windows"][0]["name"], "editor");
+
+    tmux.run(&["rename-window", "-t", "build:editor", "review"]);
+    expect_delivery(&events, &canaries, [41], |v| {
+        v == &json!({"kind": "renamed", "window": window, "name": "review"})
+    });
+    call(
+        &app,
+        "runtime_detach",
+        json!({"control": attached["control"]}),
+    )
+    .unwrap();
+    let rescanned = read("inventory_scan");
+    assert_eq!(assert_session(&rescanned, "review", folder), key);
+    assert_eq!(rescanned["sessions"][0]["witness"], *witness);
+    assert_eq!(
+        read("inventory_sessions_get")["sessions"],
+        rescanned["sessions"]
+    );
+
+    check_stored(&app, &canaries, &host, &key, witness, folder);
+    check_upload(&app, &host, &scratch.0, Path::new(folder));
+    for (_, event) in events.try_iter() {
+        canaries.check_json("remaining discovery callbacks", &event);
+    }
+}

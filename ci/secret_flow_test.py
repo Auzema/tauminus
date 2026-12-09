@@ -19,6 +19,8 @@ class ReceiverResultsTest(unittest.TestCase):
 
     def test_all_named_receivers_pass(self):
         self.assertEqual(missing_native(self.native), [])
+        skipped = f"test {NATIVE[0]} ... ignored, needs a private display"
+        self.assertEqual(missing_native([skipped, *self.native]), [])
         self.assertEqual(missing_browser(self.suite), [])
 
     def test_epic_requires_its_own_passing_playwright_case(self):
@@ -33,6 +35,8 @@ class ReceiverResultsTest(unittest.TestCase):
         for result in (
             [],
             [first, first],
+            [f"test {NATIVE[0]} ... FAILED", first],
+            [first, f"test {NATIVE[0]} ... FAILED"],
             [f"test {NATIVE[0]} ... ignored"],
             [f"test {NATIVE[0]} ... FAILED"],
             [f"test {NATIVE[0]}_other ... ok"],
