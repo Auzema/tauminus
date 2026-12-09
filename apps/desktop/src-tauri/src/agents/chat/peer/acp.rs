@@ -415,7 +415,7 @@ impl Loaded {
             input,
             stop,
             reaped,
-            busy: Some(busy),
+            busy,
         }
     }
 }
