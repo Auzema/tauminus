@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tauri::http::HeaderMap;
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
 use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
 use tauri::webview::InvokeRequest;
@@ -452,14 +453,14 @@ fn call_from(
     cmd: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    invoke_from(webview, cmd, InvokeBody::Json(args), Default::default())
+    invoke_from(webview, cmd, InvokeBody::Json(args), HeaderMap::new())
 }
 
 fn invoke_from(
     webview: &WebviewWindow<tauri::test::MockRuntime>,
     cmd: &str,
     body: InvokeBody,
-    headers: tauri::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Value, Value> {
     let reply = get_ipc_response(
         webview,
@@ -3567,7 +3568,7 @@ pub(crate) fn call_raw_write(
     body: InvokeBody,
 ) -> Result<Value, Value> {
     let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
-    let mut headers = tauri::http::HeaderMap::new();
+    let mut headers = HeaderMap::new();
     headers.insert(
         crate::fs::FS_WRITE_META_HEADER,
         tauri::http::HeaderValue::from_str(&meta.to_string()).unwrap(),
