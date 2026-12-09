@@ -93,7 +93,7 @@ impl Child for WinChild {
         }
     }
 
-    fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+    fn as_raw_handle(&self) -> Option<RawHandle> {
         Some(self.proc.as_raw_handle())
     }
 }
