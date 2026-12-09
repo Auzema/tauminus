@@ -26,6 +26,16 @@ Build Tauminus Hub: a self-hosted server, GPL-3.0-or-later, written in Rust,
 shipped as one binary plus Postgres and as a Docker image. The Tauminus
 project does not run a hosted Hub in the first releases.
 
+The local Hub operator uses the synchronous Rust PostgreSQL client to bind
+parameters, observe row locks and commit each membership change atomically.
+It replaces a shell dependency on the external PostgreSQL client and a
+separate connection or transaction implementation. The Hub pins
+`postgres` to 0.19.15. The crate is dual-licensed under MIT or Apache-2.0,
+both allowed by `deny.toml`. The rust-postgres maintainers published this
+version on 3 December 2026. The upstream repository was active on 5 December
+2026. [Crate release](https://crates.io/crates/postgres/0.19.15) ?
+[Upstream repository](https://github.com/rust-postgres/rust-postgres)
+
 ## Constraints
 
 - The desktop app works fully without a Hub. Hub features are additive.
