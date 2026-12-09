@@ -131,6 +131,12 @@ async function unwrap<T>(
   return out.data;
 }
 
+// Native whole-file reads may return images up to 100 MiB. Range reads and Git
+// diffs use the smaller limits from project_files.rs and project_git.rs.
+const WHOLE_FILE_BYTES = 100 * 1024 * 1024;
+const RANGE_BYTES = 1024 * 1024;
+const DIFF_BYTES = 2 * 1024 * 1024;
+
 export const tauriInspector: InspectorClient = {
   scanPorts: (project) => unwrap(commands.inspectorScanPorts(project)),
   preparePager: (project, scope) => unwrap(commands.inspectorPreparePager(project, scope)),
@@ -138,7 +144,7 @@ export const tauriInspector: InspectorClient = {
   context: (project) => unwrap(commands.inspectorContext(project)),
   list: (project, path) => unwrap(commands.fsList(project, path, true)),
   read: async (project, path, scope) => {
-    const collector = createByteCollector();
+    const collector = createByteCollector(WHOLE_FILE_BYTES);
     try {
       const meta = await unwrap(commands.inspectorRead(project, scope, path, collector.channel));
       return meta.kind === "text" || meta.kind === "image"
@@ -149,7 +155,7 @@ export const tauriInspector: InspectorClient = {
     }
   },
   readRange: async (project, path, offset, length, scope) => {
-    const collector = createByteCollector();
+    const collector = createByteCollector(Math.min(RANGE_BYTES, length));
     try {
       const meta = await unwrap(
         commands.inspectorReadRange(project, scope, path, { offset, length }, collector.channel),
@@ -168,7 +174,7 @@ export const tauriInspector: InspectorClient = {
     writeInspectorFile({ projectId: project, scope, path, ...options }, text),
   status: (project) => unwrap(commands.inspectorGitStatus(project)),
   diff: async (project, path, staged) => {
-    const collector = createByteCollector();
+    const collector = createByteCollector(DIFF_BYTES);
     try {
       const length = await unwrap(
         commands.inspectorGitDiff(project, path, staged, collector.channel),

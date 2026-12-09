@@ -133,16 +133,28 @@ export function asciiJsonHeader(value: unknown): string {
 
 const BYTE_COLLECTION_TIMEOUT_MS = 30_000;
 
-export function createByteCollector(): {
+export function createByteCollector(maxBytes: number): {
   channel: Channel<ArrayBuffer>;
   collect(expectedBytes: number | null): Promise<Uint8Array>;
   dispose(): void;
 } {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError("Invalid project file byte limit");
+  }
   const chunks: Uint8Array[] = [];
   let received = 0;
+  let limit = maxBytes;
+  let overrun = false;
   let onProgress: (() => void) | undefined;
   const channel = new Channel<ArrayBuffer>((buffer) => {
     if (buffer.byteLength === 0) return;
+    if (buffer.byteLength > limit - received) {
+      overrun = true;
+      chunks.length = 0;
+      channel.onmessage = () => {};
+      onProgress?.();
+      return;
+    }
     chunks.push(new Uint8Array(buffer));
     received += buffer.byteLength;
     onProgress?.();
@@ -159,10 +171,16 @@ export function createByteCollector(): {
     async collect(expectedBytes) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        if (expectedBytes === null || !Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
+        if (
+          expectedBytes === null ||
+          !Number.isSafeInteger(expectedBytes) ||
+          expectedBytes < 0 ||
+          expectedBytes > maxBytes
+        ) {
           throw new Error("Invalid project file byte count");
         }
-        if (received < expectedBytes) {
+        limit = expectedBytes;
+        if (!overrun && received < expectedBytes) {
           await new Promise<void>((resolve, reject) => {
             function armTimeout() {
               clearTimeout(timer);
@@ -172,7 +190,7 @@ export function createByteCollector(): {
               );
             }
             onProgress = () => {
-              if (received > expectedBytes) {
+              if (overrun) {
                 reject(new Error("Project file byte channel overrun"));
               } else if (received === expectedBytes) {
                 resolve();
@@ -183,7 +201,7 @@ export function createByteCollector(): {
             armTimeout();
           });
         }
-        if (received > expectedBytes) {
+        if (overrun || received > expectedBytes) {
           throw new Error("Project file byte channel overrun");
         }
         return concatChunks(chunks);
