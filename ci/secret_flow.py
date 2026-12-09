@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 NATIVE = (
     "no_secret_reaches_a_file_or_a_log",
     "tests::a_guard_panic_keeps_its_payload_out_of_the_process_output",
+    "ipc_tests::the_process_check_detects_a_fixture_marker_on_stderr",
     "the_helper_never_writes_the_command_outside_the_desktop_link",
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
     "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
@@ -20,6 +21,7 @@ NATIVE = (
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
     "ipc_tests::sync_status_hides_the_token_of_a_saved_git_remote",
     "ipc_tests::a_startup_snippet_synced_from_another_device_waits_for_review",
+    "ipc_tests::inspector_reads::only_public_file_contents_reach_the_inspector",
     "ipc_tests::host_login_says_who_a_host_signs_in_as_before_it_is_saved",
     "git::tests::a_token_in_the_address_is_hidden_in_errors",
     "state::tests::plaintext_state_schema_has_only_reviewed_fields",

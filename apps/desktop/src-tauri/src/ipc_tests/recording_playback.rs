@@ -62,6 +62,10 @@ async fn completed_recording(app: &App<MockRuntime>) -> String {
 #[test]
 fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
     const MASTER: &str = "fixture vault password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PRIVATE]);
+    if canaries.checked_child(recording_read_streams_only_output_and_sends_no_chunks_when_locked) {
+        return;
+    }
     let (send, chunks) = std::sync::mpsc::channel();
     let builder = mock_builder().channel_interceptor(move |_, CallbackFn(id), _, body| {
         let raw = if let InvokeResponseBody::Raw(bytes) = body {
@@ -73,7 +77,7 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
         true
     });
     let (app, _dir) = app_with_builder("recording-playback", |_| {}, builder);
-    app.manage(SecretFlowCanaries(vec![MASTER, PRIVATE]));
+    app.manage(canaries);
     call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let id = tauri::async_runtime::block_on(async {
         tokio::time::timeout(Duration::from_secs(15), completed_recording(&app))

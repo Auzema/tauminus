@@ -20,8 +20,12 @@ fn a_saved_password_reaches_only_the_terminal_writer_once_after_unlock() {
     const MASTER: &str = "fixture-228-fill-master";
     const PASSWORD: &str = "fixture-228-fill-login-password";
     const PROMPT: &[u8] = b"[sudo] password for ops: ";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(a_saved_password_reaches_only_the_terminal_writer_once_after_unlock) {
+        return;
+    }
     let (app, _dir) = app("password-fill-writer");
-    app.manage(SecretFlowCanaries(vec![MASTER, PASSWORD]));
+    app.manage(canaries);
     call(&app, "vault_create", json!({"password": MASTER})).unwrap();
     let identity = call(
         &app,
