@@ -10,8 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::ConfigHost;
-use tauminus_app::{ConfigState, HostBook, HostBookError};
-use tauminus_import::Parsed;
+use tauminus_app::{ConfigState, FileImportRow, HostBook, HostBookError};
 use tauminus_import::csv;
 use tauri::State;
 use tokio::sync::Mutex;
@@ -82,7 +81,7 @@ struct Session {
 
 struct Pending {
     source: Arc<str>,
-    entries: Vec<ConfigHost>,
+    entries: Vec<(ConfigHost, FileImportRow)>,
     rows: Vec<CsvRow>,
     omitted_rows: usize,
     ignored: Vec<String>,
@@ -107,6 +106,7 @@ pub(crate) struct CsvRow {
     port: u16,
     group: Vec<String>,
     folder_available: bool,
+    folder_shortened: bool,
     problem: Option<String>,
 }
 
@@ -249,9 +249,14 @@ async fn prepare(
     let rows: Vec<_> = parsed
         .hosts
         .iter()
-        .zip(states)
-        .zip(parsed.source_items)
-        .map(|((entry, state), source_item)| CsvRow {
+        .zip(&states)
+        .zip(
+            parsed
+                .source_items
+                .into_iter()
+                .zip(parsed.shortened_folders),
+        )
+        .map(|((entry, state), (source_item, folder_shortened))| CsvRow {
             source_item: size(source_item),
             name: shown(&entry.alias),
             address: shown(&entry.hostname),
@@ -262,11 +267,12 @@ async fn prepare(
                 .or_else(|| local_user.as_deref().map(shown)),
             port: state.port,
             folder_available: state.folder_available,
+            folder_shortened,
             group: entry.folder.iter().map(|s| shown(s)).collect(),
-            problem: match state.state {
+            problem: match &state.state {
                 ConfigState::New => None,
                 ConfigState::Added(_) => Some("already saved".into()),
-                ConfigState::Problem(reason) => Some(shown(&reason)),
+                ConfigState::Problem(reason) => Some(shown(reason)),
             },
         })
         .collect();
@@ -281,7 +287,7 @@ async fn prepare(
         .ok_or_else(|| invalid("CSV preview limit reached"))?;
     session.pending = Some(Pending {
         source,
-        entries: parsed.hosts,
+        entries: parsed.hosts.into_iter().zip(states).collect(),
         rows: rows.clone(),
         omitted_rows,
         ignored,
@@ -348,10 +354,10 @@ async fn apply(
     let mut picked = Vec::new();
     let mut selected_rows = HashMap::new();
     let mut skipped = Vec::new();
-    for (at, (entry, row)) in pending.entries.iter().zip(&pending.rows).enumerate() {
+    for (at, ((entry, expected), row)) in pending.entries.iter().zip(&pending.rows).enumerate() {
         if indices.contains(&at) {
             selected_rows.insert(entry.alias.as_str(), row);
-            picked.push(entry.clone());
+            picked.push((entry.clone(), expected.clone()));
         } else {
             let reason = row
                 .problem
@@ -367,14 +373,13 @@ async fn apply(
             ));
         }
     }
-    let source = Parsed::new(GROUP, "selected CSV rows".into(), picked);
-    let (mut report, inventory) =
-        book.import_by(&source, deadline)
-            .await
-            .map_err(|error| match error {
-                HostBookError::TimedOut => timed_out(),
-                other => other.into(),
-            })?;
+    let (mut report, inventory) = book
+        .import_file_rows_by(GROUP, picked, deadline)
+        .await
+        .map_err(|error| match error {
+            HostBookError::TimedOut => timed_out(),
+            other => other.into(),
+        })?;
     for (alias, reason) in &mut report.skipped {
         if let Some(row) = selected_rows.get(alias.as_str()) {
             *reason = format!("item {}: {reason}", row.source_item);
@@ -401,20 +406,21 @@ async fn apply(
             parent = group.parent.as_ref().and_then(|id| inventory.group(id));
         }
         saved.reverse();
-        if row.group != saved {
+        if row.folder_shortened || row.group != saved {
             folder_change_count += 1;
             if folder_changes.len() < remaining_details {
                 let actual = std::iter::once(GROUP)
                     .chain(saved)
                     .collect::<Vec<_>>()
                     .join("/");
+                let requested = if row.folder_shortened {
+                    "source folder shortened".to_owned()
+                } else {
+                    format!("requested {GROUP}/{}", row.group.join("/"))
+                };
                 folder_changes.push(format!(
-                    "item {} ({}): requested {}/{}, saved in {}",
-                    row.source_item,
-                    row.name,
-                    GROUP,
-                    row.group.join("/"),
-                    shown(&actual)
+                    "item {} ({}): {requested}, saved in {actual}",
+                    row.source_item, row.name
                 ));
             }
         }
@@ -435,6 +441,7 @@ async fn apply(
 mod tests {
     use super::*;
     use crate::import::tests::{book_in, scratch};
+    use tauminus_import::Parsed;
 
     use tauminus_domain::{Group, GroupId, Label, MAX_GROUPS, Settings, UserName};
 
@@ -493,7 +500,8 @@ mod tests {
             inv.put_group(group("blue", "Blue", Some("csv"), Some(2201)))?;
             let mut green = group("green", "Green", Some("csv"), Some(2202));
             green.settings.user = Some(UserName::parse("greenuser").unwrap());
-            inv.put_group(green)
+            inv.put_group(green)?;
+            inv.put_group(group("zgreen", "Green", Some("csv"), Some(2299)))
         })
         .await
         .unwrap();
@@ -543,7 +551,7 @@ mod tests {
             inv.put_group(group("csv", "CSV import", None, None))?;
             for i in 1..MAX_GROUPS {
                 let name = format!("g{i}");
-                inv.put_group(group(&name, &name, None, None))?;
+                inv.put_group(group(&name, "sibling", None, None))?;
             }
             Ok(())
         })
@@ -579,20 +587,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_inherited_login_requires_a_new_selection_after_a_conflict() {
+        let dir = scratch("csv-login-conflict");
+        let book = book_in(&dir).await;
+        book.edit(|inv| inv.put_group(group("csv", GROUP, None, Some(2201))))
+            .await
+            .unwrap();
+        let source: Arc<str> = "Name,Host\nweb,web.example\n".into();
+        let import = CsvImport::default();
+        let preview = prepare(
+            &mut *import.0.lock().await,
+            &book,
+            Arc::clone(&source),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.rows[0].port, 2201);
+        let other = book_in(&dir).await;
+        other
+            .edit(|inv| {
+                let mut root = group("csv", GROUP, None, Some(2202));
+                root.settings.user = Some(UserName::parse("newuser").unwrap());
+                inv.put_group(root)
+            })
+            .await
+            .unwrap();
+        assert!(apply(&import, &book, preview.token, vec![0]).await.is_err());
+        assert!(apply(&import, &book, preview.token, vec![0]).await.is_err());
+        assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
+        let fresh = prepare(&mut *import.0.lock().await, &book, source, None)
+            .await
+            .unwrap();
+        assert_eq!(fresh.rows[0].port, 2202);
+        assert_eq!(fresh.rows[0].user.as_deref(), Some("newuser"));
+        assert!(apply(&import, &book, preview.token, vec![0]).await.is_err());
+        assert_eq!(
+            apply(&import, &book, fresh.token, vec![0])
+                .await
+                .unwrap()
+                .result
+                .added,
+            1
+        );
+        let inventory = book_in(&dir).await.snapshot().await;
+        let host = inventory.hosts().next().unwrap();
+        assert_eq!(
+            inventory.login_for(host),
+            (Some(UserName::parse("newuser").unwrap()), 2202)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shortened_csv_path_reports_the_persisted_folder() {
+        let dir = scratch("csv-short-path");
+        let book = book_in(&dir).await;
+        let names: Vec<_> = ["a", "b", "c", "d", "e"].map(|s| s.repeat(110)).into();
+        let source = format!("Name,Host,Folder\nweb,web.example,{}\n", names.join("/"));
+        let import = CsvImport::default();
+        let preview = prepare(&mut *import.0.lock().await, &book, source.into(), None)
+            .await
+            .unwrap();
+        assert!(preview.rows[0].folder_shortened);
+        assert_eq!(preview.rows[0].group, names[..4]);
+        let done = apply(&import, &book, preview.token, vec![0]).await.unwrap();
+        assert_eq!(done.result.added, 1);
+        assert_eq!(done.folder_change_count, 1);
+        let actual = format!("{GROUP}/{}", names[..4].join("/"));
+        assert!(done.folder_changes[0].ends_with(&format!("saved in {actual}")));
+        let inv = book_in(&dir).await.snapshot().await;
+        let mut id = inv.hosts().next().unwrap().group.as_ref();
+        let mut path = Vec::new();
+        while let Some(group) = id.and_then(|id| inv.group(id)) {
+            path.push(group.name.as_str());
+            id = group.parent.as_ref();
+        }
+        path.reverse();
+        assert_eq!(path.join("/"), actual);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn passcodes_and_otp_columns_cannot_reach_preview_or_storage() {
         let dir = scratch("csv-ignored-credentials");
         let book = book_in(&dir).await;
         let import = CsvImport::default();
         let source: Arc<str> =
-            "Name,Host,Passcode,OTP,TOTP\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c\n".into();
+            "Name,Host,Passcode,OTP,TOTP,One-time PIN,Login OTP\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c,fixture-code-d,fixture-code-e\n".into();
         let preview = {
             let mut session = import.0.lock().await;
             let preview = prepare(&mut session, &book, Arc::clone(&source), None)
                 .await
                 .unwrap();
             assert!(preview.columns[2..].iter().all(|column| column.locked));
-            for column in [2, 3, 4] {
-                let mut fields = vec![Some(CsvField::Name), Some(CsvField::Host), None, None, None];
+            for column in 2..preview.columns.len() {
+                let mut fields = vec![None; preview.columns.len()];
+                fields[0] = Some(CsvField::Name);
+                fields[1] = Some(CsvField::Host);
                 fields[column] = Some(CsvField::User);
                 assert!(
                     prepare(&mut session, &book, Arc::clone(&source), Some(fields))
@@ -606,7 +698,10 @@ mod tests {
         assert!(!serialized.contains("fixture-code-"));
         let done = apply(&import, &book, preview.token, vec![0]).await.unwrap();
         assert_eq!(done.result.added, 1);
-        assert_eq!(done.ignored_fields, ["Passcode", "OTP", "TOTP"]);
+        assert_eq!(
+            done.ignored_fields,
+            ["Passcode", "OTP", "TOTP", "One-time PIN", "Login OTP"]
+        );
         assert!(
             !std::fs::read_to_string(dir.join("hosts.json"))
                 .unwrap()

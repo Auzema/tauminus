@@ -1668,6 +1668,7 @@ export type CsvRow = {
 	port: number,
 	group: string[],
 	folderAvailable: boolean,
+	folderShortened: boolean,
 	problem: string | null,
 };
 

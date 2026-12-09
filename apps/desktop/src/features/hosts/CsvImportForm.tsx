@@ -120,6 +120,23 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
       {error && <p role="alert">{error}</p>}
       {preview && (
         <section aria-label="CSV import preview" className="space-y-2 text-sm">
+          <Button
+            size="sm"
+            disabled={disabled}
+            onClick={() =>
+              void run(async () => {
+                receive(
+                  await store.csvRemap(
+                    preview.token,
+                    preview.columns.map((col) => col.field),
+                  ),
+                  preview,
+                );
+              })
+            }
+          >
+            Refresh preview
+          </Button>
           <fieldset className="grid gap-1">
             <legend>Map CSV columns</legend>
             {preview.columns.map((column, i) => (
@@ -172,6 +189,7 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
                     Item {row.sourceItem}: {row.name}, {row.user && `${row.user}@`}
                     {row.address}:{row.port}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
+                    {row.folderShortened && " (source folder shortened)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
                     {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&

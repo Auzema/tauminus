@@ -895,6 +895,62 @@ describe("File or cloud", () => {
     await expect.poll(() => writes).toEqual([[0]]);
   });
 
+  it("refreshes a failed import and requires a new choice for the changed login", async () => {
+    const writes: number[][] = [];
+    let changed = false;
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const [first] = next.rows;
+          if (!first) throw new Error("missing CSV fixture");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                port: changed ? 2202 : 2201,
+                folderShortened: true,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          if (!changed) {
+            changed = true;
+            throw new Error(
+              "the SSH login for web changed; refresh the preview and select the host again",
+            );
+          }
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(page.getByRole("checkbox", { name: /first.example:2201.*source folder shortened/ }))
+      .toBeChecked();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Import from a CSV file failed: the SSH login for web changed; refresh the preview and select the host again",
+      );
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    const updated = page.getByRole("checkbox", { name: /first.example:2202/ });
+    await expect.element(updated).not.toBeChecked();
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([[0]]);
+    await updated.click();
+    await apply.click();
+    await expect.poll(() => writes).toEqual([[0], [0]]);
+  });
+
   it("reports a mapped folder omitted from an otherwise successful save", async () => {
     const made = await setup({
       wrap: (client) => ({

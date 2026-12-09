@@ -179,6 +179,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         port: Number(get("port")) || 22,
         group: get("group").split("/").filter(Boolean),
         folderAvailable: true,
+        folderShortened: false,
         problem: !address
           ? "no host name is set"
           : hosts.some((h) => h.label === name)
