@@ -6,12 +6,19 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { FiredView, PreparedView, TriggerView } from "@/ipc/index.ts";
 
-import { MAX_ROWS, type TriggerSource, TriggerWatcher } from "./trigger-watcher.ts";
+import {
+  type FiredBatch,
+  MAX_ROWS,
+  type TriggerSource,
+  TriggerWatcher,
+} from "./trigger-watcher.ts";
 
 const NOTIFY: TriggerView = { name: "error", action: { kind: "notify" } };
 const SEND: TriggerView = { name: "answer", action: { kind: "send", text: "y", enter: true } };
 
-function setup(options: { triggers?: TriggerView[]; rows?: number } = {}) {
+function setup(
+  options: { triggers?: TriggerView[]; rows?: number; source?: Partial<TriggerSource> } = {},
+) {
   const term = new Terminal({
     cols: 40,
     rows: options.rows ?? 5,
@@ -43,10 +50,13 @@ function setup(options: { triggers?: TriggerView[]; rows?: number } = {}) {
       });
       return Promise.resolve(fired);
     },
+    ...options.source,
   };
   const fired: string[] = [];
-  const watcher = new TriggerWatcher(term, source, ({ fired: batch }) => {
-    for (const one of batch) fired.push(one.text);
+  const batches: FiredBatch[] = [];
+  const watcher = new TriggerWatcher(term, source, (batch) => {
+    batches.push(batch);
+    for (const one of batch.fired) fired.push(one.text);
   });
   const write = (text: string) => new Promise<void>((resolve) => term.write(text, resolve));
   return {
@@ -54,6 +64,7 @@ function setup(options: { triggers?: TriggerView[]; rows?: number } = {}) {
     watcher,
     sent,
     fired,
+    batches,
     write,
     prepares: () => prepares,
     goStale: () => {
@@ -63,6 +74,154 @@ function setup(options: { triggers?: TriggerView[]; rows?: number } = {}) {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 160));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** Parse through xterm's asynchronous write queue on the test clock. */
+async function parse(write: (data: string) => Promise<void>, data: string) {
+  const done = write(data);
+  await vi.advanceTimersByTimeAsync(1);
+  await done;
+}
+
+it.each([45, 350])("enables a send rule %i ms after the prompt was written", async (delay) => {
+  vi.useFakeTimers();
+  const rules: TriggerView[] = [];
+  const { term, watcher, batches, write } = setup({ triggers: rules });
+  try {
+    await parse(write, "before\r\n");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(term.markers).toHaveLength(0);
+    await parse(write, "ERROR prompt?");
+    await vi.advanceTimersByTimeAsync(delay);
+    rules.push(SEND);
+    watcher.refresh();
+    await vi.advanceTimersByTimeAsync(Math.max(0, 295 - delay));
+    expect(batches).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(batches.flatMap((batch) => batch.fired.map((one) => one.text))).toEqual(
+      delay < 300 ? ["ERROR prompt?"] : [],
+    );
+    expect(batches.map((batch) => batch.stillWaiting?.())).toEqual(delay < 300 ? [true] : []);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(batches).toHaveLength(delay < 300 ? 1 : 0);
+  } finally {
+    watcher.dispose();
+    term.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])(
+  "watches from activation while an empty preparation is pending (old first: %s)",
+  async (oldFirst) => {
+    vi.useFakeTimers();
+    const old = deferred<PreparedView>();
+    const current = deferred<PreparedView>();
+    const prepare = vi
+      .fn<TriggerSource["prepare"]>()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValue(current.promise);
+    const { term, watcher, write, fired } = setup({ source: { prepare } });
+    try {
+      await parse(write, "start\r\n");
+      await vi.advanceTimersByTimeAsync(110);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      await parse(write, "ERROR BEFORE\r\n" + "x".repeat(42));
+      watcher.refresh();
+      await parse(write, " ERROR AFTER\r\n");
+      await vi.advanceTimersByTimeAsync(310);
+      expect(prepare).toHaveBeenCalledTimes(2);
+      const empty: PreparedView = { handle: 1, triggers: [], styles: [] };
+      const active: PreparedView = { handle: 2, triggers: [NOTIFY], styles: [] };
+      if (oldFirst) {
+        old.resolve(empty);
+        await vi.advanceTimersByTimeAsync(120);
+        current.resolve(active);
+      } else {
+        current.resolve(active);
+        await vi.advanceTimersByTimeAsync(120);
+        old.resolve(empty);
+      }
+      await vi.advanceTimersByTimeAsync(120);
+      expect(fired).toEqual(["x".repeat(42) + " ERROR AFTER"]);
+    } finally {
+      watcher.dispose();
+      term.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["dispose", "refresh"])("discards a late finished-line match after %s", async (action) => {
+  vi.useFakeTimers();
+  const reply = deferred<FiredView[]>();
+  const fire = vi.fn<TriggerSource["fire"]>().mockReturnValue(reply.promise);
+  const { term, watcher, write, fired } = setup({ source: { fire } });
+  try {
+    await parse(write, "ERROR old\r\n");
+    await vi.advanceTimersByTimeAsync(110);
+    expect(fire).toHaveBeenCalledWith(1, ["ERROR old"]);
+    if (action === "dispose") watcher.dispose();
+    else watcher.refresh();
+    reply.resolve([{ line: 0, rule: 0, start: 0, end: 5, text: "ERROR old" }]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(fired).toEqual([]);
+  } finally {
+    watcher.dispose();
+    term.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("drops its scroll marker without rules and starts newly enabled triggers at the current line", async () => {
+  const term = new Terminal({ cols: 12, rows: 4, scrollback: 40, allowProposedApi: true });
+  let rules: TriggerView[] = [];
+  const received: string[] = [];
+  const watcher = new TriggerWatcher(
+    term,
+    {
+      prepare: async () => ({ handle: 1, styles: [], triggers: rules.slice() }),
+      fire: async (_handle, lines) => {
+        received.push(...lines);
+        return [];
+      },
+    },
+    () => {},
+  );
+  const write = (data: string) => new Promise<void>((done) => term.write(data, done));
+  try {
+    await write("before\r\n");
+    await settle();
+    expect(term.markers).toHaveLength(0);
+    await write("old\r\n".repeat(50) + "before the wrap");
+    rules = [NOTIFY];
+    watcher.refresh();
+    await write(" after\r\nactive\r\n");
+    await settle();
+    expect(received).toEqual(["before the wrap after", "active"]);
+    rules = [];
+    watcher.refresh();
+    await settle();
+    expect(term.markers).toHaveLength(0);
+    await write("\x1b[?1049hignored\r\n");
+    rules = [NOTIFY];
+    watcher.refresh();
+    await settle();
+    await write("\x1b[?1049lrestored\r\n");
+    await settle();
+    expect(received.at(-1)).toBe("restored");
+  } finally {
+    watcher.dispose();
+    term.dispose();
+  }
+});
 
 describe("TriggerWatcher", () => {
   it("fires once for each finished line, and waits for the one being written", async () => {
@@ -148,6 +307,37 @@ describe("TriggerWatcher", () => {
     expect(fired).toEqual(["ERROR once"]);
     watcher.dispose();
   });
+
+  it.each(["empty", "failed"])(
+    "drops the marker when a stale handle's replacement is %s",
+    async (replacement) => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const active: PreparedView = { handle: 1, styles: [], triggers: [NOTIFY] };
+      const prepare = vi.fn<TriggerSource["prepare"]>().mockResolvedValueOnce(active);
+      if (replacement === "empty") prepare.mockResolvedValueOnce({ ...active, triggers: [] });
+      else prepare.mockRejectedValueOnce(new Error("invalid replacement"));
+      prepare.mockResolvedValue({ ...active, handle: 3 });
+      const { term, watcher, write, goStale, fired, sent } = setup({ source: { prepare } });
+      try {
+        goStale();
+        await parse(write, "ERROR stale\r\n");
+        await vi.advanceTimersByTimeAsync(120);
+        expect(term.markers).toHaveLength(0);
+        expect(sent).toEqual([]);
+        await parse(write, "ERROR disabled\r\n" + "x".repeat(42));
+        watcher.refresh();
+        await parse(write, " ERROR enabled\r\n");
+        await vi.advanceTimersByTimeAsync(120);
+        expect(fired).toEqual(["x".repeat(42) + " ERROR enabled"]);
+      } finally {
+        watcher.dispose();
+        term.dispose();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not prepare again after a failure until the rules change", async () => {
     const term = new Terminal({ cols: 40, rows: 5, allowProposedApi: true });
