@@ -32,7 +32,7 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
         closingTab &&
         (closing.prompt ? (
           createPortal(
-            <div className="fixed inset-0 z-50" {...{ [LAYER_ATTR]: "" }}>
+            <div className="tm-sheet-scrim bg-transparent" {...{ [LAYER_ATTR]: "" }}>
               <PromptDialog prompt={closing.prompt.prompt} onAnswer={closing.prompt.answer} />
             </div>,
             document.body,

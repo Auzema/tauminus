@@ -60,6 +60,7 @@ import {
   ShareNetwork as PhShareNetwork,
   SidebarSimple as PhSidebarSimple,
   Spinner as PhSpinner,
+  Square as PhSquare,
   Stack as PhStack,
   Terminal as PhTerminal,
   Trash as PhTrash,
@@ -102,6 +103,7 @@ export const Warning = adapt(PhWarning);
 export const WarningCircle = adapt(PhWarningCircle);
 export const Close = adapt(PhX);
 export const Maximize = adapt(PhArrowsOut);
+export const Square = adapt(PhSquare);
 export const Restore = adapt(PhArrowsIn);
 export const Share = adapt(PhShareNetwork);
 export const SplitPane = adapt(PhColumns);

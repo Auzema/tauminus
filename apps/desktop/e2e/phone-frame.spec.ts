@@ -153,7 +153,13 @@ test.describe("phone touch targets", () => {
       .getByRole("banner")
       .getByRole("button", { name: /Show \d+ tabs?/u })
       .tap();
-    await auditPhoneControls(page.getByRole("dialog", { name: /Tabs in/u }));
+    const sheet = page.getByRole("dialog", { name: /Tabs in/u });
+    await auditPhoneControls(sheet);
+    const controls = page.getByRole("group", { name: "Window", exact: true });
+    await auditPhoneControls(controls);
+    await controls.getByRole("button", { name: "Maximize", exact: true }).tap();
+    await expect(controls.getByRole("button", { name: "Restore down" })).toBeVisible();
+    await expect(sheet).toBeVisible();
   });
 });
 

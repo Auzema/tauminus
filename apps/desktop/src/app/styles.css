@@ -138,6 +138,18 @@
 }
 
 @layer components {
+  :root:has(.tm-desktop-titlebar) {
+    --tm-window-bar-height: calc(var(--spacing) * 10 + env(safe-area-inset-top));
+  }
+  /* A modal shields the header's app buttons. Its caption still receives drags
+     and the window controls sit above this scrim. */
+  :root:has(.tm-scrim, .tm-sheet-scrim) .tm-desktop-titlebar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--tm-scrim);
+  }
+
   /*
    * The sidebar as an icon rail (spec 7.4-R6): 60 px, the host list
    * scrolls, the bottom group stays pinned.

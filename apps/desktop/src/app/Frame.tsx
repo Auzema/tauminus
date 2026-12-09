@@ -294,7 +294,7 @@ export function Frame({
       >
         <header
           data-tauri-drag-region
-          className="relative flex h-10 shrink-0 items-center gap-1 border-b border-line bg-background px-1.5"
+          className="tm-desktop-titlebar relative isolate flex h-10 shrink-0 items-center gap-2 border-b border-line bg-surface-1 pl-3"
         >
           <IconButton
             label={toggleLabel}
@@ -326,7 +326,7 @@ export function Frame({
               icon={<Search />}
               className={cx(
                 PALETTE_CENTRE,
-                "min-w-[220px] justify-start max-[1100px]:min-w-0 [&_kbd]:ml-auto",
+                "min-w-[220px] justify-start border border-line bg-surface-2 pr-1.5 pl-2.5 max-[1100px]:min-w-0 [&_kbd]:ml-auto",
               )}
               aria-label="Search commands"
               {...(shortcuts?.palette ? { kbd: shortcuts.palette } : {})}

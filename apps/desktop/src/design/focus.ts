@@ -193,10 +193,17 @@ export function useModalFocus(
       if (root.contains(target) || target.closest(`[${LAYER_ATTR}]`)) return;
       (initialFocusTarget(root, destructive) ?? root).focus();
     };
+    // Using the window caption keeps the current dialog field and its selection.
+    const keepCaptionFocus = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-tauri-drag-region]"))
+        e.preventDefault();
+    };
+    document.addEventListener("mousedown", keepCaptionFocus);
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("keydown", onEscapeUnhandled);
     document.addEventListener("focusin", guard);
     return () => {
+      document.removeEventListener("mousedown", keepCaptionFocus);
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("keydown", onEscapeUnhandled);
       document.removeEventListener("focusin", guard);

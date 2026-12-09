@@ -29,6 +29,69 @@ async function importConfig(page: Page) {
   await expect(toast).toHaveCount(0);
 }
 
+for (const width of [1200, 683, 390]) {
+  test(`keeps the window controls and drag region usable over Add host at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 760 });
+    await page.goto("/");
+    if (width < 760) await phoneTab(page, "Hosts").click();
+    const opener =
+      width < 760
+        ? page.getByRole("banner").getByRole("button", { name: "Add host", exact: true })
+        : frame(page).addHostButton;
+    await opener.click();
+    const dialog = frame(page).addHostDialog;
+    const address = dialog.getByRole("textbox", { name: "Host name or IP", exact: true });
+    await address.fill("draft.test");
+
+    const controls = page.getByRole("group", { name: "Window", exact: true });
+    const caption = await controls.evaluate((group) => {
+      const bar = group.closest("[data-tauri-drag-region]")!.getBoundingClientRect();
+      // This point would hit Search in the unobstructed desktop header.
+      const x = bar.left + bar.width / 2;
+      const y = bar.top + bar.height / 2;
+      return {
+        x,
+        y,
+        bottom: bar.bottom,
+        drag: document.elementFromPoint(x, y)?.hasAttribute("data-tauri-drag-region"),
+      };
+    });
+    expect(caption.drag).toBe(true);
+    expect((await dialog.boundingBox())!.y).toBeGreaterThanOrEqual(caption.bottom);
+    await page.mouse.click(caption.x, caption.y);
+    await expect(address).toBeFocused();
+    await controls
+      .getByRole("button", { name: "Maximize", exact: true })
+      .click({ position: { x: 1, y: 1 } });
+    await controls.getByRole("button", { name: "Restore down" }).click();
+    const state = () => page.evaluate(() => globalThis.tauminusFakeLifecycle?.windowState);
+    await controls.getByRole("button", { name: "Minimize", exact: true }).click();
+    await expect.poll(state).toBe("minimized");
+    await controls.getByRole("button", { name: "Close to tray" }).click();
+    await expect.poll(state).toBe("tray");
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue("draft.test");
+
+    await page.keyboard.press("Escape");
+    const keep = dialog.getByRole("button", { name: "Keep editing" });
+    await expect(keep).toBeFocused();
+    const discard = dialog.getByRole("button", { name: "Discard" });
+    await discard.focus();
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Shift+Tab");
+    await expect(discard).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(address).toBeFocused();
+    await page.keyboard.press("Escape");
+    await discard.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+}
+
 test.describe("on a phone", () => {
   test.use({ viewport: PHONE });
 
@@ -258,6 +321,9 @@ test.describe("on a touch screen", () => {
     await expect(sidebar(page).getByRole("status")).toHaveText(/^Imported 1 host from MobaXterm/u);
     const names = [
       "Collapse sidebar",
+      "Minimize",
+      "Maximize",
+      "Close to tray",
       "New tab",
       "Search commands",
       "Collapse all hosts and projects",
