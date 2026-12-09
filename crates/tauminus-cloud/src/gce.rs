@@ -246,7 +246,8 @@ fn rejected_create(stderr: &[u8]) -> bool {
     else {
         return false;
     };
-    let detail = if header == "Could not fetch resource:" || header == "Could not create resource:" {
+    let detail = if header == "Could not fetch resource:" || header == "Could not create resource:"
+    {
         let Some(line) = lines.next().and_then(|line| line.strip_prefix("- ")) else {
             return false;
         };
@@ -268,7 +269,10 @@ fn rejected_create(stderr: &[u8]) -> bool {
         || detail.starts_with("Permission 'compute.instances.create' denied on resource")
         || matches!(
             quota,
-            Some(("CPUS" | "INSTANCES" | "IN_USE_ADDRESSES" | "DISKS_TOTAL_GB", _))
+            Some((
+                "CPUS" | "INSTANCES" | "IN_USE_ADDRESSES" | "DISKS_TOTAL_GB",
+                _
+            ))
         )
         || detail.starts_with("Invalid value for field 'resource.")
 }

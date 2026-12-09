@@ -37,10 +37,16 @@ impl Reservation {
         self.ask.scope.same_location(&m.scope)
             && self.ask.tag() == m.worktree
             && u64::from(self.expiry) == m.expires_at
-            && self.instance_id.as_ref().is_none_or(|id| id == &m.instance_id)
+            && self
+                .instance_id
+                .as_ref()
+                .is_none_or(|id| id == &m.instance_id)
             && match &self.ask.settings {
                 CloudMachineSettings::Ec2 { .. } => matches!(m.scope, CloudMachineScope::Ec2(_)),
-                CloudMachineSettings::Google { machine_type, subnet } => m
+                CloudMachineSettings::Google {
+                    machine_type,
+                    subnet,
+                } => m
                     .gce_settings
                     .as_ref()
                     .is_some_and(|s| &s.machine_type == machine_type && &s.subnet == subnet),
@@ -148,7 +154,8 @@ impl Book {
             .iter()
             .find(|r| r.token == m.client_token)
         {
-            if matches!(m.scope, CloudMachineScope::Google(_)) && r.ask.scope.same_location(&m.scope)
+            if matches!(m.scope, CloudMachineScope::Google(_))
+                && r.ask.scope.same_location(&m.scope)
             {
                 view.original_instance_id.clone_from(&r.instance_id);
             }
@@ -375,7 +382,9 @@ impl Book {
         if !r.matches(m) {
             return Err(failed(match m.scope {
                 CloudMachineScope::Google(_) => tauminus_cloud::gce::UNVERIFIED,
-                CloudMachineScope::Ec2(_) => "The provider acknowledged a different instance for this reservation.",
+                CloudMachineScope::Ec2(_) => {
+                    "The provider acknowledged a different instance for this reservation."
+                }
             }));
         }
         r.instance_id = Some(m.instance_id.clone());

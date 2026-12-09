@@ -867,7 +867,11 @@ esac
     .unwrap();
     let mut moved = row.clone();
     moved["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = serde_json::json!("192.0.2.18");
-    std::fs::write(dir.0.join("after-serial"), serde_json::to_vec(&moved).unwrap()).unwrap();
+    std::fs::write(
+        dir.0.join("after-serial"),
+        serde_json::to_vec(&moved).unwrap(),
+    )
+    .unwrap();
     let ssh = prepare_ssh(&start(), &recovered).await.unwrap();
     assert_eq!(ssh.address, "192.0.2.18");
     assert_eq!(ssh.host_key, key);

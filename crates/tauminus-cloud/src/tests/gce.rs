@@ -31,8 +31,13 @@ fn row(request: &GceLaunch) -> Value {
     );
     let name = format!("tauminus-{}", request.client_token);
     let end = time::OffsetDateTime::from_unix_timestamp(i64::try_from(request.expires_at).unwrap())
-        .unwrap().format(&time::format_description::well_known::Rfc3339).unwrap();
-    let project = format!("https://www.googleapis.com/compute/v1/projects/{}", request.scope.project);
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let project = format!(
+        "https://www.googleapis.com/compute/v1/projects/{}",
+        request.scope.project
+    );
     json!({"zone":zone, "name":name, "id":"904281", "selfLink":format!("{zone}/instances/{name}"),
         "machineType":format!("{zone}/machineTypes/{}", request.machine_type),
         "scheduling":{"terminationTime":end,"instanceTerminationAction":"DELETE"},
@@ -163,7 +168,10 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     let mut unscheduled = row(&request);
     unscheduled["scheduling"]["terminationTime"] = Value::Null;
     put(&dir, "created", &json!([unscheduled]));
-    assert!(matches!(clis.gce_create(&request).await, Err(CreateError::Uncertain(_))));
+    assert!(matches!(
+        clis.gce_create(&request).await,
+        Err(CreateError::Uncertain(_))
+    ));
     let mut damaged = row(&request);
     damaged["labels"]["tauminus-worktree"] = Value::Null;
     damaged["id"] = json!("904282");
@@ -210,9 +218,17 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
     let expected = clis.gce_create(&request).await.unwrap();
     let replace_links = |zone: &str, project: &str| {
         let mut actual = row(&request);
-        for path in ["/zone", "/selfLink", "/machineType", "/networkInterfaces/0/subnetwork"] {
+        for path in [
+            "/zone",
+            "/selfLink",
+            "/machineType",
+            "/networkInterfaces/0/subnetwork",
+        ] {
             let resource = actual.pointer_mut(path).unwrap();
-            let uri = resource.as_str().unwrap().replace("example-project", project)
+            let uri = resource
+                .as_str()
+                .unwrap()
+                .replace("example-project", project)
                 .replace("us-central1-a", zone);
             *resource = json!(uri);
         }
@@ -256,23 +272,55 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
 async fn only_an_insert_specific_rejection_releases_a_new_google_launch() {
     let dir = Dir::new("google-create-rejections");
     let request = launch();
-    dir.cli("gcloud", r#"cd "$(dirname "$0")"
+    dir.cli(
+        "gcloud",
+        r#"cd "$(dirname "$0")"
 cat refusal >&2
 [ ! -f partial ] || cat partial
-exit 1"#);
+exit 1"#,
+    );
     for (detail, definitive) in [
-        ("Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project", true),
-        ("HTTPError 403: Permission 'compute.instances.create' denied on resource 'project'", true),
-        ("Could not fetch resource:\n - Quota 'CPUS' exceeded. Limit: 4", true),
-        ("Could not fetch resource:\n - Required 'compute.zoneOperations.get' permission for the operation", false),
-        ("Could not fetch resource:\n - Quota 'READ_REQUESTS' exceeded. Limit: 60", false),
-        ("Could not fetch resource:\n - The resource already exists", false),
+        (
+            "Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project",
+            true,
+        ),
+        (
+            "HTTPError 403: Permission 'compute.instances.create' denied on resource 'project'",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - Quota 'CPUS' exceeded. Limit: 4",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - Required 'compute.zoneOperations.get' permission for the operation",
+            false,
+        ),
+        (
+            "Could not fetch resource:\n - Quota 'READ_REQUESTS' exceeded. Limit: 60",
+            false,
+        ),
+        (
+            "Could not fetch resource:\n - The resource already exists",
+            false,
+        ),
         ("Connection reset while awaiting the operation", false),
-        ("Could not fetch resource:\n - Required 'compute.instances.create' permission for one instance\n - Uncertain status for another", false),
+        (
+            "Could not fetch resource:\n - Required 'compute.instances.create' permission for one instance\n - Uncertain status for another",
+            false,
+        ),
     ] {
-        std::fs::write(dir.0.join("refusal"), format!("ERROR: (gcloud.compute.instances.create) {detail}\n")).unwrap();
+        std::fs::write(
+            dir.0.join("refusal"),
+            format!("ERROR: (gcloud.compute.instances.create) {detail}\n"),
+        )
+        .unwrap();
         let error = dir.clis().gce_create(&request).await.unwrap_err();
-        assert_eq!(matches!(error, CreateError::Rejected(_)), definitive, "{detail}");
+        assert_eq!(
+            matches!(error, CreateError::Rejected(_)),
+            definitive,
+            "{detail}"
+        );
     }
     let denial = "ERROR: (gcloud.compute.instances.create) Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project\n";
     let mut clipped = denial.as_bytes().to_vec();
@@ -284,5 +332,8 @@ exit 1"#);
     ));
     std::fs::write(dir.0.join("refusal"), denial).unwrap();
     std::fs::write(dir.0.join("partial"), r#"[{"id":"904281"}]"#).unwrap();
-    assert!(matches!(dir.clis().gce_create(&request).await, Err(CreateError::Uncertain(_))));
+    assert!(matches!(
+        dir.clis().gce_create(&request).await,
+        Err(CreateError::Uncertain(_))
+    ));
 }

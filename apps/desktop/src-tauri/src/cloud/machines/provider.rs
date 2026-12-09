@@ -253,18 +253,16 @@ impl Machines {
 
     pub(super) async fn console(&self, expected: &Receipt) -> Result<(Receipt, String), String> {
         match &expected.scope {
-            CloudMachineScope::Ec2(s) => {
-                self.clis
-                    .ec2_host_key(&expected.clone().map_scope(|_| s.provider()))
-                    .await
-                    .map(|key| (expected.clone(), key))
-            }
-            CloudMachineScope::Google(s) => {
-                self.clis
-                    .gce_host_key(&expected.clone().map_scope(|_| s.provider()))
-                    .await
-                    .map(|(m, key)| (m.map_scope(CloudMachineScope::from), key))
-            }
+            CloudMachineScope::Ec2(s) => self
+                .clis
+                .ec2_host_key(&expected.clone().map_scope(|_| s.provider()))
+                .await
+                .map(|key| (expected.clone(), key)),
+            CloudMachineScope::Google(s) => self
+                .clis
+                .gce_host_key(&expected.clone().map_scope(|_| s.provider()))
+                .await
+                .map(|(m, key)| (m.map_scope(CloudMachineScope::from), key)),
         }
     }
 }
