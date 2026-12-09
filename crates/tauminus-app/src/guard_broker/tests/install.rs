@@ -277,10 +277,19 @@ async fn an_upload_whose_checksum_differs_is_removed_and_reported() {
 
 #[tokio::test]
 async fn upgrading_the_protocol_one_helper_keeps_old_hooks_and_installs_the_required_release() {
+    check_side_by_side_upgrade("0.0.0").await;
+}
+
+#[tokio::test]
+async fn the_supervised_helper_is_upgraded_for_guarded_codex_without_replacing_its_binary() {
+    check_side_by_side_upgrade("0.0.2").await;
+}
+
+async fn check_side_by_side_upgrade(previous: &str) {
     use tauminus_domain::agent_journal::{HELPER_FILE, HELPER_FOLDER, HELPER_VERSION};
     let rig = super::fake_host::rig_for_version(HELPER_VERSION);
     trusted_dirs(&rig);
-    let old_dir = dir(&format!("{HELPER_FOLDER}/0.0.0"));
+    let old_dir = dir(&format!("{HELPER_FOLDER}/{previous}"));
     let old_file = format!("{old_dir}/tauminus-guard");
     rig.fs.set(
         &old_dir,
@@ -307,7 +316,7 @@ async fn upgrading_the_protocol_one_helper_keeps_old_hooks_and_installs_the_requ
         assert_eq!(
             why,
             Unavailable::TooOld {
-                have: "0.0.0".into(),
+                have: previous.into(),
                 need: HELPER_VERSION.into()
             }
         );
@@ -317,7 +326,7 @@ async fn upgrading_the_protocol_one_helper_keeps_old_hooks_and_installs_the_requ
         assert_eq!(
             rig.installer.expected(&host()).await.unwrap_err(),
             Unavailable::TooOld {
-                have: "0.0.0".into(),
+                have: previous.into(),
                 need: HELPER_VERSION.into()
             }
         );
@@ -346,12 +355,13 @@ async fn upgrading_the_protocol_one_helper_keeps_old_hooks_and_installs_the_requ
     assert!(matches!(rig.fs.node(&new_path), Some(Node::File { bytes, .. }) if bytes == rig.bytes));
     let verified = rig.installer.expected(&host()).await.unwrap();
     assert_eq!(verified.version, HELPER_VERSION);
+    assert_eq!(verified.sha256, hex(&Sha256::digest(&rig.bytes)));
     assert_eq!(
         verified.protocol,
         tauminus_domain::agent_journal::HELPER_PROTOCOL
     );
     assert!(
-        !rig.fs.writes().iter().any(|w| w.contains("0.0.0")),
+        !rig.fs.writes().iter().any(|w| w.contains(&old_dir)),
         "a write touched the older version's folder"
     );
 }

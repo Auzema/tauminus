@@ -11,6 +11,7 @@ import {
   MAX_STREAMS,
   PUBLISH_UNSUPPORTED_REASON,
   SHA256,
+  VERSION,
   WINDOWS_REASON,
 } from "./fake-guard.ts";
 import {
@@ -62,7 +63,7 @@ it("offers the install of a host with no helper, with the reason and the action"
 });
 
 it("offers an update when an older helper is there, and keeps the older one", async () => {
-  guard.setHost("web", { older: "0.4.0" });
+  guard.setHost("web", { older: "0.0.2" });
   const status = await guard.helperStatus("web");
   expect(status.helper).toMatchObject({ code: "too-old", action: "update" });
   expect((await offer()).update).toBe(true);
@@ -73,7 +74,7 @@ it("records the consent before the first byte is written, and writes nothing wit
   const result = await guard.installHelper(installRequest("web", await offer()));
   expect(result).toMatchObject({ installed: true, kind: "installed" });
   expect(guard.consents).toHaveLength(1);
-  expect(guard.consents[0]).toMatchObject({ hostId: "web", sha256: SHA256, version: "0.5.0" });
+  expect(guard.consents[0]).toMatchObject({ hostId: "web", sha256: SHA256, version: VERSION });
   expect(guard.written).toEqual(["web"]);
   expect(guard.consentedBeforeWrite).toEqual([true]);
   expect((await guard.helperStatus("web")).helper.state).toBe("installed");

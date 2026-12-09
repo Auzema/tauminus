@@ -783,7 +783,9 @@ failure row above applies. Each is listed with how Tauminus detects it.
   3 MiB that `M6-04` tests.
 - The four binaries ship inside the app bundle with their SHA-256 digests.
   The helper has its own release version. Protocol 1 shipped helper 0.0.0;
-  helper 0.0.1 introduced protocol 2 and 0.0.2 adds supervised Codex.
+  helper 0.0.1 introduced protocol 2 and 0.0.2 added supervised Codex.
+  Helper 0.0.3 keeps protocol 2 and adds a separate installation for guarded
+  Codex 0.174.0 alongside the existing 0.172.0 support.
   Each uses its own versioned directory on
   the host, so installing the update preserves the executable of older hooks.
 - No Windows helper exists. A guarded Windows host gets no broker, and the

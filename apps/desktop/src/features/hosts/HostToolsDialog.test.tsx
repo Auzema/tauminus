@@ -9,7 +9,14 @@ import { render } from "vitest-browser-react";
 
 import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
-import { FakeGuard, VERSION, WINDOWS_REASON, loginAt } from "@/ipc/fake-guard.ts";
+import {
+  FakeGuard,
+  HELPER_PATH,
+  SHA256,
+  VERSION,
+  WINDOWS_REASON,
+  loginAt,
+} from "@/ipc/fake-guard.ts";
 import { fakeHostLinks, setFakeLink } from "@/ipc/fake-host-links.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeLayout } from "@/ipc/fake-layout.ts";
@@ -1626,6 +1633,27 @@ async function guardedTools(settings: { user?: string } = {}) {
 }
 
 describe("Host tools guard helper", () => {
+  it("offers the supervised helper an update and records the confirmed versioned destination", async () => {
+    const { app, guard, shown } = await guardedTools();
+    guard.setHost(shown.id, { older: "0.0.2" });
+    await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);
+    const part = page.getByRole("region", { name: "Guard helper" });
+    await expect.element(part).toMatchTextContent("the host has 0.0.2");
+    await part.getByRole("button", { name: "Update helper" }).click();
+    const dialog = page.getByRole("dialog", { name: "Update guard helper on prod-web" });
+    await expect.element(dialog).toMatchTextContent(HELPER_PATH);
+    await expect.element(dialog).toMatchTextContent(SHA256);
+    expect(guard.written).toEqual([]);
+    await dialog.getByRole("button", { name: "Update helper" }).click();
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect
+      .element(part)
+      .toMatchTextContent(`Version ${VERSION} is installed at ${HELPER_PATH}`);
+    expect(guard.consents).toMatchObject([
+      { hostId: shown.id, version: VERSION, path: HELPER_PATH, sha256: SHA256 },
+    ]);
+  });
+
   it("offers confirmed helper installation for guarded and unguarded SSH hosts only", async () => {
     const client = fakeHosts();
     await client.saveHost({ label: "prod-web", address: "p.lan", tags: ["prod"] });

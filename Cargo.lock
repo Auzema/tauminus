@@ -5684,7 +5684,7 @@ dependencies = [
 
 [[package]]
 name = "tauminus-guard"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "nix 0.31.3",
  "serde",
