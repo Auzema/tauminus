@@ -1415,8 +1415,15 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline), None, None)
-            .await
+        self.add_entries(
+            source.group(),
+            entries,
+            Repeats::Name,
+            Some(deadline),
+            None,
+            None,
+        )
+        .await
     }
 
     /// What importing each of `entries` would do, in their order (spec

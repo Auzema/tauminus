@@ -805,7 +805,9 @@ mod tests {
         );
         assert!(!fallback.folder_shortened);
 
-        let done = apply(&import, &book, preview.token, vec![0, 1]).await.unwrap();
+        let done = apply(&import, &book, preview.token, vec![0, 1])
+            .await
+            .unwrap();
         assert_eq!((done.result.added, done.result.skipped_count), (2, 0));
         assert_eq!(done.folder_change_count, 1);
         assert_eq!(
