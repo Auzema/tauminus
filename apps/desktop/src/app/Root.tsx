@@ -80,6 +80,10 @@ import { paneProjectPath, sessionHost } from "@/features/workspace/session-place
 import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
 import { ConnectionCounts } from "@/features/hosts/ConnectionCounts.tsx";
 
+const DeviceViewDialog = lazy(async () => ({
+  default: (await import("@/features/mobile/DeviceViewDialog.tsx")).DeviceViewDialog,
+}));
+
 const SerialPortDialog = lazy(async () => ({
   default: (await import("@/features/serial/SerialPortDialog.tsx")).SerialPortDialog,
 }));
@@ -144,6 +148,7 @@ export function Root({
     hostLinks,
     lastConfirmedRuntimes,
     windowMaximized,
+    deviceViewOpen,
     lifecycleStatus,
     closeBehavior,
     minimizeBehavior,
@@ -743,6 +748,14 @@ export function Root({
         />
       )}
       <Palette shell={shell} />
+      {deviceViewOpen && shell.deviceView && (
+        <Suspense fallback={null}>
+          <DeviceViewDialog
+            client={shell.deviceView}
+            onClose={() => shell.setState({ ...shell.getState(), deviceViewOpen: false })}
+          />
+        </Suspense>
+      )}
       {serialOpen && shell.serial && (
         <Suspense fallback={null}>
           <SerialPortDialog

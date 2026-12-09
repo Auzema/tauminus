@@ -16,6 +16,18 @@
 //!     -- --ignored --test-threads=1 --nocapture
 //! ```
 //!
+//! Run the Design Mode picker fixture from the workspace root on Linux with
+//! WebKitGTK 2.40 or later, D-Bus, Xvfb and xdotool. The fixture starts its
+//! own X11 display for the trusted click and key events.
+//!
+//! ```sh
+//! picker=preview::native::design_pick_returns_only_visible_element_context_after_a_trusted_click
+//! cargo test --locked -p tauminus-desktop --lib "$picker" -- --ignored --exact --list \
+//!     | grep -Fx "$picker: test" &&
+//! dbus-run-session -- cargo test --locked -p tauminus-desktop --lib "$picker" \
+//!     -- --ignored --exact --test-threads=1 --nocapture
+//! ```
+//!
 //! To check the packaged main document's CSP on Linux, build the frontend
 //! assets first. Run from the workspace root:
 //!
@@ -104,6 +116,10 @@ use super::*;
 use crate::{Paths, install, invoke_handler};
 
 // Tauri only serves the packaged document when custom-protocol is enabled.
+#[cfg(not(dev))]
+mod admission;
+#[cfg(not(dev))]
+mod diagnostics;
 #[cfg(not(dev))]
 mod main_csp;
 #[cfg(not(dev))]
@@ -303,7 +319,72 @@ fn serve(
             let _ = reports.send((who, value));
             ("200 OK", String::new())
         }
+        (_, "/design-test") => (
+            "200 OK",
+            page(
+                r##"<main style="position:absolute;inset:0;color:rgb(12,34,56)" onclick="void 'event-sample'">Visible content<span hidden>hidden-sample</span><!--comment-sample--><input value="field-sample"><section style="position:absolute;top:100px">
+<details><summary>Visible summary</summary>collapsed-text<span>collapsed-child</span><summary>extra-summary</summary></details>
+<details open><summary>Expanded</summary>visible-expanded-content</details>
+<div contenteditable="true" role="textbox"><span>editable-sample</span></div>
+<div style="height:0;overflow:hidden">clipped-sample</div>
+<span style="clip-path:inset(50%)">path-hidden-sample</span><canvas>canvas-fallback-sample</canvas>
+<span style="display:inline-block;clip-path:inset(0 98% 0 0)">narrow-visible-sample</span>
+<span style="display:inline-block;clip-path:inset(0 50%)">one-axis-hidden-sample</span>
+<span style="pointer-events:none">pointer-transparent-sample</span>
+<span style="display:inline-block;pointer-events:none;clip-path:ellipse(90% 100%)">visible-ellipse-label</span>
+<span style="position:relative;display:inline-block;width:100px;height:20px;clip-path:circle(2px at 2px 2px)"><span style="position:absolute;left:70px">unpainted-circle-corner</span></span>
+<span style="display:inline-block;overflow:hidden;transform:translate(2px,1px)">translated-visible-sample</span>
+<span style="filter:opacity(0)">filtered-private-sample</span><span>visible-filter-sibling</span>
+<span style="mask-image:linear-gradient(transparent, transparent)"><b>masked-sample</b></span><span>visible-mask-sibling</span>
+<span style="position:absolute;clip:rect(0 0 0 0)">legacy-clip-sample</span>
+<span style="clip-path:polygon(0 0,0 0,0 0)">polygon-sample</span>
+<span style="clip-path:inset(20% round 8px)">rounded-inset-sample</span>
+<span style="clip-path:circle(45%) content-box">reference-box-sample</span>
+<div id="shadow-host">unslotted-text-sample<span>unslotted-element-sample</span></div>
+<p>Hello <strong>world</strong> again</p></section>
+<time style="position:absolute;left:160px;top:5px;width:95px;height:30px">14:30</time>
+<mark style="position:absolute;left:280px;top:5px;width:90px;height:30px">Updated</mark>
+<button aria-label="Icon control" style="position:absolute;left:400px;top:5px;width:52px;height:36px;padding:0"><svg width="44" height="28" viewBox="0 0 44 28"><rect width="44" height="28" fill="blue"/></svg></button>
+<input id="private-field" value="never-send-sample" style="position:absolute;left:150px;top:55px;width:75px;height:25px">
+<div id="deep" style="position:absolute;left:250px;top:55px"></div>
+<div id="wide" style="position:absolute;left:380px;top:55px"></div>
+<iframe id="embedded" src="/design-frame" title="Embedded form" style="position:absolute;left:470px;top:5px;width:120px;height:60px;border:0"></iframe>
+<button id="inspect" data-events="" data-presses="0" style="position:absolute;left:5px;top:55px">Inspect control</button><script>
+document.getElementById("shadow-host").attachShadow({mode:"open"}).innerHTML="<b>shadow view</b>";
+let nested=document.getElementById("deep");
+for(let i=0;i<36;i++) nested=nested.appendChild(document.createElement("div"));
+nested.appendChild(document.createElement("button")).textContent="Deep";
+const wide=document.getElementById("wide");
+for(let i=0;i<2050;i++) {const span=document.createElement("span");span.hidden=true;wide.appendChild(span);}
+wide.appendChild(document.createElement("button")).textContent="Wide";
+const control = document.getElementById("inspect");
+for (const type of ["pointerdown","mousedown","focus","click"]) {
+  window.addEventListener(type, e => { if(e.target===control) control.dataset.events += type + " "; }, true);
+}
+window.addEventListener("pointerdown", e => {
+  if (e.target === control) { control.dataset.presses = String(Number(control.dataset.presses) + 1);  }
+}, true);
+const marker = "script-sample";
+fetch('/report?who=design-ready',{method:'POST',body:'true'});
+</script></main>
+<dialog id="settings" aria-label="Settings" style="margin:0;left:470px;top:5px;padding:0;border:0">
+<iframe title="Settings form" style="width:120px;height:60px;border:0" src="/design-frame"></iframe>
+</dialog>"##,
+            ),
+        ),
         (_, "/probe") => ("200 OK", page(&format!("probe{}", probe_script(names)))),
+        (_, "/design-frame") => (
+            "200 OK",
+            page(
+                r#"<form data-submissions="0"><button>Submit</button></form><script>
+document.querySelector("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  form.dataset.submissions = String(Number(form.dataset.submissions) + 1);
+});
+</script>"#,
+            ),
+        ),
         (_, "/index.html") => (
             "200 OK",
             format!(
@@ -750,10 +831,11 @@ fn native_app_with(
         home: Some(dir.join("home")),
         downloads: Some(dir.join("home/Downloads")),
     };
-    let mut app = tauri::Builder::<Wry>::default()
+    let mut app = crate::ipc_bounds::configure(tauri::Builder::<Wry>::default())
         .any_thread()
-        .invoke_handler(invoke_handler())
+        .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .setup(move |app| {
+            crate::ipc_bounds::attach(app.handle());
             setup(app);
             install(app, paths);
             Ok(())
@@ -1107,4 +1189,346 @@ mod private {
             }
         }
     }
+}
+
+fn design_value(app: &mut App<Wry>, host: &TauriPreviewHost<Wry>, script: &'static str) -> String {
+    use javascriptcore::ValueExt as _;
+    use webkit2gtk::WebViewExt as _;
+    let (send, result) = channel();
+    host.webview("preview-1")
+        .unwrap()
+        .with_webview(move |view| {
+            view.inner().evaluate_javascript(
+                script,
+                Some(design_pick::WORLD),
+                None,
+                None::<&webkit2gtk::gio::Cancellable>,
+                move |value| {
+                    send.send(value.map(|v| v.to_str().to_string())).unwrap();
+                },
+            );
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        pump(app, 15);
+        if let Ok(value) = result.try_recv() {
+            return value.unwrap();
+        }
+        assert!(Instant::now() < deadline, "isolated world did not answer");
+    }
+}
+
+fn design_gesture(
+    app: &mut App<Wry>,
+    host: &TauriPreviewHost<Wry>,
+    port: u16,
+    point: Option<(f64, f64)>,
+) -> Result<Option<String>, PreviewHostError> {
+    let receive = arm_design_pick(app, host, port);
+    finish_design_gesture(app, receive, point)
+}
+
+fn arm_design_pick(
+    app: &mut App<Wry>,
+    host: &TauriPreviewHost<Wry>,
+    port: u16,
+) -> tokio::sync::oneshot::Receiver<Result<Option<String>, PreviewHostError>> {
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    host.pick_element("preview-1", port, send).unwrap();
+    let until = Instant::now() + Duration::from_secs(8);
+    while design_value(
+        app,
+        host,
+        "typeof globalThis.cancelDesignPick === 'function'",
+    ) != "true"
+    {
+        if let Ok(early) = receive.try_recv() {
+            panic!("picker ended before input: {early:?}");
+        }
+        assert!(Instant::now() < until, "picker did not arm");
+    }
+    receive
+}
+
+fn finish_design_gesture(
+    app: &mut App<Wry>,
+    receive: tokio::sync::oneshot::Receiver<Result<Option<String>, PreviewHostError>>,
+    point: Option<(f64, f64)>,
+) -> Result<Option<String>, PreviewHostError> {
+    let mut input = Command::new("xdotool");
+    match point {
+        Some((x, y)) => {
+            let point = screen_point(app, bounds().x + x, bounds().y + y);
+            input.args(["mousemove", &point[0], &point[1], "click", "1"]);
+        }
+        None => {
+            input.args(["key", "Escape"]);
+        }
+    }
+    assert!(input.status().unwrap().success());
+    wait_for_design_pick(app, receive)
+}
+
+fn wait_for_design_pick(
+    app: &mut App<Wry>,
+    mut receive: tokio::sync::oneshot::Receiver<Result<Option<String>, PreviewHostError>>,
+) -> Result<Option<String>, PreviewHostError> {
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        pump(app, 20);
+        if let Ok(value) = receive.try_recv() {
+            return value;
+        }
+        assert!(Instant::now() < until, "picker did not finish");
+    }
+}
+
+#[test]
+#[ignore = "needs WebKitGTK, Xvfb and xdotool"]
+fn design_pick_returns_only_visible_element_context_after_a_trusted_click() {
+    on_private_display(
+        "preview::native::design_pick_returns_only_visible_element_context_after_a_trusted_click",
+        |dir| {
+            let mut app = native_app(dir);
+            let fixture = Fixture::start(vec![]);
+            let host = TauriPreviewHost::new(app.handle().clone(), dir.join("local/preview"));
+            let label = "preview-1";
+            host.create(label, fixture.port, bounds(), Arc::new(|_| {}))
+                .unwrap();
+            host.place(label, bounds()).unwrap();
+            host.navigate(
+                label,
+                &format!("http://127.0.0.1:{}/design-test", fixture.port),
+            )
+            .unwrap();
+            assert_eq!(next_report(&mut app, &fixture, "design-ready", 10), true);
+            let focus = "document.activeElement?.id || document.activeElement?.tagName";
+            let initial_focus = design_value(&mut app, &host, focus);
+            let data = design_gesture(&mut app, &host, fixture.port, Some((35.0, 20.0)))
+                .unwrap()
+                .unwrap();
+            assert!(data.len() <= 24 * 1024);
+            let payload: Value = serde_json::from_str(&data).unwrap();
+            assert!(
+                payload["selector"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("main:nth-child(1)")
+            );
+            assert!(
+                payload["html"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Visible content")
+            );
+            assert_eq!(payload["styles"]["color"], "rgb(12, 34, 56)");
+            let html = payload["html"].as_str().unwrap();
+            assert!(
+                html.contains("visible-ellipse-label")
+                    && html.contains("translated-visible-sample"),
+                "{html}"
+            );
+            assert!(html.contains("Visible summary") && html.contains("visible-expanded-content"));
+            assert!(html.contains("visible-filter-sibling"), "{html}");
+            assert!(html.contains("visible-mask-sibling"), "{html}");
+            assert!(
+                html.contains("narrow-visible-sample")
+                    && html.contains("pointer-transparent-sample"),
+                "{html}"
+            );
+            for omitted in [
+                "hidden-sample",
+                "collapsed-text",
+                "collapsed-child",
+                "extra-summary",
+                "editable-sample",
+                "clipped-sample",
+                "path-hidden-sample",
+                "one-axis-hidden-sample",
+                "unpainted-circle-corner",
+                "legacy-clip-sample",
+                "polygon-sample",
+                "rounded-inset-sample",
+                "reference-box-sample",
+                "unslotted-text-sample",
+                "unslotted-element-sample",
+                "filtered-private-sample",
+                "masked-sample",
+                "never-send-sample",
+                "canvas-fallback-sample",
+                "comment-sample",
+                "script-sample",
+                "event-sample",
+                "field-sample",
+            ] {
+                assert!(!data.contains(omitted), "{omitted}");
+            }
+            assert!(
+                html.contains("Hello <strong>world</strong> again"),
+                "{html}"
+            );
+            for (x, y, tag, visible) in [
+                (170.0, 15.0, "time", "14:30"),
+                (290.0, 15.0, "mark", "Updated"),
+                (20.0, 65.0, "button", "Inspect control"),
+                (420.0, 18.0, "button", "Icon control"),
+            ] {
+                let data = design_gesture(&mut app, &host, fixture.port, Some((x, y)))
+                    .unwrap()
+                    .unwrap();
+                let payload: Value = serde_json::from_str(&data).unwrap();
+                assert!(
+                    payload["selector"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("{tag}:nth-child(")),
+                    "{payload}"
+                );
+                assert!(
+                    payload["html"].as_str().unwrap().contains(visible),
+                    "{payload}"
+                );
+                assert!(!payload["styles"]["color"].as_str().unwrap().is_empty());
+            }
+            for (x, y, reason) in [
+                (160.0, 66.0, "protected"),
+                (265.0, 66.0, "deeply nested"),
+                (390.0, 66.0, "preceding siblings"),
+            ] {
+                let refusal =
+                    design_gesture(&mut app, &host, fixture.port, Some((x, y))).unwrap_err();
+                assert!(refusal.0.contains(reason), "{refusal:?}");
+            }
+            let event_log = "document.getElementById('inspect').dataset.events.trim()";
+            assert_eq!(design_value(&mut app, &host, event_log), "");
+            assert_eq!(design_value(&mut app, &host, focus), initial_focus);
+            let presses = "document.getElementById('inspect').dataset.presses";
+            assert_eq!(design_value(&mut app, &host, presses), "0");
+            let point = screen_point(&app, bounds().x + 20.0, bounds().y + 65.0);
+            assert!(
+                Command::new("xdotool")
+                    .args(["mousemove", &point[0], &point[1], "click", "1"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                pump(&mut app, 30);
+                let count = design_value(&mut app, &host, presses);
+                if count == "1" {
+                    break;
+                }
+                assert!(
+                    count == "0" && Instant::now() < deadline,
+                    "ordinary press count: {count}"
+                );
+            }
+
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                pump(&mut app, 30);
+                let events = design_value(&mut app, &host, event_log);
+                if events == "pointerdown mousedown focus click" {
+                    break;
+                }
+                assert!(Instant::now() < end, "ordinary gesture events: {events}");
+            }
+            app.get_webview("main").unwrap().set_focus().unwrap();
+            let submissions = "document.querySelector('iframe').contentDocument.querySelector('form').dataset.submissions";
+            // The selected click must not run the embedded form's submit handler.
+            let refusal =
+                design_gesture(&mut app, &host, fixture.port, Some((495.0, 24.0))).unwrap_err();
+            assert!(refusal.0.contains("embedded frame"), "{refusal:?}");
+            assert_eq!(design_value(&mut app, &host, submissions), "0");
+            let point = screen_point(&app, bounds().x + 495.0, bounds().y + 24.0);
+            let click_frame = |app: &mut App<Wry>, counter| {
+                assert!(
+                    Command::new("xdotool")
+                        .args(["mousemove", &point[0], &point[1], "click", "1"])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while design_value(app, &host, counter) != "1" {
+                    assert!(
+                        Instant::now() < deadline,
+                        "ordinary click did not submit once"
+                    );
+                }
+            };
+            click_frame(&mut app, submissions);
+            // Create a replacement document after arming. It must be protected
+            // immediately, then regain ordinary input after Escape.
+            let armed = arm_design_pick(&mut app, &host, fixture.port);
+            design_value(
+                &mut app,
+                &host,
+                "const old = document.querySelector('iframe'); old.replaceWith(old.cloneNode()); true",
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while design_value(
+                &mut app,
+                &host,
+                "!!document.querySelector('iframe').contentDocument?.querySelector('form')",
+            ) != "true"
+            {
+                assert!(Instant::now() < deadline, "replacement frame did not load");
+            }
+            let refusal = finish_design_gesture(&mut app, armed, Some((495.0, 24.0))).unwrap_err();
+            assert!(refusal.0.contains("embedded frame"), "{refusal:?}");
+            assert_eq!(design_value(&mut app, &host, submissions), "0");
+            assert!(
+                design_gesture(&mut app, &host, fixture.port, None)
+                    .unwrap()
+                    .is_none()
+            );
+            click_frame(&mut app, submissions);
+            let armed = arm_design_pick(&mut app, &host, fixture.port);
+            design_value(
+                &mut app,
+                &host,
+                "document.getElementById('settings').showModal()",
+            );
+            assert!(wait_for_design_pick(&mut app, armed).unwrap().is_none());
+            assert_eq!(
+                design_value(
+                    &mut app,
+                    &host,
+                    "document.getElementById('settings').contains(document.activeElement)"
+                ),
+                "true"
+            );
+            let saves = "document.querySelector('#settings iframe').contentDocument.querySelector('form').dataset.submissions";
+            assert_eq!(design_value(&mut app, &host, saves), "0");
+
+            // Once cancellation reaches the app, an ordinary click belongs to the form.
+            click_frame(&mut app, saves);
+            design_value(
+                &mut app,
+                &host,
+                "globalThis.armDesignInput = () => { throw new Error('test evaluation failure'); }; true",
+            );
+            let (send, mut reply) = tokio::sync::oneshot::channel();
+            host.pick_element(label, fixture.port, send).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                pump(&mut app, 20);
+                if let Ok(outcome) = reply.try_recv() {
+                    assert!(
+                        outcome.is_err(),
+                        "evaluation failure was reported as cancellation"
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "evaluation failure was not returned"
+                );
+            }
+            host.close(label).unwrap();
+        },
+    );
 }

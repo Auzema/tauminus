@@ -3,16 +3,27 @@
 name: Mixed-load bench
 on:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS runner label (default macos-latest)"
+        required: false
+        default: "macos-latest"
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-15-intel
   push:
     branches: ["measure/mixed-load/**"]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   linux:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,7 +37,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev xvfb dbus openssh-server pv
           sudo install -d -m 0755 /run/sshd
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -38,7 +49,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec vite build --mode bench-mixed
           cd ../..
-          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol -p xtask
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-mixed-profile -p xtask
       - name: Measure the desktop with only loopback networking
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
@@ -53,5 +64,216 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mixed-load-linux
+          path: mixed-out
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test coverage and budget boundaries
+        run: python -B ci/bench_mixed_test.py
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the benchmark frontend
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+        run: cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build --mode bench-mixed
+      # The default pwsh uses Strawberry Perl when SQLCipher builds OpenSSL.
+      - name: Build the benchmark binaries
+        run: >-
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-mixed-profile -p xtask
+          && cargo build --release --locked -p tauminus-ssh --example paced_sftp
+      - name: Measure the desktop against loopback SFTP
+        shell: pwsh
+        run: |
+          # Connection auditing: keep the bench on loopback by blocking every
+          # non-loopback outbound destination for the desktop, the xtask binary, the
+          # paced SFTP fixture and every WebView2 runtime process, then verify from
+          # the firewall log that only loopback traffic happened.
+          $mpssvc = Get-Service -Name mpssvc
+          if ($mpssvc.Status -ne 'Running') {
+            Start-Service -Name mpssvc
+            $mpssvc.WaitForStatus('Running', '00:00:30')
+          }
+
+          # Snapshot the firewall profiles so the runner is restored even on failure.
+          $savedProfiles = Get-NetFirewallProfile
+          $savedProfiles |
+            Select-Object Name, Enabled, DefaultOutboundAction, LogBlocked, LogAllowed, LogFileName, LogMaxSizeKilobytes |
+            Format-Table -AutoSize
+
+          Set-NetFirewallProfile -Enabled True -DefaultOutboundAction Allow -LogBlocked True -LogAllowed True `
+            -LogFileName "$env:RUNNER_TEMP\pfirewall.log" -LogMaxSizeKilobytes 4096
+
+          $programs = [System.Collections.Generic.List[string]]::new()
+          foreach ($candidate in @(
+            'target\release\tauminus-desktop.exe'
+            'target\release\xtask.exe'
+            'target\release\examples\paced_sftp.exe'
+          )) {
+            $programs.Add((Resolve-Path -LiteralPath $candidate -ErrorAction Stop).Path)
+          }
+          $webviewCandidates = @("${env:ProgramFiles(x86)}\Microsoft\EdgeWebView", "$env:ProgramFiles\Microsoft\EdgeWebView")
+          $webviewRoots = @($webviewCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+          $webviews = @()
+          if ($webviewRoots.Count -gt 0) {
+            $webviews = @(Get-ChildItem -LiteralPath $webviewRoots -Recurse -Filter msedgewebview2.exe -File -ErrorAction SilentlyContinue)
+          }
+          if ($webviews.Count -eq 0) {
+            throw "No msedgewebview2.exe binaries were found under $($webviewCandidates -join ' or ')."
+          }
+          foreach ($webview in $webviews) {
+            $programs.Add($webview.FullName)
+          }
+          if ($env:ComSpec -and (Test-Path -LiteralPath $env:ComSpec -PathType Leaf)) {
+            $comSpecPath = (Resolve-Path -LiteralPath $env:ComSpec -ErrorAction Stop).Path
+            if (-not ($programs | Where-Object { $_ -ieq $comSpecPath })) {
+              $programs.Add($comSpecPath)
+            }
+          }
+          foreach ($prog in $programs) {
+            Write-Host "Blocking outbound traffic for $prog"
+          }
+
+          $i = 0
+          foreach ($prog in $programs) {
+            $i += 1
+            New-NetFirewallRule -DisplayName "TauminusBenchBlock-$i" -Direction Outbound -Action Block -Profile Any -Program $prog `
+              -RemoteAddress @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::/128', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff') |
+              Out-Null
+          }
+
+          $benchExit = 1
+          try {
+            python -B ci/bench_mixed.py target/release/tauminus-desktop.exe target/release/xtask.exe mixed-out --sftp-server target/release/examples/paced_sftp.exe
+            $benchExit = $LASTEXITCODE
+          } finally {
+            Get-NetFirewallRule -DisplayName 'TauminusBenchBlock-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            if (Test-Path 'mixed-out') {
+              Copy-Item -Path "$env:RUNNER_TEMP\pfirewall.log" -Destination 'mixed-out\windows-firewall.log' -ErrorAction SilentlyContinue
+            }
+            foreach ($savedProfile in $savedProfiles) {
+              Set-NetFirewallProfile -Name $savedProfile.Name -Enabled $savedProfile.Enabled -DefaultOutboundAction $savedProfile.DefaultOutboundAction `
+                -LogBlocked $savedProfile.LogBlocked -LogAllowed $savedProfile.LogAllowed -LogFileName $savedProfile.LogFileName `
+                -LogMaxSizeKilobytes $savedProfile.LogMaxSizeKilobytes
+            }
+          }
+
+          $firewallExit = 0
+          if ((Test-Path 'mixed-out\mixed.json') -or ($benchExit -eq 0)) {
+            $verifyArgs = @('-B', 'ci/bench_mixed.py', '--verify-windows-firewall', 'mixed-out\windows-firewall.log')
+            if (Test-Path 'mixed-out\mixed.json') {
+              $verifyArgs += @('--mixed-json', 'mixed-out\mixed.json')
+            }
+            python @verifyArgs
+            $firewallExit = $LASTEXITCODE
+          }
+          if ($benchExit -ne 0 -or $firewallExit -ne 0) {
+            Write-Host "bench exit=$benchExit, firewall verification exit=$firewallExit"
+            exit 1
+          }
+      - name: Keep timestamps, measurements and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mixed-load-windows
+          path: mixed-out
+          if-no-files-found: ignore
+
+  macos:
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test coverage and budget boundaries
+        run: python3 -B ci/bench_mixed_test.py
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the benchmark frontend
+        env:
+          VITE_TAUMINUS_BENCH: "1"
+        run: cd apps/desktop && pnpm install --frozen-lockfile && pnpm exec vite build --mode bench-mixed
+      - name: Build the benchmark binaries
+        run: >-
+          cargo build --release --locked -p tauminus-desktop --features tauri/custom-protocol,bench-mixed-profile -p xtask
+          && cargo build --release --locked -p tauminus-ssh --example paced_sftp
+      - name: Measure the desktop against loopback SFTP
+        shell: bash
+        run: |
+          # Connection auditing: capture every packet the bench exchanges so the
+          # firewall verification can prove only loopback traffic happened.
+          rm -f "$RUNNER_TEMP/tcpdump.pid"
+          sudo sh -c 'echo $$ > "$1"; shift; exec tcpdump "$@"' _ "$RUNNER_TEMP/tcpdump.pid" -i pktap,all -s 128 -n -w "$RUNNER_TEMP/macos-net.pcapng" >/dev/null 2>"$RUNNER_TEMP/macos-tcpdump.err" &
+          SUDO_PID=$!
+          sleep 1
+          TCPDUMP_PID=$(cat "$RUNNER_TEMP/tcpdump.pid" 2>/dev/null || true)
+          if [ -z "$TCPDUMP_PID" ] || ! sudo kill -0 "$TCPDUMP_PID"; then
+            cat "$RUNNER_TEMP/macos-tcpdump.err" || true
+            echo "tcpdump failed to start on macOS"
+            exit 1
+          fi
+
+          set +e
+          python3 -B ci/bench_mixed.py target/release/tauminus-desktop target/release/xtask mixed-out --sftp-server target/release/examples/paced_sftp
+          BENCH_RC=$?
+          set -e
+
+          TCPDUMP_PID=$(cat "$RUNNER_TEMP/tcpdump.pid" 2>/dev/null || true)
+          if [ -n "$TCPDUMP_PID" ]; then
+            sudo kill -TERM "$TCPDUMP_PID" 2>/dev/null || true
+            for _ in $(seq 1 50); do
+              if ! sudo kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+                break
+              fi
+              sleep 0.2
+            done
+            if sudo kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              sudo kill -KILL "$TCPDUMP_PID" 2>/dev/null || true
+            fi
+          fi
+          wait "$SUDO_PID" || true
+          mkdir -p mixed-out
+          tcpdump -r "$RUNNER_TEMP/macos-net.pcapng" -k INP -n -v > mixed-out/macos-network.log
+          if [ -f "$RUNNER_TEMP/macos-tcpdump.err" ]; then
+            cp "$RUNNER_TEMP/macos-tcpdump.err" mixed-out/macos-tcpdump.err
+          fi
+
+          set +e
+          if [ -f mixed-out/mixed.json ]; then
+            python3 -B ci/bench_mixed.py --verify-macos-network mixed-out/macos-network.log --mixed-json mixed-out/mixed.json
+          else
+            python3 -B ci/bench_mixed.py --verify-macos-network mixed-out/macos-network.log
+          fi
+          NET_RC=$?
+          set -e
+          if [ "$BENCH_RC" -ne 0 ] || [ "$NET_RC" -ne 0 ]; then
+            echo "bench exit=$BENCH_RC, network verification exit=$NET_RC"
+            exit 1
+          fi
+      - name: Keep timestamps, measurements and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mixed-load-macos
           path: mixed-out
           if-no-files-found: ignore

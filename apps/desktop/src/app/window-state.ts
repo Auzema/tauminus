@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
+import type { CloudMachinesClient } from "@/ipc/cloud-machines.ts";
 import type {
   AgentKeyView,
   AgentsClient,
@@ -45,6 +46,7 @@ import type { ProjectAgentTarget } from "@/features/inspector/diff-note-delivery
 import type { Keymap } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import type { PaneAttention } from "@/features/terminal/activity.ts";
+import type { LocalDeviceViewClient } from "@/ipc/device-view.ts";
 import type { ZmodemClient } from "@/ipc/zmodem.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import type { CloseImpact } from "@/features/workspace/close-tab.ts";
@@ -116,6 +118,7 @@ export interface WindowState {
   sidebar: SidebarLayout;
   /** The Inspector's width, saved per device in `state.db`. */
   inspectorWidth: number;
+  deviceViewOpen?: boolean;
   capturesOpen: boolean;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
   frameMode: FrameMode;
@@ -215,6 +218,7 @@ export interface LaunchPlace {
 }
 
 export interface TabLauncher {
+  readonly worktreeUnavailable?: string;
   readonly at: MenuAnchor;
   readonly target: NewTabTarget;
   readonly menuId: string | undefined;
@@ -232,6 +236,7 @@ export type NewTabTarget =
 
 export interface WorkbenchOptions {
   listCompletionDirectory?: PathSource["list"];
+  cloudMachines?: CloudMachinesClient | undefined;
   diffNotes?: DiffNotesClient | undefined;
   gateUserSend?: AgentsClient["gateUserSend"];
   gateInput?: AgentsClient["gateInput"];
@@ -270,6 +275,7 @@ export interface WorkbenchOptions {
   snippets?: SnippetsClient;
   sync?: SyncClient;
   triggers?: TriggersClient;
+  deviceView?: LocalDeviceViewClient;
   serial?: SerialClient;
   recordings?: RecordingsClient;
   runtime?: RuntimeClient;

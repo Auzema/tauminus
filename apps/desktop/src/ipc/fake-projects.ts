@@ -364,6 +364,7 @@ export interface FakeProjects extends ProjectsClient {
 export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const folders = [...(options.folders ?? [])];
   const worktrees = new Map<string, { branch: string; path: string }[]>();
+  const taskBranches = new Map<string, Set<string>>();
   const restored = readStoredProjects(options.storage);
   let stored: Stored[] = restored?.projects ?? [];
   let next = restored?.next ?? 1;
@@ -706,13 +707,39 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         );
       const existing = worktrees.get(project.path) ?? [];
       const branch = `task/${name}`;
-      if (existing.some((entry) => entry.branch === branch))
-        return fail("invalid_argument", "The task branch already exists");
+      const branches = taskBranches.get(project.path) ?? new Set<string>();
+      if (branches.has(branch)) return fail("invalid_argument", "The task branch already exists");
       const created = { branch, path: `${project.path}-task-${name}` };
+      branches.add(branch);
+      taskBranches.set(project.path, branches);
       worktrees.set(project.path, [...existing, created]);
       return created;
     },
+    removeWorktree: async (id, expectedPath, branch, path) => {
+      const project = find(id);
+      if (project.host !== null || project.path !== expectedPath)
+        fail(
+          "invalid_argument",
+          "The project folder changed. Reopen Task worktrees to review the new location.",
+        );
+      const existing = worktrees.get(project.path) ?? [];
+      const selected = existing.find((entry) => entry.branch === branch && entry.path === path);
+      if (!selected)
+        fail(
+          "invalid_argument",
+          "The selected task worktree changed. Reopen Task worktrees and select it again.",
+        );
+      worktrees.set(
+        project.path,
+        existing.filter((entry) => entry !== selected),
+      );
+      return `${path}-recovery`;
+    },
     list: () => Promise.resolve(list()),
+    localTerminalProjectIds: () =>
+      Promise.resolve(
+        stored.filter((project) => project.host === null).map((project) => project.id),
+      ),
     add: async (input: ProjectAddInput): Promise<AddedProjectView> => {
       const host = input.host ?? null;
       if (host !== null && !hostsNow().includes(host)) {

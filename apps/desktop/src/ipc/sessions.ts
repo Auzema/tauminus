@@ -96,7 +96,7 @@ export type SessionSpec =
       kind: "host";
       hostId: string;
       label: string;
-      target: SshTargetSpec;
+      target: SshTargetSpec | null;
       plain?: boolean;
       project?: string;
       folder?: string;

@@ -371,7 +371,10 @@ async fn a_draft_resolves_with_its_groups_settings_and_saves_nothing() {
     .await
     .unwrap();
 
-    assert_eq!(resolved.target.destination.user.as_str(), "deploy");
+    assert_eq!(
+        resolved.target.destination.user.as_ref().unwrap().as_str(),
+        "deploy"
+    );
     assert_eq!(resolved.target.destination.port, 2222);
     assert_eq!(resolved.identity, None);
     assert!(book.snapshot().await.host(&resolved.host).is_none());

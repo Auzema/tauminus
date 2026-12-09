@@ -82,7 +82,8 @@ pub use host_status::{
 pub use hosts::{
     Exposed, ForwardId, Group, GroupId, Hop, Host, HostId, HostMoveTarget, HostsError, IdentityId,
     Inventory, Label, MAX_GROUP_DEPTH, MAX_GROUPS, MAX_HOSTS, MAX_LABEL, MAX_ORIGIN, MAX_STARTUP,
-    MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, Settings, SnippetId, Tag, TriggerSetId,
+    MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, SavedEndpoint, Settings, SnippetId, Tag,
+    TriggerSetId,
 };
 pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names_another_machine};
 pub use link::LinkSettings;

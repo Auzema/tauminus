@@ -7,18 +7,39 @@
 
 use std::sync::Mutex as StdMutex;
 
-use tauminus_domain::{EnvVar, RuntimeId, RuntimeInstance, SessionOptions};
+use tauminus_domain::SessionOptions;
+#[cfg(test)]
+use tauminus_domain::{EnvVar, RuntimeId, RuntimeInstance};
 
+#[cfg(test)]
 use super::super::tests::Sink;
+#[cfg(test)]
 use super::*;
+#[cfg(not(test))]
+use super::{
+    Arc, ConnectError, Duration, Encoding, GATE_GO, Prompter, SshConnection, TerminalEvent,
+    TerminalInput, TerminalSize, TerminalStream, attach, lock, mpsc,
+};
+#[cfg(test)]
 use crate::fakes::{login, prompter};
+#[cfg(test)]
 use crate::host_access::{LoginSource, SshHosts};
 use crate::ports::{
     BoxFuture, ControlChannel, Credentials, Download, EntryKind, ForwardHandle, HostCopy,
     RemoteEntry, RemoteMetadata, RemoteRead, RemoteWrite, ScriptOutcome, SftpError, SftpPort,
     SshConnector, TransferJob, TransferProgress, TunnelError, Upload,
 };
-use crate::{Connections, LiveKey, SessionConfig};
+#[cfg(test)]
+use crate::{Connections, SavedLiveKey, SessionConfig};
+
+#[derive(Debug, Clone)]
+struct Terminal {
+    number: u32,
+    created_ms: u64,
+    live: bool,
+    name: &'static str,
+    paint: Vec<u8>,
+}
 
 /// The host's Herdr core, as far as `hc` shows it.
 #[derive(Debug, Clone)]
@@ -28,8 +49,7 @@ struct Core {
     version: String,
     /// When the running core started, on the model's clock.
     started_ms: u64,
-    /// Address and creation time of each terminal, and whether it is live.
-    terminals: Vec<(u32, u64, bool)>,
+    terminals: Vec<Terminal>,
     /// Cores the Herdr commands started.
     starts: u32,
     /// The running core's process: each start takes the next.
@@ -54,7 +74,22 @@ impl Core {
             version: "0.1.22".into(),
             // Up for a minute already.
             started_ms: Self::now() - 60_000,
-            terminals: vec![(1, 1_700_000_000_123, true), (2, 1_700_000_000_456, false)],
+            terminals: vec![
+                Terminal {
+                    number: 1,
+                    created_ms: 1_700_000_000_123,
+                    live: true,
+                    name: "term1",
+                    paint: b"\x18\x1b[H\x1b[2J$ screen\x1b[?9001l".to_vec(),
+                },
+                Terminal {
+                    number: 2,
+                    created_ms: 1_700_000_000_456,
+                    live: false,
+                    name: "term2",
+                    paint: b"\x18\x1b[H\x1b[2J$ screen\x1b[?9001l".to_vec(),
+                },
+            ],
             starts: 0,
             pid: 7,
         }
@@ -69,30 +104,45 @@ impl Core {
             self.starts += 1;
             self.pid += 1;
             for terminal in &mut self.terminals {
-                terminal.1 += 1;
+                terminal.created_ms += 1;
             }
         }
     }
 
     fn status(&self) -> String {
+        let live = self
+            .terminals
+            .iter()
+            .filter(|terminal| terminal.live)
+            .count();
         format!(
-            r#"{{"core":{{"id":"{}","name":"db"}},"version":"{}","pid":{},"uptime_ms":{},"holders":[],"live":1,"finished":0}}"#,
+            r#"{{"core":{{"id":"{}","name":"db"}},"version":"{}","pid":{},"uptime_ms":{},"holders":[],"live":{live},"finished":{}}}"#,
             self.id,
             self.version,
             self.pid,
-            Self::now() - self.started_ms
+            Self::now() - self.started_ms,
+            self.terminals.len() - live
         )
+    }
+
+    fn terminal(&self, address: &str) -> Option<&Terminal> {
+        let number: u32 = address.strip_prefix('t')?.parse().ok()?;
+        self.terminals
+            .iter()
+            .find(|terminal| terminal.number == number)
     }
 
     /// What `hc get tN` prints: the whole record, or a `not_found` error.
     fn get(&self, address: &str) -> (u8, String) {
-        let n: u32 = address[1..].parse().unwrap();
-        match self.terminals.iter().find(|t| t.0 == n) {
-            Some((_, created, live)) => (
+        match self.terminal(address) {
+            Some(terminal) => (
                 0,
                 format!(
-                    r#"{{"address":"t{n}","name":"term{n}","labels":{{"herdr.space":"s1"}},"argv":["bash"],"cwd":"/srv","state":"{}","created_ms":{created},"screen":"$ ","cols":80,"rows":24}}"#,
-                    if *live { "live" } else { "finished" }
+                    r#"{{"address":"t{}","name":"{}","labels":{{"herdr.space":"s1"}},"argv":["bash"],"cwd":"/srv","state":"{}","created_ms":{},"screen":"$ ","cols":80,"rows":24}}"#,
+                    terminal.number,
+                    terminal.name,
+                    if terminal.live { "live" } else { "finished" },
+                    terminal.created_ms
                 ),
             ),
             None => (
@@ -110,6 +160,7 @@ type Hook = Box<dyn FnOnce(&mut Core) + Send>;
 /// Where herdr-core listens for the login: `XDG_RUNTIME_DIR` is set.
 const SOCKET: &str = "/run/user/1000/herdr-core/default.sock";
 /// The command's word that pins it there.
+#[cfg(test)]
 const PINNED: &str = "HC_SOCKET=/run/user/1000/herdr-core/default.sock";
 
 /// What SFTP finds at [`SOCKET`].
@@ -118,8 +169,10 @@ enum Leaf {
     /// The core's socket while it runs, and nothing while it is stopped.
     Core,
     /// A symlink, which could be retargeted after it was checked.
+    #[cfg(test)]
     Link,
     /// Another account's socket.
+    #[cfg(test)]
     Foreign,
 }
 
@@ -141,14 +194,27 @@ struct HostState {
     installed: bool,
     /// Whether the SSH server runs its SFTP subsystem.
     sftp: bool,
-    /// What a new observer of a terminal is painted, by the core.
-    paint: Vec<u8>,
 }
 
 #[derive(Clone)]
 struct Host(Arc<StdMutex<HostState>>);
 
 impl Host {
+    fn new(core: Core) -> Self {
+        Self(Arc::new(StdMutex::new(HostState {
+            core,
+            after_rescan: None,
+            after_gate: None,
+            sftp: true,
+            seen: Vec::new(),
+            commands: Vec::new(),
+            leaf: Leaf::Core,
+            leaf_after_rescan: None,
+            pty_env: Vec::new(),
+            installed: true,
+        })))
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, HostState> {
         lock(&self.0)
     }
@@ -249,7 +315,9 @@ impl Host {
             f
         };
         out.extend(frame(0, reply.as_bytes()));
-        out.extend(frame(3, &state.paint));
+        if let Some(terminal) = state.core.terminal(address) {
+            out.extend(frame(3, &terminal.paint));
+        }
         out
     }
 }
@@ -544,7 +612,9 @@ impl Host {
                         .core
                         .running
                         .then(|| entry(EntryKind::Other, 0o140_600, 1000)),
+                    #[cfg(test)]
                     Leaf::Link => Some(entry(EntryKind::Link, 0o120_777, 1000)),
+                    #[cfg(test)]
                     Leaf::Foreign => Some(entry(EntryKind::Other, 0o140_600, 1001)),
                 }
             }
@@ -699,8 +769,26 @@ impl SshConnector for Connector {
     }
 }
 
+/// A disposable core with two live terminals named "build" and distinct screen contents.
+/// The operation log records the address used on the actual fixture PTY.
+#[cfg(feature = "testing")]
+pub fn two_terminal_herdr_fixture() -> (Arc<dyn SshConnector>, impl Fn() -> Vec<String>) {
+    let mut core = Core::live();
+    for terminal in &mut core.terminals {
+        terminal.name = "build";
+        terminal.live = true;
+    }
+    core.terminals[1].paint = b"\x18\x1b[H\x1b[2J$ release ready\x1b[?9001l".to_vec();
+    let host = Host::new(core);
+    (Arc::new(Connector(host.clone())), move || {
+        host.state().seen.clone()
+    })
+}
+
+#[cfg(test)]
 struct NoLogins;
 
+#[cfg(test)]
 impl LoginSource for NoLogins {
     fn login<'a>(&'a self, _: &'a tauminus_domain::HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async { Err("no background login".into()) })
@@ -709,11 +797,12 @@ impl LoginSource for NoLogins {
     fn live_key<'a>(
         &'a self,
         _: &'a tauminus_domain::HostId,
-    ) -> BoxFuture<'a, Result<LiveKey, String>> {
+    ) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async { Err("no background login".into()) })
     }
 }
 
+#[cfg(test)]
 struct Rig {
     host: Host,
     sessions: Arc<SessionManager>,
@@ -723,20 +812,9 @@ struct Rig {
     login: Login,
 }
 
+#[cfg(test)]
 fn rig(core: Core) -> Rig {
-    let host = Host(Arc::new(StdMutex::new(HostState {
-        core,
-        after_rescan: None,
-        after_gate: None,
-        sftp: true,
-        seen: Vec::new(),
-        commands: Vec::new(),
-        leaf: Leaf::Core,
-        leaf_after_rescan: None,
-        pty_env: Vec::new(),
-        installed: true,
-        paint: b"\x18\x1b[H\x1b[2J$ screen\x1b[?9001l".to_vec(),
-    })));
+    let host = Host::new(core);
     // The host has a saved variable that would point Herdr at another core.
     let mut login = login("db", "db.example");
     login.target.session.env = vec![EnvVar::parse("XDG_CONFIG_HOME", "/srv/other").unwrap()];
@@ -752,6 +830,7 @@ fn rig(core: Core) -> Rig {
     }
 }
 
+#[cfg(test)]
 impl Rig {
     fn key(&self, core: &str, address: &str) -> SessionKey {
         SessionKey::new(
@@ -815,25 +894,27 @@ impl Rig {
 
 #[tokio::test]
 async fn a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen() {
-    let rig = rig(Core::live());
-    let key = rig.key("core-1", "t1");
+    let mut core = Core::live();
+    core.terminals[1].live = true;
+    let rig = rig(core);
+    let key = rig.key("core-1", "t2");
     let sink = Sink::default();
     let attached = rig
-        .attach_into(&key, Some(1_700_000_000_123), sink.clone())
+        .attach_into(&key, Some(1_700_000_000_456), sink.clone())
         .await
         .unwrap();
     assert_eq!(attached.key, key);
-    assert_eq!(attached.witness, 1_700_000_000_123);
+    assert_eq!(attached.witness, 1_700_000_000_456);
     assert!(matches!(attached.how, AttachedHow::Pty(_)));
     // The tab's names come from the record the check verified.
     assert_eq!(
         attached.origin,
         Some(HerdrOrigin {
-            session: "term1".into(),
+            session: "term2".into(),
             space: Some("s1".into()),
         })
     );
-    assert_eq!(rig.seen(), ["rescan", "attach t1", "status"]);
+    assert_eq!(rig.seen(), ["rescan", "attach t2", "status"]);
     // The PTY selects its core as the checks did: no saved variables.
     assert_eq!(rig.host.state().pty_env, [Vec::<String>::new()]);
     // The socket was resolved before the Rescan and verified again after
@@ -851,7 +932,7 @@ async fn a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen
     assert!(rig.tmuxes.is_open(&key));
     // A second attach of the open key is refused before anything runs.
     assert!(matches!(
-        rig.attach(&key, Some(1_700_000_000_123)).await,
+        rig.attach(&key, Some(1_700_000_000_456)).await,
         Err(HerdrError::AlreadyOpen)
     ));
     assert_eq!(rig.seen().len(), 3);
@@ -882,7 +963,7 @@ async fn an_attached_terminal_s_screen_is_read_as_its_core_paints_a_new_observer
     let last = rig.host.state().commands.last().cloned().unwrap();
     assert!(last.contains(PINNED), "{last}");
     // A paint cut before its end is no screen, and the next read waits longer.
-    rig.host.state().paint = b"\x18\x1b[H\x1b[2J$ scr".to_vec();
+    rig.host.state().core.terminals[0].paint = b"\x18\x1b[H\x1b[2J$ scr".to_vec();
     assert!(matches!(read().await, Err(HerdrError::CheckFailed(_))));
     for _ in 0..2 {
         let _ = read().await;
@@ -894,8 +975,8 @@ async fn an_attached_terminal_s_screen_is_read_as_its_core_paints_a_new_observer
         .collect();
     assert_eq!(waits, ["screen 1", "screen 2", "screen 4", "screen 4"]);
     // A reset core, or a terminal made again at the address, is a change.
-    rig.host.state().paint = b"\x18$\x1b[?9001h".to_vec();
-    rig.host.state().core.terminals[0].1 += 1;
+    rig.host.state().core.terminals[0].paint = b"\x18$\x1b[?9001h".to_vec();
+    rig.host.state().core.terminals[0].created_ms += 1;
     assert!(matches!(
         read().await,
         Err(HerdrError::Changed(HerdrChange::WitnessChanged))
@@ -1058,7 +1139,7 @@ async fn a_core_that_exits_after_the_gate_fails_at_step_2_and_counts_one_start()
     // from the new core.
     rig.host.state().after_gate = Some(Box::new(|core: &mut Core| {
         core.running = false;
-        core.terminals.retain(|t| t.0 != 1);
+        core.terminals.retain(|t| t.number != 1);
     }));
     let key = rig.key("core-1", "t1");
     let error = rig.attach(&key, Some(1_700_000_000_123)).await.unwrap_err();
@@ -1192,6 +1273,7 @@ async fn a_core_the_rescan_started_attaches_its_terminal_under_the_same_process(
 }
 
 /// The gate's framed answer for `status`.
+#[cfg(test)]
 fn gate_frame(status: &HerdrStatus) -> Vec<u8> {
     let body = format!(
         r#"{{"core":{{"id":"{}"}},"version":"{}","pid":{},"uptime_ms":{}}}"#,
@@ -1205,6 +1287,7 @@ fn gate_frame(status: &HerdrStatus) -> Vec<u8> {
 
 /// The ends of a PTY stream the test holds: what it feeds the app, and
 /// what the app sent.
+#[cfg(test)]
 struct Hand {
     to_app: mpsc::Sender<TerminalEvent>,
     inputs: mpsc::Receiver<TerminalInput>,
@@ -1212,6 +1295,7 @@ struct Hand {
 
 /// A PTY stream the test feeds by hand, which first answers the gate with
 /// `gate`.
+#[cfg(test)]
 fn hand_stream(gate: &HerdrStatus) -> (TerminalStream, Hand) {
     let (to_app, events) = mpsc::channel(16);
     let (input, inputs) = mpsc::channel(4);
@@ -1229,10 +1313,12 @@ fn hand_stream(gate: &HerdrStatus) -> (TerminalStream, Hand) {
 }
 
 /// Whether the app sent the line that runs the client.
+#[cfg(test)]
 fn let_through(hand: &mut Hand) -> bool {
     matches!(hand.inputs.try_recv(), Ok(TerminalInput::Data(line)) if line == GATE_GO)
 }
 
+#[cfg(test)]
 fn status(pid: u32, uptime_ms: u64) -> HerdrStatus {
     HerdrStatus {
         instance: RuntimeInstance::herdr("core-1").unwrap(),
@@ -1243,11 +1329,13 @@ fn status(pid: u32, uptime_ms: u64) -> HerdrStatus {
 }
 
 /// A check's answer, with when it was asked.
+#[cfg(test)]
 type Checked =
     std::pin::Pin<Box<dyn Future<Output = (Instant, Result<HerdrReply, HerdrError>)> + Send>>;
 
 /// A check asked now, whose answer the host read at once and which arrives
 /// `delay` later.
+#[cfg(test)]
 fn sampled_then_delayed(pid: u32, uptime_ms: u64, delay: Duration) -> impl FnOnce() -> Checked {
     move || {
         Box::pin(async move {
@@ -1258,6 +1346,7 @@ fn sampled_then_delayed(pid: u32, uptime_ms: u64, delay: Duration) -> impl FnOnc
     }
 }
 
+#[cfg(test)]
 async fn confirm_herdr<F>(
     stream: TerminalStream,
     opened: Instant,
@@ -1286,6 +1375,7 @@ where
     .await
 }
 
+#[cfg(test)]
 fn accepted() -> Vec<u8> {
     let rig = rig(Core::live());
     rig.host.viewer_reply(
@@ -1299,6 +1389,7 @@ fn accepted() -> Vec<u8> {
     )
 }
 
+#[cfg(test)]
 fn attached_stream(gate: &HerdrStatus) -> (TerminalStream, Hand) {
     let (stream, hand) = hand_stream(gate);
     hand.to_app

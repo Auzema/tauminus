@@ -394,7 +394,11 @@ fn transfer_and_file_ipc_refuses_dotdot_and_escape_paths() {
     let dotdot_win = format!(r"{root_str}\..\outside\outside.txt");
     let dotdot_rel = "../outside/outside.txt";
 
-    let assert_refused = |cmd: &str, args: Value| {
+    let plan = app
+        .state::<crate::files::grants::TransferGrants>()
+        .selected_plan(&inside_file, &root);
+    let assert_refused = |cmd: &str, mut args: Value| {
+        args["plan"] = json!(plan);
         let err = call(&app, cmd, args).unwrap_err();
         assert_eq!(
             err["code"], "invalid_argument",

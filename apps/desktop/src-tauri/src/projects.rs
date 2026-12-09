@@ -11,8 +11,8 @@ use specta::Type;
 use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
-    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, LiveKey, Login, LoginSource,
-    PathRefusal, ProjectEntry, ProjectMark, Projects, ProjectsError,
+    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, Login, LoginSource, PathRefusal,
+    ProjectEntry, ProjectMark, Projects, ProjectsError, SavedLiveKey,
 };
 use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{
@@ -50,7 +50,7 @@ impl LoginSource for GatedLogins {
 
     /// The book's key, which reads no vault, checked as a login is: a live
     /// connection to a host changed since is not used until it is reviewed.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
             let key = self.logins.live_key(host).await?;
             let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
@@ -454,8 +454,27 @@ fn project_id(id: &str) -> Result<ProjectId, CommandError> {
 #[specta::specta]
 pub(crate) async fn projects_list(
     state: State<'_, ProjectsState>,
+    refresh: Option<bool>,
 ) -> Result<Vec<ProjectView>, CommandError> {
-    Ok(views(state.projects()?).await)
+    let projects = state.projects()?;
+    if refresh == Some(true) {
+        projects.refresh().await?;
+    }
+    Ok(views(projects).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn local_terminal_project_ids(
+    state: State<'_, ProjectsState>,
+) -> Result<Vec<String>, CommandError> {
+    Ok(state
+        .projects()?
+        .local_terminal_project_ids()
+        .await?
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect())
 }
 
 /// Adds a project after checking that the folder exists and can be listed,
@@ -656,6 +675,30 @@ pub(crate) async fn project_create_worktree(
         .create_task_worktree(&project_id(&id)?, &expected_path, &name)
         .await
         .map(Into::into)
+        .map_err(invalid)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_remove_worktree(
+    state: State<'_, ProjectsState>,
+    id: String,
+    expected_path: String,
+    branch: String,
+    path: String,
+) -> Result<String, CommandError> {
+    state
+        .projects()?
+        .remove_task_worktree(
+            &project_id(&id)?,
+            &expected_path,
+            &branch,
+            &path,
+            Arc::new(tauminus_pty::LocalProjectFs::new()),
+            rand::random(),
+        )
+        .await
+        .map(|path| path.to_string())
         .map_err(invalid)
 }
 

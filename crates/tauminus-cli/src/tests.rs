@@ -125,6 +125,24 @@ mod unix {
     }
 
     #[tokio::test]
+    async fn removed_environment_selectors_are_absent_in_the_child() {
+        let dir = Dir::new("unset-env");
+        let path = dir.script("scope", r#"test -z "${AWS_PROFILE+x}" && test -z "${AWS_DEFAULT_PROFILE+x}" && test "$FIXTURE_KEEP" = kept"#);
+        let env = ChildEnv {
+            set: &[
+                ("AWS_PROFILE", "unused"),
+                ("AWS_DEFAULT_PROFILE", "unused"),
+                ("FIXTURE_KEEP", "kept"),
+            ],
+            remove: &["AWS_PROFILE", "AWS_DEFAULT_PROFILE"],
+        };
+        let result = run_with_env("scope", &path, &[], env, Duration::from_secs(10), 64, 0)
+            .await
+            .unwrap();
+        assert!(result.status.success());
+    }
+
+    #[tokio::test]
     async fn a_cli_that_would_read_input_reads_nothing() {
         let dir = Dir::new("stdin");
         let path = dir.script("ask", "read answer; printf '%s' \"[$answer]\"");

@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -397,17 +397,359 @@ it.each(["expanded", "compact"] as const)(
   },
 );
 
+async function undoKeyboardReplacement(editor: HTMLTextAreaElement) {
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+async function commitImeReplacement(editor: HTMLTextAreaElement) {
+  const ime = cdp();
+  await ime.send("Input.imeSetComposition", { text: "ty", selectionStart: 2, selectionEnd: 2 });
+  await expect.element(editor).toHaveValue("ty");
+  await ime.send("Input.insertText", { text: "typed" });
+  await expect.element(editor).toHaveValue("typed");
+}
+
+async function undoImeReplacement(editor: HTMLTextAreaElement) {
+  await commitImeReplacement(editor);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+function restoreEditGroup(
+  editor: HTMLTextAreaElement,
+  action: "historyUndo" | "historyRedo",
+  value: string,
+) {
+  // Chromium can group successive Backspaces into one edit. Reproduce that input
+  // boundary even when the host keyboard splits the deletions into smaller groups.
+  Reflect.set(HTMLTextAreaElement.prototype, "value", value, editor);
+  editor.setSelectionRange(value.length, value.length);
+  editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: action }));
+}
+
+async function backspaceThenType(editor: HTMLTextAreaElement) {
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+  await userEvent.keyboard("{Backspace}".repeat(editor.value.length));
+  await expect.element(editor).toHaveValue("");
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+}
+
+async function backspaceThenUndoTyping(editor: HTMLTextAreaElement) {
+  await backspaceThenType(editor);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("");
+}
+
+async function undoGroupedBackspaces(editor: HTMLTextAreaElement) {
+  await backspaceThenUndoTyping(editor);
+  restoreEditGroup(editor, "historyUndo", "spoken");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+async function backspaceThenTypePrefix(editor: HTMLTextAreaElement) {
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+  await userEvent.keyboard("{Backspace}sx");
+  await expect.element(editor).toHaveValue("sx");
+}
+
+async function undoNativeReplacementGroup(editor: HTMLTextAreaElement | HTMLInputElement) {
+  editor.focus();
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+  // Chromium groups these editing commands with the Backspace. The distinct
+  // original in the control case proves Undo reached the start of that group.
+  expect(document.execCommand("delete")).toBe(true);
+  expect(editor.value).toBe("");
+  expect(document.execCommand("insertText", false, "s")).toBe(true);
+  expect(editor.value).toBe("s");
+  expect(document.execCommand("insertText", false, "x")).toBe(true);
+  expect(editor.value).toBe("sx");
+  expect(document.execCommand("undo")).toBe(true);
+  await expect.element(editor).not.toHaveValue("sx");
+}
+
+async function exceedEditCount(editor: HTMLTextAreaElement) {
+  await userEvent.keyboard("x".repeat(33));
+  await expect.element(editor).toHaveValue("x".repeat(33));
+  restoreEditGroup(editor, "historyUndo", "spoken");
+}
+
+async function replaceOversizedDictation(editor: HTMLTextAreaElement) {
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+  restoreEditGroup(editor, "historyUndo", "s".repeat(2049));
+}
+
+it.each([
+  {
+    action: "native grouped Undo when the typed prefix matches the original dictation",
+    spoken: "s",
+    edit: undoNativeReplacementGroup,
+    value: "s",
+    writes: ["\u001b[200~s\u001b[201~"],
+  },
+  {
+    action: "native grouped Undo with a distinct original dictation",
+    spoken: "q",
+    edit: undoNativeReplacementGroup,
+    value: "q",
+    writes: ["\u001b[200~q\u001b[201~"],
+  },
+  {
+    action: "a grouped Undo back to dictation that matches an intermediate typed prefix",
+    spoken: "s",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenTypePrefix(editor);
+      restoreEditGroup(editor, "historyUndo", "s");
+    },
+    value: "s",
+    writes: ["\u001b[200~s\u001b[201~"],
+  },
+  {
+    action: "Undo to an intermediate typed prefix distinct from dictation",
+    spoken: "d",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenTypePrefix(editor);
+      restoreEditGroup(editor, "historyUndo", "s");
+    },
+    value: "s",
+    writes: ["s", "\r"],
+  },
+  {
+    action: "grouped Undo beyond the edit count budget",
+    edit: exceedEditCount,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "grouped Redo after the edit count budget was exhausted",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await exceedEditCount(editor);
+      await expect.element(editor).toHaveValue("spoken");
+      restoreEditGroup(editor, "historyRedo", "x".repeat(33));
+    },
+    value: "x".repeat(33),
+    writes: ["\u001b[200~" + "x".repeat(33) + "\u001b[201~"],
+  },
+  {
+    action: "grouped Undo beyond the retained text budget",
+    spoken: "s".repeat(2049),
+    edit: replaceOversizedDictation,
+    value: "s".repeat(2049),
+    writes: ["\u001b[200~" + "s".repeat(2049) + "\u001b[201~"],
+  },
+  {
+    action: "grouped Redo after the retained text budget was exhausted",
+    spoken: "s".repeat(2049),
+    edit: async (editor: HTMLTextAreaElement) => {
+      await replaceOversizedDictation(editor);
+      await expect.element(editor).toHaveValue("s".repeat(2049));
+      restoreEditGroup(editor, "historyRedo", "x");
+    },
+    value: "x",
+    writes: ["\u001b[200~x\u001b[201~"],
+  },
+  {
+    action: "a fresh keyboard replacement after exhausting the retained text budget",
+    spoken: "s".repeat(2049),
+    edit: async (editor: HTMLTextAreaElement) => {
+      await replaceOversizedDictation(editor);
+      editor.select();
+      await userEvent.keyboard("typed");
+    },
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "Undo",
+    edit: undoKeyboardReplacement,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoKeyboardReplacement(editor);
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "native Undo of consecutive Backspaces",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenUndoTyping(editor);
+      await userEvent.keyboard("{Control>}z{/Control}".repeat("spoken".length));
+    },
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Undo of grouped Backspaces",
+    edit: undoGroupedBackspaces,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "grouped Undo after retyping the spoken prefix",
+    edit: async (editor: HTMLTextAreaElement) => {
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+      await userEvent.keyboard("{Backspace}".repeat(editor.value.length));
+      await expect.element(editor).toHaveValue("");
+      await userEvent.keyboard("spokeny");
+      await expect.element(editor).toHaveValue("spokeny");
+      restoreEditGroup(editor, "historyUndo", "spoken");
+    },
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Undo of Backspaces grouped with replacement typing",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenType(editor);
+      restoreEditGroup(editor, "historyUndo", "spoken");
+    },
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo of Backspaces grouped with replacement typing",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenType(editor);
+      restoreEditGroup(editor, "historyUndo", "spoken");
+      await expect.element(editor).toHaveValue("spoken");
+      restoreEditGroup(editor, "historyRedo", "x");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "Redo of grouped Backspaces and the typed replacement",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoGroupedBackspaces(editor);
+      restoreEditGroup(editor, "historyRedo", "");
+      await expect.element(editor).toHaveValue("");
+      restoreEditGroup(editor, "historyRedo", "x");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "an IME commit",
+    edit: commitImeReplacement,
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "Undo of an IME commit",
+    edit: undoImeReplacement,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo of an IME commit",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoImeReplacement(editor);
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    },
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "a second Undo restores a keyboard copy of the spoken words after Redo",
+    edit: async (editor: HTMLTextAreaElement) => {
+      async function replace(word: string) {
+        editor.select();
+        await userEvent.keyboard(word);
+        await expect.element(editor).toHaveValue(word);
+      }
+      await replace("x");
+      await replace("spoken");
+      await replace("y");
+      await userEvent.keyboard("{Control>}z{/Control}");
+      await expect.element(editor).toHaveValue("spoken");
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+      await expect.element(editor).toHaveValue("y");
+      await userEvent.keyboard("{Control>}z{/Control}");
+    },
+    value: "spoken",
+    writes: ["spoken", "\r"],
+  },
+])(
+  "submits the compact draft to the receiving terminal after $action",
+  async ({ spoken = "spoken", edit, value, writes }) => {
+    const { engines } = localSpeechFixture();
+    try {
+      const { view, command, received, output, terminal } = await phone();
+      output("\u001b[?2004h");
+      await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+      await view.getByRole("button", { name: "Expand input" }).click();
+      await view.getByRole("button", { name: "Dictate on device" }).click();
+      const engine = engines[0]!;
+      engine.result(spoken);
+      engine.dispatchEvent(new Event("end"));
+      const draft = view.getByRole("textbox", { name: "Home on This computer" });
+      await expect.element(draft).toHaveValue(spoken);
+      const editor = draft.element();
+      if (!(editor instanceof HTMLTextAreaElement)) throw new Error("Expected the expanded editor");
+      editor.focus();
+      editor.select();
+      await edit(editor);
+      await expect.element(draft).toHaveValue(value);
+      await view.getByRole("button", { name: "Back to Terminal" }).click();
+      await expect.element(command).toHaveValue(value);
+      expect(received).toEqual([]);
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => received).toEqual(writes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each(["s", "q"])(
+  "pastes dictated '%s' once after a direct grouped Undo in the compact Command input",
+  async (spoken) => {
+    const { engines } = localSpeechFixture();
+    try {
+      const { view, command, received, output, terminal } = await phone();
+      output("\u001b[?2004h");
+      await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+      await view.getByRole("button", { name: "Expand input" }).click();
+      await view.getByRole("button", { name: "Dictate on device" }).click();
+      engines[0]!.result(spoken);
+      engines[0]!.dispatchEvent(new Event("end"));
+      await view.getByRole("button", { name: "Back to Terminal" }).click();
+      await expect.element(command).toHaveValue(spoken);
+      const input = command.element();
+      if (!(input instanceof HTMLInputElement)) throw new Error("Expected the compact input");
+      await undoNativeReplacementGroup(input);
+      await expect.element(command).toHaveValue(spoken);
+      expect(received).toEqual([]);
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => received).toEqual(["\u001b[200~" + spoken + "\u001b[201~"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it("takes smart keys only from the live pane's current reported question", async () => {
   const { view, agents, command, received, terminal } = await phone();
   const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
   agents.restore(key, "codex");
   const session = String(terminal.sessionId);
+  const prefix = "Continuer à Montréal\u200e ? ";
+  const padding = "春".repeat(4000 - prefix.length);
   const answers = {
     session,
     revision: "1",
     keys: [
       ["y", "Yes"],
-      ["n", "No"],
+      ["n", "Non\u034f merci"],
       ["3", "Later"],
     ] as [string, string][],
   };
@@ -416,7 +758,7 @@ it("takes smart keys only from the live pane's current reported question", async
     activity: "needsInput",
     inputKind: "question",
     source: "osc7501",
-    question: "Continue?",
+    question: prefix + padding + "demain",
   });
   const normal = view.getByRole("toolbar", { name: "Terminal keys" });
   await expect.element(normal).toBeVisible();
@@ -427,9 +769,14 @@ it("takes smart keys only from the live pane's current reported question", async
   agents.report(key, { source: "osc7501" });
   const smart = view.getByRole("toolbar", { name: "Agent answers" });
   await expect.element(smart).toBeVisible();
-  await expect.element(smart.getByText("Continue?", { exact: true })).toBeVisible();
+  const question = smart.getByRole("paragraph");
+  await expect.element(question).toBeVisible();
+  expect(question.element().textContent).toBe(
+    "Continuer à Montréal<U+200E> ? " + padding + "… 6 more characters",
+  );
   expect(smart.getByRole("button").all()).toHaveLength(4);
-  const no = smart.getByRole("button", { name: "n No, answer" });
+  const no = smart.getByRole("button", { name: "n Non<U+034F> merci, answer", exact: true });
+  await expect.element(no.getByText("Non<U+034F> merci", { exact: true })).toBeVisible();
   await no.click();
   await expect.element(smart).not.toBeInTheDocument();
   await expect.poll(() => received.join("")).toBe("n");

@@ -261,6 +261,19 @@ fn main_webview_cannot_invoke_registered_commands_outside_its_capability() {
     )
     .unwrap();
     assert_eq!(listing["entries"][0]["name"], "note.txt");
+    let local_projects = invoke(
+        &main,
+        "local_terminal_project_ids",
+        json!({}),
+        local_origin(),
+    )
+    .expect("main webview can resolve its local terminal project");
+    assert!(
+        local_projects
+            .as_array()
+            .unwrap()
+            .contains(&project["added"]["id"])
+    );
 
     for &name in COMMANDS {
         let permission = format!("allow-{}", name.replace('_', "-"));

@@ -11,6 +11,7 @@ mod clipboard;
 mod cloud;
 mod commands;
 mod config_import;
+mod device_view;
 mod diff_notes;
 mod drops;
 mod files;
@@ -71,7 +72,9 @@ use tauminus_store::{
 };
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    EnvFilter, filter::Targets, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
 
 // Both the IPC handler and the TypeScript exporter use this list.
 macro_rules! registered_commands {
@@ -79,6 +82,8 @@ macro_rules! registered_commands {
         $registry![
             commands::session_open,
             commands::local_shells,
+            device_view::device_view_list,
+            device_view::device_view_capture,
             preflight::preflight_run,
             preflight::inventory_get,
             inventory::inventory_scan::<tauri::Wry>,
@@ -154,6 +159,7 @@ macro_rules! registered_commands {
             triggers::trigger_set_save,
             triggers::trigger_set_delete,
             projects::projects_list,
+            projects::local_terminal_project_ids,
             projects::project_add,
             projects::project_rename,
             projects::project_set_path,
@@ -163,6 +169,7 @@ macro_rules! registered_commands {
             projects::project_check,
             projects::project_task_worktrees,
             projects::project_create_worktree,
+            projects::project_remove_worktree,
             projects::project_forge,
             projects::forge_avatar,
             projects::project_browse,
@@ -244,6 +251,12 @@ macro_rules! registered_commands {
             import::csv_preview::csv_discard,
             cloud::cloud_preview,
             cloud::cloud_import,
+            cloud::machines::cloud_machine_scopes,
+            cloud::machines::cloud_machine_list,
+            cloud::machines::cloud_machine_forget,
+            cloud::machines::cloud_machine_create::<tauri::Wry>,
+            cloud::machines::cloud_machine_terminate::<tauri::Wry>,
+            cloud::machines::cloud_machine_ssh,
             update::update_version::<tauri::Wry>,
             update::update_check::<tauri::Wry>,
             update::update_install,
@@ -260,6 +273,7 @@ macro_rules! registered_commands {
             preview::preview_open,
             preview::preview_navigate,
             preview::preview_reload,
+            preview::preview_pick_element,
             preview::preview_place,
             preview::preview_close,
             files::sftp_open,
@@ -268,6 +282,8 @@ macro_rules! registered_commands {
             files::sftp_change,
             files::local::local_change,
             files::local::transfer_pick::<tauri::Wry>,
+            files::grants::transfer_authorize::<tauri::Wry>,
+            files::grants::transfer_receipt,
             files::local::transfer_local,
             files::local_list,
             files::transfer_existing_entries,
@@ -1214,6 +1230,10 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
     app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
+    app.manage(cloud::machines::Machines::new(
+        config_dir.join("worktree-machines"),
+        tauminus_cloud::Clis::new(),
+    ));
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))
@@ -1316,13 +1336,15 @@ fn manage_connections<R: tauri::Runtime>(
             tauminus_pty::local_replacement_supported,
             rand::random,
         )
-        .with_recovery_directory(config_dir.join("transfers")),
+        .with_recovery_directory(config_dir.join("transfers"))
+        .with_native_transfer_paths(tauminus_pty::open_regular_transfer_file),
     ));
     app.manage(files::recovery::AtStartup::capture(
         config_dir.join("transfers"),
     ));
     app.manage(recordings::RecordingPicker(recordings::pick::<R>));
     app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
+    app.manage(files::grants::TransferGrants::default());
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home));
     drops::install(app);
@@ -1505,19 +1527,32 @@ fn remove_retired_ai_settings(config_dir: &std::path::Path) {
     }
 }
 
-pub fn run() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+fn init_logging() {
+    let configured =
+        EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // Plugin records can include remote input at any level, including in parse errors.
+    let ceiling = Targets::new()
+        .with_default(tracing::Level::TRACE)
+        .with_target(
+            "tauri_plugin_updater",
+            tracing_subscriber::filter::LevelFilter::OFF,
+        );
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(configured)
+        .with(ceiling)
         .init();
+}
 
-    let app = tauri::Builder::default();
+pub fn run() -> anyhow::Result<()> {
+    init_logging();
+
+    let app = ipc_bounds::configure(tauri::Builder::default());
     #[cfg(feature = "bench-terminal-trace")]
     let app = bench_echo::configure(app);
     #[cfg(all(target_os = "linux", feature = "bench-session-load"))]
     let app = agents::session_load::configure(app);
-    app
+    let app = app
         // Called from Rust only (`notices`); the window has none of its
         // permissions.
         .plugin(tauri_plugin_notification::init())
@@ -1526,13 +1561,8 @@ pub fn run() -> anyhow::Result<()> {
         .manage(update::Updates::default())
         .invoke_handler(bounded_invoke_handler(invoke_handler()))
         .setup(|app| {
-            let paths = Paths {
-                config_dir: app.path().app_config_dir()?,
-                local_data_dir: app.path().app_local_data_dir()?,
-                cache_dir: app.path().app_cache_dir()?,
-                home: app.path().home_dir().ok(),
-                downloads: app.path().download_dir().ok(),
-            };
+            ipc_bounds::attach(app.handle());
+            let paths = resolve_paths(app)?;
             let update_staging = paths.local_data_dir.join("updates");
             let updates = app.state::<update::Updates>();
             updates.set_staging_dir(update_staging.clone());
@@ -1591,6 +1621,9 @@ pub fn run() -> anyhow::Result<()> {
                 let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
                 // First, so an open that is still resolving registers nothing.
                 previews.page_reloaded();
+                webview
+                    .state::<files::grants::TransferGrants>()
+                    .page_reloaded();
                 tauri::async_runtime::spawn(async move { previews.close_retired().await });
                 webview
                     .state::<Arc<host_links::SavedLinks>>()
@@ -1598,9 +1631,85 @@ pub fn run() -> anyhow::Result<()> {
                 webview.state::<agents::AgentsState>().clear_streams();
                 host_opens::page_reloaded(webview);
             }
-        })
-        .run(tauri::generate_context!())?;
+        });
+    let context = tauri::generate_context!();
+    #[cfg(feature = "bench-mixed-profile")]
+    let context = {
+        let mut context = context;
+        apply_bench_browser_args(
+            &mut context.config_mut().app.windows,
+            std::env::var_os("TAUMINUS_BENCH_PROFILE").as_deref(),
+            std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                .ok()
+                .as_deref(),
+        );
+        context
+    };
+    app.run(context)?;
     Ok(())
+}
+
+/// Resolves application directories, isolating benchmark runs when
+/// `TAUMINUS_BENCH_PROFILE` is set under `bench-mixed-profile`.
+fn resolve_paths<R: tauri::Runtime>(app: &tauri::App<R>) -> anyhow::Result<Paths> {
+    #[cfg(feature = "bench-mixed-profile")]
+    if let Some(root) = std::env::var_os("TAUMINUS_BENCH_PROFILE") {
+        return bench_profile_paths(std::path::Path::new(&root));
+    }
+
+    Ok(Paths {
+        config_dir: app.path().app_config_dir()?,
+        local_data_dir: app.path().app_local_data_dir()?,
+        cache_dir: app.path().app_cache_dir()?,
+        home: app.path().home_dir().ok(),
+        downloads: app.path().download_dir().ok(),
+    })
+}
+
+#[cfg(feature = "bench-mixed-profile")]
+fn bench_profile_paths(root: &std::path::Path) -> anyhow::Result<Paths> {
+    let valid_name = root
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name.starts_with("tauminus-mixed-"));
+    if !root.is_absolute() || !valid_name {
+        anyhow::bail!(
+            "TAUMINUS_BENCH_PROFILE must be an absolute path whose final segment starts with tauminus-mixed-: {}",
+            root.display()
+        );
+    }
+
+    let home = root.join("home");
+    Ok(Paths {
+        config_dir: home.join("config").join("io.github.kkloudtarus.tauminus"),
+        local_data_dir: home.join("data").join("io.github.kkloudtarus.tauminus"),
+        cache_dir: home.join("cache").join("io.github.kkloudtarus.tauminus"),
+        home: Some(home.clone()),
+        downloads: Some(home.join("received")),
+    })
+}
+
+#[cfg(feature = "bench-mixed-profile")]
+fn bench_browser_args(profile: Option<&std::ffi::OsStr>, args: Option<&str>) -> Option<String> {
+    let profile = profile?;
+    if bench_profile_paths(std::path::Path::new(profile)).is_err() {
+        return None;
+    }
+    let trimmed = args?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(feature = "bench-mixed-profile")]
+fn apply_bench_browser_args(
+    windows: &mut [tauri::utils::config::WindowConfig],
+    profile: Option<&std::ffi::OsStr>,
+    args: Option<&str>,
+) {
+    if let Some(args) = bench_browser_args(profile, args) {
+        for window in windows {
+            window.additional_browser_args = Some(args.clone());
+        }
+    }
 }
 
 /// Whether a page load ends every terminal session and prompt: only the
@@ -1697,5 +1806,97 @@ mod tests {
                 "capabilities/main.json grants unregistered command {name}"
             );
         }
+    }
+
+    #[cfg(feature = "bench-mixed-profile")]
+    #[test]
+    fn bench_profile_paths_accepts_scratch_root_and_rejects_unsafe_roots() {
+        let root = std::env::temp_dir().join("tauminus-mixed-123");
+        let paths = super::bench_profile_paths(&root).expect("valid scratch root");
+        let home = root.join("home");
+        assert_eq!(
+            paths.config_dir,
+            home.join("config").join("io.github.kkloudtarus.tauminus")
+        );
+        assert_eq!(
+            paths.local_data_dir,
+            home.join("data").join("io.github.kkloudtarus.tauminus")
+        );
+        assert_eq!(
+            paths.cache_dir,
+            home.join("cache").join("io.github.kkloudtarus.tauminus")
+        );
+        assert_eq!(paths.home, Some(home.clone()));
+        assert_eq!(paths.downloads, Some(home.join("received")));
+
+        assert!(super::bench_profile_paths(Path::new("tauminus-mixed-123")).is_err());
+        assert!(
+            super::bench_profile_paths(&std::env::temp_dir().join("ordinary-profile")).is_err()
+        );
+    }
+
+    #[cfg(feature = "bench-mixed-profile")]
+    #[test]
+    fn bench_browser_args_requires_valid_profile_and_non_empty_args() {
+        let valid_profile = std::env::temp_dir().join("tauminus-mixed-123");
+        let invalid_profile = std::env::temp_dir().join("ordinary-profile");
+
+        assert_eq!(
+            super::bench_browser_args(None, Some("--remote-debugging-port=9222")),
+            None
+        );
+        assert_eq!(
+            super::bench_browser_args(
+                Some(std::ffi::OsStr::new("tauminus-mixed-123")),
+                Some("--remote-debugging-port=9222"),
+            ),
+            None
+        );
+        assert_eq!(
+            super::bench_browser_args(
+                Some(invalid_profile.as_os_str()),
+                Some("--remote-debugging-port=9222"),
+            ),
+            None
+        );
+        assert_eq!(
+            super::bench_browser_args(Some(valid_profile.as_os_str()), None),
+            None
+        );
+        assert_eq!(
+            super::bench_browser_args(Some(valid_profile.as_os_str()), Some("   \t ")),
+            None
+        );
+        assert_eq!(
+            super::bench_browser_args(
+                Some(valid_profile.as_os_str()),
+                Some("  --remote-debugging-port=9222  "),
+            ),
+            Some("--remote-debugging-port=9222".to_owned())
+        );
+
+        let mut windows = vec![tauri::utils::config::WindowConfig::default()];
+        super::apply_bench_browser_args(
+            &mut windows,
+            Some(invalid_profile.as_os_str()),
+            Some("--remote-debugging-port=9222"),
+        );
+        assert_eq!(windows[0].additional_browser_args, None);
+
+        super::apply_bench_browser_args(
+            &mut windows,
+            Some(valid_profile.as_os_str()),
+            Some("  --remote-debugging-port=9222  "),
+        );
+        assert_eq!(
+            windows[0].additional_browser_args.as_deref(),
+            Some("--remote-debugging-port=9222")
+        );
+
+        super::apply_bench_browser_args(&mut windows, Some(valid_profile.as_os_str()), Some("   "));
+        assert_eq!(
+            windows[0].additional_browser_args.as_deref(),
+            Some("--remote-debugging-port=9222")
+        );
     }
 }

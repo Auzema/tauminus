@@ -21,7 +21,7 @@ use tauminus_domain::{
 };
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::connections::{Connections, LiveKey, Login};
+use crate::connections::{Connections, Login, SavedLiveKey};
 use crate::ports::{
     Answer, BoxFuture, ConnectError, ControlChannel, Credentials, EntryKind, ForwardHandle, Prompt,
     Prompter, RemoteEntry, RemoteMetadata, ScriptOutcome, SftpError, SftpPort, SshConnection,
@@ -296,8 +296,8 @@ impl LoginSource for Logins {
         Box::pin(async move { Ok(login) })
     }
 
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        let key = LiveKey::of(&self.0);
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
+        let key = SavedLiveKey::from_login(&self.0);
         Box::pin(async move { Ok(key) })
     }
 }

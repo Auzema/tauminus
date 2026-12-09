@@ -29,6 +29,10 @@ struct MemoryProjects {
 }
 
 impl ProjectStore for MemoryProjects {
+    fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        Box::pin(async { Ok(self.saved.lock().unwrap().clone().unwrap_or_default()) })
+    }
+
     fn hold_membership<'a>(
         &'a self,
         id: &'a ProjectId,

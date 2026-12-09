@@ -268,7 +268,7 @@ async fn prepare(
             port: state.port,
             folder_available: state.folder_available,
             folder_shortened,
-            group: entry.folder.iter().map(|s| shown(s)).collect(),
+            group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
             problem: match &state.state {
                 ConfigState::New => None,
                 ConfigState::Added(_) => Some("already saved".into()),
@@ -669,12 +669,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parsed_folders_and_missing_parents_match_the_reopened_inventory() {
+        let dir = scratch("csv-parent-fallback");
+        let book = book_in(&dir).await;
+        book.edit(|inv| {
+            inv.put_group(group("csv", GROUP, None, None))?;
+            inv.put_group(group("lab", "Lab", Some("csv"), Some(2207)))
+        })
+        .await
+        .unwrap();
+        let source = concat!(
+            "Name,Host,Folder,Id,Parent,NodeType\n",
+            "Known,,,container,,Container\n",
+            "Detached,,,detached,absent,Container\n",
+            "normalized,one.example,Lab \u{200e},a,,Connection\n",
+            "explicit,two.example,Lab,b,absent,Connection\n",
+            "nested,three.example,Lab,c,detached,Connection\n",
+            "resolved,four.example,Lab,d,container,Connection\n",
+            "unplaced,five.example,,e,absent,Connection\n",
+        );
+        let import = CsvImport::default();
+        let preview = prepare(&mut *import.0.lock().await, &book, source.into(), None)
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(&preview).unwrap();
+        let rows = wire["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        let expected = [
+            (vec!["Lab"], 2207, true),
+            (vec!["Lab"], 2207, false),
+            (vec!["Lab"], 2207, false),
+            (vec!["Known"], 22, false),
+            (vec![], 22, true),
+        ];
+        for (row, (folder, port, shortened)) in rows.iter().zip(&expected) {
+            assert_eq!(row["group"], serde_json::json!(folder));
+            assert_eq!(row["port"], serde_json::json!(port));
+            assert_eq!(row["folderAvailable"], true);
+            assert_eq!(row["folderShortened"], *shortened);
+        }
+        let done = apply(&import, &book, preview.token, vec![0, 1, 2, 3, 4])
+            .await
+            .unwrap();
+        assert_eq!(done.result.added, 5);
+        assert_eq!(done.result.skipped_count, 0);
+        assert_eq!(done.folder_change_count, 2);
+        assert!(done.folder_changes.iter().any(|s| {
+            s.ends_with("(normalized): source folder shortened, saved in CSV import/Lab")
+        }));
+        assert!(
+            done.folder_changes
+                .iter()
+                .any(|s| s.ends_with("(unplaced): source folder shortened, saved in CSV import"))
+        );
+        let inventory = book_in(&dir).await.snapshot().await;
+        let local = UserName::parse("local").unwrap();
+        for (row, (folder, port, _)) in preview.rows.iter().zip(expected) {
+            let host = inventory
+                .hosts()
+                .find(|h| h.label.as_str() == row.name)
+                .unwrap();
+            let group = inventory.group(host.group.as_ref().unwrap()).unwrap();
+            assert_eq!(group.name.as_str(), folder.last().copied().unwrap_or(GROUP));
+            let route = inventory.resolve_route(&host.id, &local).unwrap();
+            assert_eq!(route.destination.port, port);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn passcodes_and_otp_columns_cannot_reach_preview_or_storage() {
         let dir = scratch("csv-ignored-credentials");
         let book = book_in(&dir).await;
         let import = CsvImport::default();
         let source: Arc<str> =
-            "Name,Host,Passcode,OTP,TOTP,One-time PIN,Login OTP\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c,fixture-code-d,fixture-code-e\n".into();
+            "Name,Host,Passcode,OTP,TOTP,One-time PIN,Login OTP,DeskPinHint,DeskOTPValue,LabTotpField,LabHOTPValue\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c,fixture-code-d,fixture-code-e,fixture-code-f,fixture-code-g,fixture-code-h,fixture-code-i\n".into();
         let preview = {
             let mut session = import.0.lock().await;
             let preview = prepare(&mut session, &book, Arc::clone(&source), None)
@@ -700,8 +769,20 @@ mod tests {
         assert_eq!(done.result.added, 1);
         assert_eq!(
             done.ignored_fields,
-            ["Passcode", "OTP", "TOTP", "One-time PIN", "Login OTP"]
+            [
+                "Passcode",
+                "OTP",
+                "TOTP",
+                "One-time PIN",
+                "Login OTP",
+                "DeskPinHint",
+                "DeskOTPValue",
+                "LabTotpField",
+                "LabHOTPValue"
+            ]
         );
+        let saved = book_in(&dir).await.snapshot().await;
+        assert!(saved.hosts().next().unwrap().settings.user.is_none());
         assert!(
             !std::fs::read_to_string(dir.join("hosts.json"))
                 .unwrap()

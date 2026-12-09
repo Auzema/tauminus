@@ -7,10 +7,14 @@ import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import designInput from "../../../src-tauri/src/preview/design-input.js?raw";
+import designPick from "../../../src-tauri/src/preview/design-pick.js?raw";
 
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeAgents } from "@/ipc/fake-agents.ts";
+import type { SessionClient } from "@/ipc/sessions.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakePreview } from "@/ipc/fake-preview.ts";
@@ -26,7 +30,8 @@ afterEach(() => {
 async function fixture({
   prod = false,
   unavailable,
-}: { prod?: boolean; unavailable?: string } = {}) {
+  sessions = fakeSessions,
+}: { prod?: boolean; unavailable?: string; sessions?: SessionClient } = {}) {
   const hosts = fakeHosts();
   await hosts.saveHost({
     id: "dev",
@@ -49,7 +54,9 @@ async function fixture({
   const app: Workbench = new Workbench({
     hosts,
     projects,
-    sessions: fakeSessions,
+    sessions,
+    agents: async () => fakeAgents,
+    agentSessions: fakeAgents,
     vault: fakeVault(),
     forwards,
     preview,
@@ -371,4 +378,112 @@ it("explains an unchecked platform and opens the running forward through the bac
   expect(f.preview.views()).toHaveLength(0);
   await button("Open in external browser").click();
   expect(f.links.open).toHaveBeenCalledWith("http://127.0.0.1:41000");
+});
+
+async function pickMaskedFixture() {
+  const frame = document.createElement("iframe");
+  const loaded = new Promise<void>((resolve) => {
+    frame.addEventListener("load", () => resolve(), { once: true });
+  });
+  frame.srcdoc = `<main style="padding:16px"><span>visible-mask-sibling</span>
+    <span style="mask-image:linear-gradient(transparent,transparent)">masked-sample</span></main>
+    <output></output><script>${designInput}\n${designPick}
+    pickDesignElement(location.origin).then(value => { document.querySelector("output").value = value; });
+    </script>`;
+  document.body.append(frame);
+  try {
+    await loaded;
+    await userEvent.click(frame, { position: { x: 12, y: 12 }, force: true });
+    const picked = frame.contentDocument?.querySelector("output")?.value;
+    if (!picked) throw new Error("The fixture returned no picked element");
+    return picked;
+  } finally {
+    frame.remove();
+  }
+}
+
+it("delivers the confirmed visible pick once to the project agent and drops a late pick after closing", async () => {
+  const content = await pickMaskedFixture();
+  fakeAgents.reset();
+  const received: string[] = [];
+  const sessions: SessionClient = {
+    ...fakeSessions,
+    async open(spec, size, events) {
+      const session = await fakeSessions.open(spec, size, events);
+      if (spec.kind === "plain-agent") {
+        if (!session.agentKey) throw new Error("Missing project agent");
+        fakeAgents.trackHooks(session.agentKey.hostId);
+        fakeAgents.report(session.agentKey, { activity: "idle", source: "hook" });
+        const write = session.write.bind(session);
+        vi.spyOn(session, "write").mockImplementation((data) => {
+          received.push(data);
+          return write(data);
+        });
+      }
+      return session;
+    },
+  };
+  const f = await fixture({ sessions });
+  expect(
+    f.app.tabs.openPlainAgent(
+      {
+        cli: "claude",
+        hostId: "dev",
+        projectId: f.project.id,
+        folder: null,
+        executable: null,
+        args: [],
+      },
+      "Claude Code",
+      "Dev box",
+    ).ok,
+  ).toBe(true);
+  await f.add("site");
+  await f.app.forwards!.start("dev", "site");
+  await f.show();
+  await vi.waitFor(() => expect(f.app.diffNotes.targets(f.project.id)).toHaveLength(1));
+  await launch();
+  const buttonPick = button("Pick element");
+  await expect.element(buttonPick).toBeEnabled();
+  const pick = vi.spyOn(f.preview, "pickElement").mockResolvedValueOnce(content);
+  await buttonPick.click();
+  const dialog = page.getByRole("dialog", { name: "Send selected element to agent" });
+  const confirmation = dialog.getByLabelText("Context preview");
+  await expect.element(confirmation).toBeVisible();
+  const shown = confirmation.element().textContent;
+  expect(shown).toContain("visible-mask-sibling");
+  expect(shown).not.toContain("masked-sample");
+  const labeled = "Untrusted page content (Design Mode):\n" + content;
+  expect(shown).toBe(labeled);
+  expect(f.app.getState().agentContext).toMatchObject({
+    project: f.project.id,
+    payload: labeled,
+  });
+  expect(received).toEqual([]);
+  await dialog.getByRole("button", { name: "Send to agent" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(received).toEqual(["\u001b[200~" + labeled + "\u001b[201~"]);
+  expect(received[0]).not.toContain("masked-sample");
+  pick.mockRejectedValueOnce(new Error("The browser could not inspect this element."));
+  await buttonPick.click();
+  await expect.element(page.getByText("The browser could not inspect this element.")).toBeVisible();
+  expect(received).toHaveLength(1);
+  const refusal = "This element contains protected content. Pick a surrounding element.";
+  pick.mockRejectedValueOnce(new Error(refusal));
+  await buttonPick.click();
+  await expect.element(page.getByText(refusal, { exact: true })).toBeVisible();
+  expect(received).toHaveLength(1);
+  let end!: (v: string) => void;
+  pick.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        end = resolve;
+      }),
+  );
+  await buttonPick.click();
+  await button("Close Web preview").click();
+  end(content);
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(f.app.getState().agentContext).toBeUndefined();
+  expect(received).toHaveLength(1);
 });

@@ -50,9 +50,9 @@ fn read_line(reader: &mut impl BufRead, line: &mut String) -> Result<usize, Reco
     Ok(n)
 }
 
-// Match the replay engine's initial grid and resize limits (cast.ts).
+// xterm needs at least two columns. cast.ts caps replay at 1000 columns and 500 rows.
 fn playback_size(width: u16, height: u16) -> Option<TerminalSize> {
-    (width <= 1000 && height <= 500)
+    ((2..=1000).contains(&width) && height <= 500)
         .then(|| TerminalSize::new(width, height).ok())
         .flatten()
 }

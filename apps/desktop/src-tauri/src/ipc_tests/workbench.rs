@@ -126,6 +126,27 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     assert_eq!(std::fs::read(path.join("task.md")).unwrap(), b"task");
     assert_eq!(list(), json!([tree]));
 
+    let second = create("independent").unwrap();
+    let projects = app.state::<crate::projects::ProjectsState>();
+    let project = id.as_str().unwrap();
+    let resolve = |candidate: &str| {
+        tauri::async_runtime::block_on(crate::cloud::machines::project_folder(
+            &projects,
+            project,
+            Some(candidate),
+        ))
+    };
+    for checkout in [&tree, &second] {
+        let selected = checkout["path"].as_str().unwrap();
+        assert_eq!(
+            resolve(selected).unwrap(),
+            Path::new(selected).canonicalize().unwrap()
+        );
+    }
+    let unregistered = scratch.0.join("notes-task-unregistered");
+    std::fs::create_dir(&unregistered).unwrap();
+    assert!(resolve(unregistered.to_str().unwrap()).is_err());
+
     let replacement = scratch.0.join("archive");
     init_test_git(&replacement);
     run_test_git(

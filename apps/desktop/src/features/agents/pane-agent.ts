@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Workbench } from "@/app/workbench.ts";
+import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import type { RuntimeSessionState } from "@/features/workspace/session-info.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import type { ListedAgent } from "./agents-list.ts";
 
@@ -21,6 +23,23 @@ export function controlPaneAgent(
     if (row.pane === null && row.key.runtimeId === runtime.key.runtimeId) unbound = row;
   }
   return unbound;
+}
+
+/** Moving a pane or reassigning its session leaves its agent in the original project. */
+export function isRelocatedAgentPane(
+  controller: TerminalController | undefined,
+  row: ListedAgent | undefined,
+  tabProject: string | undefined,
+): row is ListedAgent & { pane: number } {
+  const spec = controller?.spec;
+  return (
+    spec?.kind === "runtime" &&
+    row?.pane != null &&
+    row.pane === controller?.tmuxPane &&
+    row.key.hostId === spec.hostId &&
+    row.key.instance === spec.key.instance &&
+    (row.key.runtimeId !== spec.key.runtimeId || (row.projectId ?? HOME_PROJECT) !== tabProject)
+  );
 }
 
 export function paneAgent(

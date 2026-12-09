@@ -16,13 +16,18 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, invoke_handler};
 
+mod broadcast;
 #[cfg(target_os = "linux")]
 mod clipboard;
 mod diff_note_delivery;
+#[cfg(target_os = "linux")]
+mod git_sync;
+mod herdr_attach;
 mod identity_delete;
+mod identity_install;
 mod inspector_reads;
 mod local_transfer;
-mod oversized_inputs;
+pub(crate) mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
 mod recording_playback;
@@ -61,7 +66,7 @@ pub(crate) fn app_with_builder(
 ) -> (App<tauri::test::MockRuntime>, Scratch) {
     let dir = std::env::temp_dir().join(format!("tauminus-ipc-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    // A home whose ssh config names nothing, so no `ssh -G` runs.
+    // Each mock desktop gets its own SSH configuration.
     std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
     // Git and SQLite need the same physical directory when TMPDIR is a POSIX alias.
     #[cfg(unix)]
@@ -76,6 +81,11 @@ pub(crate) fn app_with_builder(
     let consent = Arc::new(TestConsent::default());
     tauri::Manager::manage(&app, Arc::clone(&consent));
     tauri::Manager::manage::<crate::secrets::Consent>(&app, consent);
+    // The system ssh reads the OS user's home even when the mock desktop has another home.
+    let home = dir.join("home");
+    app.manage(crate::hosts::SshConfig(Some(
+        tauminus_ssh::OpenSshConfig::file(home.join(".ssh/config"), home, "tester".into(), None),
+    )));
     install(
         &app,
         Paths {
@@ -138,6 +148,230 @@ fn forwards_status_returns_the_failed_rule_to_the_webview() {
         false
     );
     assert_eq!(status(), json!([]));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs each username environment in an isolated child process"
+)]
+fn saved_ssh_user_and_jump_fallback_reach_the_connection_checks() {
+    const CASE: &str = "TAUMINUS_TEST_SAVED_SSH_USER_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        let name = "ipc_tests::saved_ssh_user_and_jump_fallback_reach_the_connection_checks";
+        for case in ["missing", "known"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", name, "--nocapture", "--color", "never"])
+                .env(CASE, case);
+            for variable in ["USER", "LOGNAME", "USERNAME"] {
+                child.env_remove(variable);
+            }
+            if case == "known" {
+                child.env("LOGNAME", "local-fixture");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains("test result: ok. 1 passed;"),
+                "{case}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    };
+    check_saved_ssh_user_and_jump_fallback(&case);
+}
+
+fn check_saved_ssh_user_and_jump_fallback(case: &str) {
+    let local = (case == "known").then_some("local-fixture");
+    let (app, _scratch) = app("saved-ssh-user");
+    call(
+        &app,
+        "group_save",
+        json!({"group": {
+            "id": "team", "name": "Team", "settings": {"user": "team-user"}
+        }}),
+    )
+    .unwrap();
+    for (id, group, settings, destination, jump) in [
+        (
+            "explicit",
+            Some("team"),
+            json!({"user": "host-user"}),
+            Some("host-user"),
+            None,
+        ),
+        (
+            "inherited",
+            Some("team"),
+            json!({}),
+            Some("team-user"),
+            None,
+        ),
+        ("fallback", None, json!({}), local, None),
+        (
+            "named-hop",
+            None,
+            json!({"user": "host-user", "jumps": ["hop-user@127.0.0.1"]}),
+            Some("host-user"),
+            Some("hop-user"),
+        ),
+        (
+            "local-hop",
+            None,
+            json!({"user": "host-user", "jumps": ["127.0.0.1"]}),
+            local.map(|_| "host-user"),
+            local,
+        ),
+    ] {
+        let saved = call(
+            &app,
+            "host_save",
+            json!({"host": {
+                "id": id, "label": id, "address": "127.0.0.1", "group": group, "settings": settings,
+                "forwards": [{"label": "Fixture", "kind": "dynamic", "bind": "loopback", "port": 0}]
+            }}),
+        )
+        .unwrap();
+        call(&app, "link_disable", json!({"id": id, "disabled": true})).unwrap();
+        let login = tauri::async_runtime::block_on(crate::ssh::login(
+            &app.state::<crate::hosts::Hosts>(),
+            &app.state::<Arc<tauminus_app::vault::Vault>>(),
+            &app.state::<crate::sync::Gate>(),
+            id,
+        ));
+        let host = saved["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["id"] == id)
+            .unwrap();
+        let refused = call(
+            &app,
+            "forward_start",
+            json!({
+                "host": id, "ruleId": host["forwards"][0]["id"], "onPrompt": "__CHANNEL__:1"
+            }),
+        )
+        .unwrap_err();
+        if let Some(destination) = destination {
+            let target = login.unwrap().target;
+            assert_eq!(target.destination.user.as_str(), destination, "{id}");
+            assert_eq!(
+                target.jumps.first().map(|hop| hop.user.as_str()),
+                jump,
+                "{id}"
+            );
+            assert_eq!(host["target"]["destination"]["user"], destination);
+            assert_eq!(refused["code"], "not_allowed", "{id}: {refused}");
+        } else {
+            assert_eq!(
+                login.unwrap_err().message,
+                "no user name given and the local one is unknown"
+            );
+            assert!(host["target"].is_null());
+            assert_eq!(refused["code"], "invalid_argument", "{id}: {refused}");
+        }
+    }
+    check_vault_user_and_jumps(&app, local);
+    if let Some(local) = local {
+        check_equal_saved_user_revision(&app, local);
+    }
+}
+
+fn check_vault_user_and_jumps(app: &App<tauri::test::MockRuntime>, local: Option<&str>) {
+    call(
+        app,
+        "vault_create",
+        json!({"password":"saved login fixture passphrase"}),
+    )
+    .unwrap();
+    let identity = call(
+        app,
+        "identity_save",
+        json!({"identity":{"name":"deploy login","user":"deploy"}}),
+    )
+    .unwrap();
+    call(
+        app,
+        "group_save",
+        json!({"group":{"id":"vault-group","name":"Vault group","settings":{"identity":identity}}}),
+    )
+    .unwrap();
+    for (id, jumps, expected) in [
+        ("vault-direct", json!([]), Some(None)),
+        ("vault-named", json!(["via@127.0.0.1"]), Some(Some("via"))),
+        ("vault-unnamed", json!(["127.0.0.1"]), local.map(Some)),
+    ] {
+        let host = json!({"id":id,"label":id,"address":"127.0.0.1","group":"vault-group",
+            "settings":{"jumps":jumps},"forwards":[{"label":"Fixture","kind":"dynamic","bind":"loopback","port":0}]});
+        let saved = call(app, "host_save", json!({"host":host})).unwrap();
+        let host_view = saved["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        call(app, "link_disable", json!({"id":id,"disabled":true})).unwrap();
+        let login = tauri::async_runtime::block_on(crate::ssh::login(
+            &app.state::<crate::hosts::Hosts>(),
+            &app.state::<Arc<tauminus_app::vault::Vault>>(),
+            &app.state::<crate::sync::Gate>(),
+            id,
+        ));
+        let refused = call(
+            app,
+            "forward_start",
+            json!({"host":id,"ruleId":host_view["forwards"][0]["id"],"onPrompt":"__CHANNEL__:1"}),
+        )
+        .unwrap_err();
+        if let Some(jump) = expected {
+            assert!(host_view["problem"].is_null(), "{host_view}");
+            let target = login.unwrap().target;
+            assert_eq!(target.destination.user.as_str(), "deploy");
+            assert_eq!(target.jumps.first().map(|hop| hop.user.as_str()), jump);
+            assert_eq!(refused["code"], "not_allowed", "{refused}");
+            let preview = call(app, "host_login", json!({"host":host})).unwrap();
+            assert_eq!(preview["identity"]["user"], "deploy");
+        } else {
+            assert_eq!(refused["code"], "invalid_argument", "{refused}");
+            assert_eq!(
+                host_view["problem"],
+                tauminus_domain::HostsError::MissingLocalUser.to_string()
+            );
+            assert_eq!(
+                login.unwrap_err().message,
+                tauminus_domain::HostsError::MissingLocalUser.to_string()
+            );
+        }
+    }
+}
+
+fn check_equal_saved_user_revision(app: &App<tauri::test::MockRuntime>, local: &str) {
+    let mut host = json!({"id":"same-account","label":"Same account","address":"127.0.0.1","settings":{"user":local}});
+    call(app, "host_save", json!({"host":host})).unwrap();
+    let login = tauri::async_runtime::block_on(crate::ssh::login(
+        &app.state::<crate::hosts::Hosts>(),
+        &app.state::<Arc<tauminus_app::vault::Vault>>(),
+        &app.state::<crate::sync::Gate>(),
+        "same-account",
+    ))
+    .unwrap();
+    let key = tauminus_app::LiveKey::of(&login);
+    let connections = app.state::<Arc<tauminus_app::Connections>>();
+    let epoch = connections.host_epoch(&login.host);
+    host["settings"] = json!({});
+    call(app, "host_save", json!({"host":host})).unwrap();
+    connections.check_authorized(&key, epoch).unwrap();
+    host["settings"] = json!({"user":"different"});
+    call(app, "host_save", json!({"host":host})).unwrap();
+    assert!(matches!(
+        connections.check_authorized(&key, epoch),
+        Err(tauminus_app::ports::ConnectError::LoginChanged)
+    ));
 }
 
 #[test]
@@ -404,7 +638,7 @@ fn app_with_saved_credentials(
 }
 
 #[derive(Clone)]
-struct SecretFlowCanaries(Vec<&'static str>);
+pub(crate) struct SecretFlowCanaries(pub(crate) Vec<&'static str>);
 
 /// Check the create reply and later mock IPC replies for this fixture's vault password.
 fn create_checked_vault(app: &App<tauri::test::MockRuntime>, password: &'static str) {
@@ -414,22 +648,31 @@ fn create_checked_vault(app: &App<tauri::test::MockRuntime>, password: &'static 
 
 impl SecretFlowCanaries {
     /// On Linux the parent observes both streams through process exit. Only the child runs the fixture.
+    fn checked_child(&self, fixture: impl Fn()) -> bool {
+        self.checked_child_with(fixture, |_| ())
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "the synchronous libtest parent waits for both output streams and the child exit"
     )]
-    fn checked_child(&self, fixture: impl Fn()) -> bool {
+    fn checked_child_with<T>(
+        &self,
+        fixture: impl Fn(),
+        configure: impl FnOnce(&mut std::process::Command) -> T,
+    ) -> bool {
         const CHILD: &str = "TAUMINUS_TEST_SECRET_FLOW_CHILD";
         let qualified = std::any::type_name_of_val(&fixture);
         let (_, name) = qualified.split_once("::").expect("named test function");
         if !cfg!(target_os = "linux") || std::env::var(CHILD).as_deref() == Ok(name) {
             return false;
         }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", name, "--nocapture", "--color", "never"])
-            .env(CHILD, name)
-            .output()
-            .unwrap();
+            .env(CHILD, name);
+        let _fixture = configure(&mut command);
+        let output = command.output().unwrap();
         self.check_output(&output);
         assert!(
             output.status.success(),
@@ -447,7 +690,7 @@ impl SecretFlowCanaries {
         true
     }
 
-    fn check_output(&self, output: &std::process::Output) {
+    pub(crate) fn check_output(&self, output: &std::process::Output) {
         for (name, bytes) in [
             ("fixture stdout", &output.stdout),
             ("fixture stderr", &output.stderr),
@@ -466,7 +709,7 @@ impl SecretFlowCanaries {
         }
     }
 
-    fn check(&self, receiver: impl std::fmt::Display, bytes: &[u8]) {
+    pub(crate) fn check(&self, receiver: impl std::fmt::Display, bytes: &[u8]) {
         for marker in &self.0 {
             assert!(
                 !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
@@ -974,6 +1217,68 @@ fn hosts_commands_run_against_the_managed_state() {
     assert!(revision(&after) > revision(&saved), "{after}");
     let emptied = call(&app, "group_delete", json!({"id": group_id})).unwrap();
     assert!(revision(&emptied) > revision(&after), "{emptied}");
+}
+
+#[test]
+fn chosen_ssh_alias_reaches_the_saved_book_without_the_vault_credentials() {
+    use tauminus_app::ports::HostStore as _;
+
+    const MASTER: &str = "fixture-228-import-master";
+    const PASSWORD: &str = "fixture-228-import-login";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(chosen_ssh_alias_reaches_the_saved_book_without_the_vault_credentials)
+    {
+        return;
+    }
+    let (app, dir, events) = status_subscriptions::app_with_events("chosen-ssh-alias");
+    app.manage(canaries.clone());
+    save_password_identity(&app, MASTER, PASSWORD);
+    std::fs::write(
+        dir.0.join("home/.ssh/config"),
+        "Host reports\n  HostName reports.invalid\n  User reviewer\n  Port 2201\nHost other\n  HostName other.invalid\n",
+    )
+    .unwrap();
+    let shown = call(&app, "ssh_config_preview", json!({})).unwrap();
+    assert_eq!(shown["total"], 2);
+    let rows = shown["hosts"].as_array().unwrap();
+    let selected = rows
+        .iter()
+        .position(|row| row["alias"] == "reports")
+        .unwrap();
+    assert_eq!(rows[selected]["address"], "reports.invalid");
+    assert_eq!(rows[selected]["port"], 2201);
+    assert_eq!(rows[selected]["state"]["kind"], "new");
+    let reply = call(
+        &app,
+        "hosts_import_ssh_config_chosen",
+        json!({"token": shown["previewId"], "chosen": [selected], "onSettled": "__CHANNEL__:9"}),
+    )
+    .unwrap();
+    let done = if reply.is_null() {
+        let (id, event) = events
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(id, 9);
+        canaries.check_json("SSH import settlement", &event);
+        assert_eq!(event["kind"], "complete");
+        event["done"].clone()
+    } else {
+        reply
+    };
+    assert_eq!(done["result"]["added"], 1);
+    assert_eq!(done["result"]["skippedCount"], 0);
+    assert_eq!(done["preview"]["hosts"][selected]["state"]["kind"], "added");
+    let listed = call(&app, "hosts_list", json!({})).unwrap();
+    assert_eq!(listed["hosts"], done["result"]["view"]["hosts"]);
+    let file = dir.0.join("config/hosts.json");
+    canaries.check("saved SSH import", &std::fs::read(&file).unwrap());
+    let store = tauminus_store::JsonHostStore::new(file);
+    let (book, _) = tauri::async_runtime::block_on(store.load()).unwrap();
+    let labels: Vec<_> = book.hosts().map(|host| host.label.as_str()).collect();
+    assert_eq!(labels, ["reports"]);
+    for (_, event) in events.try_iter() {
+        canaries.check_json("trailing SSH import callback", &event);
+    }
 }
 
 #[cfg(unix)]
@@ -2263,6 +2568,16 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     for (device, password) in [(&a, SYNC_MASTER_A), (&b, SYNC_MASTER_B)] {
         assert!(device.manage(canaries.clone()));
         call(device, "vault_create", json!({"password": password})).unwrap();
+        // The assertions below read both devices between explicit syncs.
+        let status = call(device, "sync_status", json!({})).unwrap();
+        let mut preferences = status["preferences"].clone();
+        preferences["automatic"] = false.into();
+        call(
+            device,
+            "sync_preferences",
+            json!({"preferences": preferences}),
+        )
+        .unwrap();
     }
     call(
         &a,
@@ -3803,12 +4118,25 @@ pub(crate) fn call_raw_write(
     meta: &Value,
     body: InvokeBody,
 ) -> Result<Value, Value> {
+    call_raw_header(
+        app,
+        cmd,
+        crate::fs::FS_WRITE_META_HEADER,
+        &meta.to_string(),
+        body,
+    )
+}
+
+fn call_raw_header(
+    app: &App<tauri::test::MockRuntime>,
+    cmd: &str,
+    header: &'static str,
+    value: &str,
+    body: InvokeBody,
+) -> Result<Value, Value> {
     let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
     let mut headers = HeaderMap::new();
-    headers.insert(
-        crate::fs::FS_WRITE_META_HEADER,
-        tauri::http::HeaderValue::from_str(&meta.to_string()).unwrap(),
-    );
+    headers.insert(header, tauri::http::HeaderValue::from_str(value).unwrap());
     invoke_from(&webview, cmd, body, headers)
 }
 

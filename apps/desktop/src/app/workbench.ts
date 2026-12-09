@@ -26,6 +26,7 @@ import { paneIds } from "@/features/workspace/layout.ts";
 import type { Workspace } from "@/features/workspace/workspace.ts";
 import { type Opened } from "@/features/workspace/workspace.ts";
 import { HostsStore } from "@/features/hosts/hosts-store.ts";
+import { CloudMachinesStore } from "@/features/hosts/cloud-machines-store.ts";
 import { InventoryStore } from "@/features/hosts/inventory-store.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import { HeldCalls } from "@/features/agents/held-calls.ts";
@@ -106,6 +107,9 @@ export class Workbench {
     this.dependencies = options.dependencies;
     this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
+    this.cloudMachines = options.cloudMachines
+      ? new CloudMachinesStore(options.cloudMachines)
+      : undefined;
     this.hostLinks = options.hostLinks;
     this.lifecycle = options.lifecycle;
     this.inventory = options.inventory
@@ -190,6 +194,7 @@ export class Workbench {
     });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
     void this.updates?.loadVersion();
+    this.deviceView = options.deviceView;
     this.serial = options.serial;
     this.recordings = options.recordings;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
@@ -300,6 +305,7 @@ export class Workbench {
   readonly tabNames: TabNames<TerminalController, SessionSpec>;
 
   readonly hosts: HostsStore;
+  readonly cloudMachines: CloudMachinesStore | undefined;
 
   readonly hostLinks: HostLinkClient | undefined;
 
@@ -362,6 +368,7 @@ export class Workbench {
   readonly start = new StartStore();
 
   /** Serial ports, when this window can reach them. */
+  readonly deviceView: WorkbenchOptions["deviceView"];
   readonly serial: SerialClient | undefined;
 
   /** Session recordings, when this window keeps them. */

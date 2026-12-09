@@ -118,22 +118,34 @@ pub fn sensitive(header: &str) -> bool {
             "pwd" | "pin" | "otp" | "totp" | "hotp" | "2facode" | "mfacode"
         )
         || header
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| {
-                ["pin", "otp", "totp", "hotp"]
-                    .iter()
-                    .any(|kind| word.eq_ignore_ascii_case(kind))
-                    || ["Pin", "PIN", "Otp", "OTP", "Totp", "TOTP", "Hotp", "HOTP"]
-                        .iter()
-                        .any(|suffix| {
-                            word.strip_suffix(suffix).is_some_and(|prefix| {
-                                prefix.ends_with(|c: char| c.is_ascii_lowercase())
-                            })
-                        })
-            })
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(has_credential_word)
         || key.starts_with("otp")
         || key.starts_with("totp")
         || key.starts_with("hotp")
+}
+
+/// ASCII words may be joined in camel case, including an acronym before a title-case word.
+fn has_credential_word(part: &str) -> bool {
+    let credential = |word: &str| {
+        ["pin", "otp", "totp", "hotp"]
+            .iter()
+            .any(|kind| word.eq_ignore_ascii_case(kind))
+    };
+    let bytes = part.as_bytes();
+    let mut start = 0;
+    for at in 1..bytes.len() {
+        if bytes[at].is_ascii_uppercase()
+            && (bytes[at - 1].is_ascii_lowercase()
+                || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
+        {
+            if credential(&part[start..at]) {
+                return true;
+            }
+            start = at;
+        }
+    }
+    credential(&part[start..])
 }
 
 /// The first source column matching each conventional name.
@@ -233,19 +245,9 @@ pub fn mapped(text: &str, fields: &[Option<CsvField>]) -> Result<Mapped, &'stati
     let hosts = sessions
         .into_iter()
         .map(|(session, group, parent)| {
-            let (requested, shortened) = match (parent, group) {
-                (Some(parent), _) if !containers.is_empty() => folder_of(&containers, &parent),
-                (_, Some(group)) => (
-                    group
-                        .split(['/', '\\'])
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .take(crate::MAX_FOLDERS + 1)
-                        .map(str::to_owned)
-                        .collect(),
-                    false,
-                ),
-                _ => (Vec::new(), false),
+            let (requested, shortened) = match parent {
+                Some(parent) => folder_of(&containers, &parent, group.as_deref()),
+                None => (explicit_folder(group.as_deref().unwrap_or_default()), false),
             };
             let mut host = session.into_config();
             host.folder = crate::folder(requested.iter().cloned());
@@ -273,15 +275,36 @@ struct Container {
     shortened: bool,
 }
 
+fn explicit_folder(group: &str) -> Vec<String> {
+    group
+        .split(['/', '\\'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .take(crate::MAX_FOLDERS + 1)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The container names from the root down to `id`, the innermost
 /// [`crate::MAX_FOLDERS`] of them: a deeper chain, or a loop, stops there.
 /// O(d) for d ≤ 15.
-fn folder_of(containers: &HashMap<String, Container>, id: &str) -> (Vec<String>, bool) {
+fn folder_of(
+    containers: &HashMap<String, Container>,
+    id: &str,
+    fallback: Option<&str>,
+) -> (Vec<String>, bool) {
     let mut path = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     let mut at = id;
     let mut shortened = false;
-    while let Some(container) = containers.get(at) {
+    while !at.is_empty() {
+        let Some(container) = containers.get(at) else {
+            if let Some(folder) = fallback {
+                return (explicit_folder(folder), false);
+            }
+            shortened = true;
+            break;
+        };
         if path.len() >= crate::MAX_FOLDERS || seen.contains(&at) {
             shortened = true;
             break;
