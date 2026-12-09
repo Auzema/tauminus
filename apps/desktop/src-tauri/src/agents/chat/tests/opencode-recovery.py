@@ -12,6 +12,12 @@ import sys
 
 session = "ses_fixture"
 history = Path("history.json")
+if sys.argv[1] == "db":
+    query = f"SELECT id, directory, revert IS NOT NULL AS reverted FROM session WHERE id = '{session}'"
+    assert sys.argv[2:] == [query, "--format", "json"]
+    print(json.dumps([{"id": session, "directory": os.getcwd(), "reverted": int(Path("reverted").exists())}]))
+    sys.exit(0)
+
 with open("writer.lock", "w") as writer:
     fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if sys.argv[1] == "--session":
