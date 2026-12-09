@@ -1086,6 +1086,16 @@ fn manage_agents<R: tauri::Runtime>(
         }
         hosts::Hosts::Unavailable(_) => runtime,
     };
+    manage_agent_sessions(app, sessions, runtime, sources, launch);
+}
+
+fn manage_agent_sessions<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    sessions: &Arc<SessionManager>,
+    runtime: Arc<dyn tauminus_app::ports::AgentRuntime>,
+    sources: agents::Sources,
+    launch: Option<Arc<tauminus_app::guard_broker::LaunchGuard>>,
+) {
     // What an agent pane shows becomes its status: the screen rules, over the
     // built-in rule sets.
     let screens = Arc::new(tauminus_agents::AgentScreens::new(

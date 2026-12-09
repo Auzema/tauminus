@@ -177,6 +177,10 @@ impl Writer {
             "SDK note delivery needs Linux process identity",
         ))
     }
+    #[expect(
+        clippy::unused_self,
+        reason = "a saved writer cannot be verified on this platform"
+    )]
     pub(super) fn gone(&self) -> bool {
         false
     }

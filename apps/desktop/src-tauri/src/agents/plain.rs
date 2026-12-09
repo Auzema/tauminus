@@ -399,12 +399,14 @@ impl Foreground {
                 .chats
                 .register(
                     key.clone(),
-                    session,
-                    context,
-                    reaped,
                     from_chat.as_ref(),
-                    child,
-                    proof,
+                    super::chat::RawSession {
+                        session,
+                        context,
+                        exit: reaped,
+                        child,
+                        proof,
+                    },
                 )
                 .then_some(())
                 .ok_or("The previous chat owner closed before the returned CLI could attach."),

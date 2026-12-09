@@ -185,6 +185,13 @@ impl Prepared {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::unused_self,
+            reason = "only Linux can capture a prepared executable"
+        )
+    )]
     fn program(&self) -> PathBuf {
         #[cfg(target_os = "linux")]
         {
@@ -302,6 +309,14 @@ struct Slot {
 
 type Entries = HashMap<SessionKey, (Arc<Slot>, watch::Sender<()>)>;
 
+pub(super) struct RawSession {
+    pub(super) session: SessionId,
+    pub(super) context: Arc<Prepared>,
+    pub(super) exit: watch::Receiver<bool>,
+    pub(super) child: Arc<dyn tauminus_app::ports::HandoffChild>,
+    pub(super) proof: Arc<RawProof>,
+}
+
 #[derive(Default)]
 pub(super) struct Registry(Arc<Mutex<Entries>>);
 impl Registry {
@@ -317,19 +332,16 @@ impl Registry {
     pub(super) fn register(
         &self,
         key: SessionKey,
-        session: SessionId,
-        context: Arc<Prepared>,
-        raw_exit: watch::Receiver<bool>,
         from_chat: Option<&SessionKey>,
-        child: Arc<dyn tauminus_app::ports::HandoffChild>,
-        proof: Arc<RawProof>,
+        raw: RawSession,
     ) -> bool {
         let (owner, live) = watch::channel(());
+        let raw_exit = raw.exit;
         let slot = Arc::new(Slot {
-            proof,
-            child,
-            context,
-            session,
+            proof: raw.proof,
+            child: raw.child,
+            context: raw.context,
+            session: raw.session,
             raw_exit: Mutex::new(raw_exit.clone()),
             view: AsyncMutex::new(View::Raw),
             live,
@@ -478,6 +490,18 @@ pub(crate) trait ChatTrust: Send + Sync + 'static {
     fn confirm(&self, folder: String) -> BoxFuture<'_, bool>;
 }
 
+async fn confirm_project(trust: &dyn ChatTrust, folder: &Path) -> Result<(), CommandError> {
+    let displayed = folder.display().to_string().escape_debug().to_string();
+    if trust.confirm(displayed).await {
+        Ok(())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::Cancelled,
+            "Chat was not opened.",
+        ))
+    }
+}
+
 pub(crate) struct NativeChatTrust<R: Runtime>(pub(crate) AppHandle<R>);
 
 impl<R: Runtime> ChatTrust for NativeChatTrust<R> {
@@ -522,20 +546,7 @@ pub(crate) async fn agent_chat_open(
     if !slot.proof.input.has_submission() {
         return Err(refused(INPUT_REQUIREMENT));
     }
-    let folder = slot
-        .context
-        .folder
-        .display()
-        .to_string()
-        .escape_debug()
-        .to_string();
-    let agreed = consent.confirm(folder).await;
-    if !agreed {
-        return Err(CommandError::new(
-            ErrorCode::Cancelled,
-            "Chat was not opened.",
-        ));
-    }
+    confirm_project(consent.inner().as_ref(), &slot.context.folder).await?;
     slot.context.check(&projects)?;
     if !raw_is_current(&agents, &key, &slot) {
         return Err(refused("This raw CLI is no longer active."));

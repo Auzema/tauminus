@@ -48,6 +48,7 @@ fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
     {
         return None;
     }
+    // SAFETY: proc_pidinfo returned the full size of the initialized vnode-path structure.
     let info = unsafe { info.assume_init() };
     let path = info.pvi_cdir.vip_path.as_flattened();
     let end = path.iter().position(|&b| b == 0)?;
