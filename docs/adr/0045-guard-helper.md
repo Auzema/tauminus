@@ -55,7 +55,7 @@ the wire protocol number. It reads no file and opens no socket.
 
 Amended 2026-12-08 (`#168` / `M6-07`): a sixth mode,
 `tauminus-guard codex --socket <path> --spool <path> --codex <exe> -- [args...]`,
-runs Codex `0.172.0` behind an in-process app-server JSON-RPC proxy so command
+runs Codex `0.172.0` and `0.174.0` behind an in-process app-server JSON-RPC proxy so command
 approvals pass through the broker before Codex offers them in its TUI (see
 "Codex on a guarded host" below).
 
@@ -908,12 +908,13 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   host runs no hook and "Its guard stays the approval policy of ADR 0038".
   Because `--dangerously-bypass-hook-trust` also runs user and project hooks,
   guarded launches still never pass it. Instead, `tauminus-guard codex` (wired
-  in `#168` / `M6-07`) runs Codex `0.172.0` (`codex app-server --stdio` paired
+  in `#168` / `M6-07`) runs either verified release (`codex app-server --stdio` paired
   with `codex --remote unix://<private-dir>/app.sock`) behind a safe-Rust
   RFC 6455 Unix-socket proxy that holds every command approval through the
   broker before forwarding it to the TUI:
-  - Pinning & config lockdown: only verified Codex `0.172.0` on POSIX
-    supervised mode is admitted (`plan_guarded_codex`). Launches fail closed
+  - The guarded launcher and helper check the same exact release list,
+    `GUARDED_CODEX_VERSIONS`. It admits Codex `0.172.0` and `0.174.0`
+    in POSIX supervised mode. Launches fail closed
     unless `config/read` confirms `approval_policy = "on-request"`,
     `approvals_reviewer = "user"`, `sandbox_mode = "read-only"`,
     `web_search = "disabled"`, `notify = []`, `allow_login_shell = false`,
@@ -942,6 +943,12 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
     `echo`) and executed 0 when declined. With `view_image` and all auxiliary
     tools disabled, only `exec_command`, `write_stdin`, `request_user_input`,
     and TUI-approved patches remain reachable.
+  - On Linux, both official releases ran the same guarded file-read fixture
+    with helper 0.0.2 (protocol 2). When the broker and the TUI both approved,
+    the command opened the file once and returned its random contents. A
+    refusal at either step produced zero opens. The broker recorded the
+    request before reporting its final decision in all six runs.
+    [Guarded release verification](https://github.com/KKloudTarus/tauminus/pull/676)
   - Offline vendor verification (`M6-07` acceptance): set
     `TAUMINUS_CODEX_CLI` to the official Codex `0.172.0` executable and run
     (requires Python 3 and a local PTY; connects only to a loopback fixture
@@ -1029,7 +1036,7 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   launch and saved-thread resume checks. A missing verified helper, an unsupported
   platform or an unverified release makes supervised startup unavailable.
   The Windows foreground launcher has no POSIX helper transport. The
-  guarded route above uses its Codex 0.172.0 pin and broker checks.
+  guarded route above checks its own release list and requires broker approval.
 
   Qualify each candidate with its official executable, Python 3.11+,
   tmux and the helper built from the same tree. The test compares the
