@@ -16,6 +16,8 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, invoke_handler};
 
+#[cfg(target_os = "linux")]
+mod clipboard;
 mod identity_delete;
 mod inspector_reads;
 mod local_transfer;
@@ -83,13 +85,21 @@ pub(crate) fn app_with_builder(
 
 #[test]
 fn forwards_status_returns_the_failed_rule_to_the_webview() {
+    const MASTER: &str = "fixture-228-forward-master";
+    const PASSWORD: &str = r"fixture-228\forward-password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(forwards_status_returns_the_failed_rule_to_the_webview) {
+        return;
+    }
     let (app, _scratch) = app("forward-status-snapshot");
+    app.manage(canaries);
+    let identity = save_password_identity(&app, MASTER, PASSWORD);
     let status = || call(&app, "forwards_status", json!({"waitIfEmpty": false})).unwrap();
     let saved = call(
         &app,
         "host_save",
         json!({"host": {
-            "label": "Forward fixture", "address": "127.0.0.1", "settings": {"user": "fixture"},
+            "label": "Forward fixture", "address": "127.0.0.1", "settings": {"user": "fixture", "identity": identity},
             "forwards": [{"label": "Local fixture", "kind": "dynamic", "bind": "loopback", "port": 0}]
         }}),
     )
@@ -365,6 +375,23 @@ fn save_password_identity(
     identity
 }
 
+/// Run the workflow with an unlocked vault and inspect its IPC replies and process output.
+fn app_with_saved_credentials(
+    name: &str,
+    fixture: impl Fn(),
+) -> Option<(App<tauri::test::MockRuntime>, Scratch)> {
+    const MASTER: &str = "fixture-228-workflow-master";
+    const PASSWORD: &str = r"fixture-228\workflow-password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(fixture) {
+        return None;
+    }
+    let (app, scratch) = app(name);
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
+    Some((app, scratch))
+}
+
 #[derive(Clone)]
 struct SecretFlowCanaries(Vec<&'static str>);
 
@@ -386,8 +413,7 @@ impl SecretFlowCanaries {
             .env(CHILD, name)
             .output()
             .unwrap();
-        self.check("fixture stdout", &output.stdout);
-        self.check("fixture stderr", &output.stderr);
+        self.check_output(&output);
         assert!(
             output.status.success(),
             "{name} exited with {}\n{}{}",
@@ -402,6 +428,25 @@ impl SecretFlowCanaries {
             "missing passing test {name}"
         );
         true
+    }
+
+    fn check_output(&self, output: &std::process::Output) {
+        for (name, bytes) in [
+            ("fixture stdout", &output.stdout),
+            ("fixture stderr", &output.stderr),
+        ] {
+            self.check(name, bytes);
+            for marker in &self.0 {
+                let quoted = serde_json::to_string(marker).unwrap();
+                let escaped = &quoted.as_bytes()[1..quoted.len() - 1];
+                if escaped != marker.as_bytes() {
+                    assert!(
+                        !bytes.windows(escaped.len()).any(|w| w == escaped),
+                        "secret in {name}"
+                    );
+                }
+            }
+        }
     }
 
     fn check(&self, receiver: impl std::fmt::Display, bytes: &[u8]) {
@@ -542,7 +587,12 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
     use crate::host_opens::PendingOpens;
     use std::time::{Duration, Instant};
 
-    let (app, _dir) = app("pending-host-open");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "pending-host-open",
+        pending_saved_host_commands_share_admission_and_settle_without_a_prompt,
+    ) else {
+        return;
+    };
     let inserted = call(
         &app,
         "host_save",
@@ -672,7 +722,12 @@ fn agent_user_send_commands_use_the_managed_input_gate() {
 
 #[test]
 fn git_diff_notes_commands_save_format_and_remove_project_notes() {
-    let (app, _dir) = app("git-diff-notes");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "git-diff-notes",
+        git_diff_notes_commands_save_format_and_remove_project_notes,
+    ) else {
+        return;
+    };
     let project = tauminus_domain::ProjectId::parse("home").unwrap();
     let scope = json!({"projectId": project.as_str()});
     assert_eq!(
@@ -735,7 +790,12 @@ fn removing_a_project_clears_its_persisted_notes_and_rejects_late_saves() {
 
 #[test]
 fn git_diff_notes_commands_consume_the_revisions_in_the_prepared_paste() {
-    let (app, _dir) = app("git-diff-notes-prepare-consume");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "git-diff-notes-prepare-consume",
+        git_diff_notes_commands_consume_the_revisions_in_the_prepared_paste,
+    ) else {
+        return;
+    };
     let scope = json!({"projectId": "home"});
     assert_eq!(
         call(&app, "git_diff_notes_prepare_send", scope.clone()),
@@ -837,7 +897,11 @@ fn agent_input_guards_cross_ipc_and_a_bad_output_count_is_refused() {
 
 #[test]
 fn hosts_commands_run_against_the_managed_state() {
-    let (app, _dir) = app("hosts");
+    let Some((app, _dir)) =
+        app_with_saved_credentials("hosts", hosts_commands_run_against_the_managed_state)
+    else {
+        return;
+    };
     assert_eq!(call(&app, "ssh_config_aliases", json!({})), Ok(json!(0)));
     assert_eq!(
         call(&app, "hosts_list", json!({})),
@@ -894,7 +958,12 @@ fn hosts_commands_run_against_the_managed_state() {
 fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
     use tauminus_agents::config_entry::{Answer, Change, ConfigEntry, Consent};
     use tauminus_domain::{HostRef, agent_launch::AgentCli};
-    let (app, dir) = app("settings-hook-receipt");
+    let Some((app, dir)) = app_with_saved_credentials(
+        "settings-hook-receipt",
+        settings_removes_only_a_registered_hook_through_the_actual_local_adapter,
+    ) else {
+        return;
+    };
     let file = dir.0.join("user-hooks");
     let user = "keep = original\n";
     std::fs::write(&file, user).unwrap();
@@ -1686,7 +1755,16 @@ fn a_host_saved_with_an_ipv6_address_new_input_refuses_lists_and_can_be_correcte
 
 #[test]
 fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
+    const MASTER: &str = "fixture-228-trigger-master";
+    const PASSWORD: &str = r"fixture-228\trigger-password";
+    const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, TOKEN]);
+    if canaries.checked_child(triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text) {
+        return;
+    }
     let (app, _dir) = app("triggers");
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
     let rule = |pattern: &str, action: Value| json!({"name": pattern, "pattern": pattern, "enabled": true, "action": action});
     let sets = call(
         &app,
@@ -1718,7 +1796,7 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
         json!({"handle": handle, "lines": [
             "ERROR only colours",
             "deploy done in 3s",
-            "login ok, token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            format!("login ok, token={TOKEN}"),
             "Continue? [y/N]",
         ]}),
     )
@@ -1728,10 +1806,7 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
     assert_eq!(rules, [0, 1, 2]);
     // A captured line comes back with the secret hidden, as history hides it.
     let captured = fired[1]["text"].as_str().unwrap();
-    assert!(
-        !captured.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
-        "{captured}"
-    );
+    assert!(!captured.contains(TOKEN), "{captured}");
 
     // No system notification while the window has focus; then one, made of
     // the rule's name only, and not again within 30 s.
@@ -2446,7 +2521,11 @@ fn shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review
 
 #[test]
 fn settings_commands_run_against_the_managed_state() {
-    let (app, _dir) = app("settings");
+    let Some((app, _dir)) =
+        app_with_saved_credentials("settings", settings_commands_run_against_the_managed_state)
+    else {
+        return;
+    };
     let list = call(&app, "settings_list", json!({"host": null})).unwrap();
     assert_eq!(setting(&list, "appearance.theme")["source"], "default");
 
@@ -2549,7 +2628,11 @@ fn settings_commands_run_against_the_managed_state() {
 /// first; an id the store would not take is refused before it is written.
 #[test]
 fn recent_projects_round_trip_through_state_db() {
-    let (app, _dir) = app("recents");
+    let Some((app, _dir)) =
+        app_with_saved_credentials("recents", recent_projects_round_trip_through_state_db)
+    else {
+        return;
+    };
     assert_eq!(call(&app, "recent_projects", json!({})).unwrap(), json!([]));
     for project in ["api", "web", "api", "home"] {
         call(&app, "recent_project_note", json!({"project": project})).unwrap();
@@ -3441,7 +3524,12 @@ fn the_sidebar_loads_back_from_state_db_clamped() {
 
 #[test]
 fn the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar() {
-    let (app, _dir) = app("inspector-layout");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "inspector-layout",
+        the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar,
+    ) else {
+        return;
+    };
     // Nothing saved yet.
     assert_eq!(
         call(&app, "layout_inspector", json!({})).unwrap(),
@@ -3498,7 +3586,12 @@ fn the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar() {
 
 #[test]
 fn the_open_tree_branches_load_back_from_state_db() {
-    let (app, _dir) = app("tree-layout");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "tree-layout",
+        the_open_tree_branches_load_back_from_state_db,
+    ) else {
+        return;
+    };
     // Nothing saved: hosts open, tab lists closed.
     assert_eq!(
         call(&app, "layout_open_branches", json!({})).unwrap(),
@@ -3956,7 +4049,12 @@ fn git_commit_receipt_uses_published_objects_after_external_staging() {
 
 #[test]
 fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
-    let (app, scratch) = app("git-round-trip");
+    let Some((app, scratch)) = app_with_saved_credentials(
+        "git-round-trip",
+        git_ipc_round_trips_unborn_index_diffs_and_commit,
+    ) else {
+        return;
+    };
     let root = scratch.0.join("repo");
     std::fs::create_dir_all(&root).unwrap();
     for args in [
@@ -4129,6 +4227,13 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     const PRIVATE_PARENT: &str = "private-picked-source-directory";
+    const PAYLOAD: &str = "fixture-228-selected-file-contents";
+    const MASTER: &str = "fixture-228-upload-master";
+    const PASSWORD: &str = r"fixture-228\upload-password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, PRIVATE_PARENT, PAYLOAD]);
+    if canaries.checked_child(agent_upload_ipc_picks_natively_and_keeps_the_source_path_private) {
+        return;
+    }
     let selected = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
     let picked = Arc::new(AtomicUsize::new(0));
     let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> = {
@@ -4141,11 +4246,13 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     };
     let (app, scratch) =
         app_with_builder("agent-upload-picker", |_| {}, mock_builder().manage(picker));
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
     let project = git_test_project(&app, &scratch.0.join("project"));
     let private = scratch.0.join(PRIVATE_PARENT);
     std::fs::create_dir(&private).unwrap();
     let source = private.join("flight plan.txt");
-    std::fs::write(&source, b"selected through native picker").unwrap();
+    std::fs::write(&source, PAYLOAD).unwrap();
     selected.set(source.clone()).unwrap();
     let request = json!({ "projectId": project, "host": null });
     assert!(!request.to_string().contains(PRIVATE_PARENT));
@@ -4173,9 +4280,9 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        std::fs::read(path).unwrap(),
-        b"selected through native picker"
+    assert!(
+        std::fs::read(path).unwrap() == PAYLOAD.as_bytes(),
+        "the selected file did not arrive intact"
     );
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(path.parent().unwrap()).unwrap();

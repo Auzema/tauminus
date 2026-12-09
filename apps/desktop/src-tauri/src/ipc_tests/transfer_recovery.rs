@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{app_with_config, call};
+use super::{SecretFlowCanaries, app_with_config, call, save_password_identity};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
 use tauminus_pty::transfer_recovery::LocalJournal;
+use tauri::Manager as _;
 
 const REMOTE: &str = "407ad04012f2f657cb0c8e677c447a9badbdf13c6b6b32a89036cc7b44339138.copy.swap";
 const DESTINATION: &str = "/srv/report";
@@ -33,6 +34,15 @@ fn remote(dir: &Path, original: &str, phase: &str) {
 
 #[test]
 fn offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes() {
+    const MASTER: &str = "fixture-228-recovery-master";
+    const PASSWORD: &str = r"fixture-228\recovery-password";
+    const CONTENT: &str = "fixture-228-unpublished-file-body";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, CONTENT]);
+    if canaries
+        .checked_child(offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes)
+    {
+        return;
+    }
     let (app, scratch) = app_with_config("transfer-recovery-generations", |config| {
         let state = config.join("transfers");
         fs::create_dir_all(&state).unwrap();
@@ -40,10 +50,12 @@ fn offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes() {
         fs::create_dir_all(original.parent().unwrap()).unwrap();
         let destination = config.join("report");
         LocalJournal::begin(&state, &destination, &original).unwrap();
-        fs::write(original, b"approved original").unwrap();
+        fs::write(original, CONTENT.as_bytes()).unwrap();
         fs::write(destination, b"new arrival").unwrap();
         remote(&state, ASIDE, "moved");
     });
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
     let config = scratch.0.join("config");
     let state = config.join("transfers");
     let original = config.join(".tauminus-replace-abc/original/report");
@@ -74,7 +86,7 @@ fn offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes() {
         json!([{"kind":"local","record":local_record,"destination":destination,"original":original,"published":false}])
     );
     assert_eq!(fs::read(&destination).unwrap(), b"new arrival");
-    assert_eq!(fs::read(&original).unwrap(), b"approved original");
+    assert_eq!(fs::read(&original).unwrap(), CONTENT.as_bytes());
     assert!(state.join(REMOTE).is_file());
 }
 

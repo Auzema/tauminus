@@ -3,6 +3,7 @@
 
 import { expect, test } from "@playwright/test";
 import type { Seed } from "../src/ipc/fake-seed.ts";
+import { expectCleanBrowserStorage } from "./fixtures/browser-storage.ts";
 import { demoRepository } from "./fixtures/demo-repository.ts";
 import { frame, settings } from "./pages/index.ts";
 
@@ -436,16 +437,6 @@ test("the project keeps its tmux session through a guard review, commit, transfe
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
     ),
   ).toEqual(["attach $0"]);
-  const storedKeys = await page.evaluate((marker) => {
-    const unexpectedKeys = (store: Storage) =>
-      Object.entries(store)
-        .filter(
-          ([key, value]) =>
-            key.startsWith("tauminus.") || key.includes(marker) || value.includes(marker),
-        )
-        .map(([key]) => key);
-    return { local: unexpectedKeys(localStorage), session: unexpectedKeys(sessionStorage) };
-  }, commandMarker);
-  expect(storedKeys).toEqual({ local: [], session: [] });
+  await expectCleanBrowserStorage(page, commandMarker);
   expect(external).toEqual([]);
 });

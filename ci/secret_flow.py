@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 # Full libtest names, including the integration tests with no module prefix.
 NATIVE = (
     "no_secret_reaches_a_file_or_a_log",
+    "ipc_tests::clipboard::saved_credentials_stay_private_when_clipboard_access_changes",
+    "ipc_tests::clipboard::private_display_rejects_a_clipboard_marker_on_stderr",
     "tests::a_guard_panic_keeps_its_payload_out_of_the_process_output",
     "ipc_tests::the_process_check_detects_a_fixture_marker_on_stderr",
     "the_helper_never_writes_the_command_outside_the_desktop_link",
@@ -18,6 +20,11 @@ NATIVE = (
     "ipc_tests::recording_playback::snippet::saved_snippet_output_reaches_the_recording_export",
     "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
     "ipc_tests::local_transfer::local_project_transfer_reports_progress_and_preserves_both_copies",
+    "ipc_tests::local_transfer::transfer_upload_replies_exclude_vault_secrets",
+    "ipc_tests::agent_upload_ipc_picks_natively_and_keeps_the_source_path_private",
+    "ipc_tests::forwards_status_returns_the_failed_rule_to_the_webview",
+    "ipc_tests::triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text",
+    "ipc_tests::transfer_recovery::offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes",
     "sftp_round_trip_reports_public_progress_across_reconnect",
     "ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc",
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
@@ -36,6 +43,16 @@ NATIVE = (
     "ipc_tests::saved_host_status::saved_host_views_hide_stale_paths_and_install_tokens",
     "ipc_tests::session_discovery::saved_session_rescan_and_attach_publish_only_public_session_state",
     "ipc_tests::workbench::workbench_restores_only_public_project_and_workspace_state",
+    "ipc_tests::git_ipc_round_trips_unborn_index_diffs_and_commit",
+    "ipc_tests::git_diff_notes_commands_save_format_and_remove_project_notes",
+    "ipc_tests::git_diff_notes_commands_consume_the_revisions_in_the_prepared_paste",
+    "ipc_tests::recent_projects_round_trip_through_state_db",
+    "ipc_tests::hosts_commands_run_against_the_managed_state",
+    "ipc_tests::the_open_tree_branches_load_back_from_state_db",
+    "ipc_tests::the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar",
+    "ipc_tests::settings_commands_run_against_the_managed_state",
+    "ipc_tests::settings_removes_only_a_registered_hook_through_the_actual_local_adapter",
+    "ipc_tests::pending_saved_host_commands_share_admission_and_settle_without_a_prompt",
     "git::tests::a_token_in_the_address_is_hidden_in_errors",
     "state::tests::plaintext_state_schema_has_only_reviewed_fields",
     "settings::tests::plaintext_settings_shape_has_only_reviewed_fields",
@@ -74,10 +91,12 @@ def missing_browser(browser, name=DIAGNOSTICS, filename=DIAGNOSTICS_FILE):
         case for case in browser.iter("testcase")
         if case.get("name") == name and case.get("classname") == filename
     ]
-    if len(cases) != 1 or any(
-        cases[0].find(status) is not None for status in ("failure", "error", "skipped")
-    ):
+    if len(cases) != 1:
         return [name]
+    # Playwright can report an expected failure with only a testcase annotation.
+    for marker in ("failure", "error", "skipped", "properties/property[@name='fail']"):
+        if cases[0].find(marker) is not None:
+            return [name]
     return []
 
 

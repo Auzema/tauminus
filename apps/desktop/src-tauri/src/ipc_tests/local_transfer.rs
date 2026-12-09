@@ -16,6 +16,10 @@ use tokio::sync::broadcast;
 use super::status_subscriptions::app_with_events;
 use super::{SecretFlowCanaries, call, project_with_remote, save_password_identity};
 
+#[cfg(target_os = "linux")]
+#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
+mod sshd;
+
 const MASTER: &str = "fixture-228-transfer-vault-master";
 const PASSWORD: &str = "fixture-228-transfer-identity-password";
 const TOKEN: &str = "fixture-228-transfer-git-token";
@@ -237,4 +241,80 @@ fn local_project_transfer_reports_progress_and_preserves_both_copies() {
         Err(broadcast::error::TryRecvError::Empty)
     ));
     assert_eq!(prompts.try_iter().count(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn transfer_upload_replies_exclude_vault_secrets() {
+    let Some(sshd) = sshd::sshd_binary() else {
+        return;
+    };
+    let Some((app, scratch)) = super::app_with_saved_credentials(
+        "files-pane-upload",
+        transfer_upload_replies_exclude_vault_secrets,
+    ) else {
+        return;
+    };
+    sshd::keygen(&scratch.0, &["-q", "-t", "ed25519", "-N", "", "-f", "id"]);
+    let server = sshd::Sshd::start(
+        &sshd,
+        &[&scratch.0.join("id.pub")],
+        None,
+        sshd::SshdOptions {
+            extra: vec!["Subsystem sftp internal-sftp".into()],
+            ..Default::default()
+        },
+    );
+    fs::write(
+        scratch.0.join("home/.ssh/known_hosts"),
+        format!("[127.0.0.1]:{} {}", server.port, server.host_public_key()),
+    )
+    .unwrap();
+    let hosts = call(
+        &app,
+        "host_save",
+        json!({"host": {"label": "Upload fixture", "address": "127.0.0.1", "settings": {
+            "user": sshd::current_user(), "port": server.port, "identityFiles": [scratch.0.join("id")],
+            "identitiesOnly": true
+        }}}),
+    )
+    .unwrap();
+    let host = hosts["hosts"][0]["id"].as_str().unwrap();
+    let opened = call(
+        &app,
+        "sftp_open",
+        json!({"host": host, "onPrompt": "__CHANNEL__:61", "onClosed": "__CHANNEL__:62"}),
+    )
+    .unwrap();
+    let session = opened["id"].as_u64().unwrap();
+    let source = scratch.0.join(NOTE);
+    let into = scratch.0.join("incoming");
+    let body = b"Release notes\n";
+    fs::write(&source, body).unwrap();
+    fs::create_dir(&into).unwrap();
+    let upload = || {
+        call(
+            &app,
+            "transfer_upload",
+            json!({"id": session, "local": source, "into": into, "overwrite": false}),
+        )
+    };
+    let mut notices = app.state::<Arc<Files>>().notice_events();
+    let id = tauri::async_runtime::block_on(async {
+        let id = upload().unwrap().as_u64().unwrap();
+        let (owner, status) = tokio::time::timeout(WAIT, notices.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.as_ref().map(HostId::as_str), Some(host));
+        assert_eq!(status, TransferStatus::Completed);
+        id
+    });
+    let row = transfer_row(&app, id);
+    assert_eq!(row["direction"], "upload");
+    assert_eq!(row["status"]["kind"], "completed");
+    assert_eq!(fs::read(into.join(NOTE)).unwrap(), body);
+
+    call(&app, "sftp_close", json!({"id": session})).unwrap();
+    assert_eq!(upload().unwrap_err()["code"], "not_found");
 }

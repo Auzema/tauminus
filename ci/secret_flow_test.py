@@ -44,6 +44,16 @@ class ReceiverResultsTest(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertEqual(missing_native(result + self.native[1:]), [NATIVE[0]])
 
+    def test_expected_failure_annotation_invalidates_only_the_annotated_browser_case(self):
+        case = ET.SubElement(self.suite, "testcase", name=EPIC, classname=EPIC_FILE)
+        properties = ET.SubElement(case, "properties")
+        ET.SubElement(properties, "property", name="tag", value="fail")
+        annotation = ET.SubElement(properties, "property", name="fail")
+        self.assertEqual(missing_browser(self.suite, EPIC, EPIC_FILE), [EPIC])
+        self.assertEqual(missing_browser(self.suite), [])
+        properties.remove(annotation)
+        self.assertEqual(missing_browser(self.suite, EPIC, EPIC_FILE), [])
+
     def test_missing_duplicate_failed_errored_or_skipped_browser_case(self):
         for child in ("failure", "error", "skipped"):
             with self.subTest(child=child):

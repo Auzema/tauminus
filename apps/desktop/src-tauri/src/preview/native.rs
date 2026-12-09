@@ -633,6 +633,22 @@ fn verify_private(dir: &Path) {
 /// keeps for the shipped identifier then lands in the directory and not
 /// in the developer's home (the check is in the module docs).
 fn on_private_display(test: &str, run: fn(&Path)) {
+    on_private_display_checked(test, run, |_| {});
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the libtest parent reads both child streams through process exit"
+)]
+#[expect(
+    clippy::print_stderr,
+    reason = "relay checked native harness diagnostics"
+)]
+pub(crate) fn on_private_display_checked(
+    test: &str,
+    run: fn(&Path),
+    check: impl FnOnce(&std::process::Output),
+) {
     const COMPLETED: &str = "child-completed";
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let dir = PathBuf::from(dir);
@@ -658,7 +674,7 @@ fn on_private_display(test: &str, run: fn(&Path)) {
         "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n",
     )
     .unwrap();
-    let status = Command::new("xvfb-run")
+    let output = Command::new("xvfb-run")
         .arg("-a")
         .arg(std::env::current_exe().unwrap())
         .args([
@@ -666,6 +682,7 @@ fn on_private_display(test: &str, run: fn(&Path)) {
             "--exact",
             "--ignored",
             "--test-threads=1",
+            "--format=terse", // Only the parent reports the named case to the CI receiver ledger.
             "--nocapture",
         ])
         .env(CHILD_DIR, &dir)
@@ -676,15 +693,20 @@ fn on_private_display(test: &str, run: fn(&Path)) {
         .env("XDG_CONFIG_HOME", xdg.join("config"))
         .env("XDG_DATA_HOME", xdg.join("data"))
         .env("XDG_CACHE_HOME", xdg.join("cache"))
-        .status()
+        .output()
         .expect("xvfb-run starts the child on a private display");
     // What the engine wrote stays inside the directory it was given.
-    println!("engine: profile files {:?}", profile_files(&dir));
+    let profiles = profile_files(&dir);
     let completed = std::fs::read_to_string(dir.join(COMPLETED)).ok();
     std::fs::remove_dir_all(&dir).unwrap();
+    check(&output);
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    println!("engine: profile files {profiles:?}");
     assert!(
-        status.success(),
-        "the native test failed in its child: {status}"
+        output.status.success(),
+        "the native test failed in its child: {}",
+        output.status
     );
     assert_eq!(
         completed.as_deref(),
