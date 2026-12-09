@@ -21,6 +21,7 @@ NATIVE = (
     "update::tests::signed::a_refused_bundle_connection_stays_offline_and_can_be_retried",
     "update::tests::signed::later_persists_staged_update_and_applies_on_offline_relaunch",
     "update::tests::signed::explicit_retry_disarms_postponed_flag_and_halts_if_disarm_fails",
+    "update::tests::signed::a_delayed_recovery_read_preserves_the_replacement_bundle",
     "ipc_tests::the_reply_check_detects_an_escaped_marker_in_a_returned_host_label",
     "ipc_tests::identity_delete::identity_delete_checks_effective_assignments_and_requires_the_current_labels",
     "the_helper_never_writes_the_command_outside_the_desktop_link",

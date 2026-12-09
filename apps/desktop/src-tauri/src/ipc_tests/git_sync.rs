@@ -15,7 +15,7 @@ use tauminus_sync::{
 };
 use tauri::Manager as _;
 
-use super::status_subscriptions::{app_with_events, expect_delivery};
+use super::status_subscriptions::{app_with_events, expect_delivery, finish_status};
 use super::{Scratch, SecretFlowCanaries, call, run_test_git, save_password_identity, sync_now};
 
 const REMOTE: &str = "sync.invalid:release.git";
@@ -155,5 +155,6 @@ fn saved_git_sync_delivers_success_and_publishes_the_encrypted_snippet() {
         event["preferences"]["automatic"] == true && complete(event)
     });
     assert!(complete(&call(&app, "sync_status", json!({})).unwrap()));
+    finish_status(&app, &events, &canaries, vec![]);
     check_published(&bare, id, &canaries);
 }

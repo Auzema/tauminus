@@ -1052,6 +1052,9 @@ fn chosen_ssh_alias_reaches_the_saved_book_without_the_vault_credentials() {
     let (book, _) = tauri::async_runtime::block_on(store.load()).unwrap();
     let labels: Vec<_> = book.hosts().map(|host| host.label.as_str()).collect();
     assert_eq!(labels, ["reports"]);
+    for (_, event) in events.try_iter() {
+        canaries.check_json("trailing SSH import callback", &event);
+    }
 }
 
 #[cfg(unix)]
