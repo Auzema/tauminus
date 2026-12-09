@@ -14,9 +14,18 @@ use crate::settings::SettingsBook;
 pub trait LinkSettingsSource: Send + Sync + 'static {
     /// An unsaved host uses the app settings without a host-specific override.
     fn link_settings(&self, host: Option<&HostId>) -> LinkSettings;
+
+    /// A mutable Connections default exposes the revision that orders its publication.
+    fn default_identity_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
 }
 
 impl LinkSettingsSource for SettingsBook {
+    fn default_identity_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.identity_changes())
+    }
+
     /// The values for `host`: its override, else the App value, else the
     /// default. O(1) per setting.
     fn link_settings(&self, host: Option<&HostId>) -> LinkSettings {

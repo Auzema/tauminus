@@ -668,7 +668,7 @@ export function HostsPanel({
     });
   const notice = state.notice && (
     <output className="mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs">
-      <span className="flex-1 pt-0.5">{state.notice}</span>
+      <span className="flex-1 pt-0.5 wrap-anywhere">{state.notice}</span>
       <IconButton
         size="sm"
         label="Dismiss"

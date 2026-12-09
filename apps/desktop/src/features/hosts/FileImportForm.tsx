@@ -4,7 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/design/Button.tsx";
-import type { CsvField, CsvPreview } from "@/ipc/index.ts";
+import type { VaultStore } from "@/features/vault/vault-store.ts";
+import type { CsvField, CsvPreview, IdentityView } from "@/ipc/index.ts";
 
 import { type HostsStore, messageOf } from "./hosts-store.ts";
 
@@ -25,8 +26,19 @@ function isField(value: string): value is CsvField {
 
 const PAGE = 50;
 
-export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolean }) {
-  const [preview, setPreview] = useState<CsvPreview>();
+type ReviewedPreview = CsvPreview & { identities: Map<string, IdentityView> };
+
+export function FileImportForm({
+  store,
+  busy,
+  vault,
+}: {
+  store: HostsStore;
+  busy: boolean;
+  vault: VaultStore;
+}) {
+  const [kind, setKind] = useState<"csv" | "mobaXterm">("csv");
+  const [preview, setPreview] = useState<ReviewedPreview>();
   const [chosen, setChosen] = useState(new Map<string, number>());
   const [page, setPage] = useState(0);
   const [working, setWorking] = useState(false);
@@ -42,13 +54,20 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
     };
   }, [store]);
 
-  const receive = (next: CsvPreview, previous?: CsvPreview) => {
+  const receive = async (next: CsvPreview, previous?: ReviewedPreview) => {
     if (!owner.current.alive) {
-      void store.csvDiscard(next.token).catch(() => {});
+      void store.csvDiscard(next.previewId).catch(() => {});
       return;
     }
-    owner.current.token = next.token;
-    setPreview(next);
+    owner.current.token = next.previewId;
+    setPreview(undefined);
+    const listed = next.rows.some((row) => row.identity !== null)
+      ? await vault.fileImportIdentities(next.previewId)
+      : [];
+    const identities = new Map(listed.map((item) => [item.id, item]));
+    if (!owner.current.alive || owner.current.token !== next.previewId) return;
+    setPreview({ ...next, identities });
+    const changed = new Set(next.changedIdentities);
     const selectedItems =
       previous && selectionStarted.current
         ? new Map(
@@ -67,8 +86,11 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
           old.name !== row.name ||
           old.address !== row.address ||
           old.user !== row.user ||
+          old.port !== row.port ||
           old.identity !== row.identity ||
-          old.port !== row.port
+          (row.identity !== null &&
+            (changed.has(row.identity) ||
+              previous?.identities.get(row.identity)?.user !== identities.get(row.identity)?.user))
         )
           return;
       }
@@ -91,78 +113,93 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
       if (owner.current.alive) setWorking(false);
     }
   };
-  const choose = async () => {
-    if (preview) await store.csvDiscard(preview.token);
+  const discard = async () => {
+    if (owner.current.token !== undefined) await store.csvDiscard(owner.current.token);
     delete owner.current.token;
     selectionStarted.current = false;
-    setPreview(undefined);
-    const next = await store.csvPreview();
-    if (next) receive(next);
+    if (owner.current.alive) setPreview(undefined);
+  };
+  const choose = async (source: "csv" | "mobaXterm") => {
+    await discard();
+    if (!owner.current.alive) return;
+    setKind(source);
+    const next = await store.filePreview(source);
+    if (next) await receive(next);
   };
   const remap = async (at: number, field: CsvField | null) => {
     if (!preview) return;
     const fields = preview.columns.map((col, i) =>
       i === at ? field : col.field === field ? null : col.field,
     );
-    receive(await store.csvRemap(preview.token, fields), preview);
+    await receive(await store.csvRemap(preview.previewId, fields), preview);
   };
   const apply = async () => {
     if (!preview) return;
-    await store.csvImport(preview.token, [...chosen.values()]);
+    await store.importSelectedFile(kind, preview.previewId, [...chosen.values()]);
     delete owner.current.token;
     if (owner.current.alive) setPreview(undefined);
   };
   const disabled = working || busy;
   return (
     <div className="mt-2 space-y-2">
-      <Button size="sm" disabled={disabled} onClick={() => void run(choose)}>
-        A CSV file…
-      </Button>
+      <div className="flex flex-wrap gap-1">
+        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("mobaXterm"))}>
+          MobaXterm (.ini, .mxtsessions)…
+        </Button>
+        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("csv"))}>
+          A CSV file…
+        </Button>
+      </div>
       {error && <p role="alert">{error}</p>}
       {preview && (
-        <section aria-label="CSV import preview" className="space-y-2 text-sm">
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={() =>
-              void run(async () => {
-                receive(
-                  await store.csvRemap(
-                    preview.token,
-                    preview.columns.map((col) => col.field),
-                  ),
-                  preview,
-                );
-              })
-            }
-          >
-            Refresh preview
-          </Button>
-          <fieldset className="grid gap-1">
-            <legend>Map CSV columns</legend>
-            {preview.columns.map((column, i) => (
-              // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
-              <label key={i} className="flex flex-wrap items-center gap-2">
-                <span>{column.name}</span>
-                <select
-                  aria-label={`Column ${i + 1}: ${column.name}`}
-                  disabled={disabled || column.locked}
-                  value={column.field ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    void run(() => remap(i, isField(value) ? value : null));
-                  }}
-                >
-                  <option value="">{column.locked ? "Ignore credential" : "Ignore"}</option>
-                  {Object.entries(DESTINATIONS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          </fieldset>
+        <section
+          aria-label={kind === "csv" ? "CSV import preview" : "MobaXterm import preview"}
+          className="space-y-2 text-sm"
+        >
+          {kind === "csv" && (
+            <fieldset className="grid gap-1">
+              <legend>Map CSV columns</legend>
+              <Button
+                size="sm"
+                disabled={disabled}
+                onClick={() =>
+                  void run(async () => {
+                    await receive(
+                      await store.csvRemap(
+                        preview.previewId,
+                        preview.columns.map((column) => column.field),
+                      ),
+                      preview,
+                    );
+                  })
+                }
+              >
+                Refresh preview
+              </Button>
+              {preview.columns.map((column, i) => (
+                // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
+                <label key={i} className="flex flex-wrap items-center gap-2">
+                  <span>{column.name}</span>
+                  <select
+                    aria-label={`Column ${i + 1}: ${column.name}`}
+                    disabled={disabled || column.locked}
+                    value={column.field ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      void run(() => remap(i, isField(value) ? value : null));
+                    }}
+                  >
+                    <option value="">{column.locked ? "Ignore credential" : "Ignore"}</option>
+                    {Object.entries(DESTINATIONS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+          )}
           {preview.omittedColumns > 0 && (
             <p>{preview.omittedColumns} additional columns omitted.</p>
           )}
@@ -173,6 +210,9 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
             {preview.rows.slice(page * PAGE, (page + 1) * PAGE).map((row, offset) => {
               const i = page * PAGE + offset;
               const selected = chosen.get(row.name);
+              const identity =
+                row.identity === null ? undefined : preview.identities.get(row.identity);
+              const user = identity?.user ?? (row.identity && !identity ? null : row.user);
               return (
                 <label key={row.sourceItem} className="flex items-start gap-2 break-words">
                   <input
@@ -187,13 +227,21 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
                     }}
                   />
                   <span>
-                    Item {row.sourceItem}: {row.name},{" "}
-                    {row.identity === null && row.user && `${row.user}@`}
-                    {row.address}:{row.port}
-                    {row.identity !== null &&
-                      `, SSH user from vault identity ${row.identity} when set${row.user ? ` (fallback ${row.user})` : ""}`}
+                    Item {row.sourceItem}: {row.name}
+                    {row.address && `, ${user ? `${user}@` : ""}${row.address}:${row.port}`}
+                    {identity && ` (vault identity ${identity.name}, ${identity.id})`}
+                    {identity?.user && " (sign-in user from identity)"}
+                    {identity?.user &&
+                      row.user &&
+                      row.user !== identity.user &&
+                      ` (configured user ${row.user})`}
+                    {identity && !user && " (local account)"}
+                    {row.identity &&
+                      !identity &&
+                      ` (uses the account from vault identity ${row.identity} when set${row.user ? `, fallback ${row.user}` : ""})`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
+                    {row.keyOmitted && " (private key omitted: unsupported format)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
                     {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&
@@ -225,6 +273,9 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
             onClick={() => void run(apply)}
           >
             Import selected hosts
+          </Button>
+          <Button size="sm" disabled={disabled} onClick={() => void run(discard)}>
+            Cancel preview
           </Button>
         </section>
       )}

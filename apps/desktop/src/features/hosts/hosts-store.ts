@@ -437,7 +437,7 @@ export class HostsStore {
    * keep the dialog open, and the backend ends the import by its deadline.
    */
   async importFrom(
-    kind: Exclude<ImportKind, "csv">,
+    kind: Exclude<ImportKind, "csv" | "mobaXterm">,
     detached = false,
   ): Promise<ImportResult | null> {
     const from = IMPORT_SOURCES[kind] ?? kind;
@@ -451,12 +451,12 @@ export class HostsStore {
     );
   }
 
-  async csvPreview(): Promise<CsvPreview | null> {
+  async filePreview(kind: "csv" | "mobaXterm"): Promise<CsvPreview | null> {
     let preview: CsvPreview | null = null;
     await this.#importOther(
-      IMPORT_SOURCES.csv,
+      IMPORT_SOURCES[kind],
       async () => {
-        preview = await this.#client.csvPreview();
+        preview = await (kind === "csv" ? this.#client.csvPreview() : this.#client.mobaPreview());
         return null;
       },
       true,
@@ -472,13 +472,17 @@ export class HostsStore {
     return this.#client.csvDiscard(token);
   }
 
-  async csvImport(token: number, chosen: number[]): Promise<void> {
+  async importSelectedFile(
+    kind: "csv" | "mobaXterm",
+    token: number,
+    chosen: number[],
+  ): Promise<void> {
     await this.#importOther(
-      IMPORT_SOURCES.csv,
+      IMPORT_SOURCES[kind],
       async () => {
         const done = await this.#client.csvImport(token, chosen);
         const details = [
-          importNotice(done.result, IMPORT_SOURCES.csv),
+          importNotice(done.result, IMPORT_SOURCES[kind]),
           ...(done.ignoredFields.length
             ? [`Ignored fields: ${done.ignoredFields.join(", ")}`]
             : []),
@@ -495,6 +499,7 @@ export class HostsStore {
           result: done.result,
           notice: details.join(". "),
           partial:
+            done.result.durabilityWarning !== null ||
             done.folderChangeCount > 0 ||
             done.ignoredFields.length > 0 ||
             done.omittedColumns > 0 ||

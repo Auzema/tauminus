@@ -1537,6 +1537,15 @@ impl ImportPublicationUncertain {
 pub struct ImportDeadline {
     pub at: tokio::time::Instant,
     pub finalizing: Arc<tokio::sync::Notify>,
+    pub(crate) identities: Arc<[crate::connections::SignInSource]>,
+}
+
+impl ImportDeadline {
+    /// Hold the reviewed vault revisions only while publishing the staged inventory.
+    /// Acquire these after the writer lock and release them before the durability flush.
+    pub fn identity_guards(&self) -> std::io::Result<Vec<watch::Ref<'_, u64>>> {
+        crate::connections::sign_in_guards(&self.identities).map_err(std::io::Error::other)
+    }
 }
 
 impl From<tokio::time::Instant> for ImportDeadline {
@@ -1544,6 +1553,7 @@ impl From<tokio::time::Instant> for ImportDeadline {
         Self {
             at,
             finalizing: Arc::default(),
+            identities: Arc::default(),
         }
     }
 }
@@ -1573,7 +1583,8 @@ pub trait HostStore: Send + Sync + 'static {
         read: StoreVersion,
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>>;
     /// A timed save may expire only before publication. Stores whose writes
-    /// outlive the future must fence their commit and await any admitted rename.
+    /// outlive the future must hold the deadline's identity guards at commit and await
+    /// any admitted rename. The default guards each poll of a cancellation-safe save.
     fn save_by<'a>(
         &'a self,
         inventory: &'a tauminus_domain::Inventory,
@@ -1581,7 +1592,12 @@ pub trait HostStore: Send + Sync + 'static {
         deadline: ImportDeadline,
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         Box::pin(async move {
-            tokio::time::timeout_at(deadline.at, self.save(inventory, read))
+            let mut save = std::pin::pin!(async { self.save(inventory, read).await });
+            let guarded = std::future::poll_fn(|cx| {
+                let _reviewed = deadline.identity_guards()?;
+                save.as_mut().poll(cx)
+            });
+            tokio::time::timeout_at(deadline.at, guarded)
                 .await
                 .map_err(|_| ImportExpired::error())?
         })
@@ -1953,6 +1969,8 @@ pub struct ConfigHost {
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub identity_files: Vec<std::path::PathBuf>,
+    /// A file import discarded an unsupported private key format.
+    pub key_omitted: bool,
     pub identities_only: bool,
     /// `ForwardAgent`; a socket path counts as yes.
     pub forward_agent: Option<bool>,
@@ -1968,6 +1986,8 @@ pub struct ConfigHost {
     /// The folder the other client kept it in, outermost first: it becomes
     /// groups inside the import's group.
     pub folder: Vec<String>,
+    /// A file importer kept only part of the source folder.
+    pub folder_truncated: bool,
     /// What the config resolved, for showing. [`Self::user`] and
     /// [`Self::identity_files`] leave out what equals a default, so the
     /// saved host inherits it; this keeps it.

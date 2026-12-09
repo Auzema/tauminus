@@ -104,6 +104,8 @@ pub fn sensitive(header: &str) -> bool {
         "passphrase",
         "passcode",
         "onetimecode",
+        "pincode",
+        "otpcode",
         "2facode",
         "mfacode",
         "secret",
@@ -122,6 +124,8 @@ pub fn sensitive(header: &str) -> bool {
         || key.starts_with("otp")
         || key.starts_with("totp")
         || key.starts_with("hotp")
+        || key.ends_with("pin")
+        || key.ends_with("otp")
 }
 
 fn short_credential(word: &str) -> bool {
@@ -133,19 +137,27 @@ fn short_credential(word: &str) -> bool {
 /// ASCII words may be joined in camel case, including an acronym before a title-case word.
 fn has_credential_word(part: &str) -> bool {
     let bytes = part.as_bytes();
+    let pwd = |alias: &[u8]| alias.eq_ignore_ascii_case(b"pwd");
+    let credential = |start: usize, end: usize| {
+        let word = &part[start..end];
+        // A mixed-case PWD alias can contain a case boundary of its own.
+        bytes[start..].get(..3).is_some_and(pwd)
+            || word.as_bytes().windows(3).any(pwd)
+            || short_credential(word)
+    };
     let mut start = 0;
     for at in 1..bytes.len() {
         if bytes[at].is_ascii_uppercase()
             && (bytes[at - 1].is_ascii_lowercase()
                 || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
         {
-            if short_credential(&part[start..at]) {
+            if credential(start, at) {
                 return true;
             }
             start = at;
         }
     }
-    short_credential(&part[start..])
+    credential(start, bytes.len())
 }
 
 /// The first source column matching each conventional name.
@@ -164,8 +176,6 @@ pub struct Mapped {
     pub hosts: Vec<ConfigHost>,
     /// One-based source record after the header for each host, including blank and container records in the numbering.
     pub source_items: Vec<usize>,
-    /// True when the source folder could only be partly represented.
-    pub shortened_folders: Vec<bool>,
     pub omitted_rows: usize,
     /// Columns beyond the declared or supported header width.
     pub omitted_columns: usize,
@@ -241,24 +251,22 @@ pub fn mapped(text: &str, fields: &[Option<CsvField>]) -> Result<Mapped, &'stati
         sessions.push((session, group, parent));
         source_items.push(at + 1);
     }
-    let mut shortened_folders = Vec::with_capacity(sessions.len());
     let hosts = sessions
         .into_iter()
-        .map(|(session, group, parent)| {
+        .map(|(mut session, group, parent)| {
             let (requested, shortened) = match parent {
                 Some(parent) => folder_of(&containers, &parent, group.as_deref()),
                 None => (explicit_folder(group.as_deref().unwrap_or_default()), false),
             };
+            session.folder = requested;
             let mut host = session.into_config();
-            host.folder = crate::folder(requested.iter().cloned());
-            shortened_folders.push(shortened || host.folder != requested);
+            host.folder_truncated |= shortened;
             host
         })
         .collect();
     Ok(Mapped {
         hosts,
         source_items,
-        shortened_folders,
         omitted_rows: rows.count(),
         omitted_columns,
     })

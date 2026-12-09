@@ -44,7 +44,7 @@ export interface VaultClient {
   setPresence(on: boolean): Promise<void>;
   knownHosts(): Promise<KnownHostView[]>;
   removeKnownHost(line: number, token: string): Promise<void>;
-  identities(): Promise<IdentityView[]>;
+  identities(previewToken?: number): Promise<IdentityView[]>;
   saveIdentity(identity: IdentityEdit): Promise<string>;
   deleteIdentity(id: string, expectedHosts: [string, string][]): Promise<void>;
   /** Adds an identity's public key to `authorized_keys` on a saved host,
@@ -80,15 +80,16 @@ export const tauriVault: VaultClient = {
   setPresence: (on) => done(commands.vaultSetPresence(on)),
   knownHosts: () => unwrap(commands.knownHostsList()),
   removeKnownHost: (line, token) => done(commands.knownHostRemove(line, token)),
-  identities: async () =>
-    (await unwrap(commands.identitiesList())).map(({ references, ...identity }) =>
-      Object.assign(identity, {
-        references: {
-          password: references.passwordRef,
-          privateKey: references.privateKeyRef,
-          passphrase: references.passphraseRef,
-        },
-      }),
+  identities: async (previewToken) =>
+    (await unwrap(commands.identitiesList(previewToken ?? null))).map(
+      ({ references, ...identity }) =>
+        Object.assign(identity, {
+          references: {
+            password: references.passwordRef,
+            privateKey: references.privateKeyRef,
+            passphrase: references.passphraseRef,
+          },
+        }),
     ),
   saveIdentity: (identity) => unwrap(commands.identitySave(identity)),
   deleteIdentity: (id, expectedHosts) => done(commands.identityDelete(id, expectedHosts)),

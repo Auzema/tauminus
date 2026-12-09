@@ -44,7 +44,6 @@ import { type PromptHandler, SessionCommandError, promptChannel } from "./sessio
 export type {
   CsvField,
   CsvPreview,
-  CsvImported,
   CloudAsk,
   CloudPreview,
   EncodingSpec,
@@ -130,10 +129,11 @@ export interface HostsClient {
    * picked.
    */
   csvPreview(): Promise<CsvPreview | null>;
+  mobaPreview(): Promise<CsvPreview | null>;
   csvRemap(token: number, fields: (CsvField | null)[]): Promise<CsvPreview>;
   csvDiscard(token: number): Promise<void>;
   csvImport(token: number, chosen: number[]): Promise<CsvImported>;
-  importFrom(kind: Exclude<ImportKind, "csv">): Promise<ImportResult | null>;
+  importFrom(kind: Exclude<ImportKind, "csv" | "mobaXterm">): Promise<ImportResult | null>;
   /**
    * Lists a cloud account through its provider's CLI and shows what an
    * import would do; nothing is saved.
@@ -196,6 +196,7 @@ export const tauriHosts: HostsClient = {
   },
   importFrom: (kind) => unwrap(commands.hostsImportFrom(kind)),
   csvPreview: () => unwrap(commands.csvPreview()),
+  mobaPreview: () => unwrap(commands.mobaPreview()),
   csvRemap: (token, fields) => unwrap(commands.csvRemap(token, fields)),
   csvDiscard: async (token) => {
     await unwrap(commands.csvDiscard(token));

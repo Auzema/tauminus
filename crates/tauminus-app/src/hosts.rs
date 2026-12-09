@@ -310,26 +310,46 @@ pub struct FileImportRow {
     pub port: u16,
     pub identity: Option<IdentityId>,
     pub folder_available: bool,
+    identity_sources: Option<[crate::connections::SignInSource; 2]>,
 }
 
 impl FileImportRow {
+    /// Keep the reviewed vault identity revision without reading its credentials.
+    pub fn watch_identity(&mut self, vault: &crate::vault::Vault) {
+        self.identity_sources = self.identity.as_ref().map(|id| {
+            vault
+                .identity_changes(id)
+                .map(crate::connections::SignInSource::approval)
+        });
+    }
+
+    #[must_use]
+    pub fn identity_changed(&self) -> bool {
+        self.identity_sources
+            .as_ref()
+            .is_some_and(|sources| crate::connections::sign_in_guards(sources).is_err())
+    }
+
+    /// Checks the reviewed login and reports whether it depends on the Connections default.
     fn check_login(
         &self,
         inventory: &Inventory,
         host: &Host,
         fallback: Option<&IdentityId>,
-    ) -> Result<(), HostsError> {
+    ) -> Result<bool, HostsError> {
         let (user, port) = inventory.login_for(host);
+        let configured = inventory.effective_identity_for(host, None);
         if self.user != user
             || self.port != port
-            || self.identity != inventory.effective_identity_for(host, fallback)
+            || self.identity.as_ref() != configured.as_ref().or(fallback)
+            || self.identity_changed()
         {
             return Err(HostsError::Target(format!(
                 "the SSH login for {} changed; refresh the preview and select the host again",
                 host.label.as_str()
             )));
         }
-        Ok(())
+        Ok(configured.is_none())
     }
 }
 
@@ -971,7 +991,7 @@ impl HostBook {
         let mut current = self.inventory.lock().await;
         let existed = current.host(id).is_some();
         let result = self
-            .edit_locked(&mut current, None, false, |inventory| {
+            .edit_locked(&mut current, None, false, |inventory, _| {
                 inventory.remove_host(id).map(|_| true)
             })
             .await
@@ -1053,8 +1073,10 @@ impl HostBook {
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut current = self.lock_by(at).await?;
-        self.edit_locked(&mut current, deadline, verify_unchanged, change)
-            .await
+        self.edit_locked(&mut current, deadline, verify_unchanged, |inventory, _| {
+            change(inventory)
+        })
+        .await
     }
 
     async fn edit_locked(
@@ -1062,11 +1084,15 @@ impl HostBook {
         current: &mut Inventory,
         deadline: Option<ImportDeadline>,
         verify_unchanged: bool,
-        change: impl FnOnce(&mut Inventory) -> Result<bool, HostsError>,
+        change: impl FnOnce(
+            &mut Inventory,
+            &mut Vec<crate::connections::SignInSource>,
+        ) -> Result<bool, HostsError>,
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut next = current.clone();
-        if !change(&mut next)? {
+        let mut identities = Vec::new();
+        if !change(&mut next, &mut identities)? {
             if verify_unchanged {
                 // Duplicate and capacity decisions come from the cached inventory.
                 // A read witnesses a no-op import without publishing a new file.
@@ -1098,7 +1124,14 @@ impl HostBook {
             return Err(HostBookError::TimedOut);
         }
         let save = match &deadline {
-            Some(until) => self.store.save_by(&next, self.version(), until.clone()),
+            Some(until) => self.store.save_by(
+                &next,
+                self.version(),
+                ImportDeadline {
+                    identities: identities.into(),
+                    ..until.clone()
+                },
+            ),
             None => self.store.save(&next, self.version()),
         };
         let version = match save.await {
@@ -1110,6 +1143,17 @@ impl HostBook {
             }
             Err(StoreError::Io(error)) if ImportExpired::matches(&error) => {
                 return Err(HostBookError::TimedOut);
+            }
+            Err(StoreError::Io(error))
+                if matches!(
+                    error.get_ref().and_then(|cause| cause.downcast_ref()),
+                    Some(crate::ports::ConnectError::LoginChanged)
+                ) =>
+            {
+                return Err(HostsError::Target(
+                    "the SSH login changed; refresh the preview and select the hosts again".into(),
+                )
+                .into());
             }
             Err(StoreError::Io(error))
                 if at.is_some() && ImportPublicationUncertain::matches(&error) =>
@@ -1414,7 +1458,7 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, None, None)
+        self.add_entries(source.group(), entries, Repeats::Name, None, None, None)
             .await
     }
 
@@ -1434,8 +1478,15 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline), None)
-            .await
+        self.add_entries(
+            source.group(),
+            entries,
+            Repeats::Name,
+            Some(deadline),
+            None,
+            None,
+        )
+        .await
     }
 
     /// What importing each of `entries` would do, in their order (spec
@@ -1459,10 +1510,19 @@ impl HostBook {
         root: &str,
         entries: &[ConfigHost],
     ) -> Result<Vec<FileImportRow>, HostBookError> {
-        let inventory = self.saved_now().await?;
+        Ok(self.versioned_file_import_rows(root, entries).await?.0)
+    }
+
+    /// Pairs file-import decisions with the exact stored inventory that produced them.
+    pub async fn versioned_file_import_rows<'a>(
+        &self,
+        root: &str,
+        entries: impl IntoIterator<Item = &'a ConfigHost>,
+    ) -> Result<(Vec<FileImportRow>, StoreVersion), HostBookError> {
+        let (inventory, version) = self.saved_with_version().await?;
+        // Saving takes the first matching group in inventory order, even when names repeat.
         let mut groups = HashMap::new();
         for group in inventory.groups() {
-            // The writer uses the first sibling in inventory order.
             groups
                 .entry((group.parent.as_ref(), group.name.as_str()))
                 .or_insert(group);
@@ -1475,8 +1535,8 @@ impl HostBook {
             .get()
             .and_then(|source| source.link_settings(None).identity);
         let root = groups.get(&(None, root)).copied();
-        Ok(entries
-            .iter()
+        let rows = entries
+            .into_iter()
             .map(|entry| {
                 let mut group = root;
                 let mut missing = usize::from(root.is_none());
@@ -1520,6 +1580,7 @@ impl HostBook {
                             identity: inventory
                                 .effective_identity_for(&host, default_identity.as_ref()),
                             folder_available: fits && missing <= free,
+                            identity_sources: None,
                         }
                     }
                     Err(reason) => FileImportRow {
@@ -1527,11 +1588,13 @@ impl HostBook {
                         user: None,
                         port: entry.port.unwrap_or(22),
                         identity: None,
+                        identity_sources: None,
                         folder_available: fits && missing <= free,
                     },
                 }
             })
-            .collect())
+            .collect();
+        Ok((rows, version))
     }
 
     /// The list as the store holds it now, for a preview: the file is
@@ -1545,6 +1608,10 @@ impl HostBook {
     /// # Errors
     /// The store cannot be read; the book is left as it was.
     pub async fn saved_now(&self) -> Result<Inventory, HostBookError> {
+        Ok(self.saved_with_version().await?.0)
+    }
+
+    async fn saved_with_version(&self) -> Result<(Inventory, StoreVersion), HostBookError> {
         let mut current = self.inventory.lock().await;
         let (loaded, version) = self.store.load().await?;
         if version != self.version() {
@@ -1556,7 +1623,7 @@ impl HostBook {
                 self.hold(&mut current, adopted, version);
             }
         }
-        Ok(loaded)
+        Ok((loaded, version))
     }
 
     /// Adds `entries`, aliases of `~/.ssh/config`, to the group named
@@ -1570,7 +1637,7 @@ impl HostBook {
         group: &str,
         entries: Vec<ConfigHost>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
-        self.add_entries(group, entries, Repeats::NameOrAddress, None, None)
+        self.add_entries(group, entries, Repeats::NameOrAddress, None, None, None)
             .await
     }
 
@@ -1590,16 +1657,18 @@ impl HostBook {
             Repeats::NameOrAddress,
             Some(deadline.into()),
             None,
+            None,
         )
         .await
     }
 
     /// Saves selected file records only if their effective login still matches the preview.
-    /// A changed login aborts the entire inventory edit before it is persisted.
+    /// A changed login aborts the edit. A supplied version also guards a preceding row-by-row check.
     pub async fn import_file_rows_by(
         &self,
         group: &str,
         rows: Vec<(ConfigHost, FileImportRow)>,
+        checked_version: Option<StoreVersion>,
         deadline: impl Into<ImportDeadline>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
         let (entries, expected): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
@@ -1609,6 +1678,7 @@ impl HostBook {
             Repeats::Name,
             Some(deadline.into()),
             Some(&expected),
+            checked_version,
         )
         .await
     }
@@ -1620,6 +1690,7 @@ impl HostBook {
         repeats: Repeats,
         deadline: Option<ImportDeadline>,
         expected: Option<&[FileImportRow]>,
+        checked_version: Option<StoreVersion>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
         let mut ids = Vec::with_capacity(entries.len() + 1);
         for _ in 0..=entries.len() {
@@ -1644,8 +1715,20 @@ impl HostBook {
         }
         let name = group.to_owned();
         let mut report = ImportReport::default();
+        let mut current = self.lock_by(deadline.as_ref().map(|d| d.at)).await?;
+        if checked_version.is_some_and(|version| version != self.version()) {
+            // A preview can read a file whose policy revisions still require reconciliation.
+            self.reload_by(&mut current, deadline.as_ref()).await?;
+            return Err(StoreError::Conflict.into());
+        }
         let edit = self
-            .edit_when_by(deadline, true, |inventory| {
+            .edit_locked(&mut current, deadline, true, |inventory, identities| {
+                let mut reviewed = std::collections::HashSet::new();
+                // Subscribe before reading any default that the selected rows resolve through.
+                let mut default_identity = expected
+                    .and(self.link_settings.get())
+                    .and_then(|source| source.default_identity_changes())
+                    .map(crate::connections::SignInSource::approval);
                 let mut fresh = group_ids.into_iter();
                 let name = Label::parse(&name)?;
                 // The import's own group is a top-level one: a folder of the
@@ -1708,11 +1791,28 @@ impl HostBook {
                     )?);
                     if let Some(rows) = expected {
                         let fallback = self.link_settings(&host.id).identity;
-                        rows[at].check_login(inventory, &host, fallback.as_ref())?;
+                        if rows[at].check_login(inventory, &host, fallback.as_ref())?
+                            && let Some(source) = default_identity.take()
+                        {
+                            identities.push(source);
+                        }
                     }
                     let id = host.id.clone();
                     match inventory.put_host(host) {
-                        Ok(()) => report.added.push(id),
+                        Ok(()) => {
+                            report.added.push(id);
+                            if let Some(row) = expected.map(|rows| &rows[at])
+                                && let (Some(identity), Some([availability, revision])) =
+                                    (&row.identity, &row.identity_sources)
+                                && reviewed.insert(identity)
+                            {
+                                // Every selected identity shares this vault's availability watch.
+                                if reviewed.len() == 1 {
+                                    identities.push(availability.clone());
+                                }
+                                identities.push(revision.clone());
+                            }
+                        }
                         // A full list keeps what fit and reports the rest.
                         Err(HostsError::TooMany) => {
                             report.skipped.push((alias, "the host list is full".into()));

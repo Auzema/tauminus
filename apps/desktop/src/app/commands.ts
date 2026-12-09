@@ -94,7 +94,6 @@ export function runCommand(command: Command, beforeRun?: () => void): CommandRes
 const IMPORTS = {
   "hosts.importPutty": "putty",
   "hosts.importPuttyExport": "puttyExport",
-  "hosts.importMobaXterm": "mobaXterm",
   "hosts.importSecureCrt": "secureCrt",
 } as const satisfies Record<string, ImportKind>;
 
@@ -505,10 +504,19 @@ export function registerCommands(shell: Workbench): void {
       shell.hostActions.addHost("fileOrCloud");
     },
   );
+  add(
+    "hosts.importMobaXterm",
+    "Import hosts from MobaXterm",
+    "Host tools",
+    ["import", "migrate"],
+    () => {
+      shell.windowLayout.showTree();
+      shell.hostActions.addHost("fileOrCloud");
+    },
+  );
   for (const [id, label] of [
     ["hosts.importPutty", "Import hosts from PuTTY on this computer"],
     ["hosts.importPuttyExport", "Import hosts from a PuTTY .reg export"],
-    ["hosts.importMobaXterm", "Import hosts from MobaXterm"],
     ["hosts.importSecureCrt", "Import hosts from SecureCRT"],
   ] as const) {
     add(id, label, "Host tools", ["import", "migrate"], () => {

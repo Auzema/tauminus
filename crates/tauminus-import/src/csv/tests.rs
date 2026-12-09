@@ -174,6 +174,32 @@ fn maps_repeated_header_names_by_position_and_refuses_sensitive_columns() {
 }
 
 #[test]
+fn compound_code_columns_are_locked_without_matching_ordinary_words() {
+    for blocked in [
+        "Gateway PIN",
+        "PIN Code",
+        "pincode",
+        "securitypin",
+        "Recovery OTP",
+        "backup_otp_value",
+        "accountTOTPSeed",
+        "devicePinValue",
+        "accountOTP2",
+        "VPN-HOTP-Value",
+    ] {
+        assert!(sensitive(blocked), "{blocked}");
+    }
+    for allowed in [
+        "Grouping",
+        "Shipping address",
+        "Spindle",
+        "CredentialUsername",
+    ] {
+        assert!(!sensitive(allowed), "{allowed}");
+    }
+}
+
+#[test]
 fn reports_fields_and_records_beyond_the_reader_limits() {
     let text = format!(
         "host{}\n{}",
@@ -208,6 +234,15 @@ fn short_credential_words_respect_case_boundaries() {
         "LabHOTPValue",
         "OTP",
         "backup-PIN",
+        "Gateway PWD",
+        "gateway_pwd_hint",
+        "backupPwdValue",
+        "DeskPWDValue",
+        "proxypwd",
+        "gatewaypwdhint",
+        "DeskPwDHint",
+        "ssh_pWd",
+        "P.W.D.",
     ] {
         assert!(super::sensitive(header), "{header}");
     }
@@ -216,6 +251,8 @@ fn short_credential_words_respect_case_boundaries() {
         "ShippingLabel",
         "DesktopProfile",
         "PingTime",
+        "App WDir",
+        "BackupWDir",
         "CredentialUsername",
     ] {
         assert!(!super::sensitive(header), "{header}");
@@ -237,5 +274,12 @@ fn missing_parent_keeps_the_explicit_folder() {
     assert_eq!(parsed.hosts[0].folder, ["Lab", "West"]);
     assert_eq!(parsed.hosts[1].folder, ["Lab", "West"]);
     assert_eq!(parsed.hosts[2].folder, ["Detached"]);
-    assert_eq!(parsed.shortened_folders, [false, false, true]);
+    assert_eq!(
+        parsed
+            .hosts
+            .iter()
+            .map(|h| h.folder_truncated)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
 }

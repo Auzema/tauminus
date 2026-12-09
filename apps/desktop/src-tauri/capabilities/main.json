@@ -164,6 +164,7 @@
     "allow-hosts-import-ssh-config-chosen",
     "allow-hosts-import-from",
     "allow-csv-preview",
+    "allow-moba-preview",
     "allow-csv-remap",
     "allow-csv-import-chosen",
     "allow-csv-discard",
