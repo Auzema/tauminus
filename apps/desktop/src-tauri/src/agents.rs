@@ -1234,6 +1234,10 @@ impl AgentRuntime for GuardedHostGate {
                 Ok(false) => self.inner.start(start).await,
                 Ok(true) => match &self.launch {
                     Some(launch) => {
+                        if start.cli == AgentCli::Codex {
+                            tauminus_agents::launch::check_guarded_codex_args(&start.args)
+                                .map_err(|error| AgentRuntimeError::Failed(error.to_string()))?;
+                        }
                         launch
                             .start_guarded(id, start.project.as_ref(), start.cli, |info| {
                                 let mut guarded = start.clone();

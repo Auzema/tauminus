@@ -144,17 +144,27 @@ fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
 }
 
 #[test]
-fn a_supported_guarded_codex_preset_forwards_the_direct_tui_option_once() {
+fn guarded_codex_refuses_no_daemon_and_preserves_the_same_prompt_text() {
     let found = FoundAgent {
         executable: "/bin/codex".into(),
         version: Some("0.172.0".into()),
     };
     let launch = request(AgentCli::Codex, &["--no-daemon", "--", "--no-daemon"]);
+    let error =
+        plan_guarded_codex(&found, &launch, "/bin/guard", "/tmp/socket", "/tmp/spool").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("--no-daemon") && message.contains("--remote"),
+        "{message}"
+    );
+    assert!(message.contains("preset"), "{message}");
+
+    let prompt = request(AgentCli::Codex, &["--no-alt-screen", "--", "--no-daemon"]);
     let plan =
-        plan_guarded_codex(&found, &launch, "/bin/guard", "/tmp/socket", "/tmp/spool").unwrap();
+        plan_guarded_codex(&found, &prompt, "/bin/guard", "/tmp/socket", "/tmp/spool").unwrap();
     assert!(
         plan.argv
-            .ends_with(&["--", "--no-daemon", "--", "--no-daemon"].map(str::to_owned))
+            .ends_with(&["--", "--no-alt-screen", "--", "--no-daemon"].map(str::to_owned))
     );
 }
 

@@ -1339,6 +1339,7 @@ mod runtime {
     }
 
     mod live_gate {
+        use std::sync::atomic::{AtomicU8, Ordering};
         use std::sync::{Arc, Mutex};
 
         use serde_json::{Value, json};
@@ -1373,7 +1374,7 @@ mod runtime {
         struct LiveExpected;
         struct Policy;
         struct Ended;
-        struct Transport;
+        struct Transport(Arc<AtomicU8>);
         struct Links;
         struct CodexInventory;
         struct FixedHelper;
@@ -1431,6 +1432,7 @@ mod runtime {
         }
         impl BrokerTransport for Transport {
             fn open<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Opened, OpenError>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
                 let (input, written) = tokio::sync::mpsc::channel(32);
                 let (events, receiver) = tokio::sync::mpsc::channel(64);
                 tokio::spawn(serve_fake_broker(written, events));
@@ -1557,10 +1559,11 @@ mod runtime {
 
         pub(super) fn build_sessions(
             tmux: &Arc<Tmux>,
+            broker_opens: Arc<AtomicU8>,
         ) -> (AgentSessions, Arc<GuardedHostGate>, Arc<CaptureStart>) {
             let broker = GuardBroker::new(
                 GuardDeps {
-                    transport: Arc::new(Transport),
+                    transport: Arc::new(Transport(broker_opens)),
                     policy: Arc::new(Policy),
                     audit: Arc::new(NoAudit),
                     helper: Arc::new(LiveExpected),
@@ -1601,22 +1604,38 @@ mod runtime {
     }
 
     #[tokio::test]
-    async fn a_guarded_codex_launch_passes_broker_paths_to_runtime_and_plans_helper_mode() {
+    async fn a_guarded_codex_launch_checks_the_preset_before_opening_the_broker() {
         let tmux = Arc::new(Tmux::default());
-        let (sessions, gate, capture) = live_gate::build_sessions(&tmux);
+        let broker_opens = Arc::new(AtomicU8::new(0));
+        let (sessions, gate, capture) = live_gate::build_sessions(&tmux, Arc::clone(&broker_opens));
         let host = HostRef::Saved(HostId::parse("prod").unwrap());
-        sessions
-            .start(StartRequest {
-                host: host.clone(),
-                cli: AgentCli::Codex,
-                mode: AgentMode::Supervised,
-                args: Vec::new(),
-                project: None,
-                folder: None,
-                executable: None,
-            })
+        let mut request = StartRequest {
+            host: host.clone(),
+            cli: AgentCli::Codex,
+            mode: AgentMode::Supervised,
+            args: vec!["--no-daemon".into()],
+            project: None,
+            folder: None,
+            executable: None,
+        };
+        let error = sessions.start(request.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("--no-daemon"), "{error}");
+
+        request.args = vec!["--profile=fixture-value".into()];
+        let message = sessions
+            .start(request.clone())
             .await
-            .unwrap();
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("--profile"), "{message}");
+        assert!(!message.contains("fixture-value"), "{message}");
+        assert_eq!(broker_opens.load(Ordering::Relaxed), 0);
+        assert!(capture.seen.lock().unwrap().is_empty());
+        assert!(tmux.starts.lock().unwrap().is_empty());
+
+        request.args = vec!["--".into(), "--no-daemon".into()];
+        sessions.start(request).await.unwrap();
+        assert_eq!(broker_opens.load(Ordering::Relaxed), 1);
         assert_eq!(
             *capture.seen.lock().unwrap(),
             vec![Some(tauminus_app::ports::GuardSession {
@@ -1627,7 +1646,7 @@ mod runtime {
         let starts = tmux.starts.lock().unwrap();
         assert_eq!(starts.len(), 1);
         assert_eq!(
-            starts[0].1.argv[..8],
+            starts[0].1.argv,
             [
                 live_gate::HELPER,
                 "codex",
@@ -1637,6 +1656,9 @@ mod runtime {
                 live_gate::SPOOL,
                 "--codex",
                 "/usr/bin/codex",
+                "--",
+                "--",
+                "--no-daemon",
             ]
         );
         gate.host_removed(&host);

@@ -1,11 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{AgentCli, FoundAgent, LaunchError, LaunchPlan, LaunchRequest, OsFamily, build_plan};
+use super::{
+    AgentCli, FoundAgent, LaunchError, LaunchPlan, LaunchRequest, OsFamily, build_plan, check_args,
+};
 use tauminus_domain::{
     HostPath,
     agent_launch::{AgentMode, first_disallowed_guarded_codex_arg, is_plain_path},
 };
+
+/// Checks preset arguments before the desktop starts the guard broker.
+///
+/// # Errors
+/// Rejects options and subcommands that the guarded terminal cannot use.
+pub fn check_guarded_codex_args(args: &[String]) -> Result<(), LaunchError> {
+    check_args(AgentCli::Codex, args)?;
+    check_remote_args(args)
+}
+
+fn check_remote_args(args: &[String]) -> Result<(), LaunchError> {
+    match first_disallowed_guarded_codex_arg(args.iter().map(String::as_str)) {
+        Some("--no-daemon") => Err(LaunchError::GuardedCodexNoDaemon),
+        Some(flag) => Err(LaunchError::Reserved {
+            cli: AgentCli::Codex,
+            flag: flag.to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
 
 /// Plans the app-server proxy for the measured Codex CLI release.
 ///
@@ -34,13 +56,7 @@ pub fn plan_guarded_codex(
         return Err(LaunchError::BadGuardPaths);
     }
     let mut plan = build_plan(&found.executable, request, None)?;
-    if let Some(flag) = first_disallowed_guarded_codex_arg(request.args.iter().map(String::as_str))
-    {
-        return Err(LaunchError::Reserved {
-            cli: request.cli,
-            flag: flag.to_owned(),
-        });
-    }
+    check_remote_args(&request.args)?;
     plan.argv = [
         helper,
         "codex",

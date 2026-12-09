@@ -262,7 +262,6 @@ where
                 }
             }
             "--no-alt-screen"
-            | "--no-daemon"
             | "--strict-config"
             | "--last"
             | "--all"
