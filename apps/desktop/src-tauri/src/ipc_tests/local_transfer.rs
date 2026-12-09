@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tauminus_app::Files;
+use tauminus_domain::{HostId, TransferStatus};
+use tauri::test::MockRuntime;
+use tauri::{App, Manager as _};
+use tokio::sync::broadcast;
+
+use super::status_subscriptions::app_with_events;
+use super::{SecretFlowCanaries, call, project_with_remote, save_password_identity};
+
+const MASTER: &str = "fixture-228-transfer-vault-master";
+const PASSWORD: &str = "fixture-228-transfer-identity-password";
+const TOKEN: &str = "fixture-228-transfer-git-token";
+const BODY_ONLY: &str = "fixture-228-transfer-body-only";
+const NOTE: &str = "notes.txt";
+const WAIT: Duration = Duration::from_secs(10);
+
+fn queue_note(app: &App<MockRuntime>, source: &Path, into: &Path) -> u64 {
+    call(
+        app,
+        "transfer_sftp_file",
+        json!({"spec": {"from": null, "path": source, "to": null, "into": into,
+            "name": NOTE, "replace": null}}),
+    )
+    .unwrap()
+    .as_u64()
+    .unwrap()
+}
+
+fn transfer_row(app: &App<MockRuntime>, id: u64) -> Value {
+    let rows = call(app, "transfers_status", json!({})).unwrap();
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+fn expect_completion(events: &mut broadcast::Receiver<(Option<HostId>, TransferStatus)>) {
+    let event = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(WAIT, events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(event, (None, TransferStatus::Completed));
+}
+
+fn copy_folder(
+    app: &App<MockRuntime>,
+    source: &Path,
+    into: &Path,
+    events: &mut broadcast::Receiver<(Option<HostId>, TransferStatus)>,
+) {
+    let staged = call(
+        app,
+        "local_change",
+        json!({"change": {"kind": "transferMkdir", "parent": into, "name": "release",
+            "local_source": true, "mode": null, "modified": null}}),
+    )
+    .unwrap();
+    let folder = staged["id"].as_u64().unwrap();
+    call(app, "transfer_pause", json!({"id": folder})).unwrap();
+    assert_eq!(transfer_row(app, folder)["status"]["kind"], "paused");
+
+    let child = queue_note(app, source, Path::new(staged["workPath"].as_str().unwrap()));
+    expect_completion(events);
+    let file = transfer_row(app, child);
+    assert_eq!(file["status"]["kind"], "completed");
+    assert_eq!(file["direction"], "download");
+    assert_eq!(file["name"], NOTE);
+    assert_eq!(Path::new(file["source"].as_str().unwrap()), source);
+    assert_eq!(file["hosts"], json!([]));
+    assert_eq!(file["publicationPending"], true);
+    assert_eq!(file["destination"], json!(into.join("release").join(NOTE)));
+    let size = u32::try_from(fs::metadata(source).unwrap().len()).unwrap();
+    assert_eq!(file["done"], f64::from(size));
+    assert_eq!(file["done"], file["total"]);
+    assert!(!into.join("release").exists());
+
+    call(
+        app,
+        "transfer_resume",
+        json!({"id": folder, "onPrompt": "__CHANNEL__:51"}),
+    )
+    .unwrap();
+    assert_eq!(transfer_row(app, folder)["status"]["kind"], "queued");
+    call(
+        app,
+        "local_change",
+        json!({"change": {"kind": "sealDirectory", "id": folder, "children": [child]}}),
+    )
+    .unwrap();
+    expect_completion(events);
+    let published = transfer_row(app, folder);
+    assert_eq!(published["status"]["kind"], "completed");
+    assert_eq!(published["destination"], json!(into.join("release")));
+    assert_eq!(transfer_row(app, child)["publicationPending"], false);
+}
+
+fn copy_again(app: &App<MockRuntime>, source: &Path, into: &Path) -> u64 {
+    let existing = call(
+        app,
+        "transfer_existing_entries",
+        json!({"id": null, "folder": into, "names": [NOTE], "fingerprint": true}),
+    )
+    .unwrap();
+    assert_eq!(existing.as_array().unwrap().len(), 1);
+    assert_eq!(existing[0]["name"], NOTE);
+    assert_eq!(existing[0]["kind"], "file");
+    let replaceable = existing[0]["canReplace"].as_bool().unwrap();
+    assert_eq!(
+        existing[0]["digest"].as_str().map(str::len),
+        replaceable.then_some(64)
+    );
+    let id = queue_note(app, source, into);
+    let deadline = Instant::now() + WAIT;
+    let revision = loop {
+        let row = transfer_row(app, id);
+        let status = &row["status"];
+        if status["kind"] == "conflict" && status["can_replace"] == replaceable {
+            assert_eq!(status["reason"], "The destination already exists");
+            break row["revision"].as_u64().unwrap();
+        }
+        assert!(matches!(
+            status["kind"].as_str(),
+            Some("queued" | "transferring" | "conflict")
+        ));
+        assert!(
+            Instant::now() < deadline,
+            "waiting for the destination check"
+        );
+        tauri::async_runtime::block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+    };
+    let resolve = |revision| {
+        call(
+            app,
+            "transfer_resolve",
+            json!({"id": id, "revision": revision, "choice": "keepBoth",
+                "prompts": "__CHANNEL__:52"}),
+        )
+    };
+    let stale = revision.checked_sub(1).unwrap();
+    assert_eq!(resolve(stale).unwrap_err()["code"], "not_allowed");
+    assert_eq!(resolve(revision).unwrap(), Value::Null);
+    id
+}
+
+fn acknowledge_copy(app: &App<MockRuntime>, id: u64, revision: u64) {
+    call(
+        app,
+        "settings_set",
+        json!({"id": "files.historyKeep", "value": {"int": 0}}),
+    )
+    .unwrap();
+    let ack = |revision: u64| {
+        call(
+            app,
+            "transfers_ack",
+            json!({"acks": [{"id": id, "revision": revision}]}),
+        )
+        .unwrap()
+    };
+    assert_eq!(ack(revision.checked_sub(1).unwrap()), Value::Null);
+    assert_eq!(transfer_row(app, id)["revision"], revision);
+    assert_eq!(ack(revision), Value::Null);
+    let remaining = call(app, "transfers_status", json!({})).unwrap();
+    let rows = remaining.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["id"] != id));
+}
+
+#[test]
+fn local_project_transfer_reports_progress_and_preserves_both_copies() {
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, TOKEN, BODY_ONLY]);
+    if canaries.checked_child(local_project_transfer_reports_progress_and_preserves_both_copies) {
+        return;
+    }
+    let (app, scratch, prompts) = app_with_events("local-project-transfer");
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
+    let origin = format!("https://fixture:{TOKEN}@build.invalid/repo.git");
+    let project = project_with_remote(&app, &scratch, &origin);
+    let source = scratch.0.join("home/repo/release");
+    let into = scratch.0.join("export");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&into).unwrap();
+    let body = format!("Public build log\n{BODY_ONLY}\n");
+    fs::write(source.join(NOTE), &body).unwrap();
+    let listed = call(
+        &app,
+        "fs_list",
+        json!({"projectId": project, "path": "release"}),
+    )
+    .unwrap();
+    let [note] = listed["entries"].as_array().unwrap().as_slice() else {
+        panic!("expected the selected project file");
+    };
+    assert_eq!(note["name"], NOTE);
+    assert_eq!(note["kind"], "file");
+    let source = source.join(note["rawName"].as_str().unwrap());
+    let mut events = app.state::<Arc<Files>>().notice_events();
+    copy_folder(&app, &source, &into, &mut events);
+
+    let folder = into.join("release");
+    let original = folder.join(NOTE);
+    assert_eq!(fs::read(&original).unwrap(), body.as_bytes());
+    fs::write(&original, b"locally edited notes\n").unwrap();
+    let duplicate = copy_again(&app, &source, &folder);
+    expect_completion(&mut events);
+    let copy = folder.join("notes (1).txt");
+    let row = transfer_row(&app, duplicate);
+    assert_eq!(row["status"]["kind"], "completed");
+    assert_eq!(row["destination"], json!(copy));
+    assert_eq!(fs::read(&original).unwrap(), b"locally edited notes\n");
+    assert_eq!(fs::read(&copy).unwrap(), body.as_bytes());
+    acknowledge_copy(&app, duplicate, row["revision"].as_u64().unwrap());
+    assert_eq!(call(&app, "transfers_clear_history", json!({})).unwrap(), 2);
+    assert_eq!(
+        call(&app, "transfers_status", json!({})).unwrap(),
+        json!([])
+    );
+    assert_eq!(fs::read(copy).unwrap(), body.as_bytes());
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(prompts.try_iter().count(), 0);
+}
