@@ -167,6 +167,30 @@ it("routes the phone composer to chat only after choosing it and restores raw in
   ).toEqual([{ key: f.key, generation: "receiver-a" }]);
 });
 
+it("keeps the recovered Claude CLI usable and explains when to choose Chat again", async () => {
+  await page.viewport(390, 844);
+  const f = await fixture();
+  f.finish();
+  const chat = page.getByRole("button", { name: "Chat", exact: true });
+  await chat.click();
+  await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+  f.chatOpen.mock.calls[0]![1]({ generation: "receiver-a", kind: "closed", text: "" });
+  await page.getByRole("button", { name: "Retry connection" }).click();
+
+  const raw = page.getByRole("textbox", { name: "Command", exact: true });
+  await expect.element(raw).toBeEnabled();
+  await expect
+    .element(
+      page.getByText("Send a message in the raw CLI. When Claude finishes its reply, choose Chat."),
+    )
+    .toBeVisible();
+  await raw.fill("Continue the review");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await vi.waitFor(() => expect(f.rawWrites.join("")).toContain("Continue the review"));
+  expect(f.chatOpen).toHaveBeenCalledOnce();
+  await expect.element(chat).toBeEnabled();
+});
+
 it("rechecks a saved route without replacing the raw pane", async () => {
   const f = await fixture("Open a saved OpenCode conversation.", true);
   const original = f.app.workspace.terminal(f.pane);
