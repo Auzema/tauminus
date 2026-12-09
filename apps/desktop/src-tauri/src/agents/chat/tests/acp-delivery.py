@@ -50,6 +50,14 @@ def prompt():
 
 Path("ready").touch()
 request_id, question = prompt()
+chunk("agent_message_chunk", "msg_progress", "Checking the project.")
+send({
+    "method": "session/update",
+    "params": {
+        "sessionId": "ses_fixture",
+        "update": {"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "Read", "status": "completed"},
+    },
+})
 chunk("agent_message_chunk", "msg_answer", "Part ")
 Path("streamed").touch()
 wait_for("finish")
@@ -60,6 +68,7 @@ assert load["method"] == "session/load"
 Path("loading").touch()
 wait_for("saved")
 chunk("user_message_chunk", "msg_question", question)
+chunk("agent_message_chunk", "msg_progress", "Checking the project.")
 chunk("agent_message_chunk", "msg_answer", "Part two")
 send({"id": load["id"], "result": {}})
 prompt()  # The agent accepted this request, then lost its connection before acknowledgement.
