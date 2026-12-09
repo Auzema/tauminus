@@ -1359,6 +1359,53 @@ describe("File or cloud", () => {
     expect(savedHosts(made)).toEqual([]);
   });
 
+  it("keeps the replacement MobaXterm preview when cancelled identity metadata arrives late", async () => {
+    const made = await setup();
+    const identity: IdentityView = {
+      id: "build-key",
+      name: "Build",
+      user: "current-user",
+      hasPassword: false,
+      hasKey: false,
+      certificateValidity: null,
+      publicKey: null,
+      sync: false,
+      references: {},
+    };
+    await made.app.hosts.saveGroup({
+      id: "moba",
+      name: "MobaXterm",
+      settings: { identity: identity.id },
+    });
+    let finish!: (list: IdentityView[]) => void;
+    const pending = new Promise<IdentityView[]>((resolve) => {
+      finish = resolve;
+    });
+    const list = vi
+      .spyOn(made.app.vault, "fileImportIdentities")
+      .mockResolvedValue([identity])
+      .mockReturnValueOnce(pending);
+    const discarded = vi.spyOn(made.app.hosts, "csvDiscard");
+    await open(made, { mode: "fileOrCloud" });
+    const choose = page.getByRole("button", { name: /MobaXterm/ });
+    await choose.click();
+    await expect.poll(() => list.mock.calls.length).toBe(1);
+    const [first] = list.mock.calls[0]!;
+    await tab("Create connection").click();
+    await expect.poll(() => discarded.mock.calls).toEqual([[first]]);
+    await tab("File or cloud").click();
+    await choose.click();
+    const account = page.getByRole("checkbox", { name: /current-user@web\.moba\.internal/ });
+    await expect.element(account).toBeChecked();
+    expect(list.mock.calls[1]?.[0]).not.toBe(first);
+    finish([{ ...identity, user: "cancelled-user" }]);
+    await pending;
+    await expect.element(account).toBeChecked();
+    await expect.element(page.getByText(/cancelled-user/)).not.toBeInTheDocument();
+    expect(discarded.mock.calls).toEqual([[first]]);
+    expect(savedHosts(made)).toEqual([]);
+  });
+
   it("discards a mapped list when Add host closes before confirmation", async () => {
     const discarded: number[] = [];
     const made = await setup({
