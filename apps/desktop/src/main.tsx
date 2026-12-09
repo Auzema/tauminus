@@ -108,6 +108,9 @@ const shell: Workbench = new Workbench({
   }),
   preview: await previewClient((rule, project) => shell.preview.sourceFor(rule, project)),
   files: await filesClient(),
+  ...(import.meta.env.MODE === "e2e"
+    ? {}
+    : { deviceView: (await import("@/ipc/device-view.ts")).localDeviceView }),
   serial: await serialClient(),
   recordings: await recordingsClient(),
   runtime: await runtimeClient(),

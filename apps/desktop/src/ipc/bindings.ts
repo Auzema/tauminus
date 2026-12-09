@@ -25,6 +25,8 @@ export const commands = {
 	 *  (spec 7.2-R2). Nothing is run to find them.
 	 */
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
+	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
+	deviceViewCapture: (platform: LocalDeviceViewPlatform, id: string) => typedError<string, CommandError>(__TAURI_INVOKE("device_view_capture", { platform, id })),
 	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
 	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
@@ -782,6 +784,8 @@ export const commands = {
 	previewNavigate: (id: string, address: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_navigate", { id, address })),
 	/**  Reloads the page. Its cookies stay. */
 	previewReload: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_reload", { id })),
+	/**  Captures sanitized element context from the selected preview on user request. */
+	previewPickElement: (id: string) => typedError<string | null, CommandError>(__TAURI_INVOKE("preview_pick_element", { id })),
 	/**
 	 *  Moves the view with its tab, in logical pixels of the main window. The
 	 *  backend clamps it to the window.
@@ -3077,6 +3081,14 @@ export type LoadedWorkspaceView_Serialize = {
 	 *  are and drops the others.
 	 */
 	failedTabs: FailedTabView[],
+};
+
+export type LocalDeviceViewPlatform = "android" | "ios";
+
+export type LocalDeviceViewTarget = {
+	platform: LocalDeviceViewPlatform,
+	id: string,
+	name: string,
 };
 
 /**  A shell This computer offers a new terminal. */

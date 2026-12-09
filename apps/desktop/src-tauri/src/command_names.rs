@@ -8,6 +8,8 @@
 const COMMANDS: &[&str] = &[
     "session_open",
     "local_shells",
+    "device_view_list",
+    "device_view_capture",
     "preflight_run",
     "inventory_get",
     "inventory_scan",
@@ -194,6 +196,7 @@ const COMMANDS: &[&str] = &[
     "preview_open",
     "preview_navigate",
     "preview_reload",
+    "preview_pick_element",
     "preview_place",
     "preview_close",
     "forward_check",

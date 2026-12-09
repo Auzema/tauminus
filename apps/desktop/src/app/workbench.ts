@@ -204,6 +204,7 @@ export class Workbench {
     });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
     void this.updates?.loadVersion();
+    this.deviceView = options.deviceView;
     this.serial = options.serial;
     this.recordings = options.recordings;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
@@ -378,6 +379,7 @@ export class Workbench {
   readonly start = new StartStore();
 
   /** Serial ports, when this window can reach them. */
+  readonly deviceView: WorkbenchOptions["deviceView"];
   readonly serial: SerialClient | undefined;
 
   /** Session recordings, when this window keeps them. */

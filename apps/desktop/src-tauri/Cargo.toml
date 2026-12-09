@@ -29,7 +29,19 @@ sha2 = { version = "=0.11.3", default-features = false }
 tauri-build.workspace = true
 
 [dependencies]
+crc32fast = "1.5"
 anyhow.workspace = true
+# The emulator exposes PNGs through a unary gRPC call. HTTP/2 runs over the
+# already verified local socket, and prost decodes only the image field.
+h2 = "0.4"
+prost = "0.14"
+# Already locked through rustls. ES256 signs per-method emulator JWTs.
+ring = "0.17"
+# The verified emulator socket can advertise a PEM server certificate.
+# Both crates are already locked. Use the existing ring crypto provider.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-parser = { version = "0.18", default-features = false }
+
 # Already in the dependency tree via tauri-plugin-updater; used to reverify
 # persisted Windows updates offline on the next start after Later.
 base64 = "0.23"
@@ -76,6 +88,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Already locked through the native adapters. GetProcessTimes binds a
+# credential-free emulator selection to the owner process's creation time.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [target.'cfg(unix)'.dependencies]
 # Already in the tree; the open flags of files sent to `rz` (through its
 # `libc`).
@@ -89,11 +106,16 @@ tauminus-fido.workspace = true
 # Wayland sessions need the data-control protocol; X11 works without it.
 # x11rb checks the `_NET_SYSTEM_TRAY_S<n>` selection owner for legacy XEmbed
 # trays without unsafe code; already in the tree (MIT OR Apache-2.0).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.28", default-features = false, features = ["inotify"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.28", default-features = false, features = ["feature", "time"] }
 arboard = { workspace = true, features = ["wayland-data-control"] }
 x11rb = { version = "0.13.2", default-features = false }
 # Configure popup reporting on the child and enable a mock capture device in its engine test.
-webkit2gtk = { version = "3", features = ["v2_24"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
+javascriptcore-rs = "2"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard.workspace = true

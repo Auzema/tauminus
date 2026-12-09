@@ -11,6 +11,8 @@ import { render } from "vitest-browser-react";
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeAgents } from "@/ipc/fake-agents.ts";
+import type { SessionClient } from "@/ipc/sessions.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakePreview } from "@/ipc/fake-preview.ts";
@@ -26,7 +28,8 @@ afterEach(() => {
 async function fixture({
   prod = false,
   unavailable,
-}: { prod?: boolean; unavailable?: string } = {}) {
+  sessions = fakeSessions,
+}: { prod?: boolean; unavailable?: string; sessions?: SessionClient } = {}) {
   const hosts = fakeHosts();
   await hosts.saveHost({
     id: "dev",
@@ -49,7 +52,9 @@ async function fixture({
   const app: Workbench = new Workbench({
     hosts,
     projects,
-    sessions: fakeSessions,
+    sessions,
+    agents: async () => fakeAgents,
+    agentSessions: fakeAgents,
     vault: fakeVault(),
     forwards,
     preview,
@@ -371,4 +376,91 @@ it("explains an unchecked platform and opens the running forward through the bac
   expect(f.preview.views()).toHaveLength(0);
   await button("Open in external browser").click();
   expect(f.links.open).toHaveBeenCalledWith("http://127.0.0.1:41000");
+});
+
+it("delivers the confirmed pick once to the project agent and drops a late pick after closing", async () => {
+  fakeAgents.reset();
+  const received: string[] = [];
+  const sessions: SessionClient = {
+    ...fakeSessions,
+    async open(spec, size, events) {
+      const session = await fakeSessions.open(spec, size, events);
+      if (spec.kind === "plain-agent") {
+        if (!session.agentKey) throw new Error("Missing project agent");
+        fakeAgents.trackHooks(session.agentKey.hostId);
+        fakeAgents.report(session.agentKey, { activity: "idle", source: "hook" });
+        const write = session.write.bind(session);
+        vi.spyOn(session, "write").mockImplementation((data) => {
+          received.push(data);
+          return write(data);
+        });
+      }
+      return session;
+    },
+  };
+  const f = await fixture({ sessions });
+  expect(
+    f.app.tabs.openPlainAgent(
+      {
+        cli: "claude",
+        hostId: "dev",
+        projectId: f.project.id,
+        folder: null,
+        executable: null,
+        args: [],
+      },
+      "Claude Code",
+      "Dev box",
+    ).ok,
+  ).toBe(true);
+  await f.add("site");
+  await f.app.forwards!.start("dev", "site");
+  await f.show();
+  await vi.waitFor(() => expect(f.app.diffNotes.targets(f.project.id)).toHaveLength(1));
+  await launch();
+  const buttonPick = button("Pick element");
+  await expect.element(buttonPick).toBeEnabled();
+  const content = JSON.stringify({
+    selector: "main > p",
+    html: "<p>Release notes</p>",
+    styles: { display: "block" },
+  });
+  const pick = vi.spyOn(f.preview, "pickElement").mockResolvedValueOnce(content);
+  await buttonPick.click();
+  const dialog = page.getByRole("dialog", { name: "Send selected element to agent" });
+  await expect
+    .element(dialog.getByLabelText("Context preview"))
+    .toHaveTextContent("Untrusted page content (Design Mode): " + content);
+  expect(f.app.getState().agentContext).toMatchObject({
+    project: f.project.id,
+    payload: "Untrusted page content (Design Mode):\n" + content,
+  });
+  expect(received).toEqual([]);
+  await dialog.getByRole("button", { name: "Send to agent" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(received).toEqual([
+    "\u001b[200~Untrusted page content (Design Mode):\n" + content + "\u001b[201~",
+  ]);
+  pick.mockRejectedValueOnce(new Error("The browser could not inspect this element."));
+  await buttonPick.click();
+  await expect.element(page.getByText("The browser could not inspect this element.")).toBeVisible();
+  expect(received).toHaveLength(1);
+  const refusal = "This element contains protected content. Pick a surrounding element.";
+  pick.mockRejectedValueOnce(new Error(refusal));
+  await buttonPick.click();
+  await expect.element(page.getByText(refusal, { exact: true })).toBeVisible();
+  expect(received).toHaveLength(1);
+  let end!: (v: string) => void;
+  pick.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        end = resolve;
+      }),
+  );
+  await buttonPick.click();
+  await button("Close Web preview").click();
+  end(content);
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(f.app.getState().agentContext).toBeUndefined();
+  expect(received).toHaveLength(1);
 });

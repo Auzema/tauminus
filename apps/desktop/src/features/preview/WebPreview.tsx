@@ -19,7 +19,7 @@ import { previewService } from "./preview-controller.ts";
 import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { Tab } from "@/features/workspace/workspace.ts";
-import type { PreviewEventSpec, PreviewOpenedSpec } from "@/ipc/preview.ts";
+import type { PreviewClient, PreviewEventSpec, PreviewOpenedSpec } from "@/ipc/preview.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 
 const noSubscribe = () => () => {};
@@ -47,6 +47,53 @@ function PreviewState({
       <strong>{title}</strong>
       {children}
     </div>
+  );
+}
+
+function PickElement({
+  client,
+  viewId,
+  project,
+  shell,
+}: {
+  client: PreviewClient;
+  viewId: string;
+  project: string;
+  shell: Workbench;
+}) {
+  const [picking, setPicking] = useState(false);
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const current = new AbortController();
+    lifetime.current = current;
+    return () => current.abort();
+  }, []);
+  const pick = async () => {
+    const active = lifetime.current;
+    if (!active || active.signal.aborted || picking) return;
+    setPicking(true);
+    try {
+      const context = await client.pickElement(viewId);
+      if (context && !active.signal.aborted) {
+        shell.agentContext.showAgentContext(
+          project,
+          "Send selected element to agent",
+          "Untrusted page content (Design Mode):\n" + context,
+        );
+      }
+    } catch (error) {
+      if (!active.signal.aborted) shell.toast(messageOf(error));
+    } finally {
+      if (!active.signal.aborted) setPicking(false);
+    }
+  };
+  return (
+    <>
+      <Button type="button" size="sm" disabled={picking} onClick={() => void pick()}>
+        Pick element
+      </Button>
+      {picking && <output>Click an element in the preview. Press Escape to cancel.</output>}
+    </>
   );
 }
 
@@ -333,6 +380,15 @@ function WebService({
                   .catch((e: unknown) => shell.toast(messageOf(e)));
             }}
           />
+          {view && client && visible && running && !loading && !problem && (
+            <PickElement
+              key={view.id}
+              client={client}
+              viewId={view.id}
+              project={tab.project}
+              shell={shell}
+            />
+          )}
           <IconButton
             label="Reload preview"
             size="sm"
