@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
@@ -19,6 +20,41 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime, pem:
 use tokio_rustls::rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, Error, SignatureScheme,
 };
+
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "libproc fills a bounded process vnode-path structure"
+)]
+fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
+    use nix::libc;
+    use std::ffi::OsString;
+    use std::mem::{MaybeUninit, size_of};
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let len = i32::try_from(size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: the buffer has the size and alignment required by this flavor.
+    // Read it only after libproc reports that it filled the whole structure.
+    if unsafe {
+        libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            len,
+        )
+    } != len
+    {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    let path = info.pvi_cdir.vip_path.as_flattened();
+    let end = path.iter().position(|&b| b == 0)?;
+    let bytes = path[..end].iter().map(|b| b.to_ne_bytes()[0]).collect();
+    let dir = std::path::PathBuf::from(OsString::from_vec(bytes));
+    dir.is_absolute().then_some(dir)
+}
 
 async fn certificate(pid: u32, advertised: &Path) -> Result<CertificateDer<'static>, CommandError> {
     #[cfg(windows)]
@@ -37,7 +73,13 @@ async fn certificate(pid: u32, advertised: &Path) -> Result<CertificateDer<'stat
         {
             std::path::PathBuf::from(format!("/proc/{pid}/cwd")).join(advertised)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            process_directory(pid)
+                .ok_or_else(unavailable)?
+                .join(advertised)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = pid;
             return Err(unavailable());

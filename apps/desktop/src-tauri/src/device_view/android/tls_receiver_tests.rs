@@ -114,6 +114,76 @@ async fn serve_rpc(listener: &TcpListener, acceptor: &TlsAcceptor, method: &str)
 
 struct Fixture(PathBuf);
 
+// Run an actual receiver from a directory different from the desktop's cwd.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+#[ignore = "child process for the relative certificate fixture"]
+async fn relative_certificate_emulator() {
+    let Some(fixture) = std::env::var_os("TAUMINUS_TEST_RELATIVE_TLS_DIR") else {
+        return;
+    };
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(
+        cwd.canonicalize().unwrap(),
+        PathBuf::from(fixture).canonicalize().unwrap()
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let acceptor = tls_server(CERT, KEY);
+    let record = cwd.join(format!("pid_{}.ini", std::process::id()));
+    fs::write(cwd.join("ready.tmp"), format!("port.serial=5554\ngrpc.port={port}\ngrpc.token=fixture-local-tls\ngrpc.server_cert=emulator.pem\n")).unwrap();
+    fs::rename(cwd.join("ready.tmp"), record).unwrap();
+    serve_rpc(&listener, &acceptor, control::STATUS).await;
+    serve_rpc(&listener, &acceptor, control::SCREEN).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn relative_tls_certificate_uses_the_emulator_working_directory() {
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "tauminus-avd-relative-tls-{:032x}",
+        rand::random::<u128>()
+    )));
+    fs::create_dir(&fixture.0).unwrap();
+    fs::write(fixture.0.join("emulator.pem"), CERT).unwrap();
+    assert_ne!(
+        std::env::current_dir().unwrap().canonicalize().unwrap(),
+        fixture.0.canonicalize().unwrap()
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "device_view::android::tls_receiver_tests::relative_certificate_emulator",
+        ])
+        .current_dir(&fixture.0)
+        .env("TAUMINUS_TEST_RELATIVE_TLS_DIR", &fixture.0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let record = fixture.0.join(format!("pid_{}.ini", child.id().unwrap()));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !record.exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "receiver exited before publishing"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let dirs = std::slice::from_ref(&fixture.0);
+        let listing = super::super::tests::ANDROID.as_bytes();
+        let selected = list(listing, dirs).await.unwrap();
+        assert_eq!(selected.len(), 1);
+        let bytes = capture_listed(listing, &selected[0].id, dirs)
+            .await
+            .unwrap();
+        assert_eq!(STANDARD.encode(bytes), PIXEL);
+        assert!(child.wait().await.unwrap().success());
+    })
+    .await
+    .expect("relative certificate receiver did not finish");
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
