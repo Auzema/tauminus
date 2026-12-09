@@ -515,11 +515,12 @@ fn replacement_account(
 
 /// Compare the transport, session options and identity from the saved host with the
 /// login that created a transfer journal. This never opens the vault or a connection.
-pub async fn saved_replacement_account(
+pub async fn saved_replacement_account<'a>(
     book: &crate::HostBook,
     host: &HostId,
-    user: &tauminus_domain::UserName,
+    user: impl Into<Option<&'a tauminus_domain::UserName>>,
 ) -> Option<String> {
+    let user = user.into();
     let inventory = book.reading().await;
     let mut target = inventory.resolve(host, user).ok()?;
     book.tune(&inventory, &mut target, host, user).ok()?;

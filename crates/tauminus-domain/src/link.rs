@@ -94,21 +94,27 @@ impl LinkSettings {
     ///
     /// # Errors
     /// [`HostsError::Target`] when a default hop is not a valid endpoint.
-    pub fn apply(
+    pub fn apply<'a, D>(
         &self,
-        target: &mut SshTarget,
+        target: &mut SshTarget<D>,
         path_set: bool,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
     ) -> Result<(), HostsError> {
         target.tuning = self.tuning;
         if path_set || self.jumps.is_empty() || target.route != Route::Direct {
             return Ok(());
         }
+        let local_user = local_user.into();
         target.jumps = self
             .jumps
             .iter()
             .map(|hop| {
-                let user = hop.user.clone().unwrap_or_else(|| local_user.clone());
+                let user = hop
+                    .user
+                    .as_ref()
+                    .or(local_user)
+                    .ok_or(HostsError::MissingLocalUser)?
+                    .clone();
                 Endpoint::new(user, hop.host.clone(), hop.port.unwrap_or(22))
                     .map_err(|e| HostsError::Target(e.to_string()))
             })

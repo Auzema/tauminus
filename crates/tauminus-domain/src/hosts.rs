@@ -36,6 +36,28 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 pub const MAX_HOSTS: usize = 10_000;
 pub const MAX_GROUPS: usize = 1_000;
 pub const MAX_TAGS: usize = 32;
+
+/// The saved destination before the selected vault identity supplies its username.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedEndpoint {
+    pub user: Option<UserName>,
+    pub host: HostName,
+    pub port: u16,
+}
+
+impl SshTarget<SavedEndpoint> {
+    /// Completes the destination after the caller is allowed to read its identity.
+    pub fn with_identity_user(self, user: Option<UserName>) -> Result<SshTarget, HostsError> {
+        let user = user
+            .or_else(|| self.destination.user.clone())
+            .ok_or(HostsError::MissingLocalUser)?;
+        Ok(self.map_destination(|d| Endpoint {
+            user,
+            host: d.host,
+            port: d.port,
+        }))
+    }
+}
 /// The tag that marks a production host: a red frame, and the guard on
 /// unless a setting turns it off.
 pub const PROD_TAG: &str = "prod";
@@ -67,6 +89,8 @@ pub enum HostsError {
     TooDeep,
     #[error("at most {MAX_HOSTS} hosts and {MAX_GROUPS} groups")]
     TooMany,
+    #[error("no user name given and the local one is unknown")]
+    MissingLocalUser,
     #[error("invalid connection settings: {0}")]
     Target(String),
     #[error("prod guard: {0}")]
@@ -953,7 +977,11 @@ impl Inventory {
         })
     }
 
-    pub fn resolve(&self, id: &HostId, local_user: &UserName) -> Result<SshTarget, HostsError> {
+    pub fn resolve<'a>(
+        &self,
+        id: &HostId,
+        local_user: impl Into<Option<&'a UserName>>,
+    ) -> Result<SshTarget, HostsError> {
         let mut target = self.resolve_route(id, local_user)?;
         target.session = self.session(id)?;
         Ok(target)
@@ -961,11 +989,21 @@ impl Inventory {
 
     /// [`Inventory::resolve`] without the session options: what the host
     /// list shows. O(d).
-    pub fn resolve_route(
+    pub fn resolve_route<'a>(
         &self,
         id: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
     ) -> Result<SshTarget, HostsError> {
+        self.saved_route(id, local_user)?.with_identity_user(None)
+    }
+
+    /// Resolves jump accounts independently of the destination's vault identity.
+    pub fn saved_route<'a>(
+        &self,
+        id: &HostId,
+        local_user: impl Into<Option<&'a UserName>>,
+    ) -> Result<SshTarget<SavedEndpoint>, HostsError> {
+        let local_user = local_user.into();
         let host = self
             .hosts
             .get(id)
@@ -988,10 +1026,15 @@ impl Inventory {
             };
         }
         let invalid = |e: &dyn fmt::Display| HostsError::Target(e.to_string());
-        let user = nearest!(user).unwrap_or(local_user).clone();
         let port = nearest!(port).copied().unwrap_or(22);
-        let destination =
-            Endpoint::new(user, host.address.clone(), port).map_err(|e| invalid(&e))?;
+        if port == 0 {
+            return Err(invalid(&NameError::Port));
+        }
+        let destination = SavedEndpoint {
+            user: nearest!(user).or(local_user).cloned(),
+            host: host.address.clone(),
+            port,
+        };
         let path = chain
             .iter()
             .find(|s| s.jumps.is_some() || s.route.is_some());
@@ -1000,7 +1043,12 @@ impl Inventory {
             .unwrap_or_default()
             .iter()
             .map(|hop| {
-                let user = hop.user.clone().unwrap_or_else(|| local_user.clone());
+                let user = hop
+                    .user
+                    .as_ref()
+                    .or(local_user)
+                    .ok_or(HostsError::MissingLocalUser)?
+                    .clone();
                 Endpoint::new(user, hop.host.clone(), hop.port.unwrap_or(22))
                     .map_err(|e| invalid(&e))
             })

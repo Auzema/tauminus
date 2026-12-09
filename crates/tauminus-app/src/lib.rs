@@ -62,6 +62,7 @@ pub mod workspaces;
 
 pub use connections::{
     AuthorizedTarget, Connections, DialPermit, Draft, LiveKey, Login, LoginError, LoginGate,
+    SavedLiveKey,
 };
 pub use files::{
     ConflictChoice, Direction, FileVersion, Files, FilesError, MAX_QUEUED, MAX_SESSIONS,

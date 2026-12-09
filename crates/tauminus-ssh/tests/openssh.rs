@@ -26,7 +26,7 @@ use tauminus_app::ports::{
     Answer, BoxFuture, ConnectError, KeyReplacement, Prompt, Prompter, SshConnector, TerminalEvent,
     TerminalInput,
 };
-use tauminus_app::{LiveKey, Login, LoginSource};
+use tauminus_app::{Login, LoginSource, SavedLiveKey};
 use tauminus_domain::{
     AuthMethod, AuthOptions, HostId, HostPath, IdentityAgent, Route, TerminalSize,
 };
@@ -2029,8 +2029,8 @@ impl LoginSource for DemoLogin {
     fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async { Ok(self.0.clone()) })
     }
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        Box::pin(async { Ok(LiveKey::of(&self.0)) })
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
+        Box::pin(async { Ok(SavedLiveKey::from_login(&self.0)) })
     }
 }
 
@@ -2240,7 +2240,7 @@ impl LoginSource for NoBackground {
         Box::pin(async { Err("the verification must use the private lease".into()) })
     }
 
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async { Err("the verification must use the private lease".into()) })
     }
 }

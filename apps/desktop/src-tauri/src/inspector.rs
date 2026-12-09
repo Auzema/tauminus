@@ -148,50 +148,47 @@ async fn preview_context(
     let context = match &scope.host {
         tauminus_domain::HostRef::Local => String::new(),
         tauminus_domain::HostRef::Saved(id) => {
-            let user = tauminus_domain::UserName::parse(&crate::ssh::local_user()?)
-                .map_err(unavailable)?;
-            let mut key = tauminus_app::LiveKey::resolve(hosts.book()?, id, &user)
+            let user = crate::ssh::local_login_name();
+            let mut saved = tauminus_app::LiveKey::saved(hosts.book()?, id, user.as_ref())
                 .await
                 .map_err(unavailable)?;
-            let revisions = gate.sign_in_changes(id, key.identity.as_ref());
-            key = key.with_sign_in_sources(revisions);
-            gate.check_with(hosts.book()?, id, key.identity.as_ref())
+            let revisions = gate.sign_in_changes(id, saved.identity.as_ref());
+            saved = saved.with_sign_in_sources(revisions);
+            gate.check_with(hosts.book()?, id, saved.identity.as_ref())
                 .await
                 .map_err(|error| unavailable(error.message))?;
             let epoch = connections.host_epoch(id);
             let live = connections
-                .authorized_live_target_by(&key, epoch)
+                .authorized_saved_target_by(&saved, epoch)
                 .map_err(unavailable)?;
-            let mut verified = true;
-            if let Some(live) = live {
+            let (target, verified) = if let Some((key, live)) = live {
                 lease = Some(PreviewLease {
-                    key: key.clone(),
+                    key,
                     epoch,
                     connection: live.connection,
                 });
-                key.target = live.target;
-            } else if let Some(identity) = &key.identity {
-                match vault.peek(identity.as_str()).await {
-                    Ok(Some(metadata)) => {
-                        if let Some(user) = metadata.user {
-                            key.target.destination = tauminus_domain::Endpoint::new(
-                                tauminus_domain::UserName::parse(&user).map_err(unavailable)?,
-                                key.target.destination.host.clone(),
-                                key.target.destination.port,
-                            )
-                            .map_err(unavailable)?;
-                        }
-                    }
-                    _ => verified = false,
-                }
-            }
+                (live.target, true)
+            } else {
+                let (user, verified) = match &saved.identity {
+                    Some(id) => match vault.peek(id.as_str()).await {
+                        Ok(Some(metadata)) => (metadata.user, true),
+                        _ => (None, false),
+                    },
+                    None => (None, true),
+                };
+                let user = user
+                    .as_deref()
+                    .map(tauminus_domain::UserName::parse)
+                    .transpose()
+                    .map_err(unavailable)?;
+                (
+                    saved.target.with_identity_user(user).map_err(unavailable)?,
+                    verified,
+                )
+            };
             format!(
                 "{verified}:{:?}:{:?}:{:?}:{:?}:{:?}",
-                key.target.destination,
-                key.target.jumps,
-                key.target.route,
-                key.target.auth,
-                key.identity
+                target.destination, target.jumps, target.route, target.auth, saved.identity
             )
         }
     };

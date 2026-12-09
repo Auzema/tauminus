@@ -524,6 +524,8 @@ async function fakeSsh(
   >,
   events: SessionEvents,
 ): Promise<string> {
+  // The fake host book always has a local username for its display targets.
+  if (!spec.target) throw fail("connect_failed", "The fake host has no resolved SSH target.");
   return fakeHostAuth(spec.target.destination, events.onPrompt);
 }
 
@@ -605,9 +607,9 @@ export const fakeSessions: SessionClient = {
       false,
       "project" in spec ? spec.project : undefined,
       "folder" in spec ? spec.folder : undefined,
-      spec.kind === "host" ? spec.target.destination.host : "localhost",
+      spec.kind === "host" ? spec.target?.destination.host : "localhost",
     );
-    shell.vaultHost = spec.kind === "host" && spec.target.destination.host === "vault.test";
+    shell.vaultHost = spec.kind === "host" && spec.target?.destination.host === "vault.test";
     return shell;
   },
 };

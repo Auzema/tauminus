@@ -26,7 +26,7 @@ use tauminus_app::ports::{
     AdmissionFence, AgentAdmission, AgentRuntimeError, AgentTmux, AgentTmuxStart, Answer,
     BoxFuture, Credentials, JournalItem, SshConnection,
 };
-use tauminus_app::{Connections, LiveKey, Login, LoginSource, SshHosts};
+use tauminus_app::{Connections, Login, LoginSource, SavedLiveKey, SshHosts};
 use tauminus_domain::agent_journal::{HELPER_FILE, HELPER_FOLDER, HELPER_VERSION};
 use tauminus_domain::agent_launch::{AgentCli, LaunchToken};
 use tauminus_domain::agent_status::{Activity, AgentState, Evidence, HostTime, TurnResult};
@@ -47,8 +47,8 @@ impl LoginSource for DemoHost {
         Box::pin(async { Ok(self.login.clone()) })
     }
 
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        Box::pin(async { Ok(LiveKey::of(&self.login)) })
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
+        Box::pin(async { Ok(SavedLiveKey::from_login(&self.login)) })
     }
 }
 

@@ -2614,8 +2614,8 @@ export type HostView = {
 	tags: string[],
 	settings: SettingsSpec,
 	/**
-	 *  What a connect would use, with the group settings applied, or `null`
-	 *  when the settings cannot connect; `problem` then says why.
+	 *  The resolved SSH display target. A saved identity may still supply the user
+	 *  when this is null. A problem prevents opening the terminal.
 	 */
 	target: SshTargetSpec | null,
 	problem: string | null,

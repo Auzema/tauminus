@@ -11,8 +11,8 @@ use specta::Type;
 use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
-    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, LiveKey, Login, LoginSource,
-    PathRefusal, ProjectEntry, ProjectMark, Projects, ProjectsError,
+    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, Login, LoginSource, PathRefusal,
+    ProjectEntry, ProjectMark, Projects, ProjectsError, SavedLiveKey,
 };
 use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{
@@ -50,7 +50,7 @@ impl LoginSource for GatedLogins {
 
     /// The book's key, which reads no vault, checked as a login is: a live
     /// connection to a host changed since is not used until it is reviewed.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
             let key = self.logins.live_key(host).await?;
             let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
