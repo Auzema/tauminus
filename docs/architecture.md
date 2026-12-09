@@ -702,6 +702,25 @@ each. The second baseline failed the 100 ms latency check. All four exceeded
 the backend RSS and combined idle CPU budgets, and CPU and latency changed
 direction between pairs. [Four raw reports and sampling details](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7525321419)
 
+Two further Linux WebKitGTK runs used the same instrumented release based on
+`a0a4ff0b`. The original full-load window ran before all 40 status probes.
+Each run then sampled the same focused terminal for 60 seconds with the Agents
+list expanded and for 60 seconds with it collapsed.
+
+| Panel sampled first | Full-load backend peak RSS | Full-load combined idle CPU | Status p95 | Web-content CPU, expanded / collapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Expanded | 196.87 MiB | 1.633% | 13.19 ms | 590 / 330 ms |
+| Collapsed | 194.73 MiB | 1.550% | 12.57 ms | 650 / 370 ms |
+
+All four panel windows recorded zero workbench notifications. In each order,
+the two row selectors each ran 564 times while expanded and zero times while
+collapsed. A control notification reached the workbench observer and triggered
+564 reads per selector. Opening the list added 260 and 280 ms of web-content
+CPU per minute. The counters leave the time spent in each selector and in
+painting unmeasured. Both full-load runs exceeded the CPU and RSS budgets,
+passed status latency and refused the 65th stream.
+[Native measurements and controls](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7533278209)
+
 **Keep the cap at 64 attached streams.** Even one tab exceeded both
 budgets on this runner. Lowering the cap would restrict sessions while
 leaving the measured baseline over budget. On all three runs the 65th
