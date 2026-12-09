@@ -3,7 +3,7 @@
 
 //! OpenCode's Agent Client Protocol. Loading is read-only. Prompts are admitted
 //! only after the original PTY has exited and the verified replay is displayed.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -328,7 +328,7 @@ impl Loaded {
                             json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
                         )
                         .await?;
-                        let mut response = String::new();
+                        let mut responses = HashMap::<String, String>::new();
                         let mut assistant_id = None;
                         let reply = wire
                             .reply(id, Some(&session), |update| {
@@ -337,11 +337,17 @@ impl Loaded {
                                 {
                                     let text =
                                         update["content"]["text"].as_str().ok_or(PROTOCOL)?;
+                                    let message_id = update["messageId"]
+                                        .as_str()
+                                        .filter(|id| crate::agents::chat::opencode::id(id, "msg_"))
+                                        .ok_or(WRONG)?;
+                                    let response =
+                                        responses.entry(message_id.to_owned()).or_default();
                                     if response.len().saturating_add(text.len()) > ASSISTANT_LIMIT {
                                         return Err("OpenCode returned too much text.");
                                     }
                                     response.push_str(text);
-                                    assistant_id = update["messageId"].as_str().map(str::to_owned);
+                                    assistant_id = Some(message_id.to_owned());
                                 }
                                 Ok(())
                             })
@@ -355,6 +361,7 @@ impl Loaded {
                         let saved = wire.history(id, &session, &folder).await?;
                         let previous = turn.borrow().clone();
                         let latest = saved.completed(&session).ok_or(WRONG)?;
+                        let response = responses.remove(&latest.assistant).ok_or(WRONG)?;
                         if latest.user == previous.user
                             || latest.assistant == previous.assistant
                             || assistant_id.as_deref() != Some(latest.assistant.as_str())
@@ -449,7 +456,10 @@ mod tests {
         };
         let completed = loaded.turn.subscribe();
         let (_owner, retired) = watch::channel(());
-        let peer = loaded.start("gen".into(), retired, |_| true);
+        let (events, mut displayed) = mpsc::unbounded_channel();
+        let peer = loaded.start("gen".into(), retired, move |event| {
+            events.send(event).is_ok()
+        });
         let wait = async |name: &str| {
             tokio::time::timeout(Duration::from_secs(30), async {
                 while !folder.join(name).exists() {
@@ -482,6 +492,12 @@ mod tests {
         assert!(!peer.busy());
         assert_eq!(completed.borrow().user_hash, text_hash(&reviewed));
         assert_eq!(completed.borrow().assistant_hash, text_hash("Part two"));
+        let reply = tokio::time::timeout(Duration::from_secs(5), displayed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reply.kind, EventKind::Assistant));
+        assert_eq!(reply.text, "Part two");
         let lost = peer.send("Unconfirmed note".into()).unwrap();
         let response = tokio::time::timeout(Duration::from_secs(5), lost)
             .await
