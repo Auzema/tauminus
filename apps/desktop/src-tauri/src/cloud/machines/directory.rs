@@ -250,19 +250,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_held_directory_can_be_renamed_and_differs_from_its_replacement() {
+    fn held_checkout_handles_distinguish_or_block_replacement() {
+        check_held_checkout(HeldDirectory::open);
+        #[cfg(windows)]
+        check_held_checkout(HeldDirectory::open_without_file_ids);
+    }
+
+    fn check_held_checkout(open: fn(&Path) -> io::Result<HeldDirectory>) {
         let temp = tempfile::tempdir().unwrap();
         let original = temp.path().join("selected");
         let moved = temp.path().join("moved");
         let git = original.join(".git");
         std::fs::create_dir_all(&git).unwrap();
-        let held = HeldDirectory::open(&original).unwrap();
-        let held_git = HeldDirectory::open(&git).unwrap();
-        std::fs::rename(&original, &moved).unwrap();
+        let held = open(&original).unwrap();
+        let held_git = open(&git).unwrap();
+        let rename = std::fs::rename(&original, &moved);
+        #[cfg(windows)]
+        if matches!(held.id, DirectoryIdentity::LockedPath(_))
+            || matches!(held_git.id, DirectoryIdentity::LockedPath(_))
+        {
+            let error = rename.unwrap_err();
+            assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error}");
+            drop((held, held_git));
+            std::fs::rename(&original, &moved).unwrap();
+            return;
+        }
+        rename.unwrap();
         std::fs::create_dir(&original).unwrap();
-        assert_eq!(held, HeldDirectory::open(&moved).unwrap());
-        assert_eq!(held_git, HeldDirectory::open(&moved.join(".git")).unwrap());
-        assert_ne!(held, HeldDirectory::open(&original).unwrap());
+        assert_eq!(held, open(&moved).unwrap());
+        assert_eq!(held_git, open(&moved.join(".git")).unwrap());
+        assert_ne!(held, open(&original).unwrap());
     }
 
     #[test]

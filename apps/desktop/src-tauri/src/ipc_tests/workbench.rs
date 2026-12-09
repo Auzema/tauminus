@@ -213,6 +213,7 @@ fn cloud_checkout_identity_covers_plain_projects_and_linked_git_directories() {
     let main = resolve(None);
     assert_ne!(plain, main);
     assert_eq!(main, resolve(None));
+    drop((plain, main));
 
     let linked = call(
         &app,
@@ -227,7 +228,18 @@ fn cloud_checkout_identity_covers_plain_projects_and_linked_git_directories() {
         let approved = resolve(selected);
         assert_eq!(approved, resolve(selected));
         let archive = scratch.0.join(archive);
-        std::fs::rename(&directory, &archive).unwrap();
+        if let Err(error) = std::fs::rename(&directory, &archive) {
+            assert!(
+                cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)),
+                "renaming {}: {error}",
+                directory.display()
+            );
+            assert_eq!(approved, resolve(selected));
+            drop(approved);
+            std::fs::rename(&directory, &archive).unwrap();
+            std::fs::rename(&archive, &directory).unwrap();
+            continue;
+        }
         std::fs::create_dir(&directory).unwrap();
         // Preserve every child, including the linked admin directory when moving the common one.
         let entries = std::fs::read_dir(&archive)
