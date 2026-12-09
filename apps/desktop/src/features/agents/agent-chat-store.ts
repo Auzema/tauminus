@@ -311,11 +311,18 @@ export class AgentChatStore {
   }
 
   async retry(pane: PaneId) {
-    // Recover the original CLI first so a retry never launches a second owner.
     const entry = this.#panes.get(pane);
     if (!entry || !this.#live(pane, entry)) return;
-    if (entry.receiver) await this.raw(pane);
-    if (this.#live(pane, entry) && entry.state.view === "cli") await this.open(pane);
+    if (entry.receiver) {
+      await this.raw(pane);
+      if (!this.#live(pane, entry) || entry.state.view !== "cli") return;
+      const { spec } = entry.controller;
+      if (spec.kind === "plain-agent" && spec.conversation?.cli === "claude-code") {
+        this.#report("Send a message in the raw CLI. When Claude finishes its reply, choose Chat.");
+        return;
+      }
+    }
+    await this.open(pane);
   }
 
   draft(pane: PaneId, text: string) {
