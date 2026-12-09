@@ -18,7 +18,7 @@ use super::*;
 #[cfg(not(test))]
 use super::{
     Arc, ConnectError, Duration, Encoding, GATE_GO, Prompter, SshConnection, TerminalEvent,
-    TerminalInput, TerminalSize, TerminalStream, TopologySink, attach, lock, mpsc,
+    TerminalInput, TerminalSize, TerminalStream, attach, lock, mpsc,
 };
 #[cfg(test)]
 use crate::fakes::{login, prompter};

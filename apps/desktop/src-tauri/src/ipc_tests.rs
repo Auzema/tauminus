@@ -2327,6 +2327,11 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     for (device, password) in [(&a, SYNC_MASTER_A), (&b, SYNC_MASTER_B)] {
         assert!(device.manage(canaries.clone()));
         call(device, "vault_create", json!({"password": password})).unwrap();
+        // The assertions below read both devices between explicit syncs.
+        let status = call(device, "sync_status", json!({})).unwrap();
+        let mut preferences = status["preferences"].clone();
+        preferences["automatic"] = false.into();
+        call(device, "sync_preferences", json!({"preferences": preferences})).unwrap();
     }
     call(
         &a,
