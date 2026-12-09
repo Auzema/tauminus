@@ -273,8 +273,11 @@ export default {id:'test-session-picker',tui(api){
     );
 
     replace_history(&[(2, "Saved reply 2"), (3, "Late completed reply")]);
+    fs::remove_file(folder.join("observed.json")).unwrap();
     let recovered = call(&app, "agent_chat_resume_raw", retry).unwrap();
     assert_eq!(recovered["conversation"], SECOND);
+    // The restore receipt can precede the resumed TUI mounting its empty editor.
+    route(&folder, SECOND, Some(""));
     let latest = open(&recovered["key"]).unwrap();
     assert_eq!(latest["conversation"], SECOND);
     assert_eq!(
