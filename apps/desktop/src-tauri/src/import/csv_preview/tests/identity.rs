@@ -105,6 +105,70 @@ fn a_selected_account_edited_while_the_inventory_writer_is_held_is_not_published
 }
 
 #[test]
+fn changing_the_connections_default_before_inventory_publication_requires_review() {
+    use tauminus_app::ports::HostStore as _;
+    use tauminus_domain::settings::{Scope, Value};
+
+    let (desktop, _scratch) = app("file-default-before-publication");
+    call(
+        &desktop,
+        "vault_create",
+        json!({"password":"fixture passphrase"}),
+    )
+    .unwrap();
+    let replacement = call(
+        &desktop,
+        "identity_save",
+        json!({"identity":{"name":"Build","user":"replacement"}}),
+    )
+    .unwrap();
+    block_on(async {
+        let dir = scratch("default-before-publication");
+        let book = book_in(&dir).await;
+        let settings = desktop.state::<crate::settings::Settings>();
+        let crate::settings::Settings::Ready(settings) = settings.inner() else {
+            panic!("the fixture needs a settings book");
+        };
+        assert!(book.set_link_settings(settings.clone()));
+        let vault = desktop.state::<Arc<Vault>>();
+        let import = CsvImport::default();
+        let first = prepare(
+            &mut *import.0.lock().await,
+            &book,
+            "Name,Host,User\nbuild,build.example,reviewed\n".into(),
+            None,
+            Some(&vault),
+        )
+        .await
+        .unwrap();
+        assert!(first.rows[0].identity.is_none());
+        assert_eq!(first.rows[0].user.as_deref(), Some("reviewed"));
+        let disk = tauminus_store::JsonHostStore::new(dir.join("hosts.json"));
+        let writer = disk.hold_writers().await.unwrap();
+        let save = apply(&import, &book, first.token, vec![0]);
+        tokio::pin!(save);
+        tokio::select! {
+            biased;
+            _ = &mut save => panic!("the host file writer is still held"),
+            () = std::future::ready(()) => {}
+        }
+        settings
+            .write(
+                &Scope::App,
+                "connections.identity",
+                Value::Text(replacement.as_str().unwrap().into()),
+            )
+            .await
+            .unwrap();
+        drop(writer);
+        let result = save.await;
+        assert_eq!(disk.load().await.unwrap().0.hosts().count(), 0);
+        assert!(result.is_err(), "the originally reviewed SSH account changed");
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
 fn discarding_a_preview_during_its_identity_read_keeps_the_replacement_preview() {
     let (desktop, _scratch) = app("discard-pending-file-identities");
     call(
