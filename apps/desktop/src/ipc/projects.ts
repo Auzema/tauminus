@@ -63,6 +63,8 @@ export interface ProjectsClient {
   list(): Promise<ProjectView[]>;
   taskWorktrees(id: string): Promise<TaskWorktreeView[]>;
   createWorktree(id: string, expectedPath: string, name: string): Promise<TaskWorktreeView>;
+  /** Moves the checkout to a private folder and detaches its HEAD. */
+  removeWorktree(id: string, expectedPath: string, branch: string, path: string): Promise<string>;
   /** Checks that the folder exists and can be listed, then reads its Git root. */
   add(input: ProjectAddInput): Promise<AddedProjectView>;
   rename(id: string, name: string): Promise<ProjectView[]>;
@@ -127,6 +129,8 @@ export const tauriProjects: ProjectsClient = {
   taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
   createWorktree: (id, expectedPath, name) =>
     unwrap(commands.projectCreateWorktree(id, expectedPath, name)),
+  removeWorktree: (id, expectedPath, branch, path) =>
+    unwrap(commands.projectRemoveWorktree(id, expectedPath, branch, path)),
   add: (input) => unwrap(commands.projectAdd(input)),
   rename: (id, name) => unwrap(commands.projectRename(id, name)),
   setPath: (id, path) => unwrap(commands.projectSetPath(id, path)),

@@ -322,6 +322,19 @@ impl Projects {
             .collect()
     }
 
+    /// Refresh the writer and reader snapshots from changes saved by another window.
+    ///
+    /// # Errors
+    /// Returns a store error if the persisted list could not be read.
+    pub async fn refresh(&self) -> Result<(), ProjectsError> {
+        let mut current = self.list.lock().await;
+        let saved = self.store.load().await?;
+        if *current != saved {
+            self.take_loaded(&mut current, saved).await;
+        }
+        Ok(())
+    }
+
     /// Adds a project after checking that the folder exists and can be
     /// listed. Without a `name` the folder's last name is used.
     ///
@@ -824,10 +837,7 @@ impl Projects {
                 // Take the other window's list, so the next try builds on it.
                 drop(fence);
                 let reloaded = self.store.load().await?;
-                let _reloaded_fence = self.fence_scopes(current, &reloaded).await;
-                *current = reloaded;
-                self.publish(current);
-                self.revision.send_modify(|r| *r += 1);
+                self.take_loaded(current, reloaded).await;
                 return Err(StoreError::Conflict.into());
             }
             Err(e) => return Err(e.into()),
@@ -836,6 +846,13 @@ impl Projects {
         self.publish(current);
         self.revision.send_modify(|r| *r += 1);
         Ok(())
+    }
+
+    async fn take_loaded(&self, current: &mut ProjectList, saved: ProjectList) {
+        let _fence = self.fence_scopes(current, &saved).await;
+        *current = saved;
+        self.publish(current);
+        self.revision.send_modify(|r| *r += 1);
     }
 
     fn publish(&self, list: &ProjectList) {

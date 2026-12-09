@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import type {
+  CloudMachineScope,
+  CloudMachinesClient,
+  CloudMachineView,
+} from "@/ipc/cloud-machines.ts";
+import { messageOf } from "./hosts-store.ts";
+
+export function scopeLabel(scope: CloudMachineScope): string {
+  return `${scope.account} · ${scope.region} · ${scope.profile}`;
+}
+
+/** Several CLI profiles can read the same EC2 instance in an account and region. */
+function instanceKey(machine: CloudMachineView): string {
+  return JSON.stringify([machine.scope.account, machine.scope.region, machine.instanceId]);
+}
+
+export function machineKey(machine: CloudMachineView): string {
+  const { profile, account, region } = machine.scope;
+  return JSON.stringify([
+    account,
+    region,
+    profile,
+    machine.instanceId,
+    machine.clientToken,
+    machine.worktree,
+    machine.expiresAt,
+  ]);
+}
+
+interface Inventory {
+  loading: boolean;
+  emptySaved: CloudMachineScope[];
+  machines: CloudMachineView[];
+  errors: string[];
+}
+
+/** The startup scan and the cleanup dialog share one inventory. AWS is only queried
+ * for a locally saved scope or a scope the user explicitly chooses to inspect. */
+export class CloudMachinesStore {
+  readonly client: CloudMachinesClient;
+
+  constructor(client: CloudMachinesClient) {
+    this.client = client;
+  }
+
+  #state: Inventory = { loading: false, machines: [], errors: [], emptySaved: [] };
+  #listeners = new Set<() => void>();
+  #added = new Map<string, CloudMachineScope>();
+  #revision = 0;
+
+  getSnapshot = () => this.#state;
+  subscribe = (listener: () => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  #publish(next: Inventory): void {
+    this.#state = next;
+    for (const listener of this.#listeners) listener();
+  }
+
+  remember(machine: CloudMachineView): void {
+    this.#added.set(scopeLabel(machine.scope), machine.scope);
+    const key = instanceKey(machine);
+    this.#publish({
+      ...this.#state,
+      machines: [...this.#state.machines.filter((row) => instanceKey(row) !== key), machine],
+      emptySaved: this.#state.emptySaved.filter(
+        (scope) => scope.account !== machine.scope.account || scope.region !== machine.scope.region,
+      ),
+    });
+  }
+
+  async startup(notify: (message: string) => void): Promise<void> {
+    await this.refresh();
+    const { machines, errors } = this.#state;
+    if (!machines.length && !errors.length) return;
+    const found = machines.length
+      ? `${machines.length} tagged EC2 instance${machines.length === 1 ? "" : "s"} found. `
+      : "";
+    const failed = errors.length ? "Some AWS inventory checks failed. " : "";
+    notify(`${found}${failed}Open Worktree machines in the Hosts menu to review.`);
+  }
+
+  async refresh(extra?: CloudMachineScope): Promise<void> {
+    const revision = ++this.#revision;
+    if (extra) this.#added.set(scopeLabel(extra), extra);
+    const scopes = new Map(this.#added);
+    const saved = new Set<string>();
+    const emptySaved: CloudMachineScope[] = [];
+    const machines = new Map<string, CloudMachineView>();
+    const errors: string[] = [];
+    this.#publish({ ...this.#state, loading: true });
+    try {
+      for (const scope of await this.client.scopes()) {
+        const label = scopeLabel(scope);
+        scopes.set(label, scope);
+        saved.add(label);
+      }
+    } catch (error) {
+      errors.push(`Saved AWS accounts and regions: ${messageOf(error)}`);
+    }
+    for (const scope of scopes.values()) {
+      if (revision !== this.#revision) return;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- one AWS CLI at a time on desktop startup
+        const result = await this.client.list(scope);
+        if (!result.incomplete && result.machines.length === 0 && saved.has(scopeLabel(scope)))
+          emptySaved.push(scope);
+        if (result.incomplete) {
+          errors.push(
+            `${scopeLabel(scope)}: Incomplete EC2 inventory. Some instances could not be identified. You can clean up the listed instances. New launches in this scope require a complete inventory.`,
+          );
+        }
+        for (const row of result.machines) {
+          const key = instanceKey(row);
+          if (!machines.has(key)) machines.set(key, row);
+        }
+      } catch (error) {
+        errors.push(`${scopeLabel(scope)}: ${messageOf(error)}`);
+      }
+    }
+    if (revision === this.#revision)
+      this.#publish({ loading: false, machines: [...machines.values()], errors, emptySaved });
+  }
+
+  async forget(scope: CloudMachineScope): Promise<void> {
+    await this.client.forget(scope);
+    this.#added.delete(scopeLabel(scope));
+    await this.refresh();
+  }
+}

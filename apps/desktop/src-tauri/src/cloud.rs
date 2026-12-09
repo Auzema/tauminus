@@ -19,6 +19,8 @@ use tauri::State;
 use crate::hosts::{Hosts, ImportResult, import_result, listed};
 use crate::ipc::{CommandError, ErrorCode};
 
+pub(crate) mod machines;
+
 /// Entries each list of a preview shows; the rest are counted.
 const MAX_SHOWN: usize = 500;
 

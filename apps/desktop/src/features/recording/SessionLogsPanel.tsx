@@ -48,6 +48,26 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
       });
   }, [client, host, allHosts]);
   useEffect(reload, [reload]);
+  const importCast = async () => {
+    if (!alive.current) return;
+    setBusy(true);
+    setError("");
+    try {
+      const imported = await client.importCast();
+      if (alive.current && imported) {
+        setPlaying(imported);
+        setDeleting(undefined);
+        reload();
+      }
+    } catch (reason) {
+      if (!alive.current) return;
+      if (reason instanceof SessionCommandError && reason.code === "vault_locked") {
+        onUnlock(() => void importCast());
+      } else setError(messageOf(reason));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
   const download = async (recording: RecordingView) => {
     if (!alive.current) return;
     setBusy(true);
@@ -98,6 +118,16 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
           Unlock the vault to search, replay, or export logs. Recording can continue after its key
           has been created.
         </p>
+      )}
+      {(allHosts || host === null) && (
+        <button
+          type="button"
+          className="tm-btn tm-btn-sm justify-self-start"
+          disabled={busy}
+          onClick={() => (locked ? onUnlock(() => void importCast()) : void importCast())}
+        >
+          Import recording
+        </button>
       )}
       {error && <p role="alert">{error}</p>}
       <div

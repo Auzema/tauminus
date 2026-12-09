@@ -4,6 +4,9 @@
 //! Session recordings over IPC: start and stop on a pane, list, play back
 //! (which needs the vault open), bookmarks, and the player's checkpoints.
 
+mod import;
+pub(crate) use import::*;
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -99,7 +102,8 @@ impl From<RecordingError> for CommandError {
             }
             RecordingError::Session(error) => error.into(),
             RecordingError::NotFound(_) => Self::new(ErrorCode::NotFound, error.to_string()),
-            RecordingError::AlreadyRecording
+            RecordingError::InvalidCast(_)
+            | RecordingError::AlreadyRecording
             | RecordingError::TooMany
             | RecordingError::TooLarge => Self::new(ErrorCode::InvalidArgument, error.to_string()),
             RecordingError::Store(_) => Self::new(ErrorCode::StoreFailed, error.to_string()),

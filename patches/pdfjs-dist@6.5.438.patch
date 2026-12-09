@@ -1,0 +1,31 @@
+diff --git a/build/pdf.worker.mjs b/build/pdf.worker.mjs
+index e33f30991d4e81617c2fec43e4eec96de095a39d..75a3cb9c486d751c33daa2276e487addc1696f54 100644
+--- a/build/pdf.worker.mjs
++++ b/build/pdf.worker.mjs
+@@ -34211,6 +34211,7 @@ const DefaultPartialEvaluatorOptions = Object.freeze({
+   standardFontDataUrl: null,
+   wasmUrl: null
+ });
++class ImageSizeLimitError extends Error {}
+ const PatternType = {
+   TILING: 1,
+   SHADING: 2
+@@ -34601,7 +34602,7 @@ class PartialEvaluator {
+     if (maxImageSize !== -1 && w * h > maxImageSize) {
+       const msg = "Image exceeded maximum allowed size and was removed.";
+       if (!ignoreErrors) {
+-        throw new Error(msg);
++        throw new ImageSizeLimitError(msg);
+       }
+       warn(msg);
+       return;
+@@ -59655,6 +59656,9 @@ class Page {
+     for (const annotation of annotations) {
+       if (intentAny || intentDisplay && annotation.mustBeViewed(annotationStorage, renderForms) && annotation.mustBeViewedWhenEditing(isEditing, modifiedIds) || intentPrint && annotation.mustBePrinted(annotationStorage)) {
+         opListPromises.push(annotation.getOperatorList(partialEvaluator, task, intent, annotationStorage).catch(reason => {
++          if (reason instanceof ImageSizeLimitError) {
++            throw reason;
++          }
+           warn("getOperatorList - ignoring annotation data during " + `"${task.name}" task: "${reason}".`);
+           return {
+             opList: null,

@@ -234,15 +234,22 @@ uses the passive project filesystem API and its entry and name-byte limits.
 SSH uses a live connection. No completion runs a host program or opens a file.
 
 The shell must send an OSC 7 file URI before the OSC 133 B input mark for
-each prompt. Its URI may use the machine name reported at the first marked
-prompt before any input, the SSH destination, or localhost on This computer.
+each prompt. The report belongs to the new prompt, after command completion
+or the current prompt's A mark. A named URI identifies the SSH destination,
+localhost on This computer, or the login shell's machine name from its first
+marked prompt before input. An attached tmux control pane uses the saved SSH
+destination and its own project. An anonymous URI cannot identify the host.
 The pane still selects the project and transport. A missing report, a different host, a directory outside
 the project, or a failed listing leaves the static suggestions available.
 The app never substitutes the project's launch directory after a shell changes
 directory. It offers ordinary unquoted argument words, excluding links,
-parent traversal and names needing shell quoting. Hidden entries need a dot prefix.
+parent traversal and names needing shell quoting. Literal punctuation such as the plus signs in
+`libstdc++.so` is supported. Hidden entries need a dot prefix.
 
-The menu holds at most 50 entries including the static results. Accepting a
+On a slow connection, the newest shortcut can reuse the same folder listing
+when the shell echoes the rest of that argument. A fresh prompt or a different
+project or folder invalidates the result. The menu holds at most 50 entries
+including the static results. Accepting a
 directory adds a slash so the user can complete the next component. Accepting
 a file adds a space. Both use the typed-input send gate without Enter and
 recheck the session, prompt, line, current directory and project. With the

@@ -13,6 +13,22 @@ use tauminus_domain::SshTarget;
 use super::*;
 use crate::ipc_tests::{app, call};
 
+impl SavedLinks {
+    pub(crate) fn status_task_handles(&self) -> Vec<tokio::task::AbortHandle> {
+        self.streams
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .flat_map(|streams| {
+                streams
+                    .values()
+                    .map(|stream| stream.task.inner().abort_handle())
+            })
+            .collect()
+    }
+}
+
 #[test]
 fn sync_removal_retires_the_old_worker_and_stream_before_recreation() {
     let (app, _scratch) = app("link-retirement");

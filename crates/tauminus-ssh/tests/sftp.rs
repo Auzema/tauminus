@@ -1512,6 +1512,144 @@ fn assert_private_upload(path: &Path, contents: &[u8]) {
 const REPORT_NAME: &str = "release-report.bin";
 const REPORT_BODY: &str = "fixture-228-sftp-report-contents";
 const REPORT_PASSPHRASE: &str = "fixture-228-sftp-key-passphrase";
+const REPORT_MARKERS: [&str; 3] = [
+    REPORT_BODY,
+    REPORT_PASSPHRASE,
+    "-----BEGIN OPENSSH PRIVATE KEY-----",
+];
+const RECONNECT_TEST: &str = "sftp_round_trip_reports_public_progress_across_reconnect";
+const SFTP_CHILD: &str = "TAUMINUS_TEST_SFTP_RECEIVER_CHILD";
+const RECONNECT_RECEIPT: &str = "verified reconnect destination, notice and bytes";
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the parent must capture both streams through child exit"
+)]
+fn capture_sftp_fixture(name: &str) -> std::process::Output {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--color", "never"])
+        .env(SFTP_CHILD, name)
+        .output()
+        .expect("run the exact SFTP fixture")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReceiverFailure {
+    StdoutMarker,
+    StderrMarker,
+    ChildFailed,
+    MissingReceipt,
+}
+
+fn check_fixture_streams(output: &std::process::Output) -> Result<(), ReceiverFailure> {
+    for (failure, bytes) in [
+        (ReceiverFailure::StdoutMarker, &output.stdout),
+        (ReceiverFailure::StderrMarker, &output.stderr),
+    ] {
+        for marker in REPORT_MARKERS {
+            if bytes
+                .windows(marker.len())
+                .any(|part| part == marker.as_bytes())
+            {
+                return Err(failure);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_reconnect_output(output: &std::process::Output) -> Result<(), ReceiverFailure> {
+    check_fixture_streams(output)?;
+    if !output.status.success() {
+        return Err(ReceiverFailure::ChildFailed);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout
+        .lines()
+        .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+        && stderr.lines().any(|line| line == RECONNECT_RECEIPT)
+    {
+        Ok(())
+    } else {
+        Err(ReceiverFailure::MissingReceipt)
+    }
+}
+
+#[test]
+fn reconnect_output_requires_the_receiver_and_checks_both_streams() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let clean = || std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: b"test result: ok. 1 passed; 0 failed; 0 ignored;\n".to_vec(),
+        stderr: RECONNECT_RECEIPT.as_bytes().to_vec(),
+    };
+    assert_eq!(check_reconnect_output(&clean()), Ok(()));
+    let mut unsuccessful = clean();
+    unsuccessful.status = std::process::ExitStatus::from_raw(1 << 8);
+    assert_eq!(
+        check_reconnect_output(&unsuccessful),
+        Err(ReceiverFailure::ChildFailed)
+    );
+    for marker in REPORT_MARKERS {
+        let mut out = unsuccessful.clone();
+        out.stdout.extend_from_slice(marker.as_bytes());
+        assert_eq!(
+            check_reconnect_output(&out),
+            Err(ReceiverFailure::StdoutMarker)
+        );
+        let mut err = unsuccessful.clone();
+        err.stderr.extend_from_slice(marker.as_bytes());
+        assert_eq!(
+            check_reconnect_output(&err),
+            Err(ReceiverFailure::StderrMarker)
+        );
+    }
+    let mut missing = clean();
+    missing.stderr.clear();
+    assert_eq!(
+        check_reconnect_output(&missing),
+        Err(ReceiverFailure::MissingReceipt)
+    );
+    let mut unrun = clean();
+    unrun.stdout.clear();
+    assert_eq!(
+        check_reconnect_output(&unrun),
+        Err(ReceiverFailure::MissingReceipt)
+    );
+}
+
+#[test]
+fn key_generation_failure_keeps_the_passphrase_out_of_its_diagnostic() {
+    const NAME: &str = "key_generation_failure_keeps_the_passphrase_out_of_its_diagnostic";
+    if std::env::var(SFTP_CHILD).as_deref() != Ok(NAME) {
+        let output = capture_sftp_fixture(NAME);
+        check_fixture_streams(&output).expect("key-generation diagnostic must be public");
+        assert!(
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .any(|line| line.starts_with("ssh-keygen failed with ")),
+            "expected the key-generation child to report the executable and exit status"
+        );
+        return;
+    }
+    let dir = Scratch::new("keygen-failure");
+    keygen(
+        &dir.0,
+        &[
+            "-q",
+            "-p",
+            "-P",
+            REPORT_PASSPHRASE,
+            "-N",
+            REPORT_PASSPHRASE,
+            "-f",
+            "missing",
+        ],
+    );
+}
 
 fn report_queue(setup: &Setup) -> (tauminus_app::Files, tauminus_app::Login) {
     use tauminus_app::ports::{Credentials, Secret};
@@ -1547,11 +1685,7 @@ async fn report_row(
             row.cause.as_deref().unwrap_or_default(),
             row.leftover.as_deref().unwrap_or_default(),
         ] {
-            for marker in [
-                REPORT_BODY,
-                REPORT_PASSPHRASE,
-                "-----BEGIN OPENSSH PRIVATE KEY-----",
-            ] {
+            for marker in REPORT_MARKERS {
                 assert!(!text.contains(marker), "fixture marker in transfer {id}");
             }
         }
@@ -1634,10 +1768,29 @@ async fn upload_report(
 }
 
 #[tokio::test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the parent requires a receipt after the final receiver assertions"
+)]
 async fn sftp_round_trip_reports_public_progress_across_reconnect() {
+    if std::env::var(SFTP_CHILD).as_deref() != Ok(RECONNECT_TEST) {
+        if sshd_binary().is_none() {
+            return;
+        }
+        let output = capture_sftp_fixture(RECONNECT_TEST);
+        check_reconnect_output(&output).unwrap_or_else(|failure| {
+            panic!("SFTP reconnect child {}: {failure:?}", output.status)
+        });
+        return;
+    }
+    let setup = setup().await.expect("the reconnect receiver requires sshd");
+    verify_report_reconnect(setup).await;
+    eprintln!("{RECONNECT_RECEIPT}");
+}
+
+async fn verify_report_reconnect(setup: Setup) {
     use tauminus_app::TransferStatus;
 
-    let Some(setup) = setup().await else { return };
     let size = 16 * MIB;
     let mut link = download_link::DownloadLink::start(setup.sshd.port).await;
     std::fs::write(
@@ -1667,13 +1820,16 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
         .unwrap();
     let mut notices = files.notice_events();
     let (remote, expected) = upload_report(&setup, &files, session, size).await;
-    assert_eq!(
-        notices.try_recv().unwrap(),
-        (
-            Some(login.host.clone()),
-            tauminus_app::notify::TransferNotice::Completed
-        )
-    );
+    let mut expect_completion = || {
+        assert_eq!(
+            notices.try_recv().unwrap(),
+            (
+                Some(login.host.clone()),
+                tauminus_app::notify::TransferNotice::Completed
+            )
+        );
+    };
+    expect_completion();
 
     let into = setup.scratch.path("dl");
     std::fs::create_dir(&into).unwrap();
@@ -1734,13 +1890,7 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
     assert_eq!(done.progress.resumed_from, second_offset);
     assert_eq!(done.progress.done, size as u64);
     assert_eq!(done.progress.total, size as u64);
-    assert_eq!(
-        notices.try_recv().unwrap(),
-        (
-            Some(login.host),
-            tauminus_app::notify::TransferNotice::Completed
-        )
-    );
+    expect_completion();
     assert!(matches!(
         notices.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)

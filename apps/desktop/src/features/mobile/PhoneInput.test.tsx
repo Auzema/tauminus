@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -207,6 +207,355 @@ it("submits the composer as a paste to the named pane after confirmation", async
   await ask.getByRole("button", { name: "Paste", exact: true }).click();
   await expect.poll(() => received.join("")).toBe("\u001b[200~echo first\recho second\u001b[201~");
 });
+
+function localSpeechFixture() {
+  class Speech extends EventTarget {
+    static available = vi.fn<() => Promise<string>>();
+    #local = false;
+    get processLocally() {
+      return this.#local;
+    }
+    set processLocally(local: boolean) {
+      this.#local = local;
+    }
+    lang = "";
+    start = vi.fn<() => void>();
+    stop = vi.fn<() => void>();
+    abort = vi.fn<() => void>();
+    constructor() {
+      super();
+      engines.push(this);
+    }
+    result(transcript: string, isFinal = true) {
+      this.dispatchEvent(
+        Object.assign(new Event("result"), {
+          resultIndex: 0,
+          results: [{ isFinal, 0: { transcript } }],
+        }),
+      );
+    }
+  }
+  const engines: Speech[] = [];
+  vi.stubGlobal("SpeechRecognition", Speech);
+  return { engines, available: Speech.available };
+}
+
+it("waits for dictation to finish after Stop before sending the complete draft", async () => {
+  const { engines, available } = localSpeechFixture();
+  try {
+    const { view, received } = await phone();
+    await view.getByRole("button", { name: "Expand input" }).click();
+    const dictate = view.getByRole("button", { name: "Dictate on device" });
+    await expect.element(dictate).toBeVisible();
+    expect(available).not.toHaveBeenCalled();
+    expect(engines).toHaveLength(0);
+    const draft = view.getByPlaceholder("Type a command");
+    await draft.fill("first");
+    await dictate.click();
+    const engine = engines[0]!;
+    expect(engine.processLocally).toBe(true);
+    expect(engine.lang).toBe("");
+    expect(engine.start).toHaveBeenCalledOnce();
+    const send = view.getByRole("button", { name: "Send to terminal" });
+    await expect.element(send).toBeDisabled();
+    await view.getByRole("button", { name: "Stop dictation" }).click();
+    expect(engine.stop).toHaveBeenCalledOnce();
+    engine.dispatchEvent(new Event("start"));
+    expect(engine.stop).toHaveBeenCalledTimes(2);
+    // A submit from the form must obey the same pending-recognition check as a tap.
+    send.element().closest("form")!.requestSubmit();
+    expect(received).toEqual([]);
+    engine.result("partial", false);
+    engine.result("final");
+    await expect.element(draft).toHaveValue("first final");
+    await expect.element(send).toBeDisabled();
+    engine.dispatchEvent(new Event("end"));
+    await expect.element(send).toBeEnabled();
+    expect(received).toEqual([]);
+    await send.click();
+    await expect.poll(() => received).toEqual(["first final"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("aborts a late microphone start after Back and pastes a dictated compact draft once", async () => {
+  const { engines } = localSpeechFixture();
+  try {
+    const { view, command, received, output, terminal } = await phone();
+    output("\u001b[?2004h");
+    await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+    const expand = view.getByRole("button", { name: "Expand input" });
+    const back = view.getByRole("button", { name: "Back to Terminal" });
+    const dictate = view.getByRole("button", { name: "Dictate on device" });
+    await expand.click();
+    await dictate.click();
+    const pending = engines[0]!;
+    await back.click();
+    expect(pending.abort).toHaveBeenCalledOnce();
+    await expand.click();
+    await dictate.click();
+    const current = engines[1]!;
+    pending.dispatchEvent(new Event("start"));
+    expect(pending.abort).toHaveBeenCalledTimes(2);
+    pending.result("stale");
+    pending.dispatchEvent(new Event("end"));
+    expect(current.abort).not.toHaveBeenCalled();
+    current.dispatchEvent(new Event("start"));
+    current.result("pwd");
+    await expect.element(view.getByPlaceholder("Type a command")).toHaveValue("pwd");
+    await back.click();
+    expect(current.abort).toHaveBeenCalledOnce();
+    current.result("late");
+    await expect.element(command).toHaveFocus();
+    await expect.element(command).toHaveValue("pwd");
+    expect(received).toEqual([]);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => received).toEqual(["\u001b[200~pwd\u001b[201~"]);
+    await expect.element(command).toHaveValue("");
+    await command.fill("echo typed");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => received).toEqual(["\u001b[200~pwd\u001b[201~", "echo typed", "\r"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the dictated draft when compact Ctrl consumes a keyboard replacement", async () => {
+  const { engines } = localSpeechFixture();
+  try {
+    const { view, command, received, output, terminal } = await phone();
+    output("\u001b[?2004h");
+    await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+    await view.getByRole("button", { name: "Expand input" }).click();
+    await view.getByRole("button", { name: "Dictate on device" }).click();
+    const engine = engines[0]!;
+    engine.result("pwd");
+    engine.dispatchEvent(new Event("end"));
+    await view.getByRole("button", { name: "Back to Terminal" }).click();
+    await view.getByRole("button", { name: /^Ctrl/u }).click();
+    const input = command.element();
+    if (!(input instanceof HTMLInputElement)) throw new Error("Expected the compact command input");
+    input.select();
+    Reflect.set(HTMLInputElement.prototype, "value", "a", input);
+    input.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "insertText", data: "a" }),
+    );
+    await expect.element(command).toHaveValue("pwd");
+    await expect.poll(() => received).toEqual(["\u0001"]);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => received).toEqual(["\u0001", "\u001b[200~pwd\u001b[201~"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["expanded", "compact"] as const)(
+  "distinguishes a full keyboard replacement from a partial edit in the %s field",
+  async (mode) => {
+    const { engines } = localSpeechFixture();
+    try {
+      const { view, command, received, output, terminal } = await phone();
+      output("\u001b[?2004h");
+      await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+      const expand = view.getByRole("button", { name: "Expand input" });
+      const back = view.getByRole("button", { name: "Back to Terminal" });
+      const draft = view.getByPlaceholder("Type a command");
+      const expected: string[] = [];
+      async function checkEdit(
+        spoken: string,
+        start: number,
+        replacement: string,
+        written: string[],
+      ) {
+        await expand.click();
+        await view.getByRole("button", { name: "Dictate on device" }).click();
+        const engine = engines.at(-1)!;
+        engine.result(spoken);
+        engine.dispatchEvent(new Event("end"));
+        await expect.element(draft).toHaveValue(spoken);
+        if (mode === "compact") await back.click();
+        const input = (mode === "expanded" ? draft : command).element();
+        if (!(input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement))
+          throw new Error("Expected an editable command field");
+        input.focus();
+        input.setSelectionRange(start, spoken.length);
+        await userEvent.keyboard(replacement);
+        if (mode === "expanded") await back.click();
+        await expect.element(command).toHaveValue(spoken.slice(0, start) + replacement);
+        expect(received).toEqual(expected);
+        await userEvent.keyboard("{Enter}");
+        expected.push(...written);
+        await expect.poll(() => received).toEqual(expected);
+      }
+      await checkEdit("pwd", 1, "art", ["\u001b[200~part\u001b[201~"]);
+      await checkEdit("pwd", 0, "echo typed", ["echo typed", "\r"]);
+      await checkEdit("x", 0, "x", ["x", "\r"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+async function undoKeyboardReplacement(editor: HTMLTextAreaElement) {
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+async function commitImeReplacement(editor: HTMLTextAreaElement) {
+  const ime = cdp();
+  await ime.send("Input.imeSetComposition", { text: "ty", selectionStart: 2, selectionEnd: 2 });
+  await expect.element(editor).toHaveValue("ty");
+  await ime.send("Input.insertText", { text: "typed" });
+  await expect.element(editor).toHaveValue("typed");
+}
+
+async function undoImeReplacement(editor: HTMLTextAreaElement) {
+  await commitImeReplacement(editor);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+function restoreEditGroup(
+  editor: HTMLTextAreaElement,
+  action: "historyUndo" | "historyRedo",
+  value: string,
+) {
+  // Chromium can group successive Backspaces into one edit. Reproduce that input
+  // boundary even when the host keyboard splits the deletions into smaller groups.
+  Reflect.set(HTMLTextAreaElement.prototype, "value", value, editor);
+  editor.setSelectionRange(value.length, value.length);
+  editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: action }));
+}
+
+async function backspaceThenUndoTyping(editor: HTMLTextAreaElement) {
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+  await userEvent.keyboard("{Backspace}".repeat(editor.value.length));
+  await expect.element(editor).toHaveValue("");
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("");
+}
+
+async function undoGroupedBackspaces(editor: HTMLTextAreaElement) {
+  await backspaceThenUndoTyping(editor);
+  restoreEditGroup(editor, "historyUndo", "spoken");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+it.each([
+  {
+    action: "Undo",
+    edit: undoKeyboardReplacement,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoKeyboardReplacement(editor);
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "native Undo of consecutive Backspaces",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenUndoTyping(editor);
+      await userEvent.keyboard("{Control>}z{/Control}".repeat("spoken".length));
+    },
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Undo of grouped Backspaces",
+    edit: undoGroupedBackspaces,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo of grouped Backspaces and the typed replacement",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoGroupedBackspaces(editor);
+      restoreEditGroup(editor, "historyRedo", "");
+      await expect.element(editor).toHaveValue("");
+      restoreEditGroup(editor, "historyRedo", "x");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "an IME commit",
+    edit: commitImeReplacement,
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "Undo of an IME commit",
+    edit: undoImeReplacement,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo of an IME commit",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoImeReplacement(editor);
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    },
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "Undo restores a keyboard copy of the spoken words",
+    edit: async (editor: HTMLTextAreaElement) => {
+      async function replace(word: string) {
+        editor.select();
+        await userEvent.keyboard(word);
+        await expect.element(editor).toHaveValue(word);
+      }
+      await replace("x");
+      await replace("spoken");
+      await replace("y");
+      await userEvent.keyboard("{Control>}z{/Control}");
+    },
+    value: "spoken",
+    writes: ["spoken", "\r"],
+  },
+])(
+  "submits the compact draft to the receiving terminal after $action",
+  async ({ edit, value, writes }) => {
+    const { engines } = localSpeechFixture();
+    try {
+      const { view, command, received, output, terminal } = await phone();
+      output("\u001b[?2004h");
+      await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+      await view.getByRole("button", { name: "Expand input" }).click();
+      await view.getByRole("button", { name: "Dictate on device" }).click();
+      const engine = engines[0]!;
+      engine.result("spoken");
+      engine.dispatchEvent(new Event("end"));
+      const draft = view.getByRole("textbox", { name: "Home on This computer" });
+      await expect.element(draft).toHaveValue("spoken");
+      const editor = draft.element();
+      if (!(editor instanceof HTMLTextAreaElement)) throw new Error("Expected the expanded editor");
+      editor.focus();
+      editor.select();
+      await edit(editor);
+      await expect.element(draft).toHaveValue(value);
+      await view.getByRole("button", { name: "Back to Terminal" }).click();
+      await expect.element(command).toHaveValue(value);
+      expect(received).toEqual([]);
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => received).toEqual(writes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("takes smart keys only from the live pane's current reported question", async () => {
   const { view, agents, command, received, terminal } = await phone();

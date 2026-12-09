@@ -17,6 +17,8 @@ pub(super) const KEY_ID: &str = "fixture-228-s3-access-id";
 pub(super) struct Bucket {
     pub(super) objects: Mutex<BTreeMap<String, Vec<u8>>>,
     pub(super) seen: Mutex<Vec<(String, String, bool)>>,
+    /// Headers as received, keyed by the raw target of each successful PUT.
+    pub(super) put_headers: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     pub(super) quirk: Quirk,
     /// Keys a listing page holds; 2 when 0.
     pub(super) page: usize,
@@ -240,6 +242,7 @@ impl Bucket {
                         );
                     }
                 }
+                self.put_headers.lock().unwrap().insert(target, headers);
                 objects.insert(key, body);
                 respond(&mut stream, "200 OK", b"");
             }

@@ -337,7 +337,7 @@ fn connect_saved_host(
     host: &str,
     events: &std::sync::mpsc::Receiver<(u32, Value)>,
     canaries: &SecretFlowCanaries,
-) {
+) -> Vec<tokio::task::AbortHandle> {
     let subscription = call(
         app,
         "link_status",
@@ -356,12 +356,16 @@ fn connect_saved_host(
                 .as_array()
                 .is_some_and(|runtimes| runtimes.iter().any(|runtime| runtime == "tmux"))
     });
+    let retiring = app
+        .state::<Arc<crate::host_links::SavedLinks>>()
+        .status_task_handles();
     call(
         app,
         "link_status_release",
         json!({"id": host, "subscription": subscription}),
     )
     .unwrap();
+    retiring
 }
 
 #[test]
@@ -402,7 +406,7 @@ fn saved_session_rescan_and_attach_publish_only_public_session_state() {
     let read = |command| call(&app, command, json!({"hostId": host})).unwrap();
     assert_eq!(read("inventory_sessions_get")["sessions"], json!([]));
 
-    connect_saved_host(&app, &host, &events, &canaries);
+    let retiring = connect_saved_host(&app, &host, &events, &canaries);
     let scan = read("inventory_scan");
     let key = assert_session(&scan, "editor", folder);
     assert_eq!(scan["sessions"][0]["attached"], 0);
@@ -451,7 +455,5 @@ fn saved_session_rescan_and_attach_publish_only_public_session_state() {
     check_stored(&app, &canaries, &host, &key, witness, folder);
     check_upload(&app, &host, &scratch.0, Path::new(folder));
     check_local_forward(&app, &host, &canaries);
-    for (_, event) in events.try_iter() {
-        canaries.check_json("remaining discovery callbacks", &event);
-    }
+    super::status_subscriptions::finish_status(&app, &events, &canaries, retiring);
 }

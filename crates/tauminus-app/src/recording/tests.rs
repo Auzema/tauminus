@@ -87,6 +87,14 @@ impl RecordingStore for MemoryStore {
         }))
     }
 
+    fn create_import(
+        &self,
+        meta: &RecordingMeta,
+        public: &[u8; 32],
+    ) -> Result<Box<dyn RecordingSink>, String> {
+        self.create(meta, public)
+    }
+
     fn list(&self) -> Result<Vec<RecordingMeta>, String> {
         Ok(lock(&self.finished).values().cloned().collect())
     }
@@ -197,6 +205,42 @@ async fn wait_for(mut done: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out");
+}
+
+#[tokio::test]
+async fn personal_import_requires_at_least_two_columns_in_headers_and_resizes() {
+    let (_, vault) = vault();
+    vault
+        .create(secret("ordinary fixture password"))
+        .await
+        .unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let recordings = Recordings::new(
+        Arc::clone(&store) as Arc<dyn RecordingStore>,
+        vault,
+        Arc::new(SessionManager::new(SessionConfig::default())),
+    );
+    for (cast, reason) in [
+        (
+            r#"{"version":2,"width":1,"height":3}"#,
+            "invalid terminal size",
+        ),
+        (
+            "{\"version\":2,\"width\":80,\"height\":24}\n[1,\"r\",\"1x3\"]",
+            "invalid resize event",
+        ),
+    ] {
+        assert!(matches!(
+            recordings.import_cast(cast.as_bytes()).await,
+            Err(RecordingError::InvalidCast(message)) if message == reason
+        ));
+        assert!(store.list().unwrap().is_empty());
+        assert!(lock(&store.written).is_empty());
+    }
+    let supported = "{\"version\":2,\"width\":2,\"height\":3}\n[1,\"r\",\"2x4\"]";
+    let meta = recordings.import_cast(supported.as_bytes()).await.unwrap();
+    assert!(meta.complete);
+    assert_eq!(meta.duration_ms, 1000);
 }
 
 #[tokio::test]

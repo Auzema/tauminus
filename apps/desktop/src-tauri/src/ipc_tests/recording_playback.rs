@@ -24,8 +24,15 @@ const VISIBLE: &str = "ordinary playback output";
 type Chunks = std::sync::mpsc::Receiver<(u32, Option<Vec<u8>>)>;
 
 fn recording_app(name: &str) -> (App<MockRuntime>, Scratch, Chunks) {
+    recording_app_with(name, mock_builder())
+}
+
+fn recording_app_with(
+    name: &str,
+    builder: tauri::Builder<MockRuntime>,
+) -> (App<MockRuntime>, Scratch, Chunks) {
     let (send, chunks) = std::sync::mpsc::channel();
-    let builder = mock_builder().channel_interceptor(move |_, CallbackFn(id), _, body| {
+    let builder = builder.channel_interceptor(move |_, CallbackFn(id), _, body| {
         let raw = if let InvokeResponseBody::Raw(bytes) = body {
             Some(bytes.clone())
         } else {
@@ -165,3 +172,5 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
     );
     assert_eq!(bookmarks().unwrap(), marks);
 }
+
+mod import;

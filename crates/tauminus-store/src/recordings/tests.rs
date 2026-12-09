@@ -359,3 +359,45 @@ fn the_folder_and_files_are_this_users_only() {
         assert_eq!(mode(&entry.path()), 0o600, "{:?}", entry.path());
     }
 }
+
+#[test]
+fn retry_reclaims_abandoned_imports_and_preserves_active_and_published_casts() {
+    let dir = Dir::new("abandoned-import");
+    let store = FileRecordingStore::new(dir.0.clone());
+    let (secret, public) = keys();
+    let abandoned = meta(&store, 1);
+    let mut old = store.create_import(&abandoned, &public).unwrap();
+    old.write(b"abandoned").unwrap();
+    old.flush().unwrap();
+    let active = meta(&store, 2);
+    let mut live = store.create_import(&active, &public).unwrap();
+    live.write(b"still active").unwrap();
+    live.flush().unwrap();
+    drop(old);
+    let published = meta(&store, 3);
+    let mut complete = store.create_import(&published, &public).unwrap();
+    complete.write(b"published").unwrap();
+    complete.finish(&published).unwrap();
+    assert!(!store.path(&abandoned.id, ".cast.sealed").unwrap().exists());
+    assert!(!store.path(&abandoned.id, IMPORT_MARKER).unwrap().exists());
+    assert!(store.path(&active.id, IMPORT_MARKER).unwrap().exists());
+    // Simulate exit after manifest publication and before marker removal.
+    std::fs::write(store.path(&published.id, IMPORT_MARKER).unwrap(), b"").unwrap();
+    let retry = FileRecordingStore::new(dir.0.clone());
+    let fresh = meta(&retry, 4);
+    retry
+        .create_import(&fresh, &public)
+        .unwrap()
+        .finish(&fresh)
+        .unwrap();
+    assert_eq!(
+        text(&retry, &published.id, &secret),
+        ("published".into(), true)
+    );
+    assert!(!retry.path(&published.id, IMPORT_MARKER).unwrap().exists());
+    live.finish(&active).unwrap();
+    assert_eq!(
+        text(&retry, &active.id, &secret),
+        ("still active".into(), true)
+    );
+}

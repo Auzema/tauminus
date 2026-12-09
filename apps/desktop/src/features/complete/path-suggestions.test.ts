@@ -22,6 +22,33 @@ describe("path completion", () => {
     expect(query("cat na", "/workbench")).toBeUndefined();
   });
 
+  it("maps host-family roots and shell-literal punctuation to the actual directory", () => {
+    expect(query("cat lib++/lib", "/srv/a/b/src", "/srv/a\\b")).toBeUndefined();
+    expect(query("cat lib++/lib", "/srv/a\\b/src", "/srv/a\\b")).toEqual({
+      folder: "src/lib++",
+      prefix: "lib",
+      base: "lib++/",
+    });
+    expect(query("cat n", "/c:/WORK/src", "C:\\Work")?.folder).toBe("src");
+    expect(query("cat n", "/C:/K/src", "c:\\?")).toBeUndefined();
+    expect(query("cat n", "/srv/app", "/srv/App")).toBeUndefined();
+    const q = query("cat lib++/lib")!;
+    expect(
+      pathSuggestions(q, [entry("libstdc++.so"), entry("lib*.so"), entry("lib$(pwd)")], 50).map(
+        (item) => item.name,
+      ),
+    ).toEqual(["lib++/libstdc++.so"]);
+  });
+
+  it("keeps a literal equals inside arguments and leaves shell expansion to the shell", () => {
+    const first = query("cat year")!;
+    expect(pathSuggestions(first, [entry("year=2026", "dir")], 1)[0]?.name).toBe("year=2026/");
+    expect(query("cat year=2026/pa")?.folder).toBe("src/year=2026");
+    expect(query("cat =cmd")).toBeUndefined();
+    expect(query("X=7 y")).toBeUndefined();
+    expect(pathSuggestions(query("cat ")!, [entry("=cmd")], 1)).toEqual([]);
+  });
+
   it.each([
     "cat ../na",
     "cat $HOME/na",
@@ -40,7 +67,7 @@ describe("path completion", () => {
       authority: "web",
       path: "/work/our files",
     });
-    expect(directoryReport("file:///C:/Work")).toEqual({ authority: "", path: "C:/Work" });
+    expect(directoryReport("file:///C:/Work")).toEqual({ authority: "", path: "/C:/Work" });
     for (const report of [
       "https://web/work",
       "file://user@web/work",

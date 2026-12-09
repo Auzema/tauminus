@@ -16,6 +16,7 @@ use tauminus_app::ports::BoxFuture;
 use tauminus_cli::Finder;
 use tokio::sync::Semaphore;
 
+pub mod machines;
 mod parse;
 
 /// How long one command may take: `az` alone starts in seconds.
@@ -116,10 +117,16 @@ impl Clis {
     /// Runs `cli` with `args` and reads its JSON.
     async fn run(&self, cli: &Cli, args: &[&str]) -> Result<Value, String> {
         let program = self.find(cli)?;
-        // AWS's pager and prompts would wait for a terminal.
-        let env = [("AWS_PAGER", ""), ("AWS_CLI_AUTO_PROMPT", "off")];
-        let run =
-            tauminus_cli::run(cli.name, &program, args, &env, self.deadline, MAX_OUTPUT, 0).await?;
+        self.run_at(cli, &program, args).await
+    }
+
+    async fn run_at(
+        &self,
+        cli: &Cli,
+        program: &std::path::Path,
+        args: &[&str],
+    ) -> Result<Value, String> {
+        let run = self.command(cli, program, args).await?;
         if !run.status.success() {
             return Err(format!(
                 "{} failed ({}): {}",
@@ -128,6 +135,17 @@ impl Clis {
         }
         serde_json::from_slice(&run.stdout)
             .map_err(|_| format!("{} printed what is not JSON", cli.name))
+    }
+
+    async fn command(
+        &self,
+        cli: &Cli,
+        program: &std::path::Path,
+        args: &[&str],
+    ) -> Result<tauminus_cli::Run, String> {
+        // AWS's pager and prompts would wait for a terminal.
+        let env = [("AWS_PAGER", ""), ("AWS_CLI_AUTO_PROMPT", "off")];
+        tauminus_cli::run(cli.name, program, args, &env, self.deadline, MAX_OUTPUT, 0).await
     }
 
     async fn list(&self, request: &CloudRequest) -> Result<Listing, String> {

@@ -1,16 +1,41 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type CompositionEvent,
+  type FormEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { ArrowUp, Maximize } from "@/design/icons.tsx";
 import type { ListedAgent } from "@/features/agents/agents-list.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
+import { PhoneDictation } from "./PhoneDictation.tsx";
 
 const noSubscribe = () => () => {};
 
 type Latch = "off" | "once" | "locked";
+type DraftField = HTMLInputElement | HTMLTextAreaElement;
+type DraftPosition = { start: number | null; end: number | null };
+type DraftEdit = {
+  position: DraftPosition | null;
+  composition: string | undefined;
+  dictated: boolean;
+};
+type DraftHistory = {
+  value: string;
+  undo: DraftEdit[];
+  redo: { edit: DraftEdit; value: string; dictated: boolean }[];
+};
+
+function position(field: DraftField): DraftPosition {
+  return { start: field.selectionStart, end: field.selectionEnd };
+}
+
 const arrows = [
   ["Up", "↑", "A"],
   ["Down", "↓", "B"],
@@ -47,6 +72,7 @@ export function PhoneInput({
   terminal,
   tab,
   project,
+  uploadProject,
   host,
   branch,
   composing,
@@ -57,6 +83,7 @@ export function PhoneInput({
   terminal: TerminalController;
   tab: Tab;
   project: string;
+  uploadProject: string | undefined;
   host: string;
   branch: string | null | undefined;
   composing: boolean;
@@ -65,9 +92,22 @@ export function PhoneInput({
 }) {
   const [ctrl, setCtrl] = useState<Latch>("off");
   const [text, setText] = useState("");
+  const [listening, setListening] = useState(false);
+  const [dictated, setDictated] = useState(false);
+  const replacement = useRef<DraftHistory | null>(null);
+  const beforeEdit = useRef<DraftPosition | null>(null);
+  const beforeComposition = useRef<{ value: string; position: DraftPosition } | null>(null);
   const [hasPassword, setHasPassword] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const rememberSelection = (event: Event) => {
+      const input = editor.current ?? field.current;
+      if (input && input === event.target) beforeEdit.current = position(input);
+    };
+    if (!secret) document.addEventListener("beforeinput", rememberSelection, true);
+    return () => document.removeEventListener("beforeinput", rememberSelection, true);
+  }, [secret]);
   const expandedBefore = useRef(false);
   useLayoutEffect(() => {
     if (composing) editor.current?.focus();
@@ -98,8 +138,14 @@ export function PhoneInput({
   const release = () => {
     if (ctrl === "once") setCtrl("off");
   };
+  const clearDraft = () => {
+    setText("");
+    setDictated(false);
+    replacement.current = null;
+    beforeComposition.current = null;
+  };
   const key = (data: string) => {
-    if (!secret && (data === "\u001b" || data === "\u0003")) setText("");
+    if (!secret && (data === "\u001b" || data === "\u0003")) clearDraft();
     send(data);
     release();
     field.current?.focus();
@@ -110,8 +156,104 @@ export function PhoneInput({
     key(byte);
     return true;
   };
+  const changeDraft = (
+    previous: string,
+    selection: DraftPosition | null,
+    replaces: boolean,
+    composition?: string,
+  ) => {
+    let history = replacement.current;
+    if (dictated && replaces && history?.value !== previous) {
+      history = { value: previous, undo: [], redo: [] };
+      replacement.current = history;
+    }
+    if (history) {
+      history.redo.length = 0;
+      // Only departures from this text can be confused with restoring dictation.
+      if (history.value === previous)
+        history.undo.push({ position: selection, composition, dictated });
+    }
+    if (replaces) setDictated(false);
+  };
+  const trackDraftInput = (event: FormEvent<DraftField>) => {
+    const input = event.nativeEvent;
+    const selection = beforeEdit.current;
+    beforeEdit.current = null;
+    if (secret || !(input instanceof InputEvent) || input.isComposing) return;
+    const value = event.currentTarget.value;
+    const history = replacement.current;
+    if (input.inputType === "historyUndo") {
+      if (history?.value === value) {
+        // Undo normally restores the group's original selection. IMEs can restore
+        // the preedit range instead, so also match the value their commit produced.
+        const restored = position(event.currentTarget);
+        const index = history.undo.findLastIndex(
+          (step) =>
+            step.composition === text ||
+            !step.position ||
+            (step.position.start === restored.start && step.position.end === restored.end),
+        );
+        const edit = history.undo[index];
+        if (edit) {
+          history.undo.length = index;
+          history.redo.push({ edit, value: text, dictated });
+        }
+        setDictated(edit?.dictated ?? true);
+      }
+      return;
+    }
+    if (input.inputType === "historyRedo") {
+      const step = history?.redo.at(-1);
+      if (history?.value === text && step?.value === value) {
+        history.redo.pop();
+        history.undo.push(step.edit);
+        setDictated(step.dictated);
+      }
+      return;
+    }
+    if (!dictated && !history) return;
+    if (
+      input.inputType === "insertText" &&
+      input.data &&
+      event.currentTarget === field.current &&
+      ctrl !== "off" &&
+      controlByte(input.data) !== undefined
+    )
+      return;
+    if (input.inputType === "insertFromComposition" && beforeComposition.current) return;
+    // Keep the empty draft's mode until new text arrives. Undo can restore an
+    // entire group of deletions without revisiting the last character deleted.
+    const replaces =
+      value !== "" &&
+      (text === "" ||
+        ((input.inputType === "insertText" || input.inputType === "insertFromComposition") &&
+          input.data === value));
+    changeDraft(
+      text,
+      selection,
+      replaces,
+      input.inputType === "insertFromComposition" ? value : undefined,
+    );
+  };
+  const draftEvents = {
+    onInput: trackDraftInput,
+    onCompositionStart: (event: CompositionEvent<DraftField>) => {
+      beforeComposition.current =
+        !secret && (dictated || replacement.current)
+          ? { value: text, position: position(event.currentTarget) }
+          : null;
+    },
+    onCompositionEnd: (event: CompositionEvent<DraftField>) => {
+      const previous = beforeComposition.current;
+      beforeComposition.current = null;
+      if (previous && event.data) {
+        const value = event.currentTarget.value;
+        changeDraft(previous.value, previous.position, event.data === value, value);
+      }
+    },
+  };
   const submit = () => {
-    if (!live()) return;
+    if (!live() || listening) return;
     if (secret) {
       const password = field.current;
       if (password?.value && terminal.atSecretPrompt) {
@@ -123,25 +265,33 @@ export function PhoneInput({
       return;
     }
     if (!text.trim() || terminal.atSecretPrompt) return;
-    if (composing) {
-      // Cancel returns to the multiline draft that opened the confirmation.
-      editor.current?.focus();
+    if (composing || dictated) {
+      const input = editor.current ?? field.current;
+      if (!input) return;
+      const displayed = input.value;
+      input.focus();
       terminal.inputToPane(text, true, () => {
-        if (editor.current?.value !== text) return;
-        setText("");
+        if (input !== (editor.current ?? field.current) || input.value !== displayed) return;
+        clearDraft();
         compose(false);
       });
       return;
     }
     send(text);
     send("\r");
-    setText("");
+    clearDraft();
   };
   const spec = terminal.spec;
   const agent = spec.kind === "plain-agent" || tab.kind === "agent";
   const hostName =
     spec.kind === "serial" ? spec.port.path : spec.kind === "plain-agent" ? spec.hostLabel : host;
   const context = project + " on " + hostName + (branch ? ", " + branch : "");
+  const uploadTarget =
+    composing && !disabled && !secret && shell.files?.uploadForAgent && uploadProject
+      ? shell.diffNotes
+          .targets(uploadProject, agents)
+          .find((target) => target.paneId === tab.focused && target.sessionId === session)
+      : undefined;
 
   if (composing)
     return (
@@ -158,9 +308,39 @@ export function PhoneInput({
           ref={editor}
           placeholder={agent ? "Message the agent" : "Type a command"}
           value={text}
+          {...draftEvents}
           onChange={(e) => setText(e.target.value)}
         />
-        <button type="submit" className="tm-btn tm-btn-primary" disabled={disabled || !text.trim()}>
+        {!disabled && !secret && (
+          <PhoneDictation
+            listening={listening}
+            setListening={setListening}
+            append={(words) => {
+              if (!live() || terminal.atSecretPrompt) return;
+              replacement.current = null;
+              setText((draft) => draft + (draft && !/\s$/u.test(draft) ? " " : "") + words);
+              setDictated(true);
+            }}
+          />
+        )}
+        {uploadProject && uploadTarget && (
+          <button
+            type="button"
+            className="tm-btn"
+            disabled={listening}
+            onClick={() => {
+              if (live() && !terminal.atSecretPrompt)
+                shell.agentContext.showAgentUpload(uploadProject, uploadTarget);
+            }}
+          >
+            Upload file or image
+          </button>
+        )}
+        <button
+          type="submit"
+          className="tm-btn tm-btn-primary"
+          disabled={disabled || listening || !text.trim()}
+        >
           Send to terminal <ArrowUp size={18} />
         </button>
       </form>
@@ -297,6 +477,7 @@ export function PhoneInput({
           disabled={disabled}
           placeholder={agent ? "Message the agent" : "Type a command"}
           value={secret ? undefined : text}
+          {...draftEvents}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}

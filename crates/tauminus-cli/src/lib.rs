@@ -171,6 +171,52 @@ pub async fn run(
     max_out: usize,
     reserve: usize,
 ) -> Result<Run, String> {
+    run_with_env(
+        name,
+        program,
+        args,
+        ChildEnv {
+            set: env,
+            remove: &[],
+        },
+        deadline,
+        max_out,
+        reserve,
+    )
+    .await
+}
+
+/// Changes to the environment inherited by a single CLI child.
+#[derive(Clone, Copy)]
+pub struct ChildEnv<'a> {
+    /// Values supplied to the child alone.
+    pub set: &'a [(&'a str, &'a str)],
+    /// Inherited names to unset entirely.
+    pub remove: &'a [&'a str],
+}
+
+impl std::fmt::Debug for ChildEnv<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildEnv")
+            .field("set_count", &self.set.len())
+            .field("remove_count", &self.remove.len())
+            .finish()
+    }
+}
+
+/// Runs a CLI with the same limits as [`run`], optionally removing inherited variables.
+///
+/// # Errors
+/// The child could not start, exceeded its output limit or ran past the deadline.
+pub async fn run_with_env(
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    env: ChildEnv<'_>,
+    deadline: Duration,
+    max_out: usize,
+    reserve: usize,
+) -> Result<Run, String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -178,8 +224,11 @@ pub async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (key, value) in env {
+    for (key, value) in env.set {
         command.env(key, value);
+    }
+    for key in env.remove {
+        command.env_remove(key);
     }
     let mut tries = 0;
     let mut child = loop {

@@ -3,6 +3,17 @@
 
 use super::*;
 
+impl AgentsState {
+    pub(crate) fn list_task_handles(&self) -> Vec<tokio::task::AbortHandle> {
+        self.streams
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|task| task.inner().abort_handle())
+            .collect()
+    }
+}
+
 #[test]
 fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
     use tauminus_domain::agent_status::{AgentState, Evidence, Stamp};

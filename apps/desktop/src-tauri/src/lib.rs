@@ -71,7 +71,9 @@ use tauminus_store::{
 };
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    EnvFilter, filter::Targets, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
 
 // Both the IPC handler and the TypeScript exporter use this list.
 macro_rules! registered_commands {
@@ -163,6 +165,7 @@ macro_rules! registered_commands {
             projects::project_check,
             projects::project_task_worktrees,
             projects::project_create_worktree,
+            projects::project_remove_worktree,
             projects::project_forge,
             projects::forge_avatar,
             projects::project_browse,
@@ -230,6 +233,7 @@ macro_rules! registered_commands {
             recordings::recording_stop,
             recordings::recordings_active,
             recordings::recordings_list,
+            recordings::recording_import::<tauri::Wry>,
             recordings::recording_read,
             recordings::recording_checkpoints,
             recordings::recording_save_checkpoints,
@@ -244,6 +248,12 @@ macro_rules! registered_commands {
             import::hosts_import_from::<tauri::Wry>,
             cloud::cloud_preview,
             cloud::cloud_import,
+            cloud::machines::cloud_machine_scopes,
+            cloud::machines::cloud_machine_list,
+            cloud::machines::cloud_machine_forget,
+            cloud::machines::cloud_machine_create::<tauri::Wry>,
+            cloud::machines::cloud_machine_terminate::<tauri::Wry>,
+            cloud::machines::cloud_machine_ssh,
             update::update_version::<tauri::Wry>,
             update::update_check::<tauri::Wry>,
             update::update_install,
@@ -1222,6 +1232,10 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
     app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
+    app.manage(cloud::machines::Machines::new(
+        config_dir.join("worktree-machines"),
+        tauminus_cloud::Clis::new(),
+    ));
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))
@@ -1329,6 +1343,7 @@ fn manage_connections<R: tauri::Runtime>(
     app.manage(files::recovery::AtStartup::capture(
         config_dir.join("transfers"),
     ));
+    app.manage(recordings::RecordingPicker(recordings::pick::<R>));
     app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home));
@@ -1512,12 +1527,25 @@ fn remove_retired_ai_settings(config_dir: &std::path::Path) {
     }
 }
 
-pub fn run() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+fn init_logging() {
+    let configured =
+        EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // Plugin records can include remote input at any level, including in parse errors.
+    let ceiling = Targets::new()
+        .with_default(tracing::Level::TRACE)
+        .with_target(
+            "tauri_plugin_updater",
+            tracing_subscriber::filter::LevelFilter::OFF,
+        );
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(configured)
+        .with(ceiling)
         .init();
+}
+
+pub fn run() -> anyhow::Result<()> {
+    init_logging();
 
     let app = tauri::Builder::default();
     #[cfg(feature = "bench-terminal-trace")]

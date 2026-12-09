@@ -159,7 +159,7 @@ class FakeShell implements TerminalSession {
     if (!this.#marked) return PROMPT;
     const folder = this.#folder?.replaceAll("\\", "/");
     const cwd = folder
-      ? `\u001b]7;file://${folder.startsWith("/") ? "" : "/"}${encodeURI(folder)}\u0007`
+      ? `\u001b]7;file://${this.#directoryHost}${folder.startsWith("/") ? "" : "/"}${encodeURI(folder)}\u0007`
       : "";
     return `\u001b]133;A\u0007${cwd}${PROMPT}\u001b]133;B\u0007`;
   }
@@ -170,6 +170,7 @@ class FakeShell implements TerminalSession {
    */
   readonly #project: string | undefined;
   readonly #folder: string | undefined;
+  readonly #directoryHost: string;
 
   constructor(
     id: number,
@@ -179,9 +180,11 @@ class FakeShell implements TerminalSession {
     drawn = false,
     project?: string,
     folder?: string,
+    directoryHost = "localhost",
   ) {
     this.#project = project;
     this.#folder = folder;
+    this.#directoryHost = directoryHost;
     this.id = id;
     this.#size = size;
     this.#events = events;
@@ -602,6 +605,7 @@ export const fakeSessions: SessionClient = {
       false,
       "project" in spec ? spec.project : undefined,
       "folder" in spec ? spec.folder : undefined,
+      spec.kind === "host" ? spec.target.destination.host : "localhost",
     );
     shell.vaultHost = spec.kind === "host" && spec.target.destination.host === "vault.test";
     return shell;

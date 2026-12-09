@@ -3,8 +3,8 @@
 
 // The New tab launcher (spec 7.2): a menu anchored under the New tab button,
 // not a second command palette. Its head says where a new tab opens, the
-// host and the folder; three groups follow, Terminal, Coding agents, and
-// Preview & settings. There is no Open file and no Open diff (7.2-R7).
+// host and the folder. Its groups are Terminal, Coding agents, and Preview & settings.
+// There is no Open file and no Open diff (7.2-R7).
 // Unavailable rows stay, and Up, Down, Home and End stop on them so their
 // reasons are read (24-R4).
 
@@ -17,7 +17,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { type Workbench } from "@/app/workbench.ts";
 import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
-import { AgentMark, Settings, TerminalMark, WebPage } from "@/design/icons.tsx";
+import { AgentMark, Folder, Settings, TerminalMark, WebPage } from "@/design/icons.tsx";
 import { type HelperState, helperAction } from "@/features/hosts/GuardHelper.tsx";
 import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
@@ -31,6 +31,7 @@ const NO_SETTINGS = "Settings are not available in this window";
 /** What the launcher's rows do. */
 interface LaunchActions {
   preview: MenuItem;
+  worktree: MenuItem;
   /** Opens a terminal tab with the shell at `path`, or the default shell for `undefined`. */
   openShell(path: string | undefined): void;
   /** Opens Settings on the Terminal group for the place's host. */
@@ -82,6 +83,7 @@ function launcherEntries(
     { heading: "Coding agents" },
     ...(agents ?? [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
     ...guard,
+    actions.worktree,
     { heading: "Preview & settings" },
     actions.preview,
     { label: "Host settings", icon: <Settings />, hint: place.host, ...settings },
@@ -390,7 +392,15 @@ export function Launcher({
       shell.hosts.notify(error instanceof Error ? error.message : String(error));
     }
   };
+  const worktreeReason = shell.tabs.launcherWorktreeReason(launcher);
   const actions = {
+    worktree: {
+      label: "Create task worktree…",
+      icon: <Folder />,
+      ...(worktreeReason
+        ? { reason: worktreeReason }
+        : { run: () => shell.tabs.openLauncherWorktree(launcher) }),
+    },
     preview: {
       label: "Web preview",
       icon: <WebPage />,

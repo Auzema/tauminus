@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { memo, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { BookmarkSpec, RecordingView, RecordingsClient } from "@/ipc/index.ts";
@@ -219,7 +219,8 @@ const Bookmarks = memo(function Bookmarks({
   const [label, setLabel] = useState("");
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
-  const commentId = useId();
+  const [adding, setAdding] = useState(false);
+  const draftRevision = useRef(0);
   const saving = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef<BookmarkSpec[]>([]);
   useEffect(() => {
@@ -238,7 +239,7 @@ const Bookmarks = memo(function Bookmarks({
       current = false;
     };
   }, [client, recording.id]);
-  const save = (change: (list: BookmarkSpec[]) => BookmarkSpec[]) => {
+  const save = (change: (list: BookmarkSpec[]) => BookmarkSpec[], saved?: () => void) => {
     saving.current = saving.current.then(async () => {
       const next = change(latest.current).toSorted((a, b) => (a.atMs ?? 0) - (b.atMs ?? 0));
       try {
@@ -246,10 +247,12 @@ const Bookmarks = memo(function Bookmarks({
         latest.current = next;
         setMarks(next);
         setError(undefined);
+        saved?.();
       } catch (failure) {
         setError(messageOf(failure));
       }
     });
+    return saving.current;
   };
   return (
     <div className="flex min-h-0 flex-col gap-1">
@@ -258,30 +261,47 @@ const Bookmarks = memo(function Bookmarks({
         className="flex gap-1"
         onSubmit={(e) => {
           e.preventDefault();
-          if (label.trim() === "" || !marks) return;
+          if (adding || (!label.trim() && !comment.trim()) || !marks) return;
           const mark = { atMs: Math.round(controller.time * 1000), label: label.trim(), comment };
-          save((list) => [...list, mark]);
-          setLabel("");
-          setComment("");
+          const revision = draftRevision.current;
+          setAdding(true);
+          void save(
+            (list) => [...list, mark],
+            () => {
+              if (draftRevision.current === revision) {
+                setLabel("");
+                setComment("");
+              }
+            },
+          ).finally(() => setAdding(false));
         }}
       >
         <input
           aria-label="Bookmark"
           placeholder="Bookmark this moment"
           value={label}
-          onChange={(e) => setLabel(e.target.value)}
+          onChange={(e) => {
+            draftRevision.current++;
+            setLabel(e.target.value);
+          }}
           className={`${FIELD} min-w-0 flex-1`}
         />
-        <button type="submit" className={BUTTON} disabled={label.trim() === "" || !marks}>
+        <button
+          type="submit"
+          className={BUTTON}
+          disabled={adding || (!label.trim() && !comment.trim()) || !marks}
+        >
           Add
         </button>
       </form>
       <textarea
-        id={commentId}
-        aria-label="Comment"
-        placeholder="Comment (optional)"
+        aria-label="Note"
+        placeholder="Note at this moment"
         value={comment}
-        onChange={(e) => setComment(e.target.value)}
+        onChange={(e) => {
+          draftRevision.current++;
+          setComment(e.target.value);
+        }}
         rows={1}
         className={FIELD}
       />
@@ -305,9 +325,13 @@ const Bookmarks = memo(function Bookmarks({
             <button
               type="button"
               className={BUTTON}
-              aria-label={`Remove bookmark ${mark.label}`}
+              aria-label={
+                mark.label
+                  ? `Remove bookmark ${mark.label}`
+                  : `Remove note at ${clock((mark.atMs ?? 0) / 1000)}`
+              }
               onClick={() =>
-                save((list) =>
+                void save((list) =>
                   list.filter(
                     (m) =>
                       !(

@@ -26,6 +26,7 @@ import {
   previewClient,
   historyClient,
   hostsClient,
+  cloudMachinesClient,
   hostLinksClient,
   layoutClient,
   lifecycleClient,
@@ -90,6 +91,7 @@ const shell: Workbench = new Workbench({
   installs: await installClient(),
   dependencies: await hostDependenciesClient(),
   hosts: await hostsClient(),
+  cloudMachines: await cloudMachinesClient(),
   hostLinks: await hostLinksClient(),
   inventory: await sessionInventoryClient(),
   agentSessions: await agentsClient(),
@@ -163,6 +165,7 @@ await shell.savedWorkspaces.restoreWorkspace(workspaces, shell.settings.launchMo
 // The sidebar, its tree and the Inspector open as they were left, with the projects in.
 await Promise.all([shell.projects.load(), shell.windowLayout.loadDeviceTree()]);
 void shell.snippets?.load();
+void shell.cloudMachines?.startup((message) => shell.hosts.notify(message));
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));
 void shell.triggers?.load();
 void shell.updates?.startup();
