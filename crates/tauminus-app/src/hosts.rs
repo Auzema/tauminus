@@ -330,16 +330,18 @@ impl FileImportRow {
             .is_some_and(|sources| crate::connections::sign_in_guards(sources).is_err())
     }
 
+    /// Checks the reviewed login and reports whether it depends on the Connections default.
     fn check_login(
         &self,
         inventory: &Inventory,
         host: &Host,
         fallback: Option<&IdentityId>,
-    ) -> Result<(), HostsError> {
+    ) -> Result<bool, HostsError> {
         let (user, port) = inventory.login_for(host);
+        let configured = inventory.effective_identity_for(host, None);
         if self.user != user
             || self.port != port
-            || self.identity != inventory.effective_identity_for(host, fallback)
+            || self.identity.as_ref() != configured.as_ref().or(fallback)
             || self.identity_changed()
         {
             return Err(HostsError::Target(format!(
@@ -347,7 +349,7 @@ impl FileImportRow {
                 host.label.as_str()
             )));
         }
-        Ok(())
+        Ok(configured.is_none())
     }
 }
 
@@ -989,7 +991,7 @@ impl HostBook {
         let mut current = self.inventory.lock().await;
         let existed = current.host(id).is_some();
         let result = self
-            .edit_locked(&mut current, None, false, |inventory| {
+            .edit_locked(&mut current, None, false, |inventory, _| {
                 inventory.remove_host(id).map(|_| true)
             })
             .await
@@ -1071,8 +1073,10 @@ impl HostBook {
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut current = self.lock_by(at).await?;
-        self.edit_locked(&mut current, deadline, verify_unchanged, change)
-            .await
+        self.edit_locked(&mut current, deadline, verify_unchanged, |inventory, _| {
+            change(inventory)
+        })
+        .await
     }
 
     async fn edit_locked(
@@ -1080,11 +1084,15 @@ impl HostBook {
         current: &mut Inventory,
         deadline: Option<ImportDeadline>,
         verify_unchanged: bool,
-        change: impl FnOnce(&mut Inventory) -> Result<bool, HostsError>,
+        change: impl FnOnce(
+            &mut Inventory,
+            &mut Vec<crate::connections::SignInSource>,
+        ) -> Result<bool, HostsError>,
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut next = current.clone();
-        if !change(&mut next)? {
+        let mut identities = Vec::new();
+        if !change(&mut next, &mut identities)? {
             if verify_unchanged {
                 // Duplicate and capacity decisions come from the cached inventory.
                 // A read witnesses a no-op import without publishing a new file.
@@ -1116,7 +1124,14 @@ impl HostBook {
             return Err(HostBookError::TimedOut);
         }
         let save = match &deadline {
-            Some(until) => self.store.save_by(&next, self.version(), until.clone()),
+            Some(until) => self.store.save_by(
+                &next,
+                self.version(),
+                ImportDeadline {
+                    identities: identities.into(),
+                    ..until.clone()
+                },
+            ),
             None => self.store.save(&next, self.version()),
         };
         let version = match save.await {
@@ -1128,6 +1143,17 @@ impl HostBook {
             }
             Err(StoreError::Io(error)) if ImportExpired::matches(&error) => {
                 return Err(HostBookError::TimedOut);
+            }
+            Err(StoreError::Io(error))
+                if matches!(
+                    error.get_ref().and_then(|cause| cause.downcast_ref()),
+                    Some(crate::ports::ConnectError::LoginChanged)
+                ) =>
+            {
+                return Err(HostsError::Target(
+                    "the SSH login changed; refresh the preview and select the hosts again".into(),
+                )
+                .into());
             }
             Err(StoreError::Io(error))
                 if at.is_some() && ImportPublicationUncertain::matches(&error) =>
@@ -1696,7 +1722,13 @@ impl HostBook {
             return Err(StoreError::Conflict.into());
         }
         let edit = self
-            .edit_locked(&mut current, deadline, true, |inventory| {
+            .edit_locked(&mut current, deadline, true, |inventory, identities| {
+                let mut reviewed = std::collections::HashSet::new();
+                // Subscribe before reading any default that the selected rows resolve through.
+                let mut default_identity = expected
+                    .and(self.link_settings.get())
+                    .and_then(|source| source.default_identity_changes())
+                    .map(crate::connections::SignInSource::approval);
                 let mut fresh = group_ids.into_iter();
                 let name = Label::parse(&name)?;
                 // The import's own group is a top-level one: a folder of the
@@ -1759,11 +1791,28 @@ impl HostBook {
                     )?);
                     if let Some(rows) = expected {
                         let fallback = self.link_settings(&host.id).identity;
-                        rows[at].check_login(inventory, &host, fallback.as_ref())?;
+                        if rows[at].check_login(inventory, &host, fallback.as_ref())?
+                            && let Some(source) = default_identity.take()
+                        {
+                            identities.push(source);
+                        }
                     }
                     let id = host.id.clone();
                     match inventory.put_host(host) {
-                        Ok(()) => report.added.push(id),
+                        Ok(()) => {
+                            report.added.push(id);
+                            if let Some(row) = expected.map(|rows| &rows[at])
+                                && let (Some(identity), Some([availability, revision])) =
+                                    (&row.identity, &row.identity_sources)
+                                && reviewed.insert(identity)
+                            {
+                                // Every selected identity shares this vault's availability watch.
+                                if reviewed.len() == 1 {
+                                    identities.push(availability.clone());
+                                }
+                                identities.push(revision.clone());
+                            }
+                        }
                         // A full list keeps what fit and reports the rest.
                         Err(HostsError::TooMany) => {
                             report.skipped.push((alias, "the host list is full".into()));

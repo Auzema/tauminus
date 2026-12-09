@@ -274,6 +274,7 @@ impl HostStore for Window {
                     }
                 }
             }
+            let _reviewed = deadline.identity_guards()?;
             Self::commit(&self.file, inventory.clone(), read)
         })
     }
