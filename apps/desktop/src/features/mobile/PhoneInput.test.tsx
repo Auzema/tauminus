@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -391,6 +391,166 @@ it.each(["expanded", "compact"] as const)(
       await checkEdit("pwd", 1, "art", ["\u001b[200~part\u001b[201~"]);
       await checkEdit("pwd", 0, "echo typed", ["echo typed", "\r"]);
       await checkEdit("x", 0, "x", ["x", "\r"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+async function undoKeyboardReplacement(editor: HTMLTextAreaElement) {
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+async function commitImeReplacement(editor: HTMLTextAreaElement) {
+  const ime = cdp();
+  await ime.send("Input.imeSetComposition", { text: "ty", selectionStart: 2, selectionEnd: 2 });
+  await expect.element(editor).toHaveValue("ty");
+  await ime.send("Input.insertText", { text: "typed" });
+  await expect.element(editor).toHaveValue("typed");
+}
+
+async function undoImeReplacement(editor: HTMLTextAreaElement) {
+  await commitImeReplacement(editor);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+function restoreEditGroup(
+  editor: HTMLTextAreaElement,
+  action: "historyUndo" | "historyRedo",
+  value: string,
+) {
+  // Chromium can group successive Backspaces into one edit. Reproduce that input
+  // boundary even when the host keyboard splits the deletions into smaller groups.
+  Reflect.set(HTMLTextAreaElement.prototype, "value", value, editor);
+  editor.setSelectionRange(value.length, value.length);
+  editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: action }));
+}
+
+async function backspaceThenUndoTyping(editor: HTMLTextAreaElement) {
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+  await userEvent.keyboard("{Backspace}".repeat(editor.value.length));
+  await expect.element(editor).toHaveValue("");
+  await userEvent.keyboard("x");
+  await expect.element(editor).toHaveValue("x");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(editor).toHaveValue("");
+}
+
+async function undoGroupedBackspaces(editor: HTMLTextAreaElement) {
+  await backspaceThenUndoTyping(editor);
+  restoreEditGroup(editor, "historyUndo", "spoken");
+  await expect.element(editor).toHaveValue("spoken");
+}
+
+it.each([
+  {
+    action: "Undo",
+    edit: undoKeyboardReplacement,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoKeyboardReplacement(editor);
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "native Undo of consecutive Backspaces",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await backspaceThenUndoTyping(editor);
+      await userEvent.keyboard("{Control>}z{/Control}".repeat("spoken".length));
+    },
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Undo of grouped Backspaces",
+    edit: undoGroupedBackspaces,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo of grouped Backspaces and the typed replacement",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoGroupedBackspaces(editor);
+      restoreEditGroup(editor, "historyRedo", "");
+      await expect.element(editor).toHaveValue("");
+      restoreEditGroup(editor, "historyRedo", "x");
+    },
+    value: "x",
+    writes: ["x", "\r"],
+  },
+  {
+    action: "an IME commit",
+    edit: commitImeReplacement,
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "Undo of an IME commit",
+    edit: undoImeReplacement,
+    value: "spoken",
+    writes: ["\u001b[200~spoken\u001b[201~"],
+  },
+  {
+    action: "Redo of an IME commit",
+    edit: async (editor: HTMLTextAreaElement) => {
+      await undoImeReplacement(editor);
+      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    },
+    value: "typed",
+    writes: ["typed", "\r"],
+  },
+  {
+    action: "Undo restores a keyboard copy of the spoken words",
+    edit: async (editor: HTMLTextAreaElement) => {
+      async function replace(word: string) {
+        editor.select();
+        await userEvent.keyboard(word);
+        await expect.element(editor).toHaveValue(word);
+      }
+      await replace("x");
+      await replace("spoken");
+      await replace("y");
+      await userEvent.keyboard("{Control>}z{/Control}");
+    },
+    value: "spoken",
+    writes: ["spoken", "\r"],
+  },
+])(
+  "submits the compact draft to the receiving terminal after $action",
+  async ({ edit, value, writes }) => {
+    const { engines } = localSpeechFixture();
+    try {
+      const { view, command, received, output, terminal } = await phone();
+      output("\u001b[?2004h");
+      await expect.poll(() => terminal.terminal.modes.bracketedPasteMode).toBe(true);
+      await view.getByRole("button", { name: "Expand input" }).click();
+      await view.getByRole("button", { name: "Dictate on device" }).click();
+      const engine = engines[0]!;
+      engine.result("spoken");
+      engine.dispatchEvent(new Event("end"));
+      const draft = view.getByRole("textbox", { name: "Home on This computer" });
+      await expect.element(draft).toHaveValue("spoken");
+      const editor = draft.element();
+      if (!(editor instanceof HTMLTextAreaElement)) throw new Error("Expected the expanded editor");
+      editor.focus();
+      editor.select();
+      await edit(editor);
+      await expect.element(draft).toHaveValue(value);
+      await view.getByRole("button", { name: "Back to Terminal" }).click();
+      await expect.element(command).toHaveValue(value);
+      expect(received).toEqual([]);
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => received).toEqual(writes);
     } finally {
       vi.unstubAllGlobals();
     }
