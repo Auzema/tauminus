@@ -38,3 +38,21 @@ export const managedMachines: ManagedMachinesClient = {
     await unwrap(commands.managedMachineRemove(leaseId, checkoutId));
   },
 };
+
+export async function scanManagedMachines(
+  client: Pick<ManagedMachinesClient, "settings" | "list">,
+  notify: (message: string) => void,
+) {
+  try {
+    const { endpoint } = await client.settings();
+    if (!endpoint) return;
+    const leases = await client.list();
+    if (leases.length) {
+      notify(
+        `${leases.length} outstanding managed VM lease${leases.length === 1 ? "" : "s"}. Open Worktree machines in the Hosts menu to review.`,
+      );
+    }
+  } catch {
+    notify("Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.");
+  }
+}
