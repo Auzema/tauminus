@@ -245,9 +245,12 @@ impl CsvImport {
         token: u32,
         vault: &Vault,
     ) -> Result<Vec<IdentitySummary>, CommandError> {
+        // Discard and remap can invalidate this token while the vault is busy.
+        self.0.lock().await.current(token)?;
+        let listed = vault.identities().await;
         let session = self.0.lock().await;
         let pending = session.current(token)?;
-        let mut identities = vault.identities().await?;
+        let mut identities = listed?;
         // Read first, then check the same watches used by the selected-row save.
         let reviewed: HashSet<_> = pending
             .entries
