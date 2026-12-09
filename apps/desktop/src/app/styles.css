@@ -138,6 +138,24 @@
 }
 
 @layer components {
+  :root:has(.tm-desktop-titlebar) {
+    --tm-caption-height: calc(var(--spacing) * 10);
+    --tm-window-bar-height: calc(var(--tm-caption-height) + env(safe-area-inset-top));
+  }
+  @media (pointer: coarse) {
+    :root:has(.tm-desktop-titlebar) {
+      --tm-caption-height: max(var(--spacing) * 10, var(--tm-touch-target));
+    }
+  }
+  /* A modal shields the header's app buttons. Its caption still receives drags
+     and the window controls sit above this scrim. */
+  :root:has(.tm-scrim, .tm-sheet-scrim) .tm-desktop-titlebar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--tm-scrim);
+  }
+
   /*
    * The sidebar as an icon rail (spec 7.4-R6): 60 px, the host list
    * scrolls, the bottom group stays pinned.

@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
-import { LAYER_ATTR } from "@/design/focus.ts";
+import { LAYER_ATTR, useKeepFocusOnCaptionPress } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { Workbench } from "@/app/workbench.ts";
@@ -23,6 +23,7 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const closingTab = closing && tabs.find((t) => t.id === closing.tabId);
+  useKeepFocusOnCaptionPress(Boolean(closingTab && closing?.prompt));
   const closingPane =
     closing?.paneId === undefined ? undefined : shell.workspace.terminal(closing.paneId);
   const infoTab = sessionInfo === undefined ? undefined : tabs.find((t) => t.id === sessionInfo);
@@ -32,7 +33,7 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
         closingTab &&
         (closing.prompt ? (
           createPortal(
-            <div className="fixed inset-0 z-50" {...{ [LAYER_ATTR]: "" }}>
+            <div className="tm-sheet-scrim bg-transparent" {...{ [LAYER_ATTR]: "" }}>
               <PromptDialog prompt={closing.prompt.prompt} onAnswer={closing.prompt.answer} />
             </div>,
             document.body,

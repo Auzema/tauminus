@@ -20,20 +20,21 @@
   align-items: center;
   justify-content: flex-end;
   height: var(--tm-window-bar-height);
-  padding-inline: 4px;
   border-bottom: 1px solid var(--tm-line);
   background: var(--tm-phone-base);
-}
-:root {
-  --tm-window-bar-height: 0px;
 }
 :root:has(.tm-window-bar) {
   --tm-window-bar-height: 36px;
 }
+@media (pointer: coarse) {
+  :root:has(.tm-window-bar) {
+    --tm-window-bar-height: var(--tm-touch-target);
+  }
+}
 .tm-phone-frame {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
-  height: calc(var(--tm-visible-height, 100dvh) - var(--tm-window-bar-height));
+  height: calc(var(--tm-visible-height, 100dvh) - var(--tm-window-bar-height, 0px));
   min-width: 0;
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   background: var(--tm-phone-base);

@@ -3,6 +3,18 @@
 
 import { expect, type Locator } from "@playwright/test";
 
+/** A phone dialog fills the viewport below the window caption. */
+export async function expectPhoneDialogBounds(dialog: Locator) {
+  const page = dialog.page();
+  const { width, height } = page.viewportSize()!;
+  const top = await page
+    .locator(".tm-window-bar")
+    .evaluate((bar) => bar.getBoundingClientRect().bottom);
+  await expect
+    .poll(() => dialog.boundingBox())
+    .toEqual({ x: 0, y: top, width, height: height - top });
+}
+
 /** Compare every action in the current view with and without hover, including hidden ancestors. */
 export function findPhoneControlProblems(scope: Locator) {
   return scope.evaluate((root) => {

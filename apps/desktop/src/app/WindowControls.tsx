@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { IconButton } from "@/design/Button.tsx";
-import { Close, Maximize, Minus, Restore } from "@/design/icons.tsx";
+import { Close, Copy, Minus, Square } from "@/design/icons.tsx";
 import type {
   EffectiveCloseBehavior,
   MinimizeBehavior,
@@ -44,19 +44,24 @@ export function WindowControls({
   return (
     <fieldset
       aria-label="Window"
-      className="m-0 ml-1 flex shrink-0 items-center gap-0.5 border-0 p-0"
+      className="relative z-1 m-0 ml-1 flex shrink-0 self-stretch border-0 p-0 pointer-coarse:min-h-(--tm-touch-target) [&>button]:h-full [&>button]:w-[46px] [&>button]:rounded-none"
     >
       <IconButton
         label={minimizeControlLabel(minimizeBehavior)}
-        icon={<Minus />}
+        icon={<Minus size={14} />}
         onClick={onMinimize}
       />
       <IconButton
         label={maximized ? "Restore down" : "Maximize"}
-        icon={maximized ? <Restore /> : <Maximize />}
+        icon={maximized ? <Copy size={14} className="-scale-x-100" /> : <Square size={14} />}
         onClick={onToggleMaximize}
       />
-      <IconButton label={closeControlLabel(closeBehavior)} icon={<Close />} onClick={onClose} />
+      <IconButton
+        label={closeControlLabel(closeBehavior)}
+        variant="danger"
+        icon={<Close size={14} />}
+        onClick={onClose}
+      />
     </fieldset>
   );
 }
