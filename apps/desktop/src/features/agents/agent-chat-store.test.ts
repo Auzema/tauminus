@@ -291,6 +291,47 @@ describe("agent chat ownership", () => {
     expect(client.close).not.toHaveBeenCalled();
   });
 
+  it.each(["before", "after"])(
+    "restores OpenCode Chat %s the refused switch returns",
+    async (when) => {
+      const { store, client, original, key } = fixture();
+      client.open.mockResolvedValueOnce({
+        generation: "gen",
+        conversation: "same-session",
+        cli: "opencode",
+        history: [{ user: false, text: "Saved answer" }],
+      });
+      await store.open(pane);
+      store.draft(pane, "Next question");
+      const receive = client.open.mock.calls[0]![1];
+      const restored = () => receive({ generation: "gen", kind: "restored", text: "" });
+      const handoff = deferred<void>();
+      original.resumeFromChat.mockReturnValueOnce(handoff.promise);
+      const switching = store.raw(pane);
+      receive({ generation: "gen", kind: "closed", text: "Previous receiver closed" });
+      receive({ generation: "previous", kind: "restored", text: "" });
+      expect(store.snapshot(pane)?.status).toBe("failed");
+      if (when === "before") restored();
+      handoff.reject(new Error("OpenCode CLI output exceeded the handoff limit."));
+      await switching;
+      if (when === "after") restored();
+      expect(store.snapshot(pane)).toMatchObject({
+        view: "chat",
+        status: "ready",
+        pending: false,
+        draft: "Next question",
+        error: undefined,
+      });
+      expect(store.snapshot(pane)?.events.map((event) => event.text)).toEqual(["Saved answer"]);
+      await store.submit(pane, "Next question");
+      expect(client.send).toHaveBeenCalledExactlyOnceWith(
+        { key, generation: "gen" },
+        "Next question",
+      );
+      expect(original.setChatInputLocked).toHaveBeenLastCalledWith(true);
+    },
+  );
+
   it("can return to raw while a turn is waiting for its receiver", async () => {
     const { store, client, original } = fixture();
     await store.open(pane);

@@ -337,13 +337,51 @@ enum Verified {
     OpenCode(Box<peer::acp::Loaded>),
 }
 
+#[cfg(target_os = "linux")]
+struct OpenCodeChat {
+    completed: watch::Receiver<opencode::Turn>,
+    events: Channel<ChatEvent>,
+}
+
+#[cfg(target_os = "linux")]
+impl OpenCodeChat {
+    async fn restore(
+        &mut self,
+        slot: &Slot,
+        projects: &ProjectsState,
+        generation: &str,
+    ) -> Result<Peer, CommandError> {
+        raw_stopped(slot).await?;
+        slot.check_owner(projects)?;
+        let turn = self.completed.borrow().clone();
+        let loaded = peer::acp::Loaded::load(&slot.context, &turn)
+            .await
+            .map_err(refused)?;
+        slot.check_owner(projects)?;
+        self.completed = loaded.turn.subscribe();
+        let events = self.events.clone();
+        events
+            .send(ChatEvent {
+                generation: generation.to_owned(),
+                kind: EventKind::Restored,
+                text: String::new(),
+            })
+            .map_err(|_| refused("The chat event channel has closed."))?;
+        Ok(
+            loaded.start(generation.to_owned(), slot.live.clone(), move |event| {
+                events.send(event).is_ok()
+            }),
+        )
+    }
+}
+
 enum View {
     Raw,
     Chat {
         generation: String,
         conversation: String,
         #[cfg(target_os = "linux")]
-        completed: Option<watch::Receiver<opencode::Turn>>,
+        opencode: Option<OpenCodeChat>,
         peer: Option<Peer>,
     },
 }
@@ -356,6 +394,16 @@ struct Slot {
     raw_exit: Mutex<watch::Receiver<bool>>,
     view: AsyncMutex<View>,
     live: watch::Receiver<()>,
+}
+
+impl Slot {
+    fn check_owner(&self, projects: &ProjectsState) -> Result<(), CommandError> {
+        self.context.check(projects)?;
+        self.live
+            .has_changed()
+            .map(|_| ())
+            .map_err(|_| refused("The chat was closed."))
+    }
 }
 
 type Entries = HashMap<SessionKey, (Arc<Slot>, watch::Sender<()>)>;
@@ -473,6 +521,11 @@ pub(crate) enum EventKind {
     TurnError,
     Error,
     Closed,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "Only Linux emits this shared IPC event")
+    )]
+    Restored,
 }
 #[derive(Serialize, Type)]
 pub(crate) struct ChatEvent {
@@ -700,8 +753,11 @@ pub(crate) async fn agent_chat_open(
     .map_err(|_| refused(UNVERIFIED))?
     .map_err(refused)?;
     #[cfg(target_os = "linux")]
-    let completed = match &verified {
-        Verified::OpenCode(loaded) => Some(loaded.turn.subscribe()),
+    let opencode = match &verified {
+        Verified::OpenCode(loaded) => Some(OpenCodeChat {
+            completed: loaded.turn.subscribe(),
+            events: on_event.clone(),
+        }),
         Verified::Claude(_) => None,
     };
     let (conversation, history) = match &mut verified {
@@ -718,15 +774,12 @@ pub(crate) async fn agent_chat_open(
         generation: generation.clone(),
         conversation: conversation.clone(),
         #[cfg(target_os = "linux")]
-        completed,
+        opencode,
         peer: None,
     };
     let started = async {
         raw_stopped(&slot).await?;
-        slot.context.check(&projects)?;
-        if slot.live.has_changed().is_err() {
-            return Err(refused("The chat was closed."));
-        }
+        slot.check_owner(&projects)?;
         let channel = on_event.clone();
         #[cfg(target_os = "linux")]
         if let Verified::OpenCode(loaded) = verified {
@@ -852,7 +905,7 @@ pub(crate) async fn agent_chat_resume_raw(
         generation: active,
         conversation,
         #[cfg(target_os = "linux")]
-        completed,
+        opencode,
         peer,
     } = &mut *view
     else {
@@ -900,77 +953,102 @@ pub(crate) async fn agent_chat_resume_raw(
     raw_stopped(&slot).await?;
     #[cfg(target_os = "linux")]
     let restore = if let Some(bridge) = &context.opencode {
-        let completed = completed
+        let chat = opencode
             .as_ref()
             .ok_or_else(|| refused(opencode::UNCONFIRMED))?;
         bridge.attach(&mut process);
-        Some((bridge, completed.borrow().clone()))
+        Some((bridge, chat.completed.borrow().clone()))
     } else {
         None
     };
     if let Some(peer) = peer {
         peer.stop().await.map_err(refused)?;
     }
-    slot.context.check(&projects)?;
-    if slot.live.has_changed().is_err() {
-        return Err(refused("The chat was closed."));
-    }
-    let proof = RawProof::install(&mut process, context, Some(&id));
-    let shells = shells.inner().clone();
-    let stream = tauri::async_runtime::spawn_blocking(move || shells.launch_agent(&process, size))
-        .await
-        .map_err(|_| refused("The raw CLI could not start."))??;
-    if slot.live.has_changed().is_err() {
-        stream.terminator.terminate();
-        return Err(refused("The chat was closed."));
-    }
-    // If enrolment fails after the child starts, the next attempt must wait
-    // for this child's receipt, even when the previous raw process is long gone.
-    let Some(reaped) = stream.terminator.child_reaped() else {
-        stream.terminator.terminate();
-        agents.chats.forget(&key);
-        return Err(refused("The resumed process cannot confirm its exit."));
-    };
-    *slot.raw_exit.lock().unwrap_or_else(PoisonError::into_inner) = reaped.clone();
-    #[cfg(target_os = "linux")]
-    let mut stream = stream;
-    #[cfg(target_os = "linux")]
-    if let Some((bridge, expected)) = restore {
-        let Some(child) = stream.terminator.handoff_child() else {
-            stream.terminator.terminate();
-            return Err(refused(opencode::UNCONFIRMED));
-        };
-        if !bridge
-            .resumed(context, &expected, child, reaped, &mut stream.events)
+    *peer = None;
+    let result = async {
+        slot.check_owner(&projects)?;
+        let proof = RawProof::install(&mut process, context, Some(&id));
+        let shells = shells.inner().clone();
+        let stream = tauri::async_runtime::spawn_blocking(move || shells.launch_agent(&process, size))
             .await
-        {
+            .map_err(|_| {
+                agents.chats.forget(&key);
+                refused("The raw CLI launch did not confirm whether a process started.")
+            })?
+            .inspect_err(|error| {
+                // An adapter I/O failure can occur after spawn, before it returns a child receipt.
+                if matches!(error, tauminus_app::SessionError::Launch(tauminus_app::ports::LaunchError::Io(_))) {
+                    agents.chats.forget(&key);
+                }
+            })?;
+        if slot.live.has_changed().is_err() {
             stream.terminator.terminate();
-            return Err(refused(
-                "The resumed OpenCode CLI could not confirm the selected conversation and completed turn.",
-            ));
+            return Err(refused("The chat was closed."));
         }
+        // If enrolment fails after the child starts, the next attempt must wait
+        // for this child's receipt, even when the previous raw process is long gone.
+        let Some(reaped) = stream.terminator.child_reaped() else {
+            stream.terminator.terminate();
+            agents.chats.forget(&key);
+            return Err(refused("The resumed process cannot confirm its exit."));
+        };
+        *slot.raw_exit.lock().unwrap_or_else(PoisonError::into_inner) = reaped.clone();
+        #[cfg(target_os = "linux")]
+        let mut stream = stream;
+        #[cfg(target_os = "linux")]
+        if let Some((bridge, expected)) = restore {
+            let Some(child) = stream.terminator.handoff_child() else {
+                stream.terminator.terminate();
+                return Err(refused(opencode::UNCONFIRMED));
+            };
+            if !bridge
+                .resumed(context, &expected, child, reaped, &mut stream.events)
+                .await
+            {
+                stream.terminator.terminate();
+                return Err(refused(
+                    "The resumed OpenCode CLI could not confirm the selected conversation and completed turn.",
+                ));
+            }
+        }
+        Foreground {
+            session_slot,
+            agent_slot,
+            request,
+            key: new_key,
+            token,
+            conversation: Some(id),
+            launch_mode: context.launch_mode(),
+            size,
+            prepared: Some(Arc::clone(context)),
+            proof,
+            from_chat: Some(key),
+        }
+        .attach(
+            &agents,
+            &sessions,
+            stream,
+            SessionMeta::local(),
+            crate::ipc::ChannelSink {
+                output: on_output,
+                exit: on_exit,
+            },
+        )
+    }.await;
+    #[cfg(target_os = "linux")]
+    if let Err(mut error) = result {
+        if let Some(chat) = opencode
+            && slot.live.has_changed().is_ok()
+        {
+            match chat.restore(&slot, &projects, &generation).await {
+                Ok(restored) => *peer = Some(restored),
+                Err(failed) => {
+                    error.message.push_str(" Chat could not be restored. ");
+                    error.message.push_str(&failed.message);
+                }
+            }
+        }
+        return Err(error);
     }
-    Foreground {
-        session_slot,
-        agent_slot,
-        request,
-        key: new_key,
-        token,
-        conversation: Some(id),
-        launch_mode: context.launch_mode(),
-        size,
-        prepared: Some(Arc::clone(context)),
-        proof,
-        from_chat: Some(key),
-    }
-    .attach(
-        &agents,
-        &sessions,
-        stream,
-        SessionMeta::local(),
-        crate::ipc::ChannelSink {
-            output: on_output,
-            exit: on_exit,
-        },
-    )
+    result
 }

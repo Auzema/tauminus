@@ -220,7 +220,9 @@ export class AgentChatStore {
         return;
       }
       if (current.receiver !== accepted || accepted.generation !== event.generation) return;
-      if (event.kind === "closed" || event.kind === "error") {
+      if (event.kind === "restored") {
+        this.#update(current, { status: "ready", error: undefined });
+      } else if (event.kind === "closed" || event.kind === "error") {
         this.#update(current, {
           status: "failed",
           error: event.text || current.state.error || "The structured process stopped.",
@@ -297,7 +299,10 @@ export class AgentChatStore {
       if (this.#live(pane, entry)) {
         // A refused handoff can leave the original receiver live. Its channel reports closure.
         const reason = detail(error);
-        this.#update(entry, { pending: false, error: reason });
+        this.#update(entry, {
+          pending: false,
+          error: entry.state.status === "failed" ? reason : undefined,
+        });
         if (entry.state.status === "ready") this.#report(reason);
       }
     } finally {
