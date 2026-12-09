@@ -4,7 +4,9 @@
 import unittest
 import xml.etree.ElementTree as ET
 
-from secret_flow import DIAGNOSTICS, DIAGNOSTICS_FILE, NATIVE, missing_browser, missing_native
+from secret_flow import (
+    DIAGNOSTICS, DIAGNOSTICS_FILE, EPIC, EPIC_FILE, NATIVE, missing_browser, missing_native,
+)
 
 
 class ReceiverResultsTest(unittest.TestCase):
@@ -18,6 +20,13 @@ class ReceiverResultsTest(unittest.TestCase):
     def test_all_named_receivers_pass(self):
         self.assertEqual(missing_native(self.native), [])
         self.assertEqual(missing_browser(self.suite), [])
+
+    def test_epic_requires_its_own_passing_playwright_case(self):
+        self.assertEqual(missing_browser(self.suite, EPIC, EPIC_FILE), [EPIC])
+        case = ET.SubElement(self.suite, "testcase", name=EPIC, classname=EPIC_FILE)
+        self.assertEqual(missing_browser(self.suite, EPIC, EPIC_FILE), [])
+        ET.SubElement(case, "skipped")
+        self.assertEqual(missing_browser(self.suite, EPIC, EPIC_FILE), [EPIC])
 
     def test_missing_ignored_failed_or_similarly_named_native_case(self):
         first = f"test {NATIVE[0]} ... ok"
