@@ -23,15 +23,36 @@ type Latch = "off" | "once" | "locked";
 type DraftField = HTMLInputElement | HTMLTextAreaElement;
 type DraftPosition = { start: number | null; end: number | null };
 type DraftEdit = {
+  value: string;
   position: DraftPosition | null;
   composition: string | undefined;
   dictated: boolean;
+  selectedReplacement: boolean;
 };
 type DraftHistory = {
-  value: string;
   undo: DraftEdit[];
-  redo: { edit: DraftEdit; value: string; dictated: boolean }[];
+  redo: DraftEdit[];
+  exhausted: boolean;
 };
+
+// The browser owns undo. Keep at most 64 Ki UTF-16 units of evidence about
+// submission mode; when that evidence is lost, a restored draft needs a paste.
+const maxDraftEdits = 32;
+const maxEditUnits = 2048;
+
+function rememberDraft(history: DraftHistory, stack: DraftEdit[], edit: DraftEdit) {
+  if (history.exhausted) return;
+  if (
+    history.undo.length + history.redo.length >= maxDraftEdits ||
+    edit.value.length + (edit.composition?.length ?? 0) > maxEditUnits
+  ) {
+    history.undo.length = 0;
+    history.redo.length = 0;
+    history.exhausted = true;
+    return;
+  }
+  stack.push(edit);
+}
 
 function position(field: DraftField): DraftPosition {
   return { start: field.selectionStart, end: field.selectionEnd };
@@ -164,15 +185,23 @@ export function PhoneInput({
     composition?: string,
   ) => {
     let history = replacement.current;
-    if (dictated && replaces && history?.value !== previous) {
-      history = { value: previous, undo: [], redo: [] };
+    if (dictated && !history) {
+      history = { undo: [], redo: [], exhausted: false };
       replacement.current = history;
     }
-    if (history) {
+    if (history && !history.exhausted) {
       history.redo.length = 0;
-      // Only departures from this text can be confused with restoring dictation.
-      if (history.value === previous)
-        history.undo.push({ position: selection, composition, dictated });
+      rememberDraft(history, history.undo, {
+        value: previous,
+        position: selection,
+        composition,
+        dictated,
+        selectedReplacement:
+          replaces &&
+          previous.length > 0 &&
+          selection?.start === 0 &&
+          selection.end === previous.length,
+      });
     }
     if (replaces) setDictated(false);
   };
@@ -183,33 +212,47 @@ export function PhoneInput({
     if (secret || !(input instanceof InputEvent) || input.isComposing) return;
     const value = event.currentTarget.value;
     const history = replacement.current;
-    if (input.inputType === "historyUndo") {
-      if (history?.value === value) {
-        // Undo normally restores the group's original selection. IMEs can restore
-        // the preedit range instead, so also match the value their commit produced.
-        const restored = position(event.currentTarget);
-        const index = history.undo.findLastIndex(
-          (step) =>
+    if (input.inputType === "historyUndo" || input.inputType === "historyRedo") {
+      if (!history) return;
+      if (history.exhausted) {
+        setDictated(true);
+        return;
+      }
+      const undo = input.inputType === "historyUndo";
+      const source = undo ? history.undo : history.redo;
+      const destination = undo ? history.redo : history.undo;
+      const restored = position(event.currentTarget);
+      // Undo normally restores the group's original selection. IMEs can restore
+      // the preedit range instead, so also match the value their commit produced.
+      const index = source.findLastIndex(
+        (step) =>
+          step.value === value &&
+          (!undo ||
             step.composition === text ||
             !step.position ||
-            (step.position.start === restored.start && step.position.end === restored.end),
-        );
-        const edit = history.undo[index];
-        if (edit) {
-          history.undo.length = index;
-          history.redo.push({ edit, value: text, dictated });
-        }
-        setDictated(edit?.dictated ?? true);
-      }
-      return;
-    }
-    if (input.inputType === "historyRedo") {
-      const step = history?.redo.at(-1);
-      if (history?.value === text && step?.value === value) {
-        history.redo.pop();
-        history.undo.push(step.edit);
-        setDictated(step.dictated);
-      }
+            (step.position.start === restored.start && step.position.end === restored.end)),
+      );
+      const edit = source[index];
+      // Grouped deletion and typing can pass through a keyboard copy of the
+      // dictated value at the same caret. Only a separate whole-field replacement
+      // with its restored selection identifies the typed copy in that case.
+      const ambiguous =
+        undo &&
+        !(edit?.selectedReplacement && restored.start === 0 && restored.end === value.length) &&
+        source.some((step) => step.dictated && step.value === value);
+      // Redo reverses the last observed Undo. Preserve the original selection
+      // for a later Undo even if the caret moved before Redo.
+      const selectedReplacement =
+        !ambiguous && (undo || index === source.length - 1) && !!edit?.selectedReplacement;
+      source.length = ambiguous ? 0 : Math.max(index, 0);
+      rememberDraft(history, destination, {
+        value: text,
+        position: !undo && selectedReplacement ? { start: 0, end: text.length } : selection,
+        composition: undefined,
+        dictated,
+        selectedReplacement,
+      });
+      setDictated(history.exhausted || ambiguous || (edit?.dictated ?? true));
       return;
     }
     if (!dictated && !history) return;
