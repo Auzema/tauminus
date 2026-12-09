@@ -342,9 +342,15 @@ async fn google_insert_quota_refusal_and_failed_operation_read_have_distinct_out
             .await,
         Err(CreateError::Rejected(_))
     ));
-    std::fs::write(dir.0.join("refuse-operation"), "Quota 'N2_CPUS' exceeded.").unwrap();
     op["targetId"] = json!("904281");
     put(&dir, "created", &json!([op]));
+    refused["targetId"] = json!("904282");
+    put(&dir, "operation", &refused);
+    assert!(matches!(
+        clis.gce_create(&request).await,
+        Err(CreateError::Uncertain(_))
+    ));
+    std::fs::write(dir.0.join("refuse-operation"), "Quota 'N2_CPUS' exceeded.").unwrap();
     let mut original = None;
     let result = clis
         .gce_create_recording_target(&request, |id| {

@@ -593,6 +593,15 @@ impl Clis {
                 {
                     return Err(unknown());
                 }
+                let current = match &op["targetId"] {
+                    Value::Null => None,
+                    id => Some(immutable_id(id).ok_or_else(unknown)?),
+                };
+                if let (Some(previous), Some(id)) = (target.as_deref(), current)
+                    && previous != id
+                {
+                    return Err(unknown());
+                }
                 if !op["error"].is_null() || !op["httpErrorStatusCode"].is_null() {
                     if op["status"] == "DONE"
                         && op["error"]["errors"].as_array().is_some_and(|errors| {
@@ -604,15 +613,11 @@ impl Clis {
                     }
                     return Err(unknown());
                 }
-                if !op["targetId"].is_null() {
-                    let id = immutable_id(&op["targetId"]).ok_or_else(unknown)?;
-                    if target.as_deref().is_some_and(|previous| previous != id) {
-                        return Err(unknown());
-                    }
-                    if let Some(record) = record.take() {
-                        record(id).map_err(Uncertain)?;
-                        target = Some(id.to_owned());
-                    }
+                if let Some(id) = current
+                    && let Some(record) = record.take()
+                {
+                    record(id).map_err(Uncertain)?;
+                    target = Some(id.to_owned());
                 }
                 if op["status"] == "DONE" {
                     return target.ok_or_else(unknown);
