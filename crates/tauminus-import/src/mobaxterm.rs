@@ -97,7 +97,8 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
                 let Some(fields) = value.split('#').nth(2) else {
                     continue;
                 };
-                let Some(kind) = fields.split('%').next().and_then(|s| s.trim().parse().ok()) else {
+                let Some(kind) = fields.split('%').next().and_then(|s| s.trim().parse().ok())
+                else {
                     continue;
                 };
                 if hosts.len() == MAX_SESSIONS {

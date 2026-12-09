@@ -220,6 +220,19 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     return undefined;
   };
 
+  function mobaLogin(folder: string[]) {
+    let parent: string | null = null;
+    for (const name of ["MobaXterm", ...folder]) {
+      const child = groups.find((group) => group.name === name && group.parent === parent);
+      if (!child) break;
+      parent = child.id;
+    }
+    return {
+      port: nearest(parent, undefined, "port") ?? 22,
+      user: nearest(parent, undefined, "user") ?? null,
+    };
+  }
+
   /** The nearest level that turns the guard on or off; else the `prod` tag. */
   const guarded = (host: (typeof hosts)[number]) => {
     let enabled = host.settings.guard?.enabled;
@@ -577,21 +590,25 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         ["moba-web", "second.moba.internal"],
         ["desk", "rdp.moba.internal"],
       ] as const;
-      const rows = sessions.map(([name, address], at) => ({
-        sourceItem: at + 1,
-        name,
-        address,
-        port: 22,
-        user: null,
-        group: [],
-        folderAvailable: true,
-        problem:
-          name === "desk"
-            ? "a RDP session, not SSH"
-            : hosts.some((host) => host.label === name)
-              ? "already saved"
-              : null,
-      }));
+      const rows = sessions.map(([name, address], at) => {
+        const group = at === 2 ? ["Build"] : [];
+        const { user, port } = mobaLogin(group);
+        return {
+          sourceItem: at + 1,
+          name,
+          address,
+          user,
+          port,
+          group,
+          folderAvailable: true,
+          problem:
+            name === "desk"
+              ? "a RDP session, not SSH"
+              : hosts.some((host) => host.label === name)
+                ? "already saved"
+                : null,
+        };
+      });
       csvList = { token: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
       return csvList;
     },
@@ -610,7 +627,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const names = new Set(csvList.rows.filter((_, i) => wanted.has(i)).map((r) => r.name));
       let added = 0;
       for (const [i, row] of csvList.rows.entries()) {
-        const reason =
+        let reason =
           row.problem ??
           (!wanted.has(i)
             ? names.has(row.name)
@@ -619,6 +636,12 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
             : hosts.some((h) => h.label === row.name)
               ? "already saved"
               : null);
+        if (!reason && fileGroup === "MobaXterm") {
+          const login = mobaLogin(row.group);
+          if (login.user !== row.user || login.port !== row.port) {
+            reason = "SSH user or port changed since preview; review this row again";
+          }
+        }
         if (reason) {
           skipped.push({ alias: row.name, reason: `item ${row.sourceItem}: ${reason}` });
           continue;
@@ -640,7 +663,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
             label: row.name,
             address: row.address,
             group: parent,
-            settings: { user: row.user, port: row.port },
+            settings: fileGroup === "MobaXterm" ? {} : { user: row.user, port: row.port },
             forwards: [],
           },
           false,

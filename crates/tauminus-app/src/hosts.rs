@@ -1382,7 +1382,7 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, None)
+        self.add_entries(source.group(), entries, Repeats::Name, None, None)
             .await
     }
 
@@ -1402,7 +1402,7 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline))
+        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline), None)
             .await
     }
 
@@ -1427,28 +1427,40 @@ impl HostBook {
         root: &str,
         entries: &[ConfigHost],
     ) -> Result<Vec<FileImportRow>, HostBookError> {
-        let inventory = self.saved_now().await?;
-        let groups: HashMap<_, _> = inventory
-            .groups()
-            .map(|g| ((g.parent.as_ref(), g.name.as_str()), g))
-            .collect();
+        Ok(self.versioned_file_import_rows(root, entries).await?.0)
+    }
+
+    /// Pairs file-import decisions with the exact stored inventory that produced them.
+    pub async fn versioned_file_import_rows(
+        &self,
+        root: &str,
+        entries: &[ConfigHost],
+    ) -> Result<(Vec<FileImportRow>, StoreVersion), HostBookError> {
+        let (inventory, version) = self.saved_with_version().await?;
+        // Saving takes the first matching group in inventory order, even when names repeat.
+        let mut groups = HashMap::new();
+        for group in inventory.groups() {
+            groups
+                .entry((group.parent.as_ref(), group.name.as_str()))
+                .or_insert(group);
+        }
         let labels: std::collections::HashSet<_> =
             inventory.hosts().map(|h| h.label.as_str()).collect();
-        let free = MAX_GROUPS.saturating_sub(groups.len());
+        let free = MAX_GROUPS.saturating_sub(inventory.groups().count());
         let root = groups.get(&(None, root)).copied();
-        Ok(entries
+        let rows = entries
             .iter()
             .map(|entry| {
                 let mut group = root;
                 let mut missing = usize::from(root.is_none());
                 let mut fits = true;
                 for part in &entry.folder {
-                    if Label::parse(part).is_err() {
+                    let Ok(name) = Label::parse(part) else {
                         fits = false;
                         break;
-                    }
+                    };
                     if missing == 0
-                        && let Some(child) = groups.get(&(group.map(|g| &g.id), part.as_str()))
+                        && let Some(child) = groups.get(&(group.map(|g| &g.id), name.as_str()))
                     {
                         group = Some(*child);
                         continue;
@@ -1489,7 +1501,8 @@ impl HostBook {
                     },
                 }
             })
-            .collect())
+            .collect();
+        Ok((rows, version))
     }
 
     /// The list as the store holds it now, for a preview: the file is
@@ -1503,6 +1516,10 @@ impl HostBook {
     /// # Errors
     /// The store cannot be read; the book is left as it was.
     pub async fn saved_now(&self) -> Result<Inventory, HostBookError> {
+        Ok(self.saved_with_version().await?.0)
+    }
+
+    async fn saved_with_version(&self) -> Result<(Inventory, StoreVersion), HostBookError> {
         let mut current = self.inventory.lock().await;
         let (loaded, version) = self.store.load().await?;
         if version != self.version() {
@@ -1514,7 +1531,7 @@ impl HostBook {
                 self.hold(&mut current, adopted, version);
             }
         }
-        Ok(loaded)
+        Ok((loaded, version))
     }
 
     /// Adds `entries`, aliases of `~/.ssh/config`, to the group named
@@ -1528,7 +1545,7 @@ impl HostBook {
         group: &str,
         entries: Vec<ConfigHost>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
-        self.add_entries(group, entries, Repeats::NameOrAddress, None)
+        self.add_entries(group, entries, Repeats::NameOrAddress, None, None)
             .await
     }
 
@@ -1547,6 +1564,25 @@ impl HostBook {
             entries,
             Repeats::NameOrAddress,
             Some(deadline.into()),
+            None,
+        )
+        .await
+    }
+
+    /// Saves the chosen file rows only against the inventory used to recheck their logins.
+    pub async fn import_reviewed_file_by(
+        &self,
+        group: &str,
+        entries: Vec<ConfigHost>,
+        version: StoreVersion,
+        deadline: impl Into<ImportDeadline>,
+    ) -> Result<(ImportReport, Inventory), HostBookError> {
+        self.add_entries(
+            group,
+            entries,
+            Repeats::Name,
+            Some(deadline.into()),
+            Some(version),
         )
         .await
     }
@@ -1557,6 +1593,7 @@ impl HostBook {
         entries: Vec<ConfigHost>,
         repeats: Repeats,
         deadline: Option<ImportDeadline>,
+        checked_version: Option<StoreVersion>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
         let mut ids = Vec::with_capacity(entries.len() + 1);
         for _ in 0..=entries.len() {
@@ -1581,8 +1618,14 @@ impl HostBook {
         }
         let name = group.to_owned();
         let mut report = ImportReport::default();
+        let mut current = self.lock_by(deadline.as_ref().map(|d| d.at)).await?;
+        if checked_version.is_some_and(|version| version != self.version()) {
+            // A preview can read a file whose policy revisions still require reconciliation.
+            self.reload_by(&mut current, deadline.as_ref()).await?;
+            return Err(StoreError::Conflict.into());
+        }
         let edit = self
-            .edit_when_by(deadline, true, |inventory| {
+            .edit_locked(&mut current, deadline, true, |inventory| {
                 let mut fresh = group_ids.into_iter();
                 let name = Label::parse(&name)?;
                 // The import's own group is a top-level one: a folder of the

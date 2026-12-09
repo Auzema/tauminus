@@ -822,6 +822,49 @@ describe("File or cloud", () => {
     expect(made.opened).toEqual([]);
   });
 
+  it.each([
+    { user: "builder", port: 2223 },
+    { user: "other", port: 2202 },
+  ])(
+    "rechecks the selected duplicate when Build changes to $user on port $port",
+    async (changed) => {
+      const made = await setup();
+      const root = { id: "moba", name: "MobaXterm", settings: { user: "ops", port: 2201 } };
+      const build = { id: "build", parent: root.id, name: "Build" };
+      await made.app.hosts.saveGroup(root);
+      await made.app.hosts.saveGroup({ ...build, settings: { user: "builder", port: 2202 } });
+      await open(made, { mode: "fileOrCloud" });
+      const choose = page.getByRole("button", { name: /MobaXterm/ });
+      await choose.click();
+      const preview = page.getByRole("region", { name: "MobaXterm import preview" });
+      await preview.getByRole("checkbox", { name: /builder@second\.moba\.internal:2202/ }).click();
+      await made.app.hosts.saveGroup({ ...build, settings: changed });
+      await preview.getByRole("button", { name: "Import selected hosts" }).click();
+      await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent(
+          "Imported 1 host from MobaXterm; skipped 3: moba-web (item 1: duplicate name), " +
+            "moba-web (item 3: SSH user or port changed since preview; review this row again), " +
+            "desk (item 4: a RDP session, not SSH)",
+        );
+      expect(savedHosts(made).map((host) => host.label)).toEqual(["moba-db"]);
+      await choose.click();
+      const updated = preview.getByRole("checkbox", { name: /second\.moba\.internal/ });
+      await expect
+        .element(
+          preview.getByText(changed.user + "@second.moba.internal:" + changed.port, {
+            exact: false,
+          }),
+        )
+        .toBeVisible();
+      await updated.click();
+      await preview.getByRole("button", { name: "Import selected hosts" }).click();
+      await expect
+        .poll(() => savedHosts(made).find((host) => host.label === "moba-web")?.address)
+        .toBe("second.moba.internal");
+    },
+  );
+
   it("keeps the MobaXterm selection when saving fails and shows the actual retry result", async () => {
     let attempts = 0;
     const made = await setup({

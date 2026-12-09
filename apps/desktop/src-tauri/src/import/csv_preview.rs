@@ -11,8 +11,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::ConfigHost;
-use tauminus_app::{ConfigState, HostBook, HostBookError};
-use tauminus_import::Parsed;
+use tauminus_app::{ConfigState, FileImportRow, HostBook, HostBookError};
 use tauminus_import::csv;
 use tauri::State;
 use tokio::sync::Mutex;
@@ -313,6 +312,13 @@ fn moba_rows(path: &Path, home: &Path) -> Result<csv::Mapped, CommandError> {
     })
 }
 
+fn display_user(row: &FileImportRow, local_user: Option<&str>) -> Option<String> {
+    row.user
+        .as_ref()
+        .map(|user| shown(user.as_str()))
+        .or_else(|| local_user.map(shown))
+}
+
 async fn preview_rows(
     session: &mut Session,
     book: &HostBook,
@@ -333,14 +339,10 @@ async fn preview_rows(
             source_item: size(source_item),
             name: shown(&entry.alias),
             address: shown(&entry.hostname),
-            user: state
-                .user
-                .as_ref()
-                .map(|u| shown(u.as_str()))
-                .or_else(|| local_user.as_deref().map(shown)),
+            user: display_user(&state, local_user.as_deref()),
             port: state.port,
             folder_available: state.folder_available,
-            group: entry.folder.iter().map(|s| shown(s)).collect(),
+            group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
             problem: match state.state {
                 ConfigState::New => None,
                 ConfigState::Added(_) => Some("already saved".into()),
@@ -443,14 +445,26 @@ async fn apply(
         }
     }
     let group = pending.source.group();
-    let source = Parsed::new(group, "selected file rows".into(), picked);
-    let (mut report, inventory) =
-        book.import_by(&source, deadline)
-            .await
-            .map_err(|error| match error {
-                HostBookError::TimedOut => timed_out(),
-                other => other.into(),
-            })?;
+    let (live, version) = timeout_at(deadline, book.versioned_file_import_rows(group, &picked))
+        .await
+        .map_err(|_| timed_out())??;
+    let local_user = crate::ssh::local_user().ok();
+    for (entry, current) in picked.iter_mut().zip(live) {
+        let row = selected_rows[entry.alias.as_str()];
+        let login_changed =
+            current.port != row.port || display_user(&current, local_user.as_deref()) != row.user;
+        if current.state == ConfigState::New && login_changed {
+            entry.problem =
+                Some("SSH user or port changed since preview; review this row again".into());
+        }
+    }
+    let (mut report, inventory) = book
+        .import_reviewed_file_by(group, picked, version, deadline)
+        .await
+        .map_err(|error| match error {
+            HostBookError::TimedOut => timed_out(),
+            other => other.into(),
+        })?;
     for (alias, reason) in &mut report.skipped {
         if let Some(row) = selected_rows.get(alias.as_str()) {
             *reason = format!("item {}: {reason}", row.source_item);
@@ -513,6 +527,7 @@ mod tests {
     use crate::import::tests::{book_in, scratch};
 
     use tauminus_domain::{Group, GroupId, Label, MAX_GROUPS, Settings, UserName};
+    use tauminus_import::Parsed;
 
     fn group(id: &str, name: &str, parent: Option<&str>, port: Option<u16>) -> Group {
         Group {
@@ -745,7 +760,11 @@ mod tests {
         }
         assert!(!dir.join("hosts.json").exists());
         // The selected file may change and another window may save after the preview.
-        std::fs::write(&path, "[Bookmarks]\nchanged=#109#0%changed.example%22%who\n").unwrap();
+        std::fs::write(
+            &path,
+            "[Bookmarks]\nchanged=#109#0%changed.example%22%who\n",
+        )
+        .unwrap();
         let other = Parsed::new(
             "Other",
             "existing".into(),
@@ -778,6 +797,150 @@ mod tests {
         assert_eq!(group.name.as_str(), "MobaXterm");
         assert!(apply(&import, &book, next.token, vec![2]).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn moba_rechecks_the_selected_duplicate_and_inherited_login_before_saving() {
+        let dir = scratch("moba-reviewed-login");
+        let path = dir.join("sessions.ini");
+        std::fs::write(
+            &path,
+            "[Bookmarks]\nSubRep=Blue\nweb=#109#0%same.example%22%\n\
+             [Bookmarks_1]\nSubRep= Green\nweb=#109#0%same.example%22%\n\
+             fixed=#109#0%fixed.example%2224%fixed\n\
+             [Bookmarks_2]\nSubRep=Red\napi=#109#0%api.example%22%\n",
+        )
+        .unwrap();
+        let book = book_in(&dir).await;
+        let set_group = |id, name, port, user: &str| {
+            let mut item = group(id, name, Some("moba"), Some(port));
+            item.settings.user = Some(UserName::parse(user).unwrap());
+            item
+        };
+        book.edit(|inv| {
+            inv.put_group(group("moba", "MobaXterm", None, None))?;
+            // A second root or sibling can legally have the same display name.
+            inv.put_group(group("moba-second", "MobaXterm", None, Some(9090)))?;
+            inv.put_group(set_group("blue", "Blue", 2201, "blue"))?;
+            inv.put_group(set_group("green", "Green", 2202, "green"))?;
+            inv.put_group(set_group("green-second", "Green", 9091, "second"))?;
+            inv.put_group(set_group("red", "Red", 2203, "red"))
+        })
+        .await
+        .unwrap();
+        let import = CsvImport::default();
+        let preview = {
+            let mut session = import.0.lock().await;
+            preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(preview.rows[0].name, preview.rows[1].name);
+        assert_eq!(preview.rows[0].address, preview.rows[1].address);
+        assert_eq!(preview.rows[0].port, 2201);
+        assert_eq!(preview.rows[1].group, ["Green"]);
+        assert_eq!(preview.rows[1].user.as_deref(), Some("green"));
+        assert_eq!(preview.rows[1].port, 2202);
+        assert_eq!(preview.rows[3].user.as_deref(), Some("red"));
+        let other = book_in(&dir).await;
+        other
+            .edit(|inv| {
+                inv.put_group(set_group("green", "Green", 2222, "green"))?;
+                inv.put_group(set_group("red", "Red", 2203, "changed"))
+            })
+            .await
+            .unwrap();
+
+        let done = apply(&import, &book, preview.token, vec![1, 2, 3])
+            .await
+            .unwrap();
+        assert_eq!(done.result.added, 1);
+        assert_eq!(done.result.skipped_count, 3);
+        for (alias, item) in [("web", 2), ("api", 4)] {
+            let reason = format!("item {item}: SSH user or port changed");
+            assert!(
+                done.result
+                    .skipped
+                    .iter()
+                    .any(|skip| skip.alias == alias && skip.reason.starts_with(&reason))
+            );
+        }
+        let inventory = book_in(&dir).await.snapshot().await;
+        let local = UserName::parse("local").unwrap();
+        let fixed = inventory.hosts().next().unwrap();
+        assert_eq!(inventory.hosts().count(), 1);
+        assert_eq!(fixed.label.as_str(), "fixed");
+        let endpoint = inventory.resolve(&fixed.id, &local).unwrap().destination;
+        assert_eq!((endpoint.user.as_str(), endpoint.port), ("fixed", 2224));
+
+        let next = {
+            let mut session = import.0.lock().await;
+            preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(next.rows[1].port, 2222);
+        assert_eq!(next.rows[3].user.as_deref(), Some("changed"));
+        let done = apply(&import, &book, next.token, vec![1, 3]).await.unwrap();
+        assert_eq!(done.result.added, 2);
+        let inventory = book_in(&dir).await.snapshot().await;
+        for (name, user, port) in [("web", "green", 2222), ("api", "changed", 2203)] {
+            let host = inventory
+                .hosts()
+                .find(|host| host.label.as_str() == name)
+                .unwrap();
+            let endpoint = inventory.resolve(&host.id, &local).unwrap().destination;
+            assert_eq!((endpoint.user.as_str(), endpoint.port), (user, port));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_writer_between_login_validation_and_save_invalidates_the_selected_rows() {
+        for separate in [false, true] {
+            let dir = scratch(if separate {
+                "moba-other-writer"
+            } else {
+                "moba-same-writer"
+            });
+            let book = book_in(&dir).await;
+            let entries = tauminus_import::mobaxterm::bookmarks(
+                "[Bookmarks]\nweb=#109#0%web.example%22%\n",
+                &dir,
+            );
+            let (_, version) = book
+                .versioned_file_import_rows("MobaXterm", &entries)
+                .await
+                .unwrap();
+            let other = book_in(&dir).await;
+            let writer = if separate { &other } else { &book };
+            writer
+                .edit(|inv| inv.put_group(group("moba", "MobaXterm", None, Some(2222))))
+                .await
+                .unwrap();
+            let error = book
+                .import_reviewed_file_by("MobaXterm", entries, version, Instant::now() + IMPORT_LIMIT)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                HostBookError::Store(tauminus_app::ports::StoreError::Conflict)
+            ));
+            assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test]
