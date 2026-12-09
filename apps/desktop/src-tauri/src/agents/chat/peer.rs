@@ -96,7 +96,7 @@ pub(super) struct Peer {
     input: mpsc::Sender<(String, Answer)>,
     stop: watch::Sender<bool>,
     reaped: watch::Receiver<bool>,
-    busy: Option<Arc<AtomicBool>>,
+    busy: Arc<AtomicBool>,
 }
 
 impl Peer {
@@ -224,14 +224,12 @@ impl Peer {
             input,
             stop,
             reaped,
-            busy: Some(busy),
+            busy,
         })
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.busy
-            .as_ref()
-            .is_some_and(|busy| busy.load(Ordering::Acquire))
+        self.busy.load(Ordering::Acquire)
     }
 
     pub(super) fn send(
@@ -239,17 +237,11 @@ impl Peer {
         text: String,
     ) -> Result<oneshot::Receiver<Result<(), &'static str>>, &'static str> {
         let (answer, received) = oneshot::channel();
-        if self
-            .busy
-            .as_ref()
-            .is_some_and(|busy| busy.swap(true, Ordering::AcqRel))
-        {
+        if self.busy.swap(true, Ordering::AcqRel) {
             return Err("The chat is busy.");
         }
         if self.input.try_send((text, answer)).is_err() {
-            if let Some(busy) = &self.busy {
-                busy.store(false, Ordering::Release);
-            }
+            self.busy.store(false, Ordering::Release);
             return Err("The chat is busy or closed.");
         }
         Ok(received)
