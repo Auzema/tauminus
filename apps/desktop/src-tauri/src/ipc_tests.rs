@@ -4207,6 +4207,13 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     const PRIVATE_PARENT: &str = "private-picked-source-directory";
+    const PAYLOAD: &str = "fixture-228-selected-file-contents";
+    const MASTER: &str = "fixture-228-upload-master";
+    const PASSWORD: &str = r"fixture-228\upload-password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, PRIVATE_PARENT, PAYLOAD]);
+    if canaries.checked_child(agent_upload_ipc_picks_natively_and_keeps_the_source_path_private) {
+        return;
+    }
     let selected = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
     let picked = Arc::new(AtomicUsize::new(0));
     let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> = {
@@ -4219,11 +4226,13 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     };
     let (app, scratch) =
         app_with_builder("agent-upload-picker", |_| {}, mock_builder().manage(picker));
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
     let project = git_test_project(&app, &scratch.0.join("project"));
     let private = scratch.0.join(PRIVATE_PARENT);
     std::fs::create_dir(&private).unwrap();
     let source = private.join("flight plan.txt");
-    std::fs::write(&source, b"selected through native picker").unwrap();
+    std::fs::write(&source, PAYLOAD).unwrap();
     selected.set(source.clone()).unwrap();
     let request = json!({ "projectId": project, "host": null });
     assert!(!request.to_string().contains(PRIVATE_PARENT));
@@ -4251,9 +4260,9 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        std::fs::read(path).unwrap(),
-        b"selected through native picker"
+    assert!(
+        std::fs::read(path).unwrap() == PAYLOAD.as_bytes(),
+        "the selected file did not arrive intact"
     );
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(path.parent().unwrap()).unwrap();

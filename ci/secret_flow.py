@@ -19,6 +19,7 @@ NATIVE = (
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
     "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
     "ipc_tests::local_transfer::local_project_transfer_reports_progress_and_preserves_both_copies",
+    "ipc_tests::agent_upload_ipc_picks_natively_and_keeps_the_source_path_private",
     "ipc_tests::forwards_status_returns_the_failed_rule_to_the_webview",
     "ipc_tests::triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text",
     "ipc_tests::transfer_recovery::offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes",
