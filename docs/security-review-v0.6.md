@@ -46,6 +46,10 @@ Requirement 25.8 also applies to delegated workers and scheduled actions. The la
 
 ## Vault, diagnostics and sync
 
+The saved-host import test selects one of two aliases from a disposable SSH configuration and reopens the host book to check which one was written. The key-install test drives the desktop approval prompt and reads the exact public line appended by an in-process installer to a temporary file. Both monitor the native replies for fixture secrets. [SSH import](../apps/desktop/src-tauri/src/ipc_tests.rs) · [Key installation](../apps/desktop/src-tauri/src/ipc_tests/identity_install.rs)
+
+The broadcast tests observe ordinary input at two selected writers, sign-in input at the focused writer, and ordinary input at both writers again. Chromium checks the saved history for the public command and the synthetic sign-in values. The saved Git test observes a successful status callback, scans a disposable bare repository and decrypts the selected snippet. The S3 test verifies the stored snippet's PUT signature with the saved fixture secret and a different-secret control. [Native writers](../apps/desktop/src-tauri/src/ipc_tests/broadcast.rs) · [Chromium history](../apps/desktop/e2e/broadcast.spec.ts) · [Git](../apps/desktop/src-tauri/src/ipc_tests/git_sync.rs) · [S3](../apps/desktop/src-tauri/src/ipc_tests/s3_sync.rs)
+
 On Linux the desktop fixtures for identity import, login preview, password fill, history, sync, recording playback, Inspector reads and saved-host status also scan their uncaptured process output. Each uses its own synthetic markers for both IPC replies and stdout and stderr, and requires the fixture process to exit successfully. [Native test harness](../apps/desktop/src-tauri/src/ipc_tests.rs) · [CI receiver list](../ci/secret_flow.py)
 
 | Asset and source | Possible effect | Receiving control and evidence |

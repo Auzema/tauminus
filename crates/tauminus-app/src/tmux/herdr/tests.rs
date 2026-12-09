@@ -815,25 +815,27 @@ impl Rig {
 
 #[tokio::test]
 async fn a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen() {
-    let rig = rig(Core::live());
-    let key = rig.key("core-1", "t1");
+    let mut core = Core::live();
+    core.terminals[1].2 = true;
+    let rig = rig(core);
+    let key = rig.key("core-1", "t2");
     let sink = Sink::default();
     let attached = rig
-        .attach_into(&key, Some(1_700_000_000_123), sink.clone())
+        .attach_into(&key, Some(1_700_000_000_456), sink.clone())
         .await
         .unwrap();
     assert_eq!(attached.key, key);
-    assert_eq!(attached.witness, 1_700_000_000_123);
+    assert_eq!(attached.witness, 1_700_000_000_456);
     assert!(matches!(attached.how, AttachedHow::Pty(_)));
     // The tab's names come from the record the check verified.
     assert_eq!(
         attached.origin,
         Some(HerdrOrigin {
-            session: "term1".into(),
+            session: "term2".into(),
             space: Some("s1".into()),
         })
     );
-    assert_eq!(rig.seen(), ["rescan", "attach t1", "status"]);
+    assert_eq!(rig.seen(), ["rescan", "attach t2", "status"]);
     // The PTY selects its core as the checks did: no saved variables.
     assert_eq!(rig.host.state().pty_env, [Vec::<String>::new()]);
     // The socket was resolved before the Rescan and verified again after
@@ -851,7 +853,7 @@ async fn a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen
     assert!(rig.tmuxes.is_open(&key));
     // A second attach of the open key is refused before anything runs.
     assert!(matches!(
-        rig.attach(&key, Some(1_700_000_000_123)).await,
+        rig.attach(&key, Some(1_700_000_000_456)).await,
         Err(HerdrError::AlreadyOpen)
     ));
     assert_eq!(rig.seen().len(), 3);
