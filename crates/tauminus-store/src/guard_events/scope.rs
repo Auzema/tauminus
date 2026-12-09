@@ -62,7 +62,7 @@ pub(super) fn register(
             |row| row.get(0),
         )
         .optional()
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     let ciphertext: [u8; 32] = if let Some(existing) = existing {
         let ciphertext: [u8; 32] = Sha256::digest(&existing).into();
         let known: Option<[u8; 32]> = tx
@@ -72,13 +72,12 @@ pub(super) fn register(
                 |row| row.get(0),
             )
             .optional()
-            .map_err(db_error)?;
-        let matches = match known {
-            Some(expected) => expected == contents,
-            None => {
-                let secret = secret.ok_or(NEEDS_OPEN_VAULT)?;
-                open_sealed(&existing, &id, secret, MAX_SCOPE)?.as_slice() == plain.as_slice()
-            }
+            .map_err(|error| db_error(&error))?;
+        let matches = if let Some(expected) = known {
+            expected == contents
+        } else {
+            let secret = secret.ok_or(NEEDS_OPEN_VAULT)?;
+            open_sealed(&existing, &id, secret, MAX_SCOPE)?.as_slice() == plain.as_slice()
         };
         if !matches {
             return Err("guard registration conflicts with its original launch".into());
@@ -92,7 +91,7 @@ pub(super) fn register(
             "INSERT INTO launch_scopes(host,agent,token,sealed) VALUES (?1,?2,?3,?4)",
             params![host, agent, token, sealed],
         )
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
         ciphertext
     };
     // Comparisons while locked use only this connection's bounded RAM cache.
@@ -100,12 +99,12 @@ pub(super) fn register(
         "INSERT OR REPLACE INTO temp.verified_scopes VALUES (?1,?2)",
         params![ciphertext, contents],
     )
-    .map_err(db_error)?;
+    .map_err(|error| db_error(&error))?;
     tx.execute(
         "DELETE FROM temp.verified_scopes WHERE rowid <= last_insert_rowid()-4096",
         [],
     )
-    .map_err(db_error)?;
+    .map_err(|error| db_error(&error))?;
     Ok(())
 }
 
@@ -121,27 +120,29 @@ pub(super) fn find(tx: &Transaction<'_>, event: &GuardEvent) -> Result<Option<Ve
                 |row| row.get(0),
             )
             .optional()
-            .map_err(db_error);
+            .map_err(|error| db_error(&error));
     }
     // Some helper denials have no session token. The agent key alone can
     // identify the launch only when there is a single verified binding.
     let mut statement = tx
         .prepare("SELECT sealed FROM launch_scopes WHERE host=?1 AND agent=?2 LIMIT 2")
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     let mut rows = statement
         .query(params![event.host, agent])
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     let first = rows
         .next()
-        .map_err(db_error)?
+        .map_err(|error| db_error(&error))?
         .map(|row| row.get(0))
         .transpose()
-        .map_err(db_error)?;
-    Ok(if rows.next().map_err(db_error)?.is_none() {
-        first
-    } else {
-        None
-    })
+        .map_err(|error| db_error(&error))?;
+    Ok(
+        if rows.next().map_err(|error| db_error(&error))?.is_none() {
+            first
+        } else {
+            None
+        },
+    )
 }
 
 pub(super) fn apply(

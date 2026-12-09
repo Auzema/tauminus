@@ -324,7 +324,7 @@ impl GuardBroker {
                 changes.borrow_and_update();
                 match (hub.upgrade(), sessions.upgrade()) {
                     (Some(hub), Some(sessions)) => {
-                        sessions.set_guard_permissions(hub.permission_agents())
+                        sessions.set_guard_permissions(hub.permission_agents());
                     }
                     _ => break,
                 }
@@ -985,22 +985,24 @@ impl<'a> Driver<'a> {
                 );
                 self.apply(core, out, None);
             }
-            Cmd::Unregister { run, agent } => {
-                let now = self.now();
-                if run == self.run {
-                    if core.is_registered(&agent) {
-                        self.remember_scope(&agent);
-                    }
-                    self.scope_writes.remove(&agent);
-                    if let Some(waiter) = self.waiters.remove(&agent) {
-                        let _ = waiter.send(false);
-                    }
-                    self.scopes.remove(&agent);
-                    let out = core.step(In::Unregister { agent }, now);
-                    self.apply(core, out, None);
-                }
-            }
+            Cmd::Unregister { run, agent } => self.unregister_agent(core, run, agent),
             Cmd::PolicyChanged => {}
+        }
+    }
+
+    fn unregister_agent(&mut self, core: &mut Core, run: u64, agent: Key) {
+        let now = self.now();
+        if run == self.run {
+            if core.is_registered(&agent) {
+                self.remember_scope(&agent);
+            }
+            self.scope_writes.remove(&agent);
+            if let Some(waiter) = self.waiters.remove(&agent) {
+                let _ = waiter.send(false);
+            }
+            self.scopes.remove(&agent);
+            let out = core.step(In::Unregister { agent }, now);
+            self.apply(core, out, None);
         }
     }
 
@@ -1105,17 +1107,16 @@ impl<'a> Driver<'a> {
             receipt,
             &self.completion,
             || self.broker.hub.is_current(self.host, self.task, self.run),
-        ) {
-            if let Some(input) = self.result(done) {
-                queue.extend(core.step(input, self.now()));
-            }
+        ) && let Some(input) = self.result(done)
+        {
+            queue.extend(core.step(input, self.now()));
         }
     }
 
     /// Carries out what the core asked for. A write that fails ends the run
     /// through the core, and what that returns is carried out too. Returns
     /// whether a reply was written, for the step that had one.
-    fn apply(&mut self, core: &mut Core, out: Vec<Out>, mut reply: Option<HeldReply>) {
+    fn apply(&mut self, core: &mut Core, out: Vec<Out>, reply: Option<HeldReply>) {
         let mut queue: VecDeque<Out> = out.into();
         let mut replied = None;
         while let Some(out) = queue.pop_front() {
@@ -1142,124 +1143,16 @@ impl<'a> Driver<'a> {
                     outcome,
                     reason,
                     user,
-                } => {
-                    let scope = self.audit_scope(&call.agent, call.session.as_ref());
-                    let receipt = Receipt::Call {
-                        id: call.id.0,
-                        revision: call.revision.0,
-                        outcome,
-                    };
-                    let event = GuardEvent {
-                        call_id: Some(call.request.as_str().to_owned()),
-                        phase: GuardEventPhase::Proposal,
-                        time_ms: unix_ms(),
-                        host: self.host.as_str().to_owned(),
-                        project: scope.as_ref().and_then(|s| s.project.clone()),
-                        session: scope
-                            .map(|s| s.session.clone())
-                            .or_else(|| call.session.map(|k| k.as_str().to_owned())),
-                        agent: Some(call.agent.as_str().to_owned()),
-                        command_class: call
-                            .findings
-                            .into_iter()
-                            .map(|f| f.rule.into_string())
-                            .collect(),
-                        decision: match outcome {
-                            Outcome::Allowed => "proposed-allow",
-                            Outcome::Denied => "proposed-deny",
-                        }
-                        .to_owned(),
-                        policy_revision: Some(call.revision.0),
-                        decided_by: if user { "user" } else { "guard-helper" }.to_owned(),
-                        reason: reason.into_string(),
-                        command: Some(call.command.into_string()),
-                        command_sha256: None,
-                    };
-                    self.record(GuardBatch::Call(event), receipt, core, &mut queue);
-                }
+                } => self.record_call(core, &mut queue, call, outcome, reason, user),
                 Out::RecordFinished { finished, user } => {
-                    let scope = self.audit_scope(&finished.agent, finished.session.as_ref());
-                    let event = GuardEvent {
-                        call_id: Some(finished.request.as_str().to_owned()),
-                        phase: GuardEventPhase::Final,
-                        time_ms: unix_ms(),
-                        host: self.host.as_str().to_owned(),
-                        project: scope.as_ref().and_then(|s| s.project.clone()),
-                        session: scope
-                            .map(|s| s.session)
-                            .or_else(|| finished.session.as_ref().map(|k| k.as_str().to_owned())),
-                        agent: Some(finished.agent.as_str().to_owned()),
-                        command_class: Vec::new(),
-                        decision: match finished.outcome {
-                            Outcome::Allowed => "allowed",
-                            Outcome::Denied => "denied",
-                        }
-                        .to_owned(),
-                        policy_revision: Some(finished.revision.0),
-                        decided_by: if user { "user" } else { "guard-helper" }.to_owned(),
-                        reason: finished.reason.as_str().to_owned(),
-                        command: None,
-                        command_sha256: None,
-                    };
-                    self.record(
-                        GuardBatch::Call(event),
-                        Receipt::Finished(finished),
-                        core,
-                        &mut queue,
-                    );
+                    self.record_finished(core, &mut queue, finished, user);
                 }
                 Out::RecordSpool {
                     epoch,
                     records,
                     dropped,
                     upto,
-                } => {
-                    let host = self.host.as_str().to_owned();
-                    let records = records
-                        .into_iter()
-                        .map(|r| {
-                            let (phase, decision) = match r.allow_receipt() {
-                                Some(AllowReceipt::Released) => {
-                                    (GuardEventPhase::Release, "released-allow")
-                                }
-                                Some(AllowReceipt::Received) => (GuardEventPhase::Final, "allowed"),
-                                None => (GuardEventPhase::Final, "denied"),
-                            };
-                            let scope =
-                                r.a.as_ref()
-                                    .and_then(|key| self.audit_scope(key, r.s.as_ref()));
-                            (
-                                r.n.0,
-                                GuardEvent {
-                                    call_id: r.q.map(|key| key.as_str().to_owned()),
-                                    phase,
-                                    time_ms: r.t.0,
-                                    host: host.clone(),
-                                    project: scope.as_ref().and_then(|s| s.project.clone()),
-                                    session: scope
-                                        .map(|s| s.session)
-                                        .or_else(|| r.s.map(|key| key.as_str().to_owned())),
-                                    agent: r.a.map(|k| k.as_str().to_owned()),
-                                    command_class: Vec::new(),
-                                    decision: decision.to_owned(),
-                                    policy_revision: None,
-                                    decided_by: "guard-helper".to_owned(),
-                                    reason: r.r.into_string(),
-                                    command: None,
-                                    command_sha256: r.d.map(|digest| digest.into_string()),
-                                },
-                            )
-                        })
-                        .collect();
-                    let batch = GuardBatch::Spool {
-                        host,
-                        records,
-                        dropped,
-                        epoch: epoch.as_str().to_owned(),
-                        time_ms: unix_ms(),
-                    };
-                    self.record(batch, Receipt::Spool { epoch, upto }, core, &mut queue);
-                }
+                } => self.record_spool(core, &mut queue, epoch, records, dropped, upto),
                 Out::Approval(approval) => {
                     self.broker.hub.deliver(self.host, self.task, approval);
                 }
@@ -1273,28 +1166,7 @@ impl<'a> Driver<'a> {
                     self.live_since = Some(Instant::now());
                     self.ready = Some(ready);
                 }
-                Out::Registered(agent) => {
-                    if let Some(scope) = self.scopes.get(&agent) {
-                        self.next_scope_write += 1;
-                        let ticket = self.next_scope_write;
-                        self.scope_writes.insert(agent.clone(), ticket);
-                        let mapping = GuardBatch::RegisterScope {
-                            host: self.host.as_str().to_owned(),
-                            agent: agent.as_str().to_owned(),
-                            token: scope.token.as_ref().map(|key| key.as_str().to_owned()),
-                            session: scope.session.clone(),
-                            project: scope.project.clone(),
-                        };
-                        self.record(
-                            mapping,
-                            Receipt::Registration { agent, ticket },
-                            core,
-                            &mut queue,
-                        );
-                    } else if let Some(waiter) = self.waiters.remove(&agent) {
-                        let _ = waiter.send(true);
-                    }
-                }
+                Out::Registered(agent) => self.registered_agent(core, &mut queue, agent),
                 Out::RegisterRefused(agent) => {
                     if !core.is_registered(&agent) {
                         self.scopes.remove(&agent);
@@ -1342,6 +1214,16 @@ impl<'a> Driver<'a> {
                 }
             }
         }
+        self.finish_reply(core, replied, reply);
+        self.publish(core);
+    }
+
+    fn finish_reply(
+        &mut self,
+        core: &Core,
+        replied: Option<Result<(), ReplyRefusal>>,
+        reply: Option<HeldReply>,
+    ) {
         // Nothing reached the broker if the run closed in this batch: the
         // reply is refused and the call goes with the link, never as answered.
         let result = replied.map(|result| {
@@ -1351,7 +1233,7 @@ impl<'a> Driver<'a> {
                 result
             }
         });
-        if let Some((tx, id, claim)) = reply.take() {
+        if let Some((tx, id, claim)) = reply {
             // A step that gave a reply no result wrote nothing for it.
             match result.unwrap_or(Err(ReplyRefusal::NotLive)) {
                 // Written to the channel, not yet known to have reached the
@@ -1366,7 +1248,165 @@ impl<'a> Driver<'a> {
                 }
             }
         }
-        self.publish(core);
+    }
+
+    fn record_call(
+        &mut self,
+        core: &mut Core,
+        queue: &mut VecDeque<Out>,
+        call: wire::CallFields,
+        outcome: Outcome,
+        reason: wire::Line<64>,
+        user: bool,
+    ) {
+        let scope = self.audit_scope(&call.agent, call.session.as_ref());
+        let receipt = Receipt::Call {
+            id: call.id.0,
+            revision: call.revision.0,
+            outcome,
+        };
+        let event = GuardEvent {
+            call_id: Some(call.request.as_str().to_owned()),
+            phase: GuardEventPhase::Proposal,
+            time_ms: unix_ms(),
+            host: self.host.as_str().to_owned(),
+            project: scope.as_ref().and_then(|s| s.project.clone()),
+            session: scope
+                .map(|s| s.session.clone())
+                .or_else(|| call.session.map(|k| k.as_str().to_owned())),
+            agent: Some(call.agent.as_str().to_owned()),
+            command_class: call
+                .findings
+                .into_iter()
+                .map(|f| f.rule.into_string())
+                .collect(),
+            decision: match outcome {
+                Outcome::Allowed => "proposed-allow",
+                Outcome::Denied => "proposed-deny",
+            }
+            .to_owned(),
+            policy_revision: Some(call.revision.0),
+            decided_by: if user { "user" } else { "guard-helper" }.to_owned(),
+            reason: reason.into_string(),
+            command: Some(call.command.into_string()),
+            command_sha256: None,
+        };
+        self.record(GuardBatch::Call(event), receipt, core, queue);
+    }
+
+    fn record_finished(
+        &mut self,
+        core: &mut Core,
+        queue: &mut VecDeque<Out>,
+        finished: wire::FinishedCall,
+        user: bool,
+    ) {
+        let scope = self.audit_scope(&finished.agent, finished.session.as_ref());
+        let event = GuardEvent {
+            call_id: Some(finished.request.as_str().to_owned()),
+            phase: GuardEventPhase::Final,
+            time_ms: unix_ms(),
+            host: self.host.as_str().to_owned(),
+            project: scope.as_ref().and_then(|s| s.project.clone()),
+            session: scope
+                .map(|s| s.session)
+                .or_else(|| finished.session.as_ref().map(|k| k.as_str().to_owned())),
+            agent: Some(finished.agent.as_str().to_owned()),
+            command_class: Vec::new(),
+            decision: match finished.outcome {
+                Outcome::Allowed => "allowed",
+                Outcome::Denied => "denied",
+            }
+            .to_owned(),
+            policy_revision: Some(finished.revision.0),
+            decided_by: if user { "user" } else { "guard-helper" }.to_owned(),
+            reason: finished.reason.as_str().to_owned(),
+            command: None,
+            command_sha256: None,
+        };
+        self.record(
+            GuardBatch::Call(event),
+            Receipt::Finished(finished),
+            core,
+            queue,
+        );
+    }
+
+    fn record_spool(
+        &mut self,
+        core: &mut Core,
+        queue: &mut VecDeque<Out>,
+        epoch: Key,
+        records: Vec<wire::SpoolRecord>,
+        dropped: Option<u64>,
+        upto: u64,
+    ) {
+        let host = self.host.as_str().to_owned();
+        let records = records
+            .into_iter()
+            .map(|r| {
+                let (phase, decision) = match r.allow_receipt() {
+                    Some(AllowReceipt::Released) => (GuardEventPhase::Release, "released-allow"),
+                    Some(AllowReceipt::Received) => (GuardEventPhase::Final, "allowed"),
+                    None => (GuardEventPhase::Final, "denied"),
+                };
+                let scope =
+                    r.a.as_ref()
+                        .and_then(|key| self.audit_scope(key, r.s.as_ref()));
+                (
+                    r.n.0,
+                    GuardEvent {
+                        call_id: r.q.map(|key| key.as_str().to_owned()),
+                        phase,
+                        time_ms: r.t.0,
+                        host: host.clone(),
+                        project: scope.as_ref().and_then(|s| s.project.clone()),
+                        session: scope
+                            .map(|s| s.session)
+                            .or_else(|| r.s.map(|key| key.as_str().to_owned())),
+                        agent: r.a.map(|k| k.as_str().to_owned()),
+                        command_class: Vec::new(),
+                        decision: decision.to_owned(),
+                        policy_revision: None,
+                        decided_by: "guard-helper".to_owned(),
+                        reason: r.r.into_string(),
+                        command: None,
+                        command_sha256: r.d.map(wire::Line::into_string),
+                    },
+                )
+            })
+            .collect();
+        let batch = GuardBatch::Spool {
+            host,
+            records,
+            dropped,
+            epoch: epoch.as_str().to_owned(),
+            time_ms: unix_ms(),
+        };
+        self.record(batch, Receipt::Spool { epoch, upto }, core, queue);
+    }
+
+    fn registered_agent(&mut self, core: &mut Core, queue: &mut VecDeque<Out>, agent: Key) {
+        if let Some(scope) = self.scopes.get(&agent) {
+            self.next_scope_write += 1;
+            let ticket = self.next_scope_write;
+            self.scope_writes.insert(agent.clone(), ticket);
+            let mapping = GuardBatch::RegisterScope {
+                host: self.host.as_str().to_owned(),
+                agent: agent.as_str().to_owned(),
+                token: scope.token.as_ref().map(|key| key.as_str().to_owned()),
+                session: scope.session.clone(),
+                project: scope.project.clone(),
+            };
+            self.record(
+                mapping,
+                Receipt::Registration { agent, ticket },
+                core,
+                queue,
+            );
+        } else if let Some(waiter) = self.waiters.remove(&agent) {
+            let _ = waiter.send(true);
+        }
     }
 
     /// Shows the run to the launcher as live only while the broker holds the

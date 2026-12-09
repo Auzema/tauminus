@@ -122,6 +122,78 @@ fn start_of(
     ))
 }
 
+async fn check_plain_host(
+    agents: &AgentsState,
+    hosts: &crate::hosts::Hosts,
+    host: &HostRef,
+    cli: AgentCli,
+) -> Result<(), CommandError> {
+    if let HostRef::Saved(id) = host
+        && hosts
+            .book()?
+            .guarded(id)
+            .await
+            .map_err(|_| AgentError::Runtime(guarded_start()))?
+    {
+        if cli == AgentCli::ClaudeCode
+            && let Some(guard) = &agents.launch_guard
+        {
+            guard
+                .admit(id, cli)
+                .await
+                .map_err(|why| AgentError::Runtime(AgentRuntimeError::Unavailable(why)))?;
+        }
+        if cli == AgentCli::Codex {
+            return Err(AgentError::Runtime(AgentRuntimeError::Unavailable(
+                "Guarded Codex requires a tmux session.".into(),
+            ))
+            .into());
+        }
+        return Err(AgentError::Runtime(guarded_start()).into());
+    }
+    Ok(())
+}
+
+impl Start {
+    async fn open(
+        self,
+        shells: &LocalShells,
+        preflight: &crate::preflight::PreflightState,
+        host: &HostRef,
+        link: Option<&tauminus_app::ports::AgentLink>,
+        size: TerminalSize,
+    ) -> Result<(tauminus_app::ports::TerminalStream, SessionMeta), CommandError> {
+        if link.is_some_and(tauminus_app::ports::AgentLink::retired) {
+            return Err(launch_error("the saved host link was removed"));
+        }
+        Ok(match self {
+            Self::Local(process, stop) => {
+                let local = shells.clone();
+                let mut stream = tauri::async_runtime::spawn_blocking(move || {
+                    local.launch_agent(&process, size)
+                })
+                .await
+                .map_err(launch_error)??;
+                if let Some(pipe) = stop {
+                    stream.terminator = Box::new(windows::StopFirst::new(pipe, stream.terminator));
+                }
+                (stream, SessionMeta::local())
+            }
+            Self::Remote(command, staging) => {
+                let access = preflight
+                    .1
+                    .as_ref()
+                    .ok_or_else(|| launch_error("saved host access is unavailable"))?;
+                let stream = access
+                    .open_plain_agent(host, link, size, &command, staging.as_ref())
+                    .await
+                    .map_err(AgentError::Runtime)?;
+                (stream, SessionMeta::of(SessionKind::Ssh))
+            }
+        })
+    }
+}
+
 /// Opens a foreground agent on its own PTY. Its process belongs to this
 /// stream; no detached terminal or persistent runtime identity is created.
 #[tauri::command]
@@ -146,29 +218,7 @@ pub(crate) async fn agent_open_plain(
     let size = TerminalSize::try_from(size)?;
     let host = request.host.clone();
     let link = super::launch_link(&hosts, &links, &host).await?;
-    if let HostRef::Saved(id) = &host
-        && hosts
-            .book()?
-            .guarded(id)
-            .await
-            .map_err(|_| AgentError::Runtime(guarded_start()))?
-    {
-        if request.cli == AgentCli::ClaudeCode
-            && let Some(guard) = &agents.launch_guard
-        {
-            guard
-                .admit(id, request.cli)
-                .await
-                .map_err(|why| AgentError::Runtime(AgentRuntimeError::Unavailable(why)))?;
-        }
-        if request.cli == AgentCli::Codex {
-            return Err(AgentError::Runtime(AgentRuntimeError::Unavailable(
-                "Guarded Codex requires a tmux session.".into(),
-            ))
-            .into());
-        }
-        return Err(AgentError::Runtime(guarded_start()).into());
-    }
+    check_plain_host(&agents, &hosts, &host, request.cli).await?;
     request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &host).await;
     let (preflight_book, folders) = preflight
         .0
@@ -178,7 +228,8 @@ pub(crate) async fn agent_open_plain(
     if let Some(folder) = &request.folder {
         tauminus_domain::HostPath::parse(family, folder).map_err(launch_error)?;
     }
-    let (token, key, agent_slot) = agents.sessions.reserve_plain(&host)?;
+    let token = tauminus_agents::runtime::plain_launch_token().map_err(AgentError::Runtime)?;
+    let (key, agent_slot) = agents.sessions.reserve_plain(&host, &token)?;
     let conversation = tauminus_agents::runtime::plain_conversation(request.cli, &request.args)
         .map_err(launch_error)?;
     let plan = Launcher::new(Arc::new(PreflightInventory(Arc::clone(preflight_book))))
@@ -206,36 +257,9 @@ pub(crate) async fn agent_open_plain(
     let launch_mode = plan.mode;
     let launch = start_of(plan, &host, family, request.folder.as_deref())?;
     let session_slot = sessions.reserve()?;
-    if link
-        .as_ref()
-        .is_some_and(tauminus_app::ports::AgentLink::retired)
-    {
-        return Err(launch_error("the saved host link was removed"));
-    }
-    let (stream, mut meta) = match launch {
-        Start::Local(process, stop) => {
-            let local = shells.inner().clone();
-            let mut stream =
-                tauri::async_runtime::spawn_blocking(move || local.launch_agent(&process, size))
-                    .await
-                    .map_err(launch_error)??;
-            if let Some(pipe) = stop {
-                stream.terminator = Box::new(windows::StopFirst::new(pipe, stream.terminator));
-            }
-            (stream, SessionMeta::local())
-        }
-        Start::Remote(command, staging) => {
-            let access = preflight
-                .1
-                .as_ref()
-                .ok_or_else(|| launch_error("saved host access is unavailable"))?;
-            let stream = access
-                .open_plain_agent(&host, link.as_ref(), size, &command, staging.as_ref())
-                .await
-                .map_err(AgentError::Runtime)?;
-            (stream, SessionMeta::of(SessionKind::Ssh))
-        }
-    };
+    let (stream, mut meta) = launch
+        .open(&shells, &preflight, &host, link.as_ref(), size)
+        .await?;
     meta.agent = true;
     let (sink, handle) = agents.sessions.sink(ChannelSink {
         output: on_output,

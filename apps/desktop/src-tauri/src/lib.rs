@@ -641,8 +641,9 @@ fn manage_projects_unavailable<R: tauri::Runtime>(app: &tauri::App<R>, reason: &
         tauminus_app::ProjectFiles::new(
             Arc::new(LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
             Arc::new(fs::CharsetFileCodec),
+            tauminus_pty::create_download_stage,
         )
-        .with_local_replacement(tauminus_pty::publish_recorded_local_replacement)
+        .with_local_replacement()
         .with_new_local_file(tauminus_pty::publish_new_local_file),
     ));
     app.manage(Arc::new(tauminus_app::GitChanges::new(Arc::new(
@@ -698,8 +699,9 @@ fn manage_projects<R: tauri::Runtime>(
         tauminus_app::ProjectFiles::new(
             Arc::clone(&host_fs) as Arc<dyn tauminus_app::ports::HostFs>,
             Arc::new(fs::CharsetFileCodec),
+            tauminus_pty::create_download_stage,
         )
-        .with_local_replacement(tauminus_pty::publish_recorded_local_replacement)
+        .with_local_replacement()
         .with_new_local_file(tauminus_pty::publish_new_local_file),
     ));
     let saved = Arc::new(tauminus_app::SshHosts::new(logins, connections));
@@ -746,11 +748,20 @@ fn manage_projects<R: tauri::Runtime>(
         hosts,
         home,
     ));
-    app.manage(match opened {
+    app.manage(project_state(opened, &git));
+    app.manage(git);
+    Some(saved)
+}
+
+fn project_state(
+    opened: Result<tauminus_app::Projects, tauminus_app::ports::StoreError>,
+    git: &Arc<tauminus_app::GitChanges>,
+) -> projects::ProjectsState {
+    match opened {
         Ok(projects) => {
             let projects = Arc::new(projects);
             projects
-                .attach_scope_fence(Arc::clone(&git) as Arc<dyn tauminus_app::ProjectScopeFence>);
+                .attach_scope_fence(Arc::clone(git) as Arc<dyn tauminus_app::ProjectScopeFence>);
             let current = Arc::downgrade(&projects);
             git.attach_scope_lookup(Arc::new(move |id| {
                 let project = current.upgrade()?.find(id).ok()?;
@@ -766,9 +777,7 @@ fn manage_projects<R: tauri::Runtime>(
             tracing::error!(error = %e, "saved projects unavailable");
             projects::ProjectsState::Unavailable(e.to_string())
         }
-    });
-    app.manage(git);
-    Some(saved)
+    }
 }
 
 /// The guard broker and the helper install of the saved hosts. They need the
@@ -795,6 +804,7 @@ fn manage_guard<R: tauri::Runtime>(
         let device = tauri::async_runtime::block_on(guard::device_id(&state))?;
         let helpers = tauminus_app::guard_broker::HelperInstaller::new(
             tauminus_app::guard_broker::InstallerDeps {
+                new_nonce: rand::random,
                 version: tauminus_domain::agent_journal::HELPER_VERSION.to_owned(),
                 links: Arc::clone(saved) as Arc<dyn tauminus_app::guard_broker::InstallLinks>,
                 source: Arc::new(guard::BundledHelpers::new(
@@ -1206,41 +1216,8 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(notices::activity::Links::default());
     app.manage(notices::agents::AgentNotices::default());
 
-    // Keys the user trusts here go to Tauminus's own file; the user's
-    // OpenSSH files are read but never written.
-    let remember_in = config_dir.join("known_hosts");
-    let store = HostKeyStore::new(HostKeyStore::openssh_files(home.as_deref()), remember_in);
-    app.manage(store.clone());
-    let connector = RusshConnector::new(store, home.clone(), AgentSource::Environment);
-    #[cfg(not(windows))]
-    let connector = connector.with_security_key(Arc::new(tauminus_fido::HidSecurityKey::default()));
-    let connector: Arc<dyn tauminus_app::ports::SshConnector> = Arc::new(connector);
-    #[cfg(test)]
-    let connector = app
-        .try_state::<Arc<dyn tauminus_app::ports::SshConnector>>()
-        .map_or(connector, |injected| Arc::clone(&injected));
-    let connections = Arc::new(tauminus_app::Connections::new(Arc::clone(&connector)));
-    app.manage(Arc::new(
-        tauminus_app::Files::with_local_replacement_check(
-            Arc::clone(&connections),
-            tauminus_pty::local_replacement_supported,
-        )
-        .with_recovery_directory(config_dir.join("transfers")),
-    ));
-    app.manage(files::recovery::AtStartup::capture(
-        config_dir.join("transfers"),
-    ));
-    app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
-    app.manage(files::UploadState(config_dir.join("transfers")));
-    app.manage(files::Home(home.clone()));
-    drops::install(app);
-    let forwards = Arc::new(tauminus_app::Forwards::new(
-        Arc::clone(&connections),
-        Arc::new(tauminus_ssh::OsPorts),
-    ));
-    manage_previews(app, &forwards, &local_data_dir);
-    app.manage(forwards);
-    manage_terminals(app, connector, &sessions);
+    let connections =
+        manage_connections(app, &config_dir, &local_data_dir, home.clone(), &sessions);
     let recording_sessions = Arc::clone(&sessions);
     app.manage(Arc::clone(&sessions));
 
@@ -1296,6 +1273,52 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(hosts::SshConfig(
         home.map(|home| OpenSshConfig::user(home, local)),
     ));
+}
+
+fn manage_connections<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    config_dir: &std::path::Path,
+    local_data_dir: &std::path::Path,
+    home: Option<std::path::PathBuf>,
+    sessions: &Arc<SessionManager>,
+) -> Arc<tauminus_app::Connections> {
+    // Keys the user trusts here go to Tauminus's own file; the user's
+    // OpenSSH files are read but never written.
+    let remember_in = config_dir.join("known_hosts");
+    let store = HostKeyStore::new(HostKeyStore::openssh_files(home.as_deref()), remember_in);
+    app.manage(store.clone());
+    let connector = RusshConnector::new(store, home.clone(), AgentSource::Environment);
+    #[cfg(not(windows))]
+    let connector = connector.with_security_key(Arc::new(tauminus_fido::HidSecurityKey::default()));
+    let connector: Arc<dyn tauminus_app::ports::SshConnector> = Arc::new(connector);
+    #[cfg(test)]
+    let connector = app
+        .try_state::<Arc<dyn tauminus_app::ports::SshConnector>>()
+        .map_or(connector, |injected| Arc::clone(&injected));
+    let connections = Arc::new(tauminus_app::Connections::new(Arc::clone(&connector)));
+    app.manage(Arc::new(
+        tauminus_app::Files::with_local_replacement_check(
+            Arc::clone(&connections),
+            tauminus_pty::local_replacement_supported,
+            rand::random,
+        )
+        .with_recovery_directory(config_dir.join("transfers")),
+    ));
+    app.manage(files::recovery::AtStartup::capture(
+        config_dir.join("transfers"),
+    ));
+    app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
+    app.manage(files::UploadState(config_dir.join("transfers")));
+    app.manage(files::Home(home));
+    drops::install(app);
+    let forwards = Arc::new(tauminus_app::Forwards::new(
+        Arc::clone(&connections),
+        Arc::new(tauminus_ssh::OsPorts),
+    ));
+    manage_previews(app, &forwards, local_data_dir);
+    app.manage(forwards);
+    manage_terminals(app, connector, sessions);
+    connections
 }
 
 /// The preview views of the main window. No preview survives a restart, so

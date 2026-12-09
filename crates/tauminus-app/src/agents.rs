@@ -619,6 +619,109 @@ enum GateMode<'a> {
     ConfirmedUserSend(&'a InputConfirmation),
 }
 
+impl GateMode<'_> {
+    fn completion(
+        self,
+    ) -> Option<(
+        crate::ports::ReportComplete,
+        tokio::sync::oneshot::Receiver<bool>,
+    )> {
+        if matches!(self, Self::Automatic(_)) {
+            return None;
+        }
+        let (reply, completed) = tokio::sync::oneshot::channel();
+        Some((
+            Box::new(move |sent| {
+                let _ = reply.send(sent);
+            }),
+            completed,
+        ))
+    }
+}
+
+impl InputRefused {
+    fn new(
+        id: SessionId,
+        key: Option<SessionKey>,
+        refusal: Refusal,
+        confirmation: Option<InputConfirmation>,
+    ) -> Box<Self> {
+        Box::new(Self {
+            skip: GateSkip { id, key, refusal },
+            confirmation,
+        })
+    }
+}
+
+struct PendingInput {
+    id: SessionId,
+    ticket: Option<PromptTicket>,
+    handoff_mode: GateMode<'static>,
+    guards: Vec<InputGuard>,
+    source_echo: Option<Vec<u8>>,
+    admitted: Instant,
+}
+
+impl PendingInput {
+    fn begin(
+        self,
+        agents: &AgentSessions,
+        start: &mut dyn FnMut() -> std::task::Poll<bool>,
+        decide: impl FnOnce(Result<(), Box<InputRefused>>),
+    ) -> bool {
+        let Self {
+            id,
+            ticket,
+            handoff_mode,
+            guards,
+            source_echo,
+            admitted,
+        } = self;
+        let refused = move |key, refusal| InputRefused::new(id, key, refusal, None);
+        let mut book = agents.book();
+        let result = if let Some(ticket) = &ticket {
+            agents
+                .ticket_holds(&book, id, ticket)
+                .then_some(())
+                .ok_or_else(|| refused(Some(ticket.offer.key.clone()), Refusal::Changed))
+        } else {
+            agents.check_locked(&mut book, id, handoff_mode)
+        };
+        if let Err(refusal) = result {
+            decide(Err(refusal));
+            return false;
+        }
+        // The view's facts as the handoff finds them: a pane
+        // that left the broadcast, or a prompt that moved on,
+        // after the view asked.
+        if let Err(refusal) = agents.accept_epochs(&mut book, &guards) {
+            decide(Err(refused(None, refusal)));
+            return false;
+        }
+        if let Err(reason) = agents.sessions.start_guarded_input(
+            id,
+            &guards,
+            source_echo.as_deref().unwrap_or_default(),
+            || {
+                if admitted.elapsed() <= HANDOFF {
+                    start()
+                } else {
+                    std::task::Poll::Pending
+                }
+            },
+        ) {
+            decide(Err(refused(None, reason)));
+            return false;
+        }
+        // The confirmation is spent by the write it let out, and
+        // stays for a retry when the write was busy.
+        if ticket.is_some() {
+            book.prompt_tickets.remove(&id);
+        }
+        true
+    }
+}
+
 /// What to start: an agent CLI on a host, for a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartRequest {
@@ -837,6 +940,37 @@ struct Book {
 }
 
 impl Book {
+    fn offer_prompt(
+        &mut self,
+        id: SessionId,
+        key: &SessionKey,
+        state: AgentState,
+        source: Source,
+    ) -> InputConfirmation {
+        self.next_ticket += 1;
+        // A per-process salt prevents an offer surviving an app restart.
+        let stamp = format!(
+            "{:016x}-{}",
+            self.by_stream.hasher().hash_one(0_u8),
+            self.next_ticket
+        );
+        let offer = InputConfirmation {
+            key: key.clone(),
+            stamp,
+        };
+        self.prompt_tickets.insert(
+            id,
+            PromptTicket {
+                offer: offer.clone(),
+                revision: state.prompt_revision(),
+                changed_at: state.changed_at(),
+                kind: state.input_kind(),
+                source,
+            },
+        );
+        offer
+    }
+
     fn cancellable_record(&mut self, key: &SessionKey) -> Result<&mut Record, AgentError> {
         let record = self.records.get(key).ok_or(AgentError::NotFound)?;
         let permission = self.guard_permission_since(key, record);
@@ -2409,24 +2543,18 @@ impl AgentSessions {
     /// Reserves the row and stream capacity before the plain process is started.
     ///
     /// # Errors
-    /// [`AgentError::Cap`] when every stream is taken, or a failed read of the
-    /// system's random source.
+    /// [`AgentError::Cap`] when every stream is taken.
     ///
     /// # Panics
     /// Never: `pty` is a valid runtime id.
     pub fn reserve_plain(
         &self,
         host: &HostRef,
-    ) -> Result<(LaunchToken, SessionKey, AttachSlot), AgentError> {
-        use rand::TryRng as _;
-        let mut bytes = [0_u8; 16];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut bytes)
-            .map_err(|error| AgentRuntimeError::Failed(error.to_string()))?;
-        let token = LaunchToken::from_bytes(bytes);
+        token: &LaunchToken,
+    ) -> Result<(SessionKey, AttachSlot), AgentError> {
         let key = SessionKey::new(
             host.clone(),
-            tauminus_domain::RuntimeInstance::plain_agent(&token),
+            tauminus_domain::RuntimeInstance::plain_agent(token),
             tauminus_domain::RuntimeId::parse("pty").expect("fixed runtime id"),
         );
         let mut book = self.book();
@@ -2439,7 +2567,7 @@ impl AgentSessions {
             key: key.clone(),
             counted: true,
         };
-        Ok((token, key, slot))
+        Ok((key, slot))
     }
 
     /// Records a plain process only after its actual PTY opened.
@@ -2696,27 +2824,14 @@ impl AgentSessions {
         mode: GateMode<'_>,
         guards: Vec<InputGuard>,
     ) -> Result<Result<(), Box<InputRefused>>, crate::session::SessionError> {
-        let refused = move |key, refusal| {
-            Box::new(InputRefused {
-                skip: GateSkip { id, key, refusal },
-                confirmation: None,
-            })
-        };
+        let refused = move |key, refusal| InputRefused::new(id, key, refusal, None);
         let Some(permit) = self.sessions.try_reserve_input(id)? else {
             return Ok(Err(refused(None, Refusal::Busy)));
         };
         let nonblocking = text.contains(char::from(3));
         let admitted = Instant::now();
         let (reply, written) = tokio::sync::oneshot::channel();
-        let (complete, completed) = if !matches!(mode, GateMode::Automatic(_)) {
-            let (reply, completed) = tokio::sync::oneshot::channel();
-            let complete: crate::ports::ReportComplete = Box::new(move |sent| {
-                let _ = reply.send(sent);
-            });
-            (Some(complete), Some(completed))
-        } else {
-            (None, None)
-        };
+        let (complete, completed) = mode.completion().unzip();
         // Held only by the check and the report: once both are gone without
         // answering, the wait below ends.
         let answer = {
@@ -2758,58 +2873,22 @@ impl AgentSessions {
                     GateMode::Automatic(None),
                 ),
             };
+            let check = PendingInput {
+                id,
+                ticket,
+                handoff_mode,
+                guards,
+                source_echo,
+                admitted,
+            };
             let agents = Arc::downgrade(self);
             let decide = answer.clone();
-            let check: crate::ports::BeginWrite =
-                Box::new(move |start: &mut dyn FnMut() -> std::task::Poll<bool>| {
-                    let Some(agents) = agents.upgrade() else {
-                        return false;
-                    };
-                    let mut book = agents.book();
-                    let result = if let Some(ticket) = &ticket {
-                        agents
-                            .ticket_holds(&book, id, ticket)
-                            .then_some(())
-                            .ok_or_else(|| {
-                                refused(Some(ticket.offer.key.clone()), Refusal::Changed)
-                            })
-                    } else {
-                        agents.check_locked(&mut book, id, handoff_mode)
-                    };
-                    if let Err(refusal) = result {
-                        decide(Err(refusal));
-                        return false;
-                    }
-                    // The view's facts as the handoff finds them: a pane
-                    // that left the broadcast, or a prompt that moved on,
-                    // after the view asked.
-                    if let Err(refusal) = agents.accept_epochs(&mut book, &guards) {
-                        decide(Err(refused(None, refusal)));
-                        return false;
-                    }
-                    if let Err(reason) = agents.sessions.start_guarded_input(
-                        id,
-                        &guards,
-                        source_echo.as_deref().unwrap_or_default(),
-                        || {
-                            if admitted.elapsed() <= HANDOFF {
-                                start()
-                            } else {
-                                std::task::Poll::Pending
-                            }
-                        },
-                    ) {
-                        decide(Err(refused(None, reason)));
-                        return false;
-                    }
-                    // The confirmation is spent by the write it let out, and
-                    // stays for a retry when the write was busy.
-                    if ticket.is_some() {
-                        book.prompt_tickets.remove(&id);
-                    }
-                    // The report sends the outcome of this first write.
-                    true
-                });
+            let check: crate::ports::BeginWrite = Box::new(move |start| {
+                let Some(agents) = agents.upgrade() else {
+                    return false;
+                };
+                check.begin(&agents, start, decide)
+            });
             let report: crate::ports::ReportWrite = Box::new(move |sent: bool| {
                 answer(if sent {
                     Ok(())
@@ -2872,16 +2951,7 @@ impl AgentSessions {
         id: SessionId,
         mode: GateMode<'_>,
     ) -> Result<(), Box<InputRefused>> {
-        let hard = |refusal| {
-            Box::new(InputRefused {
-                skip: GateSkip {
-                    id,
-                    key: None,
-                    refusal,
-                },
-                confirmation: None,
-            })
-        };
+        let hard = |refusal| InputRefused::new(id, None, refusal, None);
         let meta = self.sessions.meta(id).map_err(|_| hard(Refusal::Gone))?;
         if meta.software_flow {
             return Err(hard(Refusal::SoftwareFlow));
@@ -2907,16 +2977,8 @@ impl AgentSessions {
         let record = &book.records[&key];
         let state = record.state;
 
-        let refused = |refusal, confirmation| {
-            Box::new(InputRefused {
-                skip: GateSkip {
-                    id,
-                    key: Some(key.clone()),
-                    refusal,
-                },
-                confirmation,
-            })
-        };
+        let refused =
+            |refusal, confirmation| InputRefused::new(id, Some(key.clone()), refusal, confirmation);
         if record.guarded_full_access {
             book.prompt_tickets.remove(&id);
             let reason = if confirmed.is_some() {
@@ -2975,30 +3037,7 @@ impl AgentSessions {
         {
             return Ok(());
         }
-        let offer = same_prompt.unwrap_or_else(|| {
-            book.next_ticket += 1;
-            // A per-process salt prevents an offer surviving an app restart.
-            let stamp = format!(
-                "{:016x}-{}",
-                book.by_stream.hasher().hash_one(0_u8),
-                book.next_ticket
-            );
-            let offer = InputConfirmation {
-                key: key.clone(),
-                stamp,
-            };
-            book.prompt_tickets.insert(
-                id,
-                PromptTicket {
-                    offer: offer.clone(),
-                    revision: state.prompt_revision(),
-                    changed_at: state.changed_at(),
-                    kind: state.input_kind(),
-                    source,
-                },
-            );
-            offer
-        });
+        let offer = same_prompt.unwrap_or_else(|| book.offer_prompt(id, &key, state, source));
         Err(refused(
             if confirmed.is_some() {
                 Refusal::Changed

@@ -271,21 +271,7 @@ impl Core {
                 agent,
                 session,
                 _name: _,
-            } => {
-                if !self.agents.contains_key(&agent) && self.agents.len() >= MAX_AGENTS {
-                    self.out.push(Output::Desktop(ToDesktop::RegisterRefused {
-                        agent,
-                        reason: "too-many-agents",
-                    }));
-                } else {
-                    if self.agents.get(&agent).is_some_and(|old| old != &session) {
-                        self.end_agent(now, &agent);
-                    }
-                    self.agents.insert(agent.clone(), session);
-                    self.out
-                        .push(Output::Desktop(ToDesktop::Registered { agent }));
-                }
-            }
+            } => self.register_agent(now, agent, session),
             FromDesktop::Unregister { agent } => {
                 self.agents.remove(&agent);
                 self.end_agent(now, &agent);
@@ -329,6 +315,22 @@ impl Core {
                     upto: upto.0,
                 });
             }
+        }
+    }
+
+    fn register_agent(&mut self, now: Instant, agent: Key, session: Option<Key>) {
+        if !self.agents.contains_key(&agent) && self.agents.len() >= MAX_AGENTS {
+            self.out.push(Output::Desktop(ToDesktop::RegisterRefused {
+                agent,
+                reason: "too-many-agents",
+            }));
+        } else {
+            if self.agents.get(&agent).is_some_and(|old| old != &session) {
+                self.end_agent(now, &agent);
+            }
+            self.agents.insert(agent.clone(), session);
+            self.out
+                .push(Output::Desktop(ToDesktop::Registered { agent }));
         }
     }
 

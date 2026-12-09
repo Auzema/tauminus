@@ -396,7 +396,7 @@ async fn acl_project(
         }
         None => SftpProjectFs::new(sftp),
     });
-    let project = ProjectFiles::new(Arc::new(Files(Arc::clone(&fs))), Arc::new(Utf8));
+    let project = project_files(Arc::clone(&fs));
     (fs, project)
 }
 
@@ -868,7 +868,7 @@ async fn copy_refuses_permissions_tightened_during_staging() {
     peer.tighten_on_write = Some("/project/original");
     let mode_changes = Arc::clone(&peer.mode_changes);
     let fs = Arc::new(connect(peer).await);
-    let project = ProjectFiles::new(Arc::new(Files(Arc::clone(&fs))), Arc::new(Utf8));
+    let project = project_files(Arc::clone(&fs));
 
     let result = project.copy(&scope(), "source", "original", true).await;
     assert!(
@@ -912,7 +912,13 @@ async fn disconnected_status_invalidates_the_open_sftp_stream() {
 async fn shared_project_fs_contract() {
     let fs = connect(Peer::new(true, true)).await;
     let root = HostPath::parse(OsFamily::Posix, "/project").unwrap();
-    run_project_fs_contract(Arc::new(fs), root, Some("outside-link")).await;
+    run_project_fs_contract(
+        Arc::new(fs),
+        root,
+        Some("outside-link"),
+        tauminus_pty::create_download_stage,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -939,7 +945,7 @@ async fn windows_project_operations_refuse_directory_junctions_before_any_reques
     assert_eq!(fs.family(), OsFamily::Windows);
     assert_eq!(requests.lock().unwrap().as_slice(), &["realpath"]);
     requests.lock().unwrap().clear();
-    let project = ProjectFiles::new(Arc::new(Files(fs)), Arc::new(Utf8));
+    let project = project_files(fs);
 
     for root in [r"C:\work\reports", r"C:\"] {
         let scope = windows_scope(root);
@@ -977,7 +983,7 @@ async fn windows_writes_and_copies_refuse_to_stage_in_a_shared_folder() {
 
     let requests = Arc::clone(&peer.requests);
     let fs = Arc::new(SftpProjectFs::open(connect_sftp(peer).await, false, None).await);
-    let project = ProjectFiles::new(Arc::new(Files(Arc::clone(&fs))), Arc::new(Utf8));
+    let project = project_files(Arc::clone(&fs));
     let scope = windows_scope(r"C:\work\reports");
     let private = r"C:\work\reports\private.txt";
     let source = r"C:\work\reports\source.txt";
@@ -1116,7 +1122,7 @@ async fn missing_posix_rename_keeps_original_and_project_write_cleans_stage() {
         host: HostRef::Local,
         root: HostPath::parse(OsFamily::Posix, "/project").unwrap(),
     };
-    let project = ProjectFiles::new(Arc::new(Files(Arc::clone(&fs))), Arc::new(Utf8));
+    let project = project_files(Arc::clone(&fs));
     assert!(matches!(
         project.write(&scope, "original", "replacement", WriteOptions { replace: true, ..WriteOptions::default() }).await,
         Err(ProjectFilesError::Fs(FsError::CannotReplace { path, reason }))
@@ -2211,7 +2217,7 @@ async fn whole_and_range_reads_each_open_the_file_once() {
     peer.original();
     let opens = peer.read_opens.clone();
     let fs = Arc::new(connect(peer).await);
-    let project = ProjectFiles::new(Arc::new(Files(fs)), Arc::new(Utf8));
+    let project = project_files(fs);
 
     project.read(&scope(), "original", None).await.unwrap();
     assert_eq!(opens.load(Ordering::SeqCst), 1);
@@ -2229,7 +2235,7 @@ async fn project_reads_refuse_an_unknown_size_before_reading_data() {
     peer.original().report_size = false;
     let reads = peer.reads.clone();
     let fs = Arc::new(connect(peer).await);
-    let project = ProjectFiles::new(Arc::new(Files(fs)), Arc::new(Utf8));
+    let project = project_files(fs);
     for error in [
         project
             .read_range(&scope(), "original", 0, 10)
@@ -2276,7 +2282,7 @@ async fn save_through_link_keeps_the_sftp_referent_mode_and_link() {
     peer.files
         .insert("/project/edit-link".into(), Node::new(0o120_777));
     let fs = Arc::new(connect(peer).await);
-    let project = ProjectFiles::new(Arc::new(Files(fs.clone())), Arc::new(Utf8));
+    let project = project_files(fs.clone());
 
     project
         .write(&scope(), "edit-link", "edited", WriteOptions::default())
@@ -2301,6 +2307,14 @@ fn scope() -> ProjectScope {
 }
 
 struct Files(Arc<SftpProjectFs>);
+
+fn project_files(fs: Arc<SftpProjectFs>) -> ProjectFiles {
+    ProjectFiles::new(
+        Arc::new(Files(fs)),
+        Arc::new(Utf8),
+        tauminus_pty::create_download_stage,
+    )
+}
 
 impl HostFs for Files {
     fn open<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<Arc<dyn ProjectFs>, FsError>> {

@@ -735,6 +735,46 @@ fn refuse(stream: &UnixStream) {
     );
 }
 
+/// The check fields needed to record a denial if its client disappears.
+struct CheckRecord {
+    request: Key,
+    agent: Key,
+    session: Option<Key>,
+    command: String,
+}
+
+impl CheckRecord {
+    fn from_request(request: &Request) -> Option<Self> {
+        let Request::Check {
+            request,
+            agent,
+            session,
+            command,
+            ..
+        } = request
+        else {
+            return None;
+        };
+        Some(Self {
+            request: request.clone(),
+            agent: agent.clone(),
+            session: session.clone(),
+            command: command.as_str().to_owned(),
+        })
+    }
+
+    fn record_denial(&self, spool: &Spool, reason: Reason) {
+        let _ = spool.append(
+            Some(&self.agent),
+            self.session.as_ref(),
+            Some(&self.request),
+            reason,
+            Some(self.command.as_str()),
+            Instant::now() + SPOOL_LOCK,
+        );
+    }
+}
+
 /// One connection: one request, one verdict.
 fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: Option<&Spool>) {
     let accepted = Instant::now();
@@ -753,31 +793,10 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: O
     };
     // Keep the inputs needed for a denial when the hook is gone and cannot
     // spool it itself. The socket still owns its slot until the result.
-    let fallback = match &request {
-        Request::Check {
-            request,
-            agent,
-            session,
-            command,
-            ..
-        } => Some((
-            request.clone(),
-            agent.clone(),
-            session.clone(),
-            command.clone(),
-        )),
-        Request::Probe { .. } => None,
-    };
-    let spool_gone = || {
-        if let (Some(spool), Some((request, agent, session, command))) = (spool, &fallback) {
-            let _ = spool.append(
-                Some(agent),
-                session.as_ref(),
-                Some(request),
-                Reason::ClientGone,
-                Some(command.as_str()),
-                Instant::now() + SPOOL_LOCK,
-            );
+    let fallback = CheckRecord::from_request(&request);
+    let record_denial = |reason| {
+        if let (Some(spool), Some(check)) = (spool, &fallback) {
+            check.record_denial(spool, reason);
         }
     };
     let (reply, verdict) = mpsc::sync_channel(1);
@@ -810,15 +829,15 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: O
                 let report = if !written {
                     DeliveryReport::ClientGone
                 } else if decision == Choice::Allow
-                    && let Some((request, agent, session, _)) = &fallback
+                    && let Some(check) = &fallback
                 {
                     match spool {
                         Some(spool) => confirm_allow(
                             stream,
                             spool,
-                            agent,
-                            session.as_ref(),
-                            (request, revision),
+                            &check.agent,
+                            check.session.as_ref(),
+                            (&check.request, revision),
                             crate::spool::persist_stage,
                         ),
                         None => DeliveryReport::RecordingFailed,
@@ -827,19 +846,8 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: O
                     DeliveryReport::Received
                 };
                 let _ = events.send(Event::Replied(conn, report));
-                if matches!(report, DeliveryReport::RecordingFailed)
-                    && decision == Choice::Allow
-                    && let (Some(spool), Some((request, agent, session, command))) =
-                        (spool, &fallback)
-                {
-                    let _ = spool.append(
-                        Some(agent),
-                        session.as_ref(),
-                        Some(request),
-                        Reason::RecordingFailed,
-                        Some(command.as_str()),
-                        Instant::now() + SPOOL_LOCK,
-                    );
+                if matches!(report, DeliveryReport::RecordingFailed) && decision == Choice::Allow {
+                    record_denial(Reason::RecordingFailed);
                 }
                 // Persist the actual detached denial when the recorded proposal
                 // allowed, or the writer never persisted a decision.
@@ -850,13 +858,13 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: O
                             Some(Reason::RecordingFailed | Reason::RecordingBacklog)
                         ))
                 {
-                    spool_gone();
+                    record_denial(Reason::ClientGone);
                 }
                 return;
             }
             Err(RecvTimeoutError::Disconnected) => {
                 if gone || peer_gone(stream) {
-                    spool_gone();
+                    record_denial(Reason::ClientGone);
                 }
                 return;
             }

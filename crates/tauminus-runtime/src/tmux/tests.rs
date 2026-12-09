@@ -61,7 +61,7 @@ fn only_marked_sessions_offer_their_creation_witness_for_agent_discovery() {
     assert_eq!(facts.agent_candidates.len(), 1);
     assert_eq!(candidate.key, facts.sessions[0].session.key);
     assert_eq!(candidate.created_seconds, 30);
-    assert!(ok(&named("ordinary")).agent_candidates.is_empty());
+    assert_eq!(ok(&named("ordinary")).agent_candidates.len(), 0);
 }
 
 #[test]

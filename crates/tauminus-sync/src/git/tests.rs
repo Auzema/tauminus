@@ -113,10 +113,15 @@ async fn two_devices_sync_through_a_bare_repository_that_holds_only_ciphertext()
     assert_eq!(on_a.data.hosts.hosts().count(), 2);
     assert_eq!(on_b.data.hosts.hosts().count(), 2);
 
+    assert_private_bounded_history(&bare);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn assert_private_bounded_history(bare: &Path) {
     // Every object the remote holds, blobs and commits: no plaintext.
     let all = Command::new("git")
         .arg("-C")
-        .arg(&bare)
+        .arg(bare)
         .args(["cat-file", "--batch-all-objects", "--batch"])
         .output()
         .unwrap();
@@ -133,10 +138,11 @@ async fn two_devices_sync_through_a_bare_repository_that_holds_only_ciphertext()
     // Commits name no one.
     let log = Command::new("git")
         .arg("-C")
-        .arg(&bare)
+        .arg(bare)
         .args(["log", "--format=%an <%ae>", BRANCH])
         .output()
         .unwrap();
+    assert!(log.status.success());
     let authors = String::from_utf8_lossy(&log.stdout);
     assert!(
         authors
@@ -147,16 +153,17 @@ async fn two_devices_sync_through_a_bare_repository_that_holds_only_ciphertext()
     // A few syncs, a few commits; never more than the history kept.
     let count = Command::new("git")
         .arg("-C")
-        .arg(&bare)
+        .arg(bare)
         .args(["rev-list", "--count", BRANCH])
         .output()
         .unwrap();
-    let count: u32 = String::from_utf8_lossy(&count.stdout)
+    assert!(count.status.success());
+    let count: usize = String::from_utf8_lossy(&count.stdout)
         .trim()
         .parse()
         .unwrap();
+    assert_eq!(authors.lines().count(), count);
     assert!((1..=8).contains(&count), "{count}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -246,3 +246,23 @@ async fn a_host_edited_between_the_two_saves_is_merged_again_and_held() {
         "{held:?}"
     );
 }
+
+#[test]
+fn sync_preferences_read_legacy_keys_and_preserve_each_choice_on_save() {
+    let stored = serde_json::json!({
+        "hosts": false,
+        "snippets": true,
+        "projects": false,
+        "settings": false,
+        "credentials": true,
+        "automatic": false
+    });
+    let preferences: SyncPreferences = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(serde_json::to_value(preferences).unwrap(), stored);
+
+    let partial: SyncPreferences =
+        serde_json::from_value(serde_json::json!({"projects": false})).unwrap();
+    let mut expected = SyncPreferences::default();
+    expected.records.projects = false;
+    assert_eq!(partial, expected);
+}

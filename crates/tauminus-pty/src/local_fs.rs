@@ -40,8 +40,9 @@ pub mod transfer_recovery;
 pub use platform::LocalCopyStage;
 use platform::{Located, Root};
 pub use replacement::{
-    local_replacement_supported, move_local_exclusive, publish_download_replacement,
-    publish_local_replacement, publish_new_local_file, publish_recorded_local_replacement,
+    create_download_stage, local_replacement_supported, move_local_exclusive,
+    publish_download_replacement, publish_local_replacement, publish_new_local_file,
+    publish_recorded_local_replacement,
 };
 
 fn copy_stage_name() -> String {
@@ -1125,42 +1126,29 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_queue_reports_which_bytes_reached_the_destination() {
-        use std::{fs, path::Path, time::Duration};
+        use std::{fs, path::Path};
         use tauminus_app::project_files::contract::project_files_for_test;
-        use tauminus_app::{FileVersion, ProjectScope, TransferStatus, ports::SftpError};
+        use tauminus_app::{FileVersion, ProjectScope, TransferStatus};
         use tauminus_domain::{HostRef, OsFamily};
 
-        fn interrupt(
-            stage: (&mut tempfile::TempPath, &fs::Metadata),
-            destination: &Path,
-            approval: FileVersion,
-            baseline: &fs::Metadata,
-            state: Option<&Path>,
-        ) -> Result<Option<String>, SftpError> {
+        fn interrupt(destination: &Path, state: Option<&Path>) {
             let state = state.unwrap();
-            super::replacement::publish_local_replacement_with(
-                stage,
-                destination,
-                approval,
-                baseline,
-                Some(state),
-                || match destination.file_name().unwrap().to_str().unwrap() {
-                    "occupied" => fs::write(destination, b"late arrival").unwrap(),
-                    "journal" => {
-                        fs::rename(state, state.with_extension("saved")).unwrap();
-                        fs::write(state, b"no longer a directory").unwrap();
-                    }
-                    "cleanup" => {
-                        let record = fs::read_dir(state).unwrap().next().unwrap().unwrap();
-                        let original = super::transfer_recovery::LocalSwap::read(&record.path())
-                            .unwrap()
-                            .original;
-                        let workspace = original.parent().unwrap().parent().unwrap();
-                        fs::write(workspace.join("keep"), b"another entry").unwrap();
-                    }
-                    _ => unreachable!(),
-                },
-            )
+            match destination.file_name().unwrap().to_str().unwrap() {
+                "occupied" => fs::write(destination, b"late arrival").unwrap(),
+                "journal" => {
+                    fs::rename(state, state.with_extension("saved")).unwrap();
+                    fs::write(state, b"no longer a directory").unwrap();
+                }
+                "cleanup" => {
+                    let record = fs::read_dir(state).unwrap().next().unwrap().unwrap();
+                    let original = super::transfer_recovery::LocalSwap::read(&record.path())
+                        .unwrap()
+                        .original;
+                    let workspace = original.parent().unwrap().parent().unwrap();
+                    fs::write(workspace.join("keep"), b"another entry").unwrap();
+                }
+                _ => unreachable!(),
+            }
         }
 
         for name in ["occupied", "journal", "cleanup"] {
@@ -1171,8 +1159,10 @@ mod tests {
             fs::write(root.path().join("source"), b"incoming").unwrap();
             fs::write(&destination, b"original").unwrap();
             let approval = FileVersion::read_local(&destination).unwrap();
-            let project = project_files_for_test(Arc::new(LocalProjectFs::new()))
-                .with_local_replacement(interrupt);
+            let project = project_files_for_test(Arc::new(LocalProjectFs::new()), |parent| {
+                super::replacement::create_download_stage_with(parent, interrupt)
+            })
+            .with_local_replacement();
             let os = if cfg!(windows) {
                 OsFamily::Windows
             } else {
@@ -1193,21 +1183,7 @@ mod tests {
                     Some((name, approval)),
                 )
                 .unwrap();
-            let row = tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    let row = queue
-                        .transfers()
-                        .into_iter()
-                        .find(|row| row.id == id)
-                        .unwrap();
-                    if row.status.is_finished() {
-                        break row;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
+            let row = finished_transfer(&queue, id).await;
             let workspace = fs::read_dir(&into)
                 .unwrap()
                 .map(|e| e.unwrap().path())
@@ -1243,6 +1219,29 @@ mod tests {
         }
     }
 
+    async fn finished_transfer(
+        queue: &tauminus_app::Files,
+        id: u64,
+    ) -> tauminus_app::TransferState {
+        use std::time::Duration;
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let row = queue
+                    .transfers()
+                    .into_iter()
+                    .find(|row| row.id == id)
+                    .unwrap();
+                if row.status.is_finished() {
+                    break row;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     fn local_transfer_queue() -> tauminus_app::Files {
         use tauminus_app::ports::{
             BoxFuture, ConnectError, Credentials, Prompter, ScriptOutcome, SshConnection,
@@ -1272,7 +1271,7 @@ mod tests {
                 panic!("local transfer must not run a script")
             }
         }
-        Files::new(Arc::new(Connections::new(Arc::new(NoDial))))
+        Files::new(Arc::new(Connections::new(Arc::new(NoDial))), || 1)
     }
 
     #[tokio::test]
@@ -1284,7 +1283,10 @@ mod tests {
         let root = temp_dir("agent-upload");
         let source = root.join("flight plan.txt");
         std::fs::write(&source, b"flight").unwrap();
-        let files = project_files_for_test(Arc::new(LocalProjectFs::new()));
+        let files = project_files_for_test(
+            Arc::new(LocalProjectFs::new()),
+            crate::create_download_stage,
+        );
         let scope = ProjectScope {
             host: HostRef::Local,
             root: HostPath::parse(
@@ -1385,7 +1387,10 @@ mod tests {
         use tauminus_app::{ProjectScope, WriteOptions};
         use tauminus_domain::{HostRef, OsFamily};
         let root = temp_dir("write-umask");
-        let files = project_files_for_test(Arc::new(LocalProjectFs::new()));
+        let files = project_files_for_test(
+            Arc::new(LocalProjectFs::new()),
+            crate::create_download_stage,
+        );
         let scope = ProjectScope {
             host: HostRef::Local,
             root: HostPath::parse(OsFamily::Posix, root.to_str().unwrap()).unwrap(),
@@ -1633,7 +1638,11 @@ mod tests {
                 ..LocalProjectFs::new()
             });
             (
-                ProjectFiles::new(Arc::new(LocalFiles(fs)), Arc::new(Utf8)),
+                ProjectFiles::new(
+                    Arc::new(LocalFiles(fs)),
+                    Arc::new(Utf8),
+                    crate::create_download_stage,
+                ),
                 ProjectScope {
                     host: HostRef::Local,
                     root: HostPath::parse(OsFamily::Posix, root.to_str().unwrap()).unwrap(),
@@ -2395,7 +2404,7 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, valid_name);
 
-        let project = project_files_for_test(fs);
+        let project = project_files_for_test(fs, crate::create_download_stage);
         let listing = project.list(&scope, path).await.unwrap();
         assert_eq!(listing.entries.len(), 1);
         let raw_name = &listing.entries[0].raw_name;
@@ -2432,7 +2441,7 @@ mod tests {
             host: HostRef::Local,
             root: HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap(),
         };
-        let project = project_files_for_test(fs);
+        let project = project_files_for_test(fs, crate::create_download_stage);
         project
             .copy(&scope, "source.txt", "target.txt", true)
             .await
@@ -2505,7 +2514,13 @@ mod tests {
         let root_str = root_dir.to_string_lossy().into_owned();
         let root_host = HostPath::parse(fs.family(), &root_str).unwrap();
 
-        run_project_fs_contract(fs, root_host, link_created.then_some("escape-link")).await;
+        run_project_fs_contract(
+            fs,
+            root_host,
+            link_created.then_some("escape-link"),
+            crate::create_download_stage,
+        )
+        .await;
 
         let _ = std::fs::remove_dir_all(&root_dir);
         let _ = std::fs::remove_dir_all(&outside_dir);
@@ -2535,7 +2550,7 @@ mod tests {
         let root_str = junction.to_string_lossy().into_owned();
         let root_host = HostPath::parse(fs.family(), &root_str).unwrap();
 
-        run_project_fs_contract(fs, root_host, None).await;
+        run_project_fs_contract(fs, root_host, None, crate::create_download_stage).await;
 
         let _ = std::fs::remove_dir(&junction);
         let _ = std::fs::remove_dir_all(&fixture);

@@ -138,8 +138,8 @@ fn a_partial_name_is_the_prefix_and_exactly_16_lower_case_hex_digits() {
 
 #[test]
 fn every_partial_name_an_install_makes_is_one_the_sweep_matches() {
-    for _ in 0..1000 {
-        let name = new_partial_name();
+    for nonce in [0, 1, u64::MAX / 2, u64::MAX] {
+        let name = new_partial_name(nonce);
         assert!(is_partial_name(&name), "{name}");
     }
 }

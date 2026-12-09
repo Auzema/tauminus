@@ -333,7 +333,7 @@ impl Workspaces {
         }
         let mut doc = doc.check(MAX_PANES)?;
         let _guard = self.inner.writer.lock().await;
-        let id = format!("named-{:032x}", rand::random::<u128>());
+        let id = format!("named-{}", self.inner.state.new_id());
         remap_tabs(&mut doc, &id);
         let mut set = self.set_of(doc, &id);
         set.workspace.name = name.to_owned();
@@ -358,7 +358,7 @@ impl Workspaces {
         // The live layout can be saved immediately, while this snapshot still owns its rows.
         let ids = remap_tabs(
             &mut loaded.doc,
-            &format!("open-{:032x}", rand::random::<u128>()),
+            &format!("open-{}", self.inner.state.new_id()),
         );
         for old in &mut loaded.unreadable_tabs {
             *old = ids[old].clone();

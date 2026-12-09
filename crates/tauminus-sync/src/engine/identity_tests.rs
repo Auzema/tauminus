@@ -555,7 +555,7 @@ async fn credential_opt_out_preserves_a_pending_local_identity_review() {
         .await
         .unwrap();
     let merged = b.sync().await;
-    assert!(merged.data.identities.is_empty());
+    assert_eq!(merged.data.identities.len(), 0);
     assert!(matches!(
         b.check_identity(&id).await,
         Err(tauminus_app::trust::TrustError::NeedsReview(_))

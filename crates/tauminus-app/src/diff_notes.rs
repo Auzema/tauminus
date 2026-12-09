@@ -64,9 +64,7 @@ impl DiffNotes {
             .map_or(0, |age| i64::try_from(age.as_millis()).unwrap_or(i64::MAX));
         self.store
             .upsert_diff_note(DiffNoteRecord {
-                id: note
-                    .id
-                    .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>())),
+                id: note.id.unwrap_or_else(|| self.store.new_id()),
                 project_id: note.project_id,
                 path: note.path,
                 side: note.side,

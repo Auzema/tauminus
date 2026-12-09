@@ -508,9 +508,9 @@ pub(crate) struct SyncPreferencesView {
 impl From<tauminus_app::ports::SyncPreferences> for SyncPreferencesView {
     fn from(p: tauminus_app::ports::SyncPreferences) -> Self {
         Self {
-            hosts: p.hosts,
-            snippets: p.snippets,
-            projects: p.projects,
+            hosts: p.records.hosts,
+            snippets: p.records.snippets,
+            projects: p.records.projects,
             settings: p.settings,
             credentials: p.credentials,
             automatic: p.automatic,
@@ -521,9 +521,11 @@ impl From<tauminus_app::ports::SyncPreferences> for SyncPreferencesView {
 impl From<SyncPreferencesView> for tauminus_app::ports::SyncPreferences {
     fn from(p: SyncPreferencesView) -> Self {
         Self {
-            hosts: p.hosts,
-            snippets: p.snippets,
-            projects: p.projects,
+            records: tauminus_app::ports::SyncRecordSelection {
+                hosts: p.hosts,
+                snippets: p.snippets,
+                projects: p.projects,
+            },
             settings: p.settings,
             credentials: p.credentials,
             automatic: p.automatic,

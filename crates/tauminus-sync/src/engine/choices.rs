@@ -31,6 +31,8 @@ pub(super) struct Choice {
 
 impl Choice {
     pub(super) fn id(&self) -> String {
+        use std::fmt::Write as _;
+
         use sha2::{Digest as _, Sha256};
         let bytes = serde_json::to_vec(&(
             &self.record,
@@ -41,7 +43,6 @@ impl Choice {
             &self.device,
         ))
         .expect("JSON values and strings serialize");
-        use std::fmt::Write as _;
         Sha256::digest(bytes)
             .iter()
             .fold(String::with_capacity(64), |mut id, byte| {

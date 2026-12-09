@@ -224,99 +224,7 @@ impl Preflight {
             inventory = HostInventory::default();
         }
         inventory.host_binding = binding;
-        for group in scripts::GROUPS {
-            // The verified login shell of the last check goes to the probe as an argument, so the
-            // probe can say whether it still exists.
-            let cached = (group == "shells")
-                .then(|| {
-                    inventory
-                        .probe("shells")
-                        .and_then(|p| p.data.iter().find(|d| d.login))
-                        .and_then(|d| outcome::tool_path(&d.path))
-                })
-                .flatten();
-            let mut request = ExecRequest::new(scripts::argv_for(family, group, cached.as_deref()));
-            // Checks use an already-authorized SSH lease and never prompt or log in.
-            request.live_only = true;
-            let checked = if family == OsFamily::Windows && matches!(host, HostRef::Saved(_)) {
-                let result = ProbeResult {
-                    group: group.to_owned(),
-                    status: CheckStatus::Unsupported,
-                    reason: Some(Reason::WindowsSsh.message().to_owned()),
-                    checked_ms,
-                    observed_ms: inventory.probe(group).and_then(|p| p.observed_ms),
-                    data: inventory
-                        .probe(group)
-                        .map(|p| p.data.clone())
-                        .unwrap_or_default(),
-                };
-                if let Some(i) = inventory.probes.iter().position(|p| p.group == group) {
-                    inventory.probes[i] = result;
-                } else {
-                    inventory.probes.push(result);
-                }
-                continue;
-            } else {
-                tokio::time::timeout(EXEC_TIMEOUT, exec.run(host, request)).await
-            };
-            let parsed = match checked {
-                Err(_) => Err(Reason::Timeout),
-                Ok(Err(e)) => Err(match e {
-                    crate::ports::ExecError::TimedOut | crate::ports::ExecError::Unresolved(_) => {
-                        Reason::Timeout
-                    }
-                    crate::ports::ExecError::Unreachable(_) => Reason::Unreachable,
-                    crate::ports::ExecError::Spawn(_)
-                    | crate::ports::ExecError::ScopeChanged(_)
-                    | crate::ports::ExecError::Cancelled => Reason::NotStarted,
-                }),
-                Ok(Ok(output)) if output.truncated || output.stdout.len() > EXEC_OUTPUT => {
-                    Err(Reason::Overflow)
-                }
-                Ok(Ok(output)) if output.code != Some(0) => Err(Reason::ProbeExited),
-                Ok(Ok(output)) => parse_reason(group, &output.stdout),
-            };
-            let previous = inventory.probes.iter().position(|p| p.group == group);
-            let mut result = merge_probe(
-                group,
-                previous.map(|i| &inventory.probes[i]),
-                parsed,
-                checked_ms,
-            );
-            if group == "runtimes"
-                && family == OsFamily::Posix
-                && matches!(host, HostRef::Saved(_))
-                && result.status == CheckStatus::Found
-                && result.data.iter().any(|d| d.name == "tmux")
-            {
-                let request = crate::host_access::server_version_request();
-                let server = tokio::time::timeout(request.timeout, exec.run(host, request))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|out| crate::host_access::read_server_version(&out));
-                if let Some(server) = server {
-                    let running = server.running();
-                    if let Some(package) = &mut inventory.tmux_package {
-                        package.server_version = running.map(str::to_owned);
-                    }
-                    if running
-                        .and_then(tauminus_domain::TmuxVersion::parse)
-                        .is_some_and(|v| v < tauminus_domain::TmuxVersion::MIN)
-                    {
-                        result.reason =
-                            Some(tauminus_domain::preflight::TMUX_SERVER_TOO_OLD.into());
-                    }
-                } else {
-                    result.reason = Some(tauminus_domain::preflight::TMUX_SERVER_UNVERIFIED.into());
-                }
-            }
-            if let Some(i) = previous {
-                inventory.probes[i] = result;
-            } else {
-                inventory.probes.push(result);
-            }
-        }
+        probe_inventory(host, family, checked_ms, exec, &mut inventory).await;
         // A failed shell check keeps the preference and last known data. A successful
         // check that proves it absent clears the preference for the next terminal.
         if let Some(shells) = inventory.probe("shells")
@@ -641,6 +549,118 @@ fn parse(
     parse_reason(group, bytes)
         .map(|p| (p.status, p.note.map(|r| r.message().to_owned()), p.data))
         .map_err(|r| r.message().to_owned())
+}
+
+async fn probe_inventory(
+    host: &HostRef,
+    family: OsFamily,
+    checked_ms: i64,
+    exec: &dyn HostExec,
+    inventory: &mut HostInventory,
+) {
+    for group in scripts::GROUPS {
+        // The verified login shell of the last check goes to the probe as an argument, so the
+        // probe can say whether it still exists.
+        let cached = (group == "shells")
+            .then(|| {
+                inventory
+                    .probe("shells")
+                    .and_then(|p| p.data.iter().find(|d| d.login))
+                    .and_then(|d| outcome::tool_path(&d.path))
+            })
+            .flatten();
+        let mut request = ExecRequest::new(scripts::argv_for(family, group, cached.as_deref()));
+        // Checks use an already-authorized SSH lease and never prompt or log in.
+        request.live_only = true;
+        let checked = if family == OsFamily::Windows && matches!(host, HostRef::Saved(_)) {
+            let result = ProbeResult {
+                group: group.to_owned(),
+                status: CheckStatus::Unsupported,
+                reason: Some(Reason::WindowsSsh.message().to_owned()),
+                checked_ms,
+                observed_ms: inventory.probe(group).and_then(|p| p.observed_ms),
+                data: inventory
+                    .probe(group)
+                    .map(|p| p.data.clone())
+                    .unwrap_or_default(),
+            };
+            if let Some(i) = inventory.probes.iter().position(|p| p.group == group) {
+                inventory.probes[i] = result;
+            } else {
+                inventory.probes.push(result);
+            }
+            continue;
+        } else {
+            tokio::time::timeout(EXEC_TIMEOUT, exec.run(host, request)).await
+        };
+        let parsed = match checked {
+            Err(_) => Err(Reason::Timeout),
+            Ok(Err(e)) => Err(match e {
+                crate::ports::ExecError::TimedOut | crate::ports::ExecError::Unresolved(_) => {
+                    Reason::Timeout
+                }
+                crate::ports::ExecError::Unreachable(_) => Reason::Unreachable,
+                crate::ports::ExecError::Spawn(_)
+                | crate::ports::ExecError::ScopeChanged(_)
+                | crate::ports::ExecError::Cancelled => Reason::NotStarted,
+            }),
+            Ok(Ok(output)) if output.truncated || output.stdout.len() > EXEC_OUTPUT => {
+                Err(Reason::Overflow)
+            }
+            Ok(Ok(output)) if output.code != Some(0) => Err(Reason::ProbeExited),
+            Ok(Ok(output)) => parse_reason(group, &output.stdout),
+        };
+        let previous = inventory.probes.iter().position(|p| p.group == group);
+        let mut result = merge_probe(
+            group,
+            previous.map(|i| &inventory.probes[i]),
+            parsed,
+            checked_ms,
+        );
+        update_tmux_probe(host, family, group, exec, inventory, &mut result).await;
+        if let Some(i) = previous {
+            inventory.probes[i] = result;
+        } else {
+            inventory.probes.push(result);
+        }
+    }
+}
+
+async fn update_tmux_probe(
+    host: &HostRef,
+    family: OsFamily,
+    group: &str,
+    exec: &dyn HostExec,
+    inventory: &mut HostInventory,
+    result: &mut ProbeResult,
+) {
+    if group == "runtimes"
+        && family == OsFamily::Posix
+        && matches!(host, HostRef::Saved(_))
+        && result.status == CheckStatus::Found
+        && result.data.iter().any(|d| d.name == "tmux")
+    {
+        let request = crate::host_access::server_version_request();
+        let server = tokio::time::timeout(request.timeout, exec.run(host, request))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|out| crate::host_access::read_server_version(&out));
+        if let Some(server) = server {
+            let running = server.running();
+            if let Some(package) = &mut inventory.tmux_package {
+                package.server_version = running.map(str::to_owned);
+            }
+            if running
+                .and_then(tauminus_domain::TmuxVersion::parse)
+                .is_some_and(|v| v < tauminus_domain::TmuxVersion::MIN)
+            {
+                result.reason = Some(tauminus_domain::preflight::TMUX_SERVER_TOO_OLD.into());
+            }
+        } else {
+            result.reason = Some(tauminus_domain::preflight::TMUX_SERVER_UNVERIFIED.into());
+        }
+    }
 }
 
 #[cfg(test)]

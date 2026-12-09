@@ -15,6 +15,7 @@ const LIMIT: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct AgentUpload {
+    new_nonce: fn() -> u128,
     source: Arc<std::fs::File>,
     size: u64,
     destination: HostPath,
@@ -58,10 +59,13 @@ impl Files {
             return Err("Choose a regular file of at most 100 MiB".into());
         }
         let name = safe_name(basename);
-        let (temp, root) = project.plan_upload_folder(&scope.host, temp).await?;
+        let (temp, root) = project
+            .plan_upload_folder(&scope.host, temp, (self.inner.new_nonce)())
+            .await?;
         let destination = root.join(&name).map_err(|e| e.to_string())?;
         let path = destination.as_str().to_owned();
         let upload = AgentUpload {
+            new_nonce: self.inner.new_nonce,
             source: Arc::new(source),
             size: metadata.len(),
             destination,
@@ -120,7 +124,7 @@ impl AgentUpload {
             .await
             .map_err(|e| e.to_string())?;
         let temp = dir
-            .join(&format!(".part-{:032x}", rand::random::<u128>()))
+            .join(&format!(".part-{:032x}", (self.new_nonce)()))
             .map_err(|e| e.to_string())?;
         let stage = folder
             .write_staged_until(temp.as_str(), &bytes, Some(0o600), cancel.clone())

@@ -68,13 +68,14 @@ impl AgentNotices {
 /// The live agent pane currently selected on this device, if any.
 #[tauri::command]
 #[specta::specta]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
 pub(crate) fn agent_notice_pane(
     notices: State<'_, AgentNotices>,
     key: Option<AgentKeyView>,
 ) -> Result<(), CommandError> {
     let key = key.map(SessionKey::try_from).transpose()?;
     let mut s = notices.lock();
-    s.pane = key.clone();
+    s.pane.clone_from(&key);
     let focused = s.focused;
     s.gate.shown(key.filter(|_| focused));
     Ok(())
@@ -83,6 +84,7 @@ pub(crate) fn agent_notice_pane(
 /// Read this session's mute state, optionally changing it on this device.
 #[tauri::command]
 #[specta::specta]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
 pub(crate) fn agent_notice_mute(
     notices: State<'_, AgentNotices>,
     agents: State<'_, AgentsState>,
@@ -146,7 +148,7 @@ impl Watcher {
         &mut self,
         app: &AppHandle<R>,
         event: ListEvent,
-        show: impl FnOnce(AppHandle<R>, AgentNotification) + Send + 'static,
+        show: impl FnOnce(&AppHandle<R>, &AgentNotification) + Send + 'static,
     ) {
         let notices = app.state::<AgentNotices>();
         match event {
@@ -238,7 +240,7 @@ async fn deliver<R: Runtime>(
     key: SessionKey,
     project_id: Option<tauminus_domain::ProjectId>,
     witness: Observation,
-    show: impl FnOnce(AppHandle<R>, AgentNotification) + Send + 'static,
+    show: impl FnOnce(&AppHandle<R>, &AgentNotification) + Send + 'static,
 ) {
     if let Err(error) = tauri::async_runtime::spawn_blocking(move || {
         let Some(row) = app.state::<AgentsState>().sessions.row(&key) else {
@@ -270,8 +272,8 @@ async fn deliver<R: Runtime>(
         };
         let sound = enabled(book, "notify.sound", None);
         show(
-            app,
-            AgentNotification {
+            &app,
+            &AgentNotification {
                 key,
                 project: project_id,
                 kind,
@@ -292,7 +294,7 @@ struct AgentNotification {
     sound: bool,
 }
 
-fn show_native<R: Runtime>(app: AppHandle<R>, notice: AgentNotification) {
+fn show_native<R: Runtime>(app: &AppHandle<R>, notice: &AgentNotification) {
     let host = match &notice.key.host {
         HostRef::Saved(id) => app
             .state::<Hosts>()
@@ -312,7 +314,7 @@ fn show_native<R: Runtime>(app: AppHandle<R>, notice: AgentNotification) {
         );
     let body = agent_body(&host, &project);
     let title = format!("Tauminus - {}", notice.kind.label());
-    if let Err(error) = super::activity::native(&app, &title, &body, notice.sound)
+    if let Err(error) = super::activity::native(app, &title, &body, notice.sound)
         .extra("agentSession", AgentKeyView::from(&notice.key))
         .show()
     {
@@ -407,7 +409,9 @@ pub(crate) mod tests {
             .gate
             .report(Duration::ZERO, &key, Notice::NeedsInput)
             .unwrap();
-        std::thread::sleep(due.saturating_sub(notices.started.elapsed()));
+        tauri::async_runtime::block_on(async {
+            tokio::time::sleep(due.saturating_sub(notices.started.elapsed())).await;
+        });
         let (shown, displays) = mpsc::channel();
         for (witness, expected) in [(first, None), (current, Some(Notice::NeedsInput))] {
             let shown = shown.clone();
@@ -453,14 +457,36 @@ pub(crate) mod tests {
         }
     }
 
+    fn permission_event(
+        agent: tauminus_domain::agent_launch::LaunchToken,
+        offset: u64,
+    ) -> tauminus_app::ports::JournalItem {
+        use tauminus_app::ports::JournalItem;
+        use tauminus_domain::agent_journal::Position;
+        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, InputKind, Stamp};
+
+        JournalItem::Evidence {
+            agent,
+            evidence: Evidence::Hook(
+                Stamp {
+                    seq: 1,
+                    at: HostTime(10),
+                },
+                HookReport::NeedsInput(Some(InputKind::Permission)),
+            ),
+            position: Position {
+                generation: 1,
+                offset,
+            },
+            restart: 0,
+        }
+    }
+
     #[test]
     fn quiet_mode_keeps_the_needs_input_mark_and_only_suppresses_native_display() {
         use std::sync::{Arc, mpsc};
         use std::time::Duration;
-        use tauminus_app::ports::JournalItem;
-        use tauminus_domain::agent_journal::Position;
         use tauminus_domain::agent_launch::LaunchToken;
-        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, InputKind, Stamp};
         use tauminus_domain::settings::Scope;
         use tauminus_domain::{RuntimeId, RuntimeInstance};
 
@@ -520,24 +546,7 @@ pub(crate) mod tests {
             let before = marks.recv_timeout(timeout).unwrap();
             assert_ne!(before["row"]["activity"], "needsInput");
 
-            sessions.journal(
-                &HostRef::Local,
-                JournalItem::Evidence {
-                    agent,
-                    evidence: Evidence::Hook(
-                        Stamp {
-                            seq: 1,
-                            at: HostTime(10),
-                        },
-                        HookReport::NeedsInput(Some(InputKind::Permission)),
-                    ),
-                    position: Position {
-                        generation: 1,
-                        offset: u64::from(id),
-                    },
-                    restart: 0,
-                },
-            );
+            sessions.journal(&HostRef::Local, permission_event(agent, u64::from(id)));
             next(&mut watcher, &mut list);
             let delivery = watcher
                 .timers
@@ -547,7 +556,7 @@ pub(crate) mod tests {
                 tokio::time::timeout(timeout, delivery)
                     .await
                     .unwrap()
-                    .unwrap()
+                    .unwrap();
             });
 
             let update = marks.recv_timeout(timeout).unwrap();

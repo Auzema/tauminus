@@ -18,7 +18,7 @@ fn files() -> (Arc<FakeConnector>, Files) {
     ));
     (
         connector,
-        Files::with_local_replacement_check(connections, |_| true),
+        Files::with_local_replacement_check(connections, |_| true, rand::random),
     )
 }
 
@@ -1362,7 +1362,10 @@ async fn a_cancel_that_arrives_while_a_pause_ends_still_removes_the_part_files()
     files.pause(transfer).unwrap();
     // The worker stopped and is now asking for the resume plan.
     tokio::time::sleep(Duration::from_millis(60)).await;
-    assert!(get(&files, transfer).stopping);
+    assert_eq!(
+        get(&files, transfer).stop_requested,
+        Some(TransferStop::Pause)
+    );
     assert!(files.cancel(transfer));
     pending(&fake, 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;

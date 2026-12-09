@@ -957,13 +957,14 @@ impl Located {
     }
 
     pub(super) fn mkdir_mode(&self, mode: u32) -> Result<(), FsError> {
+        #[cfg(not(target_os = "linux"))]
+        let mode = mode
+            .try_into()
+            .map_err(|_| FsError::Io("invalid directory mode".into()))?;
         mkdirat(
             Some(self.parent.as_raw_fd()),
             self.leaf.as_os_str(),
-            Mode::from_bits_truncate(
-                mode.try_into()
-                    .map_err(|_| FsError::Io("invalid directory mode".into()))?,
-            ),
+            Mode::from_bits_truncate(mode),
         )
         .map_err(|error| map_errno(error, &self.path))
     }

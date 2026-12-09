@@ -196,10 +196,10 @@ fn carry_empty_host_order(flat: &mut Flat, base: &Doc, staged: Option<&Doc>) {
 
 fn scope_has(scope: SyncPreferences, key: &str) -> bool {
     match key.split_once(':').map(|(kind, _)| kind) {
-        Some("host" | "group" | "order") => scope.hosts,
-        Some("snippet") => scope.snippets,
+        Some("host" | "group" | "order") => scope.records.hosts,
+        Some("snippet") => scope.records.snippets,
         Some("identity") => scope.credentials,
-        Some("project") => scope.projects,
+        Some("project") => scope.records.projects,
         Some("setting") => scope.settings,
         _ => false,
     }
@@ -225,8 +225,8 @@ struct PayloadOut<'a> {
 
 impl<'a> PayloadOut<'a> {
     fn of(state: &'a State, now: u64) -> Self {
-        let doc = if state.preferences.hosts
-            && state.preferences.snippets
+        let doc = if state.preferences.records.hosts
+            && state.preferences.records.snippets
             && state.preferences.credentials
         {
             std::borrow::Cow::Borrowed(&state.doc)
@@ -428,7 +428,7 @@ impl State {
             doc: Doc::default(),
             projects: documents::LocalDocument::default(),
             project_sync: documents::Metadata::default(),
-            preferences: Default::default(),
+            preferences: SyncPreferences::default(),
             choices: Vec::new(),
             last_success: None,
             settings: documents::LocalDocument::default(),
@@ -603,7 +603,7 @@ impl Remote {
         local: Option<&SyncData>,
     ) -> Result<tauminus_app::ports::SyncHistory, SyncError> {
         let Some(plain) = read_local(key, path, "state")? else {
-            return Ok(Default::default());
+            return Ok(tauminus_app::ports::SyncHistory::default());
         };
         let (state, _) = Inner::decode_header(SCHEMA, Some(&plain))?;
         let mut pending = !state.published || state.staged;
@@ -821,11 +821,11 @@ impl Encoded {
     fn print(&self, scope: SyncPreferences) -> String {
         use sha2::Digest as _;
         let mut hash = sha2::Sha256::new();
-        if scope.hosts {
+        if scope.records.hosts {
             hash.update(&self.hosts);
         }
         hash.update([0]);
-        if scope.snippets {
+        if scope.records.snippets {
             hash.update(&self.snippets);
         }
         hash.update([0]);
@@ -952,12 +952,134 @@ fn lists_of(doc: &Doc) -> Result<(SyncData, Vec<tauminus_domain::Repair>, Vec<St
     ))
 }
 
+/// The listing and local publisher objects observed before reading peer state.
+struct ListedObjects {
+    names: Vec<String>,
+    own_seq: u64,
+    forged: Vec<String>,
+}
+
 struct LegacyMerge {
     base: Doc,
     data: SyncData,
     repairs: Vec<tauminus_domain::Repair>,
     found: Vec<Clash>,
     edited: bool,
+}
+
+fn merge_scoped_records(
+    state: &mut State,
+    read: &mut Read,
+    encoded: &Encoded,
+    staged: Option<&Doc>,
+    local: SyncData,
+    now: u64,
+    notices: &mut Vec<String>,
+) -> Result<LegacyMerge, SyncError> {
+    let preferences = local.preferences;
+    let mut parked = BTreeMap::new();
+    if !preferences.records.hosts || !preferences.records.snippets || !preferences.credentials {
+        parked.extend(
+            state
+                .doc
+                .records
+                .extract_if(.., |k, _| !scope_has(preferences, k)),
+        );
+        read.theirs.records.retain(|k, _| scope_has(preferences, k));
+    }
+    let mut merged = merge_legacy(
+        state,
+        preferences,
+        &read.theirs,
+        encoded,
+        staged,
+        now,
+        notices,
+    )?;
+    state.doc.records.extend(parked.clone());
+    merged.base.records.extend(parked);
+    merged.data.preferences = preferences;
+    if !preferences.records.hosts {
+        merged.data.hosts = local.hosts;
+    }
+    if !preferences.records.snippets {
+        merged.data.snippets = local.snippets;
+    }
+    if !preferences.credentials {
+        merged.data.identities = local.identities;
+    }
+    merged.data.projects_unavailable = local.projects_unavailable;
+    merged.data.projects = local.projects;
+    merged.data.settings = local.settings;
+    Ok(merged)
+}
+
+struct ReviewedClashes {
+    shown: Vec<SyncClash>,
+    next_choices: Vec<choices::Choice>,
+    resolved: Vec<String>,
+}
+
+fn review_clashes(
+    state: &State,
+    base: &Doc,
+    projects: Option<&documents::LocalDocument>,
+    settings: &mut documents::Prepared,
+    told: &[Clash],
+    peer: &[Clash],
+) -> ReviewedClashes {
+    let doc_for = |key: &str| {
+        if Kind::Settings.record(key) {
+            &settings.saved.as_ref().unwrap_or(&state.settings).doc
+        } else if Kind::Projects.record(key) {
+            &projects.unwrap_or(&state.projects).doc
+        } else {
+            base
+        }
+    };
+    let shown = told
+        .iter()
+        .chain(peer)
+        .map(|clash| sync_clash(doc_for(&clash.record), clash))
+        .collect();
+    let mut choices: BTreeMap<_, _> = state
+        .choices
+        .iter()
+        .filter(|c| c.current(doc_for(&c.record)))
+        .map(|c| ((c.record.clone(), c.field.clone()), c.clone()))
+        .collect();
+    for clash in told.iter().chain(peer) {
+        if let Some(choice) = choices::Choice::from_clash(state, doc_for(&clash.record), clash) {
+            choices
+                .entry((choice.record.clone(), choice.field.clone()))
+                .or_insert(choice);
+        }
+    }
+    for choice in std::mem::take(&mut settings.held) {
+        choices.insert((choice.record.clone(), choice.field.clone()), choice);
+    }
+    let resolved = state
+        .choices
+        .iter()
+        .filter(|c| !Kind::Settings.record(&c.record))
+        .filter_map(|c| {
+            let expected = if c.use_remote? { &c.remote } else { &c.local };
+            let cell = doc_for(&c.record)
+                .records
+                .get(&c.record)?
+                .fields
+                .get(&c.field)?;
+            (cell.value == *expected && cell.at != c.at && cell.at.device == state.device)
+                .then(|| c.id())
+        })
+        .chain(std::mem::take(&mut settings.resolved))
+        .collect();
+    let next_choices = choices.into_values().collect();
+    ReviewedClashes {
+        shown,
+        next_choices,
+        resolved,
+    }
 }
 
 fn merge_legacy(
@@ -974,13 +1096,13 @@ fn merge_legacy(
     let deleted = state
         .snippet_fork
         .as_ref()
-        .filter(|_| scope.snippets)
+        .filter(|_| scope.records.snippets)
         .map(|fork| fork.reconcile(&mut flat, &state.doc, staged))
         .transpose()?
         .unwrap_or_default();
     let stamp_base = if state.joined { &state.doc } else { theirs };
     keep_legacy_fields(&mut flat, stamp_base);
-    if scope.hosts {
+    if scope.records.hosts {
         carry_empty_host_order(&mut flat, &state.doc, staged);
     }
     let (mut merged, found, mut edited) = join_docs(
@@ -1317,6 +1439,36 @@ impl Inner {
                 notices: Vec::new(),
             });
         }
+        self.merge_changes(
+            state,
+            on_disk,
+            ListedObjects {
+                names,
+                own_seq,
+                forged,
+            },
+            local,
+            &encoded,
+            now,
+        )
+    }
+
+    fn merge_changes(
+        &self,
+        mut state: State,
+        on_disk: bool,
+        objects: ListedObjects,
+        local: SyncData,
+        encoded: &Encoded,
+        now: u64,
+    ) -> Result<Merged, SyncError> {
+        let ListedObjects {
+            names,
+            own_seq,
+            forged,
+        } = objects;
+        let preferences = local.preferences;
+        let scope_changed = preferences != state.preferences;
         let (staged, lost_base) = self.load_legacy(&mut state, on_disk)?;
         let projects = Kind::Projects.load(self, &mut state, on_disk, &local)?;
         let settings = Kind::Settings.load(self, &mut state, on_disk, &local)?;
@@ -1330,127 +1482,51 @@ impl Inner {
                     && (!state.settings_sync.enabled || settings.first)),
         )?;
         let mut notices = read.take_notices(lost_base);
-        let mut parked = BTreeMap::new();
-        if !preferences.hosts || !preferences.snippets || !preferences.credentials {
-            parked.extend(
-                state
-                    .doc
-                    .records
-                    .extract_if(.., |k, _| !scope_has(preferences, k)),
-            );
-            read.theirs.records.retain(|k, _| scope_has(preferences, k));
-        }
         let LegacyMerge {
-            mut base,
+            base,
             mut data,
             repairs,
             mut found,
             edited,
-        } = merge_legacy(
+        } = merge_scoped_records(
             &mut state,
-            preferences,
-            &read.theirs,
-            &encoded,
+            &mut read,
+            encoded,
             staged.as_ref(),
+            local,
             now,
             &mut notices,
         )?;
-        state.doc.records.extend(parked.clone());
-        base.records.extend(parked);
-        data.preferences = preferences;
-        if !preferences.hosts {
-            data.hosts = local.hosts;
-        }
-        if !preferences.snippets {
-            data.snippets = local.snippets;
-        }
-        if !preferences.credentials {
-            data.identities = local.identities;
-        }
-        data.projects_unavailable = local.projects_unavailable;
-        data.projects = local.projects;
-        data.settings = local.settings;
-        let settings = Kind::Settings.prepare(
-            self,
-            &mut state,
-            &mut read,
-            settings,
-            &encoded.settings,
-            &mut data,
+        let mut pass = documents::MergePass {
+            inner: self,
+            state: &mut state,
+            read: &mut read,
+            local: &mut data,
             now,
-        )?;
-        let projects = Kind::Projects.prepare(
-            self,
-            &mut state,
-            &mut read,
-            projects,
-            &encoded.projects,
-            &mut data,
-            now,
-        )?;
+        };
+        let mut settings = pass.prepare(Kind::Settings, &settings, &encoded.settings)?;
+        let projects = pass.prepare(Kind::Projects, &projects, &encoded.projects)?;
         notices.extend(projects.notices);
         found.extend(projects.clashes);
-        notices.extend(settings.notices);
-        found.extend(settings.clashes);
+        notices.append(&mut settings.notices);
+        found.append(&mut settings.clashes);
         let own =
             scope_changed || edited || projects.edited || settings.edited || !found.is_empty();
         let mut told = with_untold(&state.untold, found.into_iter().map(masked).collect());
         told.retain(|c| scope_has(preferences, &c.record));
         read.told.retain(|c| scope_has(preferences, &c.record));
-        let show = |clash: &Clash| {
-            let doc = if Kind::Projects.record(&clash.record) {
-                &projects.saved.as_ref().unwrap_or(&state.projects).doc
-            } else if Kind::Settings.record(&clash.record) {
-                &settings.saved.as_ref().unwrap_or(&state.settings).doc
-            } else {
-                &base
-            };
-            sync_clash(doc, clash)
-        };
-        let shown_clashes = told.iter().chain(&read.told).map(show).collect();
-        let doc_for = |key: &str| {
-            if Kind::Settings.record(key) {
-                &settings.saved.as_ref().unwrap_or(&state.settings).doc
-            } else if Kind::Projects.record(key) {
-                &projects.saved.as_ref().unwrap_or(&state.projects).doc
-            } else {
-                &base
-            }
-        };
-        let mut choices: BTreeMap<_, _> = state
-            .choices
-            .iter()
-            .filter(|c| c.current(doc_for(&c.record)))
-            .map(|c| ((c.record.clone(), c.field.clone()), c.clone()))
-            .collect();
-        for clash in told.iter().chain(&read.told) {
-            if let Some(choice) = choices::Choice::from_clash(&state, doc_for(&clash.record), clash)
-            {
-                choices
-                    .entry((choice.record.clone(), choice.field.clone()))
-                    .or_insert(choice);
-            }
-        }
-        for choice in settings.held {
-            choices.insert((choice.record.clone(), choice.field.clone()), choice);
-        }
-        let resolved = state
-            .choices
-            .iter()
-            .filter(|c| !Kind::Settings.record(&c.record))
-            .filter_map(|c| {
-                let expected = if c.use_remote? { &c.remote } else { &c.local };
-                let cell = doc_for(&c.record)
-                    .records
-                    .get(&c.record)?
-                    .fields
-                    .get(&c.field)?;
-                (cell.value == *expected && cell.at != c.at && cell.at.device == state.device)
-                    .then(|| c.id())
-            })
-            .chain(settings.resolved)
-            .collect();
-        let next_choices = choices.into_values().collect();
+        let ReviewedClashes {
+            shown: shown_clashes,
+            next_choices,
+            resolved,
+        } = review_clashes(
+            &state,
+            &base,
+            projects.saved.as_ref(),
+            &mut settings,
+            &told,
+            &read.told,
+        );
         let pending = Pending {
             merged_at: now,
             next_choices,
@@ -1548,33 +1624,7 @@ impl Inner {
         reread_documents: bool,
     ) -> Result<Read, SyncError> {
         let mut objects = others_objects(&state.device, names);
-        let incoming = |metadata: &documents::Metadata| documents::Incoming {
-            newer: metadata
-                .newer
-                .iter()
-                .filter(|d| objects.contains_key(*d))
-                .cloned()
-                .collect(),
-            ..Default::default()
-        };
-        let mut read = Read {
-            seen: state.seen.clone(),
-            failed: still_listed(&state.failed, &objects),
-            projects: incoming(&state.project_sync),
-            settings: incoming(&state.settings_sync),
-            ..Read::default()
-        };
-        // Told once, then forgotten: its objects, should they return, are
-        // read as new.
-        for device in state.seen.keys() {
-            if !objects.contains_key(device) {
-                read.notices.push(format!(
-                    "device {} has no objects on the sync target any more",
-                    short(device)
-                ));
-                read.seen.remove(device);
-            }
-        }
+        let mut read = Read::from_listing(state, &objects);
         let mut failures: Vec<(String, usize, SyncError)> = Vec::new();
         // Devices read before are outside the budget: ids a target
         // invents cannot crowd them out.
@@ -1792,7 +1842,7 @@ impl Inner {
             SyncPart::Snippets => ("snippets", &["snippet:"]),
             SyncPart::Identities => ("identities", &["identity:"]),
         };
-        if part == SyncPart::Snippets && pending.preferences.snippets {
+        if part == SyncPart::Snippets && pending.preferences.records.snippets {
             pending.state.snippet_fork = None;
         }
         let of_part = |key: &String| kinds.iter().any(|k| key.starts_with(k));
@@ -1800,10 +1850,10 @@ impl Inner {
         let whole = pending.adopted.len() == PARTS;
         match part {
             SyncPart::Projects => {
-                Kind::Projects.adopt(self, pending.projects.as_ref(), &mut pending.state)?
+                Kind::Projects.adopt(self, pending.projects.as_ref(), &mut pending.state)?;
             }
             SyncPart::Settings => {
-                Kind::Settings.adopt(self, pending.settings.as_ref(), &mut pending.state)?
+                Kind::Settings.adopt(self, pending.settings.as_ref(), &mut pending.state)?;
             }
             _ => {}
         }
@@ -1981,33 +2031,7 @@ impl Inner {
         state
             .stuck
             .retain(|n| parse_object(n).is_some_and(|(_, s)| s > seq));
-        // A name taken by something no listing shows (a folder planted
-        // there) is skipped, a few times.
-        let mut taken = 0;
-        loop {
-            let name = object_name(&state.device, state.seq);
-            let plain = zeroize::Zeroizing::new(
-                serde_json::to_vec(&PayloadOut::of(&state, now))
-                    .map_err(|e| SyncError::Invalid(e.to_string()))?,
-            );
-            let sealed = self
-                .key
-                .seal(&name, &pack(&plain)?)
-                .map_err(|e| SyncError::Sealed(e.to_string()))?;
-            if sealed.len() as u64 > MAX_OBJECT {
-                return Err(SyncError::Invalid(
-                    "the sealed sync object exceeds 64 MiB".into(),
-                ));
-            }
-            match self.target.put_new(&name, &sealed) {
-                Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && taken < 3 => {
-                    taken += 1;
-                    state.seq = next_sequence(state.seq)?;
-                }
-                Err(e) => return Err(target_error(&e)),
-            }
-        }
+        self.put_new_snapshot(&mut state, now)?;
         let older: BTreeSet<String> = self
             .target
             .list()
@@ -2031,6 +2055,37 @@ impl Inner {
         state.untold.clear();
         state.echo_due = None;
         self.save_state(&mut state, None)
+    }
+
+    fn put_new_snapshot(&self, state: &mut State, now: u64) -> Result<(), SyncError> {
+        // A name taken by something no listing shows (a folder planted
+        // there) is skipped, a few times.
+        let mut taken = 0;
+        loop {
+            let name = object_name(&state.device, state.seq);
+            let plain = zeroize::Zeroizing::new(
+                serde_json::to_vec(&PayloadOut::of(state, now))
+                    .map_err(|e| SyncError::Invalid(e.to_string()))?,
+            );
+            let sealed = self
+                .key
+                .seal(&name, &pack(&plain)?)
+                .map_err(|e| SyncError::Sealed(e.to_string()))?;
+            if sealed.len() as u64 > MAX_OBJECT {
+                return Err(SyncError::Invalid(
+                    "the sealed sync object exceeds 64 MiB".into(),
+                ));
+            }
+            match self.target.put_new(&name, &sealed) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && taken < 3 => {
+                    taken += 1;
+                    state.seq = next_sequence(state.seq)?;
+                }
+                Err(e) => return Err(target_error(&e)),
+            }
+        }
+        Ok(())
     }
 
     fn retire_predecessors(
@@ -2243,6 +2298,37 @@ struct Read {
 }
 
 impl Read {
+    fn from_listing(state: &State, objects: &BTreeMap<String, Vec<(u64, String)>>) -> Self {
+        let incoming = |metadata: &documents::Metadata| documents::Incoming {
+            newer: metadata
+                .newer
+                .iter()
+                .filter(|d| objects.contains_key(*d))
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        let mut read = Read {
+            seen: state.seen.clone(),
+            failed: still_listed(&state.failed, objects),
+            projects: incoming(&state.project_sync),
+            settings: incoming(&state.settings_sync),
+            ..Read::default()
+        };
+        // Told once, then forgotten: its objects, should they return, are
+        // read as new.
+        for device in state.seen.keys() {
+            if !objects.contains_key(device) {
+                read.notices.push(format!(
+                    "device {} has no objects on the sync target any more",
+                    short(device)
+                ));
+                read.seen.remove(device);
+            }
+        }
+        read
+    }
+
     fn take_notices(&mut self, lost_base: bool) -> Vec<String> {
         let mut notices = std::mem::take(&mut self.notices);
         if lost_base {

@@ -58,6 +58,19 @@ pub struct ImportReport {
     pub durability_warning: Option<String>,
 }
 
+impl ImportReport {
+    fn finish(mut self, edit: HostEdit) -> (Self, Inventory) {
+        self.durability_warning = edit.durability_warning;
+        for (id, label) in edit.unconfirmed {
+            if let Some(at) = self.added.iter().position(|added| *added == id) {
+                self.added.remove(at);
+                self.skipped.push((label, UNCONFIRMED.to_owned()));
+            }
+        }
+        (self, edit.after)
+    }
+}
+
 /// A list in force and the revision it was held at: each list the book
 /// holds gets a higher one.
 #[derive(Debug, Clone)]
@@ -1562,14 +1575,7 @@ impl HostBook {
                 Ok(!report.added.is_empty())
             })
             .await?;
-        report.durability_warning = edit.durability_warning;
-        for (id, label) in edit.unconfirmed {
-            if let Some(at) = report.added.iter().position(|added| *added == id) {
-                report.added.remove(at);
-                report.skipped.push((label, UNCONFIRMED.to_owned()));
-            }
-        }
-        Ok((report, edit.after))
+        Ok(report.finish(edit))
     }
 }
 

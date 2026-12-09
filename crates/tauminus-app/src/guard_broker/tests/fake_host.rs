@@ -1413,6 +1413,7 @@ pub(super) fn rig_for_version(version: &str) -> Rig {
     let _ = locator.fs.set(fs.clone());
     let bindings = Arc::new(Bindings(Mutex::new("login-a".to_owned())));
     let installer = Arc::new(HelperInstaller::new(InstallerDeps {
+        new_nonce: rand::random,
         version: version.to_owned(),
         links: Arc::clone(&links) as _,
         source: Arc::clone(&source) as _,
@@ -1443,6 +1444,7 @@ impl Rig {
     /// and guard, and its own installs.
     pub(super) fn another_installer(&self) -> Arc<HelperInstaller> {
         Arc::new(HelperInstaller::new(InstallerDeps {
+            new_nonce: rand::random,
             version: VERSION.to_owned(),
             links: Arc::clone(&self.links) as _,
             source: Arc::clone(&self.source) as _,

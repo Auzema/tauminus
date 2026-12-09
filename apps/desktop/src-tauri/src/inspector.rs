@@ -302,8 +302,9 @@ async fn resolve_preview_in_scope<R: tauri::Runtime>(
                 ProjectFiles::new(
                     shared.captured(lease.key, lease.epoch, lease.connection),
                     Arc::new(fs::CharsetFileCodec),
+                    tauminus_pty::create_download_stage,
                 )
-                .with_local_replacement(tauminus_pty::publish_recorded_local_replacement)
+                .with_local_replacement()
                 .with_new_local_file(tauminus_pty::publish_new_local_file),
             )
         }
@@ -1177,8 +1178,9 @@ mod tests {
                 ProjectFiles::new(
                     Arc::new(crate::LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
                     Arc::new(fs::CharsetFileCodec),
+                    tauminus_pty::create_download_stage,
                 )
-                .with_local_replacement(tauminus_pty::publish_recorded_local_replacement)
+                .with_local_replacement()
                 .with_new_local_file(tauminus_pty::publish_new_local_file),
             )
         }
@@ -1274,6 +1276,7 @@ mod tests {
         let files = ProjectFiles::new(
             Arc::new(CountingPreviewFiles(Arc::clone(&opens))),
             Arc::new(fs::CharsetFileCodec),
+            tauminus_pty::create_download_stage,
         );
         for mode in ["initial", "range"] {
             for mismatch in ["root", "host", "context"] {
@@ -1346,6 +1349,7 @@ mod tests {
         let files = ProjectFiles::new(
             Arc::new(CountingPreviewFiles(Arc::clone(&opens))),
             Arc::new(fs::CharsetFileCodec),
+            tauminus_pty::create_download_stage,
         );
         let (channel, bytes) = preview_bytes();
         assert!(matches!(
@@ -1679,6 +1683,7 @@ mod tests {
                 std::time::Duration::from_millis(100),
             )),
             Arc::new(fs::CharsetFileCodec),
+            tauminus_pty::create_download_stage,
         );
         let reader = ProjectGit::new(Arc::new(LocalHost::new()), Arc::new(slow))
             .with_working_budget(std::time::Duration::from_millis(1000));

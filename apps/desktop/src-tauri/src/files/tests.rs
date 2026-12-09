@@ -248,7 +248,7 @@ fn state(status: TransferStatus) -> TransferState {
         cause: None,
         conflict_version: None,
         note: None,
-        stopping: false,
+        stop_requested: None,
         resume: None,
         reselect_upload: false,
         speed: None,

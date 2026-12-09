@@ -87,6 +87,8 @@ fn note(project: &str, index: usize) -> super::DiffNoteRecord {
     }
 }
 
+/// # Panics
+/// When sending consumes a different revision or the store breaks the note contract.
 pub async fn diff_notes_consume_only_the_prepared_revisions(store: Arc<dyn StateStore>) {
     use crate::diff_notes::DiffNotes;
 
@@ -138,6 +140,8 @@ pub async fn diff_notes_consume_only_the_prepared_revisions(store: Arc<dyn State
     assert_eq!(notes.list("two".into()).await.unwrap(), [other]);
 }
 
+/// # Panics
+/// When the store breaks the project scope or capacity contract for diff notes.
 pub async fn diff_notes_keep_project_scope_and_allow_updates_at_capacity(
     store: Arc<dyn StateStore>,
 ) {
@@ -180,6 +184,8 @@ pub async fn diff_notes_keep_project_scope_and_allow_updates_at_capacity(
     assert_eq!(store.list_diff_notes("two".into()).await.unwrap(), [other]);
 }
 
+/// # Panics
+/// When the store breaks the byte limit or anchor validation contract for diff notes.
 pub async fn diff_notes_measure_utf8_bytes_and_refuse_invalid_anchors(store: Arc<dyn StateStore>) {
     use super::MAX_DIFF_NOTE_BYTES as MAX;
     let mut row = note("one", 0);

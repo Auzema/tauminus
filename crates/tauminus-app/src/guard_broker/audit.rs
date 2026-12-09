@@ -151,11 +151,11 @@ impl Writer {
             (Receipt::Call { outcome, .. }, GuardBatch::Call(proposal)) => {
                 let mut authorization = proposal.clone();
                 authorization.phase = GuardEventPhase::Authorization;
-                authorization.decision = match outcome {
+                match outcome {
                     Outcome::Allowed => "authorized-allow",
                     Outcome::Denied => "authorized-deny",
                 }
-                .to_owned();
+                .clone_into(&mut authorization.decision);
                 Some(GuardBatch::Call(authorization))
             }
             _ => None,

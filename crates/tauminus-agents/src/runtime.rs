@@ -38,8 +38,8 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tauminus_app::ports::{
-    AgentInventory, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted, AgentTmux,
-    AgentTmuxStart, BoxFuture, HelperLocator, Reconciled,
+    AgentInventory, AgentLink, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted,
+    AgentTmux, AgentTmuxStart, BoxFuture, HelperLocator, Reconciled,
 };
 use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken, is_plain_path};
 use tauminus_domain::{
@@ -83,7 +83,7 @@ const MAX_PENDING: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AttemptKey {
     host: HostRef,
-    link: Option<tauminus_app::ports::AgentLink>,
+    link: Option<AgentLink>,
     cli: AgentCli,
     mode: AgentMode,
     args: Vec<String>,
@@ -224,11 +224,23 @@ impl std::fmt::Debug for TmuxAgentRuntime {
     }
 }
 
-fn random_bytes() -> Option<[u8; 16]> {
-    let mut bytes = [0u8; 16];
+fn system_random_bytes() -> Result<[u8; 16], AgentRuntimeError> {
+    let mut bytes = [0; 16];
     rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut bytes)
-        .ok()
-        .map(|()| bytes)
+        .map_err(|error| AgentRuntimeError::Failed(error.to_string()))?;
+    Ok(bytes)
+}
+
+fn random_bytes() -> Option<[u8; 16]> {
+    system_random_bytes().ok()
+}
+
+/// A fresh identity for a plain PTY launch.
+///
+/// # Errors
+/// Returns a runtime error when the OS random source is unavailable.
+pub fn plain_launch_token() -> Result<LaunchToken, AgentRuntimeError> {
+    system_random_bytes().map(LaunchToken::from_bytes)
 }
 
 /// A version 4 UUID from 16 random bytes: what Claude Code takes as a
@@ -494,7 +506,7 @@ impl TmuxAgentRuntime {
                 let Some(entry) = registry.entries.iter_mut().find(|entry| {
                     &entry.key.host == host
                         && entry.phase == Phase::Unsettled
-                        && !entry.key.link.as_ref().is_some_and(|link| link.retired())
+                        && !entry.key.link.as_ref().is_some_and(AgentLink::retired)
                 }) else {
                     return Ok(None);
                 };
@@ -567,7 +579,7 @@ impl TmuxAgentRuntime {
         if start.link.is_some() {
             self.registry().entries.retain(|attempt| {
                 attempt.key.host != start.host
-                    || !attempt.key.link.as_ref().is_some_and(|link| link.retired())
+                    || !attempt.key.link.as_ref().is_some_and(AgentLink::retired)
             });
         }
         let key = AttemptKey::of(start);
@@ -826,7 +838,7 @@ impl AgentRuntime for TmuxAgentRuntime {
 /// A closed link is a removed host. Inventory and helper discovery may have
 /// waited since the request first captured it.
 fn ensure_live_link(start: &AgentStart) -> Result<(), AgentRuntimeError> {
-    if start.link.as_ref().is_some_and(|link| link.retired()) {
+    if start.link.as_ref().is_some_and(AgentLink::retired) {
         return Err(AgentRuntimeError::Unavailable(
             "the saved host link was removed".into(),
         ));

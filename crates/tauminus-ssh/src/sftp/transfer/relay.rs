@@ -536,7 +536,7 @@ impl Writer {
     /// file when it could not be put back.
     async fn restore(&self, old: &str, error: SftpError) -> SftpError {
         match self.move_file(old, &self.job.to).await {
-            Ok(_) => {
+            Ok(()) => {
                 self.clear_swap().await;
                 error
             }
@@ -861,7 +861,7 @@ impl RemoteWrite for Writer {
                 )
                 .await?;
                 match self.move_file(&self.job.to, &name).await {
-                    Ok(_) => {
+                    Ok(()) => {
                         judged_by = self.judge_aside(&name).await?;
                         aside = Some(name);
                     }
@@ -878,9 +878,15 @@ impl RemoteWrite for Writer {
                 }
             }
             let mode = copy_mode(meta.mode, judged_by);
-            let (published, proof) = self
-                .publish(&part, &handle, mode, &meta, aside.as_deref(), stop.as_ref())
-                .await;
+            let (published, proof) = Box::pin(self.publish(
+                &part,
+                &handle,
+                mode,
+                &meta,
+                aside.as_deref(),
+                stop.as_ref(),
+            ))
+            .await;
             match (published, aside) {
                 (Ok(()), None) => {
                     self.forget().await;

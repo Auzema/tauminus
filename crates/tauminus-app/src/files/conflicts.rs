@@ -1,8 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::*;
+use super::{
+    Discarded, Files, FilesError, Inner, Item, LocalOs, ProjectTransfer, Prompter, QueuedTarget,
+    SftpError, SftpPort, State, Target, TransferJob, TransferProgress, TransferStatus,
+    TransferTransitionError, ValidateName, check_source, checked_component, discard_and_report,
+    discard_directory, discard_target, local_name, pump, release_key, remote_join, remote_key,
+    signal, supersede, take_for_discard, target_key,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauminus_domain::remote_parent;
+use tokio::sync::watch;
 
 /// What to do with the destination of a waiting file transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +399,47 @@ impl Files {
     }
 }
 
+fn configure_remote_conflict(
+    target: &mut Target,
+    name: Option<&str>,
+    prompter: Arc<dyn Prompter>,
+    approval: Option<FileVersion>,
+    overwrite: bool,
+) -> (String, String) {
+    if let Some(origin) = &mut target.origin {
+        origin.prompter = Arc::clone(&prompter);
+    }
+    target.prompter = prompter;
+    target.approval = approval;
+    match &mut target.job {
+        TransferJob::Download(job) => {
+            if let Some(name) = name {
+                job.local.set_file_name(name);
+            }
+            job.overwrite = overwrite;
+            let label = job.local.display().to_string();
+            (label.clone(), target_key(&label))
+        }
+        TransferJob::Upload(job) => {
+            if let Some(name) = name {
+                job.remote = remote_join(remote_parent(&job.remote).unwrap_or("."), name);
+            }
+            job.overwrite = overwrite;
+            (job.remote.clone(), remote_key(&target.host, &job.remote))
+        }
+        TransferJob::Copy(job) => {
+            if let Some(name) = name {
+                job.to = remote_join(remote_parent(&job.to).unwrap_or("."), name);
+            }
+            job.overwrite = overwrite;
+            (
+                format!("{}:{}", target.host, job.to),
+                remote_key(&target.host, &job.to),
+            )
+        }
+    }
+}
+
 fn apply_conflict_choice(
     inner: &Arc<Inner>,
     state: &mut State,
@@ -439,38 +490,7 @@ fn apply_conflict_choice(
             (label.clone(), target_key(&label))
         }
         QueuedTarget::Remote(target) => {
-            if let Some(origin) = &mut target.origin {
-                origin.prompter = Arc::clone(&prompter);
-            }
-            target.prompter = prompter;
-            target.approval = approval;
-            match &mut target.job {
-                TransferJob::Download(job) => {
-                    if let Some(name) = &name {
-                        job.local.set_file_name(name);
-                    }
-                    job.overwrite = overwrite;
-                    let label = job.local.display().to_string();
-                    (label.clone(), target_key(&label))
-                }
-                TransferJob::Upload(job) => {
-                    if let Some(name) = &name {
-                        job.remote = remote_join(remote_parent(&job.remote).unwrap_or("."), name);
-                    }
-                    job.overwrite = overwrite;
-                    (job.remote.clone(), remote_key(&target.host, &job.remote))
-                }
-                TransferJob::Copy(job) => {
-                    if let Some(name) = &name {
-                        job.to = remote_join(remote_parent(&job.to).unwrap_or("."), name);
-                    }
-                    job.overwrite = overwrite;
-                    (
-                        format!("{}:{}", target.host, job.to),
-                        remote_key(&target.host, &job.to),
-                    )
-                }
-            }
+            configure_remote_conflict(target, name.as_deref(), prompter, approval, overwrite)
         }
         QueuedTarget::Directory(Some(handle)) => {
             let name = name.as_ref().ok_or(FilesError::NoTransfer)?;

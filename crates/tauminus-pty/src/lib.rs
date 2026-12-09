@@ -54,9 +54,9 @@ const INPUT_QUEUE: usize = 64;
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
 pub use local_fs::{
-    LocalCopyStage, LocalProjectFs, local_replacement_supported, move_local_exclusive,
-    publish_download_replacement, publish_local_replacement, publish_new_local_file,
-    publish_recorded_local_replacement, transfer_recovery,
+    LocalCopyStage, LocalProjectFs, create_download_stage, local_replacement_supported,
+    move_local_exclusive, publish_download_replacement, publish_local_replacement,
+    publish_new_local_file, publish_recorded_local_replacement, transfer_recovery,
 };
 pub use local_host::{LocalHost, open_pinned_file};
 pub use shells::NativeShellFinder;
@@ -376,7 +376,7 @@ fn write_loop(
 }
 
 /// Configure the input transport before the writer is taken. Unix shares
-/// the open file description with the reader. ConPTY changes only the
+/// the open file description with the reader. `ConPTY` changes only the
 /// input pipe's write end. Ordinary writes wait outside the gate.
 #[derive(Clone, Default)]
 struct PtyReadiness {

@@ -94,7 +94,10 @@ impl Repository {
             .acquire(&self.login, prompter(&ScriptedPrompter::trust()))
             .await
             .unwrap();
-        project_files_for_test(connection.open_project_fs().await.unwrap())
+        project_files_for_test(
+            connection.open_project_fs().await.unwrap(),
+            tauminus_pty::create_download_stage,
+        )
     }
 
     async fn baseline(&self, files: &tauminus_app::ProjectFiles) -> Baseline {

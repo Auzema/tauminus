@@ -10,7 +10,9 @@ use tokio::sync::Mutex;
 
 use std::sync::Arc;
 
-use crate::ports::{KeyDeriver, Merged, StoreError, SyncData, SyncError, SyncPart, SyncRemote};
+use crate::ports::{
+    KeyDeriver, Merged, StoreError, SyncData, SyncError, SyncPart, SyncPreferences, SyncRemote,
+};
 use crate::trust::Prints;
 use crate::trust::Trust;
 use crate::vault::Vault;
@@ -73,7 +75,7 @@ impl Syncer {
         snippets: &SnippetBook,
         projects: Option<&Projects>,
         credentials: Option<&Vault>,
-        preferences: crate::ports::SyncPreferences,
+        preferences: SyncPreferences,
     ) -> Result<(SyncData, Option<String>), crate::vault::VaultError> {
         let mut notice = None;
         let settings = match self.settings.as_ref().filter(|_| preferences.settings) {
@@ -123,7 +125,7 @@ impl Syncer {
         let _one = self.running.lock().await;
         let preferences = match identities {
             Some(shared) => shared.vault.sync_preferences().await?,
-            None => Default::default(),
+            None => SyncPreferences::default(),
         };
         let sharing = identities.filter(|_| preferences.credentials);
         let settings = self.settings.as_ref().filter(|_| preferences.settings);
@@ -138,26 +140,9 @@ impl Syncer {
                 )
                 .await?;
             let mut merged = remote.merge(local.clone()).await?;
-            let (before, after) = match identities {
-                Some(shared) if !preferences.credentials => {
-                    // Opting out changes no local identity. A missing fingerprint
-                    // would tell the review list that the identity was deleted.
-                    let prints = shared.vault.identity_prints(None).await?;
-                    (prints.clone(), prints)
-                }
-                Some(shared) => {
-                    // Read under one lock with the check that the shared
-                    // identities are still what the merge began with.
-                    match shared
-                        .vault
-                        .sync_prints(local.identities.clone(), merged.data.identities.clone())
-                        .await?
-                    {
-                        Some(prints) => prints,
-                        None => continue,
-                    }
-                }
-                None => (Prints::new(), Prints::new()),
+            let Some((before, after)) = review_prints(identities, &local, &merged.data).await?
+            else {
+                continue;
             };
             // Noted before anything is saved: a crash after the save
             // leaves no change unseen.
@@ -239,6 +224,26 @@ impl Syncer {
         }
         Err(SyncRunError::Busy)
     }
+}
+
+/// Returns no fingerprints if the shared identities changed during the merge.
+async fn review_prints(
+    shared: Option<&SharedIdentities<'_>>,
+    local: &SyncData,
+    merged: &SyncData,
+) -> Result<Option<(Prints, Prints)>, crate::vault::VaultError> {
+    let Some(shared) = shared else {
+        return Ok(Some((Prints::new(), Prints::new())));
+    };
+    if local.preferences.credentials {
+        return shared
+            .vault
+            .sync_prints(local.identities.clone(), merged.identities.clone())
+            .await;
+    }
+    // Opting out leaves local identities intact. An empty set would report deletions.
+    let prints = shared.vault.identity_prints(None).await?;
+    Ok(Some((prints.clone(), prints)))
 }
 
 mod schedule;

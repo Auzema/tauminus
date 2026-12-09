@@ -64,8 +64,15 @@ impl HostFs for SingleHostFs {
 
 /// Constructs the project file use case for a single test adapter.
 #[must_use]
-pub fn project_files_for_test(fs: Arc<dyn ProjectFs>) -> ProjectFiles {
-    ProjectFiles::new(Arc::new(SingleHostFs(fs)), Arc::new(Utf8ContractCodec))
+pub fn project_files_for_test(
+    fs: Arc<dyn ProjectFs>,
+    create_stage: super::CreateDownloadStage,
+) -> ProjectFiles {
+    ProjectFiles::new(
+        Arc::new(SingleHostFs(fs)),
+        Arc::new(Utf8ContractCodec),
+        create_stage,
+    )
 }
 
 /// Runs the shared [`ProjectFs`] + [`ProjectFiles`] contract suite against
@@ -80,12 +87,13 @@ pub async fn run_project_fs_contract(
     fs: Arc<dyn ProjectFs>,
     root: HostPath,
     escaping_link_name: Option<&str>,
+    create_stage: super::CreateDownloadStage,
 ) {
     let scope = ProjectScope {
         host: HostRef::Local,
         root,
     };
-    let use_case = project_files_for_test(fs);
+    let use_case = project_files_for_test(fs, create_stage);
     contract_create_write_read(&use_case, &scope).await;
     contract_copy_and_rename(&use_case, &scope).await;
     contract_security(&use_case, &scope, escaping_link_name).await;

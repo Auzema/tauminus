@@ -7,7 +7,7 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::service::{Status, SyncService, SyncServiceError};
@@ -77,21 +77,11 @@ impl SyncService {
                     snippets.borrow_and_update();
                     true
                 }
-                changed = async {
-                    match &mut settings {
-                        Some(revision) => revision.changed().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
+                changed = optional_change(&mut settings) => {
                     if changed.is_err() { return; }
                     true
                 }
-                changed = async {
-                    match &mut projects {
-                        Some(revision) => revision.changed().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
+                changed = optional_change(&mut projects) => {
                     if changed.is_err() {
                         return;
                     }
@@ -129,6 +119,15 @@ impl SyncService {
             every.reset();
             report(self.status().await);
         }
+    }
+}
+
+async fn optional_change(
+    revision: &mut Option<watch::Receiver<u64>>,
+) -> Result<(), watch::error::RecvError> {
+    match revision {
+        Some(receiver) => receiver.changed().await,
+        None => std::future::pending().await,
     }
 }
 

@@ -436,7 +436,7 @@ fn a_forged_osc_7501_report_cannot_open_the_gate_over_a_real_permission_prompt()
     }
 }
 
-/// The same report with no prompt on screen is trusted, as before.
+/// Without a prompt on screen, the report sets activity but cannot authorize a send.
 #[test]
 fn a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status() {
     for agent in ["claude-code", "codex"] {
@@ -447,6 +447,6 @@ fn a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status() {
         pane.feed(sequence.as_bytes(), HostTime(2), &mut out);
         let state = applied(AgentState::launched(HostTime(0)), &out);
         assert_eq!(state.activity(), Activity::Idle, "{agent}");
-        assert_eq!(check(&state), Ok(()), "{agent}");
+        assert_eq!(check(&state), Err(Refusal::Advisory), "{agent}");
     }
 }

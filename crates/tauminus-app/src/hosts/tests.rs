@@ -1723,9 +1723,10 @@ async fn a_host_delete_reports_cleanup_only_if_its_failed_save_landed() {
     for landed in [false, true] {
         let (_, [(window, book), _]) = two_windows().await;
         let (host, _) = guarded_host(&book).await;
-        let files = crate::Files::new(Arc::new(crate::Connections::new(Arc::new(
-            FakeConnector::default(),
-        ))));
+        let files = crate::Files::new(
+            Arc::new(crate::Connections::new(Arc::new(FakeConnector::default()))),
+            rand::random,
+        );
         let session = files
             .open(&login(host.as_str(), "old.test"), prompter())
             .await

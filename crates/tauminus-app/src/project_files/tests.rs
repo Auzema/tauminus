@@ -20,6 +20,37 @@ use crate::project_files::{
 
 use super::BINARY_WINDOW;
 
+struct TestStage(tempfile::TempPath);
+
+impl super::LocalDownloadStage for TestStage {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn disarm(&mut self) {
+        self.0.disable_cleanup(true);
+    }
+    fn persist_new(self: Box<Self>, destination: &std::path::Path) -> std::io::Result<()> {
+        self.0
+            .persist_noclobber(destination)
+            .map_err(|error| error.error)
+    }
+    fn replace(
+        &mut self,
+        _: &std::fs::Metadata,
+        _: &std::path::Path,
+        _: crate::FileVersion,
+        _: &std::fs::Metadata,
+        _: Option<&std::path::Path>,
+    ) -> Result<Option<String>, crate::ports::SftpError> {
+        Err(std::io::Error::other("Local replacement is unavailable").into())
+    }
+}
+
+fn create_stage(parent: &std::path::Path) -> std::io::Result<super::StagedDownload> {
+    let (file, path) = tempfile::NamedTempFile::new_in(parent)?.into_parts();
+    Ok((file, Box::new(TestStage(path))))
+}
+
 struct TestCodec;
 
 impl FileCodec for TestCodec {
@@ -638,6 +669,10 @@ impl ProjectReadHandle for FakeRead {
 
 struct FakeHostFs(Arc<FakeFs>);
 
+fn project_files(fs: Arc<FakeFs>) -> ProjectFiles {
+    ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec), create_stage)
+}
+
 impl HostFs for FakeHostFs {
     fn open_live<'a>(
         &'a self,
@@ -668,10 +703,11 @@ async fn agent_upload_reports_a_private_sanitized_destination_in_the_transfer_qu
     use crate::{Connections, Files, TransferStatus};
     use std::io::Write as _;
     let (fs, state) = FakeFs::new();
-    let project = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
-    let queue = Files::new(Arc::new(Connections::new(Arc::new(
-        FakeConnector::default(),
-    ))));
+    let project = project_files(fs);
+    let queue = Files::new(
+        Arc::new(Connections::new(Arc::new(FakeConnector::default()))),
+        rand::random,
+    );
     let mut source = tempfile::tempfile().unwrap();
     source.write_all(b"fixture").unwrap();
     let host = tauminus_domain::HostId::parse("agent-upload-target").unwrap();
@@ -760,10 +796,11 @@ async fn cancelling_an_agent_upload_with_a_blocked_write_releases_its_stage() {
     use crate::{Connections, Files, TransferStatus};
     use std::io::Write as _;
     let (fs, state) = FakeFs::new();
-    let project = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
-    let queue = Files::new(Arc::new(Connections::new(Arc::new(
-        FakeConnector::default(),
-    ))));
+    let project = project_files(fs);
+    let queue = Files::new(
+        Arc::new(Connections::new(Arc::new(FakeConnector::default()))),
+        rand::random,
+    );
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     state.lock().unwrap().stage_wait = Some((Arc::clone(&started), release));
@@ -867,10 +904,7 @@ fn git_mode_fixture(
         );
         state.mode_on_read = mode_on_read;
     }
-    let files = Arc::new(ProjectFiles::new(
-        Arc::new(FakeHostFs(fs)),
-        Arc::new(TestCodec),
-    ));
+    let files = Arc::new(project_files(fs));
     (
         crate::project_git::ProjectGit::new(Arc::new(metadata), files),
         state,
@@ -1126,7 +1160,7 @@ async fn a_failed_raw_snapshot_still_consumes_its_reserved_read_budget() {
         );
         s.reported_size.insert("/srv/project/partial".into(), 4);
     }
-    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let files = project_files(fs);
     let mut budget = 5;
     assert!(
         files
@@ -1160,7 +1194,7 @@ async fn explicit_directory_links_reveal_canonical_targets_and_reject_escapes() 
         s.symlinks
             .insert("/srv/project/escape".into(), "/outside".into());
     }
-    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let files = project_files(fs);
     assert_eq!(
         files
             .live_only()
@@ -1208,7 +1242,7 @@ async fn age_identity_with_windows_1252_comment_header_is_blocked_by_both_reads(
             ),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     assert!(matches!(
         pf.read(&scope(), "identity.txt", None).await.unwrap(),
         ReadOutcome::MetadataOnly {
@@ -1238,10 +1272,7 @@ fn disconnecting_project_files() -> (ProjectFiles, Arc<Mutex<FakeFsState>>) {
         );
         s.connection = FakeConnection::DisconnectAfterMutation;
     }
-    (
-        ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec)),
-        state,
-    )
+    (project_files(fs), state)
 }
 
 #[tokio::test]
@@ -1364,7 +1395,7 @@ async fn windows_write_and_copy_report_no_posix_mode_after_post_stat_failure() {
                 (EntryKind::File, b"target".to_vec(), None),
             );
         }
-        let project = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+        let project = project_files(fs);
         let scope = ProjectScope {
             host: HostRef::Local,
             root: HostPath::parse(OsFamily::Windows, "C:/project").unwrap(),
@@ -1679,7 +1710,7 @@ async fn copy_over_symlink_uses_source_mode_and_keeps_referent() {
             "/srv/project/referent.txt".into(),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     pf.copy(&scope(), "source.txt", "target.txt", true)
         .await
         .unwrap();
@@ -1712,7 +1743,7 @@ async fn listing_distinguishes_kinds_and_sanitizes_host_names() {
             ],
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     let listing = pf.list(&scope(), "").await.unwrap();
     assert_eq!(listing.entries[0].kind, EntryKind::Dir);
     assert_eq!(listing.entries[0].display_name, "sub");
@@ -1735,7 +1766,7 @@ async fn listing_distinguishes_kinds_and_sanitizes_host_names() {
 async fn oversized_neutral_names_read_only_the_private_key_prefix() {
     let (fs, state) = FakeFs::new();
     let requests = Arc::clone(&state.lock().unwrap().read_requests);
-    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let files = project_files(fs);
     for (path, header, reason) in [
         (
             "report.bin",
@@ -1781,7 +1812,7 @@ async fn range_detects_late_windows1252_and_searches_byte_offsets() {
             .insert("/srv/project/log".into(), (EntryKind::File, bytes, None));
     }
     let requests = Arc::clone(&state.lock().unwrap().read_requests);
-    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let files = project_files(fs);
     assert!(matches!(
         files.read(&scope(), "log", None).await.unwrap(),
         ReadOutcome::ReadOnlyRange {
@@ -1987,7 +2018,7 @@ async fn ranged_search_reports_utf16_byte_offsets_across_page_boundaries() {
                 (EntryKind::File, bytes, Some(0o644)),
             );
         }
-        let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+        let files = project_files(fs);
         assert_eq!(
             files
                 .search_range(
@@ -2057,12 +2088,11 @@ async fn a_successfully_published_download_preserves_a_reused_private_stage_path
             (EntryKind::File, b"incoming".to_vec(), None),
         );
     }
-    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec))
-        .with_new_local_file(|stage, destination, _, _, _| {
-            std::fs::rename(stage, destination)?;
-            std::fs::write(stage, b"new occupant")?;
-            Ok(true)
-        });
+    let files = project_files(fs).with_new_local_file(|stage, destination, _, _, _| {
+        std::fs::rename(stage, destination)?;
+        std::fs::write(stage, b"new occupant")?;
+        Ok(true)
+    });
     let dir = tempfile::tempdir().unwrap();
     let (progress, _) = tokio::sync::watch::channel(crate::ports::TransferProgress::default());
     let (_stop, mut cancel) = tokio::sync::watch::channel(());
@@ -2103,7 +2133,7 @@ async fn project_download_classifies_the_copied_prefix_across_short_reads() {
         }
         Arc::clone(&s.read_requests)
     };
-    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let files = project_files(fs);
     let dir = tempfile::tempdir().unwrap();
     let (progress, _) = tokio::sync::watch::channel(crate::ports::TransferProgress::default());
     let (_stop, mut cancel) = tokio::sync::watch::channel(());
@@ -2169,10 +2199,7 @@ async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
             (EntryKind::File, bytes.to_vec(), Some(0o600)),
         );
     }
-    let files = Arc::new(ProjectFiles::new(
-        Arc::new(FakeHostFs(fs)),
-        Arc::new(TestCodec),
-    ));
+    let files = Arc::new(project_files(fs));
     assert!(
         matches!(files.read(&scope(),"test.png",None).await.unwrap(),ReadOutcome::Image{mime:"image/png",bytes:ref data,..} if data==bytes)
     );
@@ -2183,9 +2210,12 @@ async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
             ..
         }
     ));
-    let queue = Files::new(Arc::new(Connections::new(Arc::new(
-        crate::fakes::FakeConnector::default(),
-    ))));
+    let queue = Files::new(
+        Arc::new(Connections::new(Arc::new(
+            crate::fakes::FakeConnector::default(),
+        ))),
+        rand::random,
+    );
     let retry_dir = tempfile::tempdir().unwrap();
     state.lock().unwrap().close_error = Some("source close failed");
     let retry = queue
@@ -2288,7 +2318,7 @@ async fn size_boundaries_10mb_10mb_plus_1_and_over_100mb() {
         s.reported_size
             .insert("/srv/project/over100.txt".into(), MAX_READ_ONLY_BYTES + 1);
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
 
     let ReadOutcome::Text { bytes, .. } = pf.read(&scope(), "exact10.txt", None).await.unwrap()
     else {
@@ -2327,7 +2357,7 @@ async fn write_stages_first_and_cleans_up_on_cannot_replace_or_failure() {
             (EntryKind::File, b"original".to_vec(), Some(0o644)),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(Arc::clone(&fs))), Arc::new(TestCodec));
+    let pf = project_files(Arc::clone(&fs));
 
     // 1. Happy path: staged write precedes atomic publication.
     pf.write(
@@ -2402,7 +2432,7 @@ async fn symlink_escape_is_refused() {
         s.symlinks
             .insert("/srv/project/escape".into(), "/etc/passwd".into());
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     assert!(matches!(
         pf.read(&scope(), "escape", None).await,
         Err(ProjectFilesError::EscapesRoot)
@@ -2436,7 +2466,7 @@ async fn ranges_use_the_full_content_policy() {
             (EntryKind::File, late_nul, None),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     assert_eq!(
         pf.read_range(&scope(), "document.txt", 0, 10).await,
         Err(ProjectFilesError::PrivateKey)
@@ -2467,7 +2497,7 @@ async fn editor_save_through_link_preserves_link_and_referent_mode() {
             "/srv/project/sub/original.txt".into(),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs.clone())), Arc::new(TestCodec));
+    let pf = project_files(fs.clone());
     pf.write(&scope(), "edit.txt", "new", WriteOptions::default())
         .await
         .unwrap();
@@ -2498,7 +2528,7 @@ async fn read_range_rejects_non_regular_file_before_opening() {
             (EntryKind::Other, Vec::new(), None),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     let err = pf.read_range(&scope(), "pipe", 0, 16).await.unwrap_err();
     assert!(matches!(err, ProjectFilesError::Fs(FsError::NotAFile(_))));
     let ops = &state.lock().unwrap().ops;
@@ -2525,7 +2555,7 @@ async fn cross_device_move_refuses_without_modifying_source_or_destination() {
         );
         s.cross_device_rename = true;
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     let err = pf
         .rename(&scope(), "src.txt", "dst.txt", true)
         .await
@@ -2564,7 +2594,7 @@ async fn publication_refuses_destination_changes_during_staging() {
             }
             s.tighten_on_stage = Some(target.into());
         }
-        let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+        let pf = project_files(fs);
         let result = if copy {
             pf.copy(&scope(), "source.txt", "target.txt", true)
                 .await
@@ -2602,7 +2632,7 @@ async fn copy_tree_preserves_structure_and_counts_files() {
         .unwrap()
         .entries
         .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let pf = project_files(fs);
     let scope = scope();
     for path in ["src", "src/child", "src/empty"] {
         pf.create(&scope, path, CreateKind::Dir).await.unwrap();
@@ -2653,7 +2683,7 @@ fn saving_project(text: &[u8]) -> (ProjectFiles, Arc<Mutex<FakeFsState>>) {
             (EntryKind::File, text.to_vec(), Some(0o644)),
         );
     }
-    let pf = ProjectFiles::new(Arc::new(FakeHostFs(Arc::clone(&fs))), Arc::new(TestCodec));
+    let pf = project_files(Arc::clone(&fs));
     (pf, state)
 }
 

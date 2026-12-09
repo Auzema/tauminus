@@ -174,9 +174,9 @@ impl FileGuardEventStore {
         let conn = writer.as_mut().ok_or("guard event database unavailable")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db_error)?;
+            .map_err(|error| db_error(&error))?;
         job(&tx)?;
-        tx.commit().map_err(db_error)
+        tx.commit().map_err(|error| db_error(&error))
     }
 
     /// Reads a snapshot in commit order and hands each authenticated event
@@ -197,25 +197,27 @@ impl FileGuardEventStore {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
         conn.execute_batch("PRAGMA trusted_schema=OFF;")
-            .map_err(db_error)?;
-        let tx = conn.unchecked_transaction().map_err(db_error)?;
+            .map_err(|error| db_error(&error))?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|error| db_error(&error))?;
         if !(1..=SCHEMA_VERSION).contains(&version(&tx)?) {
             return Err("unsupported guard event database version".to_owned());
         }
         let id = identity(&tx)?;
         let mut statement = tx
             .prepare("SELECT id, sealed FROM events ORDER BY id")
-            .map_err(db_error)?;
-        let mut rows = statement.query([]).map_err(db_error)?;
+            .map_err(|error| db_error(&error))?;
+        let mut rows = statement.query([]).map_err(|error| db_error(&error))?;
         // Only pre-v3 authorizations lack a sealed actor snapshot.
         let mut legacy_actors = HashMap::new();
-        while let Some(row) = rows.next().map_err(db_error)? {
-            let seq: i64 = row.get(0).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(|error| db_error(&error))? {
+            let seq: i64 = row.get(0).map_err(|error| db_error(&error))?;
             let raw = row
                 .get_ref(1)
-                .map_err(db_error)?
+                .map_err(|error| db_error(&error))?
                 .as_blob()
                 .map_err(|_| "invalid guard event")?;
             let plain = open_sealed(raw, &format!("{id}/{seq}"), secret, MAX_EVENT)?;
@@ -258,7 +260,7 @@ impl FileGuardEventStore {
             // Earlier writers recorded an allow before the helper sent the
             // verdict. Its delivery cannot be established from that row.
             if event.phase == GuardEventPhase::Legacy && event.decision == "allowed" {
-                event.decision = "proposed-allow".to_owned();
+                "proposed-allow".clone_into(&mut event.decision);
             }
             check_outcome(&event)?;
             each(event);
@@ -472,13 +474,13 @@ fn append_batch(
                     "INSERT OR REPLACE INTO cursors(host,epoch,upto,dropped) VALUES (?1,?2,?3,?4)",
                     params![host, epoch, upto.to_be_bytes(), total.to_be_bytes()],
                 )
-                .map_err(db_error)?;
+                .map_err(|error| db_error(&error))?;
                 tx.execute(
                     "DELETE FROM cursors WHERE age IN
                      (SELECT age FROM cursors WHERE host=?1 ORDER BY age DESC LIMIT -1 OFFSET 4)",
                     [host],
                 )
-                .map_err(db_error)?;
+                .map_err(|error| db_error(&error))?;
             }
         }
     }
@@ -487,9 +489,9 @@ fn append_batch(
 
 fn delete_cursors(tx: &Transaction<'_>, host: &str) -> Result<(), String> {
     tx.execute("DELETE FROM launch_scopes WHERE host=?1", [host])
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     tx.execute("DELETE FROM cursors WHERE host=?1", [host])
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     Ok(())
 }
 
@@ -514,40 +516,43 @@ fn open_writer(dir: &Path) -> Result<Connection, String> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
-    .map_err(db_error)?;
+    .map_err(|error| db_error(&error))?;
     // A history reader can spend minutes opening frames. Its snapshot must
     // leave the broker free to append; FULL syncs the WAL on each commit.
     conn.execute_batch(
         "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
     )
-    .map_err(db_error)?;
+    .map_err(|error| db_error(&error))?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     let schema = version(&tx)?;
     if !(0..=SCHEMA_VERSION).contains(&schema) {
         return Err("unsupported guard event database version".to_owned());
     }
     if schema == 0 {
-        tx.execute_batch(INIT).map_err(db_error)?;
+        tx.execute_batch(INIT).map_err(|error| db_error(&error))?;
     }
     if schema < 2 {
-        tx.execute_batch(scope::SCHEMA).map_err(db_error)?;
-        tx.execute_batch(AUTHORIZATIONS).map_err(db_error)?;
+        tx.execute_batch(scope::SCHEMA)
+            .map_err(|error| db_error(&error))?;
+        tx.execute_batch(AUTHORIZATIONS)
+            .map_err(|error| db_error(&error))?;
     } else if schema == 2 {
         tx.execute_batch(
             "PRAGMA secure_delete=ON;
             ALTER TABLE launch_scopes DROP COLUMN fingerprint;
             ALTER TABLE authorized_calls ADD COLUMN actor BLOB;",
         )
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     }
     if schema < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(db_error)?;
+            .map_err(|error| db_error(&error))?;
     }
-    tx.commit().map_err(db_error)?;
-    conn.execute_batch(scope::TEMP_SCHEMA).map_err(db_error)?;
+    tx.commit().map_err(|error| db_error(&error))?;
+    conn.execute_batch(scope::TEMP_SCHEMA)
+        .map_err(|error| db_error(&error))?;
     Ok(conn)
 }
 
@@ -555,12 +560,12 @@ fn identity(conn: &Connection) -> Result<String, String> {
     conn.query_row("SELECT id FROM identity WHERE singleton=1", [], |row| {
         row.get(0)
     })
-    .map_err(db_error)
+    .map_err(|error| db_error(&error))
 }
 
 fn version(conn: &Connection) -> Result<i64, String> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(db_error)
+        .map_err(|error| db_error(&error))
 }
 
 fn cursor(tx: &Transaction<'_>, host: &str, epoch: &str) -> Result<(u64, u64), String> {
@@ -575,8 +580,8 @@ fn cursor(tx: &Transaction<'_>, host: &str, epoch: &str) -> Result<(u64, u64), S
         },
     )
     .optional()
-    .map(|mark| mark.unwrap_or_default())
-    .map_err(db_error)
+    .map(Option::unwrap_or_default)
+    .map_err(|error| db_error(&error))
 }
 
 fn check_outcome(event: &GuardEvent) -> Result<(), String> {
@@ -665,7 +670,7 @@ fn insert(
                 |row| row.get(0),
             )
             .optional()
-            .map_err(db_error)?
+            .map_err(|error| db_error(&error))?
         } else {
             None
         };
@@ -687,7 +692,7 @@ fn insert(
              ON CONFLICT(binding) DO NOTHING",
             params![binding(id, event)?, &actor],
         )
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
         authorization_actor = Some(actor);
     }
     let plain = Zeroizing::new(
@@ -704,7 +709,7 @@ fn insert(
     // Reserve the sequence under the same transaction to bind the sealed
     // frames to their row. A rollback publishes neither value.
     tx.execute("INSERT INTO events(sealed) VALUES (x'')", [])
-        .map_err(db_error)?;
+        .map_err(|error| db_error(&error))?;
     let seq = tx.last_insert_rowid();
     let sealed = seal_event(&format!("{id}/{seq}"), public, &plain)
         .map_err(|_| "could not seal guard event")?;
@@ -712,11 +717,11 @@ fn insert(
         "UPDATE events SET sealed=?1 WHERE id=?2",
         params![sealed, seq],
     )
-    .map_err(db_error)?;
+    .map_err(|error| db_error(&error))?;
     Ok(())
 }
 
-fn db_error(e: rusqlite::Error) -> String {
+fn db_error(e: &rusqlite::Error) -> String {
     // A local schema or constraint message can contain arbitrary text.
     format!("guard event database error ({:?})", e.sqlite_error_code())
 }

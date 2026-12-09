@@ -312,18 +312,16 @@ pub(crate) struct LegacyImportView {
 impl From<WorkspacesError> for CommandError {
     fn from(error: WorkspacesError) -> Self {
         let code = match &error {
-            WorkspacesError::Workspace(WorkspaceError::Limit { .. }) => ErrorCode::LimitReached,
-            WorkspacesError::Workspace(WorkspaceError::Invalid { .. }) => {
+            WorkspacesError::Workspace(WorkspaceError::Limit { .. })
+            | WorkspacesError::State(tauminus_app::state::StateError::Limit { .. }) => {
+                ErrorCode::LimitReached
+            }
+            WorkspacesError::Workspace(WorkspaceError::Invalid { .. })
+            | WorkspacesError::State(tauminus_app::state::StateError::Invalid { .. }) => {
                 ErrorCode::InvalidArgument
             }
             WorkspacesError::State(tauminus_app::state::StateError::Missing(_)) => {
                 ErrorCode::NotFound
-            }
-            WorkspacesError::State(tauminus_app::state::StateError::Limit { .. }) => {
-                ErrorCode::LimitReached
-            }
-            WorkspacesError::State(tauminus_app::state::StateError::Invalid { .. }) => {
-                ErrorCode::InvalidArgument
             }
             WorkspacesError::State(_) => ErrorCode::StoreFailed,
         };

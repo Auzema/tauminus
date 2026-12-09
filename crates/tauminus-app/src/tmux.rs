@@ -2126,47 +2126,7 @@ impl Reader {
     fn handle(&mut self, event: ControlEvent) -> Option<(Option<String>, bool)> {
         let control = self.control.upgrade()?;
         match event {
-            ControlEvent::Reply { ok, lines, .. } => {
-                let (popped, relist) = self.next_reply();
-                match popped {
-                    Some(Pending::Reply(tx)) => {
-                        let _ = tx.send(Reply { ok, lines });
-                    }
-                    // Before start's own listing, a window tmux announced is in it.
-                    Some(Pending::Panes { window, listed }) if ok => {
-                        self.panes_listed(&control, window, listed.as_ref(), &lines);
-                    }
-                    Some(Pending::Windows { .. })
-                        if ok && control.started.load(Ordering::Relaxed) =>
-                    {
-                        self.windows(&control, &lines);
-                    }
-                    Some(
-                        pending @ (Pending::Guard { .. }
-                        | Pending::Keys(..)
-                        | Pending::Cursor(..)
-                        | Pending::Screen(..)),
-                    ) => self.reply_to_pane(&control, pending, ok, &lines),
-                    Some(Pending::Ack(pane, generation)) => {
-                        if !control.is_current(pane, generation) {
-                            control.log_stale(format!(
-                                "acknowledgement for {pane} of generation {generation}"
-                            ));
-                        }
-                    }
-                    // `next_reply` unwraps a conditional reply.
-                    Some(
-                        Pending::Ignore
-                        | Pending::Conditional(..)
-                        | Pending::Windows { .. }
-                        | Pending::Panes { .. },
-                    )
-                    | None => {}
-                }
-                if relist {
-                    self.list_windows(false);
-                }
-            }
+            ControlEvent::Reply { ok, lines, .. } => self.handle_reply(&control, ok, lines),
             ControlEvent::Output { pane, data } => {
                 if let Some(shared) = lock(&control.panes).get(&pane).cloned() {
                     let mut state = lock(&shared.state);
@@ -2250,6 +2210,46 @@ impl Reader {
             ControlEvent::SessionChanged { .. } => {}
         }
         None
+    }
+
+    fn handle_reply(&mut self, control: &Control, ok: bool, lines: Vec<String>) {
+        let (popped, relist) = self.next_reply();
+        match popped {
+            Some(Pending::Reply(tx)) => {
+                let _ = tx.send(Reply { ok, lines });
+            }
+            // Before start's own listing, a window tmux announced is in it.
+            Some(Pending::Panes { window, listed }) if ok => {
+                self.panes_listed(control, window, listed.as_ref(), &lines);
+            }
+            Some(Pending::Windows { .. }) if ok && control.started.load(Ordering::Relaxed) => {
+                self.windows(control, &lines);
+            }
+            Some(
+                pending @ (Pending::Guard { .. }
+                | Pending::Keys(..)
+                | Pending::Cursor(..)
+                | Pending::Screen(..)),
+            ) => self.reply_to_pane(control, pending, ok, &lines),
+            Some(Pending::Ack(pane, generation)) => {
+                if !control.is_current(pane, generation) {
+                    control.log_stale(format!(
+                        "acknowledgement for {pane} of generation {generation}"
+                    ));
+                }
+            }
+            // `next_reply` unwraps a conditional reply.
+            Some(
+                Pending::Ignore
+                | Pending::Conditional(..)
+                | Pending::Windows { .. }
+                | Pending::Panes { .. },
+            )
+            | None => {}
+        }
+        if relist {
+            self.list_windows(false);
+        }
     }
 
     fn command(&mut self, command: TmuxCommand) {

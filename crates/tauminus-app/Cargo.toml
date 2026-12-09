@@ -13,7 +13,6 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
-rand = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -24,7 +23,6 @@ sha1 = { version = "=0.11.0", default-features = false }
 tauminus-domain.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
-tempfile = "3"
 tracing.workspace = true
 url = "2.5"
 zeroize.workspace = true
@@ -34,6 +32,8 @@ zeroize.workspace = true
 testing = []
 
 [dev-dependencies]
+rand = "0.10"
+tempfile = "3"
 # A host running `sz`, for the transfer tests.
 zmodem2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }

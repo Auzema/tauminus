@@ -232,7 +232,7 @@ impl From<TransferState> for TransferView {
                 },
             },
             note: state.note,
-            stopping: state.stopping,
+            stopping: state.stop_requested.is_some(),
             resume: if state.reselect_upload {
                 Some(ResumeSpec::ChooseFile)
             } else {

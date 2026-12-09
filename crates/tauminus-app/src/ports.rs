@@ -353,11 +353,11 @@ impl InputDelivery {
 
     /// Report one complete native write. Tmux may require several.
     pub fn finished(&self) {
-        if !self
+        if self
             .0
             .decision
             .as_ref()
-            .is_some_and(|decision| decision.allowed.get() == Some(&true))
+            .is_none_or(|decision| decision.allowed.get() != Some(&true))
         {
             return;
         }
@@ -1590,13 +1590,31 @@ pub trait HostStore: Send + Sync + 'static {
     fn new_id(&self) -> String;
 }
 
+/// Inventory records included in sync. Their preference keys are persisted individually.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct SyncRecordSelection {
+    pub hosts: bool,
+    pub snippets: bool,
+    pub projects: bool,
+}
+
+impl Default for SyncRecordSelection {
+    fn default() -> Self {
+        Self {
+            hosts: true,
+            snippets: true,
+            projects: true,
+        }
+    }
+}
+
 /// Device-local sync scope and schedule. Credentials still require per-identity opt-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct SyncPreferences {
-    pub hosts: bool,
-    pub snippets: bool,
-    pub projects: bool,
+    #[serde(flatten)]
+    pub records: SyncRecordSelection,
     pub settings: bool,
     pub credentials: bool,
     pub automatic: bool,
@@ -1605,9 +1623,7 @@ pub struct SyncPreferences {
 impl Default for SyncPreferences {
     fn default() -> Self {
         Self {
-            hosts: true,
-            snippets: true,
-            projects: true,
+            records: SyncRecordSelection::default(),
             settings: true,
             credentials: true,
             automatic: true,

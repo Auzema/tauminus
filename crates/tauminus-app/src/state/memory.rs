@@ -25,6 +25,7 @@ use crate::workspaces::CURRENT_WORKSPACE;
     reason = "one test hook per call that can be made to fail"
 )]
 struct Inner {
+    next_id: u128,
     workspaces: BTreeMap<String, WorkspaceRecord>,
     tabs: BTreeMap<String, TabRecord>,
     pane_trees: BTreeMap<String, String>,
@@ -240,6 +241,12 @@ fn insert_set(s: &mut Inner, set: WorkspaceSet) {
 }
 
 impl StateStore for MemoryStateStore {
+    fn new_id(&self) -> String {
+        let mut state = self.lock();
+        state.next_id += 1;
+        format!("{:032x}", state.next_id)
+    }
+
     fn put_workspace(&self, workspace: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>> {
         self.run(|s| {
             workspace.check()?;

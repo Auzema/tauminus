@@ -133,8 +133,8 @@ fn partial_name(digits: &str) -> String {
 /// A new partial file's name: [`partial_name`] of [`PARTIAL_DIGITS`] random
 /// lower-case hex digits.
 #[must_use]
-pub(crate) fn new_partial_name() -> String {
-    partial_name(&random_hex())
+pub(crate) fn new_partial_name(nonce: u64) -> String {
+    partial_name(&format!("{nonce:016x}"))
 }
 
 /// Whether `name` is exactly a name [`new_partial_name`] makes: the partial
@@ -788,6 +788,7 @@ pub struct CheckedStatus {
 
 /// A host's helper: status for any caller, install for a click.
 pub struct HelperInstaller {
+    new_nonce: fn() -> u64,
     version: String,
     links: Arc<dyn InstallLinks>,
     source: Arc<dyn HelperSource>,
@@ -807,6 +808,8 @@ impl std::fmt::Debug for HelperInstaller {
 
 /// What `HelperInstaller` is built from.
 pub struct InstallerDeps {
+    /// Fresh random bits for a host staging name or consent record.
+    pub new_nonce: fn() -> u64,
     /// The helper version of this app: the workspace version. A parameter so a
     /// test can name an older one; the app passes `HELPER_VERSION`.
     pub version: String,
@@ -921,6 +924,7 @@ impl HelperInstaller {
     #[must_use]
     pub fn new(deps: InstallerDeps) -> Self {
         Self {
+            new_nonce: deps.new_nonce,
             version: deps.version,
             links: deps.links,
             source: deps.source,
@@ -1059,7 +1063,7 @@ impl HelperInstaller {
             at_path = format!("{at_path}/{part}");
             chain.push(at_path.clone());
         }
-        let partial = format!("{version}/{}", new_partial_name());
+        let partial = format!("{version}/{}", new_partial_name((self.new_nonce)()));
         let size = bundled.bytes().len() as u64;
         Ok(Seen {
             target,
@@ -1518,7 +1522,7 @@ impl HelperInstaller {
         record: &mut Option<String>,
     ) -> bool {
         let steps: Vec<String> = shown.iter().map(HostAction::line).collect();
-        let id = random_hex();
+        let id = format!("{:016x}", (self.new_nonce)());
         let consent = ConsentRecord {
             id: id.clone(),
             host: plan.host.clone(),
@@ -1994,16 +1998,6 @@ fn file_fact(stat: &FsStat, account: &str) -> Fact {
 /// A file of the account. O(1).
 fn file_owned(stat: &FsStat, account: &str) -> bool {
     stat.entry.uid.is_some_and(|uid| uid.to_string() == account)
-}
-
-/// [`PARTIAL_DIGITS`] random lower-case hex digits.
-fn random_hex() -> String {
-    use rand::RngExt as _;
-    format!(
-        "{:0width$x}",
-        rand::rng().random::<u64>(),
-        width = PARTIAL_DIGITS
-    )
 }
 
 impl ExpectedHelper for HelperInstaller {

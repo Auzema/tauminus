@@ -280,15 +280,30 @@ pub enum CreateKind {
     Dir,
 }
 
-/// Local filesystem adapter that publishes an approved replacement from a
-/// staging path. Its implementation verifies and restores the captured original.
-pub type PublishLocalReplacement = fn(
-    (&mut tempfile::TempPath, &std::fs::Metadata),
-    &std::path::Path,
-    crate::FileVersion,
-    &std::fs::Metadata,
-    Option<&std::path::Path>,
-) -> Result<Option<String>, crate::ports::SftpError>;
+/// Owns the private path beside a download destination until publication.
+pub trait LocalDownloadStage: Send {
+    fn path(&self) -> &std::path::Path;
+    /// The path moved or must be retained for recovery. Drop must leave it alone.
+    fn disarm(&mut self);
+    /// Publish a free destination without overwriting an existing entry.
+    fn persist_new(self: Box<Self>, destination: &std::path::Path) -> std::io::Result<()>;
+    /// Return any recovery warning after the approved replacement reaches its destination.
+    fn replace(
+        &mut self,
+        staged: &std::fs::Metadata,
+        destination: &std::path::Path,
+        approval: crate::FileVersion,
+        baseline: &std::fs::Metadata,
+        recovery: Option<&std::path::Path>,
+    ) -> Result<Option<String>, crate::ports::SftpError>;
+}
+
+/// Creates a private staging file in the supplied local directory. The handle
+/// and the cleanup guard represent the same file.
+pub type CreateDownloadStage = fn(&std::path::Path) -> std::io::Result<StagedDownload>;
+
+/// The original file handle and the owner of its private path.
+pub type StagedDownload = (std::fs::File, Box<dyn LocalDownloadStage>);
 
 /// Native publication of a free destination. An exclusive-create fallback
 /// keeps its private stage when the visible copy is interrupted.
@@ -305,7 +320,8 @@ pub struct ProjectFiles {
     hosts: Arc<dyn HostFs>,
     codec: Arc<dyn FileCodec>,
     nonce: AtomicU64,
-    publish_replacement: Option<PublishLocalReplacement>,
+    create_stage: CreateDownloadStage,
+    allow_replacement: bool,
     publish_new: Option<PublishNewLocal>,
 }
 
@@ -325,20 +341,25 @@ impl HostFs for LiveFiles {
 
 impl ProjectFiles {
     #[must_use]
-    pub fn new(hosts: Arc<dyn HostFs>, codec: Arc<dyn FileCodec>) -> Self {
+    pub fn new(
+        hosts: Arc<dyn HostFs>,
+        codec: Arc<dyn FileCodec>,
+        create_stage: CreateDownloadStage,
+    ) -> Self {
         Self {
             hosts,
             codec,
             nonce: AtomicU64::new(0),
-            publish_replacement: None,
+            create_stage,
+            allow_replacement: false,
             publish_new: None,
         }
     }
 
-    /// Enables approved replacements for downloads into the desktop filesystem.
+    /// Enables the native stage's verified replacement for an approved destination.
     #[must_use]
-    pub fn with_local_replacement(mut self, publish: PublishLocalReplacement) -> Self {
-        self.publish_replacement = Some(publish);
+    pub fn with_local_replacement(mut self) -> Self {
+        self.allow_replacement = true;
         self
     }
 
@@ -356,7 +377,8 @@ impl ProjectFiles {
             hosts: Arc::new(LiveFiles(Arc::clone(&self.hosts))),
             codec: Arc::clone(&self.codec),
             nonce: AtomicU64::new(0),
-            publish_replacement: self.publish_replacement,
+            create_stage: self.create_stage,
+            allow_replacement: self.allow_replacement,
             publish_new: self.publish_new,
         }
     }
@@ -420,12 +442,13 @@ impl ProjectFiles {
         &self,
         host: &HostRef,
         temp: &str,
+        nonce: u128,
     ) -> Result<(Arc<dyn ProjectFs>, HostPath), String> {
         let fs = self.hosts.open(host).await.map_err(|e| e.to_string())?;
         let fs = fs.bind_root(temp).await.map_err(|e| e.to_string())?;
         let root = HostPath::parse(fs.family(), temp).map_err(|e| e.to_string())?;
         let dir = root
-            .join(&format!("tauminus-agent-{:032x}", rand::random::<u128>()))
+            .join(&format!("tauminus-agent-{nonce:032x}"))
             .map_err(|e| e.to_string())?;
         Ok((fs, dir))
     }
@@ -783,23 +806,35 @@ impl ProjectFiles {
         progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
         cancel: &mut tokio::sync::watch::Receiver<()>,
     ) -> Result<(), String> {
-        self.download_to_with_options(scope, path, destination, None, None, progress, cancel)
-            .await
-            .map(drop)
-            .map_err(|error| error.to_string())
+        self.download_to_with_options(
+            scope,
+            path,
+            DownloadDestination {
+                path: destination,
+                approval: None,
+                recovery: None,
+            },
+            progress,
+            cancel,
+        )
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
     }
 
     pub(crate) async fn download_to_with_options(
         &self,
         scope: &ProjectScope,
         path: &str,
-        destination: &std::path::Path,
-        approval: Option<crate::FileVersion>,
-        recovery: Option<&std::path::Path>,
+        target: DownloadDestination<'_>,
         progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
         cancel: &mut tokio::sync::watch::Receiver<()>,
     ) -> Result<Option<String>, DownloadError> {
-        use tokio::io::AsyncWriteExt;
+        let DownloadDestination {
+            path: destination,
+            approval,
+            recovery,
+        } = target;
         let fs = self.open_root(scope).await.map_err(|e| e.to_string())?;
         let (original, resolved) = confine_existing(fs.as_ref(), &scope.root, path)
             .await
@@ -811,123 +846,38 @@ impl ProjectFiles {
         {
             return Err(ProjectFilesError::PrivateKey.to_string().into());
         }
-        let existing = if approval.is_some() {
-            match tokio::fs::symlink_metadata(destination).await {
-                Ok(metadata) if metadata.is_file() => Some(metadata),
-                Ok(_) => return Err(DownloadError::Exists),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.to_string().into()),
-            }
-        } else {
-            None
-        };
-        if let Some(approval) = approval
-            && !existing
-                .as_ref()
-                .is_some_and(|meta| approval.matches_local_metadata(meta))
-        {
-            return Err(DownloadError::Exists);
-        }
-        if approval.is_some()
-            && scope.host == HostRef::Local
-            && tokio::fs::canonicalize(destination)
-                .await
-                .is_ok_and(|target| target == std::path::Path::new(resolved.as_str()))
-        {
-            return Err("Choose a destination different from the source."
-                .to_owned()
-                .into());
-        }
+        let local = scope.host == HostRef::Local;
+        let existing =
+            approved_download_destination(local, &resolved, destination, approval).await?;
         let handle = fs
             .open_read(resolved.as_str())
             .await
             .map_err(|e| e.to_string())?;
         let result = async {
-            let stat = handle.stat().await.map_err(|e| e.to_string())?;
-            if stat.entry.kind != EntryKind::File {
-                return Err("Not a regular file".to_owned());
-            }
-            if is_private_key(&stat.entry.name, &[]) {
-                return Err(ProjectFilesError::PrivateKey.to_string());
-            }
-            let total = stat.known_size.ok_or("Unknown file size")?;
-            let stage = create_download_stage(destination).await?;
-            let (file, stage) = stage.into_parts();
-            let mut output = tokio::fs::File::from_std(file);
-            let header_len = usize::try_from(total.min(512)).expect("bounded header length");
-            let mut header = Vec::with_capacity(header_len);
-            let report = |done| {
-                progress.send_replace(crate::ports::TransferProgress {
-                    done,
-                    total,
-                    resumed_from: 0,
-                })
+            let download = read_download_to_stage(
+                self.create_stage,
+                handle.as_ref(),
+                resolved.file_name().unwrap_or(""),
+                destination,
+                progress,
+                cancel,
+            )
+            .await?;
+            let publication_mode = if local {
+                apply_download_metadata(
+                    &download.file,
+                    &download.entry,
+                    existing.as_ref(),
+                    self.publish_new.is_some() && approval.is_none(),
+                )?
+            } else {
+                None
             };
-            let mut done = 0;
-            report(done);
-            while done < total {
-                let count = (total - done).min(RANGE_BYTES);
-                let bytes = tokio::select! {
-                    biased;
-                    _=cancel.changed()=> return Err("Transfer stopped".to_owned()),
-                    block=handle.read_at(done,count)=>block.map_err(|e|e.to_string())?,
-                };
-                if bytes.is_empty() || bytes.len() as u64 > count {
-                    return Err("Source size changed".to_owned());
-                }
-                done += bytes.len() as u64;
-                let mut remaining = bytes.as_slice();
-                if header.len() < header_len {
-                    let needed = (header_len - header.len()).min(bytes.len());
-                    header.extend_from_slice(&bytes[..needed]);
-                    if header.len() < header_len {
-                        continue;
-                    }
-                    if is_private_key(resolved.file_name().unwrap_or(""), &header) {
-                        return Err(ProjectFilesError::PrivateKey.to_string());
-                    }
-                    output.write_all(&header).await.map_err(|e| e.to_string())?;
-                    remaining = &bytes[needed..];
-                }
-                output
-                    .write_all(remaining)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                report(done);
-            }
-            let after = handle.stat().await.map_err(|e| e.to_string())?;
-            if after.known_size != Some(total) || after.entry.modified != stat.entry.modified {
-                return Err("Source changed during download".to_owned());
-            }
-            output.flush().await.map_err(|e| e.to_string())?;
-            let file = output.into_std().await;
-            let mut publication_mode = None;
-            if scope.host == HostRef::Local {
-                if let Some(stamp) = stat.entry.modified {
-                    let time = std::time::UNIX_EPOCH
-                        .checked_add(std::time::Duration::from_secs(stamp))
-                        .ok_or("Unsupported file modification time")?;
-                    file.set_modified(time).map_err(|e| e.to_string())?;
-                }
-                #[cfg(unix)]
-                if let Some(mode) = stat.entry.mode {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    let mode = existing
-                        .as_ref()
-                        .map_or(mode, |existing| mode & existing.permissions().mode());
-                    if self.publish_new.is_some() && approval.is_none() {
-                        publication_mode = Some(mode & 0o777);
-                    } else {
-                        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
             if cancel.has_changed().unwrap_or(true) {
                 return Err("Transfer stopped".to_owned());
             }
-            let staged = file.metadata().map_err(|e| e.to_string())?;
-            Ok((stage, staged, file, publication_mode))
+            let staged = download.file.metadata().map_err(|e| e.to_string())?;
+            Ok((download.stage, staged, download.file, publication_mode))
         }
         .await;
         let closed = handle.close().await;
@@ -935,8 +885,8 @@ impl ProjectFiles {
         #[cfg(not(unix))]
         drop(original_handle);
         closed.map_err(|e| e.to_string())?;
-        let publish_replacement = self.publish_replacement;
         let publish_new = self.publish_new;
+        let allow_replacement = self.allow_replacement;
         let recovery = recovery.map(std::path::Path::to_owned);
         let destination = destination.to_owned();
         let cancel = cancel.clone();
@@ -945,51 +895,32 @@ impl ProjectFiles {
                 return Err("Transfer stopped".to_owned().into());
             }
             if let (Some(approval), Some(existing)) = (approval, existing.as_ref()) {
-                let publish =
-                    publish_replacement.ok_or("Local replacement is unavailable".to_owned())?;
-                return publish(
-                    (&mut stage, &staged),
-                    &destination,
-                    approval,
-                    existing,
-                    recovery.as_deref(),
-                )
-                .map_err(|error| match error {
-                    crate::ports::SftpError::Exists(_) => DownloadError::Exists,
-                    error => error.to_string().into(),
-                });
-            } else if let Some(publish) = publish_new {
-                match publish(&stage, &destination, &staged, publication_mode, &|| {
-                    cancel.has_changed().unwrap_or(true)
-                }) {
-                    Ok(moved) => {
-                        stage.disable_cleanup(true);
-                        #[cfg(unix)]
-                        if moved && let Some(mode) = publication_mode {
-                            use std::os::unix::fs::PermissionsExt as _;
-                            original_handle
-                                .set_permissions(std::fs::Permissions::from_mode(mode))
-                                .map_err(|e| e.to_string())?;
-                        }
-                        #[cfg(not(unix))]
-                        let _ = moved;
-                    }
-                    Err(crate::ports::SftpError::Exists(_)) => return Err(DownloadError::Exists),
-                    Err(crate::ports::SftpError::PublicationIncomplete(note)) => {
-                        stage.disable_cleanup(true);
-                        return Err(DownloadError::PublicationIncomplete(note));
-                    }
-                    Err(error) => return Err(error.to_string().into()),
+                if !allow_replacement {
+                    return Err("Local replacement is unavailable".to_owned().into());
                 }
-            } else {
-                stage.persist_noclobber(&destination).map_err(|error| {
-                    if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-                        DownloadError::Exists
-                    } else {
-                        error.to_string().into()
-                    }
-                })?;
+                return stage
+                    .replace(
+                        &staged,
+                        &destination,
+                        approval,
+                        existing,
+                        recovery.as_deref(),
+                    )
+                    .map_err(|error| match error {
+                        crate::ports::SftpError::Exists(_) => DownloadError::Exists,
+                        error => error.to_string().into(),
+                    });
             }
+            publish_new_download(
+                stage,
+                &destination,
+                &staged,
+                publication_mode,
+                publish_new,
+                &|| cancel.has_changed().unwrap_or(true),
+                #[cfg(unix)]
+                &original_handle,
+            )?;
             Ok(None)
         })
         .await
@@ -1370,23 +1301,210 @@ pub(crate) enum DownloadError {
     Other(String),
 }
 
-impl From<String> for DownloadError {
-    fn from(error: String) -> Self {
-        Self::Other(error)
-    }
+pub(crate) struct DownloadDestination<'a> {
+    pub(crate) path: &'a std::path::Path,
+    pub(crate) approval: Option<crate::FileVersion>,
+    pub(crate) recovery: Option<&'a std::path::Path>,
 }
 
-async fn create_download_stage(
+async fn approved_download_destination(
+    local: bool,
+    resolved: &HostPath,
     destination: &std::path::Path,
-) -> Result<tempfile::NamedTempFile, String> {
+    approval: Option<crate::FileVersion>,
+) -> Result<Option<std::fs::Metadata>, DownloadError> {
+    let Some(approval) = approval else {
+        return Ok(None);
+    };
+    let existing = match tokio::fs::symlink_metadata(destination).await {
+        Ok(metadata) if metadata.is_file() && approval.matches_local_metadata(&metadata) => {
+            metadata
+        }
+        Ok(_) => return Err(DownloadError::Exists),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DownloadError::Exists);
+        }
+        Err(error) => return Err(error.to_string().into()),
+    };
+    if local
+        && tokio::fs::canonicalize(destination)
+            .await
+            .is_ok_and(|target| target == std::path::Path::new(resolved.as_str()))
+    {
+        return Err("Choose a destination different from the source."
+            .to_owned()
+            .into());
+    }
+    Ok(Some(existing))
+}
+
+struct DownloadedFile {
+    // Close the file before the stage removes its private path on error.
+    file: std::fs::File,
+    stage: Box<dyn LocalDownloadStage>,
+    entry: RemoteEntry,
+}
+
+async fn read_download_to_stage(
+    create: CreateDownloadStage,
+    handle: &dyn ProjectReadHandle,
+    name: &str,
+    destination: &std::path::Path,
+    progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
+    cancel: &mut tokio::sync::watch::Receiver<()>,
+) -> Result<DownloadedFile, String> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let stat = handle.stat().await.map_err(|e| e.to_string())?;
+    if stat.entry.kind != EntryKind::File {
+        return Err("Not a regular file".to_owned());
+    }
+    if is_private_key(&stat.entry.name, &[]) {
+        return Err(ProjectFilesError::PrivateKey.to_string());
+    }
+    let total = stat.known_size.ok_or("Unknown file size")?;
     let parent = destination
         .parent()
         .ok_or("Missing destination directory")?
         .to_owned();
-    tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent))
+    let (file, stage) = tokio::task::spawn_blocking(move || create(&parent))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let mut output = tokio::fs::File::from_std(file);
+    let header_len = usize::try_from(total.min(512)).expect("bounded header length");
+    let mut header = Vec::with_capacity(header_len);
+    let report = |done| {
+        progress.send_replace(crate::ports::TransferProgress {
+            done,
+            total,
+            resumed_from: 0,
+        })
+    };
+    let mut done = 0;
+    report(done);
+    while done < total {
+        let count = (total - done).min(RANGE_BYTES);
+        let bytes = tokio::select! {
+            biased;
+            _=cancel.changed()=> return Err("Transfer stopped".to_owned()),
+            block=handle.read_at(done,count)=>block.map_err(|e|e.to_string())?,
+        };
+        if bytes.is_empty() || bytes.len() as u64 > count {
+            return Err("Source size changed".to_owned());
+        }
+        done += bytes.len() as u64;
+        let mut remaining = bytes.as_slice();
+        if header.len() < header_len {
+            let needed = (header_len - header.len()).min(bytes.len());
+            header.extend_from_slice(&bytes[..needed]);
+            if header.len() < header_len {
+                continue;
+            }
+            if is_private_key(name, &header) {
+                return Err(ProjectFilesError::PrivateKey.to_string());
+            }
+            output.write_all(&header).await.map_err(|e| e.to_string())?;
+            remaining = &bytes[needed..];
+        }
+        output
+            .write_all(remaining)
+            .await
+            .map_err(|e| e.to_string())?;
+        report(done);
+    }
+    let after = handle.stat().await.map_err(|e| e.to_string())?;
+    if after.known_size != Some(total) || after.entry.modified != stat.entry.modified {
+        return Err("Source changed during download".to_owned());
+    }
+    output.flush().await.map_err(|e| e.to_string())?;
+    let file = output.into_std().await;
+    Ok(DownloadedFile {
+        file,
+        stage,
+        entry: stat.entry,
+    })
+}
+
+fn apply_download_metadata(
+    file: &std::fs::File,
+    entry: &RemoteEntry,
+    existing: Option<&std::fs::Metadata>,
+    defer_mode: bool,
+) -> Result<Option<u32>, String> {
+    #[cfg(not(unix))]
+    let _ = (existing, defer_mode);
+
+    if let Some(stamp) = entry.modified {
+        let time = std::time::UNIX_EPOCH
+            .checked_add(std::time::Duration::from_secs(stamp))
+            .ok_or("Unsupported file modification time")?;
+        file.set_modified(time).map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    if let Some(mode) = entry.mode {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = existing.map_or(mode, |existing| mode & existing.permissions().mode());
+        if defer_mode {
+            return Ok(Some(mode & 0o777));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(None)
+}
+
+fn publish_new_download(
+    mut stage: Box<dyn LocalDownloadStage>,
+    destination: &std::path::Path,
+    staged: &std::fs::Metadata,
+    publication_mode: Option<u32>,
+    publish: Option<PublishNewLocal>,
+    cancelled: &dyn Fn() -> bool,
+    #[cfg(unix)] original_handle: &std::fs::File,
+) -> Result<(), DownloadError> {
+    let Some(publish) = publish else {
+        return stage.persist_new(destination).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                DownloadError::Exists
+            } else {
+                error.to_string().into()
+            }
+        });
+    };
+    match publish(
+        stage.path(),
+        destination,
+        staged,
+        publication_mode,
+        cancelled,
+    ) {
+        Ok(moved) => {
+            stage.disarm();
+            #[cfg(unix)]
+            if moved && let Some(mode) = publication_mode {
+                use std::os::unix::fs::PermissionsExt as _;
+                original_handle
+                    .set_permissions(std::fs::Permissions::from_mode(mode))
+                    .map_err(|e| e.to_string())?;
+            }
+            #[cfg(not(unix))]
+            let _ = moved;
+        }
+        Err(crate::ports::SftpError::Exists(_)) => return Err(DownloadError::Exists),
+        Err(crate::ports::SftpError::PublicationIncomplete(note)) => {
+            stage.disarm();
+            return Err(DownloadError::PublicationIncomplete(note));
+        }
+        Err(error) => return Err(error.to_string().into()),
+    }
+    Ok(())
+}
+
+impl From<String> for DownloadError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
 }
 
 enum OpenContent {

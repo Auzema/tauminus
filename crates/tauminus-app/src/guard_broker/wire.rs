@@ -556,38 +556,50 @@ impl TryFrom<Raw> for FromBroker {
                 records,
                 dropped,
                 upto,
-            } => {
-                let mut previous = 0;
-                if records.len() > MAX_SPOOLED
-                    || !records.iter().all(|record| {
-                        let valid = (record.allow_receipt().is_none()
-                            || (record.q.is_some() && record.a.is_some() && record.d.is_none()))
-                            && record.e == epoch
-                            && record.n.0 > previous
-                            && record.d.as_ref().is_none_or(|digest| {
-                                let value = digest.as_str().as_bytes();
-                                value.len() == 64
-                                    && value
-                                        .iter()
-                                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-                            });
-                        previous = record.n.0;
-                        valid
-                    })
-                    || previous != upto.0
-                {
-                    return Err(WireError::Invalid);
-                }
-                Self::Spooled {
-                    epoch,
-                    records,
-                    dropped,
-                    upto,
-                }
-            }
+            } => return Self::spooled(epoch, records, dropped, upto),
             Raw::Error { code } => Self::Error { code },
         })
     }
+}
+
+impl FromBroker {
+    fn spooled(
+        epoch: Key,
+        records: Vec<SpoolRecord>,
+        dropped: Option<Num>,
+        upto: Num,
+    ) -> Result<Self, WireError> {
+        if !valid_spool(&epoch, &records, upto.0) {
+            return Err(WireError::Invalid);
+        }
+        Ok(Self::Spooled {
+            epoch,
+            records,
+            dropped,
+            upto,
+        })
+    }
+}
+
+fn valid_spool(epoch: &Key, records: &[SpoolRecord], upto: u64) -> bool {
+    let mut previous = 0;
+    records.len() <= MAX_SPOOLED
+        && records.iter().all(|record| {
+            let valid = (record.allow_receipt().is_none()
+                || (record.q.is_some() && record.a.is_some() && record.d.is_none()))
+                && &record.e == epoch
+                && record.n.0 > previous
+                && record.d.as_ref().is_none_or(|digest| {
+                    let value = digest.as_str().as_bytes();
+                    value.len() == 64
+                        && value
+                            .iter()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                });
+            previous = record.n.0;
+            valid
+        })
+        && previous == upto
 }
 
 /// Encodes `message` as one frame: prefix and body in one buffer, so it is

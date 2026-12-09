@@ -113,7 +113,7 @@ impl Kind {
 
     pub(super) fn available(self, data: &SyncData) -> bool {
         match self {
-            Self::Projects => data.preferences.projects && !data.projects_unavailable,
+            Self::Projects => data.preferences.records.projects && !data.projects_unavailable,
             Self::Settings => data.preferences.settings && data.settings.is_some(),
         }
     }
@@ -182,53 +182,59 @@ impl Kind {
         }
         Ok(())
     }
+}
 
+pub(super) struct MergePass<'a> {
+    pub(super) inner: &'a Inner,
+    pub(super) state: &'a mut State,
+    pub(super) read: &'a mut Read,
+    pub(super) local: &'a mut SyncData,
+    pub(super) now: u64,
+}
+
+impl MergePass<'_> {
     pub(super) fn prepare(
-        self,
-        inner: &Inner,
-        state: &mut State,
-        read: &mut Read,
-        files: Files,
+        &mut self,
+        kind: Kind,
+        files: &Files,
         encoded: &[u8],
-        local: &mut SyncData,
-        now: u64,
     ) -> Result<Prepared, SyncError> {
-        let ext = match self {
-            Self::Projects => &mut read.projects,
-            Self::Settings => &mut read.settings,
+        let ext = match kind {
+            Kind::Projects => &mut self.read.projects,
+            Kind::Settings => &mut self.read.settings,
         };
         let mut metadata = Metadata {
-            enabled: self.available(local),
+            enabled: kind.available(self.local),
             newer: std::mem::take(&mut ext.newer),
             retry: BTreeSet::new(),
         };
         let mut result = Prepared::default();
-        if self.available(local) {
-            let old = self.metadata(state);
-            result.edited = !old.enabled && !self.base(state).doc.records.is_empty();
+        if kind.available(self.local) {
+            let old = kind.metadata(self.state);
+            result.edited = !old.enabled && !kind.base(self.state).doc.records.is_empty();
             metadata.retry.extend(
                 old.retry
                     .iter()
-                    .filter(|d| read.seen.contains_key(*d) && !read.from.contains(*d))
+                    .filter(|d| self.read.seen.contains_key(*d) && !self.read.from.contains(*d))
                     .cloned(),
             );
-            let merged = match self {
-                Self::Projects => projects::merge(
-                    state,
+            let merged = match kind {
+                Kind::Projects => projects::merge(
+                    self.state,
                     &ext.doc,
                     encoded,
                     files.staged.as_ref().map(|s| &s.doc),
                     files.first,
-                    &mut local.projects,
-                    now,
+                    &mut self.local.projects,
+                    self.now,
                 ),
-                Self::Settings => settings::merge(
-                    state,
+                Kind::Settings => settings::merge(
+                    self.state,
                     &ext.doc,
                     files.staged.as_ref(),
                     files.first,
-                    local.settings.as_mut().expect("available settings"),
-                    now,
+                    self.local.settings.as_mut().expect("available settings"),
+                    self.now,
                 )
                 .map(|(merged, resolved)| {
                     result.resolved = resolved;
@@ -237,13 +243,15 @@ impl Kind {
             };
             match merged {
                 Ok(merged) => {
-                    let staged = self.path(inner, "staged");
-                    if merged.saved != *self.base(state) || staged.is_file() {
-                        merged
-                            .saved
-                            .save(inner, &staged, &format!("{}.staged", self.name()))?;
+                    let staged = kind.path(self.inner, "staged");
+                    if merged.saved != *kind.base(self.state) || staged.is_file() {
+                        merged.saved.save(
+                            self.inner,
+                            &staged,
+                            &format!("{}.staged", kind.name()),
+                        )?;
                     }
-                    state.clock = merged.clock;
+                    self.state.clock = merged.clock;
                     result.held = merged.held;
                     result.saved = Some(merged.saved);
                     result.edited |= merged.edited;
@@ -253,7 +261,7 @@ impl Kind {
                 Err(reason) => {
                     result
                         .notices
-                        .push(format!("{} could not be synced: {reason}", self.name()));
+                        .push(format!("{} could not be synced: {reason}", kind.name()));
                     metadata.retry.append(&mut ext.sources);
                 }
             }
@@ -316,7 +324,7 @@ impl<'a> DocumentsOut<'a> {
         let part = |kind: Kind| {
             let doc = &kind.base(state).doc;
             let enabled = match kind {
-                Kind::Projects => state.preferences.projects,
+                Kind::Projects => state.preferences.records.projects,
                 Kind::Settings => state.preferences.settings,
             };
             (enabled && !doc.records.is_empty()).then_some(Document {

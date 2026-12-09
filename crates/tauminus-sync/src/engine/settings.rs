@@ -166,16 +166,15 @@ fn held_choice(
     })
 }
 
-pub(super) fn merge(
+fn merge_inputs(
     state: &State,
     theirs: &Doc,
     staged: Option<&LocalDocument>,
     first: bool,
-    local: &mut SettingsDoc,
-    now: u64,
-) -> Result<(MergedDocument, Vec<String>), String> {
-    let registry = Registry::builtin();
-    let mut effective = flat(local, &registry);
+    local: &SettingsDoc,
+    registry: &Registry,
+) -> (Flat, Flat) {
+    let mut effective = flat(local, registry);
     let mut pending = BTreeMap::new();
     // A stale, unapproved row may also have been copied into the local file.
     for choice in state
@@ -246,43 +245,43 @@ pub(super) fn merge(
                 .insert(field.clone(), candidate.clone());
         }
     }
-    let mut clock = state.clock.clone();
-    let mut notices = Vec::new();
-    let (mut doc, clashes, mut edited) = join_docs(
-        JoinInput {
-            ancestor: None,
-            base: &state.settings.doc,
-            theirs,
-            flat: &current,
-            staged,
-            first,
-        },
-        &state.device,
-        &mut clock,
-        now,
-        &mut notices,
-    );
-    let mut resolved = Vec::new();
-    for choice in &state.choices {
-        if choice.held && field_value(&effective, &choice.record, &choice.field) != &choice.local {
-            continue;
-        }
-        if let Some(selected) = choice.apply(&mut doc, &mut clock, now) {
-            effective
-                .entry(choice.record.clone())
-                .or_default()
-                .insert(choice.field.clone(), selected.clone());
-            resolved.push(choice.id());
-            edited = true;
-        }
+    (effective, current)
+}
+
+fn retain_device_settings(next: &mut SettingsDoc, local: &SettingsDoc, registry: &Registry) {
+    // Keep device-specific per-host values on this device through every rewrite.
+    let local_values = |record: &BTreeMap<String, Setting>| {
+        record
+            .iter()
+            .filter(|(id, _)| policy(registry, id) == SyncPolicy::Local)
+            .map(|(id, v)| (id.clone(), v.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    next.app.extend(local_values(&local.app));
+    for (host, values) in &local.hosts {
+        next.hosts
+            .entry(host.clone())
+            .or_default()
+            .extend(local_values(values));
     }
+    next.hosts.retain(|_, r| !r.is_empty());
+}
+
+fn apply_merged_settings(
+    state: &State,
+    registry: &Registry,
+    mut doc: Doc,
+    effective: &Flat,
+    local: &mut SettingsDoc,
+    notices: &mut Vec<String>,
+) -> Result<(LocalDocument, Vec<Choice>), String> {
     // Give outstanding reviews their slots first, including legacy queues over
     // the limit. Those queues drain before any new rows are admitted.
     let reserved: BTreeSet<_> = state
         .choices
         .iter()
         .filter(|c| {
-            c.held && c.current(&doc) && field_value(&effective, &c.record, &c.field) != &c.remote
+            c.held && c.current(&doc) && field_value(effective, &c.record, &c.field) != &c.remote
         })
         .map(|c| (c.record.as_str(), c.field.as_str()))
         .collect();
@@ -300,7 +299,7 @@ pub(super) fn merge(
         };
         record
             .fields
-            .retain(|id, _| policy(&registry, id) != SyncPolicy::Local);
+            .retain(|id, _| policy(registry, id) != SyncPolicy::Local);
         for (field, cell) in &record.fields {
             if !tauminus_domain::settings::valid_id(field) {
                 return Err("invalid setting id".into());
@@ -316,8 +315,8 @@ pub(super) fn merge(
                 }
                 values.insert(field.clone(), decoded);
             }
-            let old = field_value(&effective, key, field);
-            if let Some(choice) = held_choice(policy(&registry, field), key, field, old, cell) {
+            let old = field_value(effective, key, field);
+            if let Some(choice) = held_choice(policy(registry, field), key, field, old, cell) {
                 if reserved.contains(&(key.as_str(), field.as_str())) {
                     held.push(choice);
                 } else if slots > 0 {
@@ -352,32 +351,63 @@ pub(super) fn merge(
             values.insert(field.clone(), setting(old)?);
         }
     }
-    // Keep device-specific per-host values on this device through every rewrite.
-    let local_values = |record: &BTreeMap<String, Setting>| {
-        record
-            .iter()
-            .filter(|(id, _)| policy(&registry, id) == SyncPolicy::Local)
-            .map(|(id, v)| (id.clone(), v.clone()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    next.app.extend(local_values(&local.app));
-    for (host, values) in &local.hosts {
-        next.hosts
-            .entry(host.clone())
-            .or_default()
-            .extend(local_values(values));
-    }
-    next.hosts.retain(|_, r| !r.is_empty());
+    retain_device_settings(&mut next, local, registry);
     interchange::settings_to_json(&next)?;
     *local = next;
+    Ok((LocalDocument { doc, deferred }, held))
+}
+
+pub(super) fn merge(
+    state: &State,
+    theirs: &Doc,
+    staged: Option<&LocalDocument>,
+    first: bool,
+    local: &mut SettingsDoc,
+    now: u64,
+) -> Result<(MergedDocument, Vec<String>), String> {
+    let registry = Registry::builtin();
+    let (mut effective, current) = merge_inputs(state, theirs, staged, first, local, &registry);
+    let staged = staged.map(|s| &s.doc);
+    let mut clock = state.clock.clone();
+    let mut notices = Vec::new();
+    let (mut doc, clashes, mut edited) = join_docs(
+        JoinInput {
+            ancestor: None,
+            base: &state.settings.doc,
+            theirs,
+            flat: &current,
+            staged,
+            first,
+        },
+        &state.device,
+        &mut clock,
+        now,
+        &mut notices,
+    );
+    let mut resolved = Vec::new();
+    for choice in &state.choices {
+        if choice.held && field_value(&effective, &choice.record, &choice.field) != &choice.local {
+            continue;
+        }
+        if let Some(selected) = choice.apply(&mut doc, &mut clock, now) {
+            effective
+                .entry(choice.record.clone())
+                .or_default()
+                .insert(choice.field.clone(), selected.clone());
+            resolved.push(choice.id());
+            edited = true;
+        }
+    }
+    let (saved, held) =
+        apply_merged_settings(state, &registry, doc, &effective, local, &mut notices)?;
     Ok((
         MergedDocument {
-            saved: LocalDocument { doc, deferred },
+            held,
+            saved,
+            clashes,
             edited,
             clock,
-            clashes,
             notices,
-            held,
         },
         resolved,
     ))

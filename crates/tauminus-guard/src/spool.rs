@@ -320,7 +320,7 @@ impl Spool {
             let mut last = [0_u8];
             data.seek(SeekFrom::End(-1))?;
             data.read_exact(&mut last)?;
-            if last != [b'\n'] {
+            if &last != b"\n" {
                 line.insert(0, b'\n');
             }
         }
@@ -492,7 +492,7 @@ impl Spool {
                         .ok()
                         .filter(|r| r.r == ALLOW_RECEIVED)
                         .map(|mut r| {
-                            r.r = ALLOW_RELEASED.to_owned();
+                            ALLOW_RELEASED.clone_into(&mut r.r);
                             r
                         })
                 } else {

@@ -629,47 +629,7 @@ impl Core {
                     status,
                 }));
             }
-            In::Finalized { finished, status } => {
-                if status != RecordStatus::Recorded {
-                    self.close(
-                        if status == RecordStatus::RecordingBacklog {
-                            Close::RecordingBacklog
-                        } else {
-                            Close::RecordingFailed
-                        },
-                        &mut out,
-                    );
-                    return out;
-                }
-                let same_request = self
-                    .answer_keys
-                    .remove(&finished.id.0)
-                    .is_some_and(|key| key == finished.request);
-                let committed = self.committed.remove(&finished.id.0)
-                    == Some((finished.revision.0, finished.outcome));
-                if let Some((choice, _, answered_revision)) = self.answered.remove(&finished.id.0) {
-                    let acted = same_request
-                        && committed
-                        && finished.revision.0 == answered_revision
-                        && match (choice, finished.outcome) {
-                            (Choice::Allow, Outcome::Allowed) => true,
-                            (Choice::Deny, Outcome::Denied) => {
-                                finished.reason.as_str() == DENIED_BY_USER
-                            }
-                            _ => false,
-                        };
-                    if acted {
-                        out.push(Out::Delivered(finished.id.0));
-                    } else {
-                        let why = Why::from_broker(finished.reason.as_str());
-                        out.push(Out::Undelivered {
-                            id: finished.id.0,
-                            refusal: ReplyRefusal::Ended(why),
-                            why,
-                        });
-                    }
-                }
-            }
+            In::Finalized { finished, status } => self.finalized(&finished, status, &mut out),
             In::RecordingError(status) => self.close(
                 if status == RecordStatus::RecordingBacklog {
                     Close::RecordingBacklog
@@ -689,6 +649,46 @@ impl Core {
             },
         }
         out
+    }
+
+    fn finalized(&mut self, finished: &FinishedCall, status: RecordStatus, out: &mut Vec<Out>) {
+        if status != RecordStatus::Recorded {
+            self.close(
+                if status == RecordStatus::RecordingBacklog {
+                    Close::RecordingBacklog
+                } else {
+                    Close::RecordingFailed
+                },
+                out,
+            );
+            return;
+        }
+        let same_request = self
+            .answer_keys
+            .remove(&finished.id.0)
+            .is_some_and(|key| key == finished.request);
+        let committed =
+            self.committed.remove(&finished.id.0) == Some((finished.revision.0, finished.outcome));
+        if let Some((choice, _, answered_revision)) = self.answered.remove(&finished.id.0) {
+            let acted = same_request
+                && committed
+                && finished.revision.0 == answered_revision
+                && match (choice, finished.outcome) {
+                    (Choice::Allow, Outcome::Allowed) => true,
+                    (Choice::Deny, Outcome::Denied) => finished.reason.as_str() == DENIED_BY_USER,
+                    _ => false,
+                };
+            if acted {
+                out.push(Out::Delivered(finished.id.0));
+            } else {
+                let why = Why::from_broker(finished.reason.as_str());
+                out.push(Out::Undelivered {
+                    id: finished.id.0,
+                    refusal: ReplyRefusal::Ended(why),
+                    why,
+                });
+            }
+        }
     }
 
     fn withdrawn(&self, id: u64, why: Why) -> Out {
@@ -894,37 +894,7 @@ impl Core {
     fn frame(&mut self, frame: FromBroker, now: u64, out: &mut Vec<Out>) {
         if let Phase::Starting { hello: None, .. } = self.phase {
             // The first frame is `hello`, and `hello` comes once.
-            let FromBroker::Hello {
-                protocol,
-                version,
-                os,
-                arch,
-                spool,
-                helper,
-            } = frame
-            else {
-                return self.close(Close::Protocol("the first frame is not hello"), out);
-            };
-            if protocol.0 != self.expected.protocol || protocol.0 != HELPER_PROTOCOL {
-                return self.close(Close::HelperMismatch("helper protocol differs"), out);
-            }
-            if version.as_str() != self.expected.version {
-                return self.close(Close::HelperMismatch("helper version differs"), out);
-            }
-            if os.as_str() != self.expected.os || arch.as_str() != self.expected.arch {
-                return self.close(Close::HelperMismatch("helper target differs"), out);
-            }
-            if helper.sha256.as_str() != self.expected.sha256 {
-                return self.close(Close::HelperMismatch("helper binary differs"), out);
-            }
-            if !is_plain_path(spool.as_str()) {
-                return self.close(Close::Protocol("a spool path a hook cannot take"), out);
-            }
-            self.phase = Phase::Starting {
-                hello: Some(spool.as_str().to_owned()),
-                bound: None,
-            };
-            return;
+            return self.first_frame(frame, out);
         }
         match frame {
             FromBroker::Hello { .. } => self.close(Close::Protocol("a second hello"), out),
@@ -1025,6 +995,39 @@ impl Core {
                 });
             }
         }
+    }
+
+    fn first_frame(&mut self, frame: FromBroker, out: &mut Vec<Out>) {
+        let FromBroker::Hello {
+            protocol,
+            version,
+            os,
+            arch,
+            spool,
+            helper,
+        } = frame
+        else {
+            return self.close(Close::Protocol("the first frame is not hello"), out);
+        };
+        if protocol.0 != self.expected.protocol || protocol.0 != HELPER_PROTOCOL {
+            return self.close(Close::HelperMismatch("helper protocol differs"), out);
+        }
+        if version.as_str() != self.expected.version {
+            return self.close(Close::HelperMismatch("helper version differs"), out);
+        }
+        if os.as_str() != self.expected.os || arch.as_str() != self.expected.arch {
+            return self.close(Close::HelperMismatch("helper target differs"), out);
+        }
+        if helper.sha256.as_str() != self.expected.sha256 {
+            return self.close(Close::HelperMismatch("helper binary differs"), out);
+        }
+        if !is_plain_path(spool.as_str()) {
+            return self.close(Close::Protocol("a spool path a hook cannot take"), out);
+        }
+        self.phase = Phase::Starting {
+            hello: Some(spool.as_str().to_owned()),
+            bound: None,
+        };
     }
 
     fn bound(&mut self, socket: &str, out: &mut Vec<Out>) {

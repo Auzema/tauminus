@@ -1121,6 +1121,10 @@ fn load_tabs(
 }
 
 impl StateStore for SqliteStateStore {
+    fn new_id(&self) -> String {
+        format!("{:032x}", rand::random::<u128>())
+    }
+
     fn put_workspace(&self, w: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>> {
         early!(w.check());
         self.run_sized(

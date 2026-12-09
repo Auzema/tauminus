@@ -288,6 +288,9 @@ pub struct QuarantineNotice {
 
 /// The device state store. See the module docs for ordering and cost.
 pub trait StateStore: Send + Sync + 'static {
+    /// A fresh 128-bit identifier for a note or workspace, in lowercase hexadecimal.
+    fn new_id(&self) -> String;
+
     // At most `MAX_WORKSPACES` named rows, plus the current workspace.
     /// Adds or replaces a workspace by id.
     fn put_workspace(&self, workspace: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>>;

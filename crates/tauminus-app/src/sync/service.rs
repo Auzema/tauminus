@@ -137,6 +137,7 @@ impl SyncService {
         }
     }
 
+    #[must_use]
     pub fn with_settings(
         mut self,
         book: Result<Arc<crate::settings::SettingsBook>, String>,

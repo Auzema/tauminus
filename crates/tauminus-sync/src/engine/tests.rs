@@ -277,6 +277,13 @@ async fn deleting_a_project_beats_an_offline_rename() {
 #[tokio::test]
 async fn settings_merge_resets_opaque_values_and_host_overrides_without_device_state() {
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+
+    // A pre-extension reader only understands the legacy records.
+    #[derive(Deserialize)]
+    struct Legacy {
+        doc: Doc,
+    }
+
     let (a, b, root) = pair("shared-settings-roundtrip").await;
     let missing = HostId::parse("waiting").unwrap();
     let mut settings = SettingsDoc::default();
@@ -321,11 +328,6 @@ async fn settings_merge_resets_opaque_values_and_host_overrides_without_device_s
         "agents.customArgs",
     ] {
         assert!(!wire.to_string().contains(local));
-    }
-    // A pre-extension reader only understands the legacy records.
-    #[derive(Deserialize)]
-    struct Legacy {
-        doc: Doc,
     }
     let old: Legacy = serde_json::from_value(wire).unwrap();
     assert!(old.doc.records.contains_key("host:h1"));
@@ -480,7 +482,7 @@ async fn a_held_setting_waits_across_restart_and_accepts_only_the_value_reviewed
     let b = restarted(b, &root, "b");
     let b_data = sync_projects(&b.remote, b_data).await.data;
     assert_eq!(b_data.settings, data.settings);
-    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+    assert_eq!(b.remote.history().await.unwrap().conflicts.len(), 0);
     assert!(b.remote.resolve(id.clone(), false).await.is_err());
 }
 
@@ -560,7 +562,7 @@ async fn a_bad_peer_cell_and_reported_held_clashes_leave_valid_settings_availabl
     assert_eq!(app["files.wrap"], Setting::Bool(true));
     assert_eq!(app["appearance.theme"], Setting::Text("light".into()));
     assert!(!app.contains_key("future.broken"));
-    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+    assert_eq!(b.remote.history().await.unwrap().conflicts.len(), 0);
 }
 
 fn clipboard_hosts(count: usize) -> tauminus_domain::settings::SettingsDoc {
@@ -815,7 +817,7 @@ async fn local_history_compares_shared_edits_with_the_last_published_snapshot_af
         settings: Some(SettingsDoc::default()),
         ..project_data("local")
     };
-    data.preferences.hosts = false;
+    data.preferences.records.hosts = false;
     let mut data = sync_projects(&a.remote, data).await.data;
     let a = restarted(a, &root, "a");
     let history = |local: &SyncData| {
@@ -881,7 +883,7 @@ async fn a_saved_ordinary_conflict_cannot_resolve_a_held_setting() {
     }
     a.remote.inner.save_header(&state).unwrap();
     let a = restarted(a, &root, "a");
-    assert!(a.remote.history().await.unwrap().conflicts.is_empty());
+    assert_eq!(a.remote.history().await.unwrap().conflicts.len(), 0);
     for id in ids {
         assert!(matches!(
             a.remote.resolve(id, false).await,
@@ -940,7 +942,7 @@ async fn a_held_reset_keeps_its_effective_value_and_review_across_restart() {
     let accepted = sync_projects(&b.remote, right).await;
     assert_eq!(accepted.data.settings, Some(saved));
     assert!(accepted.resolved.contains(id));
-    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+    assert_eq!(b.remote.history().await.unwrap().conflicts.len(), 0);
 }
 
 #[tokio::test]
@@ -970,20 +972,11 @@ async fn settings_saved_offline_are_sent_on_the_next_sync() {
     assert_eq!(received.settings, local.settings);
 }
 
-#[tokio::test]
-async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
-    use super::identity_tests::{Derive, open_vault};
-    use crate::connector::Connector;
-    use tauminus_app::SyncService;
-    use tauminus_app::ports::{ProjectStore, Secret, SyncTarget};
-    use tauminus_app::settings::SettingsBook;
+async fn seed_device_local_state(directory: &Path) -> Arc<tauminus_store::state::SqliteStateStore> {
     use tauminus_app::state::{DeviceClass, SessionRecord, StateStore};
-    use tauminus_domain::settings::{Registry, Scope, Value as Setting};
-    use tauminus_store::{JsonProjectStore, JsonSettingsStore, state::SqliteStateStore};
+    use tauminus_store::state::SqliteStateStore;
 
-    let (a, _, root) = pair("device-state-exclusion").await;
-    let directory = root.join("a");
-    let state = Arc::new(SqliteStateStore::open(&directory).unwrap().store);
+    let state = Arc::new(SqliteStateStore::open(directory).unwrap().store);
     state
         .note_seen("seen-session-canary".into(), 42)
         .await
@@ -1036,6 +1029,22 @@ async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
             .unwrap()
             .contains("layout-canary")
     );
+    state
+}
+
+#[tokio::test]
+async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
+    use super::identity_tests::{Derive, open_vault};
+    use crate::connector::Connector;
+    use tauminus_app::SyncService;
+    use tauminus_app::ports::{ProjectStore, Secret, SyncTarget};
+    use tauminus_app::settings::SettingsBook;
+    use tauminus_domain::settings::{Registry, Scope, Value as Setting};
+    use tauminus_store::{JsonProjectStore, JsonSettingsStore};
+
+    let (a, _, root) = pair("device-state-exclusion").await;
+    let directory = root.join("a");
+    let state = seed_device_local_state(&directory).await;
     let shared = Arc::new(JsonSettingsStore::new(directory.join("settings.json")));
     let book = SettingsBook::open(Registry::builtin(), shared, state)
         .await
@@ -1250,7 +1259,7 @@ async fn turning_scope_off_omits_values_without_tombstoning_them() {
     });
     let mut local = sync_projects(&a.remote, data.clone()).await.data;
     local.preferences.credentials = false;
-    local.preferences.projects = false;
+    local.preferences.records.projects = false;
     local.preferences.settings = false;
     let local = sync_projects(&a.remote, local).await.data;
     let objects = objects(&Folder::new(root.join("target")), &a.remote.inner.key);
@@ -1262,13 +1271,13 @@ async fn turning_scope_off_omits_values_without_tombstoning_them() {
     let right = sync_projects(
         &b.remote,
         SyncData {
-            settings: Some(Default::default()),
+            settings: Some(SettingsDoc::default()),
             ..Default::default()
         },
     )
     .await
     .data;
-    assert!(right.identities.is_empty());
+    assert_eq!(right.identities.len(), 0);
     assert!(right.projects.synced().next().is_none());
     assert!(right.settings.as_ref().unwrap().app.is_empty());
     let mut local = local;
@@ -1299,7 +1308,7 @@ async fn hosts_scope_reenabled_merges_edits_from_both_devices() {
     };
     let mut left = sync_projects(&a.remote, initial).await.data;
     let mut right = sync_projects(&b.remote, SyncData::default()).await.data;
-    left.preferences.hosts = false;
+    left.preferences.records.hosts = false;
     left = sync_projects(&a.remote, left).await.data;
 
     left.hosts
@@ -1326,7 +1335,7 @@ async fn hosts_scope_reenabled_merges_edits_from_both_devices() {
         key.starts_with("host:") || key.starts_with("group:") || key == HOST_ORDER_RECORD
     }));
 
-    left.preferences.hosts = true;
+    left.preferences.records.hosts = true;
     let left = sync_projects(&a.remote, left).await.data;
     let expected = hosts("Edited on A", "Edited on B");
     assert!(left.hosts.same_lists(&expected));
@@ -1349,7 +1358,7 @@ async fn snippets_scope_reenabled_merges_edits_from_both_devices() {
     };
     let mut left = sync_projects(&a.remote, initial).await.data;
     let mut right = sync_projects(&b.remote, SyncData::default()).await.data;
-    left.preferences.snippets = false;
+    left.preferences.records.snippets = false;
     left = sync_projects(&a.remote, left).await.data;
 
     left.snippets.put(snippet("s1", "echo A")).unwrap();
@@ -1372,7 +1381,7 @@ async fn snippets_scope_reenabled_merges_edits_from_both_devices() {
             .any(|key| key.starts_with("snippet:"))
     );
 
-    left.preferences.snippets = true;
+    left.preferences.records.snippets = true;
     let left = sync_projects(&a.remote, left).await.data;
     let expected = library("echo A", "echo B");
     assert_eq!(left.snippets, expected);
@@ -1862,7 +1871,7 @@ async fn the_target_holds_only_ciphertext() {
     let received = sync_projects(
         &b.remote,
         SyncData {
-            settings: Some(Default::default()),
+            settings: Some(tauminus_domain::settings::SettingsDoc::default()),
             ..SyncData::default()
         },
     )
