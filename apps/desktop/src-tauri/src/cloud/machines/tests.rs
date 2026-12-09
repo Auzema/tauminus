@@ -716,7 +716,7 @@ case "$3" in
     done
     if [ -f deny ]; then
       echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource:" >&2
-      echo " - Required 'compute.subnetworks.use' permission for the selected subnet" >&2
+      cat deny >&2
       exit 1
     fi
     echo create >> writes
@@ -737,15 +737,21 @@ esac
     };
     let request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
         "scope":{"project":"example-project","zone":"us-central1-a"},
-        "worktree":"notes","checkout":"/work/task","machineType":"e2-micro","subnet":"default","ttlHours":1
+        "worktree":"notes","checkout":"/work/task","machineType":"n2-standard-2","subnet":"default","ttlHours":1
     })).unwrap();
     let folder = Path::new("/work/task");
-    std::fs::write(dir.0.join("deny"), []).unwrap();
-    let denied = start().create(&request, folder).await.unwrap_err();
-    assert!(denied.message.contains("rejected"), "{}", denied.message);
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(ledger.join("reservations.json")).unwrap()).unwrap();
-    assert!(saved["reservations"].as_array().unwrap().is_empty());
+    for refusal in [
+        " - Required 'compute.subnetworks.use' permission for the selected subnet",
+        " - Quota 'N2_CPUS' exceeded. Limit: 4 in region us-central1.",
+    ] {
+        std::fs::write(dir.0.join("deny"), refusal).unwrap();
+        let denied = start().create(&request, folder).await.unwrap_err();
+        assert!(denied.message.contains("rejected"), "{}", denied.message);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ledger.join("reservations.json")).unwrap())
+                .unwrap();
+        assert!(saved["reservations"].as_array().unwrap().is_empty());
+    }
     let denied_labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
     std::fs::remove_file(dir.0.join("deny")).unwrap();
     assert!(start().create(&request, folder).await.is_err());
@@ -791,7 +797,7 @@ esac
         "scheduling":{"terminationTime":expiry,"instanceTerminationAction":"DELETE"},
         "disks":[{"boot":true,"autoDelete":true,"source":disk}], "serviceAccounts":[],
         "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
-        "machineType":format!("{zone}/machineTypes/e2-micro"),
+        "machineType":format!("{zone}/machineTypes/n2-standard-2"),
         "networkInterfaces":[{"subnetwork":subnet,"accessConfigs":[{"natIP":"192.0.2.9"}]}]});
     let publish = |vm: &serde_json::Value| {
         std::fs::write(dir.0.join("instance"), serde_json::to_vec(vm).unwrap()).unwrap();

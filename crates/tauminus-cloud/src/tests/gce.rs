@@ -331,7 +331,10 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
 #[tokio::test]
 async fn only_an_insert_specific_rejection_releases_a_new_google_launch() {
     let dir = Dir::new("google-create-rejections");
-    let request = launch();
+    let request = GceLaunch {
+        machine_type: "n2-standard-2".into(),
+        ..launch()
+    };
     dir.cli(
         "gcloud",
         r#"cd "$(dirname "$0")"
@@ -362,6 +365,14 @@ exit 1"#,
         ),
         (
             "Could not fetch resource:\n - Quota 'CPUS' exceeded. Limit: 4",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - Quota 'N2_CPUS' exceeded. Limit: 4 in region us-central1.",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - Quota 'CPUS_PER_VM_FAMILY' exceeded. Limit: 4",
             true,
         ),
         (

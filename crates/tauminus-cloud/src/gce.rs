@@ -290,7 +290,24 @@ fn rejected_create(stderr: &[u8]) -> bool {
     }) || matches!(
         quota,
         Some((
-            "CPUS" | "INSTANCES" | "IN_USE_ADDRESSES" | "DISKS_TOTAL_GB",
+            "CPUS"
+                | "CPUS_ALL_REGIONS"
+                | "CPUS_PER_VM_FAMILY"
+                | "N2_CPUS"
+                | "N2D_CPUS"
+                | "C2_CPUS"
+                | "C2D_CPUS"
+                | "C3_CPUS"
+                | "A2_CPUS"
+                | "M1_CPUS"
+                | "M2_CPUS"
+                | "M3_CPUS"
+                | "T2A_CPUS"
+                | "T2D_CPUS"
+                | "OPTIMIZED_CPUS"
+                | "INSTANCES"
+                | "IN_USE_ADDRESSES"
+                | "DISKS_TOTAL_GB",
             _
         ))
     ) || detail.starts_with("Invalid value for field 'resource.")
