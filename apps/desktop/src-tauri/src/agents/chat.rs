@@ -304,6 +304,7 @@ struct Slot {
     session: SessionId,
     raw_exit: Mutex<watch::Receiver<bool>>,
     view: AsyncMutex<View>,
+    raw_return: AsyncMutex<()>,
     live: watch::Receiver<()>,
 }
 
@@ -344,6 +345,7 @@ impl Registry {
             session: raw.session,
             raw_exit: Mutex::new(raw_exit.clone()),
             view: AsyncMutex::new(View::Raw),
+            raw_return: AsyncMutex::new(()),
             live,
         });
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -716,6 +718,24 @@ pub(crate) async fn agent_chat_close(
     Ok(())
 }
 
+fn resumed_process(context: &Prepared, conversation: String, token: String) -> LocalShell {
+    LocalShell {
+        program: Some(context.program().to_string_lossy().into_owned()),
+        args: vec![
+            "--permission-mode".into(),
+            "default".into(),
+            "--resume".into(),
+            conversation,
+        ],
+        cwd: Some(context.directory()),
+        env: vec![
+            ("TAUMINUS_AGENT".into(), token),
+            ("SSH_AUTH_SOCK".into(), String::new()),
+            ("SSH_AGENT_PID".into(), String::new()),
+        ],
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -735,6 +755,10 @@ pub(crate) async fn agent_chat_resume_raw(
 ) -> Result<PlainAgentOpened, CommandError> {
     let key = key.try_into()?;
     let slot = agents.chats.slot(&key)?;
+    let _returning = slot
+        .raw_return
+        .try_lock()
+        .map_err(|_| refused("Another view switch is in progress."))?;
     let mut view = slot.view.lock().await;
     let View::Chat {
         generation: active,
@@ -757,26 +781,16 @@ pub(crate) async fn agent_chat_resume_raw(
     let request = context.request.clone();
     let id = AgentRef::parse(&conversation)
         .map_err(|_| refused("The conversation reference is invalid."))?;
-    let mut process = LocalShell {
-        program: Some(context.program().to_string_lossy().into_owned()),
-        args: vec![
-            "--permission-mode".into(),
-            "default".into(),
-            "--resume".into(),
-            conversation,
-        ],
-        cwd: Some(context.directory()),
-        env: vec![
-            ("TAUMINUS_AGENT".into(), token.to_string()),
-            ("SSH_AUTH_SOCK".into(), String::new()),
-            ("SSH_AGENT_PID".into(), String::new()),
-        ],
-    };
+    let mut process = resumed_process(context, conversation, token.to_string());
 
     raw_stopped(&slot).await?;
-    if let Some(peer) = peer {
-        peer.stop_for_raw().await.map_err(refused)?;
+    let finished = peer.as_ref().map(Peer::stop_for_raw);
+    drop(view);
+    if let Some(finished) = finished {
+        finished.await.map_err(refused)?;
     }
+    // Close can interrupt the turn above. Serialize the actual launch with its retirement.
+    let _view = slot.view.lock().await;
     slot.context.check(&projects)?;
     if slot.live.has_changed().is_err() {
         return Err(refused("The chat was closed."));

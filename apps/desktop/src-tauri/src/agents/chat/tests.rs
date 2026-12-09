@@ -104,6 +104,113 @@ fn wait_launches(folder: &Path, expected: usize) {
     }
 }
 
+fn wait_for_held(folder: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while fs::read_to_string(folder.join("received-held")).unwrap_or_default() != "held\n" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "peer must read the held input"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn wait_for_pending_raw(mut requested: tokio::sync::watch::Receiver<bool>) {
+    tauri::async_runtime::block_on(async {
+        drop(
+            tokio::time::timeout(Duration::from_secs(5), requested.wait_for(|yes| *yes))
+                .await
+                .expect("actor must receive Raw")
+                .expect("Raw must keep the written turn alive"),
+        );
+    });
+}
+
+fn close_during_raw(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    folder: &Path,
+    key: &Value,
+    generation: &Value,
+    channels: &Value,
+) {
+    use crate::ipc_tests::call_from;
+    let window = app.get_webview_window("main").unwrap();
+    let agents = app.state::<AgentsState>();
+    let id: AgentKeyView = serde_json::from_value(key.clone()).unwrap();
+    let slot = agents.chats.slot(&id.try_into().unwrap()).unwrap();
+    let mut back = channels.clone();
+    back["key"] = key.clone();
+    back["generation"] = generation.clone();
+    std::thread::scope(|scope| {
+        let input = scope.spawn(|| {
+            call_from(
+                &window,
+                "agent_chat_send",
+                json!({"key":key,"generation":generation,"text":"held"}),
+            )
+        });
+        wait_for_held(folder);
+        let (requested, queued) = tauri::async_runtime::block_on(async {
+            let mut view = slot.view.lock().await;
+            let peer = current(&mut view, generation.as_str().unwrap())
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            (
+                peer.raw_requested(),
+                peer.send("queued behind held".to_owned(), None).unwrap(),
+            )
+        });
+        let returning = scope.spawn(|| call_from(&window, "agent_chat_resume_raw", back));
+        wait_for_pending_raw(requested);
+        let (complete, closed) = std::sync::mpsc::channel();
+        let window = &window;
+        scope.spawn(move || {
+            call_from(
+                window,
+                "agent_chat_close",
+                json!({"key":key,"generation":"stale"}),
+            )
+            .unwrap();
+            assert!(
+                slot.live.has_changed().is_ok(),
+                "stale Close retired the current chat"
+            );
+            let result = call_from(
+                window,
+                "agent_chat_close",
+                json!({"key":key,"generation":generation}),
+            );
+            let _ = complete.send(result);
+        });
+        let close = closed.recv_timeout(Duration::from_secs(5));
+        if close.is_err() {
+            // Release a broken implementation so the scoped IPC calls can still join.
+            fs::write(folder.join("release-replay"), []).unwrap();
+        }
+        let result = returning.join().unwrap();
+        let sent = input.join().unwrap();
+        close
+            .expect("confirmed Close must finish while replay is withheld")
+            .unwrap();
+        assert!(result.is_err(), "a closed chat launched Raw");
+        assert!(sent.is_err());
+        assert!(tauri::async_runtime::block_on(queued).is_err());
+    });
+    assert!(!folder.join("release-replay").exists());
+    assert_eq!(
+        fs::read_to_string(folder.join("received-held")).unwrap(),
+        "held\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        6
+    );
+}
+
 const RECORD: &str = r#"
 import json,os,re,sys,pathlib,subprocess,uuid
 pid=int(sys.argv[1]);sid=sys.argv[2];cwd=os.getcwd();body=sys.argv[4].strip()
@@ -205,7 +312,14 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     if std::env::var_os(CHILD).is_none() {
         for scenario in [
-            "new", "added", "resume", "skip", "unproven", "branch", "oversize",
+            "new",
+            "added",
+            "resume",
+            "skip",
+            "unproven",
+            "branch",
+            "oversize",
+            "idle-close",
         ] {
             let private = std::env::temp_dir().join(format!(
                 "chat-config-{}",
@@ -647,20 +761,10 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     reopen["key"] = new_key.clone();
     reopen["generation"] = second.clone();
     let resumed = std::thread::scope(|scope| {
-        if let Some(mut requested) = requested.take() {
+        if let Some(requested) = requested.take() {
             let folder = &folder;
             scope.spawn(move || {
-                tauri::async_runtime::block_on(async {
-                    drop(
-                        tokio::time::timeout(
-                            Duration::from_secs(5),
-                            requested.wait_for(|yes| *yes),
-                        )
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                    );
-                });
+                wait_for_pending_raw(requested);
                 assert!(!folder.join("release-answer").exists());
                 fs::write(folder.join("release-answer"), []).unwrap();
             });
@@ -681,7 +785,29 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     wait_launches(&folder, 5);
     acknowledge(&resumed["session"], "again ready");
     let third = open(&fresh).unwrap()["generation"].clone();
-    let held = matches!(scenario.as_str(), "new" | "added").then(|| {
+    if scenario == "added" {
+        close_during_raw(&app, &folder, &fresh, &third, &channels);
+        return;
+    }
+    if scenario == "idle-close" {
+        wait_launches(&folder, 6);
+        call(
+            &app,
+            "agent_chat_close",
+            json!({"key":fresh,"generation":third}),
+        )
+        .unwrap();
+        assert!(send(&fresh, &third, "after close").is_err());
+        assert_eq!(
+            fs::read_to_string(folder.join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            6
+        );
+        return;
+    }
+    let held = (scenario == "new").then(|| {
         let agents = app.state::<AgentsState>();
         let key: AgentKeyView = serde_json::from_value(fresh.clone()).unwrap();
         let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
@@ -692,14 +818,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
                 .as_ref()
                 .unwrap();
             let receipt = peer.send("held".to_owned(), None).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(15);
-            while fs::read_to_string(folder.join("received-held")).unwrap_or_default() != "held\n" {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "peer must read input before Raw or Close"
-                );
-                tokio::task::yield_now().await;
-            }
+            wait_for_held(&folder);
             (
                 receipt,
                 peer.raw_requested(),
@@ -707,26 +826,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             )
         })
     });
-    if scenario == "added" {
-        call(
-            &app,
-            "agent_chat_close",
-            json!({"key":fresh,"generation":third}),
-        )
-        .unwrap();
-        let (receipt, _, queued) = held.unwrap();
-        assert!(tauri::async_runtime::block_on(receipt).is_err());
-        assert!(tauri::async_runtime::block_on(queued).is_err());
-        assert!(!folder.join("release-replay").exists());
-        assert_eq!(
-            fs::read_to_string(folder.join("launches"))
-                .unwrap()
-                .lines()
-                .count(),
-            6
-        );
-        return;
-    }
     if scenario == "oversize" {
         let history = fs::OpenOptions::new()
             .write(true)
@@ -751,20 +850,10 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     early["key"] = fresh.clone();
     early["generation"] = third.clone();
     let outcome = std::thread::scope(|scope| {
-        if let Some((receipt, mut requested, queued)) = held {
+        if let Some((receipt, requested, queued)) = held {
             let folder = &folder;
             scope.spawn(move || {
-                tauri::async_runtime::block_on(async {
-                    drop(
-                        tokio::time::timeout(
-                            Duration::from_secs(5),
-                            requested.wait_for(|yes| *yes),
-                        )
-                        .await
-                        .expect("actor must receive Raw")
-                        .expect("Raw must keep the written turn alive"),
-                    );
-                });
+                wait_for_pending_raw(requested);
                 assert_eq!(
                     fs::read_to_string(folder.join("launches"))
                         .unwrap()

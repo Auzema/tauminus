@@ -581,7 +581,7 @@ pub(crate) fn call(
     call_from(&webview, cmd, args)
 }
 
-fn call_from(
+pub(crate) fn call_from(
     webview: &WebviewWindow<tauri::test::MockRuntime>,
     cmd: &str,
     args: Value,

@@ -291,6 +291,9 @@ impl Peer {
         batch: Option<super::delivery::Request>,
     ) -> Result<oneshot::Receiver<Result<super::delivery::Receipt, &'static str>>, &'static str>
     {
+        if *self.returning.borrow() {
+            return Err("The chat is busy or closed.");
+        }
         let (answer, received) = oneshot::channel();
         self.input
             .try_send((text, batch, answer))
@@ -298,9 +301,9 @@ impl Peer {
         Ok(received)
     }
 
-    pub(super) async fn stop(&mut self) -> Result<(), &'static str> {
+    pub(super) async fn stop(&self) -> Result<(), &'static str> {
         self.stop.send_replace(true);
-        self.wait_for_exit(Duration::from_secs(8)).await
+        Self::wait_for_exit(self.reaped.clone(), Duration::from_secs(8)).await
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -308,14 +311,17 @@ impl Peer {
         self.awaiting_result.clone()
     }
 
-    pub(super) async fn stop_for_raw(&mut self) -> Result<(), &'static str> {
+    pub(super) fn stop_for_raw(&self) -> impl Future<Output = Result<(), &'static str>> + use<> {
         self.returning.send_replace(true);
         // A written turn keeps its five-minute deadline while Raw waits for the result.
-        self.wait_for_exit(Duration::from_secs(325)).await
+        Self::wait_for_exit(self.reaped.clone(), Duration::from_secs(325))
     }
 
-    async fn wait_for_exit(&mut self, limit: Duration) -> Result<(), &'static str> {
-        tokio::time::timeout(limit, self.reaped.wait_for(|done| *done))
+    async fn wait_for_exit(
+        mut reaped: watch::Receiver<bool>,
+        limit: Duration,
+    ) -> Result<(), &'static str> {
+        tokio::time::timeout(limit, reaped.wait_for(|done| *done))
             .await
             .ok()
             .and_then(Result::ok)
