@@ -333,6 +333,7 @@ fn serve(
 <span style="position:relative;display:inline-block;width:100px;height:20px;clip-path:circle(2px at 2px 2px)"><span style="position:absolute;left:70px">unpainted-circle-corner</span></span>
 <span style="display:inline-block;overflow:hidden;transform:translate(2px,1px)">translated-visible-sample</span>
 <span style="filter:opacity(0)">filtered-private-sample</span><span>visible-filter-sibling</span>
+<span style="mask-image:linear-gradient(transparent, transparent)"><b>masked-sample</b></span><span>visible-mask-sibling</span>
 <span style="position:absolute;clip:rect(0 0 0 0)">legacy-clip-sample</span>
 <span style="clip-path:polygon(0 0,0 0,0 0)">polygon-sample</span>
 <span style="clip-path:inset(20% round 8px)">rounded-inset-sample</span>
@@ -363,7 +364,10 @@ window.addEventListener("pointerdown", e => {
 }, true);
 const marker = "script-sample";
 fetch('/report?who=design-ready',{method:'POST',body:'true'});
-</script></main>"##,
+</script></main>
+<dialog id="settings" aria-label="Settings" style="margin:0;left:470px;top:5px;padding:0;border:0">
+<iframe title="Settings form" style="width:120px;height:60px;border:0" src="/design-frame"></iframe>
+</dialog>"##,
             ),
         ),
         (_, "/probe") => ("200 OK", page(&format!("probe{}", probe_script(names)))),
@@ -375,7 +379,6 @@ document.querySelector("form").addEventListener("submit", e => {
   e.preventDefault();
   const form = e.currentTarget;
   form.dataset.submissions = String(Number(form.dataset.submissions) + 1);
-  fetch("/report?who=frame-submit", {method:"POST", body:form.dataset.submissions});
 });
 </script>"#,
             ),
@@ -1247,10 +1250,9 @@ fn arm_design_pick(
 
 fn finish_design_gesture(
     app: &mut App<Wry>,
-    mut receive: tokio::sync::oneshot::Receiver<Result<Option<String>, PreviewHostError>>,
+    receive: tokio::sync::oneshot::Receiver<Result<Option<String>, PreviewHostError>>,
     point: Option<(f64, f64)>,
 ) -> Result<Option<String>, PreviewHostError> {
-    let until = Instant::now() + Duration::from_secs(8);
     let mut input = Command::new("xdotool");
     match point {
         Some((x, y)) => {
@@ -1262,12 +1264,20 @@ fn finish_design_gesture(
         }
     }
     assert!(input.status().unwrap().success());
+    wait_for_design_pick(app, receive)
+}
+
+fn wait_for_design_pick(
+    app: &mut App<Wry>,
+    mut receive: tokio::sync::oneshot::Receiver<Result<Option<String>, PreviewHostError>>,
+) -> Result<Option<String>, PreviewHostError> {
+    let until = Instant::now() + Duration::from_secs(8);
     loop {
         pump(app, 20);
         if let Ok(value) = receive.try_recv() {
             return value;
         }
-        assert!(Instant::now() < until, "gesture did not finish the pick");
+        assert!(Instant::now() < until, "picker did not finish");
     }
 }
 
@@ -1318,6 +1328,7 @@ fn design_pick_returns_only_visible_element_context_after_a_trusted_click() {
             );
             assert!(html.contains("Visible summary") && html.contains("visible-expanded-content"));
             assert!(html.contains("visible-filter-sibling"), "{html}");
+            assert!(html.contains("visible-mask-sibling"), "{html}");
             assert!(
                 html.contains("narrow-visible-sample")
                     && html.contains("pointer-transparent-sample"),
@@ -1340,6 +1351,7 @@ fn design_pick_returns_only_visible_element_context_after_a_trusted_click() {
                 "unslotted-text-sample",
                 "unslotted-element-sample",
                 "filtered-private-sample",
+                "masked-sample",
                 "never-send-sample",
                 "canvas-fallback-sample",
                 "comment-sample",
@@ -1428,18 +1440,23 @@ fn design_pick_returns_only_visible_element_context_after_a_trusted_click() {
             assert!(refusal.0.contains("embedded frame"), "{refusal:?}");
             assert_eq!(design_value(&mut app, &host, submissions), "0");
             let point = screen_point(&app, bounds().x + 495.0, bounds().y + 24.0);
-            let click_frame = || {
+            let click_frame = |app: &mut App<Wry>, counter| {
                 assert!(
                     Command::new("xdotool")
                         .args(["mousemove", &point[0], &point[1], "click", "1"])
                         .status()
                         .unwrap()
                         .success()
-                )
+                );
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while design_value(app, &host, counter) != "1" {
+                    assert!(
+                        Instant::now() < deadline,
+                        "ordinary click did not submit once"
+                    );
+                }
             };
-            click_frame();
-            assert_eq!(next_report(&mut app, &fixture, "frame-submit", 5), 1);
-            assert_eq!(design_value(&mut app, &host, submissions), "1");
+            click_frame(&mut app, submissions);
             // Create a replacement document after arming. It must be protected
             // immediately, then regain ordinary input after Escape.
             let armed = arm_design_pick(&mut app, &host, fixture.port);
@@ -1465,9 +1482,27 @@ fn design_pick_returns_only_visible_element_context_after_a_trusted_click() {
                     .unwrap()
                     .is_none()
             );
-            click_frame();
-            assert_eq!(next_report(&mut app, &fixture, "frame-submit", 5), 1);
-            assert_eq!(design_value(&mut app, &host, submissions), "1");
+            click_frame(&mut app, submissions);
+            let armed = arm_design_pick(&mut app, &host, fixture.port);
+            design_value(
+                &mut app,
+                &host,
+                "document.getElementById('settings').showModal()",
+            );
+            assert!(wait_for_design_pick(&mut app, armed).unwrap().is_none());
+            assert_eq!(
+                design_value(
+                    &mut app,
+                    &host,
+                    "document.getElementById('settings').contains(document.activeElement)"
+                ),
+                "true"
+            );
+            let saves = "document.querySelector('#settings iframe').contentDocument.querySelector('form').dataset.submissions";
+            assert_eq!(design_value(&mut app, &host, saves), "0");
+
+            // Once cancellation reaches the app, an ordinary click belongs to the form.
+            click_frame(&mut app, saves);
             design_value(
                 &mut app,
                 &host,

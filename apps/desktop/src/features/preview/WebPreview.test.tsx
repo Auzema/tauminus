@@ -7,6 +7,8 @@ import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import designInput from "../../../src-tauri/src/preview/design-input.js?raw";
+import designPick from "../../../src-tauri/src/preview/design-pick.js?raw";
 
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
@@ -378,7 +380,30 @@ it("explains an unchecked platform and opens the running forward through the bac
   expect(f.links.open).toHaveBeenCalledWith("http://127.0.0.1:41000");
 });
 
-it("delivers the confirmed pick once to the project agent and drops a late pick after closing", async () => {
+async function pickMaskedFixture() {
+  const frame = document.createElement("iframe");
+  const loaded = new Promise<void>((resolve) => {
+    frame.addEventListener("load", () => resolve(), { once: true });
+  });
+  frame.srcdoc = `<main style="padding:16px"><span>visible-mask-sibling</span>
+    <span style="mask-image:linear-gradient(transparent,transparent)">masked-sample</span></main>
+    <output></output><script>${designInput}\n${designPick}
+    pickDesignElement(location.origin).then(value => { document.querySelector("output").value = value; });
+    </script>`;
+  document.body.append(frame);
+  try {
+    await loaded;
+    await userEvent.click(frame, { position: { x: 12, y: 12 }, force: true });
+    const picked = frame.contentDocument?.querySelector("output")?.value;
+    if (!picked) throw new Error("The fixture returned no picked element");
+    return picked;
+  } finally {
+    frame.remove();
+  }
+}
+
+it("delivers the confirmed visible pick once to the project agent and drops a late pick after closing", async () => {
+  const content = await pickMaskedFixture();
   fakeAgents.reset();
   const received: string[] = [];
   const sessions: SessionClient = {
@@ -420,27 +445,25 @@ it("delivers the confirmed pick once to the project agent and drops a late pick 
   await launch();
   const buttonPick = button("Pick element");
   await expect.element(buttonPick).toBeEnabled();
-  const content = JSON.stringify({
-    selector: "main > p",
-    html: "<p>Release notes</p>",
-    styles: { display: "block" },
-  });
   const pick = vi.spyOn(f.preview, "pickElement").mockResolvedValueOnce(content);
   await buttonPick.click();
   const dialog = page.getByRole("dialog", { name: "Send selected element to agent" });
-  await expect
-    .element(dialog.getByLabelText("Context preview"))
-    .toHaveTextContent("Untrusted page content (Design Mode): " + content);
+  const confirmation = dialog.getByLabelText("Context preview");
+  await expect.element(confirmation).toBeVisible();
+  const shown = confirmation.element().textContent;
+  expect(shown).toContain("visible-mask-sibling");
+  expect(shown).not.toContain("masked-sample");
+  const labeled = "Untrusted page content (Design Mode):\n" + content;
+  expect(shown).toBe(labeled);
   expect(f.app.getState().agentContext).toMatchObject({
     project: f.project.id,
-    payload: "Untrusted page content (Design Mode):\n" + content,
+    payload: labeled,
   });
   expect(received).toEqual([]);
   await dialog.getByRole("button", { name: "Send to agent" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  expect(received).toEqual([
-    "\u001b[200~Untrusted page content (Design Mode):\n" + content + "\u001b[201~",
-  ]);
+  expect(received).toEqual(["\u001b[200~" + labeled + "\u001b[201~"]);
+  expect(received[0]).not.toContain("masked-sample");
   pick.mockRejectedValueOnce(new Error("The browser could not inspect this element."));
   await buttonPick.click();
   await expect.element(page.getByText("The browser could not inspect this element.")).toBeVisible();
