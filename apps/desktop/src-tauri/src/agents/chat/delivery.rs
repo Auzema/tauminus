@@ -11,6 +11,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
+mod writer;
+pub(super) use writer::Writer;
+
 const UNCERTAIN: &str =
     "The previous note delivery could not be verified. Its notes have been retained.";
 const MAX_RECORD: u64 = 512 * 1024;
@@ -63,6 +66,9 @@ pub(super) struct Record {
     lock_id: [u64; 2],
     pub batch: Batch,
     pub checkpoint: Checkpoint,
+    // Older receipts can still prove presence. They cannot prove that a missing row is safe to retry.
+    #[serde(default)]
+    writer: Option<Writer>,
 }
 
 pub(super) struct History {
@@ -83,10 +89,16 @@ pub(super) enum Decision {
     Write(String, Lease),
 }
 
+/// Sample the process while the newly spawned child handle still owns its PID.
+pub(super) fn capture_writer(pid: Option<u32>) -> Option<Writer> {
+    pid.and_then(|pid| Writer::capture(pid).ok())
+}
+
 pub(super) fn reconcile(
     context: &Prepared,
     session: &str,
     request: Request,
+    sdk_writer: Option<Writer>,
 ) -> Result<Decision, &'static str> {
     let scope_digest =
         Sha256::digest(format!("{}\0{session}", context.project.as_str()).as_bytes());
@@ -108,7 +120,17 @@ pub(super) fn reconcile(
             return Err(UNCERTAIN);
         }
     }
+    // Establish death before reading history. If an orphan writes and exits during the scan,
+    // an earlier observation of absence must never authorize another submission.
+    let prior_gone = previous
+        .as_ref()
+        .is_none_or(|record| record.writer.as_ref().is_some_and(Writer::gone));
     let history = evidence::history(context, session, &request.batch, previous.as_ref())?;
+    if previous.is_some() && !history.previous && !prior_gone {
+        return Err(
+            "The previous SDK writer may still save these notes. Retry after its delivery can be verified.",
+        );
+    }
     journal.check().map_err(|_| UNCERTAIN)?;
     if let Some(old) = previous
         && history.previous
@@ -122,11 +144,17 @@ pub(super) fn reconcile(
     }
     let id = request.batch.id.clone();
     let current = history.current;
+    let writer = if current {
+        None
+    } else {
+        Some(sdk_writer.ok_or(UNCERTAIN)?)
+    };
     journal
         .save(&Record {
             scope,
             lock_id: identity(&journal.lock).map_err(|_| UNCERTAIN)?,
             batch: request.batch,
+            writer,
             checkpoint: Checkpoint {
                 size: history.checkpoint.size,
                 dev: history.checkpoint.dev,
@@ -370,6 +398,7 @@ mod tests {
                 scope: "scope".into(),
                 lock_id: identity(&journal.lock).unwrap(),
                 batch: Batch::new("id".into(), vec![], "text"),
+                writer: None,
                 checkpoint: Checkpoint {
                     size: 1,
                     dev: 1,
@@ -419,6 +448,7 @@ mod tests {
             scope: "scope".into(),
             lock_id: identity(&one.lock).unwrap(),
             batch: Batch::new("id".into(), vec![], "secret note"),
+            writer: None,
             checkpoint: Checkpoint {
                 size: 1,
                 dev: 1,

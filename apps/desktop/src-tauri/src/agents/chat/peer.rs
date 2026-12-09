@@ -140,6 +140,7 @@ impl Submission {
         conversation: &str,
         batch: Option<super::delivery::Request>,
         text: String,
+        sdk_writer: Option<super::delivery::Writer>,
     ) -> Result<Self, &'static str> {
         let Some(request) = batch else {
             return Ok(Self::Write {
@@ -151,7 +152,7 @@ impl Submission {
         let target = std::sync::Arc::clone(context);
         let session = conversation.to_owned();
         tokio::task::spawn_blocking(move || {
-            match super::delivery::reconcile(&target, &session, request)? {
+            match super::delivery::reconcile(&target, &session, request, sdk_writer)? {
                 super::delivery::Decision::Confirmed(receipt) => Ok(Self::Confirmed(receipt)),
                 super::delivery::Decision::Write(id, lease) => Ok(Self::Write {
                     id,
@@ -212,6 +213,7 @@ impl Peer {
         let mut child = command
             .spawn()
             .map_err(|_| "Claude Code could not start.")?;
+        let sdk_writer = super::delivery::capture_writer(child.id());
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let conversation = conversation.to_owned();
@@ -271,7 +273,7 @@ impl Peer {
                         _ = raw_requested.changed(), if !returning => continue,
                         message = receiver.recv(), if pending.is_none() => {
                             let Some((text, batch, answer)) = message else { return Ok(()) };
-                            let (id,text,lease) = match Submission::prepare(&context, &conversation, batch, text).await {
+                            let (id,text,lease) = match Submission::prepare(&context, &conversation, batch, text, sdk_writer.clone()).await {
                                 Ok(Submission::Write { id,text,lease }) => (id,text,lease),
                                 Ok(Submission::Confirmed(receipt)) => {
                                     let _ = answer.send(Ok(receipt));

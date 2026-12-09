@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod eligibility;
+mod restart;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
