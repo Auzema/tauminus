@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 
 import { StrictMode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -18,7 +18,7 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { HostInput, HostView, HostsClient, IdentityView, SessionSpec } from "@/ipc/index.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
-import type { AddHostMode } from "./add-host.ts";
+import { signsAs, type AddHostMode } from "./add-host.ts";
 
 const shells: Workbench[] = [];
 afterEach(() => {
@@ -27,6 +27,7 @@ afterEach(() => {
 
 interface Setup {
   app: Workbench;
+  vault: ReturnType<typeof fakeVault>;
   /** Each host_test call's host: a try connects. */
   tried: HostInput[];
   /** Each session opened. */
@@ -60,12 +61,13 @@ async function setup(
     opened.push(spec);
     return openSession(spec, size, events);
   };
+  const vault = fakeVault();
   const app = new Workbench({
     sessions,
     projects,
     hosts: options.wrap ? options.wrap(counted) : counted,
     layout: fakeLayout(),
-    vault: fakeVault(),
+    vault,
     settings: fakeSettings(),
     userAgent: "test",
     storage: localStorage,
@@ -76,7 +78,7 @@ async function setup(
   await app.hosts.load();
   const toasts: string[] = [];
   app.onToast((message) => toasts.push(message));
-  return { app, tried, opened, toasts, closed: [] };
+  return { app, vault, tried, opened, toasts, closed: [] };
 }
 
 function open(
@@ -788,6 +790,108 @@ describe("An import under way", () => {
 });
 
 describe("File or cloud", () => {
+  const fileIdentity = { id: "file-key", name: "Import identity" };
+  const secret = "synthetic-import-credential";
+  async function cacheAccount(made: Setup) {
+    await made.app.vault.create("fixture vault password");
+    await made.app.vault.saveIdentity({ ...fileIdentity, user: "deploy", password: secret });
+    return made.app.vault.getSnapshot().identities;
+  }
+
+  it.each([
+    { format: "MobaXterm", pick: /MobaXterm/, group: "MobaXterm", address: "web.moba.internal" },
+    { format: "CSV", pick: /A CSV file/, group: "CSV import", address: "first.example" },
+  ])(
+    "saves the SSH account shown for a picked $format file with stale window metadata",
+    async ({ format, pick, group, address }) => {
+      const made = await setup({
+        wrap: (client) => ({
+          ...client,
+          async csvPreview() {
+            // A recognized host column makes the CSV selectable on the initial pick.
+            const first = await client.csvPreview();
+            return (
+              first &&
+              client.csvRemap(
+                first.token,
+                first.columns.map((col) => (col.name === "Machine" ? "host" : col.field)),
+              )
+            );
+          },
+        }),
+      });
+      const cached = await cacheAccount(made);
+      await made.app.hosts.saveGroup({ name: group, settings: { identity: fileIdentity.id } });
+      await open(made, { mode: "fileOrCloud", identities: cached });
+      // Another window edits the same identity before this one opens the native preview.
+      await made.vault.saveIdentity({ ...fileIdentity, user: "admin" });
+      const read = vi.spyOn(made.vault, "identities");
+      const picked = vi.spyOn(made.app.hosts, "filePreview");
+      await page.getByRole("button", { name: pick }).click();
+      const preview = page.getByRole("region", { name: format + " import preview" });
+      const selected = preview.getByRole("checkbox", { name: /Item 1:/ });
+      await expect.element(selected).toBeChecked();
+      const reviewed = selected.element().closest("label")?.textContent;
+      expect(preview.element().textContent).not.toContain(secret);
+      await preview.getByRole("button", { name: "Import selected hosts" }).click();
+      await expect.poll(() => savedHosts(made).some((host) => host.address === address)).toBe(true);
+      const saved = savedHosts(made).find((host) => host.address === address)!;
+      const login = await made.app.hosts.login(saved);
+      expect(login.identity?.id).toBe(fileIdentity.id);
+      const account = signsAs(saved, await made.vault.identities(), login)?.user;
+      expect(account).toBe("admin");
+      expect(reviewed).toContain(account + "@" + address);
+      expect(read).toHaveBeenCalledWith((await picked.mock.results[0]!.value)!.token);
+    },
+  );
+
+  it("clears only the CSV selection whose same-ID SSH account changed on remap", async () => {
+    const made = await setup();
+    const cached = await cacheAccount(made);
+    await made.app.hosts.saveGroup({ id: "csv", name: "CSV import" });
+    await made.app.hosts.saveGroup({
+      name: "prod",
+      parent: "csv",
+      settings: { identity: fileIdentity.id, port: 2222 },
+    });
+    await open(made, { mode: "fileOrCloud", identities: cached });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    const selected = page.getByRole("checkbox", { name: /first\.example:2222/ });
+    await expect.element(selected).toBeChecked();
+    await expect.element(selected).toHaveAccessibleName(/deploy@first\.example:2222/);
+    await made.vault.saveIdentity({ ...fileIdentity, user: "admin" });
+    const read = vi.spyOn(made.vault, "identities");
+    const remap = vi.spyOn(made.app.hosts, "csvRemap");
+    // The selected web and db rows keep their effective ports after unmapping.
+    await page.getByRole("combobox", { name: "Column 4: Port" }).selectOptions("");
+    await expect.element(selected).not.toBeChecked();
+    await expect.element(selected).toHaveAccessibleName(/admin@first\.example:2222/);
+    expect(read).toHaveBeenCalledWith((await remap.mock.results[0]!.value).token);
+    await expect.element(page.getByRole("checkbox", { name: /reader@db\.example/ })).toBeChecked();
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => savedHosts(made).map((host) => host.label)).toEqual(["db"]);
+  });
+
+  it("shows the conditional SSH account when the vault locks before a file preview", async () => {
+    const made = await setup();
+    const cached = await cacheAccount(made);
+    await made.app.hosts.saveGroup({
+      name: "MobaXterm",
+      settings: { identity: fileIdentity.id, user: "operator" },
+    });
+    await open(made, { mode: "fileOrCloud", identities: cached });
+    await made.vault.lock();
+    await page.getByRole("button", { name: /MobaXterm/ }).click();
+    const preview = page.getByRole("region", { name: "MobaXterm import preview" });
+    const host = preview.getByRole("checkbox", { name: /web\.moba\.internal/ });
+    await expect
+      .element(host)
+      .toHaveAccessibleName(/vault identity file-key when set, fallback operator/);
+    expect(preview.element().textContent).not.toContain("deploy");
+    expect(preview.element().textContent).not.toContain(secret);
+  });
+
   it("shows a shortened MobaXterm folder in preview and in the saved host report", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
@@ -1010,18 +1114,10 @@ describe("File or cloud", () => {
       parent: root.id,
       settings: { identity: "prod-key" },
     });
-    const identities = ["root-key", "prod-key"].map((id) => ({
-      id,
-      name: "Operations",
-      user: "vault-user",
-      hasPassword: false,
-      hasKey: true,
-      certificateValidity: null,
-      publicKey: null,
-      sync: false,
-      references: {},
-    }));
-    await open(made, { mode: "fileOrCloud", identities });
+    await made.vault.create("fixture vault password");
+    await made.vault.saveIdentity({ id: "root-key", name: "Operations", user: "vault-user" });
+    await made.vault.saveIdentity({ id: "prod-key", name: "Operations", user: "vault-user" });
+    await open(made, { mode: "fileOrCloud", identities: await made.vault.identities() });
     await page.getByRole("button", { name: "A CSV file…" }).click();
     await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
     const preview = page.getByRole("region", { name: "CSV import preview" });
