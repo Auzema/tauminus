@@ -311,6 +311,19 @@ pub struct FileImportRow {
     pub folder_available: bool,
 }
 
+impl FileImportRow {
+    fn check_login(&self, inventory: &Inventory, host: &Host) -> Result<(), HostsError> {
+        let (user, port) = inventory.login_for(host);
+        if self.user != user || self.port != port {
+            return Err(HostsError::Target(format!(
+                "the SSH login for {} changed; refresh the preview and select the host again",
+                host.label.as_str()
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// What importing each of `entries` would do to `inventory`, in their order
 /// (spec 4.4-R2): the checks [`HostBook::import_entries`] makes. O(H + n).
 pub fn config_states_in(inventory: &Inventory, entries: &[ConfigHost]) -> Vec<ConfigState> {
@@ -1382,7 +1395,7 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, None, None)
+        self.add_entries(source.group(), entries, Repeats::Name, None, None, None)
             .await
     }
 
@@ -1402,7 +1415,7 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline), None)
+        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline), None, None)
             .await
     }
 
@@ -1431,10 +1444,10 @@ impl HostBook {
     }
 
     /// Pairs file-import decisions with the exact stored inventory that produced them.
-    pub async fn versioned_file_import_rows(
+    pub async fn versioned_file_import_rows<'a>(
         &self,
         root: &str,
-        entries: &[ConfigHost],
+        entries: impl IntoIterator<Item = &'a ConfigHost>,
     ) -> Result<(Vec<FileImportRow>, StoreVersion), HostBookError> {
         let (inventory, version) = self.saved_with_version().await?;
         // Saving takes the first matching group in inventory order, even when names repeat.
@@ -1449,7 +1462,7 @@ impl HostBook {
         let free = MAX_GROUPS.saturating_sub(inventory.groups().count());
         let root = groups.get(&(None, root)).copied();
         let rows = entries
-            .iter()
+            .into_iter()
             .map(|entry| {
                 let mut group = root;
                 let mut missing = usize::from(root.is_none());
@@ -1545,7 +1558,7 @@ impl HostBook {
         group: &str,
         entries: Vec<ConfigHost>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
-        self.add_entries(group, entries, Repeats::NameOrAddress, None, None)
+        self.add_entries(group, entries, Repeats::NameOrAddress, None, None, None)
             .await
     }
 
@@ -1565,24 +1578,28 @@ impl HostBook {
             Repeats::NameOrAddress,
             Some(deadline.into()),
             None,
+            None,
         )
         .await
     }
 
-    /// Saves the chosen file rows only against the inventory used to recheck their logins.
-    pub async fn import_reviewed_file_by(
+    /// Saves selected file records only if their effective login still matches the preview.
+    /// A changed login aborts the edit. A supplied version also guards a preceding row-by-row check.
+    pub async fn import_file_rows_by(
         &self,
         group: &str,
-        entries: Vec<ConfigHost>,
-        version: StoreVersion,
+        rows: Vec<(ConfigHost, FileImportRow)>,
+        checked_version: Option<StoreVersion>,
         deadline: impl Into<ImportDeadline>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
+        let (entries, expected): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         self.add_entries(
             group,
             entries,
             Repeats::Name,
             Some(deadline.into()),
-            Some(version),
+            Some(&expected),
+            checked_version,
         )
         .await
     }
@@ -1593,6 +1610,7 @@ impl HostBook {
         entries: Vec<ConfigHost>,
         repeats: Repeats,
         deadline: Option<ImportDeadline>,
+        expected: Option<&[FileImportRow]>,
         checked_version: Option<StoreVersion>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
         let mut ids = Vec::with_capacity(entries.len() + 1);
@@ -1640,7 +1658,7 @@ impl HostBook {
                     .map(|h| h.label.as_str().to_owned())
                     .collect();
                 let saved = (repeats == Repeats::NameOrAddress).then(|| Saved::of(inventory));
-                for (mut entry, id) in entries.into_iter().zip(ids) {
+                for (at, (mut entry, id)) in entries.into_iter().zip(ids).enumerate() {
                     let alias = entry.alias.clone();
                     if let Some(problem) = entry.problem {
                         report.skipped.push((alias, problem));
@@ -1686,6 +1704,9 @@ impl HostBook {
                     host.group = Some(folder_group(
                         inventory, &top, &folder, &mut made, &mut fresh,
                     )?);
+                    if let Some(rows) = expected {
+                        rows[at].check_login(inventory, &host)?;
+                    }
                     let id = host.id.clone();
                     match inventory.put_host(host) {
                         Ok(()) => report.added.push(id),

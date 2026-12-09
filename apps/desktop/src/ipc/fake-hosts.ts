@@ -160,7 +160,13 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   let csvList: CsvPreview | null = null;
   const observeCsv = (fields: (CsvField | null)[]): CsvPreview => {
     fileGroup = "CSV import";
-    const credentials = ["Password", "Gateway PIN", "Recovery OTP"];
+    const credentials = [
+      "Password",
+      "Gateway PIN",
+      "Recovery OTP",
+      "devicePINHint",
+      "backupOtpSeed",
+    ];
     const columns = ["Label", "Machine", "User", "Port", "Folder", ...credentials].map(
       (name, i) => ({
         name,
@@ -184,7 +190,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         port: Number(get("port")) || 22,
         group: get("group").split("/").filter(Boolean),
         folderAvailable: true,
-        folderTruncated: false,
+        folderShortened: false,
         problem: !address
           ? "no host name is set"
           : hosts.some((h) => h.label === name)
@@ -595,8 +601,8 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         ["desk", "rdp.moba.internal"],
       ] as const;
       const rows = sessions.map(([name, address], at) => {
-        const folderTruncated = name === "moba-db";
-        const group = folderTruncated
+        const folderShortened = name === "moba-db";
+        const group = folderShortened
           ? ["a", "b", "c", "d"].map((part) => part.repeat(128))
           : at === 2
             ? ["Build"]
@@ -610,7 +616,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           port,
           group,
           folderAvailable: true,
-          folderTruncated,
+          folderShortened,
           problem:
             name === "desk"
               ? "a RDP session, not SSH"
@@ -684,7 +690,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           false,
         );
         added += 1;
-        if (row.folderTruncated) {
+        if (row.folderShortened) {
           const actual = [fileGroup, ...row.group].join("/");
           const displayPath = actual.length > 255 ? actual.slice(0, 255) + "…" : actual;
           folderChanges.push(

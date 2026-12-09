@@ -137,6 +137,23 @@ export function FileImportForm({ store, busy }: { store: HostsStore; busy: boole
           {kind === "csv" && (
             <fieldset className="grid gap-1">
               <legend>Map CSV columns</legend>
+              <Button
+                size="sm"
+                disabled={disabled}
+                onClick={() =>
+                  void run(async () => {
+                    receive(
+                      await store.csvRemap(
+                        preview.token,
+                        preview.columns.map((column) => column.field),
+                      ),
+                      preview,
+                    );
+                  })
+                }
+              >
+                Refresh preview
+              </Button>
               {preview.columns.map((column, i) => (
                 // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
                 <label key={i} className="flex flex-wrap items-center gap-2">
@@ -188,8 +205,8 @@ export function FileImportForm({ store, busy }: { store: HostsStore; busy: boole
                     Item {row.sourceItem}: {row.name}, {row.user && `${row.user}@`}
                     {row.address}:{row.port}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
+                    {row.folderShortened && " (source folder shortened)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
-                    {row.folderTruncated && " (source folder shortened)"}
                     {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&
                       selected !== i &&

@@ -929,13 +929,13 @@ describe("File or cloud", () => {
     await page.getByRole("button", { name: "A CSV file…" }).click();
     const apply = page.getByRole("button", { name: "Import selected hosts" });
     await expect.element(apply).toHaveAttribute("aria-disabled", "true");
-    await expect.element(page.getByRole("combobox", { name: "Column 6: Password" })).toBeDisabled();
-    await expect
-      .element(page.getByRole("combobox", { name: "Column 7: Gateway PIN" }))
-      .toBeDisabled();
-    await expect
-      .element(page.getByRole("combobox", { name: "Column 8: Recovery OTP" }))
-      .toBeDisabled();
+    await Promise.all(
+      ["Password", "Gateway PIN", "Recovery OTP", "devicePINHint", "backupOtpSeed"].map((name, i) =>
+        expect
+          .element(page.getByRole("combobox", { name: "Column " + (i + 6) + ": " + name }))
+          .toBeDisabled(),
+      ),
+    );
     await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
     const alternate = "Item 2: web, dev@second.example:2200, folder lab (duplicate of item 1)";
     await expect.element(page.getByText(alternate, { exact: true })).toBeVisible();
@@ -954,7 +954,7 @@ describe("File or cloud", () => {
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent(
-        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password, Gateway PIN, Recovery OTP",
+        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password, Gateway PIN, Recovery OTP, devicePINHint, backupOtpSeed",
       );
     expect(writes).toEqual([[1]]);
     const [host] = savedHosts(made);
@@ -1014,6 +1014,62 @@ describe("File or cloud", () => {
     await changed.click();
     await page.getByRole("button", { name: "Import selected hosts" }).click();
     await expect.poll(() => writes).toEqual([[0]]);
+  });
+
+  it("refreshes a failed import and requires a new choice for the changed login", async () => {
+    const writes: number[][] = [];
+    let changed = false;
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const [first] = next.rows;
+          if (!first) throw new Error("missing CSV fixture");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                port: changed ? 2202 : 2201,
+                folderShortened: true,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          if (!changed) {
+            changed = true;
+            throw new Error(
+              "the SSH login for web changed; refresh the preview and select the host again",
+            );
+          }
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(page.getByRole("checkbox", { name: /first.example:2201.*source folder shortened/ }))
+      .toBeChecked();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Import from a CSV file failed: the SSH login for web changed; refresh the preview and select the host again",
+      );
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    const updated = page.getByRole("checkbox", { name: /first.example:2202/ });
+    await expect.element(updated).not.toBeChecked();
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([[0]]);
+    await updated.click();
+    await apply.click();
+    await expect.poll(() => writes).toEqual([[0], [0]]);
   });
 
   it("reports a mapped folder omitted from an otherwise successful save", async () => {

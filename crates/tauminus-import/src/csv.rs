@@ -194,7 +194,7 @@ pub fn mapped(text: &str, fields: &[Option<CsvField>]) -> Result<Mapped, &'stati
     let mut sessions = Vec::new();
     let mut source_items = Vec::new();
     // mRemoteNG: containers by id, with their parent.
-    let mut containers: HashMap<String, (String, String)> = HashMap::new();
+    let mut containers = HashMap::new();
     for (at, (row, extra)) in rows.by_ref().take(MAX_ROWS).enumerate() {
         omitted_columns = omitted_columns.max((row.len() + extra).saturating_sub(header.len()));
         let field = |want: CsvField| {
@@ -206,12 +206,15 @@ pub fn mapped(text: &str, fields: &[Option<CsvField>]) -> Result<Mapped, &'stati
         };
         if field(CsvField::NodeType).is_some_and(|t| t.eq_ignore_ascii_case("container")) {
             if let Some(id) = field(CsvField::Id) {
+                let original = field(CsvField::Name).unwrap_or_default();
+                let name = crate::name(&original);
                 containers.insert(
                     id,
-                    (
-                        crate::name(&field(CsvField::Name).unwrap_or_default()),
-                        field(CsvField::Parent).unwrap_or_default(),
-                    ),
+                    Container {
+                        shortened: name != original,
+                        name,
+                        parent: field(CsvField::Parent).unwrap_or_default(),
+                    },
                 );
             }
             continue;
@@ -243,18 +246,26 @@ pub fn mapped(text: &str, fields: &[Option<CsvField>]) -> Result<Mapped, &'stati
     let hosts = sessions
         .into_iter()
         .map(|(mut session, group, parent)| {
-            session.folder = match (parent, group) {
-                (Some(parent), _) if !containers.is_empty() => folder_of(&containers, &parent),
-                (_, Some(group)) => group
-                    .split(['/', '\\'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .take(crate::MAX_FOLDERS)
-                    .map(str::to_owned)
-                    .collect(),
-                _ => Vec::new(),
+            let (requested, shortened) = match (parent, group) {
+                (Some(parent), _) if containers.contains_key(&parent) => {
+                    folder_of(&containers, &parent)
+                }
+                (_, Some(group)) => (
+                    group
+                        .split(['/', '\\'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .take(crate::MAX_FOLDERS + 1)
+                        .map(str::to_owned)
+                        .collect(),
+                    false,
+                ),
+                _ => (Vec::new(), false),
             };
-            session.into_config()
+            session.folder = requested;
+            let mut host = session.into_config();
+            host.folder_truncated |= shortened;
+            host
         })
         .collect();
     Ok(Mapped {
@@ -270,23 +281,32 @@ fn is_ssh(protocol: &str) -> bool {
     matches!(p.as_str(), "ssh" | "ssh2" | "sftp" | "ssh shell") || p.starts_with("ssh ")
 }
 
+struct Container {
+    name: String,
+    parent: String,
+    shortened: bool,
+}
+
 /// The container names from the root down to `id`, the innermost
 /// [`crate::MAX_FOLDERS`] of them: a deeper chain, or a loop, stops there.
 /// O(d) for d ≤ 15.
-fn folder_of(containers: &HashMap<String, (String, String)>, id: &str) -> Vec<String> {
+fn folder_of(containers: &HashMap<String, Container>, id: &str) -> (Vec<String>, bool) {
     let mut path = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     let mut at = id;
-    while let Some((name, parent)) = containers.get(at) {
+    let mut shortened = false;
+    while let Some(container) = containers.get(at) {
         if path.len() >= crate::MAX_FOLDERS || seen.contains(&at) {
+            shortened = true;
             break;
         }
         seen.push(at);
-        path.push(name.clone());
-        at = parent;
+        shortened |= container.shortened;
+        path.push(container.name.clone());
+        at = &container.parent;
     }
     path.reverse();
-    path
+    (path, shortened)
 }
 
 /// RFC 4180 records. O(n).
