@@ -78,7 +78,8 @@ start. Download them only from this repository's
   Control-click the app and choose Open instead.
 - **Windows.** Run the `.msi` or the `-setup.exe`. When SmartScreen says it
   protected your PC, choose More info, then Run anyway.
-- **Linux.** Install the `.deb` with `sudo apt install ./Tauminus_*.deb`, or
+- **Linux.** Tauminus uses WebKitGTK 2.40 or later with the 4.1 API.
+  Install the `.deb` with `sudo apt install ./Tauminus_*.deb`, or
   the `.rpm` with `sudo dnf install ./Tauminus-*.rpm`. The `.AppImage` runs
   after `chmod +x`; it needs FUSE 2 (`libfuse2` on Debian and Ubuntu).
 

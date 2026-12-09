@@ -120,6 +120,15 @@ export class ProjectsStore {
     return this.#needClient().createWorktree(id, expectedPath, name);
   }
 
+  async removeWorktree(project: ProjectView, entry: TaskWorktreeView): Promise<string> {
+    const current = this.#snapshot.projects.find((p) => p.id === project.id);
+    if (current?.path !== project.path || current.host !== null)
+      throw new Error(
+        "The project folder changed. Reopen Task worktrees to review the new location.",
+      );
+    return this.#needClient().removeWorktree(project.id, project.path, entry.branch, entry.path);
+  }
+
   async remove(id: string): Promise<void> {
     this.#landed(await this.#needClient().remove(id));
   }

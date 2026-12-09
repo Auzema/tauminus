@@ -17,6 +17,8 @@ use super::status_subscriptions::{app_with_events, expect_delivery};
 use super::{SecretFlowCanaries, call, save_password_identity, sync_now};
 #[path = "../../../../../crates/tauminus-sync/tests/support/s3_bucket.rs"]
 mod s3_bucket;
+#[path = "../../../../../crates/tauminus-sync/src/s3/sign.rs"]
+mod sign;
 use s3_bucket::{Bucket, KEY_ID};
 
 const MASTER: &str = "fixture-228-s3-vault-password";
@@ -33,6 +35,38 @@ fn completed(status: &Value, setup: &Value) -> bool {
         && status["offline"] == false
         && status["lastSuccess"].as_f64().is_some_and(|at| at > 0.0)
         && status["last"].get("error").is_some_and(Value::is_null)
+}
+
+fn check_signed_put(bucket: &Bucket, object: &str, body: &[u8]) {
+    let puts = bucket.put_headers.lock().unwrap();
+    let (target, headers) = puts
+        .get_key_value(&format!("/bucket/{object}"))
+        .expect("successful PUT of the snippet object");
+    let path: Vec<_> = target.split('/').skip(1).collect();
+    let request = sign::Request {
+        method: "PUT",
+        host: &headers["host"],
+        path: &path,
+        query: &[],
+        headers: &[("if-none-match", &headers["if-none-match"])],
+        payload: body,
+    };
+    let sign_with =
+        |secret: &str, date: &str| sign::sign(&request, "us-east-1", KEY_ID, secret, date);
+    let expected = sign_with(SIGNING_SECRET, &headers["x-amz-date"]);
+    assert!(
+        headers["x-amz-content-sha256"] == expected.payload_hash,
+        "PUT digest does not match its stored bytes"
+    );
+    assert!(
+        headers["authorization"] == expected.authorization,
+        "PUT signature does not match the saved fixture secret"
+    );
+    let wrong = sign_with("fixture-228-s3-other-secret", &expected.date);
+    assert!(
+        headers["authorization"] != wrong.authorization,
+        "the same PUT matched a different fixture secret"
+    );
 }
 
 fn check_saved_vault(canaries: &SecretFlowCanaries, stored: &[u8]) {
@@ -88,6 +122,7 @@ fn check_bucket(bucket: &Bucket, canaries: &SecretFlowCanaries, snippet_id: &str
             let values = record.values();
             assert_eq!(values["name"], LABEL);
             assert_eq!(values["body"], BODY);
+            check_signed_put(bucket, path, bytes);
             found = true;
         }
     }

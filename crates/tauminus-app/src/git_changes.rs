@@ -393,6 +393,46 @@ impl GitChanges {
         }
     }
 
+    /// Verify a disposable checkout using the same sealed policy as the Changes panel.
+    pub(crate) async fn task_checkout_is_clean(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        pins: &[PathPin],
+    ) -> Result<bool, GitError> {
+        let state = self.project(id, scope)?;
+        let mut git = GitHost::inspect(self.exec.as_ref(), &state, true).await?;
+        git.runner.pins.extend_from_slice(pins);
+        // The complete index and attributes must be safe before asking for
+        // status. Neither this check nor the sealed read runs clean helpers.
+        git.check_status_clean_filters(&GitStatus::default())
+            .await?;
+        let status = git
+            .runner
+            .read(
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--ignored",
+                    "--ignore-submodules=none",
+                ],
+                MAX_STATUS_BYTES,
+            )
+            .await?;
+        if status.truncated
+            || status.stopped_at_cap
+            || status.code != Some(0)
+            || !status.stderr.is_empty()
+        {
+            return Err(GitError::Unavailable(
+                "Git did not return a complete checkout status".into(),
+            ));
+        }
+        Ok(status.stdout.is_empty())
+    }
+
     pub fn attach_scope_lookup(&self, lookup: ScopeLookup) {
         let _ = self.scope_lookup.set(lookup);
     }

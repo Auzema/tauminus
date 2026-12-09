@@ -411,7 +411,8 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
             use webkit2gtk::{SettingsExt as _, WebViewExt as _};
             // Route script-initiated popups through the same deny-and-report
             // handler as clicked links. Otherwise WebKit silently drops them.
-            if let Err(error) = webview.with_webview(|platform| {
+            if let Err(error) = webview.with_webview(move |platform| {
+                design_pick::install(&platform.inner(), port);
                 if let Some(settings) = platform.inner().settings() {
                     settings.set_javascript_can_open_windows_automatically(true);
                 }
@@ -442,6 +443,16 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn pick_element(
+        &self,
+        label: &str,
+        port: u16,
+        reply: tokio::sync::oneshot::Sender<Result<Option<String>, PreviewHostError>>,
+    ) -> Result<(), PreviewHostError> {
+        design_pick::pick(self.webview(label)?, port, reply)
+    }
+
     fn navigate(&self, label: &str, url: &str) -> Result<(), PreviewHostError> {
         let port = self
             .views()
@@ -464,6 +475,8 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
     fn place(&self, label: &str, bounds: Bounds) -> Result<(), PreviewHostError> {
         let webview = self.webview(label)?;
         if bounds.width == 0.0 || bounds.height == 0.0 {
+            #[cfg(target_os = "linux")]
+            design_pick::cancel(&webview)?;
             return webview.hide().map_err(host_error);
         }
         let window = webview.window();
@@ -761,6 +774,20 @@ pub(crate) fn preview_reload(
     id: String,
 ) -> Result<(), CommandError> {
     Ok(previews.reload(parse_id(&id)?)?)
+}
+
+#[cfg(target_os = "linux")]
+mod design_pick;
+
+/// Captures sanitized element context from the selected preview on user request.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn preview_pick_element(
+    previews: State<'_, Arc<Previews>>,
+    id: String,
+) -> Result<Option<String>, CommandError> {
+    require_native_checks(NATIVE_CHECKED)?;
+    Ok(previews.pick_element(parse_id(&id)?).await?)
 }
 
 /// Moves the view with its tab, in logical pixels of the main window. The
