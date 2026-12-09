@@ -153,7 +153,7 @@ fn maximum_notes() -> String {
 }
 
 const PEER: &str = r#"
-import json,os,sys
+import json,os,sys,time
 def emit(obj): print(json.dumps(obj),flush=True)
 sid=sys.argv[sys.argv.index("--resume")+1]
 assert sys.argv[sys.argv.index("--tools")+1]==""
@@ -166,20 +166,19 @@ for line in sys.stdin:
     mode=m["message"]["content"]
     assert m["session_id"]==sid
     if mode=="exit before receipt": sys.exit(2)
-    if mode=="held":
-        open("received-held","w").close()
-        import time; time.sleep(60)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
     with open("accepted-by-peer","a") as f: print(sid, len(mode.encode()), file=f)
     emit({**m,"uuid":m["uuid"] if mode!="wrong receipt" else "wrong","isReplay":True})
+    while os.path.exists("hold-answer"): time.sleep(0.01)
     if mode=="replay then fail":
         emit({"type":"result","subtype":"error_during_execution","is_error":True,"session_id":sid})
         continue
     if mode=="replay then exit": sys.exit(3)
     content=[{"type":"tool_use","name":"private tool output"}]+[{"type":"text","text":""},{"type":"text","text":"x"}]*1024+[{"type":"text","text":"!"}]
     emit({"type":"assistant","message":{"role":"assistant","content":content},"session_id":sid})
+    while os.path.exists("hold-result"): time.sleep(0.01)
     emit({"type":"result","subtype":"success","is_error":False,"session_id":sid})
 "#;
 
@@ -427,6 +426,28 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             json!({"key":key,"generation":generation,"text":text}),
         )
     };
+    let wait_idle = |key: &Value| {
+        let key: AgentKeyView = serde_json::from_value(key.clone()).unwrap();
+        let slot = app
+            .state::<AgentsState>()
+            .chats
+            .slot(&key.try_into().unwrap())
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while tauri::async_runtime::block_on(async {
+            matches!(&*slot.view.lock().await, View::Chat { peer: Some(peer), .. } if peer.busy())
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Claude turn stayed busy"
+            );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polling on the synchronous IPC test thread"
+            )]
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
     assert!(send(&old, &json!("stale"), "stale").is_err());
     send(&old, &first, "hello").unwrap();
     let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -436,11 +457,13 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     );
     let max = maximum_notes();
     assert_eq!(max.len(), MAX_INPUT_BYTES);
+    wait_idle(&old);
     send(&old, &first, &max).unwrap();
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(5)).unwrap()["kind"],
         "assistant"
     );
+    wait_idle(&old);
     send(&old, &first, "replay then fail").unwrap();
     let failed_turn = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(failed_turn["kind"], "turnError");
@@ -450,7 +473,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         rx.recv_timeout(Duration::from_secs(5)).unwrap()["kind"],
         "assistant"
     );
+    wait_idle(&old);
     assert!(send(&old, &first, "exit before receipt").is_err());
+    wait_idle(&old);
     let mut resume = channels.clone();
     resume["key"] = old.clone();
     resume["generation"] = first.clone();
@@ -475,7 +500,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             fs::read_to_string(folder.join("accepted-by-peer"))
         );
     }
+    wait_idle(&new_key);
     send(&new_key, &second, "replay then exit").unwrap();
+    wait_idle(&new_key);
     let mut reopen = channels.clone();
     reopen["key"] = new_key.clone();
     reopen["generation"] = second;
@@ -489,34 +516,65 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let fresh = resumed["key"].clone();
     acknowledge(&resumed["session"], "again ready");
     let third = open(&fresh).unwrap()["generation"].clone();
-    let receipt = tauri::async_runtime::block_on(async {
-        let agents = app.state::<AgentsState>();
-        let key: AgentKeyView = serde_json::from_value(fresh.clone()).unwrap();
-        let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
-        let mut view = slot.view.lock().await;
-        current(&mut view, third.as_str().unwrap())
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .send("held".to_owned())
-            .unwrap()
-    });
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !folder.join("received-held").exists() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    let project = &added["added"]["id"];
+    call(
+        &app,
+        "git_diff_notes_save",
+        json!({"note":{"id":null,"projectId":project,"path":"review.md","side":"new",
+            "startLine":1,"endLine":1,"quoted":"","body":"Review the delayed answer."}}),
+    )
+    .unwrap();
+    let notes = call(
+        &app,
+        "git_diff_notes_prepare_send",
+        json!({"projectId":project}),
+    )
+    .unwrap();
+    fs::write(folder.join("hold-answer"), []).unwrap();
+    fs::write(folder.join("hold-result"), []).unwrap();
+    send(&fresh, &third, notes["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        call(
+            &app,
+            "git_diff_notes_consume",
+            json!({"projectId":project,"notes":notes["notes"]})
+        ),
+        Ok(json!(1))
+    );
+    let mut back = channels.clone();
+    back["key"] = fresh.clone();
+    back["generation"] = third.clone();
+    let refused = call(&app, "agent_chat_resume_raw", back.clone()).unwrap_err();
+    assert_eq!(refused["code"], "not_allowed");
+    assert_eq!(
+        refused["message"],
+        "Wait for the current reply before returning to the CLI."
+    );
+    assert_eq!(
+        send(&fresh, &third, "overlapping turn").unwrap_err()["code"],
+        "not_allowed"
+    );
+    fs::remove_file(folder.join("hold-answer")).unwrap();
+    let reply = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok())
+        .find(|event| event["generation"] == third)
+        .expect("the acknowledged Claude turn lost its reply");
+    assert_eq!(
+        reply,
+        json!({"generation":third,"kind":"assistant","text":format!("{}!", "x".repeat(1024))})
+    );
+    assert_eq!(
+        call(&app, "agent_chat_resume_raw", back.clone()).unwrap_err(),
+        refused
+    );
+    fs::remove_file(folder.join("hold-result")).unwrap();
+    wait_idle(&fresh);
     if scenario == "oversize" {
         let history = fs::OpenOptions::new()
             .write(true)
             .open(&transcript)
             .unwrap();
         history.set_len(16 * 1024 * 1024 + 1).unwrap();
-        let mut back = channels.clone();
-        back["key"] = fresh.clone();
-        back["generation"] = third.clone();
         let raw_only = call(&app, "agent_chat_resume_raw", back).unwrap();
-        assert!(tauri::async_runtime::block_on(receipt).is_err());
         acknowledge(&raw_only["session"], "raw after oversized chat history");
         assert_eq!(
             call(&app, "agent_chat_state", json!({"key":raw_only["key"]})).unwrap()["available"],
@@ -527,15 +585,11 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         return;
     }
     fs::write(folder.join("exit-on-raw"), []).unwrap();
-    let mut early = channels.clone();
-    early["key"] = fresh.clone();
-    early["generation"] = third.clone();
-    let outcome = call(&app, "agent_chat_resume_raw", early.clone());
+    let outcome = call(&app, "agent_chat_resume_raw", back.clone());
     if let Err(error) = &outcome {
         panic!("Fast raw resume was not acknowledged: {error}");
     }
-    assert!(call(&app, "agent_chat_resume_raw", early).is_err());
-    assert!(tauri::async_runtime::block_on(receipt).is_err());
+    assert!(call(&app, "agent_chat_resume_raw", back).is_err());
     call(
         &app,
         "agent_chat_close",
