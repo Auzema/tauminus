@@ -34,6 +34,7 @@ impl Vault {
     }
 
     fn change(&mut self, entry: Entry) {
+        assert_eq!(Entry::from_bytes(&entry.to_bytes()).unwrap(), entry);
         self.log.extend([&entry]).unwrap();
         self.entries.push(entry);
     }

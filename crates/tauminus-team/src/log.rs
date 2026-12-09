@@ -16,6 +16,8 @@ use crate::{Hash, TeamError};
 
 const ENTRY: &[u8] = b"tauminus-team/entry/1";
 
+mod decode;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     View,

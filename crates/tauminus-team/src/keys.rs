@@ -13,7 +13,7 @@ use crate::TeamError;
 use crate::encode::{Encoder, sha256};
 
 /// The longest user id: an OIDC subject or an email address.
-const MAX_USER: usize = 256;
+pub(crate) const MAX_USER: usize = 256;
 
 /// A member, as the identity provider names them.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
