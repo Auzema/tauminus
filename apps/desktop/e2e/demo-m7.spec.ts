@@ -50,13 +50,31 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
     options.dialog.getByRole("button", { name: "Check environment", exact: true }),
   ).toBeEnabled();
   await options.dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await page
-    .getByRole("button", { name: "New tab", exact: true })
-    .and(page.locator('[aria-haspopup="menu"]'))
-    .click();
-  await ui.launcher.getByRole("menuitem", { name: /Codex/u }).first().click();
-  const agent = ui.tabs.filter({ hasText: "Codex" });
-  await expect(agent).toHaveAttribute("aria-selected", "true");
+  const openCodex = async (name: string) => {
+    await page
+      .getByRole("button", { name: "New tab", exact: true })
+      .and(page.locator('[aria-haspopup="menu"]'))
+      .click();
+    await ui.launcher.getByRole("menuitem", { name: /Codex/u }).first().click();
+    const active = ui.tab({ selected: true });
+    await expect(active).toContainText("Codex");
+    await active.dblclick();
+    const title = page.getByRole("textbox", { name: "Tab name" });
+    await title.fill(name);
+    await title.press("Enter");
+    const tab = ui.tab({ name, exact: true });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(ui.focusedScreen).toContainText("$");
+    const pane = await ui.focusedPaneId();
+    if (!pane) throw new Error("Expected an open Codex pane");
+    return { tab, pane };
+  };
+  const observer = await openCodex("Codex observer");
+  const observerDraft = "QA-M7-observer-draft";
+  await ui.inputOf(ui.pane(observer.pane)).pressSequentially(observerDraft);
+  await expect(ui.focusedScreen).toContainText(observerDraft);
+  const reviewer = await openCodex("Codex reviewer");
+  expect(reviewer.pane).not.toBe(observer.pane);
   const inspector = page.getByRole("region", { name: "Project Inspector" });
   await inspector.getByRole("tab", { name: "Files" }).click();
   await inspector.locator('[data-file-path="README.md"]').click();
@@ -82,7 +100,7 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
   await expect(diff).toContainText("Staged diff");
   await expect(diff.getByText(added, { exact: false })).toBeVisible();
 
-  const note = "Keep this note in the draft.";
+  const note = "QA-M7-reviewer-only";
   await diff.getByRole("button", { name: "Add note on line 2" }).click();
   await diff.getByRole("textbox", { name: "Note", exact: true }).fill(note);
   await diff.getByRole("button", { name: "Save note", exact: true }).click();
@@ -93,19 +111,35 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
   const review = page.getByRole("dialog", { name: "Send 1 note" });
   await expect(review).toContainText("dev-box");
   await expect(review).toContainText("demo");
-  await expect(review).toContainText("Codex");
+  await expect(review.getByTestId("send-notes-preview")).toContainText(note);
+  const target = review.getByRole("button", { name: "Target session" });
+  await target.click();
+  await expect(page.getByRole("option", { name: /Codex observer/u })).toBeVisible();
+  await page.getByRole("option", { name: /Codex reviewer/u }).click();
+  await expect(target).toContainText("Codex reviewer");
   expect(await receive()).toEqual(before);
   await review.getByRole("button", { name: "Send notes", exact: true }).click();
   await expect
     .poll(async () => (await receive()).slice(before.length))
     .toEqual(["\u001b[200~README.md:L2\n> " + added + "\n" + note + "\u001b[201~"]);
   await expect(diff.getByTestId("diff-note-count")).toHaveText("0 notes");
-  await agent.click();
+  await expect(diff).toContainText(added);
+  await expect(diff).not.toContainText(note);
+  expect(await repository.contents()).toBe(original + added + "\n");
+  expect(await repository.git("show", ":README.md")).toBe(original + added + "\n");
+  await reviewer.tab.click();
+  await expect(ui.focusedPane).toHaveAttribute(ui.paneIdAttribute, reviewer.pane);
   await expect(ui.focusedScreen).toContainText("README.md:L2");
   await expect(ui.focusedScreen).toContainText(note);
-  await inspector.getByRole("textbox", { name: "Commit message for main" }).fill(message);
+  await observer.tab.click();
+  await expect(ui.focusedPane).toHaveAttribute(ui.paneIdAttribute, observer.pane);
+  await expect(ui.focusedScreen).toContainText(observerDraft);
+  await expect(ui.focusedScreen).not.toContainText(note);
+  const commitMessage = inspector.getByRole("textbox", { name: "Commit message for main" });
+  await expect(commitMessage).toHaveValue("");
+  await commitMessage.fill(message);
   await inspector.getByRole("button", { name: "Commit (1)" }).click();
   await expect(inspector.getByText("Working tree clean")).toBeVisible();
-  expect(await repository.git("log", "-1", "--format=%s")).toBe(message + "\n");
+  expect((await repository.git("log", "-1", "--format=%B")).trimEnd()).toBe(message);
   expect(await repository.git("show", "HEAD:README.md")).toBe(original + added + "\n");
 });

@@ -734,7 +734,7 @@ pub(crate) fn transfer_download(
 }
 
 /// Copies a local file into a remote folder under its name.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,

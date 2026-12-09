@@ -24,6 +24,8 @@ mod password_fill;
 mod path_confinement;
 mod recording_playback;
 mod saved_host_status;
+#[cfg(target_os = "linux")]
+mod session_discovery;
 mod status_subscriptions;
 mod transfer_recovery;
 mod workbench;
