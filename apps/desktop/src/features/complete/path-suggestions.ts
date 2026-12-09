@@ -26,16 +26,30 @@ export interface DirectoryReport {
   path: string;
 }
 
+/** Compare address literals without resolving names or changing the selected transport. */
+function hostKey(host: string): string | undefined {
+  const name = host.toLowerCase();
+  if (!name.includes(":")) return /^[a-z0-9.-]+$/u.test(name) ? name : undefined;
+  const literal = name.startsWith("[") && name.endsWith("]") ? name.slice(1, -1) : name;
+  if (!/^[a-f0-9:.]+$/u.test(literal)) return undefined;
+  try {
+    return new URL("http://[" + literal + "]/").hostname;
+  } catch {
+    return undefined;
+  }
+}
+
 /** OSC 7 is a file URI from the shell. Never resolve its authority or use it to select a host. */
 export function directoryReport(data: string): DirectoryReport | undefined {
   if (data.length > 4096) return undefined;
   const parts = /^file:\/\/([a-zA-Z0-9.\-[\]:]*)(\/[^?#]*)$/u.exec(data);
-  if (!parts || /%(?:2f|5c)/iu.test(data)) return undefined;
+  if (!parts || /%2f/iu.test(data)) return undefined;
   try {
     const path = decodeURIComponent(parts[2]!);
-    if (/[\p{Cc}\p{Cf}\\]/u.test(path) || path.split("/").includes("..") || path.startsWith("//"))
+    if (/[\p{Cc}\p{Cf}]/u.test(path) || path.split("/").includes("..") || path.startsWith("//"))
       return undefined;
-    return { authority: parts[1]!.toLowerCase(), path: path.replace(/^\/(?=[A-Za-z]:\/)/u, "") };
+    const authority = parts[1] ? hostKey(parts[1]) : "";
+    return authority === undefined ? undefined : { authority, path };
   } catch {
     return undefined;
   }
@@ -47,9 +61,8 @@ export function matchesAuthority(
   initialHost: string | undefined,
 ): boolean {
   return (
-    report.authority === "" ||
-    report.authority === initialHost ||
-    report.authority === (scope.host?.toLowerCase() ?? "localhost")
+    report.authority !== "" &&
+    (report.authority === initialHost || report.authority === hostKey(scope.host ?? "localhost"))
   );
 }
 
@@ -59,11 +72,17 @@ interface PathQuery {
   base: string;
 }
 
-function absolute(path: string): boolean {
-  return /^(?:\/(?!\/)|[A-Za-z]:\/)/u.test(path);
+/** Same simple case pairs as HostPath on Windows, including its Kelvin sign exclusion. */
+function windowsKey(part: string): string {
+  return Array.from(part, (char) => {
+    const lower = char.toLowerCase();
+    return Array.from(lower).length === 1 &&
+      (char.charCodeAt(0) < 128 || lower.charCodeAt(0) >= 128)
+      ? lower
+      : char;
+  }).join("");
 }
 
-/** Map exactly one literal argument directory to the pane project's relative namespace. */
 export function pathQuery(
   line: string,
   typed: TypedLine,
@@ -71,28 +90,44 @@ export function pathQuery(
   root: string,
 ): PathQuery | undefined {
   if (
-    !typed.words.length ||
+    !typed.words.some((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(word)) ||
     typed.quoted ||
-    !/^[\p{L}\p{N}_./: -]+$/u.test(line) ||
-    typed.current.startsWith("-") ||
-    !absolute(cwd)
+    !/^[\p{L}\p{N}_./:+@,%= -]+$/u.test(line) ||
+    /^[=-]/u.test(typed.current) ||
+    typed.current.startsWith("//") ||
+    typed.current.split("/").includes("..")
   )
     return undefined;
-  const normalizedRoot = root.replaceAll("\\", "/").replace(/\/+$/u, "");
-  if (!absolute(root.replaceAll("\\", "/")) || root.startsWith("\\\\")) return undefined;
+  const windows = /^[A-Za-z]:[\\/]/u.test(root);
+  if (!windows && (!root.startsWith("/") || root.startsWith("//"))) return undefined;
+  const rootParts = (windows ? root.replaceAll("\\", "/") : root).split("/").filter(Boolean);
+  if (windows) cwd = cwd.replace(/^\/(?=[a-z]:\/)/iu, "");
+  const absolute = (value: string) => (windows ? /^[a-z]:\//iu.test(value) : value.startsWith("/"));
+  if (!absolute(cwd) || (windows && cwd.includes("\\"))) return undefined;
   const slash = typed.current.lastIndexOf("/");
   const base = typed.current.slice(0, slash + 1);
-  if (typed.current.startsWith("//") || typed.current.split("/").includes("..")) return undefined;
-  const joined = (absolute(base) ? base : cwd + "/" + base)
-    .replace(/\/(?:\.\/|\/)+/gu, "/")
-    .replace(/\/+$/u, "");
-  const inScope = (p: string) => p === normalizedRoot || p.startsWith(normalizedRoot + "/");
-  if (!inScope(cwd.replace(/\/+$/u, "")) || !inScope(joined)) return undefined;
-  return {
-    folder: joined.slice(normalizedRoot.length).replace(/^\//u, ""),
-    prefix: typed.current.slice(slash + 1),
-    base,
+  if (windows && (base.startsWith("/") || (/^[A-Za-z]:/u.test(typed.current) && !absolute(base))))
+    return undefined;
+  const relative = (value: string) => {
+    const parts = value.split("/").filter((part) => part && part !== ".");
+    if (
+      parts.includes("..") ||
+      !rootParts.every((part, i) => {
+        const candidate = parts[i];
+        return (
+          candidate !== undefined &&
+          (windows ? windowsKey(part) === windowsKey(candidate) : part === candidate)
+        );
+      })
+    )
+      return undefined;
+    return parts.slice(rootParts.length).join("/");
   };
+  if (relative(cwd) === undefined) return undefined;
+  const folder = relative(absolute(base) ? base : cwd + "/" + base);
+  return folder === undefined
+    ? undefined
+    : { folder, prefix: typed.current.slice(slash + 1), base };
 }
 
 export function pathSuggestions(
@@ -108,11 +143,11 @@ export function pathSuggestions(
     if (
       (kind !== "file" && kind !== "dir") ||
       !rawName.startsWith(query.prefix) ||
-      !/^[\p{L}\p{N}_.-]+$/u.test(rawName) ||
+      !/^[\p{L}\p{N}_.:+@,%=-]+$/u.test(rawName) ||
       rawName === "." ||
       rawName === ".." ||
       (!query.prefix.startsWith(".") && rawName.startsWith(".")) ||
-      (!query.base && rawName.startsWith("-"))
+      (!query.base && /^[=-]/u.test(rawName))
     )
       continue;
     items.push({

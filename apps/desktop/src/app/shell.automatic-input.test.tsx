@@ -15,6 +15,7 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
+import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { fakeTriggers } from "@/ipc/fake-triggers.ts";
 import type { HostLinkClient, LinkView, SessionClient } from "@/ipc/index.ts";
@@ -33,11 +34,13 @@ function make(
   sessions: SessionClient = fakeSessions,
   hostLinks?: HostLinkClient,
   projects?: ReturnType<typeof fakeProjects>,
+  listCompletionDirectory?: PathSource["list"],
 ) {
   const shell = new Workbench({
     sessions,
     ...(hostLinks ? { hostLinks } : {}),
     ...(projects ? { projects } : {}),
+    ...(listCompletionDirectory ? { listCompletionDirectory } : {}),
     hosts,
     snippets,
     triggers: fakeTriggers(() => []),
@@ -936,6 +939,92 @@ it("counts trigger refusals without typing into an agent that needs input", asyn
     );
   }
   expect(delivery).not.toHaveBeenCalled();
+});
+
+const projectPrompt = (authority: string) =>
+  "\r\n\x1b]133;A\x07\x1b]7;file://" + authority + "/srv/work/src\x07$ \x1b]133;B\x07";
+
+it("completes a literal file through the send gate of the selected SSH project tmux pane", async () => {
+  const hosts = fakeHosts();
+  const {
+    hosts: [host],
+  } = await hosts.saveHost({ label: "Project server", address: "2001:db8::7" });
+  const projects = fakeProjects({
+    hosts: () => [host!.id],
+    folders: [{ host: host!.id, path: "/srv/work" }],
+  });
+  const key = { instance: "tmux:123:456", runtimeId: "$1" };
+  const launches: string[] = [];
+  const writes: string[] = [];
+  let output!: (data: Uint8Array) => void;
+  const sessions: SessionClient = {
+    async open(spec, size, events) {
+      launches.push(spec.kind);
+      const session = await fakeSessions.open({ kind: "local", project: "home" }, size, events);
+      events.runtime?.attached({
+        path: "control",
+        key,
+        witness: 18,
+        control: 17,
+        windows: [],
+        total: 0,
+      });
+      output = (part) => events.onOutput(part);
+      session.writeAutomatic = async (typed) => {
+        writes.push(typed);
+        return allowed;
+      };
+      return session;
+    },
+  };
+  const listing = vi.fn<PathSource["list"]>(async (_project, folder) => ({
+    entries:
+      folder === "src"
+        ? [{ kind: "dir", rawName: "year=2026" }]
+        : folder === "src/year=2026"
+          ? [{ kind: "file", rawName: "part=2.md" }]
+          : [{ kind: "file", rawName: "libstdc++.so" }],
+  }));
+  const gate = vi.fn<AgentsClient["gateInput"]>(async () => allowed);
+  const shell = make(gate, hosts, undefined, sessions, undefined, projects, listing);
+  await shell.hosts.load();
+  await shell.projects.load();
+  const { added } = await shell.projects.add({
+    host: host!.id,
+    path: "/srv/work",
+    name: "Project",
+  });
+  expect(shell.tabs.newTerminalIn(added, undefined, "tmux").ok).toBe(true);
+  const [pane] = await mount(shell);
+  expect(launches).toContain("runtime-new");
+  expect(pane!.spec).toMatchObject({ kind: "runtime", hostId: host!.id, project: added.id });
+  const show = async (text: string) => {
+    output(new TextEncoder().encode(text));
+    await new Promise<void>((done) => pane!.terminal.write("", done));
+  };
+  await show(projectPrompt("[2001:db8::8]") + "cat year");
+  expect(await pane!.complete()).toBe(false);
+  pane!.acceptCompletion();
+  expect(listing).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  await show(projectPrompt("[2001:db8::7]") + "cat lib++/lib");
+  expect(await pane!.complete()).toBe(true);
+  pane!.acceptCompletion();
+  await expect.poll(() => writes).toEqual(["stdc++.so "]);
+  await show(projectPrompt("[2001:db8::7]") + "cat year");
+  expect(await pane!.complete()).toBe(true);
+  pane!.acceptCompletion();
+  await expect.poll(() => writes).toEqual(["stdc++.so ", "=2026/"]);
+  await show("=2026/pa");
+  expect(await pane!.complete()).toBe(true);
+  pane!.acceptCompletion();
+  await expect.poll(() => writes).toEqual(["stdc++.so ", "=2026/", "rt=2.md "]);
+  expect(listing.mock.calls).toEqual([
+    [added.id, "src/lib++"],
+    [added.id, "src"],
+    [added.id, "src/year=2026"],
+  ]);
+  expect(gate).toHaveBeenCalled();
 });
 
 it("runs startup on a newly created runtime and reattaches after link recovery without rerunning it", async () => {

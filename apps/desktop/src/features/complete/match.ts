@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { SpecArg, SpecNode, SpecOption } from "./spec.ts";
-import type { TypedLine } from "./tokenize.ts";
+import { tokenize, type TypedLine } from "./tokenize.ts";
 
 export interface Suggestion {
   name: string;
@@ -12,6 +12,24 @@ export interface Suggestion {
 
 /** A command's spec, loaded when first asked for; `undefined` if none. */
 export type SpecLoader = (command: string) => Promise<SpecNode | undefined>;
+
+/** Each returned prefix belongs to the same screen observation as its menu entries. */
+export async function stableSuggestions(
+  read: () => string | undefined,
+  commands: readonly string[],
+  load: SpecLoader,
+) {
+  let line = read();
+  for (let tries = 0; line !== undefined && tries < 3; tries += 1) {
+    const typed = tokenize(line);
+    // oxlint-disable-next-line no-await-in-loop -- each retry uses the previous observation
+    const items = await suggest(typed, commands, load);
+    const now = read();
+    if (now === line) return { line, typed, items };
+    line = now;
+  }
+  return undefined;
+}
 
 /** Most suggestions offered at once. */
 export const MAX_SUGGESTIONS = 50;

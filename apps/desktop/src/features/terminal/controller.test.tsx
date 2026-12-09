@@ -2007,19 +2007,413 @@ describe("TerminalController completing the command being typed", () => {
       ]);
       controller.acceptCompletion(0);
       await expect.poll(() => writtenTo(sessions)).toBe("tes/");
-      await show("\r\n\x1b]7;file:///work/src\x07\x1b]133;A\x07$ \x1b]133;B\x07cat ./no");
+      await show(
+        "\r\n\x1b]133;C\x07\x1b]7;file://db.example/work/other\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07cat ./no",
+      );
+      expect(await controller.complete()).toBe(false);
+      await show("\r\n\x1b]133;A\x07\x1b]7;file:///work/src\x07$ \x1b]133;B\x07cat ./no");
+      expect(await controller.complete()).toBe(false);
+      const named = remote ? "db.example" : "localhost";
+      await show(
+        "\r\n\x1b]133;A\x07\x1b]7;file://" + named + "/work/src\x07$ \x1b]133;B\x07cat ./no",
+      );
       expect(await controller.complete()).toBe(true);
       controller.acceptCompletion(1);
       await expect.poll(() => writtenTo(sessions)).toBe("tes/te.md ");
       await show("\r\n\x1b]133;A\x07$ \x1b]133;B\x07cat ./no");
       expect(await controller.complete()).toBe(false);
       await show(
-        "\r\n\x1b]7;file://different-host/work/src\x07\x1b]133;A\x07$ \x1b]133;B\x07cat ./no",
+        "\r\n\x1b]133;A\x07\x1b]7;file://different-host/work/src\x07$ \x1b]133;B\x07cat ./no",
       );
       expect(await controller.complete()).toBe(false);
       expect(list).toHaveBeenCalledTimes(2);
     },
   );
+
+  it.each([false, true])(
+    "serves the newest shortcut while a directory is loading (another directory %s)",
+    async (otherFolder) => {
+      const held = deferred();
+      const list = vi.fn<PathSource["list"]>(async () => ({
+        entries: [{ rawName: "notes.md", kind: "file" }],
+      }));
+      list.mockImplementationOnce(async () => {
+        await held.promise;
+        return { entries: [{ rawName: "notes.md", kind: "file" }] };
+      });
+      const { sessions, controller } = setup({
+        spec: sshTo("db.example"),
+        paths: { current: () => ({ project: "db", host: "db.example", root: "/work" }), list },
+      });
+      await mount(controller);
+      sessions.resolveOpen();
+      await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+      const show = async (s: string) => {
+        sessions.events.onOutput(new TextEncoder().encode(s));
+        await new Promise<void>((done) => controller.terminal.write("", done));
+      };
+      await show("\x1b]133;A\x07\x1b]7;file://db.example/work/src\x07$ \x1b]133;B\x07cat n");
+      const old = controller.complete();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      await show(otherFolder ? "ested/no" : "o");
+      const latest = controller.complete();
+      held.resolve();
+      expect(await old).toBe(false);
+      expect(await latest).toBe(true);
+      expect(list.mock.calls).toEqual(
+        otherFolder
+          ? [
+              ["db", "src"],
+              ["db", "src/nested"],
+            ]
+          : [["db", "src"]],
+      );
+      controller.acceptCompletion();
+      await expect.poll(() => writtenTo(sessions)).toBe("tes.md ");
+    },
+  );
+
+  it.each([
+    "same word",
+    "append after listing",
+    "erase before listing",
+    "erase after listing",
+    "different prompt",
+    "different project",
+    "different folder",
+    "different argument",
+  ])(
+    "uses the echo that arrives after the second shortcut and before the shared listing (%s)",
+    async (change) => {
+      const held = deferred();
+      const list = vi.fn<PathSource["list"]>(async () => {
+        await held.promise;
+        return {
+          entries: [
+            { rawName: "nine.md", kind: "file" },
+            { rawName: "notes.md", kind: "file" },
+          ],
+        };
+      });
+      let project = "server-project";
+      const scope = vi.fn<PathSource["current"]>(() => ({
+        project,
+        host: "db.example",
+        root: "/work",
+      }));
+      const { sessions, controller } = setup({
+        spec: sshTo("db.example"),
+        paths: { current: scope, list },
+      });
+      await mount(controller);
+      sessions.resolveOpen();
+      await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+      const show = async (s: string) => {
+        sessions.events.onOutput(new TextEncoder().encode(s));
+        await new Promise<void>((done) => controller.terminal.write("", done));
+      };
+      const prompt = "\x1b]133;A\x07\x1b]7;file://db.example/work/src\x07$ \x1b]133;B\x07";
+      const erase = change.startsWith("erase");
+      const listingFirst = change.endsWith("after listing");
+      const key = erase ? "\x7f" : "o";
+      await show(prompt + (erase ? "cat no" : "cat n"));
+      const first = controller.complete();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      controller.type(key);
+      await expect.poll(() => writtenTo(sessions)).toBe(key);
+      let settled = false;
+      const latest = controller.complete().then((opened) => {
+        settled = true;
+        return opened;
+      });
+      const beforeEcho: boolean[] = [];
+      if (listingFirst) {
+        held.resolve();
+        await first;
+        // Drain the completed listing callbacks without delivering any terminal output.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        beforeEcho.push(controller.getCompletion() === undefined && !settled);
+        // An OSC title changes host output without echoing the edit.
+        await show("\x1b]2;still waiting\x07");
+        beforeEcho.push(controller.getCompletion() === undefined && !settled);
+      }
+      expect(beforeEcho).toEqual(listingFirst ? [true, true] : []);
+      await show(erase ? "\b \b" : "o");
+      if (change === "different prompt") await show("\r\n" + prompt + "cat no");
+      if (change === "different project") project = "replacement";
+      if (change === "different folder") await show("/other");
+      if (change === "different argument") await show(" no");
+      if (!listingFirst) held.resolve();
+      expect(await first).toBe(false);
+      const expected = erase ? ["nine.md", "notes.md"] : ["notes.md"];
+      const opened = change === "same word" || listingFirst || erase;
+      expect(await latest).toBe(opened);
+      expect(list.mock.calls).toEqual([["server-project", "src"]]);
+      expect(controller.getCompletion()?.items.map((item) => item.name) ?? []).toEqual(
+        opened ? expected : [],
+      );
+      controller.acceptCompletion();
+      const suffix = erase ? "ine.md " : "tes.md ";
+      await expect.poll(() => writtenTo(sessions)).toBe(key + (opened ? suffix : ""));
+    },
+  );
+
+  describe.each(["listing first", "echo first"])("%s", (order) => {
+    it.each([
+      {
+        name: "replacement",
+        start: "n",
+        keys: ["i", "\x7f", "o"],
+        partial: ["i", "\b", " ", "\b"],
+        end: "o",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "zsh renders only the final edit",
+        start: "n",
+        keys: ["ox", "\x7f"],
+        partial: [],
+        end: "o",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "zsh folds an edit back to the original line",
+        start: "no",
+        keys: ["x", "\x7f"],
+        partial: ["\x1b]2;waiting\x07"],
+        end: "",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "zsh final edit has the wrong letter",
+        start: "n",
+        keys: ["ox", "\x7f"],
+        partial: [],
+        end: "i",
+        names: [],
+        suffix: "",
+      },
+      {
+        name: "zsh redraw leaves the original line untouched",
+        start: "n",
+        keys: ["ox", "\x7f"],
+        partial: [],
+        end: "\x1b]2;still waiting\x07",
+        names: [],
+        suffix: "",
+      },
+      {
+        name: "coalesced erase to end of line",
+        start: "n",
+        keys: ["ox", "\x7f"],
+        partial: [],
+        end: "ox\b\x1b[K",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "coalesced erase of an explicit space",
+        start: "n",
+        keys: ["o ", "\x7f"],
+        partial: ["o", "\x1b[K"],
+        end: " \b\x1b[K",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "erase a pending double-width character",
+        start: "n",
+        keys: ["o界", "\x7f"],
+        partial: [],
+        end: "o界\b\b  \b\b",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "fragment before erase to end of line",
+        start: "n",
+        keys: ["ox", "\x7f"],
+        partial: ["o", "\x1b[K", "x", "\b"],
+        end: "\x1b[0K",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "erase a double-width character",
+        start: "no界",
+        keys: ["\x7f"],
+        partial: ["\b\b", "  ", "\b"],
+        end: "\b",
+        names: ["notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "two corrections before echo",
+        start: "n",
+        keys: ["otxx", "\x7f", "\x7f"],
+        partial: ["otxx", "\b \b", "\b", " "],
+        end: "\b",
+        names: ["notes.md"],
+        suffix: "es.md ",
+      },
+      {
+        name: "split erase",
+        start: "no",
+        keys: ["\x7f"],
+        partial: ["\b", " "],
+        end: "\b",
+        names: ["nine.md", "notes.md"],
+        suffix: "ine.md ",
+      },
+      {
+        name: "nested folder",
+        start: "n",
+        keys: ["ested/no"],
+        partial: ["ested/"],
+        end: "no",
+        names: ["nested/notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "shortcut during nested path echo",
+        start: "n",
+        keys: ["ested/no"],
+        beforeShortcut: "ested/n",
+        partial: ["\x1b]2;waiting\x07"],
+        end: "o",
+        names: ["nested/notes.md"],
+        suffix: "tes.md ",
+      },
+      {
+        name: "shortcut during erase",
+        start: "no",
+        keys: ["\x7f"],
+        beforeShortcut: "\b",
+        partial: [" "],
+        end: "\b",
+        names: ["nine.md", "notes.md"],
+        suffix: "ine.md ",
+      },
+      {
+        name: "new key during erase",
+        start: "no",
+        keys: ["\x7f"],
+        beforeShortcut: "\b",
+        extraKey: "i",
+        partial: [" ", "\b"],
+        end: "i",
+        names: ["nine.md"],
+        suffix: "ne.md ",
+      },
+    ])("waits for the full SSH redraw before offering the latest path ($name)", async (example) => {
+      const held = deferred();
+      const nested = example.names[0]?.startsWith("nested/");
+      const list = vi.fn<PathSource["list"]>(async (_project, folder) => {
+        if (folder === "src/nested")
+          return {
+            entries: [
+              { rawName: "nine.md", kind: "file" },
+              { rawName: "notes.md", kind: "file" },
+            ],
+          };
+        await held.promise;
+        if (nested) return { entries: [{ rawName: "not-in-nested.md", kind: "file" }] };
+        return {
+          entries: [
+            { rawName: "nine.md", kind: "file" },
+            { rawName: "notes.md", kind: "file" },
+          ],
+        };
+      });
+      const { sessions, controller } = setup({
+        spec: sshTo("db.example"),
+        paths: { current: () => ({ project: "db", host: "db.example", root: "/work" }), list },
+      });
+      await mount(controller);
+      sessions.resolveOpen();
+      await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+      const show = async (text: string) => {
+        sessions.events.onOutput(new TextEncoder().encode(text));
+        await new Promise<void>((done) => controller.terminal.write("", done));
+      };
+      await show(
+        "\x1b]133;A\x07\x1b]7;file://db.example/work/src\x07$ \x1b]133;B\x07cat " + example.start,
+      );
+      const stale = controller.complete();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      for (const key of example.keys) controller.type(key);
+      await expect.poll(() => writtenTo(sessions)).toBe(example.keys.join(""));
+      if (example.beforeShortcut) await show(example.beforeShortcut);
+      if (example.extraKey) controller.type(example.extraKey);
+      const typedKeys = example.keys.join("") + (example.extraKey ?? "");
+      await expect.poll(() => writtenTo(sessions)).toBe(typedKeys);
+      let finished = false;
+      const latest = controller.complete().then((opened) => {
+        finished = true;
+        return opened;
+      });
+      if (order === "listing first") {
+        held.resolve();
+        await stale;
+      }
+      for (const intermediate of example.partial) {
+        // oxlint-disable-next-line no-await-in-loop -- observe each paint before delivering the next SSH chunk.
+        await show(intermediate);
+        expect(controller.getCompletion()).toBeUndefined();
+        expect(finished).toBe(false);
+      }
+      await show(example.end);
+      if (order === "echo first") held.resolve();
+      expect(await stale).toBe(false);
+      expect(await latest).toBe(example.names.length > 0);
+      expect(controller.getCompletion()?.items.map((item) => item.name) ?? []).toEqual(
+        example.names,
+      );
+      const folders = nested ? ["src", "src/nested"] : ["src"];
+      expect(list.mock.calls.map(([, folder]) => folder)).toEqual(folders);
+      controller.acceptCompletion();
+      await expect.poll(() => writtenTo(sessions)).toBe(typedKeys + example.suffix);
+    });
+  });
+
+  it("discards a pending directory's entries when another marked prompt claims the same path", async () => {
+    const held = deferred();
+    const list = vi.fn<PathSource["list"]>(async () => ({
+      entries: [{ rawName: "new-file", kind: "file" }],
+    }));
+    list.mockImplementationOnce(async () => {
+      await held.promise;
+      return { entries: [{ rawName: "no-longer-there", kind: "file" }] };
+    });
+    const { sessions, controller } = setup({
+      spec: sshTo("db.example"),
+      paths: { current: () => ({ project: "db", root: "/work", host: "db.example" }), list },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const show = async (s: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(s));
+      await new Promise<void>((done) => controller.terminal.write("", done));
+    };
+    const prompt = "\x1b]133;A\x07\x1b]7;file://db.example/work\x07$ \x1b]133;B\x07cat n";
+    await show(prompt);
+    const first = controller.complete();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    await show("\r\n\x1b]133;C\x07\x1b]133;D;0\x07" + prompt);
+    const next = controller.complete();
+    held.resolve();
+    expect(await first).toBe(false);
+    expect(await next).toBe(true);
+    expect(controller.getCompletion()?.items.map((candidate) => candidate.name)).toEqual([
+      "new-file",
+    ]);
+    controller.acceptCompletion();
+    await expect.poll(() => writtenTo(sessions)).toBe("ew-file ");
+  });
 
   it("drops a pending SFTP listing on a target change and keeps static options on a listing failure", async () => {
     const waiting = deferred();
@@ -2039,7 +2433,7 @@ describe("TerminalController completing the command being typed", () => {
       sessions.events.onOutput(new TextEncoder().encode(raw));
       await new Promise<void>((done) => controller.terminal.write("", done));
     };
-    const prompt = "\x1b]7;file://db.example/work\x07\x1b]133;A\x07$ \x1b]133;B\x07";
+    const prompt = "\x1b]133;A\x07\x1b]7;file://db.example/work\x07$ \x1b]133;B\x07";
     await show(prompt + "cat no");
     const opening = controller.complete();
     await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
