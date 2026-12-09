@@ -23,6 +23,7 @@ NATIVE = (
     "ipc_tests::a_startup_snippet_synced_from_another_device_waits_for_review",
     "ipc_tests::inspector_reads::only_public_file_contents_reach_the_inspector",
     "ipc_tests::host_login_says_who_a_host_signs_in_as_before_it_is_saved",
+    "ipc_tests::saved_host_status::saved_host_views_hide_stale_paths_and_install_tokens",
     "git::tests::a_token_in_the_address_is_hidden_in_errors",
     "state::tests::plaintext_state_schema_has_only_reviewed_fields",
     "settings::tests::plaintext_settings_shape_has_only_reviewed_fields",

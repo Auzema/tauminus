@@ -38,7 +38,7 @@ Requirement 25.8 also applies to delegated workers and scheduled actions. The la
 
 ## Vault, diagnostics and sync
 
-On Linux the desktop fixtures for identity import, login preview, password fill, history, sync, recording playback and Inspector reads also scan their uncaptured process output. Each uses its own synthetic markers for both IPC replies and stdout and stderr, and requires the fixture process to exit successfully. [Native test harness](../apps/desktop/src-tauri/src/ipc_tests.rs) · [CI receiver list](../ci/secret_flow.py)
+On Linux the desktop fixtures for identity import, login preview, password fill, history, sync, recording playback, Inspector reads and saved-host status also scan their uncaptured process output. Each uses its own synthetic markers for both IPC replies and stdout and stderr, and requires the fixture process to exit successfully. [Native test harness](../apps/desktop/src-tauri/src/ipc_tests.rs) · [CI receiver list](../ci/secret_flow.py)
 
 | Asset and source | Possible effect | Receiving control and evidence |
 | --- | --- | --- |

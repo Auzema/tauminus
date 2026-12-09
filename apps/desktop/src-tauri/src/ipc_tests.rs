@@ -21,6 +21,7 @@ mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
 mod recording_playback;
+mod saved_host_status;
 mod status_subscriptions;
 mod transfer_recovery;
 
