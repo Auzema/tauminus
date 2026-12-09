@@ -42,6 +42,7 @@ fn bookmarks_read_with_their_folders_jump_hosts_and_keys() {
 
     let db = &hosts[2];
     assert_eq!(db.folder, ["Prod", "EU"]);
+    assert!(!db.folder_truncated);
     assert_eq!(db.user, None, "<default> is no user");
     assert_eq!(
         db.proxy_jump.as_deref(),
@@ -85,6 +86,7 @@ fn a_deep_folder_is_cut_and_a_bad_port_reported() {
     );
     let hosts = bookmarks(&deep, Path::new("/h"));
     assert_eq!(hosts[0].folder.len(), 15);
+    assert!(hosts[0].folder_truncated);
     assert_eq!(
         hosts[1].problem.as_deref(),
         Some("the port 99999 is not a number")

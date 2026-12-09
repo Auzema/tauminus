@@ -68,12 +68,14 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
     let mut omitted = 0;
     let mut in_bookmarks = false;
     let mut folder: Vec<String> = Vec::new();
+    let mut folder_truncated = false;
     for line in text.lines() {
         let line = line.trim_end_matches('\r').trim();
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             let section = section.to_ascii_lowercase();
             in_bookmarks = section == "bookmarks" || section.starts_with("bookmarks_");
             folder.clear();
+            folder_truncated = false;
             continue;
         }
         if !in_bookmarks {
@@ -84,11 +86,10 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
         };
         match name {
             "SubRep" => {
-                folder = crate::folder(
+                (folder, folder_truncated) = crate::folder(
                     value
                         .split('\\')
                         .filter(|s| !s.trim().is_empty())
-                        .take(crate::MAX_FOLDERS)
                         .map(unescape),
                 );
             }
@@ -105,9 +106,10 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
                     omitted += 1;
                     continue;
                 }
-                let mut session = session(name, kind, fields, home);
-                session.folder.clone_from(&folder);
-                hosts.push(session.into_config());
+                let mut host = session(name, kind, fields, home).into_config();
+                host.folder.clone_from(&folder);
+                host.folder_truncated = folder_truncated;
+                hosts.push(host);
             }
         }
     }

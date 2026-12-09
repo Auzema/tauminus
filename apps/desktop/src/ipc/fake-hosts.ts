@@ -160,11 +160,14 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   let csvList: CsvPreview | null = null;
   const observeCsv = (fields: (CsvField | null)[]): CsvPreview => {
     fileGroup = "CSV import";
-    const columns = ["Label", "Machine", "User", "Port", "Folder", "Password"].map((name, i) => ({
-      name,
-      field: fields[i] ?? null,
-      locked: i === 5,
-    }));
+    const credentials = ["Password", "Gateway PIN", "Recovery OTP"];
+    const columns = ["Label", "Machine", "User", "Port", "Folder", ...credentials].map(
+      (name, i) => ({
+        name,
+        field: fields[i] ?? null,
+        locked: credentials.includes(name),
+      }),
+    );
     const rows = [
       ["web", "first.example", "ops", "2222", "prod/eu"],
       ["web", "second.example", "dev", "2200", "lab"],
@@ -181,6 +184,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         port: Number(get("port")) || 22,
         group: get("group").split("/").filter(Boolean),
         folderAvailable: true,
+        folderTruncated: false,
         problem: !address
           ? "no host name is set"
           : hosts.some((h) => h.label === name)
@@ -591,7 +595,12 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         ["desk", "rdp.moba.internal"],
       ] as const;
       const rows = sessions.map(([name, address], at) => {
-        const group = at === 2 ? ["Build"] : [];
+        const folderTruncated = name === "moba-db";
+        const group = folderTruncated
+          ? ["a", "b", "c", "d"].map((part) => part.repeat(128))
+          : at === 2
+            ? ["Build"]
+            : [];
         const { user, port } = mobaLogin(group);
         return {
           sourceItem: at + 1,
@@ -601,6 +610,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           port,
           group,
           folderAvailable: true,
+          folderTruncated,
           problem:
             name === "desk"
               ? "a RDP session, not SSH"
@@ -613,8 +623,12 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       return csvList;
     },
     csvRemap: async (token, fields) => {
-      if (fileGroup !== "CSV import" || !csvList || csvList.token !== token || fields[5])
+      if (fileGroup !== "CSV import" || !csvList || csvList.token !== token)
         throw new Error("this CSV preview has changed");
+      if (fields.length !== csvList.columns.length)
+        throw new Error("the mapping does not match the CSV header");
+      if (csvList.columns.some((column, i) => column.locked && fields[i] != null))
+        throw new Error("credential columns cannot be mapped");
       return observeCsv(fields);
     },
     csvDiscard: async (token) => {
@@ -624,6 +638,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       if (!csvList || csvList.token !== token) throw new Error("this CSV preview has changed");
       const skipped: { alias: string; reason: string }[] = [];
       const wanted = new Set(chosen);
+      const folderChanges: string[] = [];
       const names = new Set(csvList.rows.filter((_, i) => wanted.has(i)).map((r) => r.name));
       let added = 0;
       for (const [i, row] of csvList.rows.entries()) {
@@ -669,6 +684,13 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           false,
         );
         added += 1;
+        if (row.folderTruncated) {
+          const actual = [fileGroup, ...row.group].join("/");
+          const displayPath = actual.length > 255 ? actual.slice(0, 255) + "…" : actual;
+          folderChanges.push(
+            `item ${row.sourceItem} (${row.name}): source folder shortened, saved in ${displayPath}`,
+          );
+        }
       }
       const ignoredFields = csvList.columns.filter((c) => c.field === null).map((c) => c.name);
       csvList = null;
@@ -681,8 +703,8 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           durabilityWarning: null,
         },
         ignoredFields,
-        folderChanges: [],
-        folderChangeCount: 0,
+        folderChanges: folderChanges.slice(0, Math.max(0, 50 - skipped.length)),
+        folderChangeCount: folderChanges.length,
         omittedColumns: 0,
         omittedRows: 0,
       };

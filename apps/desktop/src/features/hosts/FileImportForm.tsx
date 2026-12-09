@@ -189,6 +189,7 @@ export function FileImportForm({ store, busy }: { store: HostsStore; busy: boole
                     {row.address}:{row.port}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
+                    {row.folderTruncated && " (source folder shortened)"}
                     {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&
                       selected !== i &&

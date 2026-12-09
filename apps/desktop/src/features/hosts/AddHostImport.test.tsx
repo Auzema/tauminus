@@ -785,6 +785,26 @@ describe("An import under way", () => {
 });
 
 describe("File or cloud", () => {
+  it("shows a shortened MobaXterm folder in preview and in the saved host report", async () => {
+    const made = await setup();
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: /MobaXterm/ }).click();
+    await expect
+      .element(page.getByRole("checkbox", { name: /db\.moba\.internal.*source folder shortened/ }))
+      .toBeChecked();
+    expect(savedHosts(made)).toEqual([]);
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .poll(() => page.getByRole("alert").element().textContent)
+      .toMatch(
+        /item 2 \(moba-db\): source folder shortened, saved in MobaXterm\/a{128}\/b{116}…$/u,
+      );
+    const host = savedHosts(made).find((h) => h.label === "moba-db");
+    expect(made.app.hosts.getSnapshot().view.groups.find((g) => g.id === host?.group)?.name).toBe(
+      "d".repeat(128),
+    );
+  });
+
   it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
@@ -841,8 +861,8 @@ describe("File or cloud", () => {
       await made.app.hosts.saveGroup({ ...build, settings: changed });
       await preview.getByRole("button", { name: "Import selected hosts" }).click();
       await expect
-        .element(page.getByRole("alert"))
-        .toHaveTextContent(
+        .poll(() => page.getByRole("alert").element().textContent)
+        .toContain(
           "Imported 1 host from MobaXterm; skipped 3: moba-web (item 1: duplicate name), " +
             "moba-web (item 3: SSH user or port changed since preview; review this row again), " +
             "desk (item 4: a RDP session, not SSH)",
@@ -910,6 +930,12 @@ describe("File or cloud", () => {
     const apply = page.getByRole("button", { name: "Import selected hosts" });
     await expect.element(apply).toHaveAttribute("aria-disabled", "true");
     await expect.element(page.getByRole("combobox", { name: "Column 6: Password" })).toBeDisabled();
+    await expect
+      .element(page.getByRole("combobox", { name: "Column 7: Gateway PIN" }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByRole("combobox", { name: "Column 8: Recovery OTP" }))
+      .toBeDisabled();
     await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
     const alternate = "Item 2: web, dev@second.example:2200, folder lab (duplicate of item 1)";
     await expect.element(page.getByText(alternate, { exact: true })).toBeVisible();
@@ -928,7 +954,7 @@ describe("File or cloud", () => {
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent(
-        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password",
+        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password, Gateway PIN, Recovery OTP",
       );
     expect(writes).toEqual([[1]]);
     const [host] = savedHosts(made);

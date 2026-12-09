@@ -1968,6 +1968,8 @@ pub struct ConfigHost {
     /// The folder the other client kept it in, outermost first: it becomes
     /// groups inside the import's group.
     pub folder: Vec<String>,
+    /// A file importer kept only part of the source folder.
+    pub folder_truncated: bool,
     /// What the config resolved, for showing. [`Self::user`] and
     /// [`Self::identity_files`] leave out what equals a default, so the
     /// saved host inherits it; this keeps it.

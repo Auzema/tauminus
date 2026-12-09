@@ -122,6 +122,7 @@ pub(crate) struct CsvRow {
     port: u16,
     group: Vec<String>,
     folder_available: bool,
+    folder_truncated: bool,
     problem: Option<String>,
 }
 
@@ -342,6 +343,7 @@ async fn preview_rows(
             user: display_user(&state, local_user.as_deref()),
             port: state.port,
             folder_available: state.folder_available,
+            folder_truncated: entry.folder_truncated,
             group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
             problem: match state.state {
                 ConfigState::New => None,
@@ -491,19 +493,22 @@ async fn apply(
             parent = group.parent.as_ref().and_then(|id| inventory.group(id));
         }
         saved.reverse();
-        if row.group != saved {
+        if row.folder_truncated || row.group != saved {
             folder_change_count += 1;
             if folder_changes.len() < remaining_details {
                 let actual = std::iter::once(group)
                     .chain(saved)
                     .collect::<Vec<_>>()
                     .join("/");
+                let requested = if row.folder_truncated {
+                    "source folder shortened".to_owned()
+                } else {
+                    format!("requested {group}/{}", row.group.join("/"))
+                };
                 folder_changes.push(format!(
-                    "item {} ({}): requested {}/{}, saved in {}",
+                    "item {} ({}): {requested}, saved in {}",
                     row.source_item,
                     row.name,
-                    group,
-                    row.group.join("/"),
                     shown(&actual)
                 ));
             }
@@ -675,15 +680,16 @@ mod tests {
         let book = book_in(&dir).await;
         let import = CsvImport::default();
         let source: Arc<str> =
-            "Name,Host,Passcode,OTP,TOTP\nweb,web.example,fixture-code-a,fixture-code-b,fixture-code-c\n".into();
+            "Name,Host,Passcode,OTP,TOTP,Gateway PIN,Recovery OTP\n\
+             web,web.example,fixture-code-a,fixture-code-b,fixture-code-c,fixture-code-d,fixture-code-e\n".into();
         let preview = {
             let mut session = import.0.lock().await;
             let preview = prepare(&mut session, &book, Arc::clone(&source), None)
                 .await
                 .unwrap();
             assert!(preview.columns[2..].iter().all(|column| column.locked));
-            for column in [2, 3, 4] {
-                let mut fields = vec![Some(CsvField::Name), Some(CsvField::Host), None, None, None];
+            for column in 2..preview.columns.len() {
+                let mut fields: Vec<_> = preview.columns.iter().map(|c| c.field).collect();
                 fields[column] = Some(CsvField::User);
                 assert!(
                     prepare(&mut session, &book, Arc::clone(&source), Some(fields))
@@ -697,12 +703,71 @@ mod tests {
         assert!(!serialized.contains("fixture-code-"));
         let done = apply(&import, &book, preview.token, vec![0]).await.unwrap();
         assert_eq!(done.result.added, 1);
-        assert_eq!(done.ignored_fields, ["Passcode", "OTP", "TOTP"]);
+        assert_eq!(
+            done.ignored_fields,
+            ["Passcode", "OTP", "TOTP", "Gateway PIN", "Recovery OTP"]
+        );
         assert!(
             !std::fs::read_to_string(dir.join("hosts.json"))
                 .unwrap()
                 .contains("fixture-code-")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn moba_reports_a_shortened_source_folder_only_for_the_saved_host() {
+        let dir = scratch("moba-folder-limit");
+        let path = dir.join("sessions.mxtsessions");
+        let levels = ["a", "b", "c", "d"].map(|s| s.repeat(128));
+        let exact = levels.join("\\");
+        std::fs::write(
+            &path,
+            format!(
+                "[Bookmarks]\nSubRep={exact}\\omitted-fixture\n\
+                 web=#109#0%web.example%22%ops\nskip=#109#0%skip.example%22%ops\n\
+                 [Bookmarks_1]\nSubRep={exact}\nexact=#109#0%exact.example%22%ops\n"
+            ),
+        )
+        .unwrap();
+        let book = book_in(&dir).await;
+        let import = CsvImport::default();
+        let preview = {
+            let mut session = import.0.lock().await;
+            preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(preview.rows[0].group, levels);
+        assert!(preview.rows[0].folder_truncated);
+        assert!(preview.rows[1].folder_truncated);
+        assert!(!preview.rows[2].folder_truncated);
+        assert!(
+            !serde_json::to_string(&preview)
+                .unwrap()
+                .contains("omitted-fixture")
+        );
+        let done = apply(&import, &book, preview.token, vec![0, 2]).await.unwrap();
+        assert_eq!(done.result.added, 2);
+        assert_eq!(done.result.skipped_count, 1);
+        assert_eq!(done.folder_change_count, 1);
+        let actual = shown(&format!("MobaXterm/{}", levels.join("/")));
+        assert_eq!(
+            done.folder_changes,
+            [format!("item 1 (web): source folder shortened, saved in {actual}")]
+        );
+        let inventory = book_in(&dir).await.snapshot().await;
+        assert_eq!(inventory.groups().count(), 5);
+        for host in inventory.hosts() {
+            let group = inventory.group(host.group.as_ref().unwrap()).unwrap();
+            assert_eq!(group.name.as_str(), levels[3]);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -104,6 +104,8 @@ pub fn sensitive(header: &str) -> bool {
         "passphrase",
         "passcode",
         "onetimecode",
+        "pincode",
+        "otpcode",
         "secret",
         "token",
         "privatekey",
@@ -120,6 +122,34 @@ pub fn sensitive(header: &str) -> bool {
         || key.starts_with("otp")
         || key.starts_with("totp")
         || key.starts_with("hotp")
+        || key.ends_with("pin")
+        || key.ends_with("otp")
+        || header
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(contains_code_word)
+}
+
+// Match short credential names as words in compound headers such as "devicePINValue".
+fn contains_code_word(part: &str) -> bool {
+    let is_code = |word: &str| {
+        ["pin", "otp", "totp", "hotp"]
+            .iter()
+            .any(|code| word.eq_ignore_ascii_case(code))
+    };
+    let bytes = part.as_bytes();
+    let mut start = 0;
+    for i in 1..bytes.len() {
+        if bytes[i].is_ascii_uppercase()
+            && (bytes[i - 1].is_ascii_lowercase()
+                || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+        {
+            if is_code(&part[start..i]) {
+                return true;
+            }
+            start = i;
+        }
+    }
+    is_code(&part[start..])
 }
 
 /// The first source column matching each conventional name.
