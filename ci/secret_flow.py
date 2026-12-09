@@ -21,6 +21,7 @@ NATIVE = (
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
     "ipc_tests::sync_status_hides_the_token_of_a_saved_git_remote",
     "ipc_tests::a_startup_snippet_synced_from_another_device_waits_for_review",
+    "ipc_tests::a_shared_identity_syncs_and_its_change_waits_for_review",
     "ipc_tests::shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review",
     "ipc_tests::project_move_relative_resolves_anchor_after_a_concurrent_sync",
     "ipc_tests::project_order_syncs_to_disk_after_a_host_policy_revision_advances",

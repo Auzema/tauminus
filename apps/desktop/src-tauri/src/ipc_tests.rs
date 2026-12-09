@@ -2104,8 +2104,51 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     );
 }
 
+fn check_shared_identity_delivery(
+    device: &App<tauri::test::MockRuntime>,
+    target: &std::path::Path,
+    id: &str,
+    expected_password: &str,
+) {
+    use tauminus_sync::target::{Folder, KEY, MAX_OBJECT, Target as _};
+
+    let vault = device.state::<Arc<tauminus_app::vault::Vault>>();
+    let credentials = tauri::async_runtime::block_on(vault.credentials(id)).unwrap();
+    assert!(
+        credentials
+            .password
+            .as_ref()
+            .is_some_and(|p| p.as_str() == expected_password)
+    );
+    assert!(credentials.private_key.is_some());
+
+    let folder = Folder::new(target.to_owned());
+    let objects = folder.list().unwrap();
+    assert!(objects.iter().any(|name| name == KEY));
+    assert!(objects.iter().any(|name| name != KEY));
+    let canaries = device.state::<SecretFlowCanaries>();
+    for name in objects {
+        let bytes = folder.get(&name, MAX_OBJECT).unwrap();
+        assert!(!bytes.is_empty());
+        canaries.check(&name, &bytes);
+    }
+}
+
 #[test]
 fn a_shared_identity_syncs_and_its_change_waits_for_review() {
+    const FIRST_PASSWORD: &str = "fixture-228-shared-login-initial";
+    const NEXT_PASSWORD: &str = "fixture-228-shared-login-replacement";
+    let canaries = SecretFlowCanaries(vec![
+        SYNC_MASTER_A,
+        SYNC_MASTER_B,
+        PASSPHRASE,
+        FIRST_PASSWORD,
+        NEXT_PASSWORD,
+        "BEGIN OPENSSH PRIVATE KEY",
+    ]);
+    if canaries.checked_child(a_shared_identity_syncs_and_its_change_waits_for_review) {
+        return;
+    }
     let (a, _dir_a) = app("ids-a");
     let (b, _dir_b) = app("ids-b");
     let shared = std::env::temp_dir().join(format!("tauminus-ipc-ids-{}", std::process::id()));
@@ -2113,8 +2156,9 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     std::fs::create_dir_all(&shared).unwrap();
     let _shared = Scratch(shared.clone());
     let target = json!({"kind": "folder", "address": shared.to_string_lossy()});
-    for app in [&a, &b] {
-        call(app, "vault_create", json!({"password": "vault password 1"})).unwrap();
+    for (device, password) in [(&a, SYNC_MASTER_A), (&b, SYNC_MASTER_B)] {
+        assert!(device.manage(canaries.clone()));
+        call(device, "vault_create", json!({"password": password})).unwrap();
     }
     call(
         &a,
@@ -2125,7 +2169,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     let identity = call(
         &a,
         "identity_save",
-        json!({"identity": {"name": "deploy", "user": "ops", "password": "pw-one", "generate": "ed25519", "sync": true}}),
+        json!({"identity": {"name": "deploy", "user": "ops", "password": FIRST_PASSWORD, "generate": "ed25519", "sync": true}}),
     )
     .unwrap();
     let id = identity.as_str().unwrap().to_owned();
@@ -2145,6 +2189,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     sync_now(&b);
     let on_b = call(&b, "identities_list", json!({})).unwrap();
     assert_eq!(on_b[0]["id"], id.as_str());
+    check_shared_identity_delivery(&b, &shared, &id, FIRST_PASSWORD);
     assert_eq!(on_b[0]["sync"], true);
     assert_eq!(on_b[0]["hasPassword"], true);
     assert!(
@@ -2166,7 +2211,6 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
                 .any(|l| l["field"] == "identity login" && l["value"] == "a password and a key")
         );
     }
-    assert!(!page.to_string().contains("pw-one"));
     let install = |app| {
         call(
             app,
@@ -2222,7 +2266,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     call(
         &a,
         "identity_save",
-        json!({"identity": {"id": id, "name": "deploy", "user": "ops", "password": "pw-two"}}),
+        json!({"identity": {"id": id, "name": "deploy", "user": "ops", "password": NEXT_PASSWORD}}),
     )
     .unwrap();
     sync_now(&a);
@@ -2233,6 +2277,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
         json!({"host": host, "onPrompt": "__CHANNEL__:1", "onClosed": "__CHANNEL__:2"}),
     );
     assert_eq!(held.unwrap_err()["code"], "needs_review");
+    check_shared_identity_delivery(&b, &shared, &id, NEXT_PASSWORD);
     assert_eq!(install(&b), "needs_review");
     // Locked, nothing is shown or accepted without the identity's print.
     call(&b, "vault_lock", json!({})).unwrap();
