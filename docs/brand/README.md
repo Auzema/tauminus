@@ -13,5 +13,24 @@ of truth) and a PNG with a transparent background, cropped to the artwork:
 Brand gradient: `#61CAE2` → `#3A53A4` → `#51BBD6` on the bar, `#52C6DB` →
 `#3A53A4` on the stem.
 
+## Icon variants
+
+`variants/` holds alternative app icons on the same tile and mark geometry.
+Each is an SVG plus a roughly 1600 × 1600 transparent PNG, named
+`tauminus-<mark>-<tile>`. The primary icons above stay the default; use a
+variant for themed builds, release channels or marketing art.
+
+| Variant | Mark | Tile |
+| --- | --- | --- |
+| `tauminus-white-blue` | White | Blue gradient (`#263D88` → `#0784C7`) |
+| `tauminus-white-violet` | White | Indigo gradient (`#302F81` → `#1D1B4A`) |
+| `tauminus-white-jade` | White | Jade gradient (`#0D766E` → `#074E3B`) |
+| `tauminus-white-dawn` | White | Dawn gradient, teal to amber (`#4D3016` → `#143138` → `#8B451F` → `#FCBC80`) |
+| `tauminus-black-grey` | Black | Light grey gradient (`#898A8E` → `#F4F4F5`) |
+| `tauminus-black-dustgreen` | Black | Dusty green gradient (`#0D766E` → `#FAF8F5`) |
+| `tauminus-glass-black` | Translucent outline | Black |
+| `tauminus-glass-darkblue` | Translucent outline | Navy gradient (`#194174` → `#0C2545`) |
+| `tauminus-glass-sky` | Translucent outline | Blue gradient (`#263D88` → `#0784C7`) |
+
 The desktop app icons in `apps/desktop/src-tauri/icons/` are not generated
 from these files yet.
