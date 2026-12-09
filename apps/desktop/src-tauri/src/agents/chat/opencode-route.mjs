@@ -36,6 +36,8 @@ export default {
         if (route?.name !== "session") return;
         const session = route.params.sessionID;
         const info = api.state.session.get(session);
+        // Undo hides messages that both the plugin list and ACP replay still contain.
+        if (!info || info.id !== session || info.revert) return;
         const messages = api.state.session.messages(session);
         const restore = request[1] === "restore";
         if (!restore && (api.ui.dialog.open || api.renderer.currentFocusedEditor?.plainText !== "")) return;
@@ -44,7 +46,7 @@ export default {
         const last = restore ? messages.findLast((m) => m.role === "assistant" && m.finish === "stop" && !m.error && m.id === expected) : messages.at(-1);
         const user = messages.findLast((m) => m.role === "user" && (!restore || m.id === last?.parentID));
         const status = api.state.session.status(session);
-        if (info?.id !== session || (!restore && ((status && status.type !== "idle") ||
+        if ((!restore && ((status && status.type !== "idle") ||
             api.state.session.permission(session)?.length || api.state.session.question(session)?.length)) ||
             last?.role !== "assistant" || last.sessionID !== session || !last.time?.completed ||
             last.error || last.finish !== "stop" || !user || user.sessionID !== session ||
