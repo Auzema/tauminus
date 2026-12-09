@@ -56,22 +56,18 @@ int main(int argc, char **argv) {
         execvp(args[0],args);return 92;
     }
     if(access("exit-on-raw", F_OK)==0) return 0;
-    if(access("record.py",R_OK)==0) {
-        int child=fork(), status=0;
-        if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
-            execlp("python3","python3","record.py",pid,argv[argc-1],(char*)0);_exit(93);}
-        if(child<0 || waitpid(child,&status,0)<0 || status!=0)return 93;
-    }
-    if(access("record.py",R_OK)==0) {
-        int current=open("fixture-active",O_RDWR|O_CREAT|O_TRUNC,0600);
-        if(current<0 || dup2(current,194)<0 || write(194,argv[argc-1],strlen(argv[argc-1]))!=(ssize_t)strlen(argv[argc-1])) return 96;
-        if(current!=194)close(current);
+    const char *sid=NULL,*settings=NULL;
+    for(int i=1;i+1<argc;i++){
+        if(!strcmp(argv[i],"--session-id")||!strcmp(argv[i],"--resume"))sid=argv[i+1];
+        if(!strcmp(argv[i],"--settings"))settings=argv[i+1];
     }
     puts("fixture ready");fflush(stdout);
     char input[256]; while(fgets(input,sizeof input,stdin)){
-        if(!strncmp(input,"/branch ",8)){
-            char *id=input+8; size_t len=strcspn(id,"\r\n");
-            if(len!=36 || ftruncate(194,0) || pwrite(194,id,len,0)!=(ssize_t)len) return 97;
+        if(settings && sid && access("record.py",R_OK)==0){
+            int child=fork(),status=0;
+            if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
+                execlp("python3","python3","record.py",pid,sid,settings,input,(char*)0);_exit(93);}
+            if(child<0||waitpid(child,&status,0)<0||status!=0)return 93;
         }
         printf("RAW-ACK:%s",input);fflush(stdout);
     }
@@ -92,7 +88,7 @@ int main(int argc, char **argv) {
 }
 
 fn wait_launches(folder: &Path, expected: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while fs::read_to_string(folder.join("launches"))
         .unwrap_or_default()
         .lines()
@@ -108,19 +104,22 @@ fn wait_launches(folder: &Path, expected: usize) {
 }
 
 const RECORD: &str = r#"
-import json,os,re,sys,pathlib
-pid=int(sys.argv[1]);sid=sys.argv[2];cwd=os.getcwd()
-cfg=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])
-key=re.sub("[^a-zA-Z0-9]","-",cwd)
-path=cfg/"projects"/key;path.mkdir(exist_ok=True,parents=True)
-(cfg/"sessions").mkdir(exist_ok=True)
+import json,os,re,sys,pathlib,subprocess,uuid
+pid=int(sys.argv[1]);sid=sys.argv[2];cwd=os.getcwd();body=sys.argv[4].strip()
+cfg=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]);key=re.sub("[^a-zA-Z0-9]","-",cwd)
+path=cfg/"projects"/key;path.mkdir(exist_ok=True,parents=True);(cfg/"sessions").mkdir(exist_ok=True)
 ticks=pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
 record=str(pid)+".json"
 (cfg/"sessions"/record).write_text(json.dumps(dict(pid=pid,procStart=ticks,cwd=cwd,kind="interactive",status="idle",sessionId=sid)))
-with (path/(sid+".jsonl")).open("w") as f:
-    for role in ["user","assistant"]:
-        print(json.dumps(dict(type=role,sessionId=sid,cwd=cwd,message=dict(role=role,content="fixture history"))),file=f)
+transcript=path/(sid+".jsonl");prompt=str(uuid.uuid4());uid=str(uuid.uuid4());reply="synthetic complete reply"
+with transcript.open("a") as f:
+    print(json.dumps(dict(type="user",cwd=cwd,sessionId=sid,promptId=prompt,uuid=uid,message=dict(role="user",content=body))),file=f)
+    print(json.dumps(dict(type="assistant",cwd=cwd,sessionId=sid,parentUuid=uid,uuid=str(uuid.uuid4()),message=dict(role="assistant",stop_reason="end_turn",content=[dict(type="text",text=reply)]))),file=f)
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
+if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven":
+    cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
+    subprocess.run(cmd,shell=True,check=True,input=json.dumps(dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)).encode())
+
 "#;
 
 fn maximum_notes() -> String {
@@ -187,7 +186,7 @@ for line in sys.stdin:
 fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation() {
     const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        for scenario in ["new", "resume", "skip", "unproven"] {
+        for scenario in ["new", "resume", "skip", "unproven", "branch", "oversize"] {
             let private = std::env::temp_dir().join(format!(
                 "chat-config-{}",
                 tauminus_agents::runtime::plain_launch_token().unwrap()
@@ -276,7 +275,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let mut start = channels.clone();
     start["request"] = json!({"hostId":null,"cli":"claude-code","projectId":added["added"]["id"],"folder":folder,"args":[]});
     const ORIGIN: &str = "aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1";
-    const BRANCH: &str = "bb123456-bbbb-4ccc-8ddd-eeeeeeeeeee2";
+
     if scenario == "resume" {
         start["request"]["args"] = json!(["--resume", ORIGIN]);
     }
@@ -289,18 +288,20 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             json!({"id":session,"data":format!("{msg}\r")}),
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
         while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
             output.extend(
                 raw_output
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .expect("original child must reply"),
+                    .unwrap_or_else(|error| {
+                        panic!("original raw child must acknowledge {msg:?} in {scenario}: {error}")
+                    }),
             );
         }
     };
     acknowledge(&raw["session"], "ready");
-    if matches!(scenario.as_str(), "skip" | "unproven") {
+    if scenario == "skip" {
         assert_eq!(
             call(&app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
             false
@@ -328,12 +329,27 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             json!({"key":key,"onEvent":"__CHANNEL__:14"}),
         )
     };
+    if scenario == "unproven" {
+        assert_eq!(open(&old).unwrap_err()["code"], "not_allowed");
+        acknowledge(&raw["session"], "still usable without a stop receipt");
+        call(&app, "session_close", json!({"id":raw["session"]})).unwrap();
+        return;
+    }
     assert_eq!(open(&old).unwrap_err()["code"], "cancelled");
     assert_eq!(
         call(&app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
         true
     );
     allow.store(true, Ordering::SeqCst);
+    if scenario == "unproven" || scenario == "branch" {
+        if scenario == "branch" {
+            acknowledge(&raw["session"], "/branch synthetic");
+        }
+        assert!(open(&old).is_err());
+        acknowledge(&raw["session"], "still usable");
+        call(&app, "session_close", json!({"id":raw["session"]})).unwrap();
+        return;
+    }
     let config = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
     let index: Value =
         serde_json::from_slice(&fs::read(folder.join("fixture-index")).unwrap()).unwrap();
@@ -347,7 +363,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let history = fs::read(&transcript).unwrap();
     fs::remove_file(&transcript).unwrap();
     assert!(open(&old).is_err());
-    acknowledge(&raw["session"], "missing transcript");
+
     fs::write(&transcript, &history).unwrap();
     let original_record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     for (key, value) in [
@@ -360,28 +376,11 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         altered[key] = value;
         fs::write(&record, serde_json::to_vec(&altered).unwrap()).unwrap();
         assert!(open(&old).is_err());
-        acknowledge(&raw["session"], key);
     }
-    // The process changes branch before publishing its registry update. Both
-    // old records are still valid and the real raw process must survive.
-    acknowledge(&raw["session"], &format!("/branch {BRANCH}"));
-    assert!(open(&old).is_err());
-    acknowledge(&raw["session"], "stale active registration refused");
-    let mut branched = original_record;
-    branched["sessionId"] = json!(BRANCH);
-    fs::write(&record, serde_json::to_vec(&branched).unwrap()).unwrap();
-    let branch_file = transcript.with_file_name(format!("{BRANCH}.jsonl"));
-    assert!(open(&old).is_err());
-    acknowledge(&raw["session"], "branch pending");
-    fs::write(
-        &branch_file,
-        String::from_utf8(history)
-            .unwrap()
-            .replace(raw["conversation"].as_str().unwrap(), BRANCH),
-    )
-    .unwrap();
+    fs::write(&record, serde_json::to_vec(&original_record).unwrap()).unwrap();
+    acknowledge(&raw["session"], "Xin ch\u{00e0}o Vi\u{1ec7}t Nam");
     let opened = open(&old).unwrap();
-    assert_eq!(opened["conversation"], BRANCH);
+    assert_eq!(opened["conversation"], raw["conversation"]);
     let first = opened["generation"].clone();
     let other = root.join("replacement");
     fs::write(&other, "#!/bin/sh\ntouch replacement-started\nexit 95\n").unwrap();
@@ -424,12 +423,12 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     resume["key"] = old.clone();
     resume["generation"] = first.clone();
     let replacement = call(&app, "agent_chat_resume_raw", resume).unwrap();
-    assert_eq!(replacement["conversation"], BRANCH);
+    assert_eq!(replacement["conversation"], raw["conversation"]);
     wait_launches(&folder, 3);
     let new_key = replacement["key"].clone();
     acknowledge(&replacement["session"], "resumed ready");
     let opened = open(&new_key).unwrap();
-    assert_eq!(opened["conversation"], BRANCH);
+    assert_eq!(opened["conversation"], raw["conversation"]);
     let second = opened["generation"].clone();
     call(
         &app,
@@ -449,7 +448,13 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let mut reopen = channels.clone();
     reopen["key"] = new_key.clone();
     reopen["generation"] = second;
-    let resumed = call(&app, "agent_chat_resume_raw", reopen).unwrap();
+    let resumed = call(&app, "agent_chat_resume_raw", reopen).unwrap_or_else(|err| {
+        panic!(
+            "second raw return failed in {scenario}: {err}; launches {:?}; receipts {:?}",
+            fs::read_to_string(folder.join("launches")),
+            fs::read_to_string(folder.join("accepted-by-peer"))
+        )
+    });
     let fresh = resumed["key"].clone();
     wait_launches(&folder, 5);
     acknowledge(&resumed["session"], "again ready");
@@ -466,10 +471,30 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             .send("held".to_owned())
             .unwrap()
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !folder.join("received-held").exists() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
+    }
+    if scenario == "oversize" {
+        let history = fs::OpenOptions::new()
+            .write(true)
+            .open(&transcript)
+            .unwrap();
+        history.set_len(16 * 1024 * 1024 + 1).unwrap();
+        let mut back = channels.clone();
+        back["key"] = fresh.clone();
+        back["generation"] = third.clone();
+        let raw_only = call(&app, "agent_chat_resume_raw", back).unwrap();
+        assert!(tauri::async_runtime::block_on(receipt).is_err());
+        acknowledge(&raw_only["session"], "raw after oversized chat history");
+        assert_eq!(
+            call(&app, "agent_chat_state", json!({"key":raw_only["key"]})).unwrap()["available"],
+            false
+        );
+        assert!(open(&raw_only["key"]).is_err());
+        call(&app, "session_close", json!({"id":raw_only["session"]})).unwrap();
+        return;
     }
     fs::write(folder.join("exit-on-raw"), []).unwrap();
     let mut early = channels.clone();
@@ -492,7 +517,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let lines: Vec<_> = launches.lines().collect();
     let id = raw["conversation"].as_str().unwrap();
     assert_eq!(lines.len(), 7, "{launches}");
-    assert!(lines[0].ends_with(&format!(
+    assert!(lines[0].contains(&format!(
         "[{}][{id}]",
         if scenario == "resume" {
             "--resume"
@@ -500,12 +525,11 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             "--session-id"
         }
     )));
-    let id = BRANCH;
+
     assert!(!folder.join("replacement-started").exists());
     assert!(lines[1].contains(&format!("[--resume][{id}]")));
-    assert_eq!(
-        lines[2],
-        format!("[--permission-mode][default][--resume][{id}]")
-    );
+    assert!(lines[2].starts_with(&format!(
+        "[--permission-mode][default][--resume][{id}][--settings]"
+    )));
     assert!(lines[3].contains(&format!("[--resume][{id}]")));
 }

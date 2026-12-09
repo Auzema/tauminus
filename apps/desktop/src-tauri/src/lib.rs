@@ -102,6 +102,7 @@ macro_rules! registered_commands {
             runtime_install::runtime_install_dismiss,
             runtime_install::runtime_install_recheck,
             commands::session_write,
+            commands::session_write_reply,
             fill::session_fill_offer,
             fill::session_fill_password,
             migration_notice::migration_notice_get,

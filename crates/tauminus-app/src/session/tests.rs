@@ -195,6 +195,132 @@ impl Harness {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn identical_f3_and_cursor_reply_reach_the_pty_but_only_a_requested_reply_preserves_chat() {
+    for (from_emulator, asked, eligible) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let h = Harness::new(config());
+        let stream = h
+            .launcher
+            .launch(&LocalShell::default(), TerminalSize::default())
+            .unwrap();
+        let fence = Arc::new(ChatInput::default());
+        let id = h.sessions.attach_with_chat_input(
+            h.sessions.reserve().unwrap(),
+            stream,
+            h.sink.clone(),
+            SessionMeta::local(),
+            Some(Arc::clone(&fence)),
+        );
+        let mut remote = h.launcher.take_remote();
+        h.sessions.write_text(id, "Hello\r".into()).await.unwrap();
+        drop(remote.input.recv().await.unwrap());
+        fence.acknowledge();
+        if asked {
+            for part in [b"\x1b[".as_slice(), b"6n"] {
+                output(&remote, part).await;
+            }
+            settle().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(h.sink.output(), b"\x1b[6n");
+        }
+        let bytes = "\x1b[1;2R".to_owned();
+        if from_emulator {
+            h.sessions.write_reply(id, bytes.clone()).await.unwrap();
+        } else {
+            h.sessions.write_text(id, bytes.clone()).await.unwrap();
+        }
+        let input = remote.input.recv().await.unwrap();
+        assert_eq!(input.at_writer().unwrap().0, TerminalInput::Text(bytes));
+        assert!(remote.input.try_recv().is_err());
+        let pending = h.sessions.chat_pending_writes(id).unwrap();
+        assert_eq!(fence.end_if(&pending, |_, claim| claim()), eligible);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_delivered_during_a_valid_handoff_proof_preserves_raw_and_other_panes() {
+    let h = Harness::new(config());
+    let stream = h
+        .launcher
+        .launch(&LocalShell::default(), TerminalSize::default())
+        .unwrap();
+    let fence = Arc::new(ChatInput::default());
+    let a = h.sessions.attach_with_chat_input(
+        h.sessions.reserve().unwrap(),
+        stream,
+        h.sink.clone(),
+        SessionMeta::local(),
+        Some(Arc::clone(&fence)),
+    );
+    let mut remote_a = h.launcher.take_remote();
+    let (b, mut remote_b) = h.open_ok();
+    h.sessions
+        .write_text(a, "Hello\r".to_owned())
+        .await
+        .unwrap();
+    drop(remote_a.input.recv().await.unwrap());
+    fence.acknowledge();
+    let pending = h.sessions.chat_pending_writes(a).unwrap();
+    let (held, holding) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let checking = Arc::clone(&fence);
+    let unsettled = Arc::clone(&pending);
+    let check = std::thread::spawn(move || {
+        checking.end_if(&unsettled, |turns, claim| {
+            assert_eq!(turns.len(), 1);
+            held.send(()).unwrap();
+            released
+                .recv_timeout(Duration::from_secs(5))
+                .expect("verification was released after both panes delivered");
+            claim()
+        })
+    });
+    holding.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    output(&remote_a, b"raw output during verification").await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h.sink.output() != b"raw output during verification" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the same pane still renders while the proof is held");
+
+    // The adapter finishes the second write and its Stop arrives before the original
+    // proof completes. The phase is Complete again and the writer lease is gone.
+    h.sessions.write_text(a, "Second\r".into()).await.unwrap();
+    let (received, lease) = remote_a.input.recv().await.unwrap().at_writer().unwrap();
+    assert_eq!(received, TerminalInput::Text("Second\r".into()));
+    assert!(remote_a.input.try_recv().is_err());
+    lease.unwrap().finished();
+    fence.acknowledge();
+    assert_eq!(pending.load(Ordering::Acquire), 0);
+    assert!(fence.has_submission());
+
+    h.sessions.write_text(b, "other pane".into()).await.unwrap();
+    assert_eq!(
+        remote_b.input.recv().await.unwrap().at_writer().unwrap().0,
+        TerminalInput::Text("other pane".into())
+    );
+    h.sessions.close(b).unwrap();
+    release.send(()).unwrap();
+    assert!(!check.join().unwrap(), "the old proof cannot terminate raw");
+    assert!(!fence.end_if(&pending, |turns, claim| {
+        assert_eq!(turns.len(), 2);
+        assert!(claim());
+        false // The child adapter failed to signal after accepting valid evidence.
+    }));
+    h.sessions.write_text(a, "still raw".into()).await.unwrap();
+    assert_eq!(
+        remote_a.input.recv().await.unwrap().at_writer().unwrap().0,
+        TerminalInput::Text("still raw".into())
+    );
+}
+
 /// Lets spawned tasks run. With the paused test clock, a sleep advances time
 /// only once every task is idle, so this is deterministic.
 async fn settle() {

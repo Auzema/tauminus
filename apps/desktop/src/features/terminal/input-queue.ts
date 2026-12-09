@@ -3,6 +3,7 @@
 
 type InputChunk =
   | { kind: "text"; data: string }
+  | { kind: "reply"; data: string; epoch: number }
   | { kind: "automatic"; write: () => Promise<boolean>; finish: (sent: boolean) => void }
   | { kind: "bytes"; data: Uint8Array }
   /**
@@ -13,6 +14,7 @@ type InputChunk =
 
 export interface InputSink {
   writeText(data: string): Promise<void>;
+  writeReply(data: string, epoch: number): Promise<void>;
   writeBytes(data: Uint8Array): Promise<void>;
   fillPassword(seen: number): Promise<void>;
 }
@@ -77,8 +79,8 @@ function utf8Prefix(text: string, maxBytes: number): { index: number; bytes: num
  * bursts larger than `MAX_CHUNK_BYTES` so every call stays under the backend
  * IPC size limit without breaking UTF-16 surrogate pairs.
  *
- * Adjacent chunks of the same kind merge up to `MAX_CHUNK_BYTES`; text and
- * bytes keep their relative order. The queue is an array with a head index,
+ * Only adjacent text or byte chunks merge. Each emulator reply reaches the
+ * sink in a separate write, in order. The queue is an array with a head index,
  * compacted once the consumed prefix is at least half the array, so `push` and
  * taking a chunk are O(1) amortized.
  */
@@ -161,10 +163,15 @@ export class InputQueue {
           continue;
         }
         try {
-          // oxlint-disable-next-line no-await-in-loop -- sequential by design: order matters
-          await (next.kind === "text"
-            ? this.#sink.writeText(next.data)
-            : this.#sink.writeBytes(next.data));
+          if (next.kind === "reply") {
+            // oxlint-disable-next-line no-await-in-loop -- each reply is one ordered frame
+            await this.#sink.writeReply(next.data, next.epoch);
+          } else {
+            // oxlint-disable-next-line no-await-in-loop -- sequential by design: order matters
+            await (next.kind === "text"
+              ? this.#sink.writeText(next.data)
+              : this.#sink.writeBytes(next.data));
+          }
         } catch (error) {
           this.#onError(error);
         }
@@ -194,7 +201,7 @@ export class InputQueue {
     if (!first) {
       return undefined;
     }
-    if (first.kind === "secret" || first.kind === "automatic") {
+    if (first.kind !== "text" && first.kind !== "bytes") {
       this.#head += 1;
       this.#compact();
       return first;

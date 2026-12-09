@@ -104,6 +104,16 @@ const TERMINAL_REPLY =
   // oxlint-disable-next-line no-control-regex -- terminal replies are control sequences
   /^(?:\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001bP[^\u001b]*\u001b\\|\u001b\[\??\d+;\d+R|\u001b\[[?>]?[\d;]*c|\u001b\[\??\d+;\d+\$y|\u001b\[0n)$/u;
 
+// The plain agent's native input recorder recognizes these four xterm queries.
+// oxlint-disable no-control-regex -- xterm device attributes and cursor reports
+const AGENT_QUERIES = [
+  { id: { final: "c" }, param: 0, reply: /^\x1b\[\?1;2c$/u },
+  { id: { prefix: ">", final: "c" }, param: 0, reply: /^\x1b\[>0;276;0c$/u },
+  { id: { final: "n" }, param: 6, reply: /^\x1b\[\d+;\d+R$/u },
+  { id: { prefix: "?", final: "n" }, param: 6, reply: /^\x1b\[\?\d+;\d+R$/u },
+] as const;
+// oxlint-enable no-control-regex
+
 /**
  * How many cursor position queries `data` holds, as `ESC [ 6 n` or
  * `ESC [ ? 6 n`, ending in its last 4 bytes or later. O(n).
@@ -907,6 +917,7 @@ export class TerminalController {
     this.#onClipboardHostAllowed = options.onClipboardHostAllowed;
     this.terminal = new Terminal({ allowProposedApi: true, ...startOptions(this.#config) });
     this.#stopConfig = this.#feed.subscribe(() => this.#configChanged());
+    let agentQuery: { epoch: number; reply: RegExp } | undefined;
     this.#output = (options.output ?? outputScheduler).lane(
       (chunk, parsed) => {
         const source = this.#submissionEpochs[0];
@@ -928,6 +939,7 @@ export class TerminalController {
         } else this.terminal.write(chunk, parsed);
       },
       (bytes) => {
+        agentQuery = undefined;
         const first = this.#outputEpochs[0];
         if (first?.epoch === this.#openEpoch) {
           this.#sessionParsed += bytes;
@@ -977,6 +989,19 @@ export class TerminalController {
         writeText: async (data) => {
           const session = await this.#writable();
           if (session === this.#session && !this.#screenLocked) await session?.write(data);
+        },
+        writeReply: async (data, epoch) => {
+          if (epoch !== this.#openEpoch) return;
+          const session = await this.#writable();
+          if (
+            session &&
+            epoch === this.#openEpoch &&
+            session === this.#session &&
+            !this.#screenLocked
+          ) {
+            if (session.writeReply) await session.writeReply(data);
+            else await session.write(data);
+          }
         },
         writeBytes: async (data) => {
           const session = await this.#writable();
@@ -1193,9 +1218,36 @@ export class TerminalController {
     const tracksUserInput = observeUserInput(this.terminal, () => {
       userInput = true;
     });
+    if (this.#spec.kind === "plain-agent" && tracksUserInput) {
+      for (const { id, param, reply } of AGENT_QUERIES) {
+        this.terminal.parser.registerCsiHandler(id, (params) => {
+          const epoch = this.#outputEpochs[0]?.epoch;
+          if (epoch !== undefined && params.length === 1 && params[0] === param)
+            agentQuery = { epoch, reply };
+          // xterm's built-in handler emits onData synchronously with the actual reply.
+          return false;
+        });
+      }
+    }
     this.terminal.onData((raw) => {
       const fromUser = userInput;
       userInput = false;
+      const query = agentQuery;
+      agentQuery = undefined;
+      // Retired output can still make xterm reply after its replacement opens.
+      // This also covers emulator replies outside the native recorder's four queries.
+      if (
+        this.#spec.kind === "plain-agent" &&
+        tracksUserInput &&
+        !fromUser &&
+        !this.#parsingCurrentOutput()
+      )
+        return;
+      if (query && !fromUser && query.reply.test(raw)) {
+        if (!this.#screenLocked && !this.#transferring() && query.epoch === this.#openEpoch)
+          this.#input.push({ kind: "reply", data: raw, epoch: query.epoch });
+        return;
+      }
       if (this.inputLocked) {
         // An opening PTY can issue a device query before open resolves. Only
         // the emulator's own replies belong to this pending session.

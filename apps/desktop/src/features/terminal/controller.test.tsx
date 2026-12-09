@@ -44,6 +44,7 @@ class FakeSessions implements SessionClient {
   session = {
     id: 1,
     write: vi.fn<TerminalSession["write"]>(async () => {}),
+    writeReply: vi.fn<(data: string) => Promise<void>>(async () => {}),
     writeBytes: vi.fn<TerminalSession["writeBytes"]>(async () => {}),
     resize: vi.fn<TerminalSession["resize"]>(async () => {}),
     acknowledge: vi.fn<TerminalSession["acknowledge"]>(async () => {}),
@@ -1175,6 +1176,77 @@ describe("TerminalController with TerminalView", () => {
     await expect
       .poll(() => sessions.session.write.mock.calls.map(([data]) => data.replace("\u001b", "ESC")))
       .toEqual([expect.stringMatching(/^ESC\[\d+;\d+R$/)]);
+  });
+
+  it("writes each plain agent reply separately and sends an identical Shift+F3 as a key", async () => {
+    const { sessions, controller } = setup({
+      spec: { kind: "plain-agent", hostId: null, hostLabel: "This computer", label: "Claude" },
+    });
+    const view = await mount(controller);
+    const output = (data: string) => sessions.events.onOutput(new TextEncoder().encode(data));
+    output("\x1b[1;2H\x1b[");
+    output("6n");
+    await new Promise<void>((done) => controller.terminal.write("", done));
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
+    const blocked = deferred();
+    sessions.session.writeReply.mockImplementationOnce(() => blocked.promise);
+    sessions.resolveOpen();
+    try {
+      await vi.waitFor(() =>
+        expect(sessions.session.writeReply.mock.calls).toEqual([["\x1b[1;2R"]]),
+      );
+      await view.getByTestId("terminal-host").click();
+      await userEvent.keyboard("{Shift>}{F3}{/Shift}");
+      output("\x1b[c\x1b[>c\x1b[?6n");
+      await new Promise<void>((done) => controller.terminal.write("", done));
+      controller.terminal.input("\x1b[1;2R", false);
+      expect(sessions.session.write).not.toHaveBeenCalled();
+    } finally {
+      blocked.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(sessions.session.write.mock.calls).toEqual([["\x1b[1;2R"], ["\x1b[1;2R"]]),
+    );
+    expect(sessions.session.writeReply.mock.calls).toEqual([
+      ["\x1b[1;2R"],
+      ["\x1b[?1;2c"],
+      ["\x1b[>0;276;0c"],
+      ["\x1b[?1;2R"],
+    ]);
+    const replies = sessions.session.writeReply.mock.invocationCallOrder;
+    const keys = sessions.session.write.mock.invocationCallOrder;
+    expect([replies[0], keys[0], ...replies.slice(1), keys[1]]).toEqual(
+      [...replies, ...keys].toSorted((a, b) => a - b),
+    );
+  });
+
+  it("drops retired agent queries and starts a fresh query parser for the resumed PTY", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "plain-agent",
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude",
+        key,
+        conversation: { id: "conversation", cli: "claude-code", hostId: null },
+      },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const encoder = new TextEncoder();
+    sessions.events.onOutput(encoder.encode("\x1b[?6n\x1b[5n\x1b["));
+    // Resume before xterm's scheduled parse of the old output.
+    const resuming = controller.resumeFromChat({ key, generation: "handoff" });
+    sessions.events.onOutput(encoder.encode("6n\x1b[>c"));
+    await new Promise<void>((done) => controller.terminal.write("", done));
+    sessions.resolveOpen();
+    await resuming;
+    await vi.waitFor(() =>
+      expect(sessions.session.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"]]),
+    );
+    expect(sessions.session.write).not.toHaveBeenCalled();
   });
 
   it.each([

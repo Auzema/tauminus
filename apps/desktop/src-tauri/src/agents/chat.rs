@@ -27,6 +27,43 @@ use crate::ipc::{CommandError, ErrorCode, GridSize, OutputChunk, SessionExit};
 use crate::projects::ProjectsState;
 
 mod evidence;
+#[cfg(target_os = "linux")]
+mod stop;
+
+pub(super) struct RawProof {
+    input: Arc<tauminus_app::ChatInput>,
+    #[cfg(target_os = "linux")]
+    stop: stop::Stop,
+    #[cfg(target_os = "linux")]
+    baseline: evidence::Baseline,
+}
+
+impl RawProof {
+    pub(super) fn install(
+        raw: &mut LocalShell,
+        context: &Prepared,
+        id: &AgentRef,
+    ) -> Option<Arc<Self>> {
+        #[cfg(target_os = "linux")]
+        {
+            let baseline = evidence::Baseline::capture(context, id.as_str())?;
+            let input = Arc::new(tauminus_app::ChatInput::default());
+            Some(Arc::new(Self {
+                stop: stop::Stop::install(raw, Arc::clone(&input))?,
+                input,
+                baseline,
+            }))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (raw, context, id);
+            None
+        }
+    }
+    pub(super) fn input(&self) -> Arc<tauminus_app::ChatInput> {
+        Arc::clone(&self.input)
+    }
+}
 mod peer;
 /// Maximum text in one legal formatted diff-note batch (200 notes, 4096 bytes each).
 pub(crate) const MAX_INPUT_BYTES: usize = 2_463_598;
@@ -35,6 +72,8 @@ mod tests;
 use peer::Peer;
 
 const UNAVAILABLE: &str = "Chat needs a local Linux foreground Claude Code session started in its project folder with default supervised options, safe mode and message replay.";
+const INPUT_REQUIREMENT: &str = "Switching to chat requires completed ordinary prompts, with each reply finished before the next prompt starts. You can continue in the raw CLI.";
+
 fn refused(reason: &'static str) -> CommandError {
     CommandError::new(ErrorCode::NotAllowed, reason)
 }
@@ -47,7 +86,7 @@ pub(super) struct Prepared {
     folder: PathBuf,
     program_file: File,
     project_directory: File,
-    compatible: tokio::sync::OnceCell<bool>,
+    compatible: tokio::sync::OnceCell<()>,
 }
 
 impl Prepared {
@@ -142,10 +181,6 @@ impl Prepared {
         Ok(())
     }
 
-    pub(super) fn matches_child(&self, process: &dyn tauminus_app::ports::Terminator) -> bool {
-        process.child_uses(&self.program_file, &self.project_directory)
-    }
-
     fn program(&self) -> PathBuf {
         #[cfg(target_os = "linux")]
         {
@@ -172,9 +207,8 @@ impl Prepared {
     }
 
     async fn supports_chat(&self) -> bool {
-        *self
-            .compatible
-            .get_or_init(|| async {
+        self.compatible
+            .get_or_try_init(|| async {
                 use std::process::Stdio;
                 use tokio::io::AsyncReadExt as _;
                 let mut command = self.command();
@@ -186,7 +220,7 @@ impl Prepared {
                     .stderr(Stdio::null())
                     .kill_on_drop(true);
                 let Ok(mut child) = command.spawn() else {
-                    return false;
+                    return Err(());
                 };
                 let mut stdout = child.stdout.take().expect("piped help").take(65_537);
                 let mut bytes = Vec::new();
@@ -201,10 +235,10 @@ impl Prepared {
                 if !matches!(inspected, Ok(Ok(true))) {
                     let _ = child.start_kill();
                     let _ = child.wait().await;
-                    return false;
+                    return Err(());
                 }
                 let help = String::from_utf8_lossy(&bytes);
-                [
+                let supported = [
                     "--safe-mode",
                     "--tools",
                     "--strict-mcp-config",
@@ -220,9 +254,11 @@ impl Prepared {
                 .all(|flag| {
                     help.split_ascii_whitespace()
                         .any(|word| word.trim_end_matches(',') == *flag)
-                })
+                });
+                supported.then_some(()).ok_or(())
             })
             .await
+            .is_ok()
     }
 
     fn directory(&self) -> PathBuf {
@@ -251,6 +287,7 @@ enum View {
 }
 
 struct Slot {
+    proof: Arc<RawProof>,
     child: Arc<dyn tauminus_app::ports::HandoffChild>,
     context: Arc<Prepared>,
     session: SessionId,
@@ -281,9 +318,11 @@ impl Registry {
         raw_exit: watch::Receiver<bool>,
         from_chat: Option<&SessionKey>,
         child: Arc<dyn tauminus_app::ports::HandoffChild>,
+        proof: Arc<RawProof>,
     ) -> bool {
         let (owner, live) = watch::channel(());
         let slot = Arc::new(Slot {
+            proof,
             child,
             context,
             session,
@@ -313,13 +352,24 @@ impl Registry {
             if matches!(*view, View::Raw)
                 && let Some(entries) = weak.upgrade()
             {
-                entries
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
+                let mut entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
+                if entries
+                    .get(&key)
+                    .is_some_and(|(current, _)| Arc::ptr_eq(current, &slot))
+                {
+                    entries.remove(&key);
+                }
             }
         });
         true
+    }
+
+    pub(super) fn release_to_raw(&self, key: &SessionKey) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key)
+            .is_some()
     }
 
     pub(super) fn forget(&self, key: &SessionKey) {
@@ -383,24 +433,26 @@ pub(crate) async fn agent_chat_state(
     projects: State<'_, ProjectsState>,
 ) -> Result<ChatAvailability, CommandError> {
     let key = key.try_into()?;
-    let eligible = match agents.chats.slot(&key) {
-        Ok(slot)
-            if raw_is_current(&agents, &key, &slot) && slot.context.check(&projects).is_ok() =>
-        {
-            slot.context.supports_chat().await && raw_is_current(&agents, &key, &slot)
+    let reason = match agents.chats.slot(&key) {
+        Err(_) => Some(UNAVAILABLE),
+        Ok(slot) if !raw_is_current(&agents, &key, &slot) => {
+            Some("The original foreground CLI is no longer attached.")
         }
-        _ => false,
+        Ok(slot) if slot.context.check(&projects).is_err() => {
+            Some("The project or Claude Code configuration directory changed.")
+        }
+        Ok(slot) if slot.proof.input.permanently_unavailable() => Some(INPUT_REQUIREMENT),
+        Ok(slot) if !slot.context.supports_chat().await => Some(
+            "This Claude Code executable did not confirm the required structured input, replay, and safe-mode flags.",
+        ),
+        Ok(slot) if !raw_is_current(&agents, &key, &slot) => {
+            Some("The original foreground CLI exited during capability discovery.")
+        }
+        Ok(_) => None,
     };
-    let available = eligible && evidence::can_confirm_active();
     Ok(ChatAvailability {
-        available,
-        reason: (!available).then(|| {
-            if eligible {
-                evidence::UNCONFIRMED.to_owned()
-            } else {
-                UNAVAILABLE.to_owned()
-            }
-        }),
+        available: reason.is_none(),
+        reason: reason.map(str::to_owned),
     })
 }
 
@@ -462,8 +514,9 @@ pub(crate) async fn agent_chat_open(
             "This Claude Code executable does not support the required structured-chat options.",
         ));
     }
-    if !evidence::can_confirm_active() {
-        return Err(refused(evidence::UNCONFIRMED));
+
+    if !slot.proof.input.has_submission() {
+        return Err(refused(INPUT_REQUIREMENT));
     }
     let folder = slot
         .context
@@ -486,12 +539,15 @@ pub(crate) async fn agent_chat_open(
     let generation = tauminus_agents::runtime::plain_launch_token()
         .map_err(AgentError::Runtime)?
         .to_string();
+    let pending = sessions.chat_pending_writes(slot.session)?;
     let handoff = Arc::clone(&slot);
     let conversation = tauri::async_runtime::spawn_blocking(move || {
         let mut active = None;
-        let ended = handoff.child.end_if(&mut |pid| {
-            active = evidence::conversation(pid, &handoff.context);
-            active.is_some() && handoff.live.has_changed().is_ok()
+        let ended = handoff.proof.input.end_if(&pending, |prompt, claim| {
+            handoff.child.end_if(&mut |pid| {
+                active = evidence::conversation(pid, &handoff.context, &handoff.proof, prompt);
+                active.is_some() && handoff.live.has_changed().is_ok() && claim()
+            })
         });
         ended.then_some(active).flatten()
     })
@@ -499,7 +555,7 @@ pub(crate) async fn agent_chat_open(
     .ok()
     .flatten()
     .ok_or_else(|| {
-        refused("The raw CLI could not confirm its current saved conversation. It remains open.")
+        refused("The raw CLI could not confirm that all submitted prompts and completed replies are saved in its active conversation. You can continue in the raw CLI.")
     })?;
     // The verified native process has been signalled. Its natural exit can beat removal here.
     let _ = sessions.close(slot.session);
@@ -647,19 +703,11 @@ pub(crate) async fn agent_chat_resume_raw(
     let token = tauminus_agents::runtime::plain_launch_token().map_err(AgentError::Runtime)?;
     let (new_key, agent_slot) = agents.sessions.reserve_plain(&HostRef::Local, &token)?;
     let session_slot = sessions.reserve()?;
-    raw_stopped(&slot).await?;
-    if let Some(peer) = peer {
-        peer.stop().await.map_err(refused)?;
-    }
-    slot.context.check(&projects)?;
-    if slot.live.has_changed().is_err() {
-        return Err(refused("The chat was closed."));
-    }
     let context = &slot.context;
     let request = context.request.clone();
     let id = AgentRef::parse(&conversation)
         .map_err(|_| refused("The conversation reference is invalid."))?;
-    let process = LocalShell {
+    let mut process = LocalShell {
         program: Some(context.program().to_string_lossy().into_owned()),
         args: vec![
             "--permission-mode".into(),
@@ -674,6 +722,16 @@ pub(crate) async fn agent_chat_resume_raw(
             ("SSH_AGENT_PID".into(), String::new()),
         ],
     };
+
+    raw_stopped(&slot).await?;
+    if let Some(peer) = peer {
+        peer.stop().await.map_err(refused)?;
+    }
+    slot.context.check(&projects)?;
+    if slot.live.has_changed().is_err() {
+        return Err(refused("The chat was closed."));
+    }
+    let proof = RawProof::install(&mut process, context, &id);
     let shells = shells.inner().clone();
     let stream = tauri::async_runtime::spawn_blocking(move || shells.launch_agent(&process, size))
         .await
@@ -698,6 +756,7 @@ pub(crate) async fn agent_chat_resume_raw(
         launch_mode: Some(AgentMode::Supervised),
         size,
         prepared: Some(Arc::clone(context)),
+        proof,
         from_chat: Some(key),
     }
     .attach(
