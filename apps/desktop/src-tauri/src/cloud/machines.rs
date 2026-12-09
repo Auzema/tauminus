@@ -3,7 +3,7 @@
 
 //! EC2 desktop lifecycle. A reservation is durable before the first paid request.
 
-mod state;
+pub(super) mod state;
 #[cfg(test)]
 mod tests;
 pub(super) mod trust;
@@ -107,12 +107,15 @@ fn now() -> Result<u32, CommandError> {
 }
 
 pub(crate) struct Machines {
-    directory: PathBuf,
+    directories: super::quota::Directories,
     clis: Clis,
 }
 impl Machines {
-    pub(crate) fn new(directory: PathBuf, clis: Clis) -> Self {
-        Self { directory, clis }
+    pub(crate) fn new(config: &Path, clis: Clis) -> Self {
+        Self {
+            directories: super::quota::Directories::new(config),
+            clis,
+        }
     }
 
     async fn inventory(&self, scope: &CloudMachineScope) -> Result<Ec2Inventory, CommandError> {
@@ -134,7 +137,7 @@ impl Machines {
     async fn list(&self, scope: &CloudMachineScope) -> Result<CloudMachineInventory, CommandError> {
         let inventory = self.inventory(scope).await?;
         // The ledger supplies optional local labels for already verified EC2 receipts.
-        let book = Book::open(&self.directory).ok();
+        let book = Book::open(&self.directories.ec2).ok();
         let mut result = CloudMachineInventory {
             machines: Vec::new(),
             incomplete: inventory.incomplete,
@@ -153,7 +156,7 @@ impl Machines {
     }
 
     async fn forget(&self, scope: &CloudMachineScope) -> Result<(), CommandError> {
-        let mut book = Book::open(&self.directory)?;
+        let mut book = Book::open(&self.directories.ec2)?;
         if !book.scopes().contains(scope) {
             return Ok(());
         }
@@ -176,7 +179,12 @@ impl Machines {
         ask: &CloudMachineAsk,
         folder: &Path,
     ) -> Result<CloudMachineView, CommandError> {
-        let mut book = Book::open(&self.directory)?;
+        let mut books = self.directories.lock()?;
+        books
+            .azure
+            .check_other_provider(&self.clis, folder, now()?)
+            .await?;
+        let book = &mut books.ec2;
         let inventory = self.inventory(&ask.scope).await?;
         if inventory.incomplete
             || inventory
@@ -329,7 +337,7 @@ pub(super) async fn approve<R: tauri::Runtime>(
     }
 }
 
-async fn approved_create<F>(
+pub(super) async fn approved_create<F>(
     machines: &Machines,
     ask: &CloudMachineAsk,
     resolve: impl Fn() -> F,
@@ -408,7 +416,7 @@ pub(crate) async fn cloud_machine_create<R: tauri::Runtime>(
 pub(crate) async fn cloud_machine_scopes(
     machines: State<'_, Machines>,
 ) -> Result<Vec<CloudMachineScope>, CommandError> {
-    Ok(Book::open(&machines.directory)?.scopes())
+    Ok(Book::open(&machines.directories.ec2)?.scopes())
 }
 
 #[tauri::command]
@@ -449,7 +457,7 @@ async fn approved_termination(
 ) -> Result<(), CommandError> {
     let target = machines.current(machine).await?;
     consent(format!("Permanently terminate EC2 instance {} for worktree {} in account {}, region {}, profile {}?", target.instance_id,target.worktree,target.scope.account,target.scope.region,target.scope.profile)).await?;
-    let mut book = Book::open(&machines.directory)?;
+    let mut book = Book::open(&machines.directories.ec2)?;
     // EC2 can acknowledge shutting-down before the instance disappears.
     // Keep the observed reservation until reconciliation checks the native token.
     book.observed(&target, now()?)?;
@@ -484,5 +492,5 @@ pub(crate) async fn cloud_machine_ssh(
         .address
         .as_deref()
         .ok_or_else(|| failed("EC2 has no machine address yet."))?;
-    trust::config(&machines.directory, &target, address, &key)
+    trust::config(&machines.directories.ec2, &target, address, &key)
 }

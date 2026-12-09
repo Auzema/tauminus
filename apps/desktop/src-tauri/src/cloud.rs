@@ -22,6 +22,7 @@ use crate::ipc::{CommandError, ErrorCode};
 pub(crate) mod azure;
 pub(crate) mod machines;
 pub(crate) mod managed;
+mod quota;
 
 /// Entries each list of a preview shows; the rest are counted.
 const MAX_SHOWN: usize = 500;

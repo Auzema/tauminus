@@ -44,7 +44,7 @@ struct Reservation {
     ttl_hours: u8,
 }
 
-struct Book {
+pub(super) struct Book {
     _lock: File,
     dir: PathBuf,
     rows: Vec<Reservation>,
@@ -55,7 +55,7 @@ fn failed(e: impl std::fmt::Display) -> CommandError {
 }
 
 impl Book {
-    fn open(dir: &Path) -> Result<Self, CommandError> {
+    pub(super) fn open(dir: &Path) -> Result<Self, CommandError> {
         fs::create_dir_all(dir).map_err(failed)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -100,13 +100,84 @@ impl Book {
     }
 }
 
+impl Book {
+    async fn reconcile(
+        &mut self,
+        clis: &Clis,
+        folder: &Path,
+        at: u32,
+        current: Option<(&AzureScope, &AzureInventory)>,
+    ) -> Result<(), CommandError> {
+        // A damaged ownership tag can hide a live VM. Check the native resource
+        // name and exact ARM resource before releasing a previously observed VM.
+        let mut released = Vec::new();
+        for r in &self.rows {
+            let same_scope = current.filter(|(scope, _)| **scope == r.request.scope);
+            let unsettled = r.identity.is_none() && at <= r.request.expiry.saturating_add(86_400);
+            if (same_scope.is_none() && r.folder != folder) || unsettled {
+                continue;
+            }
+            let visible = if let Some((_, list)) = same_scope {
+                list.machines.iter().any(|m| m.token == r.request.token)
+            } else {
+                let previous = clis
+                    .azure_machines(&r.request.scope)
+                    .await
+                    .map_err(failed)?;
+                if previous.incomplete {
+                    return Err(failed(
+                        "The previous Azure lab inventory is incomplete; its reservation is retained.",
+                    ));
+                }
+                previous.machines.iter().any(|m| m.token == r.request.token)
+            };
+            if !visible
+                && !clis
+                    .azure_name_present(&r.request.scope, &r.request.token)
+                    .await
+                    .map_err(failed)?
+                && clis
+                    .azure_vm_absent(&r.request.scope, &r.request.token)
+                    .await
+                    .map_err(failed)?
+            {
+                released.push(r.request.token.clone());
+            }
+        }
+        if !released.is_empty() {
+            self.rows.retain(|r| !released.contains(&r.request.token));
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_other_provider(
+        &mut self,
+        clis: &Clis,
+        folder: &Path,
+        at: u32,
+    ) -> Result<(), CommandError> {
+        self.reconcile(clis, folder, at, None).await?;
+        if self.rows.iter().any(|r| r.folder == folder) {
+            return Err(CommandError::new(
+                ErrorCode::LimitReached,
+                "An Azure VM or unresolved launch already owns this checkout. Check its lab inventory.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Azure {
-    dir: PathBuf,
+    directories: super::quota::Directories,
     clis: Clis,
 }
 impl Azure {
-    pub(crate) fn new(dir: PathBuf, clis: Clis) -> Self {
-        Self { dir, clis }
+    pub(crate) fn new(config: &Path, clis: Clis) -> Self {
+        Self {
+            directories: super::quota::Directories::new(config),
+            clis,
+        }
     }
 }
 
@@ -176,7 +247,7 @@ impl AzureAsk {
     }
 }
 
-async fn create<F>(
+pub(super) async fn create<F>(
     azure: &Azure,
     ask: &AzureAsk,
     resolve: impl Fn() -> F,
@@ -192,7 +263,12 @@ where
     if resolve().await? != folder {
         return Err(failed("The checkout changed during confirmation"));
     }
-    let mut book = Book::open(&azure.dir)?;
+    let mut books = azure.directories.lock()?;
+    books
+        .ec2
+        .check_other_provider(&azure.clis, &folder, now()?)
+        .await?;
+    let book = &mut books.azure;
     let list = azure
         .clis
         .azure_machines(&request.scope)
@@ -207,49 +283,8 @@ where
     if request.expiry <= at {
         return Err(failed("The approved expiry has passed"));
     }
-    // A damaged ownership tag can hide a live VM. Check the native resource
-    // name and exact ARM resource before releasing a previously observed VM.
-    let mut released = Vec::new();
-    for r in &book.rows {
-        let same_scope = r.request.scope == request.scope;
-        let unsettled = r.identity.is_none() && at <= r.request.expiry.saturating_add(86_400);
-        if (!same_scope && r.folder != folder) || unsettled {
-            continue;
-        }
-        let visible = if same_scope {
-            list.machines.iter().any(|m| m.token == r.request.token)
-        } else {
-            let previous = azure
-                .clis
-                .azure_machines(&r.request.scope)
-                .await
-                .map_err(failed)?;
-            if previous.incomplete {
-                return Err(failed(
-                    "The previous Azure lab inventory is incomplete; its reservation is retained.",
-                ));
-            }
-            previous.machines.iter().any(|m| m.token == r.request.token)
-        };
-        if !visible
-            && !azure
-                .clis
-                .azure_name_present(&r.request.scope, &r.request.token)
-                .await
-                .map_err(failed)?
-            && azure
-                .clis
-                .azure_vm_absent(&r.request.scope, &r.request.token)
-                .await
-                .map_err(failed)?
-        {
-            released.push(r.request.token.clone());
-        }
-    }
-    if !released.is_empty() {
-        book.rows.retain(|r| !released.contains(&r.request.token));
-        book.save()?;
-    }
+    book.reconcile(&azure.clis, &folder, at, Some((&request.scope, &list)))
+        .await?;
     if let Some(r) = book.rows.iter_mut().find(|r| r.folder == folder) {
         if r.ttl_hours != ask.ttl_hours
             || r.request.scope != request.scope
@@ -346,7 +381,7 @@ pub(crate) async fn azure_machine_create<R: tauri::Runtime>(
 pub(crate) async fn azure_machine_scopes(
     azure: State<'_, Azure>,
 ) -> Result<Vec<AzureScope>, CommandError> {
-    let book = Book::open(&azure.dir)?;
+    let book = Book::open(&azure.directories.azure)?;
     let mut out = Vec::new();
     for r in book.rows {
         if !out.contains(&r.request.scope) {
@@ -406,7 +441,8 @@ pub(crate) async fn azure_machine_ssh(
         ));
     }
     let dir = azure
-        .dir
+        .directories
+        .azure
         .join("pins")
         .join(&machine.scope.subscription)
         .join(&machine.identity);

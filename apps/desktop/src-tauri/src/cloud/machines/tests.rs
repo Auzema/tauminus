@@ -70,9 +70,9 @@ case "$*" in
 esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let ledger = dir.0.join("book");
+    let ledger = dir.0.join("worktree-machines");
     let service = Machines::new(
-        ledger.clone(),
+        &dir.0,
         Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
     );
     let folder = Path::new("/work/a");
@@ -200,7 +200,7 @@ async fn manual_inventory_preserves_verified_receipts_when_local_labels_are_unav
     use std::os::unix::fs::PermissionsExt;
 
     let dir = Scratch::new();
-    let ledger = dir.0.join("book");
+    let ledger = dir.0.join("worktree-machines");
     let mut request = ask("project-a");
     request.checkout = Some("/work/notes-task-first".into());
     let mut book = Book::open(&ledger).unwrap();
@@ -245,7 +245,7 @@ esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
     let service = Machines::new(
-        ledger.clone(),
+        &dir.0,
         Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
     );
     // This manual scan takes place while another operation owns the ledger.
@@ -279,7 +279,7 @@ async fn a_shutdown_ack_keeps_an_expired_reservation_until_ec2_confirms_terminat
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
     let dir = Scratch::new();
-    let ledger = dir.0.join("book");
+    let ledger = dir.0.join("worktree-machines");
     let request = ask("project-a");
     let folder = Path::new("/work/a");
     let mut book = Book::open(&ledger).unwrap();
@@ -326,7 +326,7 @@ esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
     let service = Machines::new(
-        ledger.clone(),
+        &dir.0,
         Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
     );
     let listed = service.list(&request.scope).await.unwrap();
@@ -548,7 +548,7 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
     use std::cell::Cell;
     let dir = Scratch::new();
     let service = Machines::new(
-        dir.0.clone(),
+        &dir.0,
         Clis::in_dirs(Vec::new(), std::time::Duration::from_secs(1)),
     );
     let request = ask("project-a");

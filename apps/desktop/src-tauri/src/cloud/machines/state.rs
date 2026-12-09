@@ -55,7 +55,7 @@ struct Ledger {
     reservations: Vec<Reservation>,
 }
 
-pub(super) struct Book {
+pub(in crate::cloud) struct Book {
     directory: PathBuf,
     ledger: Ledger,
     _lock: File,
@@ -76,7 +76,7 @@ fn same_location(a: &CloudMachineScope, b: &CloudMachineScope) -> bool {
 }
 
 impl Book {
-    pub(super) fn open(dir: &Path) -> Result<Self, CommandError> {
+    pub(in crate::cloud) fn open(dir: &Path) -> Result<Self, CommandError> {
         private_dir(dir).map_err(failed)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -220,6 +220,52 @@ impl Book {
                 }
                 _ => {}
             }
+        }
+        if !released.is_empty() {
+            self.ledger
+                .reservations
+                .retain(|r| !released.contains(&r.token));
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// An Azure launch may use this checkout only after the original AWS
+    /// account and region confirm that its persisted client token is settled.
+    pub(in crate::cloud) async fn check_other_provider(
+        &mut self,
+        clis: &tauminus_cloud::Clis,
+        folder: &Path,
+        at: u32,
+    ) -> Result<(), CommandError> {
+        use tauminus_cloud::machines::Ec2TokenReceipt;
+        let mut released = Vec::new();
+        for r in self
+            .ledger
+            .reservations
+            .iter()
+            .filter(|r| r.folder == folder)
+        {
+            let receipt = clis
+                .ec2_token_receipt(&(&r.ask.scope).into(), &r.token)
+                .await
+                .map_err(failed)?;
+            let settled = match receipt {
+                Ec2TokenReceipt::Terminated(id) => {
+                    r.instance_id.as_ref().is_none_or(|saved| saved == &id)
+                }
+                Ec2TokenReceipt::Absent => {
+                    at.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS
+                }
+                Ec2TokenReceipt::Active(_) => false,
+            };
+            if !settled {
+                return Err(CommandError::new(
+                    ErrorCode::LimitReached,
+                    "An EC2 machine or unresolved launch already owns this checkout. Check its AWS inventory.",
+                ));
+            }
+            released.push(r.token.clone());
         }
         if !released.is_empty() {
             self.ledger

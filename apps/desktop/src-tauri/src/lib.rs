@@ -1239,11 +1239,11 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         config_dir.join("managed-worktree-machines"),
     ));
     app.manage(cloud::azure::Azure::new(
-        config_dir.join("azure-worktree-machines"),
+        &config_dir,
         tauminus_cloud::Clis::new(),
     ));
     app.manage(cloud::machines::Machines::new(
-        config_dir.join("worktree-machines"),
+        &config_dir,
         tauminus_cloud::Clis::new(),
     ));
     app.manage(zmodem::ReceiveRoot(

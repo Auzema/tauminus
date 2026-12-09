@@ -70,7 +70,7 @@ else:sys.exit(2)
         fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("identity"), FIRST).unwrap();
         Azure::new(
-            root.join("book"),
+            root,
             Clis::in_dirs(vec![root.into()], std::time::Duration::from_secs(4)),
         )
     }
@@ -83,7 +83,7 @@ else:sys.exit(2)
         let form = ask();
         let old = form.request(path, now().unwrap()).unwrap();
         fs::write(root.join("token"), &old.token).unwrap();
-        let mut book = Book::open(&state.dir).unwrap();
+        let mut book = Book::open(&state.directories.azure).unwrap();
         book.rows.push(Reservation {
             request: old.clone(),
             folder: path.into(),
@@ -108,7 +108,7 @@ else:sys.exit(2)
                     .await
                     .is_err()
             );
-            let book = Book::open(&state.dir).unwrap();
+            let book = Book::open(&state.directories.azure).unwrap();
             assert_eq!(book.rows.len(), 1);
             assert_eq!(book.rows[0].request.token, old.token);
             assert!(!root.join("posts").exists());
@@ -116,7 +116,7 @@ else:sys.exit(2)
         // A launch without a receipt can be delayed by the provider.
         // Even authoritative absence cannot release it during its billing window.
         fs::write(root.join("old"), "absent").unwrap();
-        let mut book = Book::open(&state.dir).unwrap();
+        let mut book = Book::open(&state.directories.azure).unwrap();
         book.rows[0].identity = None;
         book.save().unwrap();
         drop(book);
@@ -126,7 +126,7 @@ else:sys.exit(2)
                 .is_err()
         );
         assert!(!root.join("posts").exists());
-        let mut book = Book::open(&state.dir).unwrap();
+        let mut book = Book::open(&state.directories.azure).unwrap();
         assert_eq!(book.rows.len(), 1);
         book.rows[0].identity = Some(SECOND.into());
         book.save().unwrap();
@@ -144,7 +144,7 @@ else:sys.exit(2)
         assert_eq!(posts.lines().count(), 1);
         assert!(posts.contains("/labs/lab-b/createEnvironment?"));
         assert!(!posts.contains("/labs/lab/createEnvironment?"));
-        let book = Book::open(&state.dir).unwrap();
+        let book = Book::open(&state.directories.azure).unwrap();
         assert_eq!(book.rows.len(), 1);
         assert_eq!(book.rows[0].identity, Some(vm.identity));
     }
@@ -168,7 +168,12 @@ else:sys.exit(2)
         .unwrap_err();
         assert!(err.message.contains("changed after approval"));
         assert!(!temp.path().join("posts").exists());
-        assert!(Book::open(&state.dir).unwrap().rows.is_empty());
+        assert!(
+            Book::open(&state.directories.azure)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
     }
 }
 
@@ -182,7 +187,7 @@ async fn declined_or_moved_checkout_never_reaches_azure() {
 case "$1 $2" in "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.DevTestLab/labs/lab","uniqueIdentifier":"11111111-2222-3333-4444-dddddddddddd","location":"eastus"}';; *) exit 3;; esac"#).unwrap();
     fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
     let state = Azure::new(
-        dir.path().join("book"),
+        dir.path(),
         Clis::in_dirs(vec![dir.path().into()], std::time::Duration::from_secs(3)),
     );
     let form = ask();
@@ -228,7 +233,7 @@ case "$1 $2" in "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-
     .await
     .unwrap_err();
     assert!(moved.message.contains("changed during confirmation"));
-    assert!(!state.dir.exists());
+    assert!(!state.directories.azure.exists());
 }
 
 #[cfg(unix)]
@@ -249,7 +254,7 @@ case "$1 $2" in
 esac"#).unwrap();
     fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
     let state = Azure::new(
-        dir.path().join("book"),
+        dir.path(),
         Clis::in_dirs(vec![dir.path().into()], std::time::Duration::from_secs(3)),
     );
     let form = ask();
@@ -260,14 +265,19 @@ esac"#).unwrap();
             .await
             .is_err()
     );
-    assert!(Book::open(&state.dir).unwrap().rows.is_empty());
+    assert!(
+        Book::open(&state.directories.azure)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
     fs::remove_file(dir.path().join("deny")).unwrap();
     assert!(
         create(&state, &form, folder, async |_| Ok(()))
             .await
             .is_err()
     );
-    let token = Book::open(&state.dir).unwrap().rows[0]
+    let token = Book::open(&state.directories.azure).unwrap().rows[0]
         .request
         .token
         .clone();
@@ -278,7 +288,12 @@ esac"#).unwrap();
             .message
             .contains("unresolved")
     );
-    assert_eq!(Book::open(&state.dir).unwrap().rows[0].request.token, token);
+    assert_eq!(
+        Book::open(&state.directories.azure).unwrap().rows[0]
+            .request
+            .token,
+        token
+    );
     assert_eq!(
         fs::read_to_string(dir.path().join("dispatches"))
             .unwrap()
