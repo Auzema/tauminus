@@ -1043,7 +1043,7 @@ describe("File or cloud", () => {
     expect(savedHosts(made)).toHaveLength(0);
     await page.getByRole("button", { name: "Refresh preview" }).click();
     const refreshed = preview.getByRole("checkbox", {
-      name: /ops@first\.example:2222.*account from vault identity new-key/,
+      name: /first\.example:2222.*account from vault identity new-key.*fallback ops/,
     });
     await expect.element(refreshed).not.toBeChecked();
     await expect.element(apply).toHaveAttribute("aria-disabled", "true");
@@ -1090,6 +1090,59 @@ describe("File or cloud", () => {
       .toBeChecked();
     await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
     const changed = page.getByRole("checkbox", { name: /first.example:2202.*Green/ });
+    await expect.element(changed).not.toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([]);
+    await changed.click();
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => writes).toEqual([[0]]);
+  });
+
+  it("requires a new choice when remapping a folder changes the inherited vault identity", async () => {
+    const writes: number[][] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const green = fields.indexOf("group") === 2;
+          const [first] = next.rows;
+          if (!first) throw new Error("the CSV fixture must contain a host");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                user: "operator",
+                identity: green ? "green-account-ref" : "blue-account-ref",
+                group: [green ? "Green" : "Blue"],
+                port: 2201,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(
+        page.getByRole("checkbox", {
+          name: /first.example:2201.*vault identity blue-account-ref.*fallback operator.*Blue/,
+        }),
+      )
+      .toBeChecked();
+    await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
+    const changed = page.getByRole("checkbox", {
+      name: /first.example:2201.*vault identity green-account-ref.*fallback operator.*Green/,
+    });
     await expect.element(changed).not.toBeChecked();
     await expect
       .element(page.getByRole("button", { name: "Import selected hosts" }))

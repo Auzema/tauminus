@@ -106,6 +106,8 @@ pub fn sensitive(header: &str) -> bool {
         "onetimecode",
         "pincode",
         "otpcode",
+        "2facode",
+        "mfacode",
         "secret",
         "token",
         "privatekey",
@@ -115,10 +117,7 @@ pub fn sensitive(header: &str) -> bool {
     .iter()
     .any(|word| key.contains(word))
         && key != "credentialusername"
-        || matches!(
-            key.as_str(),
-            "pwd" | "pin" | "otp" | "totp" | "hotp" | "2facode" | "mfacode"
-        )
+        || short_credential(&key)
         || header
             .split(|c: char| !c.is_ascii_alphabetic())
             .any(has_credential_word)
@@ -127,6 +126,12 @@ pub fn sensitive(header: &str) -> bool {
         || key.starts_with("hotp")
         || key.ends_with("pin")
         || key.ends_with("otp")
+}
+
+fn short_credential(word: &str) -> bool {
+    ["pwd", "pin", "otp", "totp", "hotp"]
+        .iter()
+        .any(|name| word.eq_ignore_ascii_case(name))
 }
 
 /// ASCII words may be joined in camel case, including an acronym before a title-case word.
@@ -138,9 +143,7 @@ fn has_credential_word(part: &str) -> bool {
         // A mixed-case PWD alias can contain a case boundary of its own.
         bytes[start..].get(..3).is_some_and(pwd)
             || word.as_bytes().windows(3).any(pwd)
-            || ["pin", "otp", "totp", "hotp"]
-                .iter()
-                .any(|kind| word.eq_ignore_ascii_case(kind))
+            || short_credential(word)
     };
     let mut start = 0;
     for at in 1..bytes.len() {

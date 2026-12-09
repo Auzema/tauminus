@@ -1153,17 +1153,22 @@ impl Inventory {
         let host = self
             .host(id)
             .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
-        Ok(self.identity_for(host, fallback))
+        Ok(self.effective_identity_for(host, fallback))
     }
 
-    /// The same identity lookup for a host whose group is known before it is saved.
-    pub fn identity_for(&self, host: &Host, fallback: Option<&IdentityId>) -> Option<IdentityId> {
+    /// Resolves the identity for a host, including a draft that has not been inserted.
+    #[must_use]
+    pub fn effective_identity_for(
+        &self,
+        host: &Host,
+        fallback: Option<&IdentityId>,
+    ) -> Option<IdentityId> {
         host.settings
             .identity
             .as_ref()
             .or_else(|| {
                 self.ancestry(host.group.as_ref())
-                    .find_map(|group| group.settings.identity.as_ref())
+                    .find_map(|g| g.settings.identity.as_ref())
             })
             .or(fallback)
             .cloned()

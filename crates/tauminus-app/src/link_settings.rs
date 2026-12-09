@@ -4,7 +4,7 @@
 //! Where a connect reads the Connections settings (spec 22.1-R3).
 
 use tauminus_domain::link::LinkSettings;
-use tauminus_domain::{HostId, IdentityId, settings::Value};
+use tauminus_domain::{HostId, settings::Value};
 
 use crate::settings::SettingsBook;
 
@@ -12,29 +12,16 @@ use crate::settings::SettingsBook;
 /// fails: a setting the book cannot give reads as its default, so a damaged
 /// settings file never stops a connect.
 pub trait LinkSettingsSource: Send + Sync + 'static {
-    fn link_settings(&self, host: &HostId) -> LinkSettings;
-
-    /// The Connections identity before a new host has an id or any overrides.
-    fn new_host_identity(&self) -> Option<IdentityId> {
-        None
-    }
+    /// An unsaved host uses the app settings without a host-specific override.
+    fn link_settings(&self, host: Option<&HostId>) -> LinkSettings;
 }
 
 impl LinkSettingsSource for SettingsBook {
-    fn new_host_identity(&self) -> Option<IdentityId> {
-        let (Value::Text(id), _) = self.get(tauminus_domain::link::IDENTITY, None).ok()? else {
-            return None;
-        };
-        IdentityId::parse(&id).ok()
-    }
-
     /// The values for `host`: its override, else the App value, else the
     /// default. O(1) per setting.
-    fn link_settings(&self, host: &HostId) -> LinkSettings {
+    fn link_settings(&self, host: Option<&HostId>) -> LinkSettings {
         LinkSettings::from_settings(|id| {
-            self.get(id, Some(host))
-                .ok()
-                .map(|(value, _): (Value, _)| value)
+            self.get(id, host).ok().map(|(value, _): (Value, _)| value)
         })
     }
 }

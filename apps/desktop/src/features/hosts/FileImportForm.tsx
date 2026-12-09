@@ -198,7 +198,7 @@ export function FileImportForm({
               const i = page * PAGE + offset;
               const selected = chosen.get(row.name);
               const identity = identities.find((item) => item.id === row.identity);
-              const user = identity?.user ?? row.user;
+              const user = identity?.user ?? (row.identity && !identity ? null : row.user);
               return (
                 <label key={row.sourceItem} className="flex items-start gap-2 break-words">
                   <input
@@ -224,7 +224,7 @@ export function FileImportForm({
                     {identity && !user && " (local account)"}
                     {row.identity &&
                       !identity &&
-                      ` (uses the account from vault identity ${row.identity} when set)`}
+                      ` (uses the account from vault identity ${row.identity} when set${row.user ? `, fallback ${row.user}` : ""})`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}

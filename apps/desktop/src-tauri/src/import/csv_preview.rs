@@ -119,8 +119,8 @@ pub(crate) struct CsvRow {
     name: String,
     address: String,
     user: Option<String>,
-    port: u16,
     identity: Option<String>,
+    port: u16,
     group: Vec<String>,
     folder_available: bool,
     folder_shortened: bool,
@@ -543,6 +543,8 @@ async fn apply(
 
 #[cfg(test)]
 mod tests {
+    mod identity;
+
     use super::*;
     use crate::import::tests::{book_in, scratch};
 
@@ -934,6 +936,7 @@ mod tests {
             "DeskOTPValue",
             "LabTotpField",
             "LabHOTPValue",
+            "Desk Pwd",
             "Gateway PWD",
             "backup_pwd_hint",
             "backupPwdValue",

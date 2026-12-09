@@ -322,7 +322,7 @@ impl FileImportRow {
         let (user, port) = inventory.login_for(host);
         if self.user != user
             || self.port != port
-            || self.identity != inventory.identity_for(host, fallback)
+            || self.identity != inventory.effective_identity_for(host, fallback)
         {
             return Err(HostsError::Target(format!(
                 "the SSH login for {} changed; refresh the preview and select the host again",
@@ -1336,7 +1336,9 @@ impl HostBook {
     pub fn link_settings(&self, id: &HostId) -> LinkSettings {
         self.link_settings
             .get()
-            .map_or_else(LinkSettings::default, |source| source.link_settings(id))
+            .map_or_else(LinkSettings::default, |source| {
+                source.link_settings(Some(id))
+            })
     }
 
     /// The identity of `id` in `inventory`: its own or a group's, else the
@@ -1474,10 +1476,6 @@ impl HostBook {
         entries: impl IntoIterator<Item = &'a ConfigHost>,
     ) -> Result<(Vec<FileImportRow>, StoreVersion), HostBookError> {
         let (inventory, version) = self.saved_with_version().await?;
-        let fallback = self
-            .link_settings
-            .get()
-            .and_then(|source| source.new_host_identity());
         // Saving takes the first matching group in inventory order, even when names repeat.
         let mut groups = HashMap::new();
         for group in inventory.groups() {
@@ -1488,6 +1486,10 @@ impl HostBook {
         let labels: std::collections::HashSet<_> =
             inventory.hosts().map(|h| h.label.as_str()).collect();
         let free = MAX_GROUPS.saturating_sub(inventory.groups().count());
+        let default_identity = self
+            .link_settings
+            .get()
+            .and_then(|source| source.link_settings(None).identity);
         let root = groups.get(&(None, root)).copied();
         let rows = entries
             .into_iter()
@@ -1531,7 +1533,8 @@ impl HostBook {
                             state,
                             user,
                             port,
-                            identity: inventory.identity_for(&host, fallback.as_ref()),
+                            identity: inventory
+                                .effective_identity_for(&host, default_identity.as_ref()),
                             folder_available: fits && missing <= free,
                         }
                     }

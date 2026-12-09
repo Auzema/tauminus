@@ -1720,7 +1720,7 @@ fn the_dial_budget_counts_every_phase_of_every_hop_and_is_bounded() {
 struct SwitchableDefault(Mutex<Option<IdentityId>>);
 
 impl crate::link_settings::LinkSettingsSource for SwitchableDefault {
-    fn link_settings(&self, _host: &HostId) -> tauminus_domain::LinkSettings {
+    fn link_settings(&self, _host: Option<&HostId>) -> tauminus_domain::LinkSettings {
         tauminus_domain::LinkSettings {
             identity: self.0.lock().unwrap().clone(),
             ..tauminus_domain::LinkSettings::default()
