@@ -1420,7 +1420,10 @@ async fn a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection
     assert!(!failed.reselect_upload);
     assert_eq!(
         notices.try_recv().unwrap(),
-        (Some(login.host.clone()), TransferStatus::Failed)
+        (
+            Some(login.host.clone()),
+            tauminus_app::notify::TransferNotice::Failed
+        )
     );
     let (paused_id, paused_path) = queue
         .upload_for_agent(
@@ -1477,7 +1480,10 @@ async fn a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection
     let row = until_row(&queue, new_id, |r| r.status == TransferStatus::Completed).await;
     assert_eq!(
         notices.try_recv().unwrap(),
-        (Some(login.host), TransferStatus::Completed)
+        (
+            Some(login.host),
+            tauminus_app::notify::TransferNotice::Completed
+        )
     );
     assert_eq!(row.destination, new_path);
     assert_eq!(row.source, "brief_.txt");
@@ -1648,7 +1654,10 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
     let (remote, expected) = upload_report(&setup, &files, session, size).await;
     assert_eq!(
         notices.try_recv().unwrap(),
-        (Some(login.host.clone()), TransferStatus::Completed)
+        (
+            Some(login.host.clone()),
+            tauminus_app::notify::TransferNotice::Completed
+        )
     );
 
     let into = setup.scratch.path("dl");
@@ -1692,7 +1701,10 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
     assert_eq!(done.progress.total, size as u64);
     assert_eq!(
         notices.try_recv().unwrap(),
-        (Some(login.host), TransferStatus::Completed)
+        (
+            Some(login.host),
+            tauminus_app::notify::TransferNotice::Completed
+        )
     );
     assert!(matches!(
         notices.try_recv(),

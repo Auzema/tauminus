@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauminus_app::Files;
-use tauminus_domain::{HostId, TransferStatus};
+use tauminus_app::notify::TransferNotice;
+use tauminus_domain::HostId;
 use tauri::test::MockRuntime;
 use tauri::{App, Manager as _};
 use tokio::sync::broadcast;
@@ -49,21 +50,21 @@ fn transfer_row(app: &App<MockRuntime>, id: u64) -> Value {
         .clone()
 }
 
-fn expect_completion(events: &mut broadcast::Receiver<(Option<HostId>, TransferStatus)>) {
+fn expect_completion(events: &mut broadcast::Receiver<(Option<HostId>, TransferNotice)>) {
     let event = tauri::async_runtime::block_on(async {
         tokio::time::timeout(WAIT, events.recv())
             .await
             .unwrap()
             .unwrap()
     });
-    assert_eq!(event, (None, TransferStatus::Completed));
+    assert_eq!(event, (None, TransferNotice::Completed));
 }
 
 fn copy_folder(
     app: &App<MockRuntime>,
     source: &Path,
     into: &Path,
-    events: &mut broadcast::Receiver<(Option<HostId>, TransferStatus)>,
+    events: &mut broadcast::Receiver<(Option<HostId>, TransferNotice)>,
 ) {
     let staged = call(
         app,
@@ -307,7 +308,7 @@ fn transfer_upload_replies_exclude_vault_secrets() {
             .unwrap()
             .unwrap();
         assert_eq!(owner.as_ref().map(HostId::as_str), Some(host));
-        assert_eq!(status, TransferStatus::Completed);
+        assert_eq!(status, TransferNotice::Completed);
         id
     });
     let row = transfer_row(&app, id);

@@ -42,20 +42,23 @@ export async function frameWindow(work: () => Promise<void>) {
   counter.tick(start);
   let pending = 0;
   let finish: ((at: number) => void) | undefined;
-  let finishedAt = Infinity;
   const count = (now: number) => {
     counter.tick(now);
-    if (finish && now >= finishedAt) finish(now);
+    if (finish) finish(now);
     else pending = requestAnimationFrame(count);
   };
   pending = requestAnimationFrame(count);
   try {
     await work();
-    // A frame already queued before the last work can report an older timestamp.
-    finishedAt = performance.now();
-    const end = await new Promise<number>((resolve) => {
+    const finishedAt = performance.now();
+    let end = await new Promise<number>((resolve) => {
       finish = resolve;
     });
+    if (end < finishedAt) {
+      // One more refresh captures the final stall even if display timestamps stay behind.
+      end = await frame();
+      counter.tick(end);
+    }
     counter.finish(end);
     return {
       frames: counter.frames,

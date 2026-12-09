@@ -2563,6 +2563,7 @@ async fn pause_resume_cancel_and_retry_never_run_more_than_the_limit() {
 #[tokio::test]
 async fn a_stop_after_download_publication_keeps_the_completed_row_and_warning() {
     let (connector, files) = files();
+    let mut notices = files.notice_events();
     let session = open(&files).await;
     let fake = sftp(&connector);
     let root = tempfile::tempdir().unwrap();
@@ -2585,6 +2586,13 @@ async fn a_stop_after_download_publication_keeps_the_completed_row_and_warning()
     let row = until(&files, id, |row| row.status.is_finished()).await;
     assert_eq!(row.status, TransferStatus::Completed);
     assert_eq!(row.note.as_deref(), Some(note));
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        (
+            Some(HostId::parse("db").unwrap()),
+            TransferNotice::CompletedWithWarning
+        )
+    );
     assert!(files.retry(id).is_err());
     assert_eq!(fake.discard_calls.load(Ordering::SeqCst), 0);
 }

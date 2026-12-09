@@ -5,6 +5,14 @@
 use tauminus_domain::HostId;
 use tauminus_domain::settings::{Value, ValueSource};
 
+/// Transfer outcomes shown by the device. Warning details stay in the queue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferNotice {
+    Completed,
+    CompletedWithWarning,
+    Failed,
+}
+
 /// Whether a device may show this kind of OS notification for a host.
 #[must_use]
 pub fn permitted(

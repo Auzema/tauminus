@@ -40,6 +40,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 
 use crate::connections::{Connections, Login};
+use crate::notify::TransferNotice;
 use crate::ports::{
     ConnectError, Download, HostCopy, OWNER_ID_BITS, Prompter, SftpError, SftpPort, TransferJob,
     TransferProgress, Upload,
@@ -523,7 +524,7 @@ fn same_login(a: &Login, b: &Login) -> bool {
 
 #[derive(Default)]
 struct State {
-    notices: Option<tokio::sync::broadcast::Sender<(Option<HostId>, TransferStatus)>>,
+    notices: Option<tokio::sync::broadcast::Sender<(Option<HostId>, TransferNotice)>>,
     sessions: HashMap<u64, Session>,
     next_session: u64,
     machine: TransferMachine,
@@ -592,16 +593,26 @@ impl State {
         &mut self,
         id: u64,
         outcome: TransferOutcome,
+        completion_note: Option<String>,
     ) -> Result<TransferStatus, TransferTransitionError> {
         let status = self.machine.finish(id, outcome)?;
-        self.notify_transfer(id, status);
+        let has_warning = completion_note.is_some();
+        if let Some(item) = self.items.get_mut(&id) {
+            item.note = completion_note;
+        }
+        match status {
+            TransferStatus::Completed if has_warning => {
+                self.notify_transfer(id, TransferNotice::CompletedWithWarning);
+            }
+            TransferStatus::Completed => self.notify_transfer(id, TransferNotice::Completed),
+            TransferStatus::Failed => self.notify_transfer(id, TransferNotice::Failed),
+            _ => {}
+        }
         Ok(status)
     }
 
-    fn notify_transfer(&self, id: u64, status: TransferStatus) {
-        if matches!(status, TransferStatus::Completed | TransferStatus::Failed)
-            && let Some(notices) = &self.notices
-        {
+    fn notify_transfer(&self, id: u64, notice: TransferNotice) {
+        if let Some(notices) = &self.notices {
             let host = self.items.get(&id).and_then(|item| match &item.target {
                 QueuedTarget::Remote(target) => Some(target.host.clone()),
                 QueuedTarget::Project(project) => project.saved_host().cloned(),
@@ -610,7 +621,7 @@ impl State {
                     .get(&item.session)
                     .map(|session| session.host.clone()),
             });
-            let _ = notices.send((host, status));
+            let _ = notices.send((host, notice));
         }
     }
 }
@@ -663,7 +674,7 @@ impl Files {
     /// Completed and failed transfers, for this device's notifications. No path or output leaves the queue.
     pub fn notice_events(
         &self,
-    ) -> tokio::sync::broadcast::Receiver<(Option<HostId>, TransferStatus)> {
+    ) -> tokio::sync::broadcast::Receiver<(Option<HostId>, TransferNotice)> {
         self.inner
             .lock()
             .notices
@@ -2255,7 +2266,7 @@ fn pump(inner: &Arc<Inner>) {
                 break;
             };
             let Some(item) = state.items.get(&id) else {
-                let _ = state.finished_transfer(id, TransferOutcome::Stopped);
+                let _ = state.finished_transfer(id, TransferOutcome::Stopped, None);
                 continue;
             };
             let target = item.target.clone();
@@ -2291,7 +2302,7 @@ fn pump(inner: &Arc<Inner>) {
             };
             let refusal = refusal_of(&state, &target);
             if let Some(cause) = refusal {
-                let _ = state.finished_transfer(id, TransferOutcome::Failed(cause));
+                let _ = state.finished_transfer(id, TransferOutcome::Failed(cause), None);
                 release(&mut state, id);
                 prune(&mut state);
                 continue;
@@ -2414,7 +2425,7 @@ fn start_directory_publication(
                 Ok(Err(e)) => TransferOutcome::Failed(e.to_string()),
                 Err(e) => TransferOutcome::Failed(e.to_string()),
             };
-            let status = state.finished_transfer(id, outcome);
+            let status = state.finished_transfer(id, outcome, None);
             if status == Ok(TransferStatus::Completed) {
                 let State { items, machine, .. } = &mut *state;
                 for (child, item) in items {
@@ -2547,9 +2558,8 @@ fn start_project_transfer(
                 Ok(Err(error)) => TransferOutcome::Failed(error.to_string()),
                 Err(error) => TransferOutcome::Failed(error.to_string()),
             };
-            let status = state.finished_transfer(id, outcome);
+            let status = state.finished_transfer(id, outcome, completion_note);
             if let Some(item) = state.items.get_mut(&id) {
-                item.note = completion_note;
                 item.stop = None;
                 item.resume = Some(Start::Fresh);
                 item.conflict_version = None;
@@ -2695,7 +2705,7 @@ async fn work(inner: Arc<Inner>, run: Run) {
         {
             outcome = TransferOutcome::Stopped;
         }
-        let status = state.finished_transfer(run.id, outcome);
+        let status = state.finished_transfer(run.id, outcome, completion_note);
         let discard = (status == Ok(TransferStatus::Cancelled) || changed_stage)
             && state.items.get(&run.id).is_some_and(|item| !item.retired);
         if discard {
@@ -2704,7 +2714,6 @@ async fn work(inner: Arc<Inner>, run: Run) {
         }
         if let Some(item) = state.items.get_mut(&run.id) {
             item.stop = None;
-            item.note = completion_note;
             item.resume = plan;
             if changed_stage && let QueuedTarget::Remote(target) = &item.target {
                 target
@@ -2763,7 +2772,7 @@ fn rescue(inner: &Arc<Inner>, id: u64, key: &str) {
     {
         let mut state = inner.lock();
         let outcome = TransferOutcome::Failed("the transfer stopped unexpectedly".to_owned());
-        if state.finished_transfer(id, outcome).is_ok()
+        if state.finished_transfer(id, outcome, None).is_ok()
             && let Some(item) = state.items.get_mut(&id)
         {
             item.stop = None;
@@ -3139,7 +3148,7 @@ fn refuse(inner: &Arc<Inner>, login: &Login, cause: &str) {
         .collect();
     for id in waiting {
         if state.machine.fail_queued(id, cause).is_ok() {
-            state.notify_transfer(id, TransferStatus::Failed);
+            state.notify_transfer(id, TransferNotice::Failed);
             release(&mut state, id);
         }
     }

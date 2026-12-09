@@ -80,6 +80,57 @@ test("counts a blocked final frame after ordinary display frames", async () => {
   expect(measured.droppedShare).toBeGreaterThan(0.05);
 });
 
+test("idle callbacks cannot rescue either editor frame budget when display timestamps lag", async () => {
+  let deliveredAt = 2000;
+  let next: FrameRequestCallback | undefined;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => deliveredAt);
+  const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    next = callback;
+    return 1;
+  });
+  const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  function deliver(slot: number) {
+    const displayAt = (slot * 1000) / 60;
+    // Delivery stays two seconds behind the display clock and varies within a refresh.
+    deliveredAt = Math.max(deliveredAt, displayAt + 2000 + (slot % 2) * 8);
+    const callback = next;
+    next = undefined;
+    callback?.(displayAt);
+  }
+  try {
+    let finish: (() => void) | undefined;
+    const work = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const result = frameWindow(() => work);
+    deliver(0);
+    await Promise.resolve();
+    // Miss ten of the first 120 refreshes. Work ends with refresh 119 still queued.
+    for (let slot = 1; slot < 119; slot++) {
+      if (slot > 100 || slot % 10 !== 0) deliver(slot);
+    }
+    deliveredAt = 4000;
+    finish?.();
+    await Promise.resolve();
+    for (let slot = 119; slot <= 240; slot++) {
+      deliver(slot);
+      // oxlint-disable-next-line no-await-in-loop -- flush the completion observer between refreshes
+      await Promise.resolve();
+    }
+    const measured = await result;
+    const fps = (measured.frames * 1000) / measured.durationMs;
+    const refreshes = Math.floor((measured.durationMs * 60) / 1000);
+    expect(fps).toBe(55);
+    expect(measured).toMatchObject({ frames: 110, durationMs: 2000, emptyRefreshSlots: 10 });
+    expect(measured.droppedShare).toBeCloseTo(10 / 120);
+    expect(measured.emptyRefreshSlots / refreshes).toBeGreaterThan(0.05);
+  } finally {
+    cancel.mockRestore();
+    frames.mockRestore();
+    clock.mockRestore();
+  }
+});
+
 async function runEditorCase(receive: boolean, diagnostic: "disabled" | "enabled" | "interrupted") {
   const f = await fixture();
   await page.viewport(1120, 720);

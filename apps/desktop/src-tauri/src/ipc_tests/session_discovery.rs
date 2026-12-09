@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauminus_app::Files;
+use tauminus_app::notify::TransferNotice;
 use tauminus_app::state::SESSION_ROWS;
-use tauminus_domain::TransferStatus;
 use tauri::test::MockRuntime;
 use tauri::{App, Manager as _};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -126,7 +126,7 @@ fn check_upload(app: &App<MockRuntime>, host: &str, local: &Path, remote: &Path)
             .expect("upload completion notice")
             .unwrap()
     });
-    assert_eq!(status, TransferStatus::Completed);
+    assert_eq!(status, TransferNotice::Completed);
     let rows = call(app, "transfers_status", json!({})).unwrap();
     let [row] = rows.as_array().unwrap().as_slice() else {
         panic!("expected one upload")

@@ -1129,6 +1129,7 @@ mod tests {
     #[tokio::test]
     async fn replacement_queue_reports_which_bytes_reached_the_destination() {
         use std::{fs, path::Path};
+        use tauminus_app::notify::TransferNotice;
         use tauminus_app::project_files::contract::project_files_for_test;
         use tauminus_app::{FileVersion, ProjectScope, TransferStatus};
         use tauminus_domain::{HostRef, OsFamily};
@@ -1176,6 +1177,7 @@ mod tests {
             };
             let state = root.path().join("state");
             let queue = local_transfer_queue().with_recovery_directory(state.clone());
+            let mut notices = queue.notice_events();
             let id = queue
                 .download_project_as(
                     Arc::new(project),
@@ -1194,12 +1196,17 @@ mod tests {
             let original = workspace.join("original").join(name);
             if name == "occupied" {
                 assert_eq!(row.status, TransferStatus::Failed, "{row:?}");
+                assert_eq!(notices.try_recv().unwrap(), (None, TransferNotice::Failed));
                 assert!(row.cause.unwrap().contains(&original.display().to_string()));
                 assert!(row.note.is_none());
                 assert_eq!(fs::read(destination).unwrap(), b"late arrival");
                 assert_eq!(fs::read(original).unwrap(), b"original");
             } else {
                 assert_eq!(row.status, TransferStatus::Completed, "{row:?}");
+                assert_eq!(
+                    notices.try_recv().unwrap(),
+                    (None, TransferNotice::CompletedWithWarning)
+                );
                 assert_eq!(fs::read(destination).unwrap(), b"incoming");
                 assert!(queue.retry(id).is_err());
                 let note = row.note.unwrap();

@@ -4,8 +4,9 @@
 //! Device settings for notifications from transfers, connection changes and runtime installs.
 use std::sync::Arc;
 use tauminus_app::Files;
+use tauminus_app::notify::TransferNotice;
 use tauminus_domain::settings::Value;
-use tauminus_domain::{HostId, HostRef, TransferStatus};
+use tauminus_domain::{HostId, HostRef};
 use tauri::{AppHandle, Manager, Runtime};
 
 pub(crate) fn native<R: Runtime>(
@@ -46,21 +47,27 @@ pub(crate) fn event<R: Runtime>(
     });
 }
 
+fn transfer_title(notice: TransferNotice) -> &'static str {
+    match notice {
+        TransferNotice::Completed => "Transfer completed",
+        TransferNotice::CompletedWithWarning => "Transfer completed. Check the transfer queue.",
+        TransferNotice::Failed => "Transfer failed",
+    }
+}
+
 pub(crate) fn transfers<R: Runtime>(app: AppHandle<R>) {
     let mut events = app.state::<Arc<Files>>().notice_events();
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
-                Ok((host, status)) => event(
-                    &app,
-                    "notify.transfer",
-                    host.as_ref(),
-                    if status == TransferStatus::Completed {
-                        "Transfer completed"
-                    } else {
-                        "Transfer failed"
-                    },
-                ),
+                Ok((host, notice)) => {
+                    event(
+                        &app,
+                        "notify.transfer",
+                        host.as_ref(),
+                        transfer_title(notice),
+                    );
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
@@ -150,4 +157,22 @@ pub(crate) fn runtime<R: Runtime>(app: &AppHandle<R>, host: &HostRef, ready: boo
             "Runtime installation failed"
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_completion_with_a_warning_directs_the_user_to_the_queue() {
+        assert_eq!(
+            transfer_title(TransferNotice::Completed),
+            "Transfer completed"
+        );
+        assert_eq!(
+            transfer_title(TransferNotice::CompletedWithWarning),
+            "Transfer completed. Check the transfer queue."
+        );
+        assert_eq!(transfer_title(TransferNotice::Failed), "Transfer failed");
+    }
 }
