@@ -37,6 +37,49 @@ function appearance(rgb: string) {
   return `<< /Type /XObject /Subtype /Form /BBox [0 0 30 30] /Resources << >> /Length ${paint.length} >>\nstream\n${paint}endstream`;
 }
 
+test("reports an incomplete page and still renders the next page", async ({ page }) => {
+  const partial = "1 0 0 rg 0 0 100 100 re f /MissingImage Do\n";
+  const complete = "0 0 1 rg 0 0 100 100 re f\n";
+  const bytes = pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+    ...[5, 6].map(
+      (stream) =>
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << >> >> /Contents ${stream} 0 R >>`,
+    ),
+    ...[partial, complete].map((data) => `<< /Length ${data.length} >>\nstream\n${data}endstream`),
+  ]);
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    {
+      groups: [],
+      hosts: [],
+      projects: [],
+      files: [{ project: "home", name: "partial.pdf", bytes }],
+    },
+  );
+  await page.goto("/");
+  await page
+    .getByRole("region", { name: "Project Inspector" })
+    .locator('[data-file-path="partial.pdf"]')
+    .click();
+  const preview = page.getByRole("region", { name: "PDF preview of partial.pdf" });
+  await expect(preview.getByRole("alert")).toHaveText("This PDF page could not be rendered.");
+  await preview.getByRole("button", { name: "Next page" }).click();
+  const canvas = preview.getByRole("img", { name: "PDF page 2" });
+  await expect(canvas).toBeVisible();
+  expect(
+    await canvas.evaluate((el: HTMLCanvasElement) =>
+      Array.from(el.getContext("2d")!.getImageData(5, 5, 1, 1).data),
+    ),
+  ).toEqual([0, 0, 255, 255]);
+  await expect(preview.getByRole("alert")).toHaveCount(0);
+  await preview.getByRole("button", { name: "Previous page" }).click();
+  await expect(preview.getByRole("alert")).toHaveText("This PDF page could not be rendered.");
+});
+
 test("paints saved stamp and widget appearances as part of the page", async ({ page }) => {
   const bytes = pdfBytes([
     "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",

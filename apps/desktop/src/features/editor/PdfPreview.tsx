@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
 
 import { Button } from "@/design/Button.tsx";
@@ -12,6 +12,7 @@ type Renderer = typeof RendererModule;
 interface OpenPdf {
   document: PDFDocumentProxy;
   renderer: Renderer;
+  pageErrors: ReturnType<Renderer["openPdf"]>["pageErrors"];
 }
 
 export function PdfPreview({ bytes, name }: { bytes: Uint8Array; name: string }) {
@@ -27,7 +28,7 @@ export function PdfPreview({ bytes, name }: { bytes: Uint8Array; name: string })
         if (closed) return;
         handle = renderer.openPdf(bytes);
         const document = await handle.document;
-        if (!closed) setPdf({ document, renderer });
+        if (!closed) setPdf({ document, renderer, pageErrors: handle.pageErrors });
       } catch (cause) {
         handle?.close();
         handle = undefined;
@@ -74,7 +75,11 @@ export function PdfPreview({ bytes, name }: { bytes: Uint8Array; name: string })
 
 function PdfPage({ pdf, number }: { pdf: OpenPdf; number: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [paintState, setPaintState] = useState<"loading" | "ready" | "error">("loading");
+  const pageError = useSyncExternalStore(pdf.pageErrors.subscribe, () =>
+    pdf.pageErrors.get(number),
+  );
+  const state = pageError ?? paintState;
   useEffect(() => {
     const target = canvas.current;
     let closed = false;
@@ -86,9 +91,9 @@ function PdfPage({ pdf, number }: { pdf: OpenPdf; number: number }) {
         if (closed || !target) return;
         render = pdf.renderer.paintPdfPage(page, target);
         await render.promise;
-        if (!closed) setState("ready");
+        if (!closed) setPaintState("ready");
       } catch {
-        if (!closed) setState("error");
+        if (!closed) setPaintState("error");
       }
     }
     void paint();
@@ -102,6 +107,11 @@ function PdfPage({ pdf, number }: { pdf: OpenPdf; number: number }) {
     <div className="tm-editor-pdf-page">
       {state === "loading" && <output>Rendering page…</output>}
       {state === "error" && <p role="alert">This PDF page could not be rendered.</p>}
+      {state === "image-limit" && (
+        <p role="alert">
+          This page contains an image larger than the preview limit of 16,777,216 pixels.
+        </p>
+      )}
       <canvas
         ref={canvas}
         hidden={state !== "ready"}
