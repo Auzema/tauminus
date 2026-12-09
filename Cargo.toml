@@ -41,6 +41,7 @@ tauminus-serial = { path = "crates/tauminus-serial" }
 tauminus-pty = { path = "crates/tauminus-pty" }
 tauminus-ssh = { path = "crates/tauminus-ssh" }
 tauminus-store = { path = "crates/tauminus-store" }
+tauminus-team = { path = "crates/tauminus-team" }
 tauminus-telnet = { path = "crates/tauminus-telnet" }
 tauminus-mosh = { path = "crates/tauminus-mosh" }
 

@@ -50,6 +50,11 @@ Terminal output uses a `Channel<OutputChunk>`. `OutputChunk` implements
 
 ### Edges between adapters
 
+The Hub executable (`tauminus-hub`) receives signed membership records and
+encrypted item versions. It uses the `tauminus-team` protocol leaf and owns
+the PostgreSQL adapter that commits membership and item writes under the
+same per-vault lock (ADRs 0002 and 0034).
+
 Amended 2026-11-30, when ADR 0036 started adding adapters for agents, forges
 and the remote daemon.
 

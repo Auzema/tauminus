@@ -15,6 +15,9 @@ use crate::seal::{self, KeyKind};
 use crate::{Hash, TeamError};
 
 const ITEM: &[u8] = b"tauminus-team/item/1";
+const SIGNED_ITEM: &[u8] = b"tauminus-team/item-signed/1";
+
+mod decode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemHeader {
@@ -56,6 +59,38 @@ pub struct SealedItem {
 }
 
 impl SealedItem {
+    /// Verifies a new write against the receiver's current membership. The
+    /// receiver needs no decryption key. A valid historical version can still
+    /// be read by a client after an epoch change, but cannot be submitted as
+    /// a fresh write.
+    pub fn verify_new_write(&self, log: &Log) -> Result<(), TeamError> {
+        if (self.header.seq, self.header.head) != log.head() {
+            return Err(TeamError::NotAllowed(
+                "the writer has a stale membership log",
+            ));
+        }
+        if self.sealed.len() < 16 {
+            return Err(TeamError::BadEntry(
+                "the sealed item has no authentication tag",
+            ));
+        }
+        self.verify_writer(log)
+    }
+
+    fn verify_writer(&self, log: &Log) -> Result<(), TeamError> {
+        let header = &self.header;
+        if header.vault != log.vault() || !log.knows(header.seq, &header.head) {
+            return Err(TeamError::Fork(header.seq));
+        }
+        if header.epoch != log.epoch_at(header.seq) {
+            return Err(TeamError::NotAllowed(
+                "the item is not sealed under the epoch of its log entry",
+            ));
+        }
+        may_write(log, header.writer, header.seq, header.kind)?
+            .verify(&self.signed_bytes(), &self.signature)
+    }
+
     fn signed_bytes(&self) -> Vec<u8> {
         signed_bytes(&self.header, &self.nonce, &self.sealed)
     }
@@ -74,7 +109,7 @@ impl SealedItem {
 }
 
 fn signed_bytes(header: &ItemHeader, nonce: &[u8; 24], sealed: &[u8]) -> Vec<u8> {
-    let mut out = Encoder::new(b"tauminus-team/item-signed/1");
+    let mut out = Encoder::new(SIGNED_ITEM);
     out.bytes(&header.encode()).fixed(nonce).bytes(sealed);
     out.finish()
 }
@@ -124,16 +159,7 @@ pub fn open_item(
     item: &SealedItem,
 ) -> Result<Zeroizing<Vec<u8>>, TeamError> {
     let header = &item.header;
-    if header.vault != log.vault() || !log.knows(header.seq, &header.head) {
-        return Err(TeamError::Fork(header.seq));
-    }
-    if header.epoch != log.epoch_at(header.seq) {
-        return Err(TeamError::NotAllowed(
-            "the item is not sealed under the epoch of its log entry",
-        ));
-    }
-    let writer = may_write(log, header.writer, header.seq, header.kind)?;
-    writer.verify(&item.signed_bytes(), &item.signature)?;
+    item.verify_writer(log)?;
     let (now, _) = log.head();
     if may_write(log, header.writer, now, header.kind).is_err()
         && !log.kept_after(&item.digest(), header.seq)

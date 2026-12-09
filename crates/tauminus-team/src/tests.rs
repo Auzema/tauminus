@@ -100,6 +100,28 @@ fn read(log: &Log, ring: &Keyring, item: &SealedItem) -> Result<String, TeamErro
     open_item(log, ring, item).map(|plain| String::from_utf8(plain.to_vec()).unwrap())
 }
 
+#[test]
+fn a_stored_item_remains_readable_after_its_write_authority_expires() {
+    let owner = device("fixture-owner");
+    let mut vault = Vault::new(&owner);
+    let index = vault.write(&owner, 1, KeyKind::Data, "synthetic resource");
+    let wire = vault.items[index].to_bytes();
+    let item = SealedItem::from_bytes(&wire).unwrap();
+    assert_eq!(item, vault.items[index]);
+    item.verify_new_write(&vault.log).unwrap();
+    let mut extra = wire.clone();
+    extra.push(0);
+    assert!(SealedItem::from_bytes(&extra).is_err());
+    assert!(SealedItem::from_bytes(&wire[..wire.len() - 1]).is_err());
+
+    vault.add(&owner, &device("fixture-viewer"), Role::View, false);
+    assert!(item.verify_new_write(&vault.log).is_err());
+    assert_eq!(
+        read(&vault.log, &vault.ring(&owner), &item).unwrap(),
+        "synthetic resource"
+    );
+}
+
 /// An item sealed with `ring`'s key and signed by `writer`, without
 /// `seal_item`'s checks.
 fn forge(writer: &DeviceKeys, ring: &Keyring, header: ItemHeader) -> SealedItem {

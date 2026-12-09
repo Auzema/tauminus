@@ -8,6 +8,8 @@ use std::process::ExitCode;
 
 use tauminus_team::{Entry, Hash, Invite, Log, Op};
 
+mod receiver;
+
 const HELP: &str = "Usage: tauminus-hub audit-membership FIRST_HASH CHECKPOINT_SEQUENCE CHECKPOINT_HASH [--event EVENT]
 
 Read a membership log from stdin. Each record is a four-byte big-endian size
@@ -17,7 +19,17 @@ recent as the membership changes you want to guard against.
 Print tab-separated sequence, event and signing-device ID after validating the
 whole log. The operator needs OS read access to the input. Limits: 4 MiB per
 record, 64 MiB of records, 4096 records per invocation.
-Events: create, add-member, add-device, set-access, remove-member, remove-device.";
+Events: create, add-member, add-device, set-access, remove-member, remove-device.
+
+The following operator commands use a local PostgreSQL database. Set
+TAUMINUS_HUB_PGHOST, TAUMINUS_HUB_PGUSER and TAUMINUS_HUB_PGDATABASE.
+TAUMINUS_HUB_PGPORT and TAUMINUS_HUB_PGPASSWORD are optional.
+  init-db                         Create the Hub tables.
+  accept-membership FIRST_HASH CHECKPOINT_SEQUENCE CHECKPOINT_HASH
+                                  Read the framed signed membership history;
+                                  commit only a verified extension.
+  put-item                        Read one canonical signed ciphertext envelope;
+                                  authorize against current membership before storage.";
 
 const EVENTS: [&str; 6] = [
     "create",
@@ -85,15 +97,27 @@ fn run(args: &[String], mut out: impl Write) -> Result<(), Box<dyn std::error::E
         writeln!(out, "{HELP}")?;
         return Ok(());
     }
+    if matches!(args, [cmd] if cmd == "init-db") {
+        return receiver::init();
+    }
+    if matches!(args, [cmd] if cmd == "put-item") {
+        return receiver::put();
+    }
     let [command, first, sequence, head, rest @ ..] = args else {
         return Err(HELP.into());
     };
-    if command != "audit-membership" {
+    if command != "audit-membership" && command != "accept-membership" {
         return Err(HELP.into());
     }
     let filter = match rest {
         [] => None,
-        [flag, kind] if flag == "--event" && EVENTS.contains(&kind.as_str()) => Some(kind.as_str()),
+        [flag, kind]
+            if command == "audit-membership"
+                && flag == "--event"
+                && EVENTS.contains(&kind.as_str()) =>
+        {
+            Some(kind.as_str())
+        }
         _ => return Err(HELP.into()),
     };
     let invite = Invite {
@@ -102,6 +126,9 @@ fn run(args: &[String], mut out: impl Write) -> Result<(), Box<dyn std::error::E
         head: parse_hash(head)?,
     };
     let entries = read_entries(io::stdin().lock())?;
+    if command == "accept-membership" {
+        return receiver::membership(&invite, &entries);
+    }
     Log::join(&invite, &entries)?;
     for entry in entries {
         let kind = event(&entry.op);

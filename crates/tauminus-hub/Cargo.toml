@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "tauminus-hub"
+description = "The Tauminus Hub operator and encrypted team vault receiver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Blocking local PostgreSQL transactions for the operator process (ADR 0002).
+postgres = "0.19"
+tauminus-team.workspace = true
+
+[lints]
+workspace = true

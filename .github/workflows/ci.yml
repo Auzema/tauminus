@@ -44,7 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
             libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh \
-            zlib1g-dev xvfb xauth
+            zlib1g-dev xvfb xauth postgresql
           # The Telnet tests run BusyBox's telnetd, which the static build has;
           # the serial tests join two pseudo-terminals with socat; the
           # reconnect test joins a tmux session again; the Mosh test runs
@@ -133,6 +133,10 @@ jobs:
       - name: History search benchmark
         if: runner.os == 'Linux'
         run: cargo test -p tauminus-store --release --locked -- --ignored a_million_lines --nocapture
+
+      - name: Verify Hub grants and revocations at the PostgreSQL receiver
+        if: runner.os == 'Linux'
+        run: bash ci/hub-postgres.sh
 
       # v0.4: FIDO2 keys log in through the agent, and through the security
       # key with no agent (ci/sk-agent.sh; ADR 0027).
