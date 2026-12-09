@@ -238,8 +238,7 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
     )
     .unwrap();
     let canaries = app.state::<SecretFlowCanaries>();
-    status_subscriptions::expect_delivery(&events, [27], |event| {
-        canaries.check("sync_listen", &serde_json::to_vec(event).unwrap());
+    status_subscriptions::expect_delivery(&events, &canaries, [27], |event| {
         event["pending"] == true
             && event["setup"] == status["setup"]
             && event["last"]["error"] == after["last"]["error"]

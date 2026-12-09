@@ -20,6 +20,8 @@ NATIVE = (
     "ipc_tests::local_transfer::local_project_transfer_reports_progress_and_preserves_both_copies",
     "ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc",
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
+    "ipc_tests::status_subscriptions::status_subscription_limit_is_per_host_and_releases_one_slot",
+    "ipc_tests::status_subscriptions::status_subscription_limit_keeps_all_agents_list_receivers",
     "ipc_tests::sync_status_hides_the_token_of_a_saved_git_remote",
     "ipc_tests::a_startup_snippet_synced_from_another_device_waits_for_review",
     "ipc_tests::a_shared_identity_syncs_and_its_change_waits_for_review",
