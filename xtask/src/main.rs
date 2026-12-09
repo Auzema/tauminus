@@ -212,6 +212,8 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "toml",
             "tracing",
             "url",
+            // Parse terminal query bytes in memory before a CLI-to-chat handoff.
+            "vte",
             "zeroize",
         ],
     ),

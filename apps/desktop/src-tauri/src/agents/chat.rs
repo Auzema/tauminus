@@ -3,6 +3,7 @@
 
 //! Handoff between a local foreground agent and its structured conversation.
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -95,7 +96,9 @@ pub(super) struct Prepared {
     request: StartRequest,
     project: ProjectId,
     folder: PathBuf,
+    #[cfg(target_os = "linux")]
     program_file: File,
+    #[cfg(target_os = "linux")]
     project_directory: File,
     compatible: tokio::sync::OnceCell<()>,
 }
@@ -196,7 +199,7 @@ impl Prepared {
         if current.host != HostRef::Local || Path::new(current.path.as_str()) != self.folder {
             return Err(refused("The project folder changed."));
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt as _;
             let same = |held: &File, path: &Path| {

@@ -104,7 +104,8 @@ No tokio, no serde, no driver. Wire types live in the desktop shell, and
 `tauminus-app` uses `tauminus-domain`, `thiserror`, `tracing`, `zeroize`,
 `sha2` (a fingerprint another device cannot match with a different host,
 [ADR 0030](adr/0030-sync.md)) and `tokio` for channels, timers and task
-spawning. Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
+spawning. During a CLI-to-chat handoff, the app uses `vte` to match terminal
+queries with their replies in memory. Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
 `HostBook` and the vault live here, with the ports adapters implement
 (`ports.rs`).
 
