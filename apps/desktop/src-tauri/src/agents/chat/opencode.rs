@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use tauminus_app::ports::HandoffChild;
+use tauminus_app::ports::{HandoffChild, TerminalEvent};
 use tauminus_domain::LocalShell;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::Prepared;
 
@@ -78,8 +78,9 @@ impl Bridge {
         expected: &Turn,
         child: Arc<dyn HandoffChild>,
         reaped: watch::Receiver<bool>,
+        events: &mut mpsc::Receiver<TerminalEvent>,
     ) -> bool {
-        tokio::time::timeout(Duration::from_secs(12), async {
+        let check = tokio::time::timeout(Duration::from_secs(12), async {
             while !*reaped.borrow() {
                 let Some(proof) = self.request("restore", Some(expected)).await else {
                     continue;
@@ -100,9 +101,8 @@ impl Bridge {
                 .unwrap_or(false);
             }
             false
-        })
-        .await
-        .unwrap_or(false)
+        });
+        hold_startup_output(events, async { check.await.unwrap_or(false) }).await
     }
 
     pub(super) async fn probe(&self, hold: bool) -> Option<Probe> {
@@ -135,6 +135,46 @@ impl Bridge {
         .await
         .ok()
     }
+}
+
+/// The TUI can block writing its first screen before its route verifier runs.
+/// Keep those bytes private until the exact resumed conversation is confirmed.
+pub(super) async fn hold_startup_output(
+    events: &mut mpsc::Receiver<TerminalEvent>,
+    verified: impl Future<Output = bool>,
+) -> bool {
+    const MAX_STARTUP_BYTES: usize = 256 * 1024;
+    tokio::pin!(verified);
+    let mut startup = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            ok = &mut verified => {
+                if !ok { return false; }
+                break;
+            }
+            event = events.recv() => {
+                let Some(TerminalEvent::Output(bytes)) = event else { return false; };
+                if bytes.len() > MAX_STARTUP_BYTES - startup.len() { return false; }
+                startup.extend_from_slice(&bytes);
+            }
+        }
+    }
+    if !startup.is_empty() {
+        let (send, replay) = mpsc::channel(1);
+        let mut live = std::mem::replace(events, replay);
+        tokio::spawn(async move {
+            if send.send(TerminalEvent::Output(startup)).await.is_err() {
+                return;
+            }
+            while let Some(event) = live.recv().await {
+                if send.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    true
 }
 
 struct Request {

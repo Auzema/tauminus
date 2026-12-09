@@ -929,12 +929,17 @@ pub(crate) async fn agent_chat_resume_raw(
     };
     *slot.raw_exit.lock().unwrap_or_else(PoisonError::into_inner) = reaped.clone();
     #[cfg(target_os = "linux")]
+    let mut stream = stream;
+    #[cfg(target_os = "linux")]
     if let Some((bridge, expected)) = restore {
         let Some(child) = stream.terminator.handoff_child() else {
             stream.terminator.terminate();
             return Err(refused(opencode::UNCONFIRMED));
         };
-        if !bridge.resumed(context, &expected, child, reaped).await {
+        if !bridge
+            .resumed(context, &expected, child, reaped, &mut stream.events)
+            .await
+        {
             stream.terminator.terminate();
             return Err(refused(
                 "The resumed OpenCode CLI could not confirm the selected conversation and completed turn.",

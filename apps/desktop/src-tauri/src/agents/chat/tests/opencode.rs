@@ -6,6 +6,50 @@ use super::*;
 const FIRST: &str = "ses_00000000000000000000000001";
 const SECOND: &str = "ses_00000000000000000000000002";
 
+#[tokio::test]
+async fn resumed_output_reaches_the_pane_in_order_after_a_full_pty_queue() {
+    use tauminus_app::ports::TerminalEvent;
+    let (tx, mut events) = tokio::sync::mpsc::channel(1);
+    let (ready, check) = tokio::sync::oneshot::channel();
+    let writer = tokio::spawn(async move {
+        for byte in b"abc" {
+            tx.send(TerminalEvent::Output(vec![*byte])).await.unwrap();
+        }
+        ready.send(()).unwrap();
+        tx.send(TerminalEvent::Output(vec![b'd'])).await.unwrap();
+        tx.send(TerminalEvent::Exited { code: Some(0) })
+            .await
+            .unwrap();
+    });
+    assert!(
+        super::super::opencode::hold_startup_output(&mut events, async { check.await.is_ok() })
+            .await
+    );
+    let mut screen = Vec::new();
+    while let Some(event) = events.recv().await {
+        match event {
+            TerminalEvent::Output(bytes) => screen.extend(bytes),
+            TerminalEvent::Exited { code: Some(0) } => break,
+            other => panic!("unexpected terminal event {other:?}"),
+        }
+    }
+    assert_eq!(screen, b"abcd");
+    assert!(events.recv().await.is_none());
+    writer.await.unwrap();
+}
+
+#[tokio::test]
+async fn excessive_unverified_startup_output_refuses_the_switch() {
+    use tauminus_app::ports::TerminalEvent;
+    let (tx, mut events) = tokio::sync::mpsc::channel(1);
+    tx.send(TerminalEvent::Output(vec![0; 256 * 1024 + 1]))
+        .await
+        .unwrap();
+    assert!(
+        !super::super::opencode::hold_startup_output(&mut events, std::future::pending(),).await
+    );
+}
+
 // No prompts are submitted. The public import format seeds completed turns for the real TUI and ACP.
 fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str)]) {
     let model = json!({"modelID":"fixture","providerID":"offline"});
