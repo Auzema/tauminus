@@ -9,6 +9,7 @@ import { sharedQueue } from "@/features/files/shared-queue.ts";
 import { transferHostNames } from "@/features/files/transfer-text.ts";
 import { Transfers } from "@/features/files/TransferQueue.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { FilesClient, TransferView } from "@/ipc/index.ts";
 import "@/features/files/sftp.css";
 
@@ -84,7 +85,7 @@ function Queue({ client, shell, host }: { client: FilesClient; shell: Workbench;
         reveal={(row) => setBrowse({ row })}
         hostNames={names}
       />
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{visibleText(error)}</p>}
       <Button ref={newTransfer} onClick={() => setBrowse({})}>
         New transfer
       </Button>

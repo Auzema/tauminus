@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { TransferRecoveryView } from "@/ipc/index.ts";
 import type { FilesStore } from "./files-store.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 
 export function TransferRecovery({
   store,
@@ -36,7 +37,8 @@ export function TransferRecovery({
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Refresh after a manual recovery, queue cleanup or saved host edit.
   }, [store, queueState, hostNames, refresh]);
-  if (error) return <p role="alert">Could not read transfer recovery records. {error}</p>;
+  if (error)
+    return <p role="alert">Could not read transfer recovery records. {visibleText(error)}</p>;
   if (!records.length) return null;
   return (
     <section aria-label="Interrupted replacements">
@@ -49,13 +51,13 @@ export function TransferRecovery({
           if (item.kind === "more")
             return (
               <li key={item.directory}>
-                More records may be in <code>{item.directory}</code>.
+                More records may be in <code>{visibleText(item.directory)}</code>.
               </li>
             );
           if (item.kind === "unreadable")
             return (
               <li key={item.record}>
-                Could not read the recovery record at <code>{item.record}</code>.
+                Could not read the recovery record at <code>{visibleText(item.record)}</code>.
               </li>
             );
           const status = item.published
@@ -68,20 +70,24 @@ export function TransferRecovery({
                 {item.host && (
                   <>
                     {" "}
-                    Recorded host ID <code>{item.host}</code>.
+                    Recorded host ID <code>{visibleText(item.host)}</code>.
                   </>
                 )}{" "}
-                Destination <code>{item.destination}</code>. Recorded original location{" "}
-                <code>{item.original}</code>. Recovery record at <code>{item.record}</code>.
+                Destination <code>{visibleText(item.destination)}</code>. Recorded original location{" "}
+                <code>{visibleText(item.original)}</code>. Recovery record at{" "}
+                <code>{visibleText(item.record)}</code>.
               </li>
             );
           const host =
-            item.kind === "local" ? "This computer" : (hostNames.get(item.host) ?? item.host);
+            item.kind === "local"
+              ? "This computer"
+              : visibleText(hostNames.get(item.host) ?? item.host);
           return (
             <li key={JSON.stringify([host, item.original])}>
-              <strong>{host}</strong> {status} Destination <code>{item.destination}</code>. Recorded
-              original location <code>{item.original}</code>. Recovery record at{" "}
-              <code>{item.record}</code>.
+              <strong>{host}</strong> {status} Destination{" "}
+              <code>{visibleText(item.destination)}</code>. Recorded original location{" "}
+              <code>{visibleText(item.original)}</code>. Recovery record at{" "}
+              <code>{visibleText(item.record)}</code>.
             </li>
           );
         })}

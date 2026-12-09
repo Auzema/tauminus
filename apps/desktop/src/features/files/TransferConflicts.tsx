@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { ConflictChoice, CopyConflict, Picked } from "./sftp-copy.ts";
 import { sizeText } from "./transfer-text.ts";
 
@@ -78,7 +79,7 @@ export function TransferConflicts({
   return (
     <Dialog
       title="Resolve name conflicts"
-      description={`Destination: ${host}, ${path}`}
+      description={`Destination: ${visibleText(host)}, ${visibleText(path)}`}
       size="lg"
       destructive
       onClose={() => finish()}
@@ -120,15 +121,16 @@ export function TransferConflicts({
       {checking && <output>Verifying the selected destination files…</output>}
       <ul aria-label="Name conflicts" className="grid gap-3">
         {conflicts.map(({ index, incoming, existing, canReplace }) => {
+          const incomingName = visibleText(incoming.name);
           const incomingTime = incoming.modified;
           const existingTime = existing.modified;
           const dates = incomingTime != null && existingTime != null;
           return (
             <li key={index} className="border-t border-current/10 py-2">
-              <p className="break-all font-medium">{incoming.name}</p>
+              <p className="break-all font-medium">{incomingName}</p>
               <p>Incoming: {details(incoming, dates && incomingTime > existingTime)}</p>
               <p>Existing: {details(existing, dates && existingTime > incomingTime)}</p>
-              <RadioGroup label={`What to do with ${incoming.name}`}>
+              <RadioGroup label={`What to do with ${incomingName}`}>
                 {choices.map(([choice, label]) => (
                   <Radio
                     key={choice}

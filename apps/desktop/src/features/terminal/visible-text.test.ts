@@ -19,6 +19,8 @@ describe("visibleText", () => {
     expect(visibleText(`r${zwsp}m\u0085`)).toBe("r<U+200B>m<U+0085>");
     const hiddenOnes = [0xad, 0x2060, 0x3164, 0xfe0f, 0xe0041].map((c) => String.fromCodePoint(c));
     expect(visibleText(hiddenOnes.join(""))).toBe("<U+00AD><U+2060><U+3164><U+FE0F><U+E0041>");
+    const formatControls = [0x206a, 0x0600].map((c) => String.fromCodePoint(c));
+    expect(visibleText(`a${formatControls[0]}b${formatControls[1]}c`)).toBe("a<U+206A>b<U+0600>c");
   });
 
   it("summarizes text past the limit", () => {
@@ -29,6 +31,7 @@ describe("visibleText", () => {
 
 it("distinguishes route characters, their literal spellings and the route separators", () => {
   expect(visibleRouteText("a\u0007b^G")).toBe("a^Gb<U+005E>G");
+  expect(visibleRouteText("x\u206a\u0600y")).toBe("x<U+206A><U+0600>y");
   expect(visibleRouteText("\u200e<U+200E><U+003C>")).toBe("<U+200E><U+003C>U+200E><U+003C>U+003C>");
   expect(visibleRouteText("a → b: c\n\t")).toBe("a <U+2192> b<U+003A> c^J^I");
   expect(visibleRouteText("C:\\Résumé 研究 🚀")).toBe("C:\\Résumé 研究 🚀");

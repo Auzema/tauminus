@@ -9,6 +9,7 @@ import { missingRemoteScope } from "@/features/forwards/rules.ts";
 import { endpoint } from "@/features/forwards/tunnels.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { ProjectTree } from "./inspector-store.ts";
 import type { ForwardSpec } from "@/ipc/index.ts";
 import type { ListeningService } from "@/ipc/inspector.ts";
@@ -106,8 +107,8 @@ export function ProjectPorts({
     >
       <h3>Project services</h3>
       <p>
-        {project.name} ·{" "}
-        {host?.label ?? (project.host ? "Saved host unavailable" : "This computer")}
+        {visibleText(project.name)} ·{" "}
+        {host ? visibleText(host.label) : project.host ? "Saved host unavailable" : "This computer"}
       </p>
       {rules.length === 0 && <p>No services declared</p>}
       <Button
@@ -133,15 +134,16 @@ export function ProjectPorts({
           const dest = endpoint(shape.toHost ?? "localhost", shape.toPort ?? 0);
           const conflict = row?.failure?.kind === "portInUse" ? row.failure : undefined;
           const error = state?.errors.get(key) ?? row?.failure?.message ?? row?.ended;
+          const label = visibleText(rule.label);
           return (
-            <li key={id} aria-label={rule.label}>
-              <strong>{rule.label}</strong>
+            <li key={id} aria-label={label}>
+              <strong>{label}</strong>
               <div>
                 {shape.kind === "dynamic"
-                  ? "SOCKS via " + host!.label
-                  : "Remote · " + (shape.kind === "remote" ? bind : dest)}
+                  ? "SOCKS via " + visibleText(host!.label)
+                  : "Remote · " + visibleText(shape.kind === "remote" ? bind : dest)}
               </div>
-              <div>Local · {shape.kind === "remote" ? dest : bind}</div>
+              <div>Local · {visibleText(shape.kind === "remote" ? dest : bind)}</div>
               <span>
                 {running
                   ? "Forwarding"
@@ -153,7 +155,7 @@ export function ProjectPorts({
                         ? "Error"
                         : "Stopped"}
               </span>
-              {error && <p role="alert">{error}</p>}
+              {error && <p role="alert">{visibleText(error)}</p>}
               {shape.kind === "local" && (
                 <Button size="sm" onClick={() => shell.tabs.openPreview(project, id)}>
                   Open preview
@@ -186,7 +188,7 @@ export function ProjectPorts({
         {scanError ? "Retry" : "Scan ports"}
       </Button>
       {scanning && <output>Reading listening ports…</output>}
-      {scanError && <p role="alert">{scanError}</p>}
+      {scanError && <p role="alert">{visibleText(scanError)}</p>}
       {listeners &&
         (listeners.length === 0 ? (
           <p>No listening ports found.</p>
@@ -202,8 +204,8 @@ export function ProjectPorts({
               );
               return (
                 <li key={endpoint(item.address, item.port)}>
-                  {item.process && <strong>{item.process} </strong>}
-                  {endpoint(item.address, item.port)}
+                  {item.process && <strong>{visibleText(item.process)} </strong>}
+                  {visibleText(endpoint(item.address, item.port))}
                   {needsScope && (
                     <small>The remote interface for this link-local address is unknown.</small>
                   )}
@@ -221,7 +223,7 @@ export function ProjectPorts({
             })}
           </ul>
         ))}
-      {message && <p role="alert">{message}</p>}
+      {message && <p role="alert">{visibleText(message)}</p>}
       {pending && state?.prompt && (
         <PromptDialog prompt={state.prompt.prompt} onAnswer={state.prompt.answer} />
       )}

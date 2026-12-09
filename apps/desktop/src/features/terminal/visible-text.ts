@@ -77,7 +77,7 @@ function visible(char: string): string {
   if (char === "\n" || char === "\t") return char;
   if (code < 0x20) return `^${String.fromCodePoint(code + 0x40)}`;
   if (code === 0x7f) return "^?";
-  return isHiddenCodePoint(code) ? codePointLabel(code) : char;
+  return isHiddenCodePoint(code) || /\p{Cf}/u.test(char) ? codePointLabel(code) : char;
 }
 
 /**

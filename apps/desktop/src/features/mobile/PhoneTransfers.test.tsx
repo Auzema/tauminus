@@ -6,6 +6,7 @@ import { render } from "vitest-browser-react";
 import { Workbench } from "@/app/workbench.ts";
 import { SftpPage } from "@/features/files/SftpPage.tsx";
 import { sharedQueue } from "@/features/files/shared-queue.ts";
+import { MAX_SHOWN } from "@/features/terminal/visible-text.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -223,3 +224,38 @@ it("restarts with the phone's chosen name and omits a file skipped while the res
     shell.dispose();
   }
 }, 30000);
+
+it("escapes and bounds queue error alerts on the standalone phone transfer queue", async () => {
+  const files = fakeFiles();
+  const hosts = fakeHosts();
+  const saved = await hosts.saveHost({ label: "Archive", address: "archive.test" });
+  const host = saved.hosts[0]!.id;
+  const hostile = `<b>err</b>\u0007\u0085\u202e\u206a\u0600${"q".repeat(MAX_SHOWN + 50)}`;
+  vi.spyOn(files, "open").mockRejectedValueOnce(new Error(hostile));
+  const queue = sharedQueue(files, () => {});
+  await queue.open();
+  const shell = new Workbench({
+    sessions: fakeSessions,
+    hosts,
+    vault: fakeVault(),
+    files,
+    userAgent: "test",
+    storage: undefined,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    await shell.hosts.load();
+    const phone = await render(<PhoneTransfers shell={shell} host={host} />);
+    const alert = phone.getByRole("alert");
+    await expect.element(alert).toBeVisible();
+    const text = alert.element().textContent ?? "";
+    expect(text).toContain("<b>err</b>^G<U+0085><U+202E><U+206A><U+0600>");
+    expect(text).toMatch(/… \d+ more characters$/u);
+    expect(text.length).toBeLessThan(MAX_SHOWN + 100);
+    expect(alert.element().querySelectorAll("b, img, script")).toHaveLength(0);
+    await phone.unmount();
+  } finally {
+    shell.dispose();
+  }
+});

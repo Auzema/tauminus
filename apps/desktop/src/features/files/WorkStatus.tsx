@@ -5,6 +5,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import type { FilesStore } from "./files-store.ts";
 import type { ForwardsStore } from "@/features/forwards/forwards-store.ts";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import { sharedQueue } from "./shared-queue.ts";
 import { queueSummary } from "./transfer-text.ts";
 
@@ -39,7 +40,7 @@ function TunnelCount({ store, open }: { store: ForwardsStore; open: () => void }
   useEffect(() => store.watch(), [store]);
   if (statusError !== undefined) {
     return (
-      <button type="button" onClick={open} title={statusError}>
+      <button type="button" onClick={open} title={visibleText(statusError)}>
         Tunnel status unavailable
       </button>
     );

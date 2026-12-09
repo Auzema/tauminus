@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import type { Workbench } from "@/app/workbench.ts";
 import { ForwardsStore } from "@/features/forwards/forwards-store.ts";
+import { MAX_SHOWN } from "@/features/terminal/visible-text.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { WorkStatus } from "./WorkStatus.tsx";
@@ -93,5 +94,34 @@ it("shows unreadable tunnel status until a newer read succeeds", async () => {
   await delayedFailure;
   await expect.element(unavailable).not.toBeInTheDocument();
   await expect.element(count).not.toBeInTheDocument();
+  await page.unmount();
+});
+
+it("escapes and bounds tunnel status error tooltips without HTML injection", async () => {
+  const client = fakeForwards(() => "api");
+  const forwards = new ForwardsStore(client, () => {});
+  const hostile = `<img src=x onerror="window.wsXss=1">\u0007\u0085\u202e\u206a\u0600${"e".repeat(MAX_SHOWN + 50)}`;
+  vi.spyOn(client, "status").mockRejectedValue(new Error(hostile));
+  const page = await render(
+    <WorkStatus
+      shell={{
+        files: undefined,
+        forwards,
+        hostActions: {
+          openHostTools: () => {},
+          openTransferQueue: () => {},
+          unlockVaultThen: () => {},
+        },
+      }}
+    />,
+  );
+  const unavailable = page.getByRole("button", { name: "Tunnel status unavailable" });
+  await expect.element(unavailable).toBeVisible();
+  const title = unavailable.element().getAttribute("title") ?? "";
+  expect(title).toContain('<img src=x onerror="window.wsXss=1">^G<U+0085><U+202E><U+206A><U+0600>');
+  expect(title).toMatch(/… \d+ more characters$/u);
+  expect(title.length).toBeLessThan(MAX_SHOWN + 100);
+  expect(unavailable.element().querySelectorAll("img, script")).toHaveLength(0);
+  expect(Reflect.get(window, "wsXss")).toBeUndefined();
   await page.unmount();
 });

@@ -9,6 +9,7 @@ import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { sshConnectionText } from "@/features/hosts/host-axes.ts";
 import type { LinkView } from "@/ipc/index.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import { ruleKey, type ForwardsStore } from "./forwards-store.ts";
 import { opensToNetwork } from "./rules.ts";
 import { pendingChanges, previewTabIds, tunnelRoute, tunnelUrl, validPort } from "./tunnels.ts";
@@ -19,7 +20,10 @@ type Saved = ForwardSpec & { id: string };
 const identified = (rule: ForwardSpec): rule is Saved => typeof rule.id === "string";
 
 function serviceHint(state?: ForwardState): string | undefined {
-  if (state?.port == null) return state?.failure?.message ?? state?.ended ?? undefined;
+  if (state?.port == null) {
+    const detail = state?.failure?.message ?? state?.ended;
+    return detail ? visibleText(detail) : (detail ?? undefined);
+  }
   switch (state.service.state) {
     case "notResponding":
       return "No reply from the service";
@@ -76,6 +80,8 @@ function TunnelCard({
   const shape = state?.running ?? rule;
   const url = tunnelUrl(rule, state);
   const telnet = host.protocol === "telnet";
+  const label = visibleText(rule.label);
+  const hint = serviceHint(state);
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
     if (menu.current) menu.current.open = false;
@@ -108,10 +114,10 @@ function TunnelCard({
     }
   };
   return (
-    <li className="tm-tunnel-card" aria-label={rule.label}>
+    <li className="tm-tunnel-card" aria-label={label}>
       <div className="tm-tunnel-info">
         <div className="tm-tunnel-title">
-          <strong>{rule.label}</strong>
+          <strong>{label}</strong>
           <span className="tm-tunnel-pill" data-state={status}>
             {status}
           </span>
@@ -119,11 +125,11 @@ function TunnelCard({
             <span>Open to the network</span>
           )}
         </div>
-        <code>{tunnelRoute(rule, host.label, state)}</code>
+        <code>{visibleText(tunnelRoute(rule, host.label, state))}</code>
         <small>{owner}</small>
         <small>
           {project?.host === host.id
-            ? "Project · " + project.name
+            ? "Project · " + visibleText(project.name)
             : rule.project
               ? "Project unavailable"
               : "No project"}
@@ -133,7 +139,7 @@ function TunnelCard({
             {previews.length} {previews.length === 1 ? "tab" : "tabs"}
           </small>
         )}
-        {serviceHint(state) && <small>{serviceHint(state)}</small>}
+        {hint && <small>{hint}</small>}
         {active && pendingChanges(rule, state) && (
           <p>
             Saved changes are waiting for Apply.{" "}
@@ -146,10 +152,14 @@ function TunnelCard({
             </button>
           </p>
         )}
-        {error && error !== state?.failure?.message && <p role="alert">{error}</p>}
+        {error && error !== state?.failure?.message && <p role="alert">{visibleText(error)}</p>}
         {conflict && (
           <div className="tm-tunnel-fix">
-            <span>{conflict.owner ? "Port held by " + conflict.owner : "Port owner unknown"}</span>
+            <span>
+              {conflict.owner
+                ? "Port held by " + visibleText(conflict.owner)
+                : "Port owner unknown"}
+            </span>
             {conflict.suggestion !== null && (
               <button
                 className="tm-btn"
@@ -164,7 +174,7 @@ function TunnelCard({
               value={chosen}
               inputMode="numeric"
               placeholder="Port"
-              aria-label={"Port for " + rule.label}
+              aria-label={"Port for " + label}
               onChange={(e) => setChosen(e.target.value)}
             />
             <button
@@ -176,7 +186,7 @@ function TunnelCard({
             </button>
           </div>
         )}
-        {message && <output>{message}</output>}
+        {message && <output>{visibleText(message)}</output>}
       </div>
       <div className="tm-tunnel-actions">
         {shape.kind === "local" && (
@@ -230,7 +240,7 @@ function TunnelCard({
           )
         )}
         <details ref={menu} className="tm-tunnel-menu" name="tunnel-actions">
-          <summary className="tm-btn" aria-label={"More actions for " + rule.label}>
+          <summary className="tm-btn" aria-label={"More actions for " + label}>
             More
           </summary>
           <div>
@@ -277,7 +287,7 @@ function TunnelCard({
       </div>
       {confirmDelete && (
         <div>
-          Delete {rule.label}?{" "}
+          Delete {label}?{" "}
           <button className="tm-btn" onClick={() => setConfirmDelete(false)}>
             Cancel
           </button>
@@ -344,11 +354,13 @@ export function TunnelsPage({
   );
   const ownerText = (item: HostView) =>
     item.protocol === "telnet"
-      ? item.label + " · SSH tunnels unavailable for Telnet hosts"
+      ? visibleText(item.label) + " · SSH tunnels unavailable for Telnet hosts"
       : "SSH host " +
-        item.label +
+        visibleText(item.label) +
         " · " +
-        (forwardingHosts.has(item.id) ? "Connected" : sshConnectionText(links.get(item.id), nowMs));
+        (forwardingHosts.has(item.id)
+          ? "Connected"
+          : visibleText(sshConnectionText(links.get(item.id), nowMs)));
   const editing = !!owner;
   useEffect(() => {
     onEditing(editing);
@@ -396,7 +408,7 @@ export function TunnelsPage({
     <>
       <div className="tm-tunnels-head">
         <h3>
-          {host ? "Tunnels on " + host.label : "Tunnels"} <span>{cards.length}</span>
+          {host ? "Tunnels on " + visibleText(host.label) : "Tunnels"} <span>{cards.length}</span>
         </h3>
         <button
           className="tm-btn tm-btn-primary"
