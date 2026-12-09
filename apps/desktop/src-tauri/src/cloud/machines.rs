@@ -401,6 +401,15 @@ pub(crate) async fn project_folder(
     project: &str,
     checkout: Option<&str>,
 ) -> Result<Checkout, CommandError> {
+    project_folder_with(projects, project, checkout, directory::HeldDirectory::open).await
+}
+
+async fn project_folder_with(
+    projects: &ProjectsState,
+    project: &str,
+    checkout: Option<&str>,
+    open: fn(&Path) -> std::io::Result<directory::HeldDirectory>,
+) -> Result<Checkout, CommandError> {
     let scope = crate::fs::resolve_scope(projects, project)?;
     if scope.host != tauminus_domain::HostRef::Local || scope.root.is_network() {
         return Err(invalid("Choose a local project."));
@@ -427,7 +436,7 @@ pub(crate) async fn project_folder(
     if path.is_network() {
         return Err(invalid("Choose a local project."));
     }
-    let selected = directory::HeldDirectory::open(&folder).map_err(failed)?;
+    let selected = open(&folder).map_err(failed)?;
     let mut directories = vec![(path.clone(), selected)];
     for git_path in projects
         .projects()?
@@ -435,7 +444,7 @@ pub(crate) async fn project_folder(
         .await
         .map_err(failed)?
     {
-        let held = directory::HeldDirectory::open(Path::new(git_path.as_str())).map_err(failed)?;
+        let held = open(Path::new(git_path.as_str())).map_err(failed)?;
         directories.push((git_path, held));
     }
     Ok(Checkout {

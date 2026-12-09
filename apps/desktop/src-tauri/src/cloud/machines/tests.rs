@@ -567,6 +567,69 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
     assert!(!dir.0.exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn registered_ec2_project_without_file_ids_passes_checkout_consent() {
+    use crate::ipc_tests::{app, call};
+    use std::cell::Cell;
+    use tauri::Manager as _;
+
+    let (app, _app_dir) = app("machine-checkout-without-file-ids");
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("project");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&folder)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let added = call(
+        &app,
+        "project_add",
+        serde_json::json!({"input":{"path":folder}}),
+    )
+    .unwrap();
+    let project = added["added"]["id"].as_str().unwrap();
+    let projects = app.state::<ProjectsState>();
+    let service = Machines::new(
+        temp.path().join("book"),
+        Clis::in_dirs(Vec::new(), std::time::Duration::from_secs(1)),
+    );
+    let approvals = Cell::new(0);
+    let result = tauri::async_runtime::block_on(approved_create(
+        &service,
+        &ask(project),
+        || {
+            project_folder_with(
+                &projects,
+                project,
+                None,
+                directory::HeldDirectory::open_without_file_ids,
+            )
+        },
+        |question| {
+            assert!(question.contains(&folder.canonicalize().unwrap().display().to_string()));
+            for path in [&folder, &folder.join(".git")] {
+                let error = std::fs::rename(path, temp.path().join("moved")).unwrap_err();
+                assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error}");
+            }
+            approvals.set(approvals.get() + 1);
+            std::future::ready(Ok(()))
+        },
+    ));
+    assert_eq!(approvals.get(), 1);
+    // The empty provider search path stops this request at inventory after revalidation.
+    assert_eq!(
+        result.unwrap_err().message,
+        service.clis.program("aws").unwrap_err()
+    );
+    assert!(service.directory.join("machines.lock").is_file());
+    assert!(!service.directory.join("reservations.json").exists());
+    std::fs::rename(&folder, temp.path().join("moved")).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn launch_consent_follows_the_selected_checkout_across_confirmation_and_inventory() {
