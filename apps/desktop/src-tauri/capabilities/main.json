@@ -27,6 +27,7 @@
     "allow-runtime-install-dismiss",
     "allow-runtime-install-recheck",
     "allow-session-write",
+    "allow-session-write-reply",
     "allow-session-fill-offer",
     "allow-session-fill-password",
     "allow-migration-notice-get",

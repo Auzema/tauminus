@@ -4,61 +4,27 @@
 //! Read Claude Code's per-process registration and its saved project conversation.
 use super::Prepared;
 
-/// A persisted per-PID registration may still refer to an earlier branch. Only
-/// the native fixture presently supplies an independent live conversation ID.
-pub(super) fn can_confirm_active() -> bool {
-    #[cfg(all(test, target_os = "linux"))]
-    {
-        matches!(
-            std::env::var("TAUMINUS_CHAT_SENTINEL_CHILD").as_deref(),
-            Ok("new" | "resume")
-        )
-    }
-    #[cfg(not(all(test, target_os = "linux")))]
-    {
-        false
-    }
-}
-
-pub(super) const UNCONFIRMED: &str = "This Claude Code version cannot confirm the active conversation and its saved history. You can continue in the raw CLI.";
-
 #[cfg(target_os = "linux")]
-pub(super) use linux::Config;
+pub(super) use linux::{Baseline, Config};
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn conversation(_: u32, _: &Prepared) -> Option<String> {
+pub(super) fn conversation(
+    _: u32,
+    _: &Prepared,
+    _: &super::RawProof,
+    _: &[tauminus_app::SubmittedPrompt],
+) -> Option<String> {
     None
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn conversation(pid: u32, context: &Prepared) -> Option<String> {
-    if !can_confirm_active() {
-        return None;
-    }
-    let registered = linux::conversation(pid, context)?;
-    #[cfg(test)]
-    {
-        use std::io::Read as _;
-        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-        let mut live = String::new();
-        let source = std::fs::File::options()
-            .read(true)
-            .custom_flags(nix::libc::O_NONBLOCK)
-            .open(format!("/proc/{pid}/fd/194"))
-            .ok()?;
-        let target = source.metadata().ok()?;
-        let fixture = std::fs::metadata(context.folder.join("fixture-active")).ok()?;
-        if !target.is_file() || (target.dev(), target.ino()) != (fixture.dev(), fixture.ino()) {
-            return None;
-        }
-        source.take(37).read_to_string(&mut live).ok()?;
-        (registered == live).then_some(registered)
-    }
-    #[cfg(not(test))]
-    {
-        let _ = registered;
-        None
-    }
+pub(super) fn conversation(
+    pid: u32,
+    context: &Prepared,
+    proof: &super::RawProof,
+    prompt: &[tauminus_app::SubmittedPrompt],
+) -> Option<String> {
+    linux::conversation(pid, context, proof, prompt)
 }
 
 #[cfg(target_os = "linux")]
@@ -179,59 +145,189 @@ mod linux {
         session_id: String,
     }
 
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Entry {
-        #[serde(rename = "type")]
-        kind: String,
-        session_id: Option<String>,
-        cwd: Option<PathBuf>,
-        message: Option<Message>,
+    use sha2::{Digest, Sha256};
+    const LIMIT: u64 = 16 * 1024 * 1024;
+
+    pub(in super::super) struct Baseline {
+        path: PathBuf,
+        prefix: Option<(File, u64, [u8; 32])>,
     }
 
-    #[derive(Deserialize)]
-    struct Message {
-        role: Option<String>,
-        content: Option<serde::de::IgnoredAny>,
+    fn prefix_digest(file: &File, len: u64) -> Option<[u8; 32]> {
+        let mut reader = file.take(len);
+        let mut digest = Sha256::new();
+        let mut buf = [0; 8192];
+        while reader.limit() > 0 {
+            let n = reader.read(&mut buf).ok()?;
+            if n == 0 {
+                return None;
+            }
+            digest.update(&buf[..n]);
+        }
+        Some(digest.finalize().into())
     }
 
-    fn saved(file: &File, id: &str, cwd: &Path) -> Option<()> {
-        // Bound work while the interactive process is stopped. Unsupported formats and
-        // over-budget transcripts leave the same PTY available to the user.
-        const LIMIT: u64 = 16 * 1024 * 1024;
+    impl Baseline {
+        pub(in super::super) fn capture(context: &Prepared, id: &str) -> Option<Self> {
+            let key = project_key(&context.folder)?;
+            let path = context
+                .config
+                .as_ref()?
+                .path
+                .join("projects")
+                .join(key)
+                .join(format!("{id}.jsonl"));
+            let prefix = match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Ok(_) => {
+                    let file = open(&path, false)?;
+                    let len = file.metadata().ok()?.len();
+                    if len > LIMIT {
+                        return None;
+                    }
+                    let digest = prefix_digest(&file, len)?;
+                    Some((file, len, digest))
+                }
+                _ => return None,
+            };
+            Some(Self { path, prefix })
+        }
+    }
+
+    fn project_key(cwd: &Path) -> Option<String> {
+        let key: String = cwd
+            .to_str()?
+            .encode_utf16()
+            .map(|c| {
+                if c <= 127 && (c as u8).is_ascii_alphanumeric() {
+                    char::from(c as u8)
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        (key.len() <= 200).then_some(key)
+    }
+
+    fn saved(
+        file: &File,
+        base: &Baseline,
+        receipts: &[super::super::stop::Receipt],
+        prompt: &[tauminus_app::SubmittedPrompt],
+    ) -> Option<()> {
+        use serde_json::Value;
         let size = file.metadata().ok()?.len();
-        if size == 0 || size > LIMIT {
+        if size > LIMIT {
             return None;
         }
-        let mut reader = BufReader::new(file.take(LIMIT + 1));
+        if let Some((held, len, expected)) = &base.prefix {
+            if !same(held, file) || size <= *len || prefix_digest(file, *len)? != *expected {
+                return None;
+            }
+        }
+        if prompt.is_empty() || receipts.len() != prompt.len() {
+            return None;
+        }
+        let mut index = 0;
+        let mut unique = std::collections::HashSet::new();
+        let mut chain = None;
+        let mut done = false;
+        let mut total = base.prefix.as_ref().map_or(0, |(_, len, _)| *len);
+        let mut reader = BufReader::new(file.take(size - total + 1));
         let mut line = Vec::new();
-        let mut total = 0;
-        let mut user = false;
-        let mut assistant = false;
         while reader.read_until(b'\n', &mut line).ok()? != 0 {
             total += u64::try_from(line.len()).ok()?;
             if total > size || line.last() != Some(&b'\n') {
                 return None;
             }
-            let entry: Entry = serde_json::from_slice(&line).ok()?;
-            if matches!(entry.kind.as_str(), "user" | "assistant") {
-                let msg = entry.message?;
-                if entry.session_id.as_deref() != Some(id)
-                    || entry.cwd.as_deref() != Some(cwd)
-                    || msg.role.as_deref() != Some(&entry.kind)
-                    || msg.content.is_none()
+            let row: Value = serde_json::from_slice(&line).ok()?;
+            line.clear();
+            let kind = row.get("type")?.as_str()?;
+            if !matches!(kind, "user" | "assistant" | "attachment" | "system") {
+                continue;
+            }
+            let role = row["message"]["role"].as_str();
+            if kind == "user" {
+                if done {
+                    index += 1;
+                    chain = None;
+                    done = false;
+                }
+                let receipt = receipts.get(index)?;
+                if !unique.insert(&receipt.prompt) {
+                    return None;
+                }
+                if chain.is_some()
+                    || row["sessionId"] != receipt.conversation
+                    || row["cwd"].as_str() != receipt.cwd.to_str()
+                    || role != Some("user")
+                    || row["promptId"] != receipt.prompt
                 {
                     return None;
                 }
-                user |= entry.kind == "user";
-                assistant |= entry.kind == "assistant";
+                let body = row["message"]["content"].as_str()?;
+                if !body.chars().next().is_some_and(char::is_alphanumeric)
+                    || body.chars().any(char::is_control)
+                    || <[u8; 32]>::from(Sha256::digest(body.as_bytes())) != prompt.get(index)?.0
+                {
+                    return None;
+                }
+                chain = Some(row["uuid"].as_str()?.to_owned());
+                continue;
             }
-            line.clear();
+            let Some(last) = &chain else {
+                if kind == "assistant" {
+                    return None;
+                }
+                continue;
+            };
+            let receipt = receipts.get(index)?;
+            if row["parentUuid"] != *last || row["sessionId"] != receipt.conversation {
+                if kind == "assistant" {
+                    return None;
+                }
+                continue;
+            }
+            chain = Some(row["uuid"].as_str()?.to_owned());
+            if kind == "assistant" {
+                if done
+                    || role != Some("assistant")
+                    || row["cwd"].as_str() != receipt.cwd.to_str()
+                    || row["message"]["stop_reason"] != "end_turn"
+                {
+                    return None;
+                }
+                let [block] = row["message"]["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if block["type"] != "text"
+                    || <[u8; 32]>::from(Sha256::digest(block["text"].as_str()?.as_bytes()))
+                        != receipt.assistant
+                {
+                    return None;
+                }
+                done = true;
+            }
         }
-        (total == size && user && assistant).then_some(())
+        (done && index + 1 == prompt.len() && total == size).then_some(())
     }
 
-    pub(super) fn conversation(pid: u32, context: &Prepared) -> Option<String> {
+    pub(super) fn conversation(
+        pid: u32,
+        context: &Prepared,
+        proof: &super::super::RawProof,
+        prompt: &[tauminus_app::SubmittedPrompt],
+    ) -> Option<String> {
+        let (stop, baseline) = proof.claude.as_ref()?;
+        let receipts = stop.receipts();
+        let receipt = receipts.last()?;
+        if receipts.iter().any(|r| {
+            r.conversation != receipt.conversation
+                || r.cwd != context.folder
+                || r.transcript != baseline.path
+        }) {
+            return None;
+        }
         let proc = PathBuf::from(format!("/proc/{pid}"));
         if !same(&context.program_file, &File::open(proc.join("exe")).ok()?)
             || !same(
@@ -248,6 +344,13 @@ mod linux {
         let stat = std::fs::read_to_string(proc.join("stat")).ok()?;
         // comm is parenthesized and may contain spaces or ')'. Start time is field 22.
         let ticks = stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(19)?;
+        if !receipts.iter().all(|r| {
+            r.ancestors
+                .iter()
+                .any(|(owner, born)| *owner == pid && born == ticks)
+        }) {
+            return None;
+        }
         let config_dir = context.config.as_ref()?;
         let config = config_dir.current()?;
         let sessions = relative(config, "sessions", true)?;
@@ -268,28 +371,15 @@ mod linux {
         {
             return None;
         }
-        // The CLI's short project key replaces non-ASCII-alphanumerics with '-'.
-        // Hashed long paths and any unrecognized layout fail closed.
-        let key: String = record
-            .cwd
-            .to_str()?
-            .encode_utf16()
-            .map(|c| {
-                if c <= 127 && (c as u8).is_ascii_alphanumeric() {
-                    c as u8 as char
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        if key.len() > 200 {
+        if id != receipt.conversation {
             return None;
         }
+        let key = project_key(&record.cwd)?;
         let projects = relative(config, "projects", true)?;
         let project = relative(&projects, &key, true)?;
         let filename = format!("{id}.jsonl");
         let transcript = relative(&project, &filename, false)?;
-        saved(&transcript, &id, &record.cwd)?;
+        saved(&transcript, baseline, &receipts, prompt)?;
         let fresh = config_dir.current()?;
         let project_now = relative(&relative(fresh, "projects", true)?, key, true)?;
         let registered_now = relative(

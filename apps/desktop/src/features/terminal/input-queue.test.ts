@@ -15,6 +15,7 @@ import {
 class ManualSink implements InputSink {
   calls: (
     | { kind: "text"; data: string }
+    | { kind: "reply"; data: string; epoch: number }
     | { kind: "bytes"; data: number[] }
     | { kind: "secret"; data: string }
   )[] = [];
@@ -25,6 +26,10 @@ class ManualSink implements InputSink {
 
   writeText(data: string): Promise<void> {
     return this.#record({ kind: "text", data });
+  }
+
+  writeReply(data: string, epoch: number): Promise<void> {
+    return this.#record({ kind: "reply", data, epoch });
   }
 
   writeBytes(data: Uint8Array): Promise<void> {
@@ -82,6 +87,24 @@ const text = (data: string) => ({ kind: "text", data }) as const;
 const bytes = (...values: number[]) => ({ kind: "bytes", data: new Uint8Array(values) }) as const;
 
 describe("InputQueue", () => {
+  it("preserves each reply's epoch and frame between other kinds of input", async () => {
+    const sink = new ManualSink();
+    const queue = new InputQueue(sink, vi.fn<(error: unknown) => void>());
+    const first = { kind: "reply", data: "\x1b[1;2R", epoch: 4 } as const;
+    const second = { ...first, epoch: 5 };
+    queue.push(text("key"));
+    queue.push(first);
+    queue.push(second);
+    queue.push(bytes(255));
+    await sink.complete();
+    await sink.complete();
+    await sink.complete();
+    expect(sink.calls).toEqual([text("key"), first, second, { kind: "bytes", data: [255] }]);
+    expect(sink.maxInFlight).toBe(1);
+    await sink.complete();
+    expect(queue.idle).toBe(true);
+  });
+
   it("holds an automatic write between manual writes and reports its admission result", async () => {
     const sink = new ManualSink();
     const queue = new InputQueue(sink, vi.fn<(error: unknown) => void>());

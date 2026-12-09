@@ -54,19 +54,20 @@ fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str)]) {
     );
 }
 
-fn route(folder: &Path, session: &str) -> u64 {
+fn route(folder: &Path, session: &str, prompt: Option<&str>) -> u64 {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
         if let Ok(bytes) = fs::read(folder.join("observed.json"))
             && let Ok(row) = serde_json::from_slice::<Value>(&bytes)
             && row["session"].as_str() == Some(session)
+            && prompt.is_none_or(|expected| row["prompt"].as_str() == Some(expected))
             && let Some(pid) = row["pid"].as_u64()
         {
             return pid;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "OpenCode did not select {session}"
+            "OpenCode did not show session {session} with prompt {prompt:?}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -129,8 +130,9 @@ export default {id:'test-session-picker',tui(api){
  setInterval(()=>{
    try {const id=fs.readFileSync('select','utf8'); fs.unlinkSync('select');api.route.navigate('session',{sessionID:id});} catch {}
    const route=api.route.current, id=route.params?.sessionID;
+   if(route.name==='session' && api.ui.dialog.open) api.ui.dialog.clear();
    if(route.name==='home'||(id && api.state.session.messages(id).at(-1)?.role==='assistant'))
-     fs.writeFileSync('observed.json',JSON.stringify({pid:process.pid,session:id??'home'}));
+     fs.writeFileSync('observed.json',JSON.stringify({pid:process.pid,session:id??'home',prompt:api.renderer.currentFocusedEditor?.plainText}));
  },40);
 }};"#).unwrap();
     fs::write(
@@ -182,19 +184,36 @@ export default {id:'test-session-picker',tui(api){
             json!({"key":key,"onEvent":"__CHANNEL__:14"}),
         )
     };
-    let pid = route(&folder, "home");
+    let pid = route(&folder, "home", None);
     let state = call(&app, "agent_chat_state", json!({"key":raw["key"]})).unwrap();
     assert_eq!(state["available"], false);
     assert_eq!(state["retryable"], true);
     assert!(open(&raw["key"]).is_err());
     for session in [FIRST, SECOND] {
         fs::write(folder.join("select"), session).unwrap();
-        assert_eq!(route(&folder, session), pid);
+        assert_eq!(route(&folder, session, Some("")), pid);
     }
     assert_eq!(
         call(&app, "agent_chat_state", json!({"key":raw["key"]})).unwrap()["available"],
         true
     );
+    const DRAFT: &str = "Unsent local draft";
+    call(
+        &app,
+        "session_write",
+        json!({"id":raw["session"],"data":DRAFT}),
+    )
+    .unwrap();
+    assert_eq!(route(&folder, SECOND, Some(DRAFT)), pid);
+    assert!(open(&raw["key"]).is_err());
+    assert_eq!(route(&folder, SECOND, Some(DRAFT)), pid);
+    call(
+        &app,
+        "session_write",
+        json!({"id":raw["session"],"data":"\u{7f}".repeat(DRAFT.len())}),
+    )
+    .unwrap();
+    assert_eq!(route(&folder, SECOND, Some("")), pid);
     let chat = open(&raw["key"]).unwrap();
     let history = json!([{"user":true,"text":"Question 2"},{"user":false,"text":"Saved reply 2"}]);
     assert_eq!(chat["conversation"], SECOND);
@@ -206,7 +225,7 @@ export default {id:'test-session-picker',tui(api){
     resume["generation"] = chat["generation"].clone();
     let resumed = call(&app, "agent_chat_resume_raw", resume.clone()).unwrap();
     assert_eq!(resumed["conversation"], SECOND);
-    assert_ne!(route(&folder, SECOND), pid);
+    assert_ne!(route(&folder, SECOND, Some("")), pid);
     // Lose the raw exit receipt after the turn is verified. Chat still owns that
     // checkpoint even though its structured peer cannot start.
     let agents = app.state::<AgentsState>();

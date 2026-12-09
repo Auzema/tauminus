@@ -318,6 +318,8 @@ export interface TerminalSession {
   /** Raw output callback used to correlate the native terminal benchmark. */
   readonly benchmarkChannel?: number;
   write(data: string): Promise<void>;
+  /** One emulator-generated reply to a query from this session. */
+  writeReply?(data: string): Promise<void>;
   /** Validates the reported agent question again at the receiving writer. */
   answerQuestion?(key: AgentKeyView, revision: string, hotkey: string): Promise<void>;
   /**
@@ -555,6 +557,7 @@ export const tauriSessions: SessionClient = {
       ...session,
       ...(benchmarkChannel === undefined ? {} : { benchmarkChannel }),
       write: (data) => done(commands.sessionWrite(id, data)),
+      writeReply: (data) => done(commands.sessionWriteReply(id, data)),
       answerQuestion: (key, revision, hotkey) =>
         done(commands.agentAnswer(key, id, revision, hotkey)),
       writeAutomatic: (data, confirmed, guards) =>

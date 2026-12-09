@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One private, launch-scoped receiver for the CLI's documented Stop hook.
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+#[derive(Clone)]
+pub(super) struct Receipt {
+    pub ancestors: Vec<(u32, String)>,
+    pub conversation: String,
+    pub prompt: String,
+    pub cwd: PathBuf,
+    pub transcript: PathBuf,
+    pub assistant: [u8; 32],
+}
+
+pub(super) struct Stop {
+    _dir: tempfile::TempDir,
+    task: tokio::task::JoinHandle<()>,
+    receipt: Arc<Mutex<Vec<Receipt>>>,
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub(super) fn process(pid: u32) -> Option<(u32, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<_> = stat.rsplit_once(')')?.1.split_ascii_whitespace().collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.to_string()))
+}
+
+impl Stop {
+    pub(super) fn install(
+        raw: &mut tauminus_domain::LocalShell,
+        input: Arc<tauminus_app::ChatInput>,
+    ) -> Option<Self> {
+        let curl = File::open("/usr/bin/curl").ok()?;
+        let dir = tempfile::Builder::new()
+            .prefix("tauminus-chat-")
+            .tempdir_in("/tmp")
+            .ok()?;
+        let socket = dir.path().join("stop.sock");
+        let listener = UnixListener::bind(&socket).ok()?;
+        // Fixed system helper, no shell expansion of user data or URLs. All
+        // event bytes go to the private Unix socket. No model request is made.
+        let command = format!(
+            "exec /usr/bin/curl -q --silent --max-time 2 --noproxy '*' --unix-socket '{}' --data-binary @- http://localhost/stop",
+            socket.display()
+        );
+        let options = serde_json::json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":command,"timeout":3}]}]}});
+        raw.args
+            .extend(["--settings".to_owned(), options.to_string()]);
+        let receipt = Arc::new(Mutex::new(Vec::new()));
+        let store = Arc::clone(&receipt);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if let Ok(Some(value)) =
+                    tokio::time::timeout(Duration::from_secs(2), receive(&mut stream, &curl)).await
+                {
+                    {
+                        let mut stored = store.lock().unwrap_or_else(PoisonError::into_inner);
+                        if stored.len() <= tauminus_app::CHAT_TURN_LIMIT {
+                            stored.push(value);
+                        }
+                    }
+                    input.acknowledge();
+                }
+                let _ = stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        Some(Self {
+            _dir: dir,
+            task,
+            receipt,
+        })
+    }
+
+    pub(super) fn receipts(&self) -> Vec<Receipt> {
+        self.receipt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[derive(Deserialize)]
+struct Event {
+    hook_event_name: String,
+    session_id: String,
+    prompt_id: String,
+    cwd: PathBuf,
+    transcript_path: PathBuf,
+    last_assistant_message: String,
+}
+
+async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
+    let pid = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
+    let actual = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    let executable = curl.metadata().ok()?;
+    if (actual.dev(), actual.ino()) != (executable.dev(), executable.ino()) {
+        return None;
+    }
+    let mut ancestors = Vec::new();
+    let mut parent = pid;
+    // The CLI launches the hook directly or via its command shell.
+    for _ in 0..4 {
+        let (ppid, ticks) = process(parent)?;
+        ancestors.push((parent, ticks));
+        if ppid <= 1 {
+            break;
+        }
+        parent = ppid;
+    }
+    let mut io = BufReader::new(stream.take(140 * 1024));
+    let mut head = String::new();
+    let mut content = None;
+    for index in 0..24 {
+        head.clear();
+        if (&mut io).take(2049).read_line(&mut head).await.ok()? == 0 || head.len() > 2048 {
+            return None;
+        }
+        if index == 0 && head != "POST /stop HTTP/1.1\r\n" {
+            return None;
+        }
+        if head == "\r\n" {
+            break;
+        }
+        if let Some((key, val)) = head.split_once(':')
+            && key.eq_ignore_ascii_case("Content-Length")
+        {
+            if content.is_some() {
+                return None;
+            }
+            content = Some(val.trim().parse::<usize>().ok()?);
+        }
+    }
+    let length = content?;
+    if head != "\r\n" || length > 128 * 1024 {
+        return None;
+    }
+    let mut bytes = vec![0; length];
+    io.read_exact(&mut bytes).await.ok()?;
+    let e: Event = serde_json::from_slice(&bytes).ok()?;
+    if e.hook_event_name != "Stop"
+        || !tauminus_agents::launch::is_conversation_uuid(&e.session_id)
+        || !tauminus_agents::launch::is_conversation_uuid(&e.prompt_id)
+        || e.last_assistant_message.is_empty()
+    {
+        return None;
+    }
+    Some(Receipt {
+        ancestors,
+        conversation: e.session_id,
+        prompt: e.prompt_id,
+        cwd: e.cwd,
+        transcript: e.transcript_path,
+        assistant: Sha256::digest(e.last_assistant_message.as_bytes()).into(),
+    })
+}

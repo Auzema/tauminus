@@ -16,7 +16,7 @@ use tokio::sync::watch;
 
 use super::Prepared;
 
-pub(super) const UNCONFIRMED: &str = "Open a saved OpenCode conversation in this project and wait for a completed reply before switching to chat.";
+pub(super) const UNCONFIRMED: &str = "Open a saved OpenCode conversation in this project. Finish the reply, close any dialog and leave the prompt empty before switching to chat.";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(super) struct Turn {

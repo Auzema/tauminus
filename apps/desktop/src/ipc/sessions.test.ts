@@ -16,6 +16,12 @@ import type { RuntimeEvents, SessionEvents, SessionSpec } from "./sessions.ts";
 const replies = vi.hoisted(() => [] as [number, AnswerSpec][]);
 const commands = vi.hoisted(() => ({
   agentOpenPlain: vi.fn<typeof wireCommands.agentOpenPlain>(),
+  sessionWrite: vi
+    .fn<typeof wireCommands.sessionWrite>()
+    .mockResolvedValue({ status: "ok", data: null }),
+  sessionWriteReply: vi
+    .fn<typeof wireCommands.sessionWriteReply>()
+    .mockResolvedValue({ status: "ok", data: null }),
   hostOpenBegin: vi.fn<typeof wireCommands.hostOpenBegin>(),
   hostOpenCancel: vi.fn<typeof wireCommands.hostOpenCancel>().mockResolvedValue(true),
   hostConnect: vi
@@ -163,6 +169,11 @@ it("opens a foreground agent on its own PTY and returns its agent key", async ()
     agentKey: key,
     conversation: { cli: "codex", id: "thread-id", hostId: null },
   });
+  const session = await opened;
+  await session.write("\x1b[1;2R");
+  await session.writeReply?.("\x1b[1;2R");
+  expect(commands.sessionWrite).toHaveBeenCalledExactlyOnceWith(70, "\x1b[1;2R");
+  expect(commands.sessionWriteReply).toHaveBeenCalledExactlyOnceWith(70, "\x1b[1;2R");
   expect(commands.agentOpenPlain).toHaveBeenCalledExactlyOnceWith(
     request,
     SIZE,

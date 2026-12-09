@@ -562,12 +562,14 @@ it("takes smart keys only from the live pane's current reported question", async
   const key = { hostId: null, instance: "plain:1", runtimeId: "pty" };
   agents.restore(key, "codex");
   const session = String(terminal.sessionId);
+  const prefix = "Continuer à Montréal\u200e ? ";
+  const padding = "春".repeat(4000 - prefix.length);
   const answers = {
     session,
     revision: "1",
     keys: [
       ["y", "Yes"],
-      ["n", "No"],
+      ["n", "Non\u034f merci"],
       ["3", "Later"],
     ] as [string, string][],
   };
@@ -576,7 +578,7 @@ it("takes smart keys only from the live pane's current reported question", async
     activity: "needsInput",
     inputKind: "question",
     source: "osc7501",
-    question: "Continue?",
+    question: prefix + padding + "demain",
   });
   const normal = view.getByRole("toolbar", { name: "Terminal keys" });
   await expect.element(normal).toBeVisible();
@@ -587,9 +589,14 @@ it("takes smart keys only from the live pane's current reported question", async
   agents.report(key, { source: "osc7501" });
   const smart = view.getByRole("toolbar", { name: "Agent answers" });
   await expect.element(smart).toBeVisible();
-  await expect.element(smart.getByText("Continue?", { exact: true })).toBeVisible();
+  const question = smart.getByRole("paragraph");
+  await expect.element(question).toBeVisible();
+  expect(question.element().textContent).toBe(
+    "Continuer à Montréal<U+200E> ? " + padding + "… 6 more characters",
+  );
   expect(smart.getByRole("button").all()).toHaveLength(4);
-  const no = smart.getByRole("button", { name: "n No, answer" });
+  const no = smart.getByRole("button", { name: "n Non<U+034F> merci, answer", exact: true });
+  await expect.element(no.getByText("Non<U+034F> merci", { exact: true })).toBeVisible();
   await no.click();
   await expect.element(smart).not.toBeInTheDocument();
   await expect.poll(() => received.join("")).toBe("n");

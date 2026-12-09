@@ -22,6 +22,9 @@ use crate::ports::{
     TerminalStream, Terminator, TransferAnswer, TransferHost,
 };
 
+mod chat_input;
+pub use chat_input::{CHAT_TURN_LIMIT, ChatInput, SubmittedPrompt};
+
 /// Limits and timings for terminal sessions.
 #[derive(Debug, Clone, Copy)]
 pub struct SessionConfig {
@@ -117,6 +120,7 @@ struct SessionEntry {
 /// Signals from the manager to one session's pump.
 #[derive(Debug, Default)]
 struct SessionControl {
+    chat_input: Option<Arc<ChatInput>>,
     /// Managed input queued or in flight at the physical writer.
     pending_writes: Arc<AtomicUsize>,
     /// The pump has ended and the session's permit is back.
@@ -404,6 +408,18 @@ impl SessionManager {
         sink: impl OutputSink,
         meta: SessionMeta,
     ) -> SessionId {
+        self.attach_with_chat_input(slot, stream, sink, meta, None)
+    }
+
+    /// Attach the launch's input fence before the session ID is published.
+    pub fn attach_with_chat_input(
+        &self,
+        slot: SessionSlot,
+        stream: TerminalStream,
+        sink: impl OutputSink,
+        meta: SessionMeta,
+        chat_input: Option<Arc<ChatInput>>,
+    ) -> SessionId {
         let TerminalStream {
             input,
             events,
@@ -411,7 +427,10 @@ impl SessionManager {
         } = stream;
         let id = SessionId::new(self.next_id.fetch_add(1, Ordering::Relaxed));
         let agent = meta.agent;
-        let control = Arc::new(SessionControl::default());
+        let control = Arc::new(SessionControl {
+            chat_input,
+            ..SessionControl::default()
+        });
         let transfer = match (meta.transfers, self.transfers.get()) {
             (true, Some(host)) => {
                 // The protocol's bytes, in order, without the pump waiting;
@@ -533,13 +552,16 @@ impl SessionManager {
     ) -> Result<bool, SessionError> {
         let interrupt = text.contains(char::from(3));
         if self.gate(id, false)? {
-            let sessions = lock(&self.sessions);
-            let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
-            if entry.input.is_closed() {
+            let (control, input) = {
+                let sessions = lock(&self.sessions);
+                let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
+                (Arc::clone(&entry.control), entry.input.clone())
+            };
+            if input.is_closed() {
                 return Err(SessionError::NotFound(id));
             }
             let Some(delivery) = InputDelivery::reserve_with_completion(
-                &entry.control.pending_writes,
+                &control.pending_writes,
                 nonblocking,
                 Some(check),
                 complete,
@@ -547,9 +569,15 @@ impl SessionManager {
                 return Ok(false);
             };
             if !interrupt {
-                entry.control.inputs.fetch_add(1, Ordering::Relaxed);
+                control.inputs.fetch_add(1, Ordering::Relaxed);
             }
-            permit.send(TerminalInput::Text(text).with_delivery(Some(delivery)));
+            let message = TerminalInput::Text(text);
+            if let Some(chat) = &control.chat_input
+                && !chat.record(&message)
+            {
+                return Err(SessionError::NotFound(id));
+            }
+            permit.send(message.with_delivery(Some(delivery)));
         }
         Ok(true)
     }
@@ -779,6 +807,11 @@ impl SessionManager {
             .ok_or(SessionError::NotFound(id))
     }
 
+    /// The adapter holds each lease until the managed transport write finishes.
+    pub fn chat_pending_writes(&self, id: SessionId) -> Result<Arc<AtomicUsize>, SessionError> {
+        Ok(Arc::clone(&self.control(id)?.pending_writes))
+    }
+
     pub fn open_count(&self) -> usize {
         lock(&self.sessions).len()
     }
@@ -790,7 +823,21 @@ impl SessionManager {
             .ok_or(SessionError::NotFound(id))
     }
 
+    pub async fn write_reply(&self, id: SessionId, data: String) -> Result<(), SessionError> {
+        self.send_recording(id, TerminalInput::Text(data), ChatInput::record_reply)
+            .await
+    }
+
     async fn send(&self, id: SessionId, message: TerminalInput) -> Result<(), SessionError> {
+        self.send_recording(id, message, ChatInput::record).await
+    }
+
+    async fn send_recording(
+        &self,
+        id: SessionId,
+        message: TerminalInput,
+        record: fn(&ChatInput, &TerminalInput) -> bool,
+    ) -> Result<(), SessionError> {
         // Keys typed together come in one write: a Ctrl+C among them counts.
         let interrupt = match &message {
             TerminalInput::Data(bytes) => bytes.contains(&0x03),
@@ -811,14 +858,17 @@ impl SessionManager {
                 self.control(id)?.inputs.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let (input, delivery) = {
+        let (input, control) = {
             let sessions = lock(&self.sessions);
             let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
-            (
-                entry.input.clone(),
-                InputDelivery::reserve(&entry.control.pending_writes, false, None),
-            )
+            (entry.input.clone(), Arc::clone(&entry.control))
         };
+        let delivery = InputDelivery::reserve(&control.pending_writes, false, None);
+        if let Some(chat) = &control.chat_input
+            && !record(chat, &message)
+        {
+            return Err(SessionError::NotFound(id));
+        }
         input
             .send(message.with_delivery(delivery))
             .await
@@ -1119,6 +1169,9 @@ impl<S: OutputSink> Pump<S> {
                 .received
                 .fetch_add(chunk.len() as u64, Ordering::Relaxed);
             recent.push(&chunk);
+        }
+        if let Some(chat) = &self.control.chat_input {
+            chat.output(&chunk);
         }
         for batch in self.batcher.push(chunk) {
             if matches!(self.deliver(batch), Step::Stop) {

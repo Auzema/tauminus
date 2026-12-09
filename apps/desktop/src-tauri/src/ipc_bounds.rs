@@ -62,6 +62,7 @@ const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
 /// - `recording_save_checkpoints`: 64 MiB (`recordings::MAX_CHECKPOINTS`).
 fn max_string_bytes(command: &str) -> usize {
     match command {
+        "session_write_reply" => 32,
         "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES,
@@ -388,6 +389,15 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn terminal_reply_is_limited_to_one_short_report() {
+        let valid = InvokeBody::Json(json!({"id":1,"data":"\u{1b}[?65535;65535R"}));
+        assert!(check_invoke_body("session_write_reply", &valid).is_ok());
+        let too_long = InvokeBody::Json(json!({"id":1,"data":"x".repeat(33)}));
+        assert!(check_invoke_body("session_write_reply", &too_long).is_err());
+        assert!(check_invoke_body("session_write", &too_long).is_ok());
     }
 
     #[test]

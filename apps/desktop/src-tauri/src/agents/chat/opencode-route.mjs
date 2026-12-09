@@ -36,6 +36,7 @@ export default {
         const info = api.state.session.get(session);
         const messages = api.state.session.messages(session);
         const restore = request[1] === "restore";
+        if (!restore && (api.ui.dialog.open || api.renderer.currentFocusedEditor?.plainText !== "")) return;
         const target = restore && fs.readFileSync(join(root, name), "utf8");
         const expected = restore && JSON.parse(target);
         const last = restore ? messages.findLast((m) => m.role === "assistant" && m.finish === "stop" && !m.error && m.id === expected) : messages.at(-1);
