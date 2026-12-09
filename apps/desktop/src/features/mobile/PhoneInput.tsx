@@ -13,6 +13,7 @@ import type { Workbench } from "@/app/workbench.ts";
 import { ArrowUp, Maximize } from "@/design/icons.tsx";
 import type { ListedAgent } from "@/features/agents/agents-list.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import { PhoneDictation } from "./PhoneDictation.tsx";
 
@@ -355,28 +356,32 @@ export function PhoneInput({
       <div className="tm-phone-keys smart" role="toolbar" aria-label="Agent answers">
         {row.question && (
           <p className="tm-phone-question" dir="auto">
-            {row.question}
+            {visibleText(row.question)}
           </p>
         )}
         <div className="tm-phone-key-scroll">
-          {answers.keys.map(([hotkey, label]) => (
-            <button
-              type="button"
-              key={hotkey}
-              disabled={disabled || answerStatus === "pending"}
-              aria-label={`${hotkey} ${label}, answer`}
-              onClick={() => {
-                if (!current() || terminal.questionAnswerStatus(row.key, answers.revision)) return;
-                void terminal.answerQuestion(row.key, answers.revision, hotkey).then((sent) => {
-                  if (!sent) {
-                    shell.toast("The question changed or its terminal is unavailable");
-                  }
-                });
-              }}
-            >
-              <b>{hotkey}</b> <span>{label}</span>
-            </button>
-          ))}
+          {answers.keys.map(([hotkey, label]) => {
+            const shownLabel = visibleText(label);
+            return (
+              <button
+                type="button"
+                key={hotkey}
+                disabled={disabled || answerStatus === "pending"}
+                aria-label={`${hotkey} ${shownLabel}, answer`}
+                onClick={() => {
+                  if (!current() || terminal.questionAnswerStatus(row.key, answers.revision))
+                    return;
+                  void terminal.answerQuestion(row.key, answers.revision, hotkey).then((sent) => {
+                    if (!sent) {
+                      shell.toast("The question changed or its terminal is unavailable");
+                    }
+                  });
+                }}
+              >
+                <b>{hotkey}</b> <span>{shownLabel}</span>
+              </button>
+            );
+          })}
         </div>
         <button
           type="button"
