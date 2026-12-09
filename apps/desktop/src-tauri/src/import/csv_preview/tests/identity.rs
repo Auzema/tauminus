@@ -31,6 +31,80 @@ async fn assert_saved_account(
 }
 
 #[test]
+fn a_selected_account_edited_while_the_inventory_writer_is_held_is_not_published() {
+    use tauminus_app::ports::HostStore as _;
+    use tauminus_app::vault::IdentityInput;
+
+    let (desktop, _scratch) = app("csv-identity-before-publication");
+    call(
+        &desktop,
+        "vault_create",
+        json!({"password":"fixture passphrase"}),
+    )
+    .unwrap();
+    let vault = desktop.state::<Arc<Vault>>();
+    block_on(async {
+        let dir = scratch("identity-before-publication");
+        let book = book_in(&dir).await;
+        let edit = |id, account: &str| IdentityInput {
+            id,
+            name: "Build".into(),
+            user: Some(account.into()),
+            ..Default::default()
+        };
+        let id = vault.save_identity(edit(None, "reviewed")).await.unwrap();
+        book.edit(|inventory| {
+            let mut root = group("csv", GROUP, None, None);
+            root.settings.identity = Some(IdentityId::parse(id.as_str()).unwrap());
+            inventory.put_group(root)
+        })
+        .await
+        .unwrap();
+        let import = CsvImport::default();
+        let preview = prepare(
+            &mut *import.0.lock().await,
+            &book,
+            "Name,Host\nbuild,build.example\n".into(),
+            None,
+            Some(&vault),
+        )
+        .await
+        .unwrap();
+        let metadata = import.identities(preview.token, &vault).await.unwrap();
+        assert_eq!(metadata[0].user.as_deref(), Some("reviewed"));
+
+        let disk = tauminus_store::JsonHostStore::new(dir.join("hosts.json"));
+        let writer = disk.hold_writers().await.unwrap();
+        let save = apply(&import, &book, preview.token, vec![0]);
+        tokio::pin!(save);
+        // With an uncontended book, CSV reaches the disk save on its first poll.
+        tokio::select! {
+            biased;
+            _ = &mut save => panic!("the host file writer is still held"),
+            () = std::future::ready(()) => {}
+        }
+        tokio::select! {
+            biased;
+            _ = book.snapshot() => panic!("the import has not entered the inventory edit"),
+            () = std::future::ready(()) => {}
+        }
+        vault
+            .save_identity_printed(edit(Some(id), "changed"))
+            .await
+            .unwrap();
+        drop(writer);
+        let result = save.await;
+        assert_eq!(disk.load().await.unwrap().0.hosts().count(), 0);
+        let failure = result.err().expect("a changed CSV account needs a fresh selection");
+        assert!(
+            failure.message.contains("changed") || failure.message.contains("refresh"),
+            "unexpected save failure: {failure:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
 fn moba_requires_a_new_selection_after_the_same_vault_identity_changes() {
     let (desktop, _scratch) = app("moba-vault-revision");
     call(
