@@ -100,6 +100,7 @@ impl Prepared {
         raw: &LocalShell,
         id: Option<&AgentRef>,
     ) -> Option<Arc<Self>> {
+        use std::os::unix::fs::OpenOptionsExt as _;
         use tauminus_domain::agent_launch::AgentCli;
         if request.host != HostRef::Local
             || request.cli != AgentCli::ClaudeCode
@@ -125,7 +126,6 @@ impl Prepared {
         {
             return None;
         }
-        use std::os::unix::fs::OpenOptionsExt as _;
         let program_file = File::options()
             .read(true)
             .custom_flags(nix::libc::O_NONBLOCK)
