@@ -236,6 +236,19 @@ impl Clis {
     /// # Errors
     /// Invalid parameters, wrong account, AWS errors, or an unexpected launch receipt.
     pub async fn ec2_create(&self, launch: &Ec2Launch) -> Result<Ec2Machine, Ec2CreateError> {
+        self.ec2_create_checked(launch, std::future::ready(Ok(())))
+            .await
+    }
+
+    /// Revalidates approval after account verification and before sending the paid request.
+    ///
+    /// # Errors
+    /// A failed check rejects this attempt before dispatch. Provider errors follow [`Self::ec2_create`].
+    pub async fn ec2_create_checked(
+        &self,
+        launch: &Ec2Launch,
+        before_dispatch: impl Future<Output = Result<(), String>>,
+    ) -> Result<Ec2Machine, Ec2CreateError> {
         use Ec2CreateError::{Rejected, Uncertain};
         launch.validate().map_err(Rejected)?;
         let session = Session::open(self, &launch.scope).await.map_err(Rejected)?;
@@ -273,6 +286,7 @@ impl Clis {
             "--instance-initiated-shutdown-behavior",
             "terminate",
         ];
+        before_dispatch.await.map_err(Rejected)?;
         let run = session.run(&args).await.map_err(Uncertain)?;
         if !run.status.success() {
             return Err(refused(&run));

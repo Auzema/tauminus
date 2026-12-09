@@ -67,7 +67,12 @@ set -eu
 cd "$(dirname "$0")"
 case "$*" in
 *export-credentials*) echo '{"Version":1,"AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","SessionToken":"fixture-session"}' ;;
-*get-caller-identity*) echo '{"Account":"123456789012"}' ;;
+*get-caller-identity*)
+  if [ -d checkout-at-account-check ] && [ -f book/reservations.json ]; then
+    mv project before-account-check
+    mv checkout-at-account-check project
+  fi
+  echo '{"Account":"123456789012"}' ;;
 *describe-instances*)
   if [ -d next-checkout ]; then
     mv project before-inventory
@@ -622,6 +627,19 @@ fn launch_consent_follows_the_selected_checkout_across_confirmation_and_inventor
         assert!(dir.0.join("before-inventory").is_dir());
         assert!(changed.message.contains("changed during confirmation"));
         no_launch();
+        init(&dir.0.join("checkout-at-account-check"));
+        let changed = approved_create(&service, &request, resolve, async |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(dir.0.join("before-account-check").is_dir());
+        assert!(changed.message.contains("changed during confirmation"));
+        assert!(!dir.0.join("launches").exists());
+        let ledger: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(service.directory.join("reservations.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["reservations"], serde_json::json!([]));
+
         std::fs::write(dir.0.join("mode"), "success").unwrap();
         let machine = approved_create(&service, &request, resolve, async |_| Ok(()))
             .await

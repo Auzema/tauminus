@@ -214,17 +214,15 @@ impl Machines {
                 "A Google Cloud launch is pending. Refresh its inventory before retrying.",
             ));
         }
-        if let Err(error) = revalidate().await {
-            if fresh {
-                book.release(&request.client_token)?;
-            }
-            return Err(error);
-        }
         let result = request
-            .create(&self.clis, |id| {
-                book.record_gce_insert(&request.client_token, id)
-                    .map_err(|e| e.message)
-            })
+            .create(
+                &self.clis,
+                async { revalidate().await.map_err(|error| error.message) },
+                |id| {
+                    book.record_gce_insert(&request.client_token, id)
+                        .map_err(|e| e.message)
+                },
+            )
             .await;
         let machine = match result {
             Ok(machine) => machine,
