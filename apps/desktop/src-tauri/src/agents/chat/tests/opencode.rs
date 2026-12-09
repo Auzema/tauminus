@@ -95,6 +95,24 @@ fn start_raw(
     (raw, channels)
 }
 
+fn observe_chat(
+    builder: tauri::Builder<tauri::test::MockRuntime>,
+) -> (
+    tauri::Builder<tauri::test::MockRuntime>,
+    std::sync::mpsc::Receiver<Value>,
+) {
+    let (events, received) = std::sync::mpsc::channel();
+    let builder = builder
+        .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>)
+        .channel_interceptor(move |_, id, _, body| {
+            if let (14, tauri::ipc::InvokeResponseBody::Json(text)) = (id.0, body) {
+                let _ = events.send(serde_json::from_str::<Value>(text).unwrap());
+            }
+            true
+        });
+    (builder, received)
+}
+
 struct RecoveryChat {
     app: tauri::App<tauri::test::MockRuntime>,
     folder: PathBuf,
@@ -108,15 +126,7 @@ impl RecoveryChat {
         use sha2::{Digest, Sha256};
         use std::fmt::Write as _;
 
-        let (events, received) = std::sync::mpsc::channel();
-        let builder = builder
-            .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>)
-            .channel_interceptor(move |_, id, _, body| {
-                if let (14, tauri::ipc::InvokeResponseBody::Json(text)) = (id.0, body) {
-                    let _ = events.send(serde_json::from_str::<Value>(text).unwrap());
-                }
-                true
-            });
+        let (builder, received) = observe_chat(builder);
         let mut root = PathBuf::new();
         let (app, _scratch) = app_with_builder(
             name,
@@ -478,8 +488,7 @@ fn native_opencode_handoff_preserves_the_displayed_turn() {
         );
         return;
     }
-    let builder = tauri::test::mock_builder()
-        .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>);
+    let (builder, events) = observe_chat(tauri::test::mock_builder());
     let mut root = PathBuf::new();
     let (app, _scratch) = app_with_builder(
         "opencode-handoff",
@@ -626,10 +635,55 @@ export default {id:'test-session-picker',tui(api){
             {"user":true,"text":preview},{"user":false,"text":"Late completed reply"}
         ])
     );
+    let set_revert = |action: &str| {
+        let result = Command::new("python3")
+            .args(["-c", include_str!("opencode-revert.py")])
+            .arg(&exe)
+            .args([SECOND, action, &format!("msg_{:026}", 31)])
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{action}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    set_revert("revert");
+    let key = &recovered["key"];
+    let generation = &latest["generation"];
+    let switch = json!({"key":key,"generation":generation,"size":{"cols":80,"rows":24},
+        "onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"});
+    let error = call(&app, "agent_chat_resume_raw", switch.clone()).unwrap_err();
+    assert_eq!(error["code"], "not_allowed", "{error}");
+    let signals: Vec<_> = events
+        .try_iter()
+        .filter(|e| &e["generation"] == generation)
+        .collect();
+    assert!(signals.iter().any(|e| e["kind"] == "closed"), "{signals:?}");
+    assert!(
+        signals.iter().all(|e| e["kind"] != "restored"),
+        "{signals:?}"
+    );
+    let error = call(
+        &app,
+        "agent_chat_send",
+        json!({"key":key,"generation":generation,"text":"Must remain unsent under Undo"}),
+    )
+    .unwrap_err();
+    assert_eq!(error["code"], "not_allowed", "{error}");
+
+    set_revert("unrevert");
+    let after_redo = call(&app, "agent_chat_resume_raw", switch).unwrap();
+    assert_eq!(after_redo["conversation"], SECOND);
+    route(&folder, SECOND, Some(""));
+    let reopened = open(&after_redo["key"]).unwrap();
+    assert_eq!(reopened["conversation"], SECOND);
+    assert_eq!(reopened["history"], latest["history"]);
     call(
         &app,
         "agent_chat_close",
-        json!({"key":recovered["key"],"generation":latest["generation"]}),
+        json!({"key":after_redo["key"],"generation":reopened["generation"]}),
     )
     .unwrap();
 }
