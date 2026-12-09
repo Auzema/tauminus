@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/design/Button.tsx";
+import type { VaultStore } from "@/features/vault/vault-store.ts";
 import type { CsvField, CsvPreview, IdentityView } from "@/ipc/index.ts";
 
 import { type HostsStore, messageOf } from "./hosts-store.ts";
@@ -25,17 +26,19 @@ function isField(value: string): value is CsvField {
 
 const PAGE = 50;
 
+type ReviewedPreview = CsvPreview & { identities: Map<string, IdentityView> };
+
 export function FileImportForm({
   store,
   busy,
-  identities,
+  vault,
 }: {
   store: HostsStore;
   busy: boolean;
-  identities: readonly IdentityView[];
+  vault: VaultStore;
 }) {
   const [kind, setKind] = useState<"csv" | "mobaXterm">("csv");
-  const [preview, setPreview] = useState<CsvPreview>();
+  const [preview, setPreview] = useState<ReviewedPreview>();
   const [chosen, setChosen] = useState(new Map<string, number>());
   const [page, setPage] = useState(0);
   const [working, setWorking] = useState(false);
@@ -51,13 +54,20 @@ export function FileImportForm({
     };
   }, [store]);
 
-  const receive = (next: CsvPreview, previous?: CsvPreview) => {
+  const receive = async (next: CsvPreview, previous?: ReviewedPreview) => {
     if (!owner.current.alive) {
       void store.csvDiscard(next.token).catch(() => {});
       return;
     }
     owner.current.token = next.token;
-    setPreview(next);
+    setPreview(undefined);
+    const listed = next.rows.some((row) => row.identity !== null)
+      ? await vault.fileImportIdentities(next.token)
+      : [];
+    const identities = new Map(listed.map((item) => [item.id, item]));
+    if (!owner.current.alive || owner.current.token !== next.token) return;
+    setPreview({ ...next, identities });
+    const changed = new Set(next.changedIdentities);
     const selectedItems =
       previous && selectionStarted.current
         ? new Map(
@@ -77,7 +87,10 @@ export function FileImportForm({
           old.address !== row.address ||
           old.user !== row.user ||
           old.port !== row.port ||
-          old.identity !== row.identity
+          old.identity !== row.identity ||
+          (row.identity !== null &&
+            (changed.has(row.identity) ||
+              previous?.identities.get(row.identity)?.user !== identities.get(row.identity)?.user))
         )
           return;
       }
@@ -101,7 +114,7 @@ export function FileImportForm({
     }
   };
   const discard = async () => {
-    if (preview) await store.csvDiscard(preview.token);
+    if (owner.current.token !== undefined) await store.csvDiscard(owner.current.token);
     delete owner.current.token;
     selectionStarted.current = false;
     if (owner.current.alive) setPreview(undefined);
@@ -111,14 +124,14 @@ export function FileImportForm({
     if (!owner.current.alive) return;
     setKind(source);
     const next = await store.filePreview(source);
-    if (next) receive(next);
+    if (next) await receive(next);
   };
   const remap = async (at: number, field: CsvField | null) => {
     if (!preview) return;
     const fields = preview.columns.map((col, i) =>
       i === at ? field : col.field === field ? null : col.field,
     );
-    receive(await store.csvRemap(preview.token, fields), preview);
+    await receive(await store.csvRemap(preview.token, fields), preview);
   };
   const apply = async () => {
     if (!preview) return;
@@ -151,7 +164,7 @@ export function FileImportForm({
                 disabled={disabled}
                 onClick={() =>
                   void run(async () => {
-                    receive(
+                    await receive(
                       await store.csvRemap(
                         preview.token,
                         preview.columns.map((column) => column.field),
@@ -197,7 +210,8 @@ export function FileImportForm({
             {preview.rows.slice(page * PAGE, (page + 1) * PAGE).map((row, offset) => {
               const i = page * PAGE + offset;
               const selected = chosen.get(row.name);
-              const identity = identities.find((item) => item.id === row.identity);
+              const identity =
+                row.identity === null ? undefined : preview.identities.get(row.identity);
               const user = identity?.user ?? (row.identity && !identity ? null : row.user);
               return (
                 <label key={row.sourceItem} className="flex items-start gap-2 break-words">

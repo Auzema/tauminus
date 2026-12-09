@@ -21,7 +21,7 @@ import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import { Warning } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
-import type { CloudAsk, CloudPreview, IdentityView, ImportKind } from "@/ipc/index.ts";
+import type { CloudAsk, CloudPreview, ImportKind } from "@/ipc/index.ts";
 
 import { FileImportForm } from "./FileImportForm.tsx";
 import { IMPORT_SOURCES, importNotice, messageOf } from "./hosts-store.ts";
@@ -52,12 +52,10 @@ type FileOutcome =
 /** The mode's state and view. Nothing runs until the user picks a source. */
 export function useFileOrCloudImport({
   shell,
-  identities,
   onClose,
   onImported,
 }: {
   shell: Workbench;
-  identities: readonly IdentityView[];
   /** Done. */
   onClose: () => void;
   /** Leaves the dialog after a cloud import was saved. */
@@ -197,7 +195,7 @@ export function useFileOrCloudImport({
             </Button>
           ))}
         </div>
-        <FileImportForm store={store} busy={busy !== undefined} identities={identities} />
+        <FileImportForm store={store} busy={busy !== undefined} vault={shell.vault} />
         {file?.kind === "report" && (
           <p
             role={file.partial ? "alert" : "status"}

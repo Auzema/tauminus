@@ -4,14 +4,14 @@
 //! Picked files stay in this process. CSV mappings and fixed-format MobaXterm
 //! bookmarks share one selection and one inventory-checked save.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::ConfigHost;
-use tauminus_app::vault::Vault;
+use tauminus_app::vault::{IdentitySummary, Vault};
 use tauminus_app::{ConfigState, FileImportRow, HostBook, HostBookError};
 use tauminus_import::csv;
 use tauri::State;
@@ -135,6 +135,8 @@ pub(crate) struct CsvPreview {
     token: u32,
     columns: Vec<CsvColumn>,
     rows: Vec<CsvRow>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    changed_identities: BTreeSet<String>,
     omitted_rows: u32,
     omitted_columns: u32,
 }
@@ -182,6 +184,7 @@ pub(crate) async fn csv_preview<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     hosts: State<'_, Hosts>,
     choosing: State<'_, Choosing>,
+    vault: State<'_, Arc<Vault>>,
     import: State<'_, CsvImport>,
 ) -> Result<Option<CsvPreview>, CommandError> {
     let Some(path) = pick(app, &choosing, ImportKind::Csv).await? else {
@@ -193,9 +196,15 @@ pub(crate) async fn csv_preview<R: tauri::Runtime>(
         session.pending = None;
         let source =
             blocking(move || read_capped(&path, MAX_FILE).map(|bytes| decode(&bytes))).await??;
-        prepare(&mut session, hosts.book()?, source.into(), None)
-            .await
-            .map(Some)
+        prepare(
+            &mut session,
+            hosts.book()?,
+            source.into(),
+            None,
+            Some(&vault),
+        )
+        .await
+        .map(Some)
     })
     .await
     .map_err(|_| timed_out())?
@@ -205,6 +214,7 @@ pub(crate) async fn csv_preview<R: tauri::Runtime>(
 #[specta::specta]
 pub(crate) async fn csv_remap(
     hosts: State<'_, Hosts>,
+    vault: State<'_, Arc<Vault>>,
     import: State<'_, CsvImport>,
     token: u32,
     fields: Vec<Option<CsvField>>,
@@ -215,10 +225,39 @@ pub(crate) async fn csv_remap(
             return Err(invalid("only CSV columns can be remapped"));
         };
         let source = Arc::clone(source);
-        prepare(&mut session, hosts.book()?, source, Some(fields)).await
+        prepare(
+            &mut session,
+            hosts.book()?,
+            source,
+            Some(fields),
+            Some(&vault),
+        )
+        .await
     })
     .await
     .map_err(|_| timed_out())?
+}
+
+impl CsvImport {
+    /// Vault metadata is served by identities_list, separately from the picked file.
+    pub(crate) async fn identities(
+        &self,
+        token: u32,
+        vault: &Vault,
+    ) -> Result<Vec<IdentitySummary>, CommandError> {
+        let session = self.0.lock().await;
+        let pending = session.current(token)?;
+        let mut identities = vault.identities().await?;
+        // Read first, then check the same watches used by the selected-row save.
+        let reviewed: HashSet<_> = pending
+            .entries
+            .iter()
+            .filter(|(_, row)| !row.identity_changed())
+            .filter_map(|(_, row)| row.identity.as_ref().map(|id| id.as_str()))
+            .collect();
+        identities.retain(|identity| reviewed.contains(identity.id.as_str()));
+        Ok(identities)
+    }
 }
 
 impl Session {
@@ -241,6 +280,7 @@ async fn prepare(
     book: &HostBook,
     source: Arc<str>,
     fields: Option<Vec<Option<CsvField>>>,
+    vault: Option<&Vault>,
 ) -> Result<CsvPreview, CommandError> {
     let text = Arc::clone(&source);
     let (columns, parsed) = blocking(move || {
@@ -270,7 +310,7 @@ async fn prepare(
         Ok::<_, CommandError>((columns, parsed))
     })
     .await??;
-    preview_rows(session, book, Source::Csv(source), columns, parsed, None).await
+    preview_rows(session, book, Source::Csv(source), columns, parsed, vault).await
 }
 
 #[tauri::command]
@@ -375,6 +415,14 @@ async fn preview_rows(
         .filter(|c| c.field.is_none())
         .map(|c| c.name.clone())
         .collect();
+    // Capture the new watches before checking which selections from the old mapping expired.
+    let changed_identities = session
+        .pending
+        .iter()
+        .flat_map(|p| &p.entries)
+        .filter(|(_, row)| row.identity_changed())
+        .filter_map(|(_, row)| row.identity.as_ref().map(|id| id.as_str().to_owned()))
+        .collect();
     session.version = session
         .version
         .checked_add(1)
@@ -391,6 +439,7 @@ async fn preview_rows(
         token: session.version,
         columns,
         rows,
+        changed_identities,
         omitted_rows: size(omitted_rows),
         omitted_columns: size(omitted_columns),
     })
@@ -607,7 +656,9 @@ mod tests {
         .into();
         let preview = {
             let mut session = import.0.lock().await;
-            prepare(&mut session, &book, source, None).await.unwrap()
+            prepare(&mut session, &book, source, None, None)
+                .await
+                .unwrap()
         };
         assert_eq!(preview.rows.len(), 10_001);
         assert_eq!(preview.rows[10_000].name, "db");
@@ -651,7 +702,7 @@ mod tests {
             "Name,Host,Folder,Other,Port\nweb,web.example,Blue,Green,22\n".into();
         let (first, second) = {
             let mut session = import.0.lock().await;
-            let first = prepare(&mut session, &book, Arc::clone(&source), None)
+            let first = prepare(&mut session, &book, Arc::clone(&source), None, None)
                 .await
                 .unwrap();
             let fields = vec![
@@ -661,7 +712,7 @@ mod tests {
                 Some(CsvField::Group),
                 Some(CsvField::Port),
             ];
-            let second = prepare(&mut session, &book, source, Some(fields))
+            let second = prepare(&mut session, &book, source, Some(fields), None)
                 .await
                 .unwrap();
             (first, second)
@@ -712,6 +763,7 @@ mod tests {
                 &book,
                 "Name,Host,Folder\nweb,web.example,Missing\n".into(),
                 None,
+                None,
             )
             .await
             .unwrap()
@@ -747,6 +799,7 @@ mod tests {
             &book,
             Arc::clone(&source),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -763,7 +816,7 @@ mod tests {
         assert!(apply(&import, &book, preview.token, vec![0]).await.is_err());
         assert!(apply(&import, &book, preview.token, vec![0]).await.is_err());
         assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
-        let fresh = prepare(&mut *import.0.lock().await, &book, source, None)
+        let fresh = prepare(&mut *import.0.lock().await, &book, source, None, None)
             .await
             .unwrap();
         assert_eq!(fresh.rows[0].port, 2202);
@@ -793,9 +846,15 @@ mod tests {
         let names: Vec<_> = ["a", "b", "c", "d", "e"].map(|s| s.repeat(110)).into();
         let source = format!("Name,Host,Folder\nweb,web.example,{}\n", names.join("/"));
         let import = CsvImport::default();
-        let preview = prepare(&mut *import.0.lock().await, &book, source.into(), None)
-            .await
-            .unwrap();
+        let preview = prepare(
+            &mut *import.0.lock().await,
+            &book,
+            source.into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(preview.rows[0].folder_shortened);
         assert_eq!(preview.rows[0].group, names[..4]);
         let done = apply(&import, &book, preview.token, vec![0]).await.unwrap();
@@ -839,9 +898,15 @@ mod tests {
              fallback,two.example,,absent,Connection,Green\n"
         );
         let import = CsvImport::default();
-        let preview = prepare(&mut *import.0.lock().await, &book, source.into(), None)
-            .await
-            .unwrap();
+        let preview = prepare(
+            &mut *import.0.lock().await,
+            &book,
+            source.into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let known = &preview.rows[0];
         let fallback = &preview.rows[1];
         assert_eq!(known.group, [label.as_str()]);
@@ -899,9 +964,15 @@ mod tests {
             "unplaced,five.example,,e,absent,Connection\n",
         );
         let import = CsvImport::default();
-        let preview = prepare(&mut *import.0.lock().await, &book, source.into(), None)
-            .await
-            .unwrap();
+        let preview = prepare(
+            &mut *import.0.lock().await,
+            &book,
+            source.into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let wire = serde_json::to_value(&preview).unwrap();
         let rows = wire["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 5);
@@ -986,7 +1057,7 @@ mod tests {
         .into();
         let preview = {
             let mut session = import.0.lock().await;
-            let preview = prepare(&mut session, &book, Arc::clone(&source), None)
+            let preview = prepare(&mut session, &book, Arc::clone(&source), None, None)
                 .await
                 .unwrap();
             assert!(!preview.columns[2].locked);
@@ -996,7 +1067,7 @@ mod tests {
                 let mut fields: Vec<_> = preview.columns.iter().map(|c| c.field).collect();
                 fields[column] = Some(CsvField::Group);
                 assert!(
-                    prepare(&mut session, &book, Arc::clone(&source), Some(fields))
+                    prepare(&mut session, &book, Arc::clone(&source), Some(fields), None)
                         .await
                         .is_err()
                 );
@@ -1370,6 +1441,7 @@ mod tests {
                         )
                         .into(),
                         None,
+                        None,
                     )
                     .await
                 }
@@ -1482,7 +1554,7 @@ mod tests {
         let source: Arc<str> = "Name,Node,Endpoint,User,Port,Group,Password\nweb,wrong,web.example,deployer,2222,prod/west,private-fixture\nweb,wrong,other.example,u,22,,hidden\ndb,other,db.example,u,22,,hidden\nbroken,wrong,x,u,bad,,hidden\n".into();
         let first = {
             let mut session = import.0.lock().await;
-            prepare(&mut session, &book, Arc::clone(&source), None)
+            prepare(&mut session, &book, Arc::clone(&source), None, None)
                 .await
                 .unwrap()
         };
@@ -1498,7 +1570,7 @@ mod tests {
         ];
         let preview = {
             let mut session = import.0.lock().await;
-            prepare(&mut session, &book, source, Some(fields))
+            prepare(&mut session, &book, source, Some(fields), None)
                 .await
                 .unwrap()
         };

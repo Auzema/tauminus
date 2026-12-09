@@ -430,13 +430,14 @@ pub(crate) async fn vault_set_keychain(
 #[specta::specta]
 pub(crate) async fn identities_list(
     vault: VaultState<'_>,
+    import: State<'_, crate::import::csv_preview::CsvImport>,
+    preview_token: Option<u32>,
 ) -> Result<Vec<IdentityView>, CommandError> {
-    Ok(vault
-        .identities()
-        .await?
-        .into_iter()
-        .map(IdentityView::from)
-        .collect())
+    let identities = match preview_token {
+        Some(token) => import.identities(token, &vault).await?,
+        None => vault.identities().await?,
+    };
+    Ok(identities.into_iter().map(IdentityView::from).collect())
 }
 
 /// Adds or edits an identity. Returns its id.

@@ -687,6 +687,7 @@ export const commands = {
 	token: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
+	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
 } | null, CommandError>(__TAURI_INVOKE("csv_preview")),
@@ -694,10 +695,11 @@ export const commands = {
 	token: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
+	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
 } | null, CommandError>(__TAURI_INVOKE("moba_preview")),
-	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
+	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
 	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
 	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),
 	/**
@@ -938,7 +940,7 @@ export const commands = {
 	vaultSetPresence: (on: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("vault_set_presence", { on })),
 	knownHostsList: () => typedError<KnownHostView[], CommandError>(__TAURI_INVOKE("known_hosts_list")),
 	knownHostRemove: (line: number, token: string) => typedError<null, CommandError>(__TAURI_INVOKE("known_host_remove", { line, token })),
-	identitiesList: () => typedError<IdentityView[], CommandError>(__TAURI_INVOKE("identities_list")),
+	identitiesList: (previewToken: number | null) => typedError<IdentityView[], CommandError>(__TAURI_INVOKE("identities_list", { previewToken })),
 	/**  Adds or edits an identity. Returns its id. */
 	identitySave: (identity: IdentityEdit) => typedError<string, CommandError>(__TAURI_INVOKE("identity_save", { identity })),
 	identityDelete: (id: string, expectedHosts: ([string, string])[]) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id, expectedHosts })),
@@ -1728,10 +1730,22 @@ export type CsvImported = {
 	omittedRows: number,
 };
 
-export type CsvPreview = {
+export type CsvPreview = CsvPreview_Serialize | CsvPreview_Deserialize;
+
+export type CsvPreview_Deserialize = {
 	token: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
+	changedIdentities?: string[],
+	omittedRows: number,
+	omittedColumns: number,
+};
+
+export type CsvPreview_Serialize = {
+	token: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
 };
