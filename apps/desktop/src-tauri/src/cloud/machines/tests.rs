@@ -877,21 +877,22 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_paid_request() {
+fn google_launch_fixture(dir: &Path) -> impl Fn() -> Machines + '_ {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = Scratch::new();
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let cli = dir.0.join("gcloud");
+    std::fs::create_dir_all(dir).unwrap();
+    let cli = dir.join("gcloud");
     std::fs::write(
         &cli,
         r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+operation() {
+  printf '{"id":"517","name":"fixture-insert","operationType":"insert","zone":"%s","selfLink":"%s/operations/fixture-insert","targetLink":"%s/instances/%s",%s}' "$scope" "$scope" "$scope" "$name" "$1"
+}
 case "$2:$3" in
   disks:list) cat disks; exit 0 ;;
   images:list) cat images; exit 0 ;;
-  operations:describe) echo read >> operation-reads; exit 1 ;;
+  operations:describe) echo read >> operation-reads; cat operation; exit 0 ;;
 esac
 case "$3" in
   list) cat inventory ;;
@@ -901,41 +902,127 @@ case "$3" in
     name=$4
     while [ "$#" -gt 0 ]; do
       if [ "$1" = --labels ]; then printf '%s' "$2" > labels; fi
-      if [ "$1" = --termination-time ]; then printf '%s' "$2" > expiry; fi
+      if [ "$1" = --termination-time ]; then expiry=$2; fi
       if [ "$1" = --zone ]; then zone=$2; fi
       shift
     done
+    echo "$zone" >> attempted-zones
     if [ -f deny ]; then
       echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource:" >&2
       cat deny >&2
       exit 1
     fi
-    scope="https://www.googleapis.com/compute/v1/projects/example-project/zones/$zone"
+    project="https://www.googleapis.com/compute/v1/projects/example-project"
+    scope="$project/zones/$zone"
+    result='"status":"PENDING"'
     if [ "$zone" = us-central1-b ]; then
-      result='"status":"DONE","error":{"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"}]}'
+      case "$(cat mode)" in
+        initial)
+          echo "ERROR: (gcloud.compute.instances.create) The zone 'projects/example-project/zones/$zone' does not have enough resources available to fulfill the request. Try a different zone, or try again later." >&2
+          exit 1 ;;
+        operation) operation '"status":"DONE","error":{"errors":[{"code":"POOL_CAPACITY_INSUFFICIENT"}]}' > operation ;;
+        unreadable) printf '{' > operation ;;
+        unreadable-insert) printf '{'; exit 0 ;;
+        ambiguous) echo 'ERROR: (gcloud.compute.instances.create) Connection reset' >&2; exit 1 ;;
+        *) exit 3 ;;
+      esac
     else
       echo create >> writes
-      result='"status":"PENDING"'
+      image="https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture"
+      disk="$scope/disks/worktree-boot"
+      printf '[{"selfLink":"%s","sourceImage":"%s","sourceImageId":"302"}]' "$disk" "$image" > disks
+      printf '[{"selfLink":"%s","family":"debian-12","id":"302"}]' "$image" > images
+      labels=$(sed 's/=/":"/g;s/,/","/g' labels)
+      cat > candidate <<EOF
+{"id":"123456","name":"$name","zone":"$scope","selfLink":"$scope/instances/$name","labels":{"$labels"},
+ "scheduling":{"terminationTime":"$expiry","instanceTerminationAction":"DELETE"},
+ "disks":[{"boot":true,"autoDelete":true,"source":"$disk"}],"serviceAccounts":[],
+ "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},"machineType":"$scope/machineTypes/n2-standard-2",
+ "networkInterfaces":[{"subnetwork":"$project/regions/us-central1/subnetworks/default","accessConfigs":[{"natIP":"192.0.2.9"}]}]}
+EOF
+      if [ -f mode ]; then
+        cp candidate instance
+        result='"status":"DONE","targetId":"123456"'
+      fi
     fi
-    printf '[{"id":"517","name":"fixture-insert","operationType":"insert","zone":"%s","selfLink":"%s/operations/fixture-insert","targetLink":"%s/instances/%s",%s}]' "$scope" "$scope" "$scope" "$name" "$result" ;;
+    printf '[%s]\n' "$(operation "$result")" ;;
   *) exit 3 ;;
 esac
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(dir.0.join("inventory"), "[]").unwrap();
-    let ledger = dir.0.join("ledger");
-    let start = || {
+    std::fs::write(dir.join("inventory"), "[]").unwrap();
+    move || {
         Machines::new(
-            ledger.clone(),
-            Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
+            dir.join("ledger"),
+            Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5)),
         )
-    };
-    let request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
-        "scope":{"project":"example-project","zone":"us-central1-a"},
+    }
+}
+
+#[cfg(unix)]
+fn google_launch_request(zone: &str) -> CloudMachineAsk {
+    serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":zone},
         "worktree":"notes","checkout":"/work/task","machineType":"n2-standard-2","subnet":"default","ttlHours":1
-    })).unwrap();
+    })).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn google_zone_retry_requires_a_definitive_capacity_refusal() {
+    let folder = Path::new("/work/task");
+    let first = google_launch_request("us-central1-b");
+    let retry = google_launch_request("us-central1-a");
+    for (mode, definitive) in [
+        ("initial", true),
+        ("operation", true),
+        ("unreadable", false),
+        ("unreadable-insert", false),
+        ("ambiguous", false),
+    ] {
+        let dir = Scratch::new();
+        let start = google_launch_fixture(&dir.0);
+        std::fs::write(dir.0.join("mode"), mode).unwrap();
+        let error = start().create(&first, folder).await.unwrap_err();
+        assert_eq!(
+            error.message.contains("rejected"),
+            definitive,
+            "{mode}: {}",
+            error.message
+        );
+        assert_eq!(
+            dir.0.join("operation-reads").exists(),
+            matches!(mode, "operation" | "unreadable")
+        );
+        let previous = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+        let next = start().create(&retry, folder).await;
+        let attempts = std::fs::read_to_string(dir.0.join("attempted-zones")).unwrap();
+        if definitive {
+            let machine = next.unwrap();
+            assert_eq!(machine.scope, retry.scope);
+            assert_eq!(machine.checkout.as_deref(), Some("/work/task"));
+            assert_eq!(machine.original_instance_id.as_deref(), Some("123456"));
+            assert!(!previous.contains(&format!("tauminus-launch={}", machine.client_token)));
+            assert_eq!(attempts, "us-central1-b\nus-central1-a\n", "{mode}");
+        } else {
+            assert!(
+                next.unwrap_err().message.contains("already reserved"),
+                "{mode}"
+            );
+            assert_eq!(attempts, "us-central1-b\n", "{mode}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_paid_request() {
+    let dir = Scratch::new();
+    let start = google_launch_fixture(&dir.0);
+    let ledger = dir.0.join("ledger");
+    let request = google_launch_request("us-central1-a");
     let folder = Path::new("/work/task");
     for refusal in [
         " - Required 'compute.subnetworks.use' permission for the selected subnet",
@@ -950,16 +1037,6 @@ esac
         assert!(saved["reservations"].as_array().unwrap().is_empty());
     }
     std::fs::remove_file(dir.0.join("deny")).unwrap();
-    let mut exhausted = request.clone();
-    let CloudMachineScope::Google(scope) = &mut exhausted.scope else {
-        unreachable!()
-    };
-    scope.zone = "us-central1-b".into();
-    let error = start().create(&exhausted, folder).await.unwrap_err();
-    assert!(error.message.contains("capacity"), "{}", error.message);
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(ledger.join("reservations.json")).unwrap()).unwrap();
-    assert_eq!(saved["reservations"], serde_json::json!([]));
     let denied_labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
     assert!(start().create(&request, folder).await.is_err());
     assert_eq!(
@@ -976,40 +1053,12 @@ esac
     );
     let labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
     assert_ne!(denied_labels, labels);
-    let fields: std::collections::BTreeMap<_, _> = labels
-        .split(',')
-        .map(|s| s.split_once('=').unwrap())
-        .collect();
-    let token = fields["tauminus-launch"];
-    let zone = "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a";
-    let name = format!("tauminus-{token}");
-    let expiry = std::fs::read_to_string(dir.0.join("expiry")).unwrap();
-    let subnet = "https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/default";
-    let disk = format!("{zone}/disks/worktree-boot");
-    let image = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture";
-    std::fs::write(
-        dir.0.join("disks"),
-        serde_json::to_vec(
-            &serde_json::json!([{"selfLink":disk,"sourceImage":image,"sourceImageId":"302"}]),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("images"),
-        serde_json::to_vec(
-            &serde_json::json!([{"selfLink":image,"family":"debian-12","id":"302"}]),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let row = serde_json::json!({"id":"123456", "name":name, "zone":zone,
-        "selfLink":format!("{zone}/instances/{name}"), "labels":fields,
-        "scheduling":{"terminationTime":expiry,"instanceTerminationAction":"DELETE"},
-        "disks":[{"boot":true,"autoDelete":true,"source":disk}], "serviceAccounts":[],
-        "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
-        "machineType":format!("{zone}/machineTypes/n2-standard-2"),
-        "networkInterfaces":[{"subnetwork":subnet,"accessConfigs":[{"natIP":"192.0.2.9"}]}]});
+    let row: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("candidate")).unwrap()).unwrap();
+    let token = row["labels"]["tauminus-launch"].as_str().unwrap();
+    let name = row["name"].as_str().unwrap();
+    let zone = row["zone"].as_str().unwrap();
+    let subnet = row["networkInterfaces"][0]["subnetwork"].as_str().unwrap();
     let publish = |vm: &serde_json::Value| {
         std::fs::write(dir.0.join("instance"), serde_json::to_vec(vm).unwrap()).unwrap();
         std::fs::write(dir.0.join("inventory"), serde_json::to_vec(&[vm]).unwrap()).unwrap();
@@ -1102,7 +1151,7 @@ esac
         "Compute Engine",
         "example-project",
         "us-central1-a",
-        &name,
+        name,
         "123456",
     ] {
         assert!(cleanup.message.contains(value), "{}", cleanup.message);

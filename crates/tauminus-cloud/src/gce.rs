@@ -237,9 +237,22 @@ fn machine(project: &str, number: Option<&str>, row: &Value) -> Result<GceMachin
     })
 }
 
+fn zone_capacity_message(detail: &str, scope: &GceScope) -> bool {
+    let detail = detail
+        .strip_suffix(" Try a different zone, or try again later.")
+        .unwrap_or(detail);
+    let Some(zone) = detail.strip_prefix("The zone '").and_then(|text| {
+        text.strip_suffix("' does not have enough resources available to fulfill the request.")
+    }) else {
+        return false;
+    };
+    zone == scope.zone || zone == format!("projects/{}/zones/{}", scope.project, scope.zone)
+}
+
 // A failed operation poll can follow a successful insert. Only an insert-specific
 // rejection from gcloud establishes that this single-instance create was refused.
-fn rejected_create(stderr: &[u8]) -> bool {
+fn rejected_create(stderr: &[u8], scope: &GceScope) -> bool {
+    const ZONAL_CAPACITY_CODE: &str = "code: ZONE_RESOURCE_POOL_EXHAUSTED";
     let Ok(text) = std::str::from_utf8(stderr) else {
         return false;
     };
@@ -250,6 +263,20 @@ fn rejected_create(stderr: &[u8]) -> bool {
     else {
         return false;
     };
+    // The async CLI can print a single operation error as YAML instead of its plain message.
+    if header == "---" && lines.next() != Some(ZONAL_CAPACITY_CODE) {
+        return false;
+    }
+    if header == "---" || header == ZONAL_CAPACITY_CODE {
+        let Some(message) = lines.next().and_then(|line| line.strip_prefix("message: ")) else {
+            return false;
+        };
+        let message = std::iter::once(message)
+            .chain(lines)
+            .collect::<Vec<_>>()
+            .join(" ");
+        return zone_capacity_message(&message, scope);
+    }
     let detail = if header == "Could not fetch resource:" || header == "Could not create resource:"
     {
         let Some(line) = lines.next().and_then(|line| line.strip_prefix("- ")) else {
@@ -259,6 +286,9 @@ fn rejected_create(stderr: &[u8]) -> bool {
     } else {
         header
     };
+    if zone_capacity_message(detail, scope) {
+        return lines.next().is_none();
+    }
     if lines.any(|line| line.starts_with("ERROR:") || line.starts_with("- ")) {
         return false;
     }
@@ -320,6 +350,7 @@ fn is_capacity_error(error: &Value) -> bool {
         error["code"].as_str(),
         Some(
             "QUOTA_EXCEEDED"
+                | "POOL_CAPACITY_INSUFFICIENT"
                 | "ZONE_RESOURCE_POOL_EXHAUSTED"
                 | "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS"
                 | "REGION_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS"
@@ -479,9 +510,11 @@ impl Clis {
             if args[0] == "create"
                 && run.status.code() == Some(1)
                 && run.stdout.iter().all(u8::is_ascii_whitespace)
-                && stderr.as_ref().is_some_and(|text| rejected_create(text))
+                && stderr
+                    .as_ref()
+                    .is_some_and(|text| rejected_create(text, scope))
             {
-                return Err(Rejected("Google Cloud rejected the create request. Check the create permission, quota and launch settings before retrying.".into()));
+                return Err(Rejected("Google Cloud rejected the create request. Check the create permission, quota, zonal capacity and launch settings before retrying.".into()));
             }
             return Err(Uncertain(format!(
                 "gcloud did not confirm {} ({}). Check the project inventory.",

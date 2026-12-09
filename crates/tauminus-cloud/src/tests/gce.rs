@@ -336,6 +336,7 @@ async fn google_insert_quota_refusal_and_failed_operation_read_have_distinct_out
     let clis = dir.clis();
     for code in [
         "QUOTA_EXCEEDED",
+        "POOL_CAPACITY_INSUFFICIENT",
         "ZONE_RESOURCE_POOL_EXHAUSTED",
         "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
         "REGION_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
@@ -476,9 +477,8 @@ async fn numeric_google_links_require_the_requested_project_number_and_exact_zon
     assert!(!dir.log("gcloud").contains("instances|delete|"));
 }
 
-#[tokio::test]
-async fn only_an_insert_specific_rejection_releases_a_new_google_launch() {
-    let dir = Dir::new("google-create-rejections");
+fn google_create_refusal_fixture(label: &str) -> (Dir, GceLaunch) {
+    let dir = Dir::new(label);
     let request = GceLaunch {
         machine_type: "n2-standard-2".into(),
         ..launch()
@@ -490,6 +490,12 @@ cat refusal >&2
 [ ! -f partial ] || cat partial
 exit 1"#,
     );
+    (dir, request)
+}
+
+#[tokio::test]
+async fn only_an_insert_specific_rejection_releases_a_new_google_launch() {
+    let (dir, request) = google_create_refusal_fixture("google-create-rejections");
     for (detail, definitive) in [
         (
             "Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project",
@@ -535,6 +541,30 @@ exit 1"#,
             "Could not fetch resource:\n - The resource already exists",
             false,
         ),
+        (
+            "The zone 'projects/example-project/zones/us-central1-a' does not have enough resources available to fulfill the request. Try a different zone, or try again later.",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - The zone 'us-central1-a' does not have enough resources available to fulfill the request.",
+            true,
+        ),
+        (
+            "---\ncode: ZONE_RESOURCE_POOL_EXHAUSTED\nmessage: The zone 'projects/example-project/zones/us-central1-a' does not have enough resources\n  available to fulfill the request. Try a different zone, or try again later.",
+            true,
+        ),
+        (
+            "The zone 'us-central1-b' does not have enough resources available to fulfill the request.",
+            false,
+        ),
+        (
+            "The zone 'us-central1-a' does not have enough resources available to fulfill the request., Operation status unknown",
+            false,
+        ),
+        (
+            "---\ncode: ZONE_RESOURCE_POOL_EXHAUSTED\nmessage: The zone 'us-central1-a' does not have enough resources available to fulfill the request.\n---\ncode: INTERNAL_ERROR",
+            false,
+        ),
         ("Connection reset while awaiting the operation", false),
         (
             "Could not fetch resource:\n - Required 'compute.instances.create' permission for one instance\n - Uncertain status for another",
@@ -553,6 +583,11 @@ exit 1"#,
             "{detail}"
         );
     }
+}
+
+#[tokio::test]
+async fn incomplete_google_create_output_keeps_the_launch_uncertain() {
+    let (dir, request) = google_create_refusal_fixture("google-create-incomplete-output");
     let denial = "ERROR: (gcloud.compute.instances.create) Could not fetch resource:\n - Required 'compute.instances.create' permission for the requested project\n";
     let mut clipped = denial.as_bytes().to_vec();
     clipped.resize(64 * 1024, b' ');
