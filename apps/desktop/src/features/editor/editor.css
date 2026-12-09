@@ -195,3 +195,28 @@
 .tm-editor-compare .cm-mergeView {
   height: 100%;
 }
+
+.tm-editor-pdf {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.tm-editor-pdf-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tm-space-2);
+  padding: var(--tm-space-2);
+  flex-wrap: wrap;
+}
+.tm-editor-pdf-page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  text-align: center;
+}
+.tm-editor-pdf-page canvas {
+  max-width: 100%;
+  height: auto;
+}

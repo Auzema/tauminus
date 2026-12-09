@@ -2076,7 +2076,7 @@ byteLength: number | null } |
 /**  Over 10 MiB and up to 100 MiB: fetch ranges via `fs_read_range`. */
 { kind: "readOnlyRange"; entry: FsEntryView; rangeSize: number | null; encoding: string; encodingProvisional: boolean; bom: RangeBom } | 
 /**  Over 100 MiB, binary, private key, or non-regular file: metadata only. */
-{ kind: "metadataOnly"; entry: FsEntryView; reason: MetadataReasonSpec };
+{ kind: "metadataOnly"; entry: FsEntryView; reason: MetadataReasonSpec } | { kind: "pdf"; entry: FsEntryView; byteLength: number | null };
 
 export type FsWriteView = {
 	entry: FsEntryView,

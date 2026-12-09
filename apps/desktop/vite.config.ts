@@ -34,6 +34,7 @@ export default defineConfig({
   // the build still splits them into chunks loaded on demand.
   optimizeDeps: {
     include: [
+      "pdfjs-dist",
       "@xterm/headless",
       "@xterm/addon-serialize",
       "@xterm/addon-unicode11",

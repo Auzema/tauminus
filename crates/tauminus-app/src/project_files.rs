@@ -154,6 +154,8 @@ pub enum ReadOutcome {
         mime: &'static str,
         bytes: Vec<u8>,
     },
+    /// PDF bytes from the same confined handle used for classification.
+    Pdf { entry: FsEntry, bytes: Vec<u8> },
     /// Editable text up to 10 MiB, normalized to LF for the editor.
     Text {
         entry: FsEntry,
@@ -631,8 +633,11 @@ impl ProjectFiles {
                     range_size: RANGE_BYTES,
                 });
             }
-            OpenContent::Image(mime, bytes) => {
-                return Ok(ReadOutcome::Image { entry, mime, bytes });
+            OpenContent::Preview(kind, bytes) => {
+                return Ok(match kind {
+                    PreviewKind::Image(mime) => ReadOutcome::Image { entry, mime, bytes },
+                    PreviewKind::Pdf => ReadOutcome::Pdf { entry, bytes },
+                });
             }
             OpenContent::Editable(bytes) => bytes,
         };
@@ -1507,8 +1512,13 @@ impl From<String> for DownloadError {
     }
 }
 
+enum PreviewKind {
+    Image(&'static str),
+    Pdf,
+}
+
 enum OpenContent {
-    Image(&'static str, Vec<u8>),
+    Preview(PreviewKind, Vec<u8>),
     Metadata(MetadataReason),
     Range(Vec<u8>),
     Editable(Vec<u8>),
@@ -1722,7 +1732,7 @@ async fn ensure_editable_target(
     let closed = handle.close().await;
     match classified?.1 {
         OpenContent::Metadata(MetadataReason::PrivateKey) => Err(ProjectFilesError::PrivateKey),
-        OpenContent::Image(..) | OpenContent::Metadata(MetadataReason::Binary) => {
+        OpenContent::Preview(..) | OpenContent::Metadata(MetadataReason::Binary) => {
             Err(ProjectFilesError::BinaryFile)
         }
         OpenContent::Metadata(MetadataReason::TooLarge) | OpenContent::Range(_) => {
@@ -1787,18 +1797,20 @@ async fn classify_open_file(
     if whole && bytes_read != size {
         return Err(FsError::Io("file size changed during read".into()));
     }
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
+    let preview = if bytes.starts_with(b"%PDF-") {
+        Some(PreviewKind::Pdf)
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(PreviewKind::Image("image/png"))
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
+        Some(PreviewKind::Image("image/jpeg"))
     } else if bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a") {
-        Some("image/gif")
+        Some(PreviewKind::Image("image/gif"))
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
+        Some(PreviewKind::Image("image/webp"))
     } else {
         None
     };
-    if let Some(mime) = mime {
+    if let Some(kind) = preview {
         if !whole {
             let mut offset = bytes.len() as u64;
             while offset < size {
@@ -1806,17 +1818,17 @@ async fn classify_open_file(
                     .read_at(offset, (size - offset).min(RANGE_BYTES))
                     .await?;
                 if next.is_empty() || next.len() as u64 > size - offset {
-                    return Err(FsError::Io("Image changed during read".into()));
+                    return Err(FsError::Io("Preview file changed during read".into()));
                 }
                 offset += next.len() as u64;
                 bytes.extend(next);
             }
             let after = handle.stat().await?;
             if after.known_size != Some(size) || after.entry.modified != entry.modified {
-                return Err(FsError::Io("Image changed during read".into()));
+                return Err(FsError::Io("Preview file changed during read".into()));
             }
         }
-        return Ok((entry, OpenContent::Image(mime, bytes)));
+        return Ok((entry, OpenContent::Preview(kind, bytes)));
     }
     if if whole {
         is_binary_whole(&bytes)
@@ -1932,7 +1944,7 @@ async fn range_open(
         _ => RangeBom::None,
     };
     let bytes = match content {
-        OpenContent::Image(..) => return Err(ProjectFilesError::BinaryFile),
+        OpenContent::Preview(..) => return Err(ProjectFilesError::BinaryFile),
         OpenContent::Metadata(reason) => {
             return Err(match reason {
                 MetadataReason::TooLarge => ProjectFilesError::TooLargeToRead,

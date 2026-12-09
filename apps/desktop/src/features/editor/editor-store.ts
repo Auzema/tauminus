@@ -49,6 +49,7 @@ export interface OpenRequest {
 
 type DocBody =
   | { readonly kind: "loading" }
+  | { readonly kind: "pdf"; readonly bytes: Uint8Array }
   | { readonly kind: "image"; readonly blob: Blob }
   | {
       readonly kind: "text";
@@ -545,6 +546,10 @@ export class EditorStore {
       let text: string;
       let body: Extract<DocBody, { kind: "text" }>;
       const language = languageOf(path);
+      if (file.kind === "pdf") {
+        this.#doc(projectId, { body: { kind: "pdf", bytes: file.bytes } }, generation);
+        return;
+      }
       if (file.kind === "image") {
         this.#doc(
           projectId,

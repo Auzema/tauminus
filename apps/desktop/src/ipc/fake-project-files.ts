@@ -86,6 +86,10 @@ function requireReplaceable(
   }
 }
 
+function hasPdfHeader(bytes: Uint8Array): boolean {
+  return [37, 80, 68, 70, 45].every((byte, i) => bytes[i] === byte);
+}
+
 function metadataReason(name: string, node: FakeNode): MetadataReasonSpec | null {
   if (node.kind !== "file") return "notRegularFile";
   if (
@@ -111,6 +115,7 @@ function metadataReason(name: string, node: FakeNode): MetadataReasonSpec | null
   ) {
     return "privateKey";
   }
+  if (hasPdfHeader(bytes)) return "binary";
   const sniff = bytes.length > MAX_EDIT_BYTES ? bytes.subarray(0, 8192) : bytes;
   return !utf16le && !utf16be && sniff.includes(0) ? "binary" : null;
 }
@@ -219,6 +224,9 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
     if (!node) throw new SessionCommandError({ code: "not_found", message: `not found: ${path}` });
     const entry = entryView(key, node);
     const reason = metadataReason(entry.rawName, node);
+    if (reason === "binary" && hasPdfHeader(node.bytes)) {
+      return { kind: "pdf", entry, bytes: node.bytes.slice(), byteLength: node.bytes.length };
+    }
     if (
       reason === "binary" &&
       [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, i) => node.bytes[i] === byte)

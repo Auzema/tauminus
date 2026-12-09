@@ -2182,6 +2182,47 @@ async fn project_download_classifies_the_copied_prefix_across_short_reads() {
 }
 
 #[tokio::test]
+async fn pdf_bytes_are_read_only_after_the_confined_file_passes_policy() {
+    let (fs, state) = FakeFs::new();
+    let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF";
+    {
+        let mut s = state.lock().unwrap();
+        s.entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        for name in ["report.bin", "id_ed25519"] {
+            s.entries.insert(
+                format!("/srv/project/{name}"),
+                (EntryKind::File, pdf.to_vec(), None),
+            );
+        }
+        s.entries.insert(
+            "/srv/project/note.pdf".into(),
+            (EntryKind::File, b"ordinary text".to_vec(), None),
+        );
+    }
+    let files = project_files(fs);
+    assert!(matches!(
+        files.read(&scope(), "report.bin", None).await.unwrap(),
+        ReadOutcome::Pdf { bytes, .. } if bytes == pdf
+    ));
+    assert!(matches!(
+        files.read(&scope(), "id_ed25519", None).await.unwrap(),
+        ReadOutcome::MetadataOnly {
+            reason: MetadataReason::PrivateKey,
+            ..
+        }
+    ));
+    assert!(matches!(
+        files.read(&scope(), "note.pdf", None).await.unwrap(),
+        ReadOutcome::Text { .. }
+    ));
+    assert!(matches!(
+        files.read_range(&scope(), "report.bin", 0, 8).await,
+        Err(ProjectFilesError::BinaryFile)
+    ));
+}
+
+#[tokio::test]
 async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
     use crate::{Connections, Files, TransferStatus};
     let (fs, state) = FakeFs::new();

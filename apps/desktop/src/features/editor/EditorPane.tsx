@@ -24,6 +24,7 @@ import {
   overwriteReady,
   saveFailed,
 } from "./editor-store.ts";
+import { PdfPreview } from "./PdfPreview.tsx";
 import { RangeControls } from "./RangeControls.tsx";
 import { indentLabel } from "./languages.ts";
 import { savePill } from "./save-state.ts";
@@ -377,6 +378,9 @@ function DocumentView({
           )}
           {actionError && <span role="alert">{actionError}</span>}
         </div>
+      )}
+      {doc.body.kind === "pdf" && (
+        <PdfPreview key={doc.generation} bytes={doc.body.bytes} name={name} />
       )}
       {doc.body.kind === "image" && <ImagePreview blob={doc.body.blob} name={name} />}
       {text?.rangeSize && (

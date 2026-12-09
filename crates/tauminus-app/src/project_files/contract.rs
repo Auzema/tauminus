@@ -96,6 +96,7 @@ pub async fn run_project_fs_contract(
     let use_case = project_files_for_test(fs, create_stage);
     contract_create_write_read(&use_case, &scope).await;
     contract_copy_and_rename(&use_case, &scope).await;
+    contract_pdf_preview(&use_case, &scope).await;
     contract_security(&use_case, &scope, escaping_link_name).await;
 }
 
@@ -176,6 +177,22 @@ async fn contract_create_write_read(use_case: &ProjectFiles, scope: &ProjectScop
         .expect("read range");
     assert_eq!(range.bytes, b"ne1\r\n");
     assert!(!range.eof);
+}
+
+async fn contract_pdf_preview(files: &ProjectFiles, scope: &ProjectScope) {
+    let header = "%PDF-1.7\nfixture";
+    files
+        .write(scope, "document.bin", header, WriteOptions::default())
+        .await
+        .expect("write fixture");
+    assert!(matches!(
+        files.read(scope, "document.bin", None).await.expect("read PDF"),
+        ReadOutcome::Pdf { bytes, .. } if bytes == header.as_bytes()
+    ));
+    assert!(matches!(
+        files.read_range(scope, "document.bin", 0, 4).await,
+        Err(ProjectFilesError::BinaryFile)
+    ));
 }
 
 async fn contract_copy_and_rename(use_case: &ProjectFiles, scope: &ProjectScope) {

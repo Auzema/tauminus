@@ -253,6 +253,10 @@ pub(crate) enum FsReadView {
         entry: FsEntryView,
         reason: MetadataReasonSpec,
     },
+    Pdf {
+        entry: FsEntryView,
+        byte_length: f64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -372,6 +376,13 @@ pub(crate) async fn read_in_scope(
             Ok(FsReadView::Image {
                 entry: entry.into(),
                 mime: mime.to_owned(),
+                byte_length: as_number(bytes.len() as u64),
+            })
+        }
+        ReadOutcome::Pdf { entry, bytes } => {
+            stream_bytes(on_data, &bytes)?;
+            Ok(FsReadView::Pdf {
+                entry: entry.into(),
                 byte_length: as_number(bytes.len() as u64),
             })
         }

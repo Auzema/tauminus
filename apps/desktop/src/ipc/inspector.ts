@@ -131,7 +131,7 @@ async function unwrap<T>(
   return out.data;
 }
 
-// Native whole-file reads may return images up to 100 MiB. Range reads and Git
+// Native whole-file reads may return previews up to 100 MiB. Range reads and Git
 // diffs use the smaller limits from project_files.rs and project_git.rs.
 const WHOLE_FILE_BYTES = 100 * 1024 * 1024;
 const RANGE_BYTES = 1024 * 1024;
@@ -147,7 +147,7 @@ export const tauriInspector: InspectorClient = {
     const collector = createByteCollector(WHOLE_FILE_BYTES);
     try {
       const meta = await unwrap(commands.inspectorRead(project, scope, path, collector.channel));
-      return meta.kind === "text" || meta.kind === "image"
+      return meta.kind === "text" || meta.kind === "image" || meta.kind === "pdf"
         ? { ...meta, bytes: await collector.collect(meta.byteLength) }
         : meta;
     } finally {

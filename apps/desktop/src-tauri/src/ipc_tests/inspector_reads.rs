@@ -100,6 +100,11 @@ fn only_public_file_contents_reach_the_inspector() {
         read(&stale, "notes.txt", 34).unwrap_err()["code"],
         "unavailable"
     );
+    let pdf = b"%PDF-1.7\nfixture";
+    std::fs::write(root.join("report.pdf"), pdf).unwrap();
+    let preview = read(&scope, "report.pdf", 37).unwrap();
+    assert_eq!(preview["kind"], "pdf");
+    assert_eq!(preview["byteLength"], json!(16.0));
     let private = read(&scope, "id_ed25519", 35).unwrap();
     assert_eq!(private["kind"], "metadataOnly");
     assert_eq!(private["reason"], "privateKey");
@@ -116,7 +121,8 @@ fn only_public_file_contents_reach_the_inspector() {
         chunks.try_iter().collect::<Vec<_>>()
             == [
                 (31, Some(b"one\ntwo\n".to_vec())),
-                (33, Some(b"ready".to_vec()))
+                (33, Some(b"ready".to_vec())),
+                (37, Some(pdf.to_vec()))
             ],
         "unexpected Inspector output or callback"
     );
