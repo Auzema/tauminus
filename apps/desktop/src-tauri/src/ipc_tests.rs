@@ -18,6 +18,7 @@ use crate::{Paths, install, invoke_handler};
 
 mod identity_delete;
 mod inspector_reads;
+mod local_transfer;
 mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
