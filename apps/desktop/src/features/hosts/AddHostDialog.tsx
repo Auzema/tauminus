@@ -265,7 +265,7 @@ export function AddHostDialog({
   const leave = useRef<((then: () => void) => void) | null>(null);
   const exit = () => (leave.current ? leave.current(close) : close());
   const sshConfig = useSshConfigImport({ shell, onClose: exit, onImported: exit });
-  const fileOrCloud = useFileOrCloudImport({ shell, onClose: exit, onImported: exit });
+  const fileOrCloud = useFileOrCloudImport({ shell, identities, onClose: exit, onImported: exit });
 
   const errors = validate(form, identities, { saved, login });
   const shown = (field: FormField) => (submitted || touched.has(field) ? errors[field] : undefined);

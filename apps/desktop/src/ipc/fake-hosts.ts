@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Saved hosts in memory for end-to-end tests. Only the `e2e` build loads it.
-// It applies group settings for user and port only; the Rust side owns the
+// It applies the group's login settings; the Rust side owns the
 // full rules and its tests cover them.
 
 import type {
@@ -158,6 +158,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   let csvToken = 0;
   let fileGroup = "CSV import";
   let csvList: CsvPreview | null = null;
+  let fileSettings: SettingsSpec[] = [];
   const observeCsv = (fields: (CsvField | null)[]): CsvPreview => {
     fileGroup = "CSV import";
     const credentials = [
@@ -166,6 +167,8 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       "Recovery OTP",
       "devicePINHint",
       "backupOtpSeed",
+      "Gateway PWD",
+      "backupPwdValue",
     ];
     const columns = ["Label", "Machine", "User", "Port", "Folder", ...credentials].map(
       (name, i) => ({
@@ -174,6 +177,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         locked: credentials.includes(name),
       }),
     );
+    fileSettings = [];
     const rows = [
       ["web", "first.example", "ops", "2222", "prod/eu"],
       ["web", "second.example", "dev", "2200", "lab"],
@@ -182,13 +186,19 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const get = (field: CsvField) => values[fields.indexOf(field)] ?? "";
       const address = get("host"),
         name = get("name") || address;
+      const group = get("group").split("/").filter(Boolean);
+      const port = Number(get("port")) || 22;
+      const settings = { user: get("user") || null, port: port === 22 ? null : port };
+      fileSettings.push(settings);
+      const { identity, user, port: savedPort } = fileLogin(group, settings);
       return {
         sourceItem: i + 1,
         address,
         name,
-        user: get("user") || null,
-        port: Number(get("port")) || 22,
-        group: get("group").split("/").filter(Boolean),
+        identity,
+        user,
+        port: savedPort,
+        group,
         folderAvailable: true,
         folderShortened: false,
         problem: !address
@@ -230,16 +240,17 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     return undefined;
   };
 
-  function mobaLogin(folder: string[]) {
+  function fileLogin(folder: string[], settings: SettingsSpec = {}) {
     let parent: string | null = null;
-    for (const name of ["MobaXterm", ...folder]) {
+    for (const name of [fileGroup, ...folder]) {
       const child = groups.find((group) => group.name === name && group.parent === parent);
       if (!child) break;
       parent = child.id;
     }
     return {
-      port: nearest(parent, undefined, "port") ?? 22,
-      user: nearest(parent, undefined, "user") ?? null,
+      port: nearest(parent, settings.port, "port") ?? 22,
+      user: nearest(parent, settings.user, "user") ?? null,
+      identity: nearest(parent, settings.identity, "identity") ?? null,
     };
   }
 
@@ -594,6 +605,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     csvPreview: async () => observeCsv(["name", null, "user", "port", "group", null]),
     mobaPreview: async () => {
       fileGroup = "MobaXterm";
+      fileSettings = [];
       const sessions = [
         ["moba-web", "web.moba.internal"],
         ["moba-db", "db.moba.internal"],
@@ -607,11 +619,12 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           : at === 2
             ? ["Build"]
             : [];
-        const { user, port } = mobaLogin(group);
+        const { identity, user, port } = fileLogin(group);
         return {
           sourceItem: at + 1,
           name,
           address,
+          identity,
           user,
           port,
           group,
@@ -647,22 +660,34 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const folderChanges: string[] = [];
       const names = new Set(csvList.rows.filter((_, i) => wanted.has(i)).map((r) => r.name));
       let added = 0;
-      for (const [i, row] of csvList.rows.entries()) {
+      const savedNames = new Set(hosts.map((host) => host.label));
+      const reasons = csvList.rows.map((row, i) => {
         let reason =
           row.problem ??
           (!wanted.has(i)
             ? names.has(row.name)
               ? "duplicate name"
               : "not selected"
-            : hosts.some((h) => h.label === row.name)
+            : savedNames.has(row.name)
               ? "already saved"
               : null);
-        if (!reason && fileGroup === "MobaXterm") {
-          const login = mobaLogin(row.group);
-          if (login.user !== row.user || login.port !== row.port) {
+        if (!reason) {
+          const login = fileLogin(row.group, fileSettings[i]);
+          if (login.identity !== row.identity) {
+            reason = "SSH identity changed since preview; review this row again";
+          } else if (login.user !== row.user || login.port !== row.port) {
             reason = "SSH user or port changed since preview; review this row again";
           }
+          if (reason && fileGroup === "CSV import")
+            throw new Error(
+              `the SSH login for ${row.name} changed; refresh the preview and select the host again`,
+            );
         }
+        if (!reason) savedNames.add(row.name);
+        return reason;
+      });
+      for (const [i, row] of csvList.rows.entries()) {
+        const reason = reasons[i];
         if (reason) {
           skipped.push({ alias: row.name, reason: `item ${row.sourceItem}: ${reason}` });
           continue;
@@ -684,7 +709,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
             label: row.name,
             address: row.address,
             group: parent,
-            settings: fileGroup === "MobaXterm" ? {} : { user: row.user, port: row.port },
+            settings: fileSettings[i] ?? {},
             forwards: [],
           },
           false,

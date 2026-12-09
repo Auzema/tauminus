@@ -308,13 +308,22 @@ pub struct FileImportRow {
     pub state: ConfigState,
     pub user: Option<UserName>,
     pub port: u16,
+    pub identity: Option<IdentityId>,
     pub folder_available: bool,
 }
 
 impl FileImportRow {
-    fn check_login(&self, inventory: &Inventory, host: &Host) -> Result<(), HostsError> {
+    fn check_login(
+        &self,
+        inventory: &Inventory,
+        host: &Host,
+        fallback: Option<&IdentityId>,
+    ) -> Result<(), HostsError> {
         let (user, port) = inventory.login_for(host);
-        if self.user != user || self.port != port {
+        if self.user != user
+            || self.port != port
+            || self.identity != inventory.identity_for(host, fallback)
+        {
             return Err(HostsError::Target(format!(
                 "the SSH login for {} changed; refresh the preview and select the host again",
                 host.label.as_str()
@@ -1465,6 +1474,10 @@ impl HostBook {
         entries: impl IntoIterator<Item = &'a ConfigHost>,
     ) -> Result<(Vec<FileImportRow>, StoreVersion), HostBookError> {
         let (inventory, version) = self.saved_with_version().await?;
+        let fallback = self
+            .link_settings
+            .get()
+            .and_then(|source| source.new_host_identity());
         // Saving takes the first matching group in inventory order, even when names repeat.
         let mut groups = HashMap::new();
         for group in inventory.groups() {
@@ -1483,12 +1496,12 @@ impl HostBook {
                 let mut missing = usize::from(root.is_none());
                 let mut fits = true;
                 for part in &entry.folder {
-                    let Ok(name) = Label::parse(part) else {
+                    let Ok(label) = Label::parse(part) else {
                         fits = false;
                         break;
                     };
                     if missing == 0
-                        && let Some(child) = groups.get(&(group.map(|g| &g.id), name.as_str()))
+                        && let Some(child) = groups.get(&(group.map(|g| &g.id), label.as_str()))
                     {
                         group = Some(*child);
                         continue;
@@ -1518,6 +1531,7 @@ impl HostBook {
                             state,
                             user,
                             port,
+                            identity: inventory.identity_for(&host, fallback.as_ref()),
                             folder_available: fits && missing <= free,
                         }
                     }
@@ -1525,6 +1539,7 @@ impl HostBook {
                         state: ConfigState::Problem(reason),
                         user: None,
                         port: entry.port.unwrap_or(22),
+                        identity: None,
                         folder_available: fits && missing <= free,
                     },
                 }
@@ -1720,7 +1735,8 @@ impl HostBook {
                         inventory, &top, &folder, &mut made, &mut fresh,
                     )?);
                     if let Some(rows) = expected {
-                        rows[at].check_login(inventory, &host)?;
+                        let fallback = self.link_settings(&host.id).identity;
+                        rows[at].check_login(inventory, &host, fallback.as_ref())?;
                     }
                     let id = host.id.clone();
                     match inventory.put_host(host) {

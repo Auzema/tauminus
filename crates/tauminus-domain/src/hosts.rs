@@ -977,8 +977,8 @@ impl Inventory {
         })
     }
 
-    /// The nearest user and port that apply to this host, including its group's
-    /// settings. An absent user takes the local account when connecting.
+    /// The nearest user and port saved on the host or its ancestors. If no user
+    /// is saved, the caller can still resolve an identity or local account.
     pub fn login_for(&self, host: &Host) -> (Option<UserName>, u16) {
         let mut user = host.settings.user.clone();
         let mut port = host.settings.port;
@@ -1134,7 +1134,7 @@ impl Inventory {
     /// The vault identity a host logs in with: its own, or the nearest
     /// group's. O(d).
     pub fn identity(&self, id: &HostId) -> Result<Option<IdentityId>, HostsError> {
-        Ok(self.chain(id)?.iter().find_map(|s| s.identity.clone()))
+        self.effective_identity(id, None)
     }
 
     /// The identity a connect to `id` logs in with, in the one order every
@@ -1150,7 +1150,23 @@ impl Inventory {
         id: &HostId,
         fallback: Option<&IdentityId>,
     ) -> Result<Option<IdentityId>, HostsError> {
-        Ok(self.identity(id)?.or_else(|| fallback.cloned()))
+        let host = self
+            .host(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        Ok(self.identity_for(host, fallback))
+    }
+
+    /// The same identity lookup for a host whose group is known before it is saved.
+    pub fn identity_for(&self, host: &Host, fallback: Option<&IdentityId>) -> Option<IdentityId> {
+        host.settings
+            .identity
+            .as_ref()
+            .or_else(|| {
+                self.ancestry(host.group.as_ref())
+                    .find_map(|group| group.settings.identity.as_ref())
+            })
+            .or(fallback)
+            .cloned()
     }
 
     /// Whether a host forwards the agent, by its own setting or the nearest

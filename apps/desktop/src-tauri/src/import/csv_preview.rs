@@ -120,6 +120,7 @@ pub(crate) struct CsvRow {
     address: String,
     user: Option<String>,
     port: u16,
+    identity: Option<String>,
     group: Vec<String>,
     folder_available: bool,
     folder_shortened: bool,
@@ -316,8 +317,9 @@ fn moba_rows(path: &Path, home: &Path) -> Result<csv::Mapped, CommandError> {
 fn display_user(row: &FileImportRow, local_user: Option<&str>) -> Option<String> {
     row.user
         .as_ref()
-        .map(|user| shown(user.as_str()))
-        .or_else(|| local_user.map(shown))
+        .map(tauminus_domain::UserName::as_str)
+        .or(local_user.filter(|_| row.identity.is_none()))
+        .map(shown)
 }
 
 async fn preview_rows(
@@ -342,6 +344,7 @@ async fn preview_rows(
             address: shown(&entry.hostname),
             user: display_user(state, local_user.as_deref()),
             port: state.port,
+            identity: state.identity.as_ref().map(|id| id.as_str().to_owned()),
             folder_available: state.folder_available,
             folder_shortened: entry.folder_truncated,
             group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
@@ -455,9 +458,13 @@ async fn apply(
         .await
         .map_err(|_| timed_out())??;
         for ((entry, expected), current) in picked.iter_mut().zip(live) {
-            if current.state == ConfigState::New
-                && (current.port != expected.port || current.user != expected.user)
-            {
+            if current.state != ConfigState::New {
+                continue;
+            }
+            if current.identity != expected.identity {
+                entry.problem =
+                    Some("SSH identity changed since preview; review this row again".into());
+            } else if current.port != expected.port || current.user != expected.user {
                 entry.problem =
                     Some("SSH user or port changed since preview; review this row again".into());
             }
@@ -539,7 +546,7 @@ mod tests {
     use super::*;
     use crate::import::tests::{book_in, scratch};
 
-    use tauminus_domain::{Group, GroupId, Label, MAX_GROUPS, Settings, UserName};
+    use tauminus_domain::{Group, GroupId, HostId, IdentityId, Label, MAX_GROUPS, Settings, UserName};
     use tauminus_import::Parsed;
 
     fn group(id: &str, name: &str, parent: Option<&str>, port: Option<u16>) -> Group {
@@ -594,9 +601,12 @@ mod tests {
         let book = book_in(&dir).await;
         book.edit(|inv| {
             inv.put_group(group("csv", "CSV import", None, None))?;
-            inv.put_group(group("blue", "Blue", Some("csv"), Some(2201)))?;
+            let mut blue = group("blue", "Blue", Some("csv"), Some(2201));
+            blue.settings.identity = Some(IdentityId::parse("blue-key").unwrap());
+            inv.put_group(blue)?;
             let mut green = group("green", "Green", Some("csv"), Some(2202));
             green.settings.user = Some(UserName::parse("greenuser").unwrap());
+            green.settings.identity = Some(IdentityId::parse("green-key").unwrap());
             inv.put_group(green)?;
             inv.put_group(group("zgreen", "Green", Some("csv"), Some(2299)))
         })
@@ -623,13 +633,19 @@ mod tests {
             (first, second)
         };
         assert_eq!(first.rows[0].port, 2201);
+        assert_eq!(first.rows[0].identity.as_deref(), Some("blue-key"));
         assert_eq!(second.rows[0].port, 2202);
+        assert_eq!(second.rows[0].identity.as_deref(), Some("green-key"));
         assert_eq!(second.rows[0].user.as_deref(), Some("greenuser"));
         assert!(apply(&import, &book, first.token, vec![0]).await.is_err());
         let done = apply(&import, &book, second.token, vec![0]).await.unwrap();
         assert_eq!(done.result.added, 1);
         let inv = book_in(&dir).await.snapshot().await;
         let host = inv.hosts().next().unwrap();
+        assert_eq!(
+            inv.identity(&host.id).unwrap().unwrap().as_str(),
+            "green-key"
+        );
         let endpoint = inv
             .resolve_route(&host.id, &UserName::parse("local").unwrap())
             .unwrap()
@@ -829,6 +845,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parsed_folders_and_missing_parents_match_the_reopened_inventory() {
+        let dir = scratch("csv-detached-parents");
+        let book = book_in(&dir).await;
+        book.edit(|inv| {
+            inv.put_group(group("csv", GROUP, None, None))?;
+            inv.put_group(group("lab", "Lab", Some("csv"), Some(2207)))
+        })
+        .await
+        .unwrap();
+        let source = concat!(
+            "Name,Host,Folder,Id,Parent,NodeType\n",
+            "Known,,,container,,Container\n",
+            "Detached,,,detached,absent,Container\n",
+            "normalized,one.example,Lab \u{200e},a,,Connection\n",
+            "explicit,two.example,Lab,b,absent,Connection\n",
+            "nested,three.example,Lab,c,detached,Connection\n",
+            "resolved,four.example,Lab,d,container,Connection\n",
+            "unplaced,five.example,,e,absent,Connection\n",
+        );
+        let import = CsvImport::default();
+        let preview = prepare(&mut *import.0.lock().await, &book, source.into(), None)
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(&preview).unwrap();
+        let rows = wire["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        let expected = [
+            (vec!["Lab"], 2207, true),
+            (vec!["Lab"], 2207, false),
+            (vec!["Lab"], 2207, false),
+            (vec!["Known"], 22, false),
+            (vec![], 22, true),
+        ];
+        for (row, (folder, port, shortened)) in rows.iter().zip(&expected) {
+            assert_eq!(row["group"], serde_json::json!(folder));
+            assert_eq!(row["port"], serde_json::json!(port));
+            assert_eq!(row["folderAvailable"], true);
+            assert_eq!(row["folderShortened"], *shortened);
+        }
+        let done = apply(&import, &book, preview.token, vec![0, 1, 2, 3, 4])
+            .await
+            .unwrap();
+        assert_eq!(done.result.added, 5);
+        assert_eq!(done.result.skipped_count, 0);
+        assert_eq!(done.folder_change_count, 2);
+        assert!(done.folder_changes.iter().any(|s| {
+            s.ends_with("(normalized): source folder shortened, saved in CSV import/Lab")
+        }));
+        assert!(
+            done.folder_changes
+                .iter()
+                .any(|s| s.ends_with("(unplaced): source folder shortened, saved in CSV import"))
+        );
+        let inventory = book_in(&dir).await.snapshot().await;
+        let local = UserName::parse("local").unwrap();
+        for (row, (folder, port, _)) in preview.rows.iter().zip(expected) {
+            let host = inventory
+                .hosts()
+                .find(|h| h.label.as_str() == row.name)
+                .unwrap();
+            let group = inventory.group(host.group.as_ref().unwrap()).unwrap();
+            assert_eq!(group.name.as_str(), folder.last().copied().unwrap_or(GROUP));
+            let route = inventory.resolve_route(&host.id, &local).unwrap();
+            assert_eq!(route.destination.port, port);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn passcodes_and_otp_columns_cannot_reach_preview_or_storage() {
         let dir = scratch("csv-ignored-credentials");
         let book = book_in(&dir).await;
@@ -843,11 +928,25 @@ mod tests {
             "Login OTP",
             "devicePINHint",
             "backupOtpSeed",
+            "DeskPinHint",
+            "DeskOTPValue",
+            "LabTotpField",
+            "LabHOTPValue",
+            "Gateway PWD",
+            "backup_pwd_hint",
+            "backupPwdValue",
+            "DeskPWDValue",
+            "proxypwd",
+            "gatewaypwdhint",
+            "DeskPwDHint",
+            "ssh_pWd",
+            "gatewayPasswdHint",
+            "Proxy Password",
         ];
+        let private = ",fixture-code-private".repeat(credentials.len());
         let source: Arc<str> = format!(
-            "Name,Host,{}\nweb,web.example{}\n",
+            "Name,Host,CredentialUsername,{}\nweb,web.example,{private}\ndb,db.example,operator{private}\n",
             credentials.join(","),
-            ",fixture-code-private".repeat(credentials.len())
         )
         .into();
         let preview = {
@@ -855,10 +954,12 @@ mod tests {
             let preview = prepare(&mut session, &book, Arc::clone(&source), None)
                 .await
                 .unwrap();
-            assert!(preview.columns[2..].iter().all(|column| column.locked));
-            for column in 2..preview.columns.len() {
+            assert!(!preview.columns[2].locked);
+            assert_eq!(preview.rows[1].user.as_deref(), Some("operator"));
+            assert!(preview.columns[3..].iter().all(|column| column.locked));
+            for column in 3..preview.columns.len() {
                 let mut fields: Vec<_> = preview.columns.iter().map(|c| c.field).collect();
-                fields[column] = Some(CsvField::User);
+                fields[column] = Some(CsvField::Group);
                 assert!(
                     prepare(&mut session, &book, Arc::clone(&source), Some(fields))
                         .await
@@ -869,9 +970,16 @@ mod tests {
         };
         let serialized = serde_json::to_string(&preview).unwrap();
         assert!(!serialized.contains("fixture-code-"));
-        let done = apply(&import, &book, preview.token, vec![0]).await.unwrap();
-        assert_eq!(done.result.added, 1);
+        let done = apply(&import, &book, preview.token, vec![0, 1]).await.unwrap();
+        assert_eq!(done.result.added, 2);
         assert_eq!(done.ignored_fields, credentials);
+        let saved = book_in(&dir).await.snapshot().await;
+        for host in saved.hosts() {
+            assert_eq!(
+                host.settings.user.as_ref().map(UserName::as_str),
+                (host.label.as_str() == "db").then_some("operator")
+            );
+        }
         assert!(
             !std::fs::read_to_string(dir.join("hosts.json"))
                 .unwrap()
@@ -1139,6 +1247,135 @@ mod tests {
             assert_eq!((endpoint.user.as_str(), endpoint.port), (user, port));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_import_requires_the_reviewed_identity_even_with_the_same_user_and_port() {
+        use tauminus_app::settings::{MemorySettingsStore, SettingsBook};
+        use tauminus_app::state::MemoryStateStore;
+        use tauminus_domain::settings::{Registry, Scope, Value};
+
+        for moba in [false, true] {
+            let root = if moba { "MobaXterm" } else { GROUP };
+            let dir = scratch(root);
+            let book = book_in(&dir).await;
+            let settings = SettingsBook::open(
+                Registry::builtin(),
+                Arc::new(MemorySettingsStore::new()),
+                Arc::new(MemoryStateStore::new()),
+            )
+            .await
+            .unwrap();
+            for (scope, id) in [
+                (Scope::App, "first-key"),
+                (
+                    Scope::Host(HostId::parse("preview").unwrap()),
+                    "other-host-key",
+                ),
+            ] {
+                settings
+                    .write(&scope, "connections.identity", Value::Text(id.into()))
+                    .await
+                    .unwrap();
+            }
+            assert!(book.set_link_settings(Arc::new(settings)));
+            book.edit(|inv| inv.put_group(group("root", root, None, Some(2202))))
+                .await
+                .unwrap();
+            let path = dir.join("sessions.ini");
+            std::fs::write(
+                &path,
+                concat!(
+                    "[Bookmarks]\nSubRep=Lab\n",
+                    "inherited=#109#0%one.example%22%\n",
+                    "fixed=#109#0%two.example%22%operator\n",
+                ),
+            )
+            .unwrap();
+            let import = CsvImport::default();
+            let read = async || {
+                let mut session = import.0.lock().await;
+                if moba {
+                    preview_rows(
+                        &mut session,
+                        &book,
+                        Source::MobaXterm,
+                        vec![],
+                        moba_rows(&path, &dir).unwrap(),
+                    )
+                    .await
+                } else {
+                    prepare(
+                        &mut session,
+                        &book,
+                        concat!(
+                            "Name,Host,Folder,User\n",
+                            "inherited,one.example,Lab,\n",
+                            "fixed,two.example,Lab,operator\n",
+                        )
+                        .into(),
+                        None,
+                    )
+                    .await
+                }
+                .unwrap()
+            };
+            let first = read().await;
+            assert_eq!(first.rows[0].user, None);
+            assert_eq!(first.rows[1].user.as_deref(), Some("operator"));
+            let second = IdentityId::parse("second-key").unwrap();
+            book.edit(|inv| {
+                let mut lab = group("lab", "Lab", Some("root"), None);
+                lab.settings.identity = Some(second.clone());
+                inv.put_group(lab)
+            })
+            .await
+            .unwrap();
+            let stale = apply(&import, &book, first.token, vec![0, 1]).await;
+            if moba {
+                let result = stale.unwrap().result;
+                assert_eq!(result.skipped_count, 2);
+                assert!(
+                    result
+                        .skipped
+                        .iter()
+                        .all(|row| row.reason.contains("SSH identity changed"))
+                );
+            } else {
+                assert!(stale.is_err());
+            }
+            assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
+            let next = read().await;
+            for (before, after) in first.rows.iter().zip(&next.rows) {
+                assert_eq!(before.identity.as_deref(), Some("first-key"));
+                assert_eq!(after.identity.as_deref(), Some("second-key"));
+                assert_eq!(before.user, after.user);
+                assert_eq!(before.port, after.port);
+            }
+            let done = apply(&import, &book, next.token, vec![0, 1]).await.unwrap();
+            assert_eq!(done.result.added, 2);
+            let saved = book_in(&dir).await.snapshot().await;
+            let local = UserName::parse("local").unwrap();
+            for host in saved.hosts() {
+                assert_eq!(saved.identity(&host.id).unwrap().as_ref(), Some(&second));
+                let saved_user = (host.label.as_str() == "fixed").then_some("operator");
+                assert_eq!(
+                    host.settings.user.as_ref().map(UserName::as_str),
+                    saved_user
+                );
+                let route = saved.saved_route(&host.id, &local).unwrap();
+                assert_eq!(route.destination.port, 2202);
+                assert_eq!(
+                    route.destination.user.as_ref().unwrap().as_str(),
+                    saved_user.unwrap_or("local")
+                );
+                let login = route
+                    .with_identity_user(Some(UserName::parse("vault-user").unwrap()))
+                    .unwrap();
+                assert_eq!(login.destination.user.as_str(), "vault-user");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test]

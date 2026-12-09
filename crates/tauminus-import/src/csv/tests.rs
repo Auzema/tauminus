@@ -224,3 +224,58 @@ fn source_item_identifies_the_same_record_when_a_mapping_excludes_containers() {
     assert_eq!(updated.source_items, [3]);
     assert_eq!(updated.hosts[0].folder, ["f"]);
 }
+
+#[test]
+fn short_credential_words_respect_case_boundaries() {
+    for header in [
+        "DeskPinHint",
+        "DeskOTPValue",
+        "LabTotpField",
+        "LabHOTPValue",
+        "OTP",
+        "backup-PIN",
+        "Gateway PWD",
+        "gateway_pwd_hint",
+        "backupPwdValue",
+        "DeskPWDValue",
+        "proxypwd",
+        "gatewaypwdhint",
+        "DeskPwDHint",
+        "ssh_pWd",
+        "P.W.D.",
+    ] {
+        assert!(super::sensitive(header), "{header}");
+    }
+    for header in [
+        "SpindleName",
+        "ShippingLabel",
+        "DesktopProfile",
+        "PingTime",
+        "App WDir",
+        "BackupWDir",
+        "CredentialUsername",
+    ] {
+        assert!(!super::sensitive(header), "{header}");
+    }
+}
+
+#[test]
+fn missing_parent_keeps_the_explicit_folder() {
+    let source = concat!(
+        "Name,Host,Folder,Id,Parent,NodeType\n",
+        "Known,,,known,,Container\n",
+        "Detached,,,detached,absent,Container\n",
+        "one,one.example,Lab/West,a,absent,Connection\n",
+        "two,two.example,Lab\\West,b,detached,Connection\n",
+        "three,three.example,,c,detached,Connection\n",
+    );
+    let (header, _) = headers(source);
+    let parsed = mapped(source, &suggested(&header)).unwrap();
+    assert_eq!(parsed.hosts[0].folder, ["Lab", "West"]);
+    assert_eq!(parsed.hosts[1].folder, ["Lab", "West"]);
+    assert_eq!(parsed.hosts[2].folder, ["Detached"]);
+    assert_eq!(
+        parsed.hosts.iter().map(|h| h.folder_truncated).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+}

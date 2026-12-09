@@ -119,37 +119,42 @@ pub fn sensitive(header: &str) -> bool {
             key.as_str(),
             "pwd" | "pin" | "otp" | "totp" | "hotp" | "2facode" | "mfacode"
         )
+        || header
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(has_credential_word)
         || key.starts_with("otp")
         || key.starts_with("totp")
         || key.starts_with("hotp")
         || key.ends_with("pin")
         || key.ends_with("otp")
-        || header
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .any(contains_code_word)
 }
 
-// Match short credential names as words in compound headers such as "devicePINValue".
-fn contains_code_word(part: &str) -> bool {
-    let is_code = |word: &str| {
-        ["pin", "otp", "totp", "hotp"]
-            .iter()
-            .any(|code| word.eq_ignore_ascii_case(code))
-    };
+/// ASCII words may be joined in camel case, including an acronym before a title-case word.
+fn has_credential_word(part: &str) -> bool {
     let bytes = part.as_bytes();
+    let pwd = |alias: &[u8]| alias.eq_ignore_ascii_case(b"pwd");
+    let credential = |start: usize, end: usize| {
+        let word = &part[start..end];
+        // A mixed-case PWD alias can contain a case boundary of its own.
+        bytes[start..].get(..3).is_some_and(pwd)
+            || word.as_bytes().windows(3).any(pwd)
+            || ["pin", "otp", "totp", "hotp"]
+                .iter()
+                .any(|kind| word.eq_ignore_ascii_case(kind))
+    };
     let mut start = 0;
-    for i in 1..bytes.len() {
-        if bytes[i].is_ascii_uppercase()
-            && (bytes[i - 1].is_ascii_lowercase()
-                || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+    for at in 1..bytes.len() {
+        if bytes[at].is_ascii_uppercase()
+            && (bytes[at - 1].is_ascii_lowercase()
+                || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
         {
-            if is_code(&part[start..i]) {
+            if credential(start, at) {
                 return true;
             }
-            start = i;
+            start = at;
         }
     }
-    is_code(&part[start..])
+    credential(start, bytes.len())
 }
 
 /// The first source column matching each conventional name.
@@ -246,21 +251,9 @@ pub fn mapped(text: &str, fields: &[Option<CsvField>]) -> Result<Mapped, &'stati
     let hosts = sessions
         .into_iter()
         .map(|(mut session, group, parent)| {
-            let (requested, shortened) = match (parent, group) {
-                (Some(parent), _) if containers.contains_key(&parent) => {
-                    folder_of(&containers, &parent)
-                }
-                (_, Some(group)) => (
-                    group
-                        .split(['/', '\\'])
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .take(crate::MAX_FOLDERS + 1)
-                        .map(str::to_owned)
-                        .collect(),
-                    false,
-                ),
-                _ => (Vec::new(), false),
+            let (requested, shortened) = match parent {
+                Some(parent) => folder_of(&containers, &parent, group.as_deref()),
+                None => (explicit_folder(group.as_deref().unwrap_or_default()), false),
             };
             session.folder = requested;
             let mut host = session.into_config();
@@ -287,15 +280,36 @@ struct Container {
     shortened: bool,
 }
 
+fn explicit_folder(group: &str) -> Vec<String> {
+    group
+        .split(['/', '\\'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .take(crate::MAX_FOLDERS + 1)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The container names from the root down to `id`, the innermost
 /// [`crate::MAX_FOLDERS`] of them: a deeper chain, or a loop, stops there.
 /// O(d) for d ≤ 15.
-fn folder_of(containers: &HashMap<String, Container>, id: &str) -> (Vec<String>, bool) {
+fn folder_of(
+    containers: &HashMap<String, Container>,
+    id: &str,
+    fallback: Option<&str>,
+) -> (Vec<String>, bool) {
     let mut path = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     let mut at = id;
     let mut shortened = false;
-    while let Some(container) = containers.get(at) {
+    while !at.is_empty() {
+        let Some(container) = containers.get(at) else {
+            if let Some(folder) = fallback {
+                return (explicit_folder(folder), false);
+            }
+            shortened = true;
+            break;
+        };
         if path.len() >= crate::MAX_FOLDERS || seen.contains(&at) {
             shortened = true;
             break;

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/design/Button.tsx";
-import type { CsvField, CsvPreview } from "@/ipc/index.ts";
+import type { CsvField, CsvPreview, IdentityView } from "@/ipc/index.ts";
 
 import { type HostsStore, messageOf } from "./hosts-store.ts";
 
@@ -25,7 +25,15 @@ function isField(value: string): value is CsvField {
 
 const PAGE = 50;
 
-export function FileImportForm({ store, busy }: { store: HostsStore; busy: boolean }) {
+export function FileImportForm({
+  store,
+  busy,
+  identities,
+}: {
+  store: HostsStore;
+  busy: boolean;
+  identities: readonly IdentityView[];
+}) {
   const [kind, setKind] = useState<"csv" | "mobaXterm">("csv");
   const [preview, setPreview] = useState<CsvPreview>();
   const [chosen, setChosen] = useState(new Map<string, number>());
@@ -68,7 +76,8 @@ export function FileImportForm({ store, busy }: { store: HostsStore; busy: boole
           old.name !== row.name ||
           old.address !== row.address ||
           old.user !== row.user ||
-          old.port !== row.port
+          old.port !== row.port ||
+          old.identity !== row.identity
         )
           return;
       }
@@ -188,6 +197,8 @@ export function FileImportForm({ store, busy }: { store: HostsStore; busy: boole
             {preview.rows.slice(page * PAGE, (page + 1) * PAGE).map((row, offset) => {
               const i = page * PAGE + offset;
               const selected = chosen.get(row.name);
+              const identity = identities.find((item) => item.id === row.identity);
+              const user = identity?.user ?? row.user;
               return (
                 <label key={row.sourceItem} className="flex items-start gap-2 break-words">
                   <input
@@ -202,8 +213,18 @@ export function FileImportForm({ store, busy }: { store: HostsStore; busy: boole
                     }}
                   />
                   <span>
-                    Item {row.sourceItem}: {row.name}, {row.user && `${row.user}@`}
+                    Item {row.sourceItem}: {row.name}, {user && `${user}@`}
                     {row.address}:{row.port}
+                    {identity && ` (vault identity ${identity.name}, ${identity.id})`}
+                    {identity?.user && " (sign-in user from identity)"}
+                    {identity?.user &&
+                      row.user &&
+                      row.user !== identity.user &&
+                      ` (configured user ${row.user})`}
+                    {identity && !user && " (local account)"}
+                    {row.identity &&
+                      !identity &&
+                      ` (uses the account from vault identity ${row.identity} when set)`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}

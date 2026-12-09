@@ -15,7 +15,7 @@ import { fakeLayout } from "@/ipc/fake-layout.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { HostInput, HostView, HostsClient, SessionSpec } from "@/ipc/index.ts";
+import type { HostInput, HostView, HostsClient, IdentityView, SessionSpec } from "@/ipc/index.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
 import type { AddHostMode } from "./add-host.ts";
@@ -79,11 +79,14 @@ async function setup(
   return { app, tried, opened, toasts, closed: [] };
 }
 
-function open(made: Setup, options: { mode?: AddHostMode; host?: HostView } = {}) {
+function open(
+  made: Setup,
+  options: { mode?: AddHostMode; host?: HostView; identities?: readonly IdentityView[] } = {},
+) {
   return render(
     <AddHostDialog
       shell={made.app}
-      identities={[]}
+      identities={options.identities ?? []}
       {...(options.mode && { mode: options.mode })}
       {...(options.host && { host: options.host })}
       onClose={() => made.closed.push("closed")}
@@ -843,16 +846,20 @@ describe("File or cloud", () => {
   });
 
   it.each([
-    { user: "builder", port: 2223 },
-    { user: "other", port: 2202 },
+    { user: "builder", port: 2223, identity: "first-key" },
+    { user: "other", port: 2202, identity: "first-key" },
+    { user: "builder", port: 2202, identity: "second-key" },
   ])(
-    "rechecks the selected duplicate when Build changes to $user on port $port",
+    "rechecks the selected duplicate when Build changes to $user on port $port with $identity",
     async (changed) => {
       const made = await setup();
       const root = { id: "moba", name: "MobaXterm", settings: { user: "ops", port: 2201 } };
       const build = { id: "build", parent: root.id, name: "Build" };
       await made.app.hosts.saveGroup(root);
-      await made.app.hosts.saveGroup({ ...build, settings: { user: "builder", port: 2202 } });
+      await made.app.hosts.saveGroup({
+        ...build,
+        settings: { user: "builder", port: 2202, identity: "first-key" },
+      });
       await open(made, { mode: "fileOrCloud" });
       const choose = page.getByRole("button", { name: /MobaXterm/ });
       await choose.click();
@@ -864,7 +871,7 @@ describe("File or cloud", () => {
         .poll(() => page.getByRole("alert").element().textContent)
         .toContain(
           "Imported 1 host from MobaXterm; skipped 3: moba-web (item 1: duplicate name), " +
-            "moba-web (item 3: SSH user or port changed since preview; review this row again), " +
+            `moba-web (item 3: SSH ${changed.identity === "first-key" ? "user or port" : "identity"} changed since preview; review this row again), ` +
             "desk (item 4: a RDP session, not SSH)",
         );
       expect(savedHosts(made).map((host) => host.label)).toEqual(["moba-db"]);
@@ -930,7 +937,15 @@ describe("File or cloud", () => {
     const apply = page.getByRole("button", { name: "Import selected hosts" });
     await expect.element(apply).toHaveAttribute("aria-disabled", "true");
     await Promise.all(
-      ["Password", "Gateway PIN", "Recovery OTP", "devicePINHint", "backupOtpSeed"].map((name, i) =>
+      [
+        "Password",
+        "Gateway PIN",
+        "Recovery OTP",
+        "devicePINHint",
+        "backupOtpSeed",
+        "Gateway PWD",
+        "backupPwdValue",
+      ].map((name, i) =>
         expect
           .element(page.getByRole("combobox", { name: "Column " + (i + 6) + ": " + name }))
           .toBeDisabled(),
@@ -954,7 +969,7 @@ describe("File or cloud", () => {
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent(
-        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password, Gateway PIN, Recovery OTP, devicePINHint, backupOtpSeed",
+        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password, Gateway PIN, Recovery OTP, devicePINHint, backupOtpSeed, Gateway PWD, backupPwdValue",
       );
     expect(writes).toEqual([[1]]);
     const [host] = savedHosts(made);
@@ -968,6 +983,75 @@ describe("File or cloud", () => {
     ).toBe("lab");
     expect(made.tried).toEqual([]);
     expect(made.opened).toEqual([]);
+  });
+
+  it("rechecks the vault identity on folder remap, save and refresh with the same user and port", async () => {
+    const made = await setup();
+    const root = {
+      id: "csv",
+      name: "CSV import",
+      settings: { identity: "root-key", user: "group-user" },
+    };
+    await made.app.hosts.saveGroup(root);
+    await made.app.hosts.saveGroup({
+      id: "prod",
+      name: "prod",
+      parent: root.id,
+      settings: { identity: "prod-key" },
+    });
+    const identities = ["root-key", "prod-key"].map((id) => ({
+      id,
+      name: "Operations",
+      user: "vault-user",
+      hasPassword: false,
+      hasKey: true,
+      certificateValidity: null,
+      publicKey: null,
+      sync: false,
+      references: {},
+    }));
+    await open(made, { mode: "fileOrCloud", identities });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    const preview = page.getByRole("region", { name: "CSV import preview" });
+    const host = (identity: string) =>
+      preview.getByRole("checkbox", {
+        name: new RegExp(
+          `vault-user@first\\.example:2222.*Operations, ${identity}.*sign-in user from identity.*configured user ops`,
+        ),
+      });
+    await expect.element(host("prod-key")).toBeChecked();
+    await page.getByRole("combobox", { name: "Column 5: Folder" }).selectOptions("");
+    await expect.element(host("root-key")).not.toBeChecked();
+    await expect
+      .element(
+        page.getByRole("checkbox", { name: /vault-user@db.example.*configured user reader/ }),
+      )
+      .toBeChecked();
+    await host("root-key").click();
+    await made.app.hosts.saveGroup({
+      ...root,
+      settings: { ...root.settings, identity: "new-key" },
+    });
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Import from a CSV file failed: the SSH login for web changed; refresh the preview and select the host again",
+      );
+    expect(savedHosts(made)).toHaveLength(0);
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    const refreshed = preview.getByRole("checkbox", {
+      name: /ops@first\.example:2222.*account from vault identity new-key/,
+    });
+    await expect.element(refreshed).not.toBeChecked();
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    await refreshed.click();
+    await apply.click();
+    await expect
+      .poll(() => savedHosts(made))
+      .toMatchObject([{ label: "web", group: root.id, settings: { user: "ops" } }]);
   });
 
   it("requires a new choice when remapping a folder changes the inherited SSH port", async () => {
