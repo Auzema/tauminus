@@ -98,6 +98,7 @@ fn start_raw(
 #[test]
 fn failed_raw_resume_restores_the_same_chat_receiver() {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
 
     let (events, received) = std::sync::mpsc::channel();
     let builder = tauri::test::mock_builder()
@@ -134,10 +135,11 @@ fn failed_raw_resume_restores_the_same_chat_receiver() {
     let initial = json!([["Initial question", "Initial answer"]]);
     fs::write(&history, initial.to_string()).unwrap();
     let hash = |s: &[u8]| {
-        Sha256::digest(s)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
+        let mut hex = String::new();
+        for byte in Sha256::digest(s) {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        hex
     };
     fs::write(folder.join("route.json"), json!({
         "session":"ses_fixture", "user":"msg_user0", "assistant":"msg_agent0", "directory":folder,

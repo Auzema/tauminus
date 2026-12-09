@@ -521,6 +521,10 @@ pub(crate) enum EventKind {
     TurnError,
     Error,
     Closed,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "Only Linux emits this shared IPC event")
+    )]
     Restored,
 }
 #[derive(Serialize, Type)]
@@ -1039,9 +1043,8 @@ pub(crate) async fn agent_chat_resume_raw(
             match chat.restore(&slot, &projects, &generation).await {
                 Ok(restored) => *peer = Some(restored),
                 Err(failed) => {
-                    error
-                        .message
-                        .push_str(&format!(" Chat could not be restored. {}", failed.message));
+                    error.message.push_str(" Chat could not be restored. ");
+                    error.message.push_str(&failed.message);
                 }
             }
         }
