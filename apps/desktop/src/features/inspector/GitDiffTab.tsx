@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ProjectAgentTarget } from "./diff-note-delivery.ts";
+import type { DiffNoteSendOutcome, ProjectAgentTarget } from "./diff-note-delivery.ts";
 import { Button } from "@/design/Button.tsx";
 import { Field, Textarea } from "@/design/Field.tsx";
 import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
@@ -94,7 +94,7 @@ export function GitDiffTab({
         target: ProjectAgentTarget,
         payload: string,
         sentNotes: readonly DiffNoteVersionSpec[],
-      ) => Promise<UserSendOutcome>)
+      ) => Promise<DiffNoteSendOutcome>)
     | undefined;
 }) {
   type Summary =
@@ -446,6 +446,27 @@ export function GitDiffTab({
     }
     const outcome = await sendNotes(target, prepared.payload, prepared.notes);
     if (!outcome.ok && activeProjectRef.current === targetProject) {
+      if ("reviewRemaining" in outcome) {
+        try {
+          const remaining = await diffNotes.prepareSend(targetProject);
+          if (current === notesTicket.current && activeProjectRef.current === targetProject) {
+            setSendPreview((active) =>
+              active !== sendPreview
+                ? active
+                : remaining?.notes.length
+                  ? { ...active, prepared: remaining }
+                  : null,
+            );
+          }
+        } catch {
+          void reloadNotes(targetProject, true);
+          return {
+            ok: false,
+            reason:
+              "The earlier notes reached Chat. Close and reopen Send notes to review the remaining revisions.",
+          };
+        }
+      }
       void reloadNotes(targetProject, true);
     }
     return outcome;

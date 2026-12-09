@@ -7,6 +7,23 @@ use super::Prepared;
 #[cfg(target_os = "linux")]
 pub(super) use linux::{Baseline, Config};
 
+#[cfg(target_os = "linux")]
+pub(super) use linux::{current_history, history};
+#[cfg(not(target_os = "linux"))]
+pub(super) fn history(
+    _: &Prepared,
+    _: &str,
+    _: &super::delivery::Batch,
+    _: Option<&super::delivery::Record>,
+) -> Result<super::delivery::History, &'static str> {
+    Err("Chat delivery requires Linux.")
+}
+#[cfg(not(target_os = "linux"))]
+pub(super) fn current_history(_: &Prepared, _: &str, history: &super::delivery::History) -> bool {
+    let _ = history.parents;
+    false
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(super) fn conversation(
     _: u32,
@@ -309,6 +326,196 @@ mod linux {
             }
         }
         (done && index + 1 == prompt.len() && total == size).then_some(())
+    }
+
+    struct Transcript {
+        projects: File,
+        project: File,
+        file: File,
+    }
+    impl Transcript {
+        fn open(config: &Config, key: &str, name: &str) -> Option<Self> {
+            let projects = relative(config.current()?, "projects", true)?;
+            let project = relative(&projects, key, true)?;
+            let file = relative(&project, name, false)?;
+            Some(Self {
+                projects,
+                project,
+                file,
+            })
+        }
+        fn still_current(&self, config: &Config, key: &str, name: &str) -> bool {
+            Self::open(config, key, name).is_some_and(|now| {
+                same(&self.projects, &now.projects)
+                    && same(&self.project, &now.project)
+                    && same(&self.file, &now.file)
+            })
+        }
+    }
+
+    pub(in super::super) fn current_history(
+        context: &Prepared,
+        session: &str,
+        history: &super::super::delivery::History,
+    ) -> bool {
+        let Some(key) = project_key(&context.folder) else {
+            return false;
+        };
+        let Some(now) = Transcript::open(&context.config, &key, &format!("{session}.jsonl")) else {
+            return false;
+        };
+        let id = |f: &File| f.metadata().ok().map(|m| [m.dev(), m.ino()]);
+        id(&now.projects) == Some(history.parents[0])
+            && id(&now.project) == Some(history.parents[1])
+            && same(&history.file, &now.file)
+            && now
+                .file
+                .metadata()
+                .ok()
+                .is_some_and(|m| m.len() == history.checkpoint.size)
+    }
+
+    pub(in super::super) fn history(
+        context: &Prepared,
+        session: &str,
+        batch: &super::super::delivery::Batch,
+        prior: Option<&super::super::delivery::Record>,
+    ) -> Result<super::super::delivery::History, &'static str> {
+        use super::super::delivery::{Checkpoint, History};
+        const UNKNOWN: &str = "The saved conversation could not confirm this note batch. Its notes have been retained.";
+        let key = project_key(&context.folder).ok_or(UNKNOWN)?;
+        let name = format!("{session}.jsonl");
+        let source = Transcript::open(&context.config, &key, &name).ok_or(UNKNOWN)?;
+        let file = &source.file;
+        file.try_lock()
+            .map_err(|_| "Another note delivery is checking this conversation.")?;
+        let meta = file.metadata().map_err(|_| UNKNOWN)?;
+        let size = meta.len();
+        if size == 0 || size > LIMIT {
+            return Err(UNKNOWN);
+        }
+        let mut reader = BufReader::new(file.take(size + 1));
+        let mut line = Vec::new();
+        let mut total = 0u64;
+        let mut hash = Sha256::new();
+        let mut unchanged = false;
+        let mut current = false;
+        let mut previous = false;
+        let mut scoped = false;
+        while reader.read_until(b'\n', &mut line).map_err(|_| UNKNOWN)? != 0 {
+            total += u64::try_from(line.len()).map_err(|_| UNKNOWN)?;
+            if total > size || line.last() != Some(&b'\n') {
+                return Err(UNKNOWN);
+            }
+            hash.update(&line);
+            if let Some(record) = prior
+                && total == record.checkpoint.size
+            {
+                unchanged = record.checkpoint.dev == meta.dev()
+                    && record.checkpoint.ino == meta.ino()
+                    && <[u8; 32]>::from(hash.clone().finalize()) == record.checkpoint.digest;
+            }
+            let row: serde_json::Value = serde_json::from_slice(&line).map_err(|_| UNKNOWN)?;
+            line.clear();
+            let belongs =
+                row["sessionId"] == session && row["cwd"].as_str() == context.folder.to_str();
+            scoped |= belongs && matches!(row["type"].as_str(), Some("user" | "assistant"));
+            let id = row["uuid"].as_str();
+            let is_current = id == Some(batch.id.as_str());
+            let old = prior.filter(|r| id == Some(r.batch.id.as_str()));
+            if !is_current && old.is_none() {
+                continue;
+            }
+            if !belongs || row["type"] != "user" || row["message"]["role"] != "user" {
+                return Err(UNKNOWN);
+            }
+            let content = &row["message"]["content"];
+            let text = content
+                .as_str()
+                .or_else(|| {
+                    let [block] = content.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    (block["type"] == "text")
+                        .then(|| block["text"].as_str())
+                        .flatten()
+                })
+                .ok_or(UNKNOWN)?;
+            let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+            if is_current {
+                if current || digest != batch.digest {
+                    return Err(UNKNOWN);
+                }
+                current = true;
+            }
+            if let Some(old) = old {
+                if previous || digest != old.batch.digest {
+                    return Err(UNKNOWN);
+                }
+                previous = true;
+            }
+        }
+        drop(reader);
+        if !scoped
+            || total != size
+            || !source.still_current(&context.config, &key, &name)
+            || file.metadata().map_err(|_| UNKNOWN)?.len() != size
+            || (prior.is_some() && !previous && !unchanged)
+        {
+            return Err(UNKNOWN);
+        }
+        let projects = source.projects.metadata().map_err(|_| UNKNOWN)?;
+        let project = source.project.metadata().map_err(|_| UNKNOWN)?;
+        Ok(History {
+            current,
+            previous,
+            parents: [
+                [projects.dev(), projects.ino()],
+                [project.dev(), project.ino()],
+            ],
+            checkpoint: Checkpoint {
+                size,
+                dev: meta.dev(),
+                ino: meta.ino(),
+                digest: hash.finalize().into(),
+            },
+            file: source.file,
+        })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn note_history_reopens_both_parent_directories_before_accepting_its_transcript() {
+        for swap_projects in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = Config {
+                path: tmp.path().into(),
+                root: OnceLock::new(),
+            };
+            let projects = tmp.path().join("projects");
+            let project = projects.join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("session.jsonl"), b"saved").unwrap();
+            let held = Transcript::open(&config, "project", "session.jsonl").unwrap();
+            assert!(held.still_current(&config, "project", "session.jsonl"));
+            if swap_projects {
+                let old = tmp.path().join("old-projects");
+                std::fs::rename(&projects, &old).unwrap();
+                std::fs::create_dir(&projects).unwrap();
+                std::fs::rename(old.join("project"), &project).unwrap();
+            } else {
+                let old = projects.join("old-project");
+                std::fs::rename(&project, &old).unwrap();
+                std::fs::create_dir(&project).unwrap();
+                std::fs::hard_link(old.join("session.jsonl"), project.join("session.jsonl"))
+                    .unwrap();
+            }
+            assert!(same(
+                &held.file,
+                &File::open(project.join("session.jsonl")).unwrap()
+            ));
+            assert!(!held.still_current(&config, "project", "session.jsonl"));
+        }
     }
 
     pub(super) fn conversation(

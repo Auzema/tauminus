@@ -132,6 +132,26 @@ async function fixture(reason?: string) {
   };
 }
 
+it("recovers a failed receiver into Raw without trying Chat before the replacement has a completed turn", async () => {
+  const f = await fixture();
+  f.finish();
+  await f.view.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(f.view.getByText("Reply from the structured process.")).toBeVisible();
+  const receive = f.chatOpen.mock.calls[0]![1];
+  receive({ generation: "receiver-a", kind: "closed", text: "The receiver stopped." });
+  f.chatOpen.mockRejectedValue(new Error("Complete a turn in the raw CLI before opening Chat."));
+  const recovery = f.view.getByRole("button", { name: "Return to raw CLI" });
+  await expect.element(f.view.getByText(/complete a turn before opening Chat again/)).toBeVisible();
+  await recovery.click();
+  await vi.waitFor(() =>
+    expect(f.app.chat.snapshot(f.pane)).toMatchObject({ view: "cli", status: "ready" }),
+  );
+  expect(f.chatOpen).toHaveBeenCalledTimes(1);
+  expect(
+    f.open.mock.calls.filter(([spec]) => spec.kind === "plain-agent" && spec.fromChat),
+  ).toHaveLength(1);
+});
+
 it("routes the phone composer to chat only after choosing it and restores raw input for the same agent", async () => {
   await page.viewport(390, 844);
   const f = await fixture();
@@ -153,6 +173,7 @@ it("routes the phone composer to chat only after choosing it and restores raw in
     expect(f.send).toHaveBeenCalledExactlyOnceWith(
       { key: f.key, generation: "receiver-a" },
       "private chat reply",
+      null,
     ),
   );
   await expect.element(chat.getByRole("textbox", { name: "Message" })).toHaveValue("");
@@ -254,8 +275,8 @@ it("shows an acknowledged turn failure and sends the next message on the same re
   await chat.getByRole("button", { name: "Send", exact: true }).click();
   await vi.waitFor(() =>
     expect(f.send.mock.calls).toEqual([
-      [{ key: f.key, generation: "receiver-a" }, "first"],
-      [{ key: f.key, generation: "receiver-a" }, "second"],
+      [{ key: f.key, generation: "receiver-a" }, "first", null],
+      [{ key: f.key, generation: "receiver-a" }, "second", null],
     ]),
   );
   expect(f.chatOpen).toHaveBeenCalledOnce();
@@ -297,7 +318,7 @@ it("confirms tab closure during handoff and cancels without losing the draft or 
   expect(f.close).not.toHaveBeenCalled();
   expect(f.app.workspace.terminal(f.pane)).toBe(controller);
   const receiver = { key: f.key, generation: "receiver-a" };
-  expect(f.send).toHaveBeenCalledExactlyOnceWith(receiver, "first turn");
+  expect(f.send).toHaveBeenCalledExactlyOnceWith(receiver, "first turn", null);
   f.chatOpen.mock.calls[0]![1]({
     generation: receiver.generation,
     kind: "assistant",
@@ -415,6 +436,7 @@ it("saves the verified branch and requires a choice before using an older draft 
     expect(f.send).toHaveBeenCalledExactlyOnceWith(
       { key: f.key, generation: "branch-generation" },
       "draft for the original conversation",
+      null,
     ),
   );
   await page.getByRole("button", { name: "Raw CLI", exact: true }).click();

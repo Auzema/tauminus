@@ -233,7 +233,11 @@ it("keeps the resumed CLI usable when chat cannot verify its conversation and re
   await region.getByRole("textbox", { name: "Message" }).fill("continue");
   await region.getByRole("button", { name: "Send", exact: true }).click();
   await vi.waitFor(() =>
-    expect(chat.send).toHaveBeenCalledExactlyOnceWith({ key: spec.key, generation }, "continue"),
+    expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+      { key: spec.key, generation },
+      "continue",
+      null,
+    ),
   );
   expect(chat.open.mock.calls.map(([key]) => key)).toEqual([spec.key, spec.key]);
   expect(fakeAgents.starts).toHaveLength(1);

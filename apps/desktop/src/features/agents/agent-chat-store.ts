@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Workbench } from "@/app/workbench.ts";
-import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
+import type { DiffNoteChatOutcome } from "@/features/inspector/diff-note-delivery.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
 import { agentKeyId, type AgentKeyView } from "@/ipc/agents.ts";
 import type { AgentChatClient, AgentChatEvent, ChatReceiver } from "@/ipc/agent-chat.ts";
+import type { DiffNoteVersionSpec } from "@/ipc/diff-notes.ts";
 import type { ChatEvent } from "./chat/AgentChat.tsx";
 
 interface PaneChatState {
@@ -280,19 +281,10 @@ export class AgentChatStore {
       await entry.controller.setChatInputLocked(false);
       this.#update(entry, { view: "cli", status: "ready", pending: false });
     } catch (error) {
-      if (this.#live(pane, entry))
-        this.#update(entry, { status: "failed", pending: false, error: detail(error) });
+      if (this.#live(pane, entry)) this.#update(entry, { pending: false, error: detail(error) });
     } finally {
       entry.resuming = false;
     }
-  }
-
-  async retry(pane: PaneId) {
-    // Recover the original CLI first so a retry never launches a second owner.
-    const entry = this.#panes.get(pane);
-    if (!entry || !this.#live(pane, entry)) return;
-    if (entry.receiver) await this.raw(pane);
-    if (this.#live(pane, entry) && entry.state.view === "cli") await this.open(pane);
   }
 
   draft(pane: PaneId, text: string) {
@@ -329,12 +321,18 @@ export class AgentChatStore {
     return { kind, token };
   }
 
-  async send(project: string, pane: PaneId, token: string, text: string): Promise<UserSendOutcome> {
+  async send(
+    project: string,
+    pane: PaneId,
+    token: string,
+    text: string,
+    noteVersions: readonly DiffNoteVersionSpec[],
+  ): Promise<DiffNoteChatOutcome> {
     const entry = this.#panes.get(pane);
     if (entry?.project !== project || entry.token !== token) return { ok: false, reason: changed };
     try {
-      await this.#send(pane, entry, text);
-      return { ok: true };
+      const previousVersions = await this.#send(pane, entry, text, noteVersions);
+      return previousVersions ? { ok: true, previousVersions } : { ok: true };
     } catch (error) {
       return { ok: false, reason: detail(error) };
     }
@@ -348,7 +346,12 @@ export class AgentChatStore {
     if (this.#live(pane, entry) && entry.revision === revision) this.draft(pane, "");
   }
 
-  async #send(pane: PaneId, entry: Conversation, text: string) {
+  async #send(
+    pane: PaneId,
+    entry: Conversation,
+    text: string,
+    noteVersions: readonly DiffNoteVersionSpec[] | null = null,
+  ) {
     if (
       !this.#live(pane, entry) ||
       !this.#client ||
@@ -363,8 +366,14 @@ export class AgentChatStore {
     const messageId = ++this.#sequence;
     entry.sending = true;
     try {
-      await this.#client.send(entry.receiver, text);
+      const previous = await this.#client.send(entry.receiver, text, noteVersions);
+      if (previous) {
+        if (!noteVersions || !previous.length)
+          throw new Error("The receiver could not confirm the note revisions.");
+        return previous;
+      }
       if (this.#live(pane, entry)) this.#event(entry, "user", text, messageId);
+      return undefined;
     } finally {
       entry.sending = false;
     }

@@ -212,6 +212,8 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "toml",
             "tracing",
             "url",
+            // Parse terminal queries in memory to distinguish their replies from user input.
+            "vte",
             "zeroize",
         ],
     ),

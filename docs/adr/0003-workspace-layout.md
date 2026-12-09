@@ -73,6 +73,11 @@ in its adapter table (`ADAPTERS` in `xtask/src/main.rs`) fails the check, as
 does a table entry with no crate, so a new adapter starts with a change to this
 ADR. Dev-dependencies are not checked.
 
+The app crate uses the workspace `vte` parser to recognize terminal queries across
+PTY output chunks. The session matches their replies before deciding whether it
+can hand user input over to Chat. The parser consumes bytes in memory and has
+no access to the PTY or filesystem.
+
 Amended 2026-12-03: `tauminus-forge` is the forge adapter ADR 0036 names.
 It fetches GitHub owner avatars over HTTPS and caches them on disk (issue
 #121). It depends on the app and domain crates only, so it adds no edge

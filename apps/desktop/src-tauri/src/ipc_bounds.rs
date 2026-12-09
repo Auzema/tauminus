@@ -80,7 +80,13 @@ fn max_string_bytes(command: &str) -> usize {
 /// - `git_stage` / `git_unstage`: 8 MiB of path bytes (`git_changes`) + 64 KiB.
 fn max_total_string_bytes(command: &str) -> usize {
     match command {
-        "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES + 4096,
+        // Include the session key, every supported note ID and both JSON keys.
+        "agent_chat_send" => {
+            crate::agents::chat::MAX_INPUT_BYTES
+                + 4096
+                + tauminus_domain::diff_notes::MAX_NOTES_PER_PROJECT
+                    * (tauminus_app::state::MAX_ID_BYTES + "id".len() + "revision".len())
+        }
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES + 64 * 1024,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES + 64 * 1024,
         "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES + 64 * 1024,
@@ -242,8 +248,18 @@ mod tests {
     #[test]
     fn accepts_a_complete_diff_note_batch_only_for_the_chat_sender() {
         let limit = crate::agents::chat::MAX_INPUT_BYTES;
-        let payload =
-            InvokeBody::Json(json!({"text":"a".repeat(limit),"generation":"g","key":{"name":"k"}}));
+        let versions: Vec<_> = (0..tauminus_domain::diff_notes::MAX_NOTES_PER_PROJECT)
+            .map(|i| {
+                let id = format!("{i:0width$x}", width = tauminus_app::state::MAX_ID_BYTES);
+                json!({"id": id, "revision": u32::MAX})
+            })
+            .collect();
+        let payload = InvokeBody::Json(json!({
+            "text": "a".repeat(limit),
+            "generation": "g",
+            "key": {"name": "k"},
+            "noteVersions": versions
+        }));
         assert!(check_invoke_body("agent_chat_send", &payload).is_ok());
         assert!(check_invoke_body("session_write", &payload).is_err());
         let over = InvokeBody::Json(json!({"text":"a".repeat(limit+1)}));

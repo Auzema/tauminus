@@ -371,7 +371,7 @@ export const commands = {
 	agentOpenPlain: (request: AgentStartView, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
 	agentChatState: (key: AgentKeyView) => typedError<ChatAvailability, CommandError>(__TAURI_INVOKE("agent_chat_state", { key })),
 	agentChatOpen: (key: AgentKeyView, onEvent: Channel<ChatEvent>) => typedError<ChatOpened, CommandError>(__TAURI_INVOKE("agent_chat_open", { key, onEvent })),
-	agentChatSend: (key: AgentKeyView, generation: string, text: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_send", { key, generation, text })),
+	agentChatSend: (key: AgentKeyView, generation: string, text: string, noteVersions: DiffNoteVersionSpec[] | null) => typedError<DiffNoteVersionSpec[] | null, CommandError>(__TAURI_INVOKE("agent_chat_send", { key, generation, text, noteVersions })),
 	agentChatClose: (key: AgentKeyView, generation: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_close", { key, generation })),
 	agentChatResumeRaw: (key: AgentKeyView, generation: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_chat_resume_raw", { key, generation, size, onOutput, onExit })),
 	/**

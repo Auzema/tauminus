@@ -130,7 +130,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
                   : undefined
               }
               onDraftChange={(value) => shell.chat.draft(paneId, value)}
-              onRetry={() => void shell.chat.retry(paneId)}
+              onRecoverRaw={() => void shell.chat.raw(paneId)}
               onSend={(text) => shell.chat.submit(paneId, text)}
               onOpenLink={(url) => {
                 if (!shell.preview.links) throw new Error("External links are unavailable.");
@@ -144,7 +144,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
           {state?.status === "failed" && (
             <div>
               <p role="alert">{state.error || "Could not switch agent views."}</p>
-              <Button size="sm" disabled={pending} onClick={() => void shell.chat.retry(paneId)}>
+              <Button size="sm" disabled={pending} onClick={() => void shell.chat.open(paneId)}>
                 Retry chat
               </Button>
             </div>

@@ -3,6 +3,7 @@
 
 //! Handoff between a local foreground agent and its structured conversation.
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +27,7 @@ use super::{AgentKeyView, AgentsState};
 use crate::ipc::{CommandError, ErrorCode, GridSize, OutputChunk, SessionExit};
 use crate::projects::ProjectsState;
 
+mod delivery;
 mod evidence;
 #[cfg(target_os = "linux")]
 mod stop;
@@ -84,7 +86,9 @@ pub(super) struct Prepared {
     request: StartRequest,
     project: ProjectId,
     folder: PathBuf,
+    #[cfg(target_os = "linux")]
     program_file: File,
+    #[cfg(target_os = "linux")]
     project_directory: File,
     compatible: tokio::sync::OnceCell<()>,
 }
@@ -165,7 +169,7 @@ impl Prepared {
         if current.host != HostRef::Local || Path::new(current.path.as_str()) != self.folder {
             return Err(refused("The project folder changed."));
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt as _;
             let same = |held: &File, path: &Path| {
@@ -572,7 +576,7 @@ pub(crate) async fn agent_chat_open(
         }
         let channel = on_event.clone();
         Peer::start(
-            &slot.context,
+            Arc::clone(&slot.context),
             &conversation,
             generation.clone(),
             slot.live.clone(),
@@ -616,13 +620,20 @@ fn current<'a>(view: &'a mut View, generation: &str) -> Result<&'a mut Option<Pe
 
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects the session, note store and application paths"
+)]
 pub(crate) async fn agent_chat_send(
     key: AgentKeyView,
     generation: String,
     text: String,
+    note_versions: Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>,
+    paths: State<'_, crate::Paths>,
+    db: State<'_, crate::settings::StateDb>,
     agents: State<'_, AgentsState>,
     projects: State<'_, ProjectsState>,
-) -> Result<(), CommandError> {
+) -> Result<Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>, CommandError> {
     if !peer::valid_input(&text) {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
@@ -632,10 +643,38 @@ pub(crate) async fn agent_chat_send(
     let slot = agents.chats.slot(&key.try_into()?)?;
     let mut view = slot.view.lock().await;
     slot.context.check(&projects)?;
-    let receipt = current(&mut view, &generation)?
+    let View::Chat {
+        generation: active,
+        conversation,
+        peer,
+    } = &mut *view
+    else {
+        return Err(refused("This chat view has been replaced."));
+    };
+    if active != &generation {
+        return Err(refused("This chat view has been replaced."));
+    }
+    let batch = if let Some(mut versions) = note_versions {
+        let id = peer::batch_id(&slot.context.project, conversation, &mut versions)?;
+        let saved = crate::diff_notes::service(&db)?
+            .list(slot.context.project.as_str().to_owned())
+            .await
+            .map_err(|e| crate::diff_notes::state_error_ref(&e))?;
+        Some(delivery::Request {
+            directory: paths.local_data_dir.join("chat-note-deliveries"),
+            batch: delivery::Batch::new(id, versions, &text),
+            saved: saved
+                .into_iter()
+                .map(|note| (note.id, note.revision))
+                .collect(),
+        })
+    } else {
+        None
+    };
+    let receipt = peer
         .as_ref()
         .ok_or_else(|| refused("The chat is closed."))?
-        .send(text)
+        .send(text, batch)
         .map_err(refused)?;
     drop(view);
     receipt
@@ -725,7 +764,7 @@ pub(crate) async fn agent_chat_resume_raw(
 
     raw_stopped(&slot).await?;
     if let Some(peer) = peer {
-        peer.stop().await.map_err(refused)?;
+        peer.stop_for_raw().await.map_err(refused)?;
     }
     slot.context.check(&projects)?;
     if slot.live.has_changed().is_err() {

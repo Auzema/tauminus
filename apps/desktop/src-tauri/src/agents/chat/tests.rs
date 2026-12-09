@@ -152,7 +152,7 @@ fn maximum_notes() -> String {
 }
 
 const PEER: &str = r#"
-import json,os,sys
+import json,os,sys,pathlib,time
 def emit(obj): print(json.dumps(obj),flush=True)
 sid=sys.argv[sys.argv.index("--resume")+1]
 assert sys.argv[sys.argv.index("--tools")+1]==""
@@ -168,11 +168,26 @@ for line in sys.stdin:
     if mode=="held":
         open("received-held","w").close()
         import time; time.sleep(60)
+    if "review-note-marker-" in mode:
+        seen=pathlib.Path("batch-wire")
+        first=not seen.exists()
+        with seen.open("a") as f: print(m["uuid"],file=f)
+        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]=="resume": sys.exit(7)
+        index=json.loads(pathlib.Path("fixture-index").read_text())
+        transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
+        with transcript.open("a") as f:
+            print(json.dumps(dict(type="user",sessionId=sid,cwd=os.getcwd(),uuid=m["uuid"],message=m["message"])),file=f)
+        if first: sys.exit(8)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
     with open("accepted-by-peer","a") as f: print(sid, len(mode.encode()), file=f)
     emit({**m,"uuid":m["uuid"] if mode!="wrong receipt" else "wrong","isReplay":True})
+    if mode=="hold accepted answer":
+        while not pathlib.Path("release-answer").exists(): time.sleep(0.01)
+        emit({"type":"assistant","session_id":sid,"message":{"role":"assistant","content":[{"type":"text","text":"final answer before raw"}]}})
+        emit({"type":"result","subtype":"success","is_error":False,"session_id":sid})
+        continue
     if mode=="replay then fail":
         emit({"type":"result","subtype":"error_during_execution","is_error":True,"session_id":sid})
         continue
@@ -186,7 +201,9 @@ for line in sys.stdin:
 fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation() {
     const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        for scenario in ["new", "resume", "skip", "unproven", "branch", "oversize"] {
+        for scenario in [
+            "new", "added", "resume", "skip", "unproven", "branch", "oversize",
+        ] {
             let private = std::env::temp_dir().join(format!(
                 "chat-config-{}",
                 tauminus_agents::runtime::plain_launch_token().unwrap()
@@ -418,7 +435,56 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         rx.recv_timeout(Duration::from_secs(5)).unwrap()["kind"],
         "assistant"
     );
-    assert!(send(&old, &first, "exit before receipt").is_err());
+    let project_id = &added["added"]["id"];
+    let save_note = |id: Option<&Value>, line: u32, body: &str| {
+        call(&app,"git_diff_notes_save",json!({"note":{"id":id,"projectId":project_id,"path":"src/main.rs","side":"new","startLine":line,"endLine":line,"quoted":"line","body":body}})).unwrap()
+    };
+    let prepare_notes = || {
+        call(
+            &app,
+            "git_diff_notes_prepare_send",
+            json!({"projectId":project_id}),
+        )
+        .unwrap()
+    };
+    let consume_notes = |versions: &Value| {
+        call(
+            &app,
+            "git_diff_notes_consume",
+            json!({"projectId":project_id,"notes":versions}),
+        )
+        .unwrap()
+    };
+    let batch = |key: &Value, generation: &Value, versions: &Value, text: &Value| {
+        call(
+            &app,
+            "agent_chat_send",
+            json!({"key":key,"generation":generation,"text":text,"noteVersions":versions}),
+        )
+    };
+    let check_batch = matches!(scenario.as_str(), "new" | "added" | "resume");
+    let mut original = Value::Null;
+    if check_batch {
+        save_note(None, 1, "review-note-marker-A1");
+        let b = save_note(None, 2, "review-note-marker-B1");
+        original = prepare_notes();
+        assert!(batch(&old, &first, &original["notes"], &original["payload"]).is_err());
+        assert_eq!(
+            fs::read_to_string(folder.join("batch-wire"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        if scenario != "resume" {
+            save_note(None, 3, "review-note-marker-C1");
+            if scenario == "new" {
+                save_note(Some(&b["id"]), 2, "review-note-marker-B2");
+            }
+        }
+    } else {
+        assert!(send(&old, &first, "exit before receipt").is_err());
+    }
     let mut resume = channels.clone();
     resume["key"] = old.clone();
     resume["generation"] = first.clone();
@@ -436,6 +502,109 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         json!({"key":old,"generation":first}),
     )
     .unwrap();
+    let assistant_for = |generation: &Value| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if event["generation"] == *generation && event["kind"] == "assistant" {
+                break event;
+            }
+        }
+    };
+    if check_batch {
+        if scenario == "resume" {
+            let mut reordered = original["notes"].as_array().unwrap().clone();
+            reordered.reverse();
+            assert!(
+                batch(&new_key, &second, &json!(reordered), &original["payload"])
+                    .unwrap()
+                    .is_null()
+            );
+            assert!(assistant_for(&second)["text"].as_str().is_some());
+            assert_eq!(consume_notes(&original["notes"]), 2);
+        } else {
+            assert!(
+                batch(
+                    &new_key,
+                    &second,
+                    &original["notes"],
+                    &json!("wrong content for the same revisions")
+                )
+                .is_err()
+            );
+            assert!(
+                batch(&new_key, &second, &original["notes"], &original["payload"])
+                    .unwrap()
+                    .is_null()
+            );
+            let changed = prepare_notes();
+            let prior = batch(&new_key, &second, &changed["notes"], &changed["payload"]).unwrap();
+            let earlier = original["notes"].as_array().unwrap();
+            assert!(prior.as_array().is_some_and(
+                |list| list.len() == 2 && earlier.iter().all(|version| list.contains(version))
+            ));
+            assert_eq!(
+                fs::read_to_string(folder.join("batch-wire"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
+            assert_eq!(consume_notes(&prior), if scenario == "new" { 1 } else { 2 });
+            let fresh = prepare_notes();
+            let payload = fresh["payload"].as_str().unwrap();
+            assert!(
+                !payload.contains("review-note-marker-A1")
+                    && !payload.contains("review-note-marker-B1")
+            );
+            assert!(payload.contains("review-note-marker-C1"));
+            assert_eq!(payload.contains("review-note-marker-B2"), scenario == "new");
+            assert!(
+                batch(&new_key, &second, &fresh["notes"], &fresh["payload"])
+                    .unwrap()
+                    .is_null()
+            );
+            assert!(assistant_for(&second)["text"].as_str().is_some());
+            assert_eq!(
+                consume_notes(&fresh["notes"]),
+                if scenario == "new" { 2 } else { 1 }
+            );
+        }
+        let wire = fs::read_to_string(folder.join("batch-wire")).unwrap();
+        let ids: Vec<_> = wire.lines().collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0] == ids[1], scenario == "resume");
+        let history = fs::read_to_string(&transcript).unwrap();
+        let rows: Vec<Value> = history
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|r| {
+                r["type"] == "user"
+                    && r["sessionId"] == raw["conversation"]
+                    && ids.contains(&r["uuid"].as_str().unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(rows.len(), if scenario == "resume" { 1 } else { 2 });
+        for (marker, expected) in [
+            ("A1", 1),
+            ("B1", 1),
+            ("B2", usize::from(scenario == "new")),
+            ("C1", usize::from(scenario != "resume")),
+        ] {
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r["message"]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("review-note-marker-{marker}")))
+                    .count(),
+                expected
+            );
+        }
+        assert!(prepare_notes().is_null());
+    }
     if let Err(error) = send(&new_key, &second, "after stale close") {
         panic!(
             "second peer refused: {error}, events {:?}, launches {:?}, receipts {:?}",
@@ -444,17 +613,67 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             fs::read_to_string(folder.join("accepted-by-peer"))
         );
     }
-    send(&new_key, &second, "replay then exit").unwrap();
+    assert!(assistant_for(&second)["text"].as_str().is_some());
+    let hold_answer = scenario == "new";
+    let mut requested = if hold_answer {
+        let agents = app.state::<AgentsState>();
+        let key: AgentKeyView = serde_json::from_value(new_key.clone()).unwrap();
+        let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
+        Some(tauri::async_runtime::block_on(async {
+            let mut view = slot.view.lock().await;
+            current(&mut view, second.as_str().unwrap())
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .raw_requested()
+        }))
+    } else {
+        None
+    };
+    send(
+        &new_key,
+        &second,
+        if hold_answer {
+            "hold accepted answer"
+        } else {
+            "replay then exit"
+        },
+    )
+    .unwrap();
     let mut reopen = channels.clone();
     reopen["key"] = new_key.clone();
-    reopen["generation"] = second;
-    let resumed = call(&app, "agent_chat_resume_raw", reopen).unwrap_or_else(|err| {
-        panic!(
-            "second raw return failed in {scenario}: {err}; launches {:?}; receipts {:?}",
-            fs::read_to_string(folder.join("launches")),
-            fs::read_to_string(folder.join("accepted-by-peer"))
-        )
+    reopen["generation"] = second.clone();
+    let resumed = std::thread::scope(|scope| {
+        if let Some(mut requested) = requested.take() {
+            let folder = &folder;
+            scope.spawn(move || {
+                tauri::async_runtime::block_on(async {
+                    drop(
+                        tokio::time::timeout(
+                            Duration::from_secs(5),
+                            requested.wait_for(|yes| *yes),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    );
+                });
+                assert!(!folder.join("release-answer").exists());
+                fs::write(folder.join("release-answer"), []).unwrap();
+            });
+        }
+        call(&app, "agent_chat_resume_raw", reopen).unwrap_or_else(|err| {
+            panic!(
+                "second raw return failed in {scenario}: {err}; launches {:?}; receipts {:?}",
+                fs::read_to_string(folder.join("launches")),
+                fs::read_to_string(folder.join("accepted-by-peer"))
+            )
+        })
     });
+    if hold_answer {
+        let final_answer = assistant_for(&second);
+        assert_eq!(final_answer["text"], "final answer before raw");
+    }
     let fresh = resumed["key"].clone();
     wait_launches(&folder, 5);
     acknowledge(&resumed["session"], "again ready");
@@ -468,7 +687,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             .unwrap()
             .as_ref()
             .unwrap()
-            .send("held".to_owned())
+            .send("held".to_owned(), None)
             .unwrap()
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(15);

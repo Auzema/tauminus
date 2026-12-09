@@ -77,6 +77,7 @@ function fixture() {
 
 describe("agent chat ownership", () => {
   const pane = "pane";
+  const versions = [{ id: "note", revision: 1 }];
   it("attaches the channel before open settles and admits only the negotiated generation", async () => {
     const { store, client } = fixture();
     const opened = deferred<Awaited<ReturnType<AgentChatClient["open"]>>>();
@@ -120,13 +121,13 @@ describe("agent chat ownership", () => {
     accepted.resolve();
     await sending;
     expect(store.snapshot(pane)?.events.map((e) => e.text)).toEqual(["first", "reply"]);
-    expect(await store.send("project", pane, token, "note")).toEqual({ ok: true });
+    expect(await store.send("project", pane, token, "note", versions)).toEqual({ ok: true });
     expect(store.snapshot(pane)?.draft).toBe("next");
     await store.raw(pane);
     expect(original.setChatInputLocked.mock.calls.map(([locked]) => locked)).toEqual([true, false]);
     await store.open(pane);
     expect(client.open.mock.calls[1]?.[0].runtimeId).toBe("second");
-    expect((await store.send("project", pane, token, "stale")).ok).toBe(false);
+    expect((await store.send("project", pane, token, "stale", versions)).ok).toBe(false);
     expect(store.snapshot(pane)?.draft).toBe("next");
     expect(client.send).toHaveBeenCalledTimes(2);
   });
@@ -152,6 +153,7 @@ describe("agent chat ownership", () => {
     });
     await store.raw(pane);
     expect(store.snapshot(pane)).toMatchObject({ view: "cli", status: "ready" });
+    expect(client.open).toHaveBeenCalledTimes(1);
   });
 
   it("retires the receiver when the saved project folder changes", async () => {
@@ -159,24 +161,69 @@ describe("agent chat ownership", () => {
     await store.open(pane);
     const token = store.current("project", pane)!.token;
     move();
-    expect((await store.send("project", pane, token, "old notes")).ok).toBe(false);
+    expect((await store.send("project", pane, token, "old notes", versions)).ok).toBe(false);
     expect(client.send).not.toHaveBeenCalled();
     expect(client.close).toHaveBeenCalledOnce();
   });
 
-  it("can return to raw while a turn is waiting for its receiver", async () => {
+  it("keeps the receiver, answer and draft when Raw refuses an acknowledged unfinished turn", async () => {
+    const { store, client, original } = fixture();
+    await store.open(pane);
+    store.draft(pane, "finish this turn");
+    await store.submit(pane, "finish this turn");
+    store.draft(pane, "next draft");
+    const receive = client.open.mock.calls[0]![1];
+    const refusal = deferred<void>();
+    original.resumeFromChat.mockReturnValueOnce(refusal.promise);
+    const switching = store.raw(pane);
+    expect(store.snapshot(pane)?.pending).toBe(true);
+    receive({ generation: "gen", kind: "assistant", text: "The answer." });
+    refusal.reject(new Error("Wait for the current answer to finish."));
+    await switching;
+    expect(client.close).not.toHaveBeenCalled();
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "chat",
+      status: "ready",
+      pending: false,
+      draft: "next draft",
+      error: "Wait for the current answer to finish.",
+    });
+    expect(store.snapshot(pane)?.events.map((event) => event.text)).toEqual([
+      "finish this turn",
+      "The answer.",
+    ]);
+    await store.raw(pane);
+    expect(store.snapshot(pane)).toMatchObject({ view: "cli", draft: "next draft" });
+  });
+
+  it("retains an unacknowledged draft when the receiver refuses a Raw switch and then closes", async () => {
     const { store, client, original } = fixture();
     await store.open(pane);
     store.draft(pane, "keep on refusal");
     const ack = deferred<void>();
     client.send.mockReturnValue(ack.promise);
     const sending = store.submit(pane, "keep on refusal");
+    original.resumeFromChat.mockRejectedValueOnce(new Error("A chat turn is pending."));
     await store.raw(pane);
-    expect(original.resumeFromChat).toHaveBeenCalledOnce();
-    ack.reject(new Error("The chat was closed."));
-    await expect(sending).rejects.toThrow("The chat was closed.");
-    expect(store.snapshot(pane)).toMatchObject({ view: "cli", draft: "keep on refusal" });
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "chat",
+      status: "ready",
+      draft: "keep on refusal",
+    });
+    client.open.mock.calls[0]![1]({
+      generation: "gen",
+      kind: "closed",
+      text: "The receiver exited.",
+    });
+    ack.reject(new Error("Delivery could not be verified."));
+    await expect(sending).rejects.toThrow("Delivery could not be verified.");
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "chat",
+      status: "failed",
+      draft: "keep on refusal",
+    });
   });
+
   it("bounds early history and preserves a complete 64 KiB reply", async () => {
     const { client, store } = fixture();
     client.open.mockImplementation(async (_key, receive) => {
@@ -191,12 +238,12 @@ describe("agent chat ownership", () => {
     expect(messages[3]).toHaveLength(64 * 1024);
   });
 
-  it("does not reopen the replacement pane when the previous conversation retries", async () => {
+  it("keeps a replacement pane untouched when the previous Raw handoff finishes", async () => {
     const { store, client, original, replace } = fixture();
     await store.open(pane);
     const old = deferred<void>();
     original.resumeFromChat.mockReturnValueOnce(old.promise);
-    const retry = store.retry(pane);
+    const retry = store.raw(pane);
     replace();
     await store.open(pane);
     await store.raw(pane);
@@ -236,23 +283,28 @@ describe("agent chat ownership", () => {
     });
     expect(branch.events.map((event) => event.text)).toEqual(["branch reply"]);
     expect(original.spec.conversation?.id).toBe("branch");
-    expect(await store.send("project", pane, originalTarget.token, "stale notes")).toMatchObject({
+    expect(
+      await store.send("project", pane, originalTarget.token, "stale notes", versions),
+    ).toMatchObject({
       ok: false,
     });
     expect(
-      await store.send("project", pane, pendingTarget.token, "unverified notes"),
+      await store.send("project", pane, pendingTarget.token, "unverified notes", versions),
     ).toMatchObject({ ok: false });
     await expect(store.submit(pane, "original draft")).rejects.toThrow("changed");
     store.draft(pane, "replacement text");
     expect(store.snapshot(pane)?.draft).toBe("original draft");
     expect(client.send).not.toHaveBeenCalled();
     const branchTarget = store.current("project", pane)!;
-    expect(await store.send("project", pane, branchTarget.token, "reviewed branch notes")).toEqual({
+    expect(
+      await store.send("project", pane, branchTarget.token, "reviewed branch notes", versions),
+    ).toEqual({
       ok: true,
     });
     expect(client.send).toHaveBeenCalledExactlyOnceWith(
       { key: original.spec.key, generation: "branch-gen" },
       "reviewed branch notes",
+      versions,
     );
     await store.raw(pane);
     await store.open(pane);

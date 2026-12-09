@@ -22,7 +22,7 @@ pub(super) fn valid_input(text: &str) -> bool {
         && serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= MAX_REPLAY_FRAME - 4096)
 }
 const IO_WAIT: Duration = Duration::from_secs(5);
-type Answer = oneshot::Sender<Result<(), &'static str>>;
+type Answer = oneshot::Sender<Result<super::delivery::Receipt, &'static str>>;
 struct Pending {
     id: String,
     text: String,
@@ -70,9 +70,49 @@ impl Pending {
     }
 }
 
-fn message_id() -> String {
-    let mut bytes: [u8; 16] = rand::random();
-    bytes[6] = bytes[6] & 0x0f | 0x40;
+pub(super) fn batch_id(
+    project: &tauminus_domain::ProjectId,
+    conversation: &str,
+    versions: &mut [crate::diff_notes::DiffNoteVersionSpec],
+) -> Result<String, crate::ipc::CommandError> {
+    use sha2::{Digest, Sha256};
+    let invalid = || {
+        crate::ipc::CommandError::new(
+            crate::ipc::ErrorCode::InvalidArgument,
+            "Invalid diff-note versions.",
+        )
+    };
+    if versions.is_empty() || versions.len() > tauminus_domain::diff_notes::MAX_NOTES_PER_PROJECT {
+        return Err(invalid());
+    }
+    versions.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    if versions.windows(2).any(|w| w[0].id == w[1].id) {
+        return Err(invalid());
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"tauminus:claude:diff-notes:v1\0");
+    for field in [project.as_str(), conversation] {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field.as_bytes());
+    }
+    for version in versions {
+        if tauminus_app::state::check_key("diff note id", &version.id).is_err()
+            || version.revision == 0
+        {
+            return Err(invalid());
+        }
+        hash.update((version.id.len() as u64).to_be_bytes());
+        hash.update(version.id.as_bytes());
+        hash.update(version.revision.to_be_bytes());
+    }
+    let digest = hash.finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Ok(uuid(bytes, 8))
+}
+
+fn uuid(mut bytes: [u8; 16], version: u8) -> String {
+    bytes[6] = bytes[6] & 0x0f | (version << 4);
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let n = u128::from_be_bytes(bytes);
     format!(
@@ -85,15 +125,58 @@ fn message_id() -> String {
     )
 }
 
+enum Submission {
+    Write {
+        id: String,
+        text: String,
+        lease: Option<super::delivery::Lease>,
+    },
+    Confirmed(super::delivery::Receipt),
+}
+
+impl Submission {
+    async fn prepare(
+        context: &std::sync::Arc<Prepared>,
+        conversation: &str,
+        batch: Option<super::delivery::Request>,
+        text: String,
+    ) -> Result<Self, &'static str> {
+        let Some(request) = batch else {
+            return Ok(Self::Write {
+                id: uuid(rand::random(), 4),
+                text,
+                lease: None,
+            });
+        };
+        let target = std::sync::Arc::clone(context);
+        let session = conversation.to_owned();
+        tokio::task::spawn_blocking(move || {
+            match super::delivery::reconcile(&target, &session, request)? {
+                super::delivery::Decision::Confirmed(receipt) => Ok(Self::Confirmed(receipt)),
+                super::delivery::Decision::Write(id, lease) => Ok(Self::Write {
+                    id,
+                    text,
+                    lease: Some(lease),
+                }),
+            }
+        })
+        .await
+        .map_err(|_| "The saved conversation could not be checked.")?
+    }
+}
+
 pub(super) struct Peer {
-    input: mpsc::Sender<(String, Answer)>,
+    input: mpsc::Sender<(String, Option<super::delivery::Request>, Answer)>,
+    returning: watch::Sender<bool>,
+    #[cfg(all(test, target_os = "linux"))]
+    awaiting_result: watch::Receiver<bool>,
     stop: watch::Sender<bool>,
     reaped: watch::Receiver<bool>,
 }
 
 impl Peer {
     pub(super) fn start(
-        context: &Prepared,
+        context: std::sync::Arc<Prepared>,
         conversation: &str,
         generation: String,
         mut retired: watch::Receiver<()>,
@@ -132,7 +215,11 @@ impl Peer {
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let conversation = conversation.to_owned();
-        let (input, mut receiver) = mpsc::channel::<(String, Answer)>(1);
+        let (input, mut receiver) =
+            mpsc::channel::<(String, Option<super::delivery::Request>, Answer)>(1);
+        let (returning, mut raw_requested) = watch::channel(false);
+        #[cfg(all(test, target_os = "linux"))]
+        let (waiting, awaiting_result) = watch::channel(false);
         let (stop, mut stopped) = watch::channel(false);
         let (receipt, reaped) = watch::channel(false);
         tokio::spawn(async move {
@@ -145,6 +232,7 @@ impl Peer {
             };
             let mut output = BufReader::new(stdout);
             let mut frame = Vec::new();
+            let mut batch_lease = None;
             let run = async {
                 let hello = json!({"type":"control_request","request_id":generation,"request":{"subtype":"initialize"}});
                 write(&mut stdin, &hello).await?;
@@ -170,10 +258,32 @@ impl Peer {
                 let deadline = tokio::time::sleep(Duration::ZERO);
                 tokio::pin!(deadline);
                 loop {
+                    let returning = *raw_requested.borrow_and_update();
+                    if returning && pending.as_ref().is_none_or(|turn| turn.answer.is_some()) {
+                        return Ok(());
+                    }
+                    #[cfg(all(test, target_os = "linux"))]
+                    if returning {
+                        waiting.send_replace(true);
+                    }
                     tokio::select! {
+                        biased;
+                        _ = raw_requested.changed(), if !returning => continue,
                         message = receiver.recv(), if pending.is_none() => {
-                            let Some((text, answer)) = message else { return Ok(()) };
-                            let id = message_id();
+                            let Some((text, batch, answer)) = message else { return Ok(()) };
+                            let (id,text,lease) = match Submission::prepare(&context, &conversation, batch, text).await {
+                                Ok(Submission::Write { id,text,lease }) => (id,text,lease),
+                                Ok(Submission::Confirmed(receipt)) => {
+                                    let _ = answer.send(Ok(receipt));
+                                    continue;
+                                }
+                                Err(reason) => {
+                                    let _ = answer.send(Err(reason));
+                                    continue;
+                                }
+                            };
+                            if *raw_requested.borrow() { return Ok(()); }
+                            batch_lease = lease;
                             let message = json!({"type":"user","uuid":id,"session_id":conversation,"parent_tool_use_id":null,"message":{"role":"user","content":text}});
                             write(&mut stdin, &message).await?;
                             pending = Some(Pending { id, text, answer: Some(answer), displayed: 0, emissions: 0 });
@@ -188,6 +298,7 @@ impl Peer {
                             if !dispatch(&msg, &conversation, &mut pending, &emit)? {
                                 return Ok(());
                             }
+                            if pending.is_none() { drop(batch_lease.take()); }
                         }
                     }
                 }
@@ -200,7 +311,9 @@ impl Peer {
             };
             drop(stdin);
             let _ = child.start_kill();
-            if child.wait().await.is_ok() {
+            let exited = child.wait().await.is_ok();
+            drop(batch_lease);
+            if exited {
                 receipt.send_replace(true);
             }
             if let Err(reason) = result {
@@ -210,6 +323,9 @@ impl Peer {
         });
         Ok(Self {
             input,
+            returning,
+            #[cfg(all(test, target_os = "linux"))]
+            awaiting_result,
             stop,
             reaped,
         })
@@ -218,17 +334,34 @@ impl Peer {
     pub(super) fn send(
         &self,
         text: String,
-    ) -> Result<oneshot::Receiver<Result<(), &'static str>>, &'static str> {
+        batch: Option<super::delivery::Request>,
+    ) -> Result<oneshot::Receiver<Result<super::delivery::Receipt, &'static str>>, &'static str>
+    {
         let (answer, received) = oneshot::channel();
         self.input
-            .try_send((text, answer))
+            .try_send((text, batch, answer))
             .map_err(|_| "The chat is busy or closed.")?;
         Ok(received)
     }
 
     pub(super) async fn stop(&mut self) -> Result<(), &'static str> {
         self.stop.send_replace(true);
-        tokio::time::timeout(Duration::from_secs(8), self.reaped.wait_for(|done| *done))
+        self.wait_for_exit(Duration::from_secs(8)).await
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn raw_requested(&self) -> watch::Receiver<bool> {
+        self.awaiting_result.clone()
+    }
+
+    pub(super) async fn stop_for_raw(&mut self) -> Result<(), &'static str> {
+        self.returning.send_replace(true);
+        // The actor applies the existing five-minute turn deadline to an acknowledged answer.
+        self.wait_for_exit(Duration::from_secs(325)).await
+    }
+
+    async fn wait_for_exit(&mut self, limit: Duration) -> Result<(), &'static str> {
+        tokio::time::timeout(limit, self.reaped.wait_for(|done| *done))
             .await
             .ok()
             .and_then(Result::ok)
@@ -250,7 +383,7 @@ fn dispatch(
                 && turn.matches_replay(msg, conversation)
             {
                 if let Some(answer) = turn.answer.take() {
-                    let _ = answer.send(Ok(()));
+                    let _ = answer.send(Ok(None));
                 }
             }
         }
@@ -343,6 +476,49 @@ async fn read(
             return Ok((msg, large));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn batch_uuid_follows_the_project_conversation_and_exact_note_revisions() {
+    use crate::diff_notes::DiffNoteVersionSpec;
+    use tauminus_domain::ProjectId;
+    let id = |project, conversation, notes: &[(&str, u32)]| {
+        batch_id(
+            &ProjectId::parse(project).unwrap(),
+            conversation,
+            &mut notes
+                .iter()
+                .map(|&(id, revision)| DiffNoteVersionSpec {
+                    id: id.to_owned(),
+                    revision,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let full = "n".repeat(tauminus_app::state::MAX_ID_BYTES);
+    assert!(id("project-a", "conversation-a", &[(&full, 1)]).is_ok());
+    assert!(id("project-a", "conversation-a", &[(&format!("{full}x"), 1)]).is_err());
+    assert!(id("project-a", "conversation-a", &[(" ", 1)]).is_err());
+    assert!(id("project-a", "conversation-a", &[("a\0b", 1)]).is_err());
+    let original = id("project-a", "conversation-a", &[("a", 1), ("b", 2)]).unwrap();
+    assert_eq!(
+        original,
+        id("project-a", "conversation-a", &[("b", 2), ("a", 1)]).unwrap()
+    );
+    assert_ne!(
+        original,
+        id("project-b", "conversation-a", &[("a", 1), ("b", 2)]).unwrap()
+    );
+    assert_ne!(
+        original,
+        id("project-a", "conversation-b", &[("a", 1), ("b", 2)]).unwrap()
+    );
+    assert_ne!(
+        original,
+        id("project-a", "conversation-a", &[("a", 2), ("b", 2)]).unwrap()
+    );
+    assert!(id("project-a", "conversation-a", &[("a", 1), ("a", 2)]).is_err());
 }
 
 #[cfg(test)]

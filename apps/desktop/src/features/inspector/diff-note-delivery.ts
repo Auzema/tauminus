@@ -36,6 +36,14 @@ export interface DiffNoteReceiver {
   readonly token: string;
 }
 
+/** An earlier recorded batch was confirmed; the current preview was not sent. */
+export type DiffNoteChatOutcome =
+  | UserSendOutcome
+  | { ok: true; previousVersions: readonly DiffNoteVersionSpec[] };
+export type DiffNoteSendOutcome =
+  | UserSendOutcome
+  | { ok: false; reason: string; reviewRemaining: true };
+
 export interface DiffNoteChatDelivery {
   current(projectId: string, paneId: PaneId): DiffNoteReceiver | undefined;
   /** Resolve successfully only after the selected receiver acknowledges the message. */
@@ -44,7 +52,8 @@ export interface DiffNoteChatDelivery {
     paneId: PaneId,
     expectedToken: string,
     text: string,
-  ): Promise<UserSendOutcome>;
+    noteVersions: readonly DiffNoteVersionSpec[],
+  ): Promise<DiffNoteChatOutcome>;
 }
 
 export class DiffNoteDelivery {
@@ -145,7 +154,7 @@ export class DiffNoteDelivery {
     target: ProjectAgentTarget,
     payload: string,
     sentNotes: readonly DiffNoteVersionSpec[],
-  ): Promise<UserSendOutcome> {
+  ): Promise<DiffNoteSendOutcome> {
     const { paneId, receiver } = target;
     const changedReceiver = () => {
       const current = this.#chat?.current(projectId, paneId);
@@ -181,7 +190,24 @@ export class DiffNoteDelivery {
     ) {
       return { ok: false, reason: "Target session is not an agent in this project" };
     }
-    const outcome = await this.#chat.send(projectId, paneId, receiver.token, payload);
+    const outcome = await this.#chat.send(projectId, paneId, receiver.token, payload, sentNotes);
+    if (outcome.ok && "previousVersions" in outcome) {
+      try {
+        if (!this.client) throw new Error("Diff notes are unavailable.");
+        await this.client.consume(projectId, outcome.previousVersions);
+      } catch {
+        return {
+          ok: false,
+          reason:
+            "The earlier notes reached Chat, but their saved revisions could not be cleared. Reopen Send notes to check them again.",
+        };
+      }
+      return {
+        ok: false,
+        reviewRemaining: true,
+        reason: "The earlier notes reached Chat. Review the remaining notes before sending.",
+      };
+    }
     return this.#finishSend(outcome, projectId, sentNotes);
   }
 

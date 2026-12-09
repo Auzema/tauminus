@@ -3,6 +3,7 @@
 
 import { Channel } from "@tauri-apps/api/core";
 import { commands, type AgentKeyView, type ChatEvent as AgentChatEvent } from "./bindings.ts";
+import type { DiffNoteVersionSpec } from "./diff-notes.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 export type { AgentChatEvent };
@@ -18,7 +19,11 @@ export interface AgentChatClient {
     key: AgentKeyView,
     receive: (event: AgentChatEvent) => void,
   ): Promise<{ generation: string; conversation: string }>;
-  send(receiver: ChatReceiver, text: string): Promise<void>;
+  send(
+    receiver: ChatReceiver,
+    text: string,
+    noteVersions: readonly DiffNoteVersionSpec[] | null,
+  ): Promise<void | DiffNoteVersionSpec[]>;
   close(receiver: ChatReceiver): Promise<void>;
 }
 
@@ -40,8 +45,11 @@ export const tauriAgentChat: AgentChatClient = {
     channel.onmessage = receive;
     return unwrap(commands.agentChatOpen(key, channel));
   },
-  async send({ key, generation }, text) {
-    await unwrap(commands.agentChatSend(key, generation, text));
+  async send({ key, generation }, text, noteVersions) {
+    const previous = await unwrap(
+      commands.agentChatSend(key, generation, text, noteVersions ? [...noteVersions] : null),
+    );
+    return previous ?? undefined;
   },
   async close({ key, generation }) {
     await unwrap(commands.agentChatClose(key, generation));

@@ -15,7 +15,7 @@ function baseProps(): AgentChatProps {
     conversationKey: "host-a/project-a/conversation-a",
     status: "ready",
     events: [],
-    onRetry: vi.fn<() => void>(),
+    onRecoverRaw: vi.fn<() => void>(),
     onSend: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
     onOpenLink: vi.fn<(url: string) => void>(),
   };
@@ -36,6 +36,19 @@ function Editable(props: AgentChatProps) {
 }
 
 const message = () => page.getByRole("textbox", { name: "Message" });
+
+it("scopes empty history to Chat and keeps Raw refusal separate from a receiver failure", async () => {
+  const p = baseProps();
+  await render(<AgentChat {...p} draft="unsent" error="Wait for the current answer." />);
+  await expect
+    .element(page.getByRole("log").getByText(/Messages sent from this Chat view/))
+    .toBeVisible();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Wait for the current answer.");
+  await expect
+    .element(page.getByRole("button", { name: "Return to raw CLI" }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+});
 
 it("renders untrusted events without loading images, HTML or non-web destinations", async () => {
   const p = baseProps();
@@ -134,8 +147,9 @@ it("keeps a draft out of a replacement conversation and cancels its open confirm
   await expect.element(message()).toHaveValue("");
   expect(p.onOpenLink).not.toHaveBeenCalled();
   await expect.element(page.getByRole("alert")).toHaveTextContent("Disconnected");
-  await page.getByRole("button", { name: "Retry connection" }).click();
-  expect(p.onRetry).toHaveBeenCalledOnce();
+  await expect.element(page.getByText(/complete a turn before opening Chat again/)).toBeVisible();
+  await page.getByRole("button", { name: "Return to raw CLI" }).click();
+  expect(p.onRecoverRaw).toHaveBeenCalledOnce();
   await ui.rerender(
     <AgentChat {...p} conversationKey="host-b/project-b/thread-b" status="pending" />,
   );
