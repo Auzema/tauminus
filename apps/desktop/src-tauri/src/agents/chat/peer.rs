@@ -1,0 +1,383 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One Claude SDK process. Only assistant text from its resumed session reaches the view.
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::ChildStdin;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::{ChatEvent, Prepared};
+
+const LINE_LIMIT: usize = 512 * 1024;
+pub(super) const MESSAGE_LIMIT: usize = 64 * 1024;
+const IO_WAIT: Duration = Duration::from_secs(5);
+type Answer = oneshot::Sender<Result<(), &'static str>>;
+struct Pending {
+    id: String,
+    text: String,
+    displayed: usize,
+    emissions: usize,
+    answer: Option<Answer>,
+}
+
+impl Pending {
+    fn assistant_text(&mut self, content: &Value) -> Result<Option<String>, &'static str> {
+        let blocks = content.as_array().ok_or("Invalid Claude Code message.")?;
+        let mut frame = String::new();
+        for block in blocks {
+            if block["type"] == "text"
+                && let Some(text) = block["text"].as_str()
+            {
+                self.displayed = self.displayed.saturating_add(text.len());
+                if self.displayed > MESSAGE_LIMIT {
+                    return Err("Claude Code returned too much text.");
+                }
+                frame.push_str(text);
+            }
+        }
+        if frame.is_empty() {
+            return Ok(None);
+        }
+        self.emissions += 1;
+        if self.emissions > 128 {
+            return Err("Claude Code returned too many messages for one turn.");
+        }
+        Ok(Some(frame))
+    }
+}
+
+fn message_id() -> String {
+    let mut bytes: [u8; 16] = rand::random();
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let n = u128::from_be_bytes(bytes);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        n >> 96,
+        n >> 80 & 0xffff,
+        n >> 64 & 0xffff,
+        n >> 48 & 0xffff,
+        n & 0xffff_ffff_ffff
+    )
+}
+
+pub(super) struct Peer {
+    input: mpsc::Sender<(String, Answer)>,
+    stop: watch::Sender<bool>,
+    reaped: watch::Receiver<bool>,
+}
+
+impl Peer {
+    pub(super) fn start(
+        context: &Prepared,
+        generation: String,
+        mut retired: watch::Receiver<()>,
+        events: impl Fn(ChatEvent) -> bool + Send + Sync + 'static,
+    ) -> Result<Self, &'static str> {
+        let mut command = context.command();
+        command
+            .current_dir(context.directory())
+            .args([
+                "--print",
+                "--verbose",
+                "--resume",
+                &context.conversation,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--replay-user-messages",
+                "--safe-mode",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--permission-mode",
+                "dontAsk",
+                "--permission-prompts",
+                "none",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Claude Code could not start.")?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let conversation = context.conversation.clone();
+        let (input, mut receiver) = mpsc::channel::<(String, Answer)>(1);
+        let (stop, mut stopped) = watch::channel(false);
+        let (receipt, reaped) = watch::channel(false);
+        tokio::spawn(async move {
+            let emit = |kind, text| {
+                events(ChatEvent {
+                    generation: generation.clone(),
+                    kind,
+                    text,
+                })
+            };
+            let mut output = BufReader::new(stdout);
+            let mut frame = Vec::new();
+            let run = async {
+                let hello = json!({"type":"control_request","request_id":generation,"request":{"subtype":"initialize"}});
+                write(&mut stdin, &hello).await?;
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    for _ in 0..128 {
+                        let msg = read(&mut output, &mut frame).await?;
+                        verify(&msg, &conversation)?;
+                        if msg["type"] == "control_response"
+                            && msg["response"]["request_id"] == generation
+                        {
+                            return if msg["response"]["subtype"] == "success" {
+                                Ok(())
+                            } else {
+                                Err("Claude Code refused the conversation.")
+                            };
+                        }
+                    }
+                    Err("Claude Code did not acknowledge the conversation.")
+                })
+                .await
+                .map_err(|_| "Claude Code did not acknowledge the conversation.")??;
+                let mut pending: Option<Pending> = None;
+                let deadline = tokio::time::sleep(Duration::ZERO);
+                tokio::pin!(deadline);
+                loop {
+                    tokio::select! {
+                        message = receiver.recv(), if pending.is_none() => {
+                            let Some((text, answer)) = message else { return Ok(()) };
+                            let id = message_id();
+                            let message = json!({"type":"user","uuid":id,"session_id":conversation,"parent_tool_use_id":null,"message":{"role":"user","content":text}});
+                            write(&mut stdin, &message).await?;
+                            pending = Some(Pending { id, text, answer: Some(answer), displayed: 0, emissions: 0 });
+                            deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(300));
+                        }
+                        _ = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
+                        msg = read(&mut output, &mut frame) => {
+                            let msg = msg?;
+                            if !dispatch(&msg, &conversation, &mut pending, &emit)? {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            };
+            let result: Result<(), &'static str> = tokio::select! {
+                biased;
+                _ = stopped.changed() => Ok(()),
+                _ = retired.changed() => Ok(()),
+                result = run => result,
+            };
+            drop(stdin);
+            let _ = child.start_kill();
+            if child.wait().await.is_ok() {
+                receipt.send_replace(true);
+            }
+            if let Err(reason) = result {
+                emit(super::EventKind::Error, reason.to_owned());
+            }
+            emit(super::EventKind::Closed, String::new());
+        });
+        Ok(Self {
+            input,
+            stop,
+            reaped,
+        })
+    }
+
+    pub(super) fn send(
+        &self,
+        text: String,
+    ) -> Result<oneshot::Receiver<Result<(), &'static str>>, &'static str> {
+        let (answer, received) = oneshot::channel();
+        self.input
+            .try_send((text, answer))
+            .map_err(|_| "The chat is busy or closed.")?;
+        Ok(received)
+    }
+
+    pub(super) async fn stop(&mut self) -> Result<(), &'static str> {
+        self.stop.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(8), self.reaped.wait_for(|done| *done))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|_| ())
+            .ok_or("The chat process has not confirmed its exit.")
+    }
+}
+
+fn dispatch(
+    msg: &Value,
+    conversation: &str,
+    pending: &mut Option<Pending>,
+    emit: &impl Fn(super::EventKind, String) -> bool,
+) -> Result<bool, &'static str> {
+    verify(msg, conversation)?;
+    match msg["type"].as_str() {
+        Some("user") if msg["isReplay"] == true && msg["session_id"] == conversation => {
+            if let Some(turn) = pending.as_mut()
+                && msg["uuid"] == turn.id
+                && msg["message"]["role"] == "user"
+                && msg["message"]["content"] == turn.text
+            {
+                if let Some(answer) = turn.answer.take() {
+                    let _ = answer.send(Ok(()));
+                }
+            }
+        }
+        Some("assistant")
+            if pending.is_some()
+                && msg["session_id"] == conversation
+                && msg["message"]["role"] == "assistant" =>
+        {
+            let turn = pending.as_mut().expect("current assistant turn");
+            if let Some(text) = turn.assistant_text(&msg["message"]["content"])?
+                && !emit(super::EventKind::Assistant, text)
+            {
+                return Ok(false);
+            }
+        }
+        Some("result") if msg["session_id"] == conversation => {
+            if let Some(turn) = pending.take() {
+                if let Some(answer) = turn.answer {
+                    let _ = answer.send(Err("Claude Code did not acknowledge the input."));
+                    return Err("Claude Code did not acknowledge the input.");
+                }
+                if (msg["subtype"] != "success" || msg["is_error"] != false)
+                    && !emit(
+                        super::EventKind::TurnError,
+                        "Claude Code accepted the message but could not complete its reply.".into(),
+                    )
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Some("control_request") => {
+            return Err("This conversation requires an interactive CLI approval.");
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+async fn write(stdin: &mut ChildStdin, message: &Value) -> Result<(), &'static str> {
+    let mut line = serde_json::to_vec(message).map_err(|_| "Invalid Claude Code message.")?;
+    line.push(b'\n');
+    tokio::time::timeout(IO_WAIT, async {
+        stdin.write_all(&line).await?;
+        stdin.flush().await
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or("Claude Code did not accept the message.")
+}
+
+fn verify(message: &Value, conversation: &str) -> Result<(), &'static str> {
+    if message
+        .get("session_id")
+        .is_some_and(|id| id != conversation)
+    {
+        Err("Claude Code returned a different conversation.")
+    } else {
+        Ok(())
+    }
+}
+
+/// Kept across select cancellations. No unbounded line allocation or stderr forwarding.
+async fn read(
+    input: &mut (impl AsyncBufRead + Unpin),
+    frame: &mut Vec<u8>,
+) -> Result<Value, &'static str> {
+    loop {
+        let chunk = input
+            .fill_buf()
+            .await
+            .map_err(|_| "The chat output could not be read.")?;
+        if chunk.is_empty() {
+            return Err("Claude Code ended the chat.");
+        }
+        let end = chunk.iter().position(|byte| *byte == b'\n');
+        let length = end.unwrap_or(chunk.len());
+        if frame.len().saturating_add(length) > LINE_LIMIT {
+            return Err("The chat output exceeded its size limit.");
+        }
+        frame.extend_from_slice(&chunk[..length]);
+        input.consume(length + usize::from(end.is_some()));
+        if end.is_some() {
+            let msg = serde_json::from_slice(frame).map_err(|_| "Invalid Claude Code output.");
+            frame.clear();
+            return msg;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_result_or_mismatched_replay_cannot_acknowledge_the_submitted_text() {
+    let (answer, mut receipt) = oneshot::channel();
+    let mut pending = Some(Pending {
+        id: "owned-message".into(),
+        text: "submitted notes".into(),
+        answer: Some(answer),
+        displayed: 0,
+        emissions: 0,
+    });
+    let event = |_, _| true;
+    for (session, id, body, role) in [
+        ("other", "owned-message", "submitted notes", "user"),
+        ("owned", "other", "submitted notes", "user"),
+        ("owned", "owned-message", "other", "user"),
+        ("owned", "owned-message", "submitted notes", "assistant"),
+    ] {
+        let line = json!({"type":"user","session_id":session,"uuid":id,"isReplay":true,
+            "message":{"role":role,"content":body}});
+        let _ = dispatch(&line, "owned", &mut pending, &event);
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+    }
+    assert!(
+        dispatch(
+            &json!({"type":"result","session_id":"owned","is_error":false,"subtype":"success"}),
+            "owned",
+            &mut pending,
+            &event
+        )
+        .is_err()
+    );
+    assert!(receipt.try_recv().unwrap().is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn a_turn_caps_tiny_response_frames_and_ignores_empty_frames() {
+    let mut turn = Pending {
+        id: "message".into(),
+        text: "text".into(),
+        answer: None,
+        displayed: 0,
+        emissions: 0,
+    };
+    for _ in 0..128 {
+        assert_eq!(
+            turn.assistant_text(&json!([{"type":"text","text":""}]))
+                .unwrap(),
+            None
+        );
+        assert_eq!(turn.assistant_text(&json!([{"type":"text","text":"a"},{"type":"tool_use","name":"private"},{"type":"text","text":"b"}])).unwrap().as_deref(),Some("ab"));
+    }
+    assert!(
+        turn.assistant_text(&json!([{"type":"text","text":"x"}]))
+            .is_err()
+    );
+}

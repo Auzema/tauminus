@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { ChatReceiver } from "@/ipc/agent-chat.ts";
 import { type PaneAttention, ACTIVITY_RANK } from "./activity.ts";
 import { agentKeyId, type AgentKeyView } from "@/ipc/agents.ts";
 import type { ConversationSpec } from "@/ipc/workspaces.ts";
@@ -877,11 +878,11 @@ export class TerminalController {
       {
         writeText: async (data) => {
           const session = await this.#writable();
-          if (session === this.#session) await session?.write(data);
+          if (session === this.#session && !this.#screenLocked) await session?.write(data);
         },
         writeBytes: async (data) => {
           const session = await this.#writable();
-          if (session === this.#session) await session?.writeBytes(data);
+          if (session === this.#session && !this.#screenLocked) await session?.writeBytes(data);
         },
         fillPassword: async (seen) => {
           const session = await this.#writable();
@@ -1494,6 +1495,7 @@ export class TerminalController {
   };
 
   get lostConversation(): ConversationSpec | undefined {
+    if (this.#chatLocked) return undefined;
     const spec = this.#spec;
     const status = this.#status;
     if (
@@ -1649,8 +1651,25 @@ export class TerminalController {
     );
   }
 
+  #chatLocked = false;
+
+  /** Prevent queued keys and delayed confirmations crossing a process handoff. */
+  async setChatInputLocked(locked: boolean): Promise<void> {
+    if (this.#chatLocked === locked || this.#disposed) return;
+    this.#chatLocked = locked;
+    this.#input.clear();
+    this.#clearPasteQueue();
+    this.#accepting = undefined;
+    this.#guard?.reset();
+    this.terminal.options.disableStdin = this.#screenLocked;
+    this.#notify();
+    if (locked) await this.invalidateInput();
+  }
+
   get #screenLocked(): boolean {
-    return this.#afterLoss || this.#staleScreen || this.#status.kind === "cached";
+    return (
+      this.#chatLocked || this.#afterLoss || this.#staleScreen || this.#status.kind === "cached"
+    );
   }
 
   /** Hears what the user types here, for broadcast input. */
@@ -3198,6 +3217,7 @@ export class TerminalController {
   /** An ordinary shell, serial connection or agent process stays alive after its tab leaves the view.
    * Runtime clients attach to persistent sessions and may release that attachment. */
   get keepsProcessOnSwitch(): boolean {
+    if (this.#chatLocked) return true;
     return (
       this.#started &&
       this.#spec.kind !== "runtime" &&
@@ -3242,6 +3262,7 @@ export class TerminalController {
 
   /** Focuses the terminal, unless a prompt is open: the prompt keeps focus. */
   focus(): void {
+    if (this.#chatLocked) return;
     if (this.#prompts.length > 0 || this.#guardRequest || this.#pasteQueue.length > 0) return;
     this.terminal.focus();
   }
@@ -3312,7 +3333,34 @@ export class TerminalController {
       : undefined;
   }
 
-  #open(): void {
+  /** Resume the native chat owner through the usual PTY callbacks and session epoch. */
+  async resumeFromChat(receiver: ChatReceiver): Promise<void> {
+    const spec = this.#spec;
+    if (
+      this.#disposed ||
+      this.#opening ||
+      spec.kind !== "plain-agent" ||
+      spec.key?.hostId !== receiver.key.hostId ||
+      spec.key.instance !== receiver.key.instance ||
+      spec.key.runtimeId !== receiver.key.runtimeId ||
+      !spec.conversation
+    )
+      throw new Error("The selected agent session changed.");
+    // Native has already reaped this PTY. Its exit notification can still be in flight.
+    this.#session = undefined;
+    this.#input.clear();
+    this.terminal.reset();
+    this.#setStatus({ kind: "starting" });
+    this.#open(receiver);
+    await this.#inflight;
+    if (this.#status.kind !== "running" && this.#status.kind !== "exited") {
+      throw new Error(
+        this.#status.kind === "failed" ? this.#status.message : "The raw CLI did not resume.",
+      );
+    }
+  }
+
+  #open(fromChat?: ChatReceiver): void {
     // Restored from a tab the person had detached: nothing attaches, and the
     // pane shows it so, as it did when they detached it. The explicit attach
     // replaces this pane with one that opens the key.
@@ -3412,8 +3460,12 @@ export class TerminalController {
             },
           }
         : this.#sessions;
+    const spec =
+      fromChat && this.spec.kind === "plain-agent"
+        ? { ...this.spec, fromChat }
+        : this.#withAgentRequest(trial?.spec ?? this.spec);
     this.#inflight = sessions
-      .open(this.#withAgentRequest(trial?.spec ?? this.spec), this.#sentSize, {
+      .open(spec, this.#sentSize, {
         runtime: {
           attached: (info) => this.#attached(info),
           created: (info) => this.#created(info),
@@ -3481,7 +3533,7 @@ export class TerminalController {
             ...(project !== undefined ? { project } : {}),
             ...(folder !== undefined ? { folder } : {}),
             ...(conversation ? { conversation } : {}),
-            ...(exited ? { exited } : {}),
+            ...(exited && (!fromChat || ended) ? { exited } : {}),
           });
           this.#specChanged?.();
           if (ended) this.#notify();

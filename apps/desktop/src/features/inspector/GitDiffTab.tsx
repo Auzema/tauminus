@@ -38,8 +38,8 @@ interface NoteDraft {
 }
 
 interface SendPreviewState {
-  readonly noteCount: number;
-  readonly formatted: string;
+  readonly prepared: PreparedDiffNotesView;
+  readonly targets: readonly ProjectAgentTarget[];
 }
 
 function formatNoteAnchor(note: {
@@ -91,7 +91,7 @@ export function GitDiffTab({
   agentTargets?: (() => readonly ProjectAgentTarget[]) | undefined;
   sendNotes?:
     | ((
-        targetPaneId: string,
+        target: ProjectAgentTarget,
         payload: string,
         sentNotes: readonly DiffNoteVersionSpec[],
       ) => Promise<UserSendOutcome>)
@@ -120,7 +120,7 @@ export function GitDiffTab({
   const noteOpener = useRef<HTMLButtonElement | null>(null);
   const noteList = useRef<HTMLElement>(null);
   const noteCount = useRef<HTMLSpanElement>(null);
-  const activeProjectRef = useRef(project);
+  const activeProjectRef = useRef<string | undefined>(project);
   const notesTicket = useRef(0);
   const saveTicket = useRef(0);
 
@@ -140,6 +140,10 @@ export function GitDiffTab({
 
   useLayoutEffect(() => {
     activeProjectRef.current = project;
+    return () => {
+      activeProjectRef.current = undefined;
+      notesTicket.current += 1;
+    };
   }, [project]);
 
   const reloadNotes = useCallback(
@@ -391,7 +395,7 @@ export function GitDiffTab({
         setNotesError("No notes to send");
         return;
       }
-      setSendPreview({ noteCount: prepared.notes.length, formatted: prepared.payload });
+      setSendPreview({ prepared, targets: agentTargets?.() ?? [] });
     } catch (failure) {
       if (current === notesTicket.current && activeProjectRef.current === targetProject) {
         setNotesError(failure instanceof Error ? failure.message : "Could not format notes.");
@@ -404,6 +408,9 @@ export function GitDiffTab({
       return { ok: false, reason: "Sending notes is unavailable in this view" };
     }
     const targetProject = project;
+    const current = notesTicket.current;
+    const target = sendPreview?.targets.find((item) => item.paneId === targetPaneId);
+    if (!target || !sendPreview) return { ok: false, reason: "Select an agent session first" };
     let prepared: PreparedDiffNotesView | null;
     try {
       prepared = await diffNotes.prepareSend(targetProject);
@@ -413,20 +420,31 @@ export function GitDiffTab({
         reason: failure instanceof Error ? failure.message : "Could not read diff notes.",
       };
     }
-    if (activeProjectRef.current !== targetProject) {
+    if (current !== notesTicket.current || activeProjectRef.current !== targetProject) {
       return { ok: false, reason: "Project changed before notes were sent" };
     }
     if (!prepared || prepared.notes.length === 0 || !prepared.payload) {
       notesTicket.current += 1;
       setNotes([]);
-      setSendPreview({ noteCount: 0, formatted: "" });
+      setSendPreview({ ...sendPreview, prepared: { notes: [], payload: "" } });
       return { ok: false, reason: "No notes to send" };
     }
-    setSendPreview({ noteCount: prepared.notes.length, formatted: prepared.payload });
+    const preview = sendPreview.prepared;
+    if (
+      preview.payload !== prepared.payload ||
+      preview.notes.length !== prepared.notes.length ||
+      prepared.notes.some(
+        (note, i) =>
+          note.id !== preview.notes[i]?.id || note.revision !== preview.notes[i]?.revision,
+      )
+    ) {
+      setSendPreview({ ...sendPreview, prepared });
+      return { ok: false, reason: "The notes changed. Review the updated preview before sending." };
+    }
     if (!sendNotes) {
       return { ok: false, reason: "Sending notes is unavailable in this view" };
     }
-    const outcome = await sendNotes(targetPaneId, prepared.payload, prepared.notes);
+    const outcome = await sendNotes(target, prepared.payload, prepared.notes);
     if (!outcome.ok && activeProjectRef.current === targetProject) {
       void reloadNotes(targetProject, true);
     }
@@ -646,9 +664,9 @@ export function GitDiffTab({
       )}
       {diffNotes && sendPreview !== null ? (
         <SendNotesDialog
-          noteCount={sendPreview.noteCount}
-          formatted={sendPreview.formatted}
-          targets={agentTargets ? agentTargets() : []}
+          noteCount={sendPreview.prepared.notes.length}
+          formatted={sendPreview.prepared.payload}
+          targets={sendPreview.targets}
           defaultHostLabel={defaultHostLabel}
           defaultProjectName={defaultProjectName ?? project}
           onSend={handleConfirmSend}

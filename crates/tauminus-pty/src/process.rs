@@ -41,8 +41,12 @@ impl ProcessGuard {
 pub(crate) fn wait_for_exit(
     mut child: Box<dyn Child + Send + Sync>,
     guard: &ProcessGuard,
+    reaped: &tokio::sync::watch::Sender<bool>,
 ) -> Option<u32> {
     let status = reap(&mut child, guard);
+    if status.is_ok() {
+        reaped.send_replace(true);
+    }
     match status {
         Ok(status) if status.signal().is_none() => Some(status.exit_code()),
         Ok(_) => None,

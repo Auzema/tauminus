@@ -19,6 +19,7 @@ import {
 } from "react-resizable-panels";
 import type { SessionSpec } from "@/ipc/index.ts";
 
+import { AgentPaneView } from "@/app/AgentPaneView.tsx";
 import { cx } from "@/design/cx.ts";
 import { type PaneAttention, mostUrgent } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
@@ -480,16 +481,18 @@ function TerminalPane({
           {fills ? "Broadcast paused" : "Broadcast"}
         </span>
       )}
-      <TerminalView
-        controller={controller}
-        className="min-h-0 flex-1"
-        {...(onUnlockVault ? { onUnlockVault } : {})}
-        {...(onReview ? { onReview } : {})}
-        {...(onFixRuntime ? { onFixRuntime } : {})}
-        project={projectOf?.(paneId)}
-        tab={tabName ?? (title || controller.defaultTitle || "Terminal")}
-      />
-      <PaneSize terminal={controller.terminal} />
+      <AgentPaneView paneId={paneId} controller={controller}>
+        <TerminalView
+          controller={controller}
+          className="min-h-0 flex-1"
+          {...(onUnlockVault ? { onUnlockVault } : {})}
+          {...(onReview ? { onReview } : {})}
+          {...(onFixRuntime ? { onFixRuntime } : {})}
+          project={projectOf?.(paneId)}
+          tab={tabName ?? (title || controller.defaultTitle || "Terminal")}
+        />
+        <PaneSize terminal={controller.terminal} />
+      </AgentPaneView>
     </section>
   );
 }

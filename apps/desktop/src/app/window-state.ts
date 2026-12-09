@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { AgentChatClient } from "@/ipc/agent-chat.ts";
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import type {
   AgentKeyView,
@@ -230,6 +231,7 @@ export type NewTabTarget =
   | { kind: "local" };
 
 export interface WorkbenchOptions {
+  chat?: AgentChatClient;
   listCompletionDirectory?: PathSource["list"];
   diffNotes?: DiffNotesClient | undefined;
   gateUserSend?: AgentsClient["gateUserSend"];

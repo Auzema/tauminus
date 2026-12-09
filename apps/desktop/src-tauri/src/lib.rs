@@ -176,6 +176,11 @@ macro_rules! registered_commands {
             agents::agent_set_host_mode,
             agents::agent_set_session_mode,
             agents::plain::agent_open_plain,
+            agents::chat::agent_chat_state,
+            agents::chat::agent_chat_open,
+            agents::chat::agent_chat_send,
+            agents::chat::agent_chat_close,
+            agents::chat::agent_chat_resume_raw,
             agents::agent_list,
             agents::agent_cancel,
             agents::agent_answer,
@@ -1132,6 +1137,15 @@ fn manage_agents<R: tauri::Runtime>(
                 }
             }
         });
+    }
+    if app
+        .try_state::<Arc<dyn agents::chat::ChatTrust>>()
+        .is_none()
+    {
+        app.manage(
+            Arc::new(agents::chat::NativeChatTrust(app.handle().clone()))
+                as Arc<dyn agents::chat::ChatTrust>,
+        );
     }
     let consent: Arc<dyn agents::FullAccessConsent> = {
         #[cfg(test)]

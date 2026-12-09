@@ -1,0 +1,83 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+.tm-agent-view-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.tm-agent-view-choice button[aria-pressed="true"] {
+  background: var(--tm-select);
+}
+.tm-agent-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 12px;
+  overflow: auto;
+}
+.tm-chat-history {
+  flex: 1;
+  min-height: 4rem;
+  overflow: auto;
+}
+.tm-chat-history article {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--tm-line);
+}
+.tm-chat-sender {
+  font-size: 0.8rem;
+  color: var(--tm-muted);
+}
+.tm-chat-text,
+.tm-chat-history pre,
+.tm-chat-destination {
+  overflow-wrap: anywhere;
+}
+.tm-chat-text > * + * {
+  margin-top: 0.4rem;
+}
+.tm-chat-text code,
+.tm-chat-history pre,
+.tm-chat-destination {
+  font-family: var(--font-mono);
+}
+.tm-chat-history pre {
+  white-space: pre-wrap;
+}
+.tm-chat-text ul,
+.tm-chat-text ol {
+  padding-inline-start: 1.5rem;
+}
+.tm-chat-text ul {
+  list-style: disc;
+}
+.tm-chat-text ol {
+  list-style: decimal;
+}
+.tm-chat-link {
+  color: var(--tm-accent);
+  text-decoration: underline;
+  text-align: start;
+}
+.tm-chat-composer {
+  display: grid;
+  gap: 5px;
+}
+.tm-chat-composer textarea {
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--tm-line);
+  border-radius: 6px;
+  resize: vertical;
+}
+.tm-chat-composer > button {
+  justify-self: end;
+}

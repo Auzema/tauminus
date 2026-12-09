@@ -34,6 +34,7 @@ use tauri::ipc::Channel;
 
 use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 
+pub(crate) mod chat;
 mod explanation;
 #[cfg(test)]
 mod model_tests;
@@ -211,6 +212,7 @@ impl<R: tauri::Runtime> FullAccessConsent for DialogFullAccessConsent<R> {
 
 /// The agent sessions of every host, and the subscriptions to their list.
 pub(crate) struct AgentsState {
+    chats: chat::Registry,
     launch_guard: Option<Arc<LaunchGuard>>,
     pub(crate) sessions: Arc<AgentSessions>,
     /// Native confirmation dialog for enabling full access on a host.
@@ -486,6 +488,7 @@ impl AgentsState {
     ) -> Self {
         Self {
             launch_guard,
+            chats: chat::Registry::default(),
             sessions,
             consent: Arc::new(DenyFullAccessConsent),
             state_store: None,
@@ -780,6 +783,7 @@ impl AgentsState {
 
     /// Ends every list subscription, as when the view reloads.
     pub(crate) fn clear_streams(&self) {
+        self.chats.clear();
         for task in self
             .streams
             .lock()

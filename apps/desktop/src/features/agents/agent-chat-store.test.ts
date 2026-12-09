@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it, vi } from "vitest";
+import type { AgentChatClient, ChatReceiver } from "@/ipc/agent-chat.ts";
+import type { SessionSpec } from "@/ipc/sessions.ts";
+import { AgentChatStore } from "./agent-chat-store.ts";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function fixture() {
+  const key = { hostId: null, instance: "plain", runtimeId: "first" };
+  const spec: Extract<SessionSpec, { kind: "plain-agent" }> = {
+    kind: "plain-agent",
+    label: "Agent",
+    hostLabel: "This computer",
+    hostId: null,
+    key,
+    project: "project",
+    conversation: { cli: "Claude Code", id: "conversation", hostId: null },
+  };
+  const original = {
+    spec,
+    setChatInputLocked: vi.fn<(locked: boolean) => Promise<void>>(async (_locked) => {}),
+    resumeFromChat: vi.fn<(receiver: ChatReceiver) => Promise<void>>(async (_receiver) => {
+      spec.key = { ...key, runtimeId: "second" };
+    }),
+  };
+  let context: { controller: typeof original; project: string; folder: string } | undefined = {
+    controller: original,
+    project: "project",
+    folder: "/project",
+  };
+  const client = {
+    state: vi.fn<AgentChatClient["state"]>(),
+    open: vi.fn<AgentChatClient["open"]>().mockResolvedValue({ generation: "gen" }),
+    send: vi.fn<AgentChatClient["send"]>().mockResolvedValue(undefined),
+    close: vi.fn<AgentChatClient["close"]>().mockResolvedValue(undefined),
+  };
+  const store = new AgentChatStore(() => context, vi.fn<(message: string) => void>(), client);
+  return {
+    store,
+    client,
+    original,
+    key,
+    retire: () => {
+      context = undefined;
+      store.reconcile();
+    },
+    replace: () => {
+      context = {
+        controller: { ...original, spec: { ...spec, key: { ...key, runtimeId: "replacement" } } },
+        project: "project",
+        folder: "/project",
+      };
+      store.reconcile();
+    },
+    move: () => {
+      if (context) context.folder = "/replacement";
+      store.reconcile();
+    },
+  };
+}
+
+describe("agent chat ownership", () => {
+  const pane = "pane";
+  it("attaches the channel before open settles and admits only the negotiated generation", async () => {
+    const { store, client } = fixture();
+    const opened = deferred<{ generation: string }>();
+    client.open.mockImplementation(async (_key, receive) => {
+      receive({ generation: "other", kind: "assistant", text: "stale" });
+      receive({ generation: "gen", kind: "assistant", text: "first" });
+      return opened.promise;
+    });
+    const opening = store.open(pane);
+    await store.open(pane);
+    expect(client.open).toHaveBeenCalledTimes(1);
+    expect(store.snapshot(pane)?.events).toEqual([]);
+    opened.resolve({ generation: "gen" });
+    await opening;
+    expect(store.snapshot(pane)?.events.map((e) => e.text)).toEqual(["first"]);
+  });
+
+  it("reaps an open that arrives after pane retirement", async () => {
+    const { store, client, retire, key } = fixture();
+    const opened = deferred<{ generation: string }>();
+    client.open.mockReturnValue(opened.promise);
+    const opening = store.open(pane);
+    await vi.waitFor(() => expect(client.open).toHaveBeenCalledOnce());
+    retire();
+    opened.resolve({ generation: "late" });
+    await opening;
+    expect(client.close).toHaveBeenCalledWith({ key, generation: "late" });
+    expect(store.snapshot(pane)).toBeUndefined();
+  });
+
+  it("retains edited drafts across acknowledgement, background notes and process handoff", async () => {
+    const { store, client, original } = fixture();
+    await store.open(pane);
+    const token = store.current("project", pane)!.token;
+    const accepted = deferred<void>();
+    client.send.mockReturnValueOnce(accepted.promise);
+    store.draft(pane, "first");
+    const sending = store.submit(pane, "first");
+    store.draft(pane, "next");
+    client.open.mock.calls[0]![1]({ generation: "gen", kind: "assistant", text: "reply" });
+    accepted.resolve();
+    await sending;
+    expect(store.snapshot(pane)?.events.map((e) => e.text)).toEqual(["first", "reply"]);
+    expect(await store.send("project", pane, token, "note")).toEqual({ ok: true });
+    expect(store.snapshot(pane)?.draft).toBe("next");
+    await store.raw(pane);
+    expect(original.setChatInputLocked.mock.calls.map(([locked]) => locked)).toEqual([true, false]);
+    await store.open(pane);
+    expect(client.open.mock.calls[1]?.[0].runtimeId).toBe("second");
+    expect((await store.send("project", pane, token, "stale")).ok).toBe(false);
+    expect(store.snapshot(pane)?.draft).toBe("next");
+    expect(client.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the failed receiver available for raw recovery and preserves its error", async () => {
+    const { store, client, original } = fixture();
+    client.open.mockImplementation(async (_key, receive) => {
+      receive({ generation: "gen", kind: "error", text: "Missing saved conversation" });
+      receive({ generation: "gen", kind: "closed", text: "" });
+      return { generation: "gen" };
+    });
+    await store.open(pane);
+    expect(store.snapshot(pane)).toMatchObject({
+      status: "failed",
+      error: "Missing saved conversation",
+    });
+    original.resumeFromChat.mockRejectedValueOnce(new Error("Folder unavailable"));
+    await store.raw(pane);
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "chat",
+      status: "failed",
+      error: "Folder unavailable",
+    });
+    await store.raw(pane);
+    expect(store.snapshot(pane)).toMatchObject({ view: "cli", status: "ready" });
+  });
+
+  it("retires the receiver when the saved project folder changes", async () => {
+    const { store, client, move } = fixture();
+    await store.open(pane);
+    const token = store.current("project", pane)!.token;
+    move();
+    expect((await store.send("project", pane, token, "old notes")).ok).toBe(false);
+    expect(client.send).not.toHaveBeenCalled();
+    expect(client.close).toHaveBeenCalledOnce();
+  });
+
+  it("can return to raw while a turn is waiting for its receiver", async () => {
+    const { store, client, original } = fixture();
+    await store.open(pane);
+    store.draft(pane, "keep on refusal");
+    const ack = deferred<void>();
+    client.send.mockReturnValue(ack.promise);
+    const sending = store.submit(pane, "keep on refusal");
+    await store.raw(pane);
+    expect(original.resumeFromChat).toHaveBeenCalledOnce();
+    ack.reject(new Error("The chat was closed."));
+    await expect(sending).rejects.toThrow("The chat was closed.");
+    expect(store.snapshot(pane)).toMatchObject({ view: "cli", draft: "keep on refusal" });
+  });
+  it("bounds early history and preserves a complete 64 KiB reply", async () => {
+    const { client, store } = fixture();
+    client.open.mockImplementation(async (_key, receive) => {
+      for (let i = 0; i < 8; ++i) {
+        receive({ generation: "gen", kind: "assistant", text: String(i).repeat(64 * 1024) });
+      }
+      return { generation: "gen" };
+    });
+    await store.open(pane);
+    const messages = store.snapshot(pane)!.events.map((event) => event.text);
+    expect(messages.map((text) => text[0])).toEqual(["4", "5", "6", "7"]);
+    expect(messages[3]).toHaveLength(64 * 1024);
+  });
+
+  it("does not reopen the replacement pane when the previous conversation retries", async () => {
+    const { store, client, original, replace } = fixture();
+    await store.open(pane);
+    const old = deferred<void>();
+    original.resumeFromChat.mockReturnValueOnce(old.promise);
+    const retry = store.retry(pane);
+    replace();
+    await store.open(pane);
+    await store.raw(pane);
+    expect(store.snapshot(pane)?.view).toBe("cli");
+    old.resolve();
+    await retry;
+    expect(client.open).toHaveBeenCalledTimes(2);
+    expect(store.snapshot(pane)?.view).toBe("cli");
+  });
+});

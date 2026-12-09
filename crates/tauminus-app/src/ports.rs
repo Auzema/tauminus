@@ -518,6 +518,17 @@ pub enum TerminalEvent {
 /// on the process or channel directly, and both methods must be idempotent and
 /// safe to call after the stream has ended.
 pub trait Terminator: Send + Sync + 'static {
+    /// Whether this exact live process is running the given executable in the given directory.
+    fn child_uses(&self, _executable: &std::fs::File, _folder: &std::fs::File) -> bool {
+        false
+    }
+
+    /// Resolves only after the adapter has successfully waited for its own child.
+    /// Closing a transport or exhausting its grace period is insufficient.
+    fn child_reaped(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+
     /// Asks the remote side to end, as closing a terminal window does.
     fn terminate(&self);
 

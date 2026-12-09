@@ -364,6 +364,11 @@ export const commands = {
 	 *  stream; no detached terminal or persistent runtime identity is created.
 	 */
 	agentOpenPlain: (request: AgentStartView, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
+	agentChatState: (key: AgentKeyView) => typedError<ChatAvailability, CommandError>(__TAURI_INVOKE("agent_chat_state", { key })),
+	agentChatOpen: (key: AgentKeyView, onEvent: Channel<ChatEvent>) => typedError<ChatOpened, CommandError>(__TAURI_INVOKE("agent_chat_open", { key, onEvent })),
+	agentChatSend: (key: AgentKeyView, generation: string, text: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_send", { key, generation, text })),
+	agentChatClose: (key: AgentKeyView, generation: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_close", { key, generation })),
+	agentChatResumeRaw: (key: AgentKeyView, generation: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_chat_resume_raw", { key, generation, size, onOutput, onExit })),
 	/**
 	 *  Streams the Agents list of every host: every row, then each change.
 	 *  A lost link marks rows stale and never removes one.
@@ -1446,6 +1451,21 @@ export type ChangeView = {
 	status: string,
 };
 
+export type ChatAvailability = {
+	available: boolean,
+	reason: string | null,
+};
+
+export type ChatEvent = {
+	generation: string,
+	kind: EventKind,
+	text: string,
+};
+
+export type ChatOpened = {
+	generation: string,
+};
+
 /**  Whose folder a typed path is checked for. */
 export type CheckFor = 
 /**
@@ -1846,6 +1866,8 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  by itself.
  */
 "unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable";
+
+export type EventKind = "assistant" | "turnError" | "error" | "closed";
 
 /**
  *  The source of the latest report that changed or confirmed the status.

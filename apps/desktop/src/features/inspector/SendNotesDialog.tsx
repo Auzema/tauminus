@@ -48,6 +48,7 @@ export function SendNotesDialog({
   const countLabel =
     noteCount === undefined ? "context" : noteCount === 1 ? "1 note" : `${String(noteCount)} notes`;
   const actionLabel = title ? "Send to agent" : "Send notes";
+  const chat = selected?.receiver?.kind === "chat";
   const options = targets.map((target) => ({
     value: target.paneId,
     label: `${target.title} (${target.statusLabel})`,
@@ -85,7 +86,11 @@ export function SendNotesDialog({
     <Dialog
       size="md"
       title={title ?? `Send ${countLabel}`}
-      description={`Pastes the ${title ? "context" : "notes"} into the selected agent session without pressing Enter.`}
+      description={
+        chat
+          ? "Sends the notes as one message in the selected agent chat."
+          : `Pastes the ${title ? "context" : "notes"} into the selected agent session without pressing Enter.`
+      }
       dismissBlocked={sending ? actionLabel : undefined}
       onClose={onClose}
       footer={
@@ -142,7 +147,9 @@ export function SendNotesDialog({
         ) : null}
         <div className="diff-send-preview-wrap">
           <div className="diff-send-preview-head">
-            <span>Paste preview ({countLabel})</span>
+            <span>
+              {chat ? "Message" : "Paste"} preview ({countLabel})
+            </span>
           </div>
           <pre
             aria-label={title ? "Context preview" : "Formatted notes preview"}

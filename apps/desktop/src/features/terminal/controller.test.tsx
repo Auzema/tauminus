@@ -132,6 +132,84 @@ afterEach(() => {
 });
 
 describe("TerminalController with TerminalView", () => {
+  it("drops pending raw input and old terminal callbacks across chat handoff", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "old" };
+    const conversation = { hostId: null, cli: "claude-code", id: "local-conversation" };
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "plain-agent",
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude Code",
+        key,
+        conversation,
+      },
+    });
+    await mount(controller);
+    const old = sessions.events;
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await controller.setChatInputLocked(true);
+    controller.type("old input");
+    old.onExit(0, false);
+    expect(controller.lostConversation).toBeUndefined();
+    expect(controller.keepsProcessOnSwitch).toBe(true);
+    const receiver = { key, generation: "handoff" };
+    const resumed = controller.resumeFromChat(receiver);
+    const current = sessions.events;
+    expect(current).not.toBe(old);
+    expect(sessions.opened.at(-1)?.spec).toMatchObject({ fromChat: receiver });
+    // An old exit callback can arrive after the replacement has already opened.
+    current.onOutput(new TextEncoder().encode("fresh prompt"));
+    Object.assign(sessions.session, { agentKey: { ...key, runtimeId: "new" }, conversation });
+    sessions.resolveOpen();
+    await resumed;
+    old.onExit(0, false);
+    old.onOutput(new TextEncoder().encode("stale output"));
+    expect(controller.status.kind).toBe("running");
+    expect(controller.spec).not.toHaveProperty("fromChat");
+    expect(controller.spec).not.toHaveProperty("exited");
+    await controller.setChatInputLocked(false);
+    controller.type("new input");
+    await vi.waitFor(() => expect(sessions.session.write.mock.calls).toEqual([["new input"]]));
+    await vi.waitFor(() =>
+      expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
+        "fresh prompt",
+      ),
+    );
+  });
+
+  it("keeps raw recovery available when the resumed CLI exits before open acknowledges", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const conversation = { hostId: null, cli: "claude-code", id: "saved-conversation" };
+    const { controller, sessions } = setup({
+      spec: {
+        kind: "plain-agent",
+        key,
+        conversation,
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude Code",
+      },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await controller.setChatInputLocked(true);
+    sessions.events.onExit(0, false);
+    const opening = controller.resumeFromChat({ key, generation: "handoff" });
+    sessions.events.onExit(1, false);
+    Object.assign(sessions.session, {
+      agentKey: { ...key, runtimeId: "replacement" },
+      conversation,
+    });
+    sessions.resolveOpen();
+    await opening;
+    await controller.setChatInputLocked(false);
+    expect(controller.status).toMatchObject({ kind: "exited", code: 1 });
+    expect(controller.lostConversation).toEqual(conversation);
+  });
+
   it("keeps the manually typed line when an automatic Enter is refused", async () => {
     const { controller } = await running("web");
     controller.type("manual");

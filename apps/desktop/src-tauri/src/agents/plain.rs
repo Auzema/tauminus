@@ -27,7 +27,7 @@ mod windows;
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlainAgentOpened {
-    session: SessionHandle,
+    pub(super) session: SessionHandle,
     key: AgentKeyView,
     conversation: Option<String>,
 }
@@ -257,50 +257,140 @@ pub(crate) async fn agent_open_plain(
     // Every size limit is checked before a session slot is taken.
     let launch_mode = plan.mode;
     let launch = start_of(plan, &host, family, request.folder.as_deref())?;
+    let conversation = conversation.reference();
+    let prepared = match &launch {
+        Start::Local(process, None) => {
+            super::chat::Prepared::capture(&request, process, conversation.as_ref())
+        }
+        _ => None,
+    };
     let session_slot = sessions.reserve()?;
-    let (stream, mut meta) = launch
+    let (stream, meta) = launch
         .open(&shells, &preflight, &host, link.as_ref(), size)
         .await?;
-    meta.agent = true;
-    let (sink, handle) = agents.sessions.sink(ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    });
-    let session = sessions.attach(session_slot, stream, sink, meta);
-    handle.set(session).expect("new stream handle");
-    let conversation = conversation.reference();
-    let opened = PlainAgentOpened {
-        session: SessionHandle::try_from(session)?,
-        key: (&key).into(),
-        conversation: conversation.as_ref().map(|id| id.as_str().to_owned()),
-    };
-    if let Err(error) =
-        agents
-            .sessions
-            .record_plain(request, key.clone(), token, conversation, launch_mode)
-    {
-        let _ = sessions.close(session);
-        return Err(error.into());
-    }
-    if let Err(error) = agents.sessions.stream_started_replaying(
+    Foreground {
+        session_slot,
         agent_slot,
-        session,
-        &handle,
-        &*agents.screens,
+        request,
+        key,
+        token,
+        conversation,
+        launch_mode,
         size,
-        None,
-    ) {
-        // The PTY opened and has delivered its exit (or lost link) before
-        // enrolment finished. The caller needs its identity to apply that
-        // event, even when the agent row has already left the list.
-        if matches!(error, AgentError::NotFound) && handle.has_ended() {
+        prepared,
+        from_chat: None,
+    }
+    .attach(
+        &agents,
+        &sessions,
+        stream,
+        meta,
+        ChannelSink {
+            output: on_output,
+            exit: on_exit,
+        },
+    )
+}
+
+pub(super) struct Foreground {
+    pub(super) session_slot: tauminus_app::SessionSlot,
+    pub(super) agent_slot: tauminus_app::agents::AttachSlot,
+    pub(super) request: StartRequest,
+    pub(super) key: tauminus_domain::SessionKey,
+    pub(super) token: tauminus_domain::agent_launch::LaunchToken,
+    pub(super) conversation: Option<tauminus_domain::AgentRef>,
+    pub(super) launch_mode: Option<tauminus_domain::agent_launch::AgentMode>,
+    pub(super) size: TerminalSize,
+    pub(super) prepared: Option<Arc<super::chat::Prepared>>,
+    pub(super) from_chat: Option<tauminus_domain::SessionKey>,
+}
+
+impl Foreground {
+    pub(super) fn attach(
+        self,
+        agents: &AgentsState,
+        sessions: &SessionManager,
+        stream: tauminus_app::ports::TerminalStream,
+        mut meta: SessionMeta,
+        sink: ChannelSink,
+    ) -> Result<PlainAgentOpened, CommandError> {
+        let Self {
+            session_slot,
+            agent_slot,
+            request,
+            key,
+            token,
+            conversation,
+            launch_mode,
+            size,
+            prepared,
+            from_chat,
+        } = self;
+        let reaped = prepared
+            .as_ref()
+            .and_then(|_| stream.terminator.child_reaped());
+        let prepared = prepared.filter(|context| context.matches_child(&*stream.terminator));
+        meta.agent = true;
+        let (sink, handle) = agents.sessions.sink(sink);
+        let session = sessions.attach(session_slot, stream, sink, meta);
+        handle.set(session).expect("new stream handle");
+        let opened = PlainAgentOpened {
+            session: SessionHandle::try_from(session)?,
+            key: (&key).into(),
+            conversation: conversation.as_ref().map(|id| id.as_str().to_owned()),
+        };
+        if let Err(error) =
+            agents
+                .sessions
+                .record_plain(request, key.clone(), token, conversation, launch_mode)
+        {
+            let _ = sessions.close(session);
+            return Err(error.into());
+        }
+        if let Err(error) = agents.sessions.stream_started_replaying(
+            agent_slot,
+            session,
+            &handle,
+            &*agents.screens,
+            size,
+            None,
+        ) {
+            // The PTY opened and has delivered its exit (or lost link) before
+            // enrolment finished. The caller needs its identity to apply that
+            // event, even when the agent row has already left the list.
+            if matches!(error, AgentError::NotFound) && handle.has_ended() {
+                if let Some(previous) = &from_chat {
+                    agents.chats.forget(previous);
+                }
+                return Ok(opened);
+            }
+            let _ = sessions.close(session);
+            let _ = agents.sessions.remove(&key);
+            return Err(error.into());
+        }
+        if let Some(previous) = &from_chat
+            && reaped.as_ref().is_some_and(|exit| *exit.borrow())
+        {
+            agents.chats.forget(previous);
             return Ok(opened);
         }
-        let _ = sessions.close(session);
-        let _ = agents.sessions.remove(&key);
-        return Err(error.into());
+        let enrolled = match (prepared, reaped) {
+            (Some(context), Some(reaped)) => {
+                agents
+                    .chats
+                    .register(key.clone(), session, context, reaped, from_chat.as_ref())
+            }
+            _ => false,
+        };
+        if from_chat.is_some() && !enrolled {
+            let _ = sessions.close(session);
+            let _ = agents.sessions.remove(&key);
+            return Err(launch_error(
+                "The chat was closed or the resumed process could not be verified.",
+            ));
+        }
+        Ok(opened)
     }
-    Ok(opened)
 }
 
 #[cfg(test)]

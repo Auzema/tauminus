@@ -113,8 +113,10 @@ impl PtyLauncher for NativePtyLauncher {
         let read_ready = readiness.clone();
         let master = Arc::new(Mutex::new(pair.master));
         let guard = Arc::new(process::ProcessGuard::default());
+        let (reaped, child_reaped) = tokio::sync::watch::channel(false);
         let terminator = PtyTerminator {
             guard: Arc::clone(&guard),
+            child_reaped,
             killer: Mutex::new(child.clone_killer()),
             #[cfg(unix)]
             shell_pid: child.process_id().and_then(|pid| i32::try_from(pid).ok()),
@@ -138,7 +140,7 @@ impl PtyLauncher for NativePtyLauncher {
         thread::Builder::new()
             .name("pty-waiter".into())
             .spawn(move || {
-                let code = process::wait_for_exit(child, &guard);
+                let code = process::wait_for_exit(child, &guard, &reaped);
                 let _ = reader_done_rx.recv_timeout(EXIT_DRAIN);
                 let _ = events_tx.blocking_send(TerminalEvent::Exited { code });
             })?;
@@ -163,6 +165,7 @@ impl PtyLauncher for NativePtyLauncher {
 /// gone, nothing can read its output.
 struct PtyTerminator {
     guard: Arc<process::ProcessGuard>,
+    child_reaped: tokio::sync::watch::Receiver<bool>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(unix)]
     shell_pid: Option<i32>,
@@ -193,6 +196,31 @@ impl PtyTerminator {
 }
 
 impl Terminator for PtyTerminator {
+    #[cfg(target_os = "linux")]
+    fn child_uses(&self, executable: &std::fs::File, folder: &std::fs::File) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let Some(pid) = self.shell_pid else {
+            return false;
+        };
+        let matches = |file: &std::fs::File, name: &str| {
+            file.metadata()
+                .ok()
+                .zip(std::fs::metadata(format!("/proc/{pid}/{name}")).ok())
+                .is_some_and(|(wanted, actual)| {
+                    (wanted.dev(), wanted.ino()) == (actual.dev(), actual.ino())
+                })
+        };
+        let mut confirmed = false;
+        self.guard.while_alive(|| {
+            confirmed = matches(executable, "exe") && matches(folder, "cwd");
+        });
+        confirmed
+    }
+
+    fn child_reaped(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.child_reaped.clone())
+    }
+
     fn terminate(&self) {
         self.end(process::Ending::HangUp);
     }
