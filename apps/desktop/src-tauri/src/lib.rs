@@ -278,6 +278,8 @@ macro_rules! registered_commands {
             files::sftp_change,
             files::local::local_change,
             files::local::transfer_pick::<tauri::Wry>,
+            files::grants::transfer_authorize::<tauri::Wry>,
+            files::grants::transfer_receipt,
             files::local::transfer_local,
             files::local_list,
             files::transfer_existing_entries,
@@ -1329,13 +1331,15 @@ fn manage_connections<R: tauri::Runtime>(
             tauminus_pty::local_replacement_supported,
             rand::random,
         )
-        .with_recovery_directory(config_dir.join("transfers")),
+        .with_recovery_directory(config_dir.join("transfers"))
+        .with_native_transfer_paths(tauminus_pty::open_regular_transfer_file),
     ));
     app.manage(files::recovery::AtStartup::capture(
         config_dir.join("transfers"),
     ));
     app.manage(recordings::RecordingPicker(recordings::pick::<R>));
     app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
+    app.manage(files::grants::TransferGrants::default());
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home));
     drops::install(app);
@@ -1538,7 +1542,7 @@ fn init_logging() {
 pub fn run() -> anyhow::Result<()> {
     init_logging();
 
-    let app = tauri::Builder::default();
+    let app = ipc_bounds::configure(tauri::Builder::default());
     #[cfg(feature = "bench-terminal-trace")]
     let app = bench_echo::configure(app);
     #[cfg(all(target_os = "linux", feature = "bench-session-load"))]
@@ -1552,6 +1556,7 @@ pub fn run() -> anyhow::Result<()> {
         .manage(update::Updates::default())
         .invoke_handler(bounded_invoke_handler(invoke_handler()))
         .setup(|app| {
+            ipc_bounds::attach(app.handle());
             let paths = resolve_paths(app)?;
             let update_staging = paths.local_data_dir.join("updates");
             let updates = app.state::<update::Updates>();
@@ -1611,6 +1616,9 @@ pub fn run() -> anyhow::Result<()> {
                 let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
                 // First, so an open that is still resolving registers nothing.
                 previews.page_reloaded();
+                webview
+                    .state::<files::grants::TransferGrants>()
+                    .page_reloaded();
                 tauri::async_runtime::spawn(async move { previews.close_retired().await });
                 webview
                     .state::<Arc<host_links::SavedLinks>>()

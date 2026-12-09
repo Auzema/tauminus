@@ -35,7 +35,7 @@ function downloadRow(overrides: Partial<TransferView>): TransferView {
   };
 }
 
-function renderQueue(rows: TransferView[]) {
+function renderQueue(rows: TransferView[], reveal: (row: TransferView) => void = () => {}) {
   const store = new FilesStore(fakeFiles(), "web", () => {});
 
   return render(
@@ -45,21 +45,33 @@ function renderQueue(rows: TransferView[]) {
       store={store}
       expanded={true}
       toggle={() => {}}
-      reveal={() => {}}
+      reveal={reveal}
       hostNames={new Map([["web", "web$(uname)"]])}
     />,
   );
 }
 
-it("shows a mark past 4,000 characters in the route and its tooltip", async () => {
+it("reveals the selected transfer when routes differ past 4,000 characters", async () => {
   const prefix = ("/" + "a".repeat(199)).repeat(20);
   const source = prefix + "/a\u0007b/report";
   const destination = prefix + "/a^Gb/report";
   const route = `web$(uname): ${prefix}/a^Gb/report → This computer: ${prefix}/a<U+005E>Gb/report`;
-  const view = await renderQueue([downloadRow({ source, destination })]);
+  const selected = downloadRow({ id: 2, source, destination });
+  const revealed: TransferView[] = [];
+  const view = await renderQueue(
+    [downloadRow({ source: destination, destination: source }), selected],
+    (row) => revealed.push(row),
+  );
   const label = page.getByText(route, { exact: true });
   await expect.element(label).toBeVisible();
   await expect.element(label).toHaveAttribute("title", route);
+  await expect
+    .element(page.getByRole("progressbar", { name: "report progress, " + route, exact: true }))
+    .toBeVisible();
+  await page
+    .getByRole("button", { name: "Reveal report in destination, " + route, exact: true })
+    .click();
+  expect(revealed).toEqual([selected]);
   await view.unmount();
 });
 

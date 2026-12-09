@@ -3134,7 +3134,7 @@ async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is
     let contents = vec![0x55; 32 * 1024 * 1024];
     std::fs::write(&source, &contents).unwrap();
     let job = Upload {
-        local: source,
+        local: source.into(),
         remote: format!("{}/child", nested.work_path),
         host: "fixture".into(),
         destination_login: None,
@@ -3266,7 +3266,7 @@ async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_t
         let source = client.scratch.path(&format!("source-{mode:o}"));
         std::fs::write(&source, b"child contents").unwrap();
         let job = tauminus_app::ports::Upload {
-            local: source,
+            local: source.into(),
             remote: format!("{}/child", stage.work_path),
             host: "fixture".into(),
             destination_login: None,

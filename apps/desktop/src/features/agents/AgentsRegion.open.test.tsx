@@ -1812,9 +1812,24 @@ describe("the row menu", () => {
     expect(info.element().textContent).toContain("Open the session first");
   });
 
-  it("opens Session info after the row was opened", async () => {
+  it("opens Session info for the chosen agent and shows its bounded screen evidence", async () => {
     const { app, agents, host, key, id, instance } = await hostRow();
-    agents.report(key, { activity: "working" });
+    const body = "📝".repeat(508) + "秋";
+    agents.report(key, {
+      activity: "working",
+      source: "screen",
+      explanation: {
+        confirmed: {
+          source: "screen",
+          rule: "working",
+          version: 3,
+          observedMs: 100,
+          text: "Été\u200e" + body + "suite",
+        },
+        cause: null,
+        disagreement: null,
+      },
+    });
     await show(app);
     const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
@@ -1832,6 +1847,9 @@ describe("the row menu", () => {
     await expect
       .poll(() => app.getState().sessionInfo)
       .toBe(app.runtimeTabs.openTab(host.id, { instance, runtimeId: id })?.id);
+    const evidence = page.getByRole("region", { name: "Agent status" }).getByLabelText("Evidence");
+    await expect.element(evidence).toBeVisible();
+    expect(evidence.element().textContent).toBe("Été" + body);
   });
 
   it("shows each row's menu button at rest, before any hover or focus", async () => {

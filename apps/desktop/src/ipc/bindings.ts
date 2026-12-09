@@ -628,7 +628,7 @@ export const commands = {
 	 */
 	recordingCheckpoints: (id: string, onCheckpoints: Channel<ArrayBuffer>) => typedError<boolean, CommandError>(__TAURI_INVOKE("recording_checkpoints", { id, onCheckpoints })),
 	/**  Replaces the player's checkpoints for recording `id`. Needs no unlock. */
-	recordingSaveCheckpoints: (id: string, checkpoints: string) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_checkpoints", { id, checkpoints })),
+	recordingSaveCheckpoints: (request: TAURI_REQUEST) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_checkpoints", { request })),
 	recordingBookmarks: (id: string) => typedError<BookmarkSpec[], CommandError>(__TAURI_INVOKE("recording_bookmarks", { id })),
 	/**  Replaces recording `id`'s bookmarks. */
 	recordingSaveBookmarks: (id: string, bookmarks: BookmarkSpec[]) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_bookmarks", { id, bookmarks })),
@@ -801,37 +801,40 @@ export const commands = {
 	/**  A remote folder's entries, at most 100 000. */
 	sftpList: (id: number, path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("sftp_list", { id, path })),
 	/**  One change to the server's files. */
-	sftpChange: (id: number, change: ChangeSpec) => typedError<{
+	sftpChange: (id: number, change: ChangeSpec, plan: number, operation: number | null) => typedError<{
 	id: number,
 	workPath: string,
-} | null, CommandError>(__TAURI_INVOKE("sftp_change", { id, change })),
+} | null, CommandError>(__TAURI_INVOKE("sftp_change", { id, change, plan, operation })),
 	/**  Local changes initiated in a file pane. Removing a directory requires it to be empty. */
-	localChange: (change: ChangeSpec) => typedError<{
+	localChange: (change: ChangeSpec, plan: number, operation: number | null) => typedError<{
 	id: number,
 	workPath: string,
-} | null, CommandError>(__TAURI_INVOKE("local_change", { change })),
+} | null, CommandError>(__TAURI_INVOKE("local_change", { change, plan, operation })),
 	/**  Opens the native multi-file or folder picker for a local transfer source. */
 	transferPick: (folder: boolean) => typedError<string[], CommandError>(__TAURI_INVOKE("transfer_pick", { folder })),
+	transferAuthorize: (id: number | null, paths: string[], access: TransferAccess, plan: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_authorize", { id, paths, access, plan })),
+	/**  Reads or acknowledges an existing enqueue receipt; this command never starts work. */
+	transferReceipt: (plan: number, operation: number, acknowledge: boolean) => typedError<{ kind: "file"; id: number } | { kind: "directory"; work: DirectoryWork } | { kind: "sealed" } | { kind: "failed"; error: CommandError } | null, CommandError>(__TAURI_INVOKE("transfer_receipt", { plan, operation, acknowledge })),
 	/**  Queues a local file through the same anchored reader used for project downloads. */
-	transferLocal: (path: string, into: string) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into })),
+	transferLocal: (path: string, into: string, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into, plan, operation })),
 	/**  A folder on this machine. Links are listed as links, not followed. */
 	localList: (path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("local_list", { path })),
 	/**  Checks candidate basenames using the destination's own lookup rules. */
-	transferExistingEntries: (id: number | null, folder: string, names: string[], fingerprint: boolean) => typedError<EntryView_Serialize[], CommandError>(__TAURI_INVOKE("transfer_existing_entries", { id, folder, names, fingerprint })),
+	transferExistingEntries: (id: number | null, folder: string, names: string[], fingerprint: boolean, plan: number) => typedError<EntryView_Serialize[], CommandError>(__TAURI_INVOKE("transfer_existing_entries", { id, folder, names, fingerprint, plan })),
 	/**  Inspects only the selected local path without following its final symlink. */
 	localEntry: (path: string) => typedError<EntryView_Serialize, CommandError>(__TAURI_INVOKE("local_entry", { path })),
 	/**  The user's home folder, where the local side starts. */
 	localHome: () => typedError<string, CommandError>(__TAURI_INVOKE("local_home")),
 	/**  Copies a remote file into a local folder under its checked name. */
-	transferDownload: (id: number, remote: string, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_download", { id, remote, into, overwrite })),
+	transferDownload: (id: number, remote: string, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_download", { id, remote, into, overwrite, plan, operation })),
 	/**  Copies a local file into a remote folder under its name. */
-	transferUpload: (id: number, local: string, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite })),
+	transferUpload: (id: number, local: string, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite, plan, operation })),
 	/**
 	 *  Copies a file of one host into a folder of another (or the same) host.
 	 *  The bytes stream through this machine and touch no file on it.
 	 */
-	transferCopy: (from: number, path: string, to: number, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_copy", { from, path, to, into, overwrite })),
-	transferSftpFile: (spec: SftpCopySpec) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_sftp_file", { spec })),
+	transferCopy: (from: number, path: string, to: number, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_copy", { from, path, to, into, overwrite, plan, operation })),
+	transferSftpFile: (spec: SftpCopySpec, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_sftp_file", { spec, plan, operation })),
 	transferResolve: (id: number, revision: number, choice: ConflictChoiceSpec, prompts: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resolve", { id, revision, choice, prompts })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
 	/**
@@ -4277,10 +4280,15 @@ export type TopologyView = {
 /**  Detached, the session gone, or the link lost. */
 ({ kind: "ended"; reason: string | null; lost: boolean }) & { name?: never; panes?: never; shown?: never; total?: never; window?: never };
 
+export type TransferAccess = "read" | "write";
+
 /**  Which protocol an offer came in. */
 export type TransferProtocolView = "zmodem" | 
 /**  trzsz (ADR 0031). */
 "trzsz";
+
+/**  A completed mutation. Lookup failures remain errors of the receipt command. */
+export type TransferReceipt = { kind: "file"; id: number } | { kind: "directory"; work: DirectoryWork } | { kind: "sealed" } | { kind: "failed"; error: CommandError };
 
 export type TransferRecoveryView = { kind: "local"; record: string; destination: string; original: string; published: boolean } | { kind: "remote"; record: string; host: string; destination: string; original: string; published: boolean } | { kind: "unavailableHost"; host: string | null; destination: string; original: string; record: string; published: boolean } | { kind: "unreadable"; record: string } | { kind: "more"; directory: string };
 

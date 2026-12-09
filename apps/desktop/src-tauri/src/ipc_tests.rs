@@ -27,7 +27,7 @@ mod identity_delete;
 mod identity_install;
 mod inspector_reads;
 mod local_transfer;
-mod oversized_inputs;
+pub(crate) mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
 mod recording_playback;
@@ -3894,12 +3894,25 @@ pub(crate) fn call_raw_write(
     meta: &Value,
     body: InvokeBody,
 ) -> Result<Value, Value> {
+    call_raw_header(
+        app,
+        cmd,
+        crate::fs::FS_WRITE_META_HEADER,
+        &meta.to_string(),
+        body,
+    )
+}
+
+fn call_raw_header(
+    app: &App<tauri::test::MockRuntime>,
+    cmd: &str,
+    header: &'static str,
+    value: &str,
+    body: InvokeBody,
+) -> Result<Value, Value> {
     let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
     let mut headers = HeaderMap::new();
-    headers.insert(
-        crate::fs::FS_WRITE_META_HEADER,
-        tauri::http::HeaderValue::from_str(&meta.to_string()).unwrap(),
-    );
+    headers.insert(header, tauri::http::HeaderValue::from_str(value).unwrap());
     invoke_from(&webview, cmd, body, headers)
 }
 

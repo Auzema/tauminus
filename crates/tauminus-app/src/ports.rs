@@ -2142,7 +2142,7 @@ pub struct Download {
     /// App-private directory for reporting an interrupted approved replacement.
     pub recovery: Option<std::path::PathBuf>,
     pub remote: String,
-    pub local: std::path::PathBuf,
+    pub local: TransferLocalPath,
     /// The saved host, recorded with a partial copy so it only resumes
     /// against the same file.
     pub host: String,
@@ -2162,7 +2162,7 @@ pub struct Download {
 /// directory that keeps what a resume needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upload {
-    pub local: std::path::PathBuf,
+    pub local: TransferLocalPath,
     pub remote: String,
     pub host: String,
     /// The destination login fingerprint for recovery of an interactive replacement.
@@ -2213,6 +2213,97 @@ pub struct HostCopy {
     pub resume: bool,
     /// The queue item that owns the part file; see [`Download::owner`].
     pub owner: u64,
+}
+
+/// A queue pathname and its native authority. The display name remains stable
+/// across restarts. Filesystem operations use the held parent until job cleanup.
+#[derive(Clone)]
+pub struct TransferLocalPath {
+    name: std::path::PathBuf,
+    io: std::path::PathBuf,
+    lease: Option<Arc<dyn Send + Sync>>,
+    pub selected_file: Option<DirIdentity>,
+}
+
+impl TransferLocalPath {
+    #[must_use]
+    pub fn held(
+        name: std::path::PathBuf,
+        io: std::path::PathBuf,
+        lease: Arc<dyn Send + Sync>,
+        selected_file: Option<DirIdentity>,
+    ) -> Self {
+        Self {
+            name,
+            io,
+            lease: Some(lease),
+            selected_file,
+        }
+    }
+
+    #[must_use]
+    pub fn held_by_selection(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    #[must_use]
+    pub fn named(&self) -> &std::path::Path {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn display(&self) -> std::path::Display<'_> {
+        self.name.display()
+    }
+
+    #[must_use]
+    pub fn child(&self, name: &str) -> Self {
+        Self {
+            name: self.name.join(name),
+            io: self.io.join(name),
+            lease: self.lease.clone(),
+            selected_file: None,
+        }
+    }
+
+    pub fn set_file_name(&mut self, name: &str) {
+        self.name.set_file_name(name);
+        self.io.set_file_name(name);
+    }
+}
+
+impl fmt::Debug for TransferLocalPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name.fmt(f)
+    }
+}
+impl PartialEq for TransferLocalPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.io == other.io && self.selected_file == other.selected_file
+    }
+}
+impl Eq for TransferLocalPath {}
+impl<T: Into<std::path::PathBuf>> From<T> for TransferLocalPath {
+    fn from(path: T) -> Self {
+        let path = path.into();
+        Self {
+            name: path.clone(),
+            io: path,
+            lease: None,
+            selected_file: None,
+        }
+    }
+}
+impl AsRef<std::path::Path> for TransferLocalPath {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.io
+    }
+}
+impl std::ops::Deref for TransferLocalPath {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.io
+    }
 }
 
 /// A transfer as the queue keeps it, to plan, run or discard.

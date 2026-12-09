@@ -117,6 +117,8 @@ use crate::{Paths, install, invoke_handler};
 
 // Tauri only serves the packaged document when custom-protocol is enabled.
 #[cfg(not(dev))]
+mod admission;
+#[cfg(not(dev))]
 mod diagnostics;
 #[cfg(not(dev))]
 mod main_csp;
@@ -829,10 +831,11 @@ fn native_app_with(
         home: Some(dir.join("home")),
         downloads: Some(dir.join("home/Downloads")),
     };
-    let mut app = tauri::Builder::<Wry>::default()
+    let mut app = crate::ipc_bounds::configure(tauri::Builder::<Wry>::default())
         .any_thread()
-        .invoke_handler(invoke_handler())
+        .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .setup(move |app| {
+            crate::ipc_bounds::attach(app.handle());
             setup(app);
             install(app, paths);
             Ok(())

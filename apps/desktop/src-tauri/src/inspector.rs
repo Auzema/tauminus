@@ -814,10 +814,16 @@ pub(crate) async fn inspector_download<R: tauri::Runtime>(
     })
     .await?;
     let Some(into) = into else { return Ok(None) };
+    let directory = tauminus_pty::TransferDirectory::open(&into)
+        .map_err(|error| unavailable(error.to_string()))?;
+    let io = directory
+        .io_path()
+        .map_err(|error| unavailable(error.to_string()))?;
+    let into = tauminus_app::ports::TransferLocalPath::held(into, io, Arc::new(directory), None);
     let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
     scope.check(&current.scope, &current.context)?;
     let queue = app.state::<Arc<tauminus_app::Files>>();
-    let id = queue.download_project(current.files, current.scope, &path, &into)?;
+    let id = queue.download_project_selected(current.files, current.scope, &path, &into, None)?;
     u32::try_from(id)
         .map(Some)
         .map_err(|_| unavailable("Too many transfers"))

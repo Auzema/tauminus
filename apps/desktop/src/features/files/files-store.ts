@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { withFileAccess } from "@/ipc/files.ts";
 import type { PendingPrompt } from "@/features/forwards/forwards-store.ts";
 import { transferDestination } from "./transfer-text.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -101,6 +102,7 @@ export class FilesStore {
   readonly #onResolution: ((row: TransferView) => void) | undefined;
   readonly #unlock: (retry: () => void) => void;
   readonly #listeners = new Set<() => void>();
+  readonly #groupCancellations = new Map<string, Promise<void>>();
   #session: { id: number; owners: number } | undefined;
   #timer: { id: ReturnType<typeof setInterval>; interval: number } | undefined;
   /** A status read is under way; a tick meanwhile is skipped. */
@@ -369,17 +371,33 @@ export class FilesStore {
   /** Copies the selected remote files into the local folder. */
   download(): Promise<void> {
     const { remote, local, overwrite } = this.#state;
-    return this.#queue("remote", (id, name) =>
-      this.#client.download(id, joinPath(remote.path, name), local.path, overwrite),
-    );
+    return this.#queue("remote", async (id, name) => {
+      const path = joinPath(remote.path, name);
+      return withFileAccess(
+        this.#client,
+        [
+          { session: id, paths: [path], access: "read" },
+          { session: null, paths: [local.path], access: "write" },
+        ],
+        (selected) => selected.download(id, path, local.path, overwrite),
+      );
+    });
   }
 
   /** Copies the selected local files into the remote folder. */
   upload(): Promise<void> {
     const { remote, local, overwrite } = this.#state;
-    return this.#queue("local", (id, name) =>
-      this.#client.upload(id, joinPath(local.path, name), remote.path, overwrite),
-    );
+    return this.#queue("local", async (id, name) => {
+      const path = joinPath(local.path, name);
+      return withFileAccess(
+        this.#client,
+        [
+          { session: null, paths: [path], access: "read" },
+          { session: id, paths: [remote.path], access: "write" },
+        ],
+        (selected) => selected.upload(id, path, remote.path, overwrite),
+      );
+    });
   }
 
   /** Copies files dropped from the OS into the remote folder. */
@@ -391,7 +409,14 @@ export class FilesStore {
     for (const path of paths) {
       try {
         // oxlint-disable-next-line no-await-in-loop -- queued in order, each answer before the next
-        await this.#client.upload(session, path, remote.path, overwrite);
+        await withFileAccess(
+          this.#client,
+          [
+            { session: null, paths: [path], access: "read" },
+            { session, paths: [remote.path], access: "write" },
+          ],
+          (selected) => selected.upload(session, path, remote.path, overwrite),
+        );
       } catch (error) {
         failures.push(messageOf(error));
       }
@@ -421,9 +446,23 @@ export class FilesStore {
   }
 
   /** Cancels a group, such as every transfer still active, and reads the queue again. */
-  async cancelGroup(transfers: readonly number[]): Promise<void> {
-    await this.#client.cancelGroup(transfers);
-    await this.#afterAction();
+  cancelGroup(transfers: readonly number[]): Promise<void> {
+    // A group can be reconstructed by a queue read while its first request is in flight.
+    const key = transfers.join(",");
+    const pending = this.#groupCancellations.get(key);
+    if (pending) return pending;
+    const action = this.#act(
+      () =>
+        Promise.resolve()
+          .then(() => this.#client.cancelGroup(transfers))
+          .finally(() => {
+            // Once the native reply settles, retry is available even if the queue refresh is slow.
+            this.#groupCancellations.delete(key);
+          }),
+      "Could not confirm cancellation for this group. Try cancelling it again.",
+    );
+    this.#groupCancellations.set(key, action);
+    return action;
   }
 
   async pause(transfer: number): Promise<void> {
@@ -461,12 +500,13 @@ export class FilesStore {
   }
 
   /** Runs a queue action, shows why it was refused, and reads the queue. */
-  async #act(action: () => Promise<void>): Promise<void> {
+  async #act(action: () => Promise<unknown>, context?: string): Promise<void> {
     try {
       await action();
       this.#set({ ...this.#state, notice: undefined });
     } catch (error) {
-      this.#set({ ...this.#state, notice: messageOf(error) });
+      const detail = messageOf(error);
+      this.#set({ ...this.#state, notice: context ? context + " " + detail : detail });
     }
     await this.#afterAction();
   }
