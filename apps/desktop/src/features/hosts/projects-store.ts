@@ -68,23 +68,28 @@ export class ProjectsStore {
 
   /**
    * Reads the list again. Only the last of overlapping loads lands. A list
-   * that failed shows as loading again while it is read.
+   * that failed shows as loading again while it is read. A launcher can keep
+   * its previous list on error and disable the action until the next open.
+   * Returns true only when this read supplied the current list.
    */
-  async load(): Promise<void> {
-    if (!this.#client) return;
+  async load({ keepOnError = false } = {}): Promise<boolean> {
+    if (!this.#client) return false;
     const load = ++this.#loads;
-    if (this.#snapshot.status === "failed") this.#set({ status: "loading", projects: HOME_ONLY });
+    if (!keepOnError && this.#snapshot.status === "failed")
+      this.#set({ status: "loading", projects: HOME_ONLY });
     try {
       const projects = await this.#client.list();
-      if (load !== this.#loads) return;
+      if (load !== this.#loads) return false;
       this.#set({ status: "ready", projects });
+      return true;
     } catch (error) {
-      if (load !== this.#loads) return;
+      if (load !== this.#loads || keepOnError) return false;
       this.#set({
         status: "failed",
         projects: HOME_ONLY,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   }
 

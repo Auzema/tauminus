@@ -43,6 +43,7 @@ import type {
   WindowState,
   LaunchPlace,
   NewTabTarget,
+  TabLauncher,
   WorkbenchOptions,
 } from "@/app/window-state.ts";
 import {
@@ -706,10 +707,39 @@ export class TabController {
     const rect = opener.getBoundingClientRect();
     const at = { x: rect.left + 16, y: rect.bottom + 2, opener };
     const target = project ? ({ kind: "project", project } as const) : this.#newTabTarget();
+    const checkFolder =
+      target.kind === "project" && target.project.host === null && !target.project.home;
+    const launcher: TabLauncher = {
+      at,
+      target,
+      menuId,
+      fromStrip: !project,
+      ...(checkFolder && { worktreeUnavailable: "Checking the saved project folder…" }),
+    };
     this.#app.setState({
       ...this.#state,
       navSheet: this.#app.windowLayout.isPhone ? false : this.#state.navSheet,
-      tabLauncher: { at, target, menuId, fromStrip: !project },
+      tabLauncher: launcher,
+    });
+    if (checkFolder) void this.#refreshLauncherProject(launcher, target.project);
+  }
+
+  async #refreshLauncherProject(launcher: TabLauncher, project: ProjectView): Promise<void> {
+    const loaded = await this.#app.projects.load({ keepOnError: true });
+    if (this.#state.tabLauncher !== launcher) return;
+    const current = this.#currentProject(project);
+    const { at, menuId, fromStrip, target } = launcher;
+    this.#app.setState({
+      ...this.#state,
+      tabLauncher: {
+        at,
+        menuId,
+        fromStrip,
+        target: loaded && current ? { kind: "project", project: current } : target,
+        ...(!loaded && {
+          worktreeUnavailable: "Could not verify the saved folder. Reopen New tab to retry.",
+        }),
+      },
     });
   }
 
@@ -721,7 +751,8 @@ export class TabController {
   }
 
   /** Worktree creation uses the project and path named when New tab opened. */
-  launcherWorktreeReason(target: NewTabTarget): string | undefined {
+  launcherWorktreeReason({ target, worktreeUnavailable }: TabLauncher): string | undefined {
+    if (worktreeUnavailable) return worktreeUnavailable;
     if (target.kind !== "project" || target.project.host !== null || target.project.home) {
       return "Select a saved local project other than Home to create a task worktree.";
     }
@@ -732,14 +763,14 @@ export class TabController {
     return undefined;
   }
 
-  openLauncherWorktree(target: NewTabTarget): void {
-    const reason = this.launcherWorktreeReason(target);
+  openLauncherWorktree(launcher: TabLauncher): void {
+    const reason = this.launcherWorktreeReason(launcher);
     if (reason) {
       this.#app.hosts.notify(reason);
       return;
     }
-    if (target.kind === "project") {
-      this.#app.setState({ ...this.#state, launcherWorktree: target.project });
+    if (launcher.target.kind === "project") {
+      this.#app.setState({ ...this.#state, launcherWorktree: launcher.target.project });
     }
   }
 

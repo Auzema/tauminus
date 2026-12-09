@@ -11,6 +11,7 @@ use tauminus_app::{HostBook, Projects};
 use tauminus_domain::{HostRef, ProjectId};
 use tauminus_pty::LocalHost;
 use tauminus_store::{JsonHostStore, JsonProjectStore};
+use tauri::Manager;
 use tokio::sync::{Notify, watch};
 
 use super::{app, call, init_test_git, run_test_git};
@@ -102,6 +103,97 @@ async fn window(config: &Path, local: Arc<LocalHost>, exec: Arc<dyn HostExec>) -
     )
     .await
     .unwrap()
+}
+
+#[test]
+fn reopening_reads_another_windows_saved_worktree_project() {
+    let (app, dir) = app("worktree-reopen");
+    let original = dir.0.join("original");
+    let moved = dir.0.join("moved");
+    for folder in [&original, &moved] {
+        init_test_git(folder);
+        run_test_git(folder, &["commit", "--allow-empty", "-m", "fixture"]);
+    }
+    let added = call(&app, "project_add", json!({"input":{"path": original}})).unwrap();
+    let project = &added["added"];
+    let id = ProjectId::parse(project["id"].as_str().unwrap()).unwrap();
+    let local = Arc::new(LocalHost::new());
+    let writer =
+        tauri::async_runtime::block_on(window(&dir.0.join("config"), Arc::clone(&local), local));
+    tauri::async_runtime::block_on(writer.set_path(&id, moved.to_str().unwrap())).unwrap();
+
+    let create = |path: &str, name: &str| {
+        call(
+            &app,
+            "project_create_worktree",
+            json!({
+                "id": id.as_str(), "expectedPath": path, "name": name
+            }),
+        )
+    };
+    let refused = create(project["path"].as_str().unwrap(), "stale").unwrap_err();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("Reopen Task worktrees")
+    );
+    let list = || call(&app, "projects_list", json!({})).unwrap();
+    let refreshed = list();
+    let current = refreshed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project["id"])
+        .unwrap();
+    let path = current["path"].as_str().unwrap();
+    assert_eq!(Path::new(path), moved);
+    let created = create(path, "fresh").unwrap();
+    assert_eq!(
+        Path::new(created["path"].as_str().unwrap()),
+        dir.0.join("moved-task-fresh")
+    );
+    assert_eq!(
+        call(&app, "project_task_worktrees", json!({"id": id.as_str()})).unwrap(),
+        json!([created])
+    );
+    assert_eq!(
+        String::from_utf8(run_test_git(
+            &dir.0.join("moved-task-fresh"),
+            &["branch", "--show-current"]
+        ))
+        .unwrap()
+        .trim(),
+        "task/fresh"
+    );
+    assert!(!dir.0.join("original-task-fresh").exists());
+    assert!(run_test_git(&original, &["branch", "--list", "task/fresh"]).is_empty());
+
+    let notes = crate::diff_notes::service(&app.state::<crate::settings::StateDb>()).unwrap();
+    tauri::async_runtime::block_on(writer.remove(&id, &notes)).unwrap();
+    assert!(
+        list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["id"] != project["id"])
+    );
+    assert!(create(path, "removed").is_err());
+    for folder in [&original, &moved] {
+        assert!(
+            run_test_git(folder, &["branch", "--list", "task/stale", "task/removed"]).is_empty()
+        );
+        for name in ["stale", "removed"] {
+            assert!(
+                !dir.0
+                    .join(format!(
+                        "{}-task-{name}",
+                        folder.file_name().unwrap().to_str().unwrap()
+                    ))
+                    .exists()
+            );
+        }
+    }
 }
 
 #[test]

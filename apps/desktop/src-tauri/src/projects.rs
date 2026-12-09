@@ -455,7 +455,9 @@ fn project_id(id: &str) -> Result<ProjectId, CommandError> {
 pub(crate) async fn projects_list(
     state: State<'_, ProjectsState>,
 ) -> Result<Vec<ProjectView>, CommandError> {
-    Ok(views(state.projects()?).await)
+    let projects = state.projects()?;
+    projects.refresh().await?;
+    Ok(views(projects).await)
 }
 
 /// Adds a project after checking that the folder exists and can be listed,

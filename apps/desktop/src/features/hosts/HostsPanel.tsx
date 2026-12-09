@@ -963,6 +963,8 @@ export function HostsPanel({
             hosts={hosts}
             projects={treeProjects}
             tabs={tabRefs}
+            worktrees={taskTrees}
+            onOpenWorktree={setSelectedTask}
             sessionTabs={sessionTabs}
             projectsReady={projectsReady}
             inspector={inspector}

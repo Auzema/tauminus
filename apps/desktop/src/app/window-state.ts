@@ -215,6 +215,7 @@ export interface LaunchPlace {
 }
 
 export interface TabLauncher {
+  readonly worktreeUnavailable?: string;
   readonly at: MenuAnchor;
   readonly target: NewTabTarget;
   readonly menuId: string | undefined;

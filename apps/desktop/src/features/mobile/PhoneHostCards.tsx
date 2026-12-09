@@ -29,18 +29,22 @@ import {
   projectsOf,
   tabsOf,
   type HostNode,
+  type ProjectWorktrees,
   type TabRef,
   type TreeIndex,
 } from "@/features/hosts/host-tree.ts";
 import { hostKey, projectKey } from "@/features/hosts/tree-state.ts";
 import { isSpaceProject } from "@/features/hosts/session-rows.ts";
 import type { HostView, LinkView, ProjectView } from "@/ipc/index.ts";
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import "./phone-hosts.css";
 
 type ProjectScreen = "Files" | "Changes";
 
 interface Actions {
   shell: Workbench;
+  worktrees: ProjectWorktrees;
+  onOpenWorktree: (task: TaskWorktreeView) => void;
   onHostMenu: (host: HostNode, link?: LinkView) => MenuEntry[];
   onAddProject: (host: HostNode) => void;
   onReconnect: (host: HostView) => void;
@@ -252,6 +256,9 @@ function PhoneHostCard({
         <div className="tm-phone-host-projects">
           {projects.map((project) => {
             const tabs = tabsOf(index, project);
+            const canHaveWorktrees =
+              project.host === null && !project.home && !isSpaceProject(project.id);
+            const tasks = actions.worktrees.get(project.id);
             const projectOpen = open.isOpen(projectKey(project.id));
             return (
               <div key={project.id}>
@@ -283,9 +290,9 @@ function PhoneHostCard({
                       </span>
                     )}
                   </button>
-                  {tabs.length > 0 && (
+                  {(tabs.length > 0 || canHaveWorktrees) && (
                     <IconButton
-                      label={`${projectOpen ? "Hide" : "Show"} tabs in ${project.name}`}
+                      label={`${projectOpen ? "Hide" : "Show"} ${canHaveWorktrees ? "tabs and worktrees" : "tabs"} in ${project.name}`}
                       aria-expanded={projectOpen}
                       icon={<ChevronRight className={projectOpen ? "rotate-90" : ""} />}
                       onClick={() => shell.tree.toggle(projectKey(project.id))}
@@ -302,6 +309,17 @@ function PhoneHostCard({
                 {projectOpen &&
                   tabs.map((tab) => (
                     <PhoneTab key={tab.id} tab={tab} shell={shell} done={actions.onDone} />
+                  ))}
+                {projectOpen &&
+                  tasks?.map((task) => (
+                    <button
+                      key={task.path}
+                      type="button"
+                      className="tm-phone-host-tab"
+                      onClick={() => actions.onOpenWorktree(task)}
+                    >
+                      <Folder /> {task.branch}
+                    </button>
                   ))}
               </div>
             );
