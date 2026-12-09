@@ -371,6 +371,23 @@ fn save_password_identity(
     identity
 }
 
+/// Run the workflow with an unlocked vault and inspect its IPC replies and process output.
+fn app_with_saved_credentials(
+    name: &str,
+    fixture: impl Fn(),
+) -> Option<(App<tauri::test::MockRuntime>, Scratch)> {
+    const MASTER: &str = "fixture-228-workflow-master";
+    const PASSWORD: &str = r"fixture-228\workflow-password";
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
+    if canaries.checked_child(fixture) {
+        return None;
+    }
+    let (app, scratch) = app(name);
+    app.manage(canaries);
+    save_password_identity(&app, MASTER, PASSWORD);
+    Some((app, scratch))
+}
+
 #[derive(Clone)]
 struct SecretFlowCanaries(Vec<&'static str>);
 
@@ -548,7 +565,12 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
     use crate::host_opens::PendingOpens;
     use std::time::{Duration, Instant};
 
-    let (app, _dir) = app("pending-host-open");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "pending-host-open",
+        pending_saved_host_commands_share_admission_and_settle_without_a_prompt,
+    ) else {
+        return;
+    };
     let inserted = call(
         &app,
         "host_save",
@@ -678,7 +700,12 @@ fn agent_user_send_commands_use_the_managed_input_gate() {
 
 #[test]
 fn git_diff_notes_commands_save_format_and_remove_project_notes() {
-    let (app, _dir) = app("git-diff-notes");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "git-diff-notes",
+        git_diff_notes_commands_save_format_and_remove_project_notes,
+    ) else {
+        return;
+    };
     let project = tauminus_domain::ProjectId::parse("home").unwrap();
     let scope = json!({"projectId": project.as_str()});
     assert_eq!(
@@ -741,7 +768,12 @@ fn removing_a_project_clears_its_persisted_notes_and_rejects_late_saves() {
 
 #[test]
 fn git_diff_notes_commands_consume_the_revisions_in_the_prepared_paste() {
-    let (app, _dir) = app("git-diff-notes-prepare-consume");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "git-diff-notes-prepare-consume",
+        git_diff_notes_commands_consume_the_revisions_in_the_prepared_paste,
+    ) else {
+        return;
+    };
     let scope = json!({"projectId": "home"});
     assert_eq!(
         call(&app, "git_diff_notes_prepare_send", scope.clone()),
@@ -843,7 +875,11 @@ fn agent_input_guards_cross_ipc_and_a_bad_output_count_is_refused() {
 
 #[test]
 fn hosts_commands_run_against_the_managed_state() {
-    let (app, _dir) = app("hosts");
+    let Some((app, _dir)) =
+        app_with_saved_credentials("hosts", hosts_commands_run_against_the_managed_state)
+    else {
+        return;
+    };
     assert_eq!(call(&app, "ssh_config_aliases", json!({})), Ok(json!(0)));
     assert_eq!(
         call(&app, "hosts_list", json!({})),
@@ -900,7 +936,12 @@ fn hosts_commands_run_against_the_managed_state() {
 fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
     use tauminus_agents::config_entry::{Answer, Change, ConfigEntry, Consent};
     use tauminus_domain::{HostRef, agent_launch::AgentCli};
-    let (app, dir) = app("settings-hook-receipt");
+    let Some((app, dir)) = app_with_saved_credentials(
+        "settings-hook-receipt",
+        settings_removes_only_a_registered_hook_through_the_actual_local_adapter,
+    ) else {
+        return;
+    };
     let file = dir.0.join("user-hooks");
     let user = "keep = original\n";
     std::fs::write(&file, user).unwrap();
@@ -2458,7 +2499,11 @@ fn shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review
 
 #[test]
 fn settings_commands_run_against_the_managed_state() {
-    let (app, _dir) = app("settings");
+    let Some((app, _dir)) =
+        app_with_saved_credentials("settings", settings_commands_run_against_the_managed_state)
+    else {
+        return;
+    };
     let list = call(&app, "settings_list", json!({"host": null})).unwrap();
     assert_eq!(setting(&list, "appearance.theme")["source"], "default");
 
@@ -2561,7 +2606,11 @@ fn settings_commands_run_against_the_managed_state() {
 /// first; an id the store would not take is refused before it is written.
 #[test]
 fn recent_projects_round_trip_through_state_db() {
-    let (app, _dir) = app("recents");
+    let Some((app, _dir)) =
+        app_with_saved_credentials("recents", recent_projects_round_trip_through_state_db)
+    else {
+        return;
+    };
     assert_eq!(call(&app, "recent_projects", json!({})).unwrap(), json!([]));
     for project in ["api", "web", "api", "home"] {
         call(&app, "recent_project_note", json!({"project": project})).unwrap();
@@ -3453,7 +3502,12 @@ fn the_sidebar_loads_back_from_state_db_clamped() {
 
 #[test]
 fn the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar() {
-    let (app, _dir) = app("inspector-layout");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "inspector-layout",
+        the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar,
+    ) else {
+        return;
+    };
     // Nothing saved yet.
     assert_eq!(
         call(&app, "layout_inspector", json!({})).unwrap(),
@@ -3510,7 +3564,12 @@ fn the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar() {
 
 #[test]
 fn the_open_tree_branches_load_back_from_state_db() {
-    let (app, _dir) = app("tree-layout");
+    let Some((app, _dir)) = app_with_saved_credentials(
+        "tree-layout",
+        the_open_tree_branches_load_back_from_state_db,
+    ) else {
+        return;
+    };
     // Nothing saved: hosts open, tab lists closed.
     assert_eq!(
         call(&app, "layout_open_branches", json!({})).unwrap(),
@@ -3968,7 +4027,12 @@ fn git_commit_receipt_uses_published_objects_after_external_staging() {
 
 #[test]
 fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
-    let (app, scratch) = app("git-round-trip");
+    let Some((app, scratch)) = app_with_saved_credentials(
+        "git-round-trip",
+        git_ipc_round_trips_unborn_index_diffs_and_commit,
+    ) else {
+        return;
+    };
     let root = scratch.0.join("repo");
     std::fs::create_dir_all(&root).unwrap();
     for args in [
