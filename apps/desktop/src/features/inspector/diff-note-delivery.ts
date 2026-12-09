@@ -4,7 +4,7 @@
 import type { Workbench } from "@/app/workbench.ts";
 import type { WorkbenchOptions } from "@/app/window-state.ts";
 import { statusWord, type ListedAgent } from "@/features/agents/agents-list.ts";
-import { paneAgent } from "@/features/agents/pane-agent.ts";
+import { isMovedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
 import { AUTHENTICATION_PROMPT, type UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { asPaste, defusePaste } from "@/features/terminal/paste.ts";
@@ -233,6 +233,10 @@ export class DiffNoteDelivery {
     loaded: boolean,
   ): boolean {
     if (tab.kind === "diff" || tab.kind === "preview") return false;
+    // The enclosing tab's folder and session project describe the destination of a move.
+    if (isMovedAgentPane(controller, row)) {
+      return row.key.hostId === targetProject.host && (row.projectId ?? HOME_PROJECT) === projectId;
+    }
     if (
       tab.folder !== undefined &&
       targetProject.path !== undefined &&

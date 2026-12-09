@@ -4,6 +4,7 @@
 import type { Workbench } from "@/app/workbench.ts";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import type { RuntimeSessionState } from "@/features/workspace/session-info.ts";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import type { ListedAgent } from "./agents-list.ts";
 
@@ -21,6 +22,22 @@ export function controlPaneAgent(
     if (row.pane === null && row.key.runtimeId === runtime.key.runtimeId) unbound = row;
   }
   return unbound;
+}
+
+/** A moved pane still has its agent's tmux pane id on the same host and server. */
+export function isMovedAgentPane(
+  controller: TerminalController | undefined,
+  row: ListedAgent | undefined,
+): row is ListedAgent & { pane: number } {
+  const spec = controller?.spec;
+  return (
+    spec?.kind === "runtime" &&
+    row?.pane != null &&
+    row.pane === controller?.tmuxPane &&
+    row.key.hostId === spec.hostId &&
+    row.key.instance === spec.key.instance &&
+    row.key.runtimeId !== spec.key.runtimeId
+  );
 }
 
 export function paneAgent(
