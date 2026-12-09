@@ -777,6 +777,8 @@ export const commands = {
 	previewNavigate: (id: string, address: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_navigate", { id, address })),
 	/**  Reloads the page. Its cookies stay. */
 	previewReload: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_reload", { id })),
+	/**  Captures sanitized element context from the selected preview on user request. */
+	previewPickElement: (id: string) => typedError<string | null, CommandError>(__TAURI_INVOKE("preview_pick_element", { id })),
 	/**
 	 *  Moves the view with its tab, in logical pixels of the main window. The
 	 *  backend clamps it to the window.

@@ -227,6 +227,10 @@ export function fakePreview(
       sinks.get(id)?.({ kind: "page", address: found.origin + path, loading: false });
       return undefined;
     },
+    async pickElement(id) {
+      view(id);
+      return null;
+    },
     async reload(id) {
       const found = view(id);
       found.reloads += 1;

@@ -265,6 +265,7 @@ macro_rules! registered_commands {
             preview::preview_open,
             preview::preview_navigate,
             preview::preview_reload,
+            preview::preview_pick_element,
             preview::preview_place,
             preview::preview_close,
             files::sftp_open,

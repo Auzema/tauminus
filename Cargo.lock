@@ -5601,6 +5601,7 @@ dependencies = [
  "flate2",
  "glob",
  "hmac",
+ "javascriptcore-rs",
  "minisign-verify",
  "nix 0.28.0",
  "open",

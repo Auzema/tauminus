@@ -190,6 +190,7 @@
     "allow-preview-open",
     "allow-preview-navigate",
     "allow-preview-reload",
+    "allow-preview-pick-element",
     "allow-preview-place",
     "allow-preview-close",
     "allow-sftp-open",

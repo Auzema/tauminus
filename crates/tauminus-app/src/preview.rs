@@ -198,6 +198,18 @@ pub trait PreviewHost: Send + Sync {
 
     fn reload(&self, label: &str) -> Result<(), PreviewHostError>;
 
+    /// Starts a bounded element selection in an isolated browser world.
+    fn pick_element(
+        &self,
+        _label: &str,
+        _port: u16,
+        _reply: tokio::sync::oneshot::Sender<Result<Option<String>, PreviewHostError>>,
+    ) -> Result<(), PreviewHostError> {
+        Err(PreviewHostError(
+            "Element selection is unavailable on this platform.".into(),
+        ))
+    }
+
     /// Moves the view, clamped to the window.
     fn place(&self, label: &str, bounds: Bounds) -> Result<(), PreviewHostError>;
 
@@ -626,6 +638,23 @@ impl Previews {
     /// [`PreviewError`].
     pub fn reload(&self, id: PreviewId) -> Result<(), PreviewError> {
         self.dispatch(id, |host, label, _| Ok(host.reload(label)?))
+    }
+
+    /// Waits for a user-selected element of this exact open, then rechecks that
+    /// it still exists before passing its untrusted text to the main window.
+    ///
+    /// # Errors
+    /// A stale view, a failed native selection or an unresponsive engine.
+    pub async fn pick_element(&self, id: PreviewId) -> Result<Option<String>, PreviewError> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.dispatch(id, |host, label, open| {
+            Ok(host.pick_element(label, open.listener.port(), send)?)
+        })?;
+        let result = tokio::time::timeout(Duration::from_secs(35), receive)
+            .await
+            .map_err(|_| PreviewHostError("Element selection timed out.".into()))?
+            .map_err(|_| PreviewHostError("The preview was closed.".into()))??;
+        self.dispatch(id, |_, _, _| Ok(result))
     }
 
     /// Moves the view with its tab.

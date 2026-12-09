@@ -189,6 +189,7 @@ const COMMANDS: &[&str] = &[
     "preview_open",
     "preview_navigate",
     "preview_reload",
+    "preview_pick_element",
     "preview_place",
     "preview_close",
     "forward_check",
