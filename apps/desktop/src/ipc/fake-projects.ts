@@ -736,6 +736,10 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       return `${path}-recovery`;
     },
     list: () => Promise.resolve(list()),
+    localTerminalProjectIds: () =>
+      Promise.resolve(
+        stored.filter((project) => project.host === null).map((project) => project.id),
+      ),
     add: async (input: ProjectAddInput): Promise<AddedProjectView> => {
       const host = input.host ?? null;
       if (host !== null && !hostsNow().includes(host)) {

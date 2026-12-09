@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use tauminus_app::ports::{
-    BoundHostExec, BoxFuture, DirIdentity, ExecError, ExecOutput, ExecRequest, HostExec, PinnedFile,
+    BoundHostExec, BoxFuture, DirIdentity, ExecError, ExecOutput, ExecRequest, HostExec,
+    PinnedFile, ProjectStore,
 };
 use tauminus_app::{HostBook, Projects};
 use tauminus_domain::{HostRef, ProjectId};
@@ -466,6 +467,143 @@ async fn window(config: &Path, local: Arc<LocalHost>, exec: Arc<dyn HostExec>) -
 }
 
 #[test]
+fn ordinary_projects_list_returns_the_published_projects_during_a_save() {
+    let (app, dir) = app("project-list-during-save");
+    let add = |name: &str| {
+        let path = dir.0.join(name);
+        std::fs::create_dir(&path).unwrap();
+        call(
+            &app,
+            "project_add",
+            json!({"input": {"path": path, "name": name}}),
+        )
+        .unwrap()
+    };
+    let first = add("First");
+    let second = add("Second");
+    let id = ProjectId::parse(second["added"]["id"].as_str().unwrap()).unwrap();
+    let published = call(&app, "projects_list", json!({})).unwrap();
+    assert!(published.as_array().unwrap().contains(&first["added"]));
+    assert!(published.as_array().unwrap().contains(&second["added"]));
+
+    let state = app.state::<crate::projects::ProjectsState>();
+    let projects = state.projects().unwrap();
+    let store = JsonProjectStore::new(dir.0.join("config/projects.json"));
+    let webview = app.get_webview_window("main").unwrap();
+    tauri::async_runtime::block_on(async {
+        let (writers, _) = store.hold_project(&id).await.unwrap();
+        let mut rename = std::pin::pin!(projects.rename(&id, "Renamed"));
+        // Start the rename while its file writer is excluded, then leave the
+        // future suspended at save until after the ordinary webview reply.
+        tokio::select! {
+            biased;
+            result = &mut rename => panic!("rename should be waiting for the writer: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        drop(writers);
+        let list = tauri::async_runtime::spawn_blocking(move || {
+            super::call_from(&webview, "projects_list", json!({}))
+        });
+        let during = tokio::time::timeout(Duration::from_secs(5), list).await;
+        rename.await.unwrap();
+        assert_eq!(
+            during
+                .expect("list waited for the paused rename")
+                .unwrap()
+                .unwrap(),
+            published
+        );
+    });
+    let after = call(&app, "projects_list", json!({})).unwrap();
+    assert!(after.as_array().unwrap().contains(&first["added"]));
+    assert!(
+        after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == second["added"]["id"] && p["name"] == "Renamed")
+    );
+}
+
+#[test]
+fn new_local_terminal_starts_in_the_committed_folder_or_home_after_removal() {
+    let (app, dir) = app("shortcut-committed-cwd");
+    let old = dir.0.join("old");
+    let moved = dir.0.join("moved");
+    let home = dir.0.join("home");
+    for folder in [&old, &moved] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let added = call(&app, "project_add", json!({"input": {"path": old}})).unwrap();
+    let id = ProjectId::parse(added["added"]["id"].as_str().unwrap()).unwrap();
+    let local = Arc::new(LocalHost::new());
+    let writer =
+        tauri::async_runtime::block_on(window(&dir.0.join("config"), Arc::clone(&local), local));
+    tauri::async_runtime::block_on(writer.set_path(&id, moved.to_str().unwrap())).unwrap();
+    let published = || call(&app, "projects_list", json!({})).unwrap();
+    let original = published();
+    assert!(
+        original
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == added["added"]["id"]
+                && Path::new(row["path"].as_str().unwrap()) == old)
+    );
+
+    // Let the actual shell create a relative marker to report where it started.
+    let open = |marker: &str, expected: &Path| {
+        let ids = call(&app, "local_terminal_project_ids", json!({})).unwrap();
+        let project = if ids.as_array().unwrap().contains(&added["added"]["id"]) {
+            id.as_str()
+        } else {
+            "home"
+        };
+        let handle = call(
+            &app,
+            "session_open",
+            json!({
+                "project": project, "size": {"cols": 80, "rows": 24},
+                "onOutput": "__CHANNEL__:1", "onExit": "__CHANNEL__:2"
+            }),
+        )
+        .unwrap();
+        let write = call(
+            &app,
+            "session_write",
+            json!({"id": handle, "data": format!("echo here > {marker}\r")}),
+        );
+        let observed = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while ![&old, &moved, &home]
+                    .iter()
+                    .any(|path| path.join(marker).is_file())
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+        });
+        call(&app, "session_close", json!({"id": handle})).unwrap();
+        write.unwrap();
+        observed.expect("shell did not create its relative marker");
+        for folder in [&old, &moved, &home] {
+            assert_eq!(
+                folder.join(marker).is_file(),
+                folder.as_path() == expected,
+                "{}",
+                folder.display()
+            );
+        }
+    };
+    open("shortcut-moved.txt", &moved);
+    let notes = crate::diff_notes::service(&app.state::<crate::settings::StateDb>()).unwrap();
+    tauri::async_runtime::block_on(writer.remove(&id, &notes)).unwrap();
+    assert_eq!(published(), original);
+    open("shortcut-removed.txt", &home);
+}
+
+#[test]
 fn reopening_reads_another_windows_saved_worktree_project() {
     let (app, dir) = app("worktree-reopen");
     let original = dir.0.join("original");
@@ -498,7 +636,7 @@ fn reopening_reads_another_windows_saved_worktree_project() {
             .unwrap()
             .contains("Reopen Task worktrees")
     );
-    let list = || call(&app, "projects_list", json!({})).unwrap();
+    let list = || call(&app, "projects_list", json!({"refresh": true})).unwrap();
     let refreshed = list();
     let current = refreshed
         .as_array()

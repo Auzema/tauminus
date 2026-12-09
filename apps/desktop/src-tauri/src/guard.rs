@@ -802,6 +802,21 @@ pub(crate) async fn guard_reply(
 /// so a channel whose window is gone is noticed and its slot released.
 const ALIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Notify the receiver even when a reload cancels its task before the first poll.
+struct ApprovalChannel(Channel<GuardApprovalEventView>);
+
+impl ApprovalChannel {
+    fn send(&self, event: GuardApprovalEventView) -> tauri::Result<()> {
+        self.0.send(event)
+    }
+}
+
+impl Drop for ApprovalChannel {
+    fn drop(&mut self) {
+        let _ = self.send(GuardApprovalEventView::Closed);
+    }
+}
+
 /// Makes room for one more subscription: finished ones go, and at the limit the
 /// oldest is ended, since a view that reloads leaves its old subscription behind
 /// and the new one is the viewer. O(`MAX_STREAMS`).
@@ -827,6 +842,7 @@ pub(crate) fn guard_approvals(
     make_room(&mut streams);
     // The hub makes room too: its own limit drops its oldest subscriber.
     let mut stream = guard.broker.subscribe();
+    let on_event = ApprovalChannel(on_event);
     streams.push(tauri::async_runtime::spawn(async move {
         let mut alive = tokio::time::interval(ALIVE_EVERY);
         alive.tick().await;
@@ -847,8 +863,6 @@ pub(crate) fn guard_approvals(
                 }
             }
         }
-        // The hub dropped this subscriber: say so, so the view subscribes again.
-        let _ = on_event.send(GuardApprovalEventView::Closed);
     }));
     Ok(())
 }

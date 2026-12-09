@@ -5,6 +5,7 @@ import type { Workbench } from "@/app/workbench.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
+import { plainSshSpec } from "@/features/workspace/session-place.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import { cliName } from "@/features/agents/agents-list.ts";
 import { paneAgent } from "@/features/agents/pane-agent.ts";
@@ -118,7 +119,8 @@ export function resumeLostPane(shell: Workbench, pane: PaneId): void {
   const tab = shell.workspace.getSnapshot().tabs.find((item) => paneIds(item.root).includes(pane));
   if (!original || !ref || !tab) return;
   const host = shell.hosts.getSnapshot().view.hosts.find((item) => item.id === ref.hostId);
-  if (ref.hostId !== null && (!host || host.protocol !== "ssh" || !host.target)) {
+  const saved = host && plainSshSpec(host);
+  if (ref.hostId !== null && !saved) {
     shell.toast("The saved SSH host for this conversation is unavailable.");
     return;
   }
@@ -131,15 +133,8 @@ export function resumeLostPane(shell: Workbench, pane: PaneId): void {
   }
   const folder = tab.folder ?? project?.path;
   const place = { ...(project ? { project: project.id } : {}), ...(folder ? { folder } : {}) };
-  const shellSpec: SessionSpec = host?.target
-    ? {
-        kind: "host",
-        hostId: host.id,
-        label: host.label,
-        target: host.target,
-        plain: true,
-        ...place,
-      }
+  const shellSpec: SessionSpec = saved
+    ? { ...saved, ...place }
     : { kind: "local", project: project?.id ?? HOME_PROJECT, ...place };
   const fallback = (current: PaneId, reason: string) => {
     const fresh = shell.workspace.replacePane(current, shellSpec);

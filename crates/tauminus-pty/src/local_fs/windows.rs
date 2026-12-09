@@ -267,7 +267,7 @@ impl Drop for GitIndexStage {
 /// A created directory whose handle pins its identity while children are copied.
 #[derive(Debug)]
 pub struct LocalCopyStage {
-    root: Root,
+    root: std::sync::Arc<Root>,
     target: PathBuf,
     path: PathBuf,
     holder: File,
@@ -278,6 +278,12 @@ impl LocalCopyStage {
     pub fn create(parent: &Path, name: &OsStr) -> io::Result<Self> {
         super::check_copy_name(name)?;
         let root = Root::open(parent.to_owned()).map_err(io::Error::other)?;
+        Self::in_root(std::sync::Arc::new(root), name)
+    }
+
+    pub(super) fn in_root(root: std::sync::Arc<Root>, name: &OsStr) -> io::Result<Self> {
+        super::check_copy_name(name)?;
+        let parent = &root.canonical;
         let target = parent.join(name);
         let holder_path = parent.join(super::copy_stage_name());
         let location = root.locate(&holder_path).map_err(io::Error::other)?;
@@ -321,6 +327,28 @@ impl LocalCopyStage {
             file,
         })
     }
+    pub fn selection(&self) -> Result<super::TransferDirectory, FsError> {
+        // The private holder already denies delete sharing. Keep its original
+        // handles, while allowing the queue to rename the contents at publish.
+        let canonical = final_path(&self.file).map_err(|error| map_io(error, &self.path))?;
+        let clone = |file: &File| file.try_clone().map_err(|error| map_io(error, &self.path));
+        let mut ancestors = self
+            .root
+            ._ancestry
+            .iter()
+            .map(clone)
+            .collect::<Result<Vec<_>, _>>()?;
+        ancestors.push(clone(&self.root.directory)?);
+        ancestors.push(clone(&self.holder)?);
+        let root = Root {
+            original: self.path.clone(),
+            canonical,
+            directory: clone(&self.file)?,
+            _ancestry: ancestors,
+        };
+        Ok(super::TransferDirectory(std::sync::Arc::new(root)))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -395,6 +423,54 @@ impl Root {
             directory,
             _ancestry: ancestry,
         })
+    }
+
+    pub(super) fn descend(&self, relative: &Path) -> Result<Self, FsError> {
+        let mut canonical = self.canonical.clone();
+        let mut ancestry = self
+            ._ancestry
+            .iter()
+            .map(File::try_clone)
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|error| map_io(error, &canonical))?;
+        let mut directory = self
+            .directory
+            .try_clone()
+            .map_err(|error| map_io(error, &canonical))?;
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(FsError::EscapesRoot);
+            };
+            canonical.push(name);
+            let child = relative_open(
+                &directory,
+                name,
+                FILE_TRAVERSE | FILE_LIST_DIRECTORY,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+                FILE_SHARE_READ_WRITE,
+                &canonical,
+            )?;
+            check_directory(&child, &canonical)?;
+            ancestry.push(directory);
+            directory = child;
+        }
+        Ok(Self {
+            original: self.original.join(relative),
+            canonical,
+            directory,
+            _ancestry: ancestry,
+        })
+    }
+
+    pub(super) fn selected_path(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub(super) fn transfer_io_path(&self) -> Result<PathBuf, FsError> {
+        // Every ancestor denies delete sharing. Recheck the final handle before
+        // handing the canonical spelling to pathname-based Windows APIs.
+        self.verified_path(&self.directory, &self.canonical)
     }
 
     pub(super) fn canonicalize(&self, path: &Path) -> Result<PathBuf, FsError> {

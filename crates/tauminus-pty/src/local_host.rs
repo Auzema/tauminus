@@ -309,7 +309,37 @@ pub fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdent
 /// Open one regular file without following its final component, and identify the opened file.
 #[cfg(windows)]
 pub fn open_pinned_file(path: &Path) -> std::io::Result<(std::fs::File, DirIdentity)> {
-    process_job::open_pinned_file(path)
+    process_job::open_pinned_file(path, false)
+}
+
+/// Open a regular transfer file without following the final component.
+pub fn open_regular_transfer_file(path: &Path) -> std::io::Result<std::fs::File> {
+    open_pinned_file(path).map(|(file, _)| file)
+}
+
+/// Open a regular transfer part or receipt for update without following its
+/// final name. A second hard link would grant writes to another pathname.
+pub fn open_single_link_file_for_update(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(std::io::Error::other(
+                "Expected a single-link regular transfer file",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        process_job::open_pinned_file(path, true).map(|(file, _)| file)
+    }
 }
 
 fn inspect_file(path: &str) -> Result<Option<PinnedFile>, ExecError> {

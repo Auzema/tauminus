@@ -458,7 +458,7 @@ struct LoginRevision {
     session: watch::Sender<u64>,
 }
 
-type LoginRevisions = HashMap<(HostId, UserName), LoginRevision>;
+type LoginRevisions = HashMap<(HostId, Option<UserName>), LoginRevision>;
 
 type PublicationObserver = Box<dyn Fn(&Inventory, &Inventory) + Send + Sync>;
 
@@ -734,26 +734,34 @@ impl HostBook {
     }
 
     /// Follows transport and channel settings for a saved shell or tmux open.
-    pub fn login_changes(&self, id: &HostId, user: &UserName) -> watch::Receiver<u64> {
-        self.subscribe_login(id, user, |revision| &revision.session)
+    pub fn login_changes<'a>(
+        &self,
+        id: &HostId,
+        user: impl Into<Option<&'a UserName>>,
+    ) -> watch::Receiver<u64> {
+        self.subscribe_login(id, user.into(), |revision| &revision.session)
     }
 
     /// Follows the effective route, authentication, identity, and protocol.
-    pub fn transport_changes(&self, id: &HostId, user: &UserName) -> watch::Receiver<u64> {
-        self.subscribe_login(id, user, |revision| &revision.transport)
+    pub fn transport_changes<'a>(
+        &self,
+        id: &HostId,
+        user: impl Into<Option<&'a UserName>>,
+    ) -> watch::Receiver<u64> {
+        self.subscribe_login(id, user.into(), |revision| &revision.transport)
     }
 
     fn subscribe_login(
         &self,
         id: &HostId,
-        user: &UserName,
+        user: Option<&UserName>,
         sender: impl FnOnce(&LoginRevision) -> &watch::Sender<u64>,
     ) -> watch::Receiver<u64> {
         let mut revisions = self
             .login_revisions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        sender(revisions.entry((id.clone(), user.clone())).or_default()).subscribe()
+        sender(revisions.entry((id.clone(), user.cloned())).or_default()).subscribe()
     }
 
     /// Observes each published inventory under the book lock. The observer
@@ -784,8 +792,8 @@ impl HostBook {
                 }
                 let transport_changed = old.map(|host| host.protocol)
                     != new.map(|host| host.protocol)
-                    || before.resolve_route(id, user).ok()
-                        != inventory.resolve_route(id, user).ok()
+                    || before.saved_route(id, user.as_ref()).ok()
+                        != inventory.saved_route(id, user.as_ref()).ok()
                     || before.identity(id).ok() != inventory.identity(id).ok();
                 if transport_watched && transport_changed {
                     revision
@@ -1318,12 +1326,12 @@ impl HostBook {
     ///
     /// # Errors
     /// [`HostsError`] for an unknown host or an unusable default jump hop.
-    pub(crate) fn tune(
+    pub(crate) fn tune<'a, D>(
         &self,
         inventory: &Inventory,
-        target: &mut SshTarget,
+        target: &mut SshTarget<D>,
         id: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
     ) -> Result<(), HostsError> {
         let path_set = inventory.sets_path(id)?;
         self.link_settings(id).apply(target, path_set, local_user)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [files]
-extend-exclude = ["apps/desktop/src/app/pager-native/MUSL-COPYRIGHT", "LICENSE", "LICENSES/", "Cargo.lock", "pnpm-lock.yaml", "*.svg", "apps/desktop/src-tauri/icons/", "apps/desktop/src-tauri/gen/", "crates/tauminus-ssh/tests/fixtures/", "crates/tauminus-agents/tests/fixtures/", "apps/desktop/src/features/complete/specs/", "vendor/portable-pty/", "vendor/russh/"]
+extend-exclude = ["apps/desktop/src/app/pager-native/MUSL-COPYRIGHT", "LICENSE", "LICENSES/", "Cargo.lock", "pnpm-lock.yaml", "*.svg", "apps/desktop/src-tauri/icons/", "apps/desktop/src-tauri/gen/", "crates/tauminus-ssh/tests/fixtures/", "crates/tauminus-agents/tests/fixtures/", "apps/desktop/src/features/complete/specs/", "vendor/portable-pty/", "vendor/russh/", "vendor/wry/"]
 
 [default]
 # Git revisions in documentation, escaped Unicode and URL-encoded test data.

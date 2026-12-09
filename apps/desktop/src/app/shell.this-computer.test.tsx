@@ -179,6 +179,57 @@ describe("This computer and the Home project", () => {
     expect(focusedSpec(app)).toEqual({ kind: "local", project: "home" });
   });
 
+  it("Ctrl+Shift+T opens the moved project folder and then Home while the published list stays stale", async () => {
+    const projects = fakeProjects({
+      home: "/home/me",
+      folders: [
+        HOME_FOLDER,
+        { host: null, path: "/work/old" },
+        { host: null, path: "/work/moved" },
+      ],
+    });
+    const { added } = await projects.add({ path: "/work/old", name: "Notes" });
+    const app = shell(fakeHosts(), projects);
+    app.workspace.newTab(
+      { host: null, project: added.id, kind: "terminal" },
+      { kind: "local", project: added.id },
+    );
+    const published = await projects.list();
+    vi.spyOn(projects, "list").mockResolvedValue(published);
+    const opened = vi.spyOn(fakeSessions, "open");
+    try {
+      await projects.setPath(added.id, "/work/moved");
+      newLocalTerminalKey(app);
+      await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(2));
+      await show(app);
+      await vi.waitFor(() =>
+        expect(
+          opened.mock.calls.some(
+            ([spec]) =>
+              spec.kind === "local" && spec.project === added.id && spec.folder === "/work/moved",
+          ),
+        ).toBe(true),
+      );
+      await projects.remove(added.id);
+      newLocalTerminalKey(app);
+      await vi.waitFor(() => expect(app.workspace.activeTab).toMatchObject(HOME_TERMINAL));
+      await show(app);
+      await vi.waitFor(() =>
+        expect(
+          opened.mock.calls.some(
+            ([spec]) =>
+              spec.kind === "local" && spec.project === "home" && spec.folder === "/home/me",
+          ),
+        ).toBe(true),
+      );
+      expect(
+        opened.mock.calls.some(([spec]) => spec.kind === "local" && spec.folder === "/work/old"),
+      ).toBe(false);
+    } finally {
+      opened.mockRestore();
+    }
+  });
+
   it("a new local terminal opens in the tab that is active once the project list is in", async () => {
     const projects = fakeProjects({
       home: "/home/me",
@@ -192,9 +243,9 @@ describe("This computer and the Home project", () => {
     app.workspace.newTab({ host: null, project: api, kind: "terminal" });
 
     // The list answers only after another tab became active.
-    const listed = await projects.list();
+    const listed = await projects.localTerminalProjectIds();
     const late = deferred<typeof listed>();
-    vi.spyOn(projects, "list").mockReturnValueOnce(late.promise);
+    vi.spyOn(projects, "localTerminalProjectIds").mockReturnValueOnce(late.promise);
     const opening = app.tabs.newLocalTerminal();
     app.workspace.activateTab(webTab);
     late.resolve(listed);

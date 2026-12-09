@@ -152,8 +152,23 @@ pub struct LocalJournal {
 
 impl LocalJournal {
     pub fn begin(state: &Path, destination: &Path, original: &Path) -> io::Result<Self> {
-        let destination = std::path::absolute(destination)?;
-        let original = std::path::absolute(original)?;
+        let display_path = |path: &Path| -> io::Result<PathBuf> {
+            let path = std::path::absolute(path)?;
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            #[cfg(target_os = "linux")]
+            if parent.starts_with("/proc/self/fd") {
+                return Ok(parent.canonicalize()?.join(name));
+            }
+            #[cfg(target_os = "macos")]
+            if parent.starts_with("/.vol") {
+                return Ok(parent.canonicalize()?.join(name));
+            }
+            let _ = (parent, name);
+            Ok(path)
+        };
+        let destination = display_path(destination)?;
+        let original = display_path(original)?;
         let path = state.join(local_record_name(&original));
         let swap = LocalSwap {
             version: 1,

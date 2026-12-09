@@ -32,6 +32,45 @@ describe("case-only destination names", () => {
   const roots = [{ source: from, entry: { ...existing, name: "report.txt" } }];
   const found = { ...existing, name: "report.txt", canReplace: true, digest: "00".repeat(32) };
 
+  it("requests native access to the selected file and destination before queueing", async () => {
+    const client = fakeFiles();
+    const authorize = vi.fn<NonNullable<typeof client.authorize>>((session) =>
+      session === null
+        ? Promise.resolve(17)
+        : Promise.reject(new Error("Transfer access cancelled")),
+    );
+    client.authorize = authorize;
+    const queue = vi.spyOn(client, "copyFile");
+    const list = vi.spyOn(client, "list");
+    await expect(
+      copyWithConflicts(client, roots, to, replace, [], vi.fn(), () => true, vi.fn()),
+    ).rejects.toThrow("Transfer access cancelled");
+    expect(authorize).toHaveBeenNthCalledWith(1, null, ["/home/me/report.txt"], "read", null);
+    expect(authorize).toHaveBeenNthCalledWith(2, 1, ["/home/ops"], "write", 17);
+    expect(authorize).toHaveBeenNthCalledWith(3, null, [], "read", 17);
+    expect(list).not.toHaveBeenCalled();
+    expect(queue).not.toHaveBeenCalled();
+  });
+
+  it("probes and enqueues with the approved plan client", async () => {
+    const client = fakeFiles();
+    const scoped = fakeFiles();
+    const authorize = vi.fn<NonNullable<typeof client.authorize>>(() => Promise.resolve(23));
+    const forPlan = vi.fn<NonNullable<typeof client.forPlan>>(() => scoped);
+    client.authorize = authorize;
+    client.forPlan = forPlan;
+    vi.spyOn(scoped, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
+    const lookup = vi.spyOn(scoped, "existingEntries").mockResolvedValue([found]);
+    const queue = vi.spyOn(scoped, "copyFile").mockResolvedValue(1);
+    const unscoped = vi.spyOn(client, "copyFile");
+    await copyWithConflicts(client, roots, to, replace, [], vi.fn(), () => true, vi.fn());
+    expect(forPlan).toHaveBeenCalledWith(23);
+    expect(lookup).toHaveBeenCalledWith(1, to.path, ["report.txt"], true);
+    expect(queue).toHaveBeenCalledOnce();
+    expect(unscoped).not.toHaveBeenCalled();
+    expect(authorize).toHaveBeenLastCalledWith(null, [], "read", 23);
+  });
+
   it.each([true, false])("uses the destination's case rules (alias exists: %s)", async (alias) => {
     const client = fakeFiles();
     vi.spyOn(client, "list").mockResolvedValue({ path: to.path, parent: "/", entries: [existing] });
@@ -707,7 +746,10 @@ it("refuses reuse of a destination folder and never copies into an unverified st
       () => {},
     ),
   ).rejects.toThrow("exists");
-  vi.spyOn(client, "change").mockResolvedValueOnce(undefined);
+  vi.spyOn(client, "change").mockResolvedValueOnce(78);
+  const cleanup = vi
+    .spyOn(client, "cancelGroup")
+    .mockRejectedValue(new Error("Cleanup unavailable"));
   await expect(
     restartGroup(
       client,
@@ -719,5 +761,6 @@ it("refuses reuse of a destination folder and never copies into an unverified st
       () => {},
     ),
   ).rejects.toThrow("private staging");
+  expect(cleanup).toHaveBeenCalledExactlyOnceWith([78]);
   expect(upload).not.toHaveBeenCalled();
 });

@@ -176,7 +176,7 @@ fn publish_new_local_with(
             ) => {}
         Err(e) => return Err(e.into()),
     }
-    let mut input = fs::File::open(stage)?;
+    let mut input = crate::open_regular_transfer_file(stage)?;
     if !FileVersion::same_local_file(staged, &input.metadata()?) {
         return Err(SftpError::Changed);
     }
@@ -437,7 +437,8 @@ fn publish_captured_original(
     let result = (|| {
         let moved = replacement_metadata(original, destination)?;
         if !approved_replacement(&moved, baseline, approval)
-            || FileVersion::read_local(original)? != Some(approval)
+            || FileVersion::read_local_with(original, crate::open_regular_transfer_file)?
+                != Some(approval)
         {
             return Err(exists());
         }

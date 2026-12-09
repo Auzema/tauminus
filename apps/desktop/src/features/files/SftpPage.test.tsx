@@ -137,6 +137,81 @@ it("shows interrupted replacements after reopening transfers with both hosts off
   expect(open).not.toHaveBeenCalled();
 });
 
+it("lets a reopened SFTP page stop waiting for approval and start a fresh copy", async () => {
+  const client = fakeFiles();
+  let stop: (() => void) | undefined;
+  const changes = new EventTarget();
+  client.approvalWait = {
+    getSnapshot: () => stop,
+    subscribe: (listener) => {
+      changes.addEventListener("change", listener);
+      return () => changes.removeEventListener("change", listener);
+    },
+  };
+  const authorize = vi
+    .fn<NonNullable<typeof client.authorize>>()
+    .mockImplementationOnce(async () => 17)
+    .mockImplementationOnce(
+      () =>
+        new Promise<number>((_resolve, reject) => {
+          stop = () => {
+            stop = undefined;
+            changes.dispatchEvent(new Event("change"));
+            reject(
+              new SessionCommandError({
+                code: "cancelled",
+                message: "Stopped waiting for transfer approval.",
+              }),
+            );
+          };
+          changes.dispatchEvent(new Event("change"));
+        }),
+    )
+    .mockImplementation(async (_id, _paths, _access, plan) => plan ?? 18);
+  client.authorize = authorize;
+  const copy = vi.spyOn(client, "copyFile");
+  const shell = { hostActions: { unlockVaultThen: () => {} } };
+  const open = () =>
+    render(
+      <SftpPage
+        client={client}
+        shell={shell}
+        hosts={[{ id: "db", label: "Build", protocol: "ssh" }]}
+        target="db"
+        links={new Map()}
+        compact={false}
+      />,
+    );
+  const select = async (view: Awaited<ReturnType<typeof open>>) => {
+    await view
+      .getByRole("region", { name: "Destination", exact: true })
+      .getByRole("button", { name: "Connect to browse" })
+      .click();
+    await view
+      .getByRole("region", { name: "Source", exact: true })
+      .getByRole("row")
+      .filter({ hasText: "notes.txt" })
+      .click();
+    return view.getByRole("button", { name: "Copy selected to Destination" });
+  };
+  const first = await open();
+  await (await select(first)).click();
+  await expect.element(first.getByRole("button", { name: "Stop waiting" })).toBeVisible();
+  await first.unmount();
+  const reopened = await open();
+  const start = await select(reopened);
+  await expect.element(start).toBeDisabled();
+  await reopened.getByRole("button", { name: "Stop waiting" }).click();
+  await expect.element(start).toBeEnabled();
+  expect(copy).not.toHaveBeenCalled();
+  expect(authorize).toHaveBeenCalledWith(null, [], "read", 17);
+  await start.click();
+  await expect.poll(() => copy.mock.calls.length).toBe(1);
+  await expect
+    .element(reopened.getByRole("button", { name: "Stop waiting" }))
+    .not.toBeInTheDocument();
+});
+
 it("opens the configured local folder and requires confirmation before queuing a replacement", async () => {
   const client = fakeFiles();
   const prefs = fakeSettings();
@@ -1258,7 +1333,7 @@ it("enqueues the same reviewed files and destination through compact steps and d
   expect(desktop.upload.mock.calls).toEqual(phone.upload.mock.calls);
 });
 
-it("restarts the original selection in a fresh folder after reopening Host tools", async () => {
+it("restarts once after reopening Host tools and retries only the old group's cancellation", async () => {
   const client = fakeFiles({ failOnce: ["notes.txt"], tickMs: 15 });
   const props = { client, shell, hosts, target: "db", links: new Map(), compact: false };
   const first = await render(<SftpPage {...props} />);
@@ -1282,6 +1357,13 @@ it("restarts the original selection in a fresh folder after reopening Host tools
   const form = reopened.getByRole("form", { name: "Restart transfer group" });
   const mkdir = vi.spyOn(client, "change");
   const upload = vi.spyOn(client, "copyFile");
+  const previous = (await client.transfers()).map((row) => row.id);
+  const cancel = vi.spyOn(client, "cancelGroup");
+  const firstReply = deferred<void>();
+  cancel.mockImplementationOnce(async () => {
+    await firstReply.promise;
+    throw new Error("Receiver unavailable");
+  });
   await form.getByLabelText("New folder name").fill("Restart");
   await form.getByRole("button", { name: "Restart copy" }).click();
   await expect.poll(() => upload.mock.calls.length).toBe(1);
@@ -1292,6 +1374,23 @@ it("restarts the original selection in a fresh folder after reopening Host tools
       ([, change]) => change.kind === "transferMkdir" && change.name === "Restart",
     ),
   ).toBe(true);
+  await expect.element(form).not.toBeInTheDocument();
+  await reopened.getByRole("button", { name: "Cancel group" }).click();
+  firstReply.resolve();
+  await expect.element(reopened.getByText(/could not confirm cancellation/i)).toBeVisible();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(previous);
+  await reopened.unmount();
+  const resumed = await render(<SftpPage {...props} />);
+  await resumed.getByRole("button", { name: /^Transfers / }).click();
+  await expect
+    .element(resumed.getByRole("button", { name: "Restart group in a new folder" }))
+    .not.toBeInTheDocument();
+  await resumed.getByRole("button", { name: "Cancel group" }).first().click();
+  await expect.poll(() => cancel.mock.calls).toEqual([[previous], [previous]]);
+  await expect
+    .element(resumed.getByText(/could not confirm cancellation/i))
+    .not.toBeInTheDocument();
+  expect(upload).toHaveBeenCalledOnce();
 });
 
 it.each(["retry", "resume"] as const)(

@@ -74,6 +74,12 @@ pub(crate) fn local_user() -> Result<String, CommandError> {
         })
 }
 
+pub(crate) fn local_login_name() -> Option<UserName> {
+    local_user()
+        .ok()
+        .and_then(|user| UserName::parse(&user).ok())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum RouteSpec {
@@ -705,8 +711,9 @@ pub(crate) async fn login(
     let invalid =
         |e: &dyn std::fmt::Display| CommandError::new(ErrorCode::InvalidArgument, e.to_string());
     let id = HostId::parse(id).map_err(|e| invalid(&e))?;
-    let me = UserName::parse(&local_user()?).map_err(|e| invalid(&e))?;
-    let resolved = Login::resolve_gated(hosts.book()?, vault, &id, &me, Some(gate)).await;
+    let book = hosts.book()?;
+    let fallback = local_login_name();
+    let resolved = Login::resolve_gated(book, vault, &id, fallback.as_ref(), Some(gate)).await;
     let login = match resolved {
         Ok(login) => login,
         // The gate refused before a credential was read. Asking it again gives

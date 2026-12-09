@@ -844,6 +844,16 @@ impl ProjectStore for JsonProjectStore {
         Box::pin(self.file.save(bytes))
     }
 
+    fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        Box::pin(async move {
+            let (list, _) = self
+                .file
+                .load_at(ProjectList::default, projects::from_json)
+                .await?;
+            Ok(list)
+        })
+    }
+
     fn new_id(&self) -> String {
         new_id()
     }

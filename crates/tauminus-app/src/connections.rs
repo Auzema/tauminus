@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::Poll;
 
 use tauminus_domain::{
-    Endpoint, HostId, HostsError, IdentityId, Inventory, NameError, SavedHost, SecretRef,
-    SecretSlot, SshTarget, UserName,
+    Endpoint, HostId, HostsError, IdentityId, Inventory, NameError, SavedEndpoint, SavedHost,
+    SecretRef, SecretSlot, SshTarget, UserName,
 };
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
@@ -158,15 +158,17 @@ impl Login {
 
     /// [`resolve`](Self::resolve) with `gate` asked before the identity's
     /// credentials are read.
-    pub async fn resolve_gated(
+    pub async fn resolve_gated<'a>(
         book: &HostBook,
         vault: &Vault,
         host: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
         gate: Option<&dyn LoginGate>,
     ) -> Result<Self, LoginError> {
+        let local_user = local_user.into();
         Self::resolve_with(book, vault, host, gate, |book, inventory| {
-            let mut target = inventory.resolve(host, local_user)?;
+            let mut target = inventory.saved_route(host, local_user)?;
+            target.session = inventory.session(host)?;
             book.tune(inventory, &mut target, host, local_user)?;
             Ok((target, book.login_changes(host, local_user)))
         })
@@ -185,15 +187,16 @@ impl Login {
 
     /// [`resolve_transport`](Self::resolve_transport) with `gate` asked
     /// before the identity's credentials are read.
-    pub async fn resolve_transport_gated(
+    pub async fn resolve_transport_gated<'a>(
         book: &HostBook,
         vault: &Vault,
         host: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
         gate: Option<&dyn LoginGate>,
     ) -> Result<Self, LoginError> {
+        let local_user = local_user.into();
         Self::resolve_with(book, vault, host, gate, |book, inventory| {
-            let mut target = inventory.resolve_route(host, local_user)?;
+            let mut target = inventory.saved_route(host, local_user)?;
             book.tune(inventory, &mut target, host, local_user)?;
             Ok((target, book.transport_changes(host, local_user)))
         })
@@ -208,14 +211,16 @@ impl Login {
     ///
     /// # Errors
     /// What `put` refuses, or [`HostsError`] when the host does not resolve.
-    pub async fn draft(
+    pub async fn draft<'a>(
         book: &HostBook,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
         put: impl FnOnce(&mut Inventory) -> Result<HostId, HostsError>,
     ) -> Result<Draft, HostsError> {
         let mut inventory = book.reading().await.clone();
         let host = put(&mut inventory)?;
-        let mut target = inventory.resolve(&host, local_user)?;
+        let local_user = local_user.into();
+        let mut target = inventory.saved_route(&host, local_user)?;
+        target.session = inventory.session(&host)?;
         book.tune(&inventory, &mut target, &host, local_user)?;
         let identity = book.identity_in(&inventory, &host)?;
         Ok(Draft {
@@ -234,7 +239,7 @@ impl Login {
     pub async fn for_draft(draft: Draft, vault: &Vault) -> Result<Self, LoginError> {
         let Draft {
             host,
-            mut target,
+            target,
             identity,
         } = draft;
         let vault_revision = identity.is_some().then(|| vault.sign_in_changes());
@@ -242,14 +247,12 @@ impl Login {
             Some(identity) => vault.credentials(identity.as_str()).await?,
             None => Credentials::default(),
         };
-        if let Some(user) = credentials.user.as_deref() {
-            let destination = &target.destination;
-            target.destination = Endpoint::new(
-                UserName::parse(user)?,
-                destination.host.clone(),
-                destination.port,
-            )?;
-        }
+        let user = credentials
+            .user
+            .as_deref()
+            .map(UserName::parse)
+            .transpose()?;
+        let target = target.with_identity_user(user)?;
         Ok(Self::new(host, target, identity, Arc::new(credentials))
             .with_sign_in_sources(vault_revision))
     }
@@ -262,7 +265,8 @@ impl Login {
         resolve: impl FnOnce(
             &HostBook,
             &Inventory,
-        ) -> Result<(SshTarget, watch::Receiver<u64>), HostsError>,
+        )
+            -> Result<(SshTarget<SavedEndpoint>, watch::Receiver<u64>), HostsError>,
     ) -> Result<Self, LoginError> {
         let (target, identity, hosts) = {
             let inventory = book.reading().await;
@@ -299,16 +303,16 @@ pub struct Draft {
     pub host: HostId,
     /// Its target, which the caller may still tune, as with the limits
     /// typed in Add host.
-    pub target: SshTarget,
+    pub target: SshTarget<SavedEndpoint>,
     /// The vault identity it would sign in with.
     pub identity: Option<IdentityId>,
 }
 
 /// Finds an open shared connection without resolving vault credentials.
 #[derive(Debug, Clone)]
-pub struct LiveKey {
+pub struct LiveKey<D = Endpoint> {
     pub host: HostId,
-    pub target: SshTarget,
+    pub target: SshTarget<D>,
     pub identity: Option<IdentityId>,
     sign_in_sources: Vec<SignInSource>,
 }
@@ -368,15 +372,28 @@ impl LiveKey {
     /// Reads the host book only: a lookup that must not count as use of
     /// the vault (a tree row asking for its forge mark) or must work while
     /// it is locked.
-    pub async fn resolve(
+    pub async fn resolve<'a>(
         book: &HostBook,
         host: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
     ) -> Result<Self, HostsError> {
+        Self::saved(book, host, local_user)
+            .await?
+            .with_identity_user(None)
+    }
+
+    /// Captures the saved route and its revision without reading the vault.
+    /// An authorized live connection may supply the final account.
+    pub async fn saved<'a>(
+        book: &HostBook,
+        host: &HostId,
+        local_user: impl Into<Option<&'a UserName>>,
+    ) -> Result<LiveKey<SavedEndpoint>, HostsError> {
+        let local_user = local_user.into();
         let inventory = book.reading().await;
-        let mut target = inventory.resolve_route(host, local_user)?;
+        let mut target = inventory.saved_route(host, local_user)?;
         book.tune(&inventory, &mut target, host, local_user)?;
-        Ok(Self {
+        Ok(LiveKey {
             host: host.clone(),
             target,
             identity: book.identity_in(&inventory, host)?,
@@ -386,7 +403,38 @@ impl LiveKey {
             }],
         })
     }
+}
 
+/// A saved route whose vault identity may supply its destination account.
+pub type SavedLiveKey = LiveKey<SavedEndpoint>;
+
+impl SavedLiveKey {
+    /// A route whose account was already resolved by the login source.
+    pub fn from_login(login: &Login) -> Self {
+        Self {
+            host: login.host.clone(),
+            target: login.target.clone().map_destination(|d| SavedEndpoint {
+                user: Some(d.user),
+                host: d.host,
+                port: d.port,
+            }),
+            identity: login.identity.clone(),
+            sign_in_sources: login.sign_in_sources.clone(),
+        }
+    }
+
+    /// Completes the destination and keeps the original host and review revisions.
+    pub fn with_identity_user(self, user: Option<UserName>) -> Result<LiveKey, HostsError> {
+        Ok(LiveKey {
+            host: self.host,
+            target: self.target.with_identity_user(user)?,
+            identity: self.identity,
+            sign_in_sources: self.sign_in_sources,
+        })
+    }
+}
+
+impl<D> LiveKey<D> {
     /// Remembers the review revisions checked by the caller.
     #[must_use]
     pub fn with_sign_in_sources(
@@ -407,6 +455,14 @@ struct Live {
 }
 
 impl Live {
+    fn authorized_target(&self, key: &LiveKey) -> Option<AuthorizedTarget> {
+        self.serves(&key.target, key.identity.as_ref(), self.user_from_identity)
+            .map(|connection| AuthorizedTarget {
+                connection,
+                target: self.target.clone(),
+            })
+    }
+
     fn serves(
         &self,
         target: &SshTarget,
@@ -779,19 +835,39 @@ impl Connections {
         key: &LiveKey,
         admitted: u64,
     ) -> Result<Option<AuthorizedTarget>, ConnectError> {
+        self.with_authorized_live(key, admitted, |live| live.authorized_target(key))
+    }
+
+    /// Matches a saved route against a live lease. Only an account supplied
+    /// by that lease's identity can fill the destination's missing username.
+    pub fn authorized_saved_target_by(
+        &self,
+        saved: &LiveKey<SavedEndpoint>,
+        admitted: u64,
+    ) -> Result<Option<(LiveKey, AuthorizedTarget)>, ConnectError> {
+        self.with_authorized_live(saved, admitted, |live| {
+            let user = live
+                .user_from_identity
+                .then(|| live.target.destination.user.clone());
+            let key = saved.clone().with_identity_user(user).ok()?;
+            let target = live.authorized_target(&key)?;
+            Some((key, target))
+        })
+    }
+
+    fn with_authorized_live<D, T>(
+        &self,
+        key: &LiveKey<D>,
+        admitted: u64,
+        lookup: impl FnOnce(&Live) -> Option<T>,
+    ) -> Result<Option<T>, ConnectError> {
         let _authorized = sign_in_guards(&key.sign_in_sources)?;
         let gate = self.gate(&key.host);
         let mode = gate.mode.borrow();
         if *mode != admitted || !admitted.is_multiple_of(2) {
             return Err(ConnectError::HostDisabled);
         }
-        Ok(self.lock().get(&key.host).and_then(|live| {
-            live.serves(&key.target, key.identity.as_ref(), live.user_from_identity)
-                .map(|connection| AuthorizedTarget {
-                    connection,
-                    target: live.target.clone(),
-                })
-        }))
+        Ok(self.lock().get(&key.host).and_then(lookup))
     }
 
     /// Takes a lease only from the current enabled host epoch and review.

@@ -1546,16 +1546,10 @@ async fn a_login_asks_the_gate_before_it_reads_the_identity() {
     {
         let gate = FixedGate::new(refuse);
         let got = if resolve_transport {
-            Login::resolve_transport_gated(
-                &saved.book,
-                &saved.vault,
-                &host,
-                &saved.user,
-                Some(&gate),
-            )
-            .await
+            Login::resolve_transport_gated(&saved.book, &saved.vault, &host, None, Some(&gate))
+                .await
         } else {
-            Login::resolve_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate)).await
+            Login::resolve_gated(&saved.book, &saved.vault, &host, None, Some(&gate)).await
         };
         assert_eq!(gate.asked.load(Ordering::Relaxed), 1);
         match (refuse, got) {

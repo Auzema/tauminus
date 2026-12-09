@@ -723,6 +723,22 @@ impl Projects {
         Ok(self.folders.probe(&project.host, &project.path).await.err())
     }
 
+    /// Reads committed local project IDs so a new terminal can fall back to Home
+    /// when another window has removed its active project.
+    ///
+    /// # Errors
+    /// Returns a store error if the committed list cannot be read.
+    pub async fn local_terminal_project_ids(&self) -> Result<Vec<ProjectId>, ProjectsError> {
+        Ok(self
+            .store
+            .read_committed()
+            .await?
+            .iter()
+            .filter(|project| project.host == HostRef::Local)
+            .map(|project| project.id.clone())
+            .collect())
+    }
+
     /// The folder a local shell of project `id` starts in, checked now: a
     /// shell never starts somewhere else in place of a folder that is gone.
     ///
@@ -730,7 +746,16 @@ impl Projects {
     /// No such project, a project of a saved host, or a folder that is
     /// missing or cannot be listed.
     pub async fn shell_folder(&self, id: &ProjectId) -> Result<HostPath, ProjectsError> {
-        let project = self.find(id)?;
+        let project = if id.is_home() {
+            self.find(id)?
+        } else {
+            self.store
+                .read_committed()
+                .await?
+                .get(id)
+                .cloned()
+                .ok_or_else(|| ProjectError::NoSuch(id.clone()))?
+        };
         if project.host != HostRef::Local {
             return Err(ProjectsError::NotLocal(id.clone()));
         }
