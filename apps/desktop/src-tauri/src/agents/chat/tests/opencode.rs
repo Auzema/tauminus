@@ -50,6 +50,190 @@ async fn excessive_unverified_startup_output_refuses_the_switch() {
     );
 }
 
+fn start_raw(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    folder: &Path,
+    exe: &Path,
+) -> (Value, Value) {
+    let project = call(
+        app,
+        "project_add",
+        json!({"input":{"host":null,"path":folder,"name":"Chat"}}),
+    )
+    .unwrap();
+    let store = tauminus_store::preflight::StateInventory::new(
+        app.state::<crate::settings::StateDb>()
+            .store
+            .clone()
+            .unwrap(),
+    );
+    let inventory = HostInventory {
+        probes: vec![ProbeResult {
+            group: "opencode".into(),
+            status: CheckStatus::Found,
+            reason: None,
+            checked_ms: 1,
+            observed_ms: Some(1),
+            data: vec![Discovery {
+                name: "opencode".into(),
+                path: exe.to_str().unwrap().into(),
+                version: Some("1.19.6".into()),
+                signed_in: SignIn::Unknown,
+                login: false,
+                args: vec![],
+                observed_ms: Some(1),
+            }],
+        }],
+        ..HostInventory::default()
+    };
+    tauri::async_runtime::block_on(store.put(&HostRef::Local, &inventory, 1)).unwrap();
+    let channels =
+        json!({"size":{"cols":80,"rows":24},"onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"});
+    let mut start = channels.clone();
+    start["request"] = json!({"hostId":null,"cli":"opencode","projectId":project["added"]["id"],"folder":folder,"args":[]});
+    let raw = call(app, "agent_open_plain", start).unwrap();
+    (raw, channels)
+}
+
+#[test]
+fn failed_raw_resume_restores_the_same_chat_receiver() {
+    use sha2::{Digest, Sha256};
+
+    let (events, received) = std::sync::mpsc::channel();
+    let builder = tauri::test::mock_builder()
+        .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>)
+        .channel_interceptor(move |_, id, _, body| {
+            if let (14, tauri::ipc::InvokeResponseBody::Json(text)) = (id.0, body) {
+                let _ = events.send(serde_json::from_str::<Value>(text).unwrap());
+            }
+            true
+        });
+    let mut root = PathBuf::new();
+    let (app, _scratch) = app_with_builder(
+        "opencode-recovery",
+        |config| root = config.parent().unwrap().into(),
+        builder,
+    );
+    let folder = root.join("project");
+    fs::create_dir(&folder).unwrap();
+    let executable = root.join("opencode");
+    let source = root.join("pty.rs");
+    fs::write(&source, include_str!("opencode-recovery-pty.rs")).unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg("--edition=2024")
+            .arg(source)
+            .arg("-o")
+            .arg(&executable)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(folder.join("peer.py"), include_str!("opencode-recovery.py")).unwrap();
+    let history = folder.join("history.json");
+    let initial = json!([["Initial question", "Initial answer"]]);
+    fs::write(&history, initial.to_string()).unwrap();
+    let hash = |s: &[u8]| {
+        Sha256::digest(s)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    fs::write(folder.join("route.json"), json!({
+        "session":"ses_fixture", "user":"msg_user0", "assistant":"msg_agent0", "directory":folder,
+        "user_hash":hash(b"Initial question"), "assistant_hash":hash(b"Initial answer"),
+    }).to_string()).unwrap();
+    let (raw, mut resume) = start_raw(&app, &folder, &executable);
+    let key = &raw["key"];
+    let opened = call(
+        &app,
+        "agent_chat_open",
+        json!({"key":key,"onEvent":"__CHANNEL__:14"}),
+    )
+    .unwrap();
+    let generation = &opened["generation"];
+    assert_eq!(opened["conversation"], "ses_fixture");
+    assert_eq!(
+        opened["history"],
+        json!([{"user": true, "text": "Initial question"}, {"user": false, "text": "Initial answer"}])
+    );
+    resume["key"] = key.clone();
+    resume["generation"] = generation.clone();
+    let send = |text| {
+        call(
+            &app,
+            "agent_chat_send",
+            json!({"key":key,"generation":generation,"text":text}),
+        )
+    };
+    let event = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let refuse = || {
+        let error = call(&app, "agent_chat_resume_raw", resume.clone()).unwrap_err();
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("could not confirm"),
+            "{error}"
+        );
+    };
+    send("Before switch").unwrap();
+    assert_eq!(
+        event(),
+        json!({"generation": generation, "kind":"assistant","text":"Reply to Before switch"})
+    );
+    refuse();
+    send("After switch")
+        .expect("the original Chat must accept input after the candidate CLI is refused");
+    assert_eq!(event()["kind"], "closed");
+    assert_eq!(
+        event(),
+        json!({"generation":generation,"kind":"restored","text":""})
+    );
+    assert_eq!(
+        event(),
+        json!({"generation":generation,"kind":"assistant","text":"Reply to After switch"})
+    );
+    let pid = fs::read_to_string(folder.join("candidate.pid"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert!(
+        !PathBuf::from(format!("/proc/{pid}")).exists(),
+        "refused CLI still running"
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(&history).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        json!([
+            ["Initial question", "Initial answer"],
+            ["Before switch", "Reply to Before switch"],
+            ["After switch", "Reply to After switch"]
+        ])
+    );
+    // A second recovery must use the turn acknowledged by the replacement peer.
+    refuse();
+    assert_eq!(event()["kind"], "closed");
+    assert_eq!(event()["kind"], "restored");
+    let mut changed = saved;
+    changed[2][1] = json!("Changed under the same assistant ID");
+    fs::write(&history, changed.to_string()).unwrap();
+    refuse();
+    assert!(send("Must not reach changed history").is_err());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&history).unwrap()).unwrap(),
+        changed
+    );
+    assert_eq!(event()["kind"], "closed");
+    assert!(received.try_iter().all(|e| e["kind"] != "restored"));
+    call(
+        &app,
+        "agent_chat_close",
+        json!({"key":key,"generation":generation}),
+    )
+    .unwrap();
+}
+
 // No prompts are submitted. The public import format seeds completed turns for the real TUI and ACP.
 fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str, &str)]) {
     let model = json!({"modelID":"fixture","providerID":"offline"});
@@ -184,43 +368,7 @@ export default {id:'test-session-picker',tui(api){
         json!({"plugin":[tauri::Url::from_file_path(&nav).unwrap().as_str()]}).to_string(),
     )
     .unwrap();
-    let project = call(
-        &app,
-        "project_add",
-        json!({"input":{"host":null,"path":folder,"name":"Chat"}}),
-    )
-    .unwrap();
-    let store = tauminus_store::preflight::StateInventory::new(
-        app.state::<crate::settings::StateDb>()
-            .store
-            .clone()
-            .unwrap(),
-    );
-    let inventory = HostInventory {
-        probes: vec![ProbeResult {
-            group: "opencode".into(),
-            status: CheckStatus::Found,
-            reason: None,
-            checked_ms: 1,
-            observed_ms: Some(1),
-            data: vec![Discovery {
-                name: "opencode".into(),
-                path: exe.to_str().unwrap().into(),
-                version: Some("1.19.6".into()),
-                signed_in: SignIn::Unknown,
-                login: false,
-                args: vec![],
-                observed_ms: Some(1),
-            }],
-        }],
-        ..HostInventory::default()
-    };
-    tauri::async_runtime::block_on(store.put(&HostRef::Local, &inventory, 1)).unwrap();
-    let channels =
-        json!({"size":{"cols":80,"rows":24},"onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"});
-    let mut start = channels.clone();
-    start["request"] = json!({"hostId":null,"cli":"opencode","projectId":project["added"]["id"],"folder":folder,"args":[]});
-    let raw = call(&app, "agent_open_plain", start).unwrap();
+    let (raw, channels) = start_raw(&app, &folder, &exe);
     let open = |key: &Value| {
         call(
             &app,

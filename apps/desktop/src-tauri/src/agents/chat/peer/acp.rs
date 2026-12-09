@@ -402,14 +402,16 @@ impl Loaded {
                 result = serve => result,
             };
             let _ = wire.child.start_kill();
-            if wire.child.wait().await.is_ok() {
-                receipt.send_replace(true);
-            }
+            let exited = wire.child.wait().await.is_ok();
             running.store(false, Ordering::Release);
             if let Err(reason) = result {
                 emit(EventKind::Error, reason.into());
             }
             emit(EventKind::Closed, String::new());
+            // A replacement can publish Restored on this same generation after stop returns.
+            if exited {
+                receipt.send_replace(true);
+            }
         });
         Peer {
             input,

@@ -1974,7 +1974,7 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  */
 "unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable";
 
-export type EventKind = "assistant" | "turnError" | "error" | "closed";
+export type EventKind = "assistant" | "turnError" | "error" | "closed" | "restored";
 
 /**
  *  The source of the latest report that changed or confirmed the status.
