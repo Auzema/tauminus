@@ -3,6 +3,7 @@
 
 //! Desktop cloud-machine lifecycle. A reservation is durable before the first paid request.
 
+mod directory;
 mod provider;
 mod state;
 #[cfg(test)]
@@ -160,12 +161,15 @@ impl Machines {
         .await
     }
 
-    async fn create_checked(
+    async fn create_checked<F>(
         &self,
         ask: &CloudMachineAsk,
         folder: &Path,
-        revalidate: impl AsyncFn() -> Result<(), CommandError>,
-    ) -> Result<CloudMachineView, CommandError> {
+        revalidate: impl Fn() -> F,
+    ) -> Result<CloudMachineView, CommandError>
+    where
+        F: Future<Output = Result<(), CommandError>>,
+    {
         let mut book = Book::open(&self.directory)?;
         let inventory = self.inventory(&ask.scope).await?;
         if inventory.incomplete
@@ -361,23 +365,23 @@ async fn approve<R: tauri::Runtime>(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Checkout {
     pub(crate) folder: PathBuf,
-    pins: Vec<tauminus_app::ports::PathPin>,
+    directories: Vec<(tauminus_domain::HostPath, directory::HeldDirectory)>,
 }
 
-async fn approved_create<F>(
+async fn approved_create<F, C>(
     machines: &Machines,
     ask: &CloudMachineAsk,
     resolve: impl Fn() -> F,
-
-    consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
+    consent: impl FnOnce(String) -> C,
 ) -> Result<CloudMachineView, CommandError>
 where
     F: Future<Output = Result<Checkout, CommandError>>,
+    C: Future<Output = Result<(), CommandError>>,
 {
     ask.validate()?;
     let checkout = resolve().await?;
     consent(ask.question(&checkout.folder)).await?;
-    let revalidate = async || {
+    let revalidate = || async {
         if resolve().await? == checkout {
             Ok(())
         } else {
@@ -423,12 +427,21 @@ pub(crate) async fn project_folder(
     if path.is_network() {
         return Err(invalid("Choose a local project."));
     }
-    let pins = projects
+    let selected = directory::HeldDirectory::open(&folder).map_err(failed)?;
+    let mut directories = vec![(path.clone(), selected)];
+    for git_path in projects
         .projects()?
-        .local_checkout_pins(&path)
+        .local_worktree_directories(&path)
         .await
-        .map_err(failed)?;
-    Ok(Checkout { folder, pins })
+        .map_err(failed)?
+    {
+        let held = directory::HeldDirectory::open(Path::new(git_path.as_str())).map_err(failed)?;
+        directories.push((git_path, held));
+    }
+    Ok(Checkout {
+        folder,
+        directories,
+    })
 }
 
 fn registered_checkout(
@@ -454,7 +467,7 @@ pub(crate) async fn cloud_machine_create<R: tauri::Runtime>(
         &machines,
         &ask,
         || project_folder(&projects, &ask.worktree, ask.checkout.as_deref()),
-        async |question| approve(app, question, "Create instance").await,
+        |question| approve(app, question, "Create instance"),
     )
     .await
 }

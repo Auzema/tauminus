@@ -97,18 +97,18 @@ fn location(root: &HostPath, name: &str) -> Option<HostPath> {
 }
 
 impl Projects {
-    /// Identify the selected local directory and the Git worktree that contains it, if any.
-    pub async fn local_checkout_pins(
+    /// Other directories that identify the Git worktree containing the selected local folder.
+    pub async fn local_worktree_directories(
         &self,
         folder: &HostPath,
-    ) -> Result<Vec<PathPin>, TaskWorktreeError> {
+    ) -> Result<Vec<HostPath>, TaskWorktreeError> {
         let bound = self
             .exec
             .bind(&HostRef::Local, false)
             .await
             .map_err(TaskWorktreeError::Execution)?;
         let bound = bound.as_ref();
-        let mut pins = vec![directory_pin(bound, folder).await?];
+        let mut directories = Vec::new();
         for parent in folder.ancestors().iter().rev() {
             if bound
                 .path_absent(git_path(parent, ".git")?.as_str())
@@ -117,17 +117,19 @@ impl Projects {
             {
                 continue;
             }
+            let mut pins = vec![directory_pin(bound, folder).await?];
             if parent != folder {
                 pins.push(directory_pin(bound, parent).await?);
+                directories.push(parent.clone());
             }
             let repo = worktree_repository(bound, parent, &pins, None).await?;
-            pins.push(directory_pin(bound, &repo.git_dir).await?);
             if repo.common_dir != repo.git_dir {
-                pins.push(directory_pin(bound, &repo.common_dir).await?);
+                directories.push(repo.git_dir);
             }
+            directories.push(repo.common_dir);
             break;
         }
-        Ok(pins)
+        Ok(directories)
     }
 
     async fn local_task_root(

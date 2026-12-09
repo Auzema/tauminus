@@ -11,14 +11,15 @@ impl Machines {
         ask: &CloudMachineAsk,
         folder: &Path,
     ) -> Result<CloudMachineView, CommandError> {
-        self.create_checked(ask, folder, async || Ok(())).await
+        self.create_checked(ask, folder, || std::future::ready(Ok(())))
+            .await
     }
 }
 
 fn stub_checkout(path: &str) -> Checkout {
     Checkout {
         folder: path.into(),
-        pins: Vec::new(),
+        directories: Vec::new(),
     }
 }
 

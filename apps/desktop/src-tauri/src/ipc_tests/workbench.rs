@@ -192,6 +192,55 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     assert!(run_test_git(&root, &["branch", "--list", "task/review"]).is_empty());
 }
 
+#[test]
+fn cloud_checkout_identity_covers_plain_projects_and_linked_git_directories() {
+    let (app, scratch) = super::app("cloud-checkout-directories");
+    let root = scratch.0.join("notes");
+    std::fs::create_dir(&root).unwrap();
+    let added = call(&app, "project_add", json!({"input":{"path":root}})).unwrap();
+    let project = added["added"]["id"].as_str().unwrap();
+    let projects = app.state::<crate::projects::ProjectsState>();
+    let resolve = |checkout: Option<&str>| {
+        tauri::async_runtime::block_on(crate::cloud::machines::project_folder(
+            &projects, project, checkout,
+        ))
+        .unwrap()
+    };
+    let plain = resolve(None);
+    assert_eq!(plain, resolve(None));
+    init_test_git(&root);
+    run_test_git(&root, &["commit", "--allow-empty", "-m", "fixture"]);
+    let main = resolve(None);
+    assert_ne!(plain, main);
+    assert_eq!(main, resolve(None));
+
+    let linked = call(
+        &app,
+        "project_create_worktree",
+        json!({"id":project,"expectedPath":added["added"]["path"],"name":"one"}),
+    )
+    .unwrap();
+    let selected = Some(linked["path"].as_str().unwrap());
+    let common = root.join(".git");
+    let admin = common.join("worktrees").join("notes-task-one");
+    for (directory, archive) in [(admin, "old-admin"), (common, "old-common")] {
+        let approved = resolve(selected);
+        assert_eq!(approved, resolve(selected));
+        let archive = scratch.0.join(archive);
+        std::fs::rename(&directory, &archive).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        // Preserve every child, including the linked admin directory when moving the common one.
+        let entries = std::fs::read_dir(&archive)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for entry in entries {
+            std::fs::rename(entry.path(), directory.join(entry.file_name())).unwrap();
+        }
+        assert_ne!(approved, resolve(selected));
+    }
+}
+
 fn check_identity_settings(app: &App<MockRuntime>, identity: &Value) {
     const KEY: &str = "connections.identity";
     let saved = call(
