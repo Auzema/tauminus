@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tauminus_app::SessionManager;
@@ -79,18 +79,28 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
         assert!(reply.is_null());
     };
     let shared = |data: &str, epoch: u32| {
-        call(
-            &app,
-            "agent_write_input",
-            json!({
-                "session": peer, "data": data, "confirmed": null,
-                "guards": [
-                    {"session": peer, "epoch": 1, "seen": null},
-                    {"session": source, "epoch": epoch, "seen": null}
-                ]
-            }),
-        )
-        .unwrap()
+        // The broadcast UI retries an unqueued, busy write with the same guards.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut wait = Duration::from_millis(10);
+        loop {
+            let reply = call(
+                &app,
+                "agent_write_input",
+                json!({
+                    "session": peer, "data": data, "confirmed": null,
+                    "guards": [
+                        {"session": peer, "epoch": 1, "seen": null},
+                        {"session": source, "epoch": epoch, "seen": null}
+                    ]
+                }),
+            )
+            .unwrap();
+            if reply["busy"] != true || Instant::now() + wait > deadline {
+                break reply;
+            }
+            std::thread::park_timeout(wait);
+            wait = (wait * 2).min(Duration::from_millis(100));
+        }
     };
     let changed = |id, epoch| {
         call(

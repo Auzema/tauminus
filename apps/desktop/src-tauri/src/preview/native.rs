@@ -105,6 +105,8 @@ use crate::{Paths, install, invoke_handler};
 
 // Tauri only serves the packaged document when custom-protocol is enabled.
 #[cfg(not(dev))]
+mod diagnostics;
+#[cfg(not(dev))]
 mod main_csp;
 #[cfg(not(dev))]
 mod phone_guard;
