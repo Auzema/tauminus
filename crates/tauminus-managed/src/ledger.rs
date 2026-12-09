@@ -11,6 +11,7 @@ use std::{
 #[derive(Debug)]
 pub(super) struct Ledger {
     db: Connection,
+    pub(super) identity: String,
     _lock: File,
 }
 fn row(r: &Row<'_>) -> rusqlite::Result<Record> {
@@ -52,6 +53,8 @@ impl Ledger {
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
            CREATE TABLE IF NOT EXISTS operator_account(singleton INTEGER PRIMARY KEY CHECK(singleton=1), account TEXT NOT NULL);
            CREATE TABLE IF NOT EXISTS leases(id TEXT PRIMARY KEY,checkout TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,ttl INTEGER NOT NULL,instance TEXT,pin TEXT,terminating INTEGER NOT NULL DEFAULT 0,provider TEXT NOT NULL,absent_since INTEGER,attempted INTEGER NOT NULL DEFAULT 0);
+           CREATE TABLE IF NOT EXISTS operator_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+           CREATE TABLE IF NOT EXISTS legacy_approval_fences(checkout TEXT PRIMARY KEY, valid_until INTEGER NOT NULL);
            CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,lease TEXT NOT NULL,valid_until INTEGER NOT NULL);")?;
         db.execute(
             "INSERT OR IGNORE INTO operator_account(singleton,account) VALUES(1,?)",
@@ -74,7 +77,23 @@ impl Ledger {
             "UPDATE leases SET absent_since=NULL WHERE absent_since IS NOT NULL",
             [],
         )?;
-        Ok(Self { db, _lock: lock })
+        db.execute(
+            "INSERT OR IGNORE INTO operator_identity(singleton,id) VALUES(1,?)",
+            [format!("{:032x}", rand::random::<u128>())],
+        )?;
+        let identity: String = db.query_row(
+            "SELECT id FROM operator_identity WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?;
+        if !valid_id(&identity, 16) {
+            return Err(Fault::Unavailable);
+        }
+        Ok(Self {
+            db,
+            identity,
+            _lock: lock,
+        })
     }
     pub(super) fn all(&self) -> Result<Vec<Record>, Fault> {
         Ok(self
@@ -162,6 +181,39 @@ impl Ledger {
         tx.commit()?;
         self.exact(checkout, &id)
     }
+    pub(super) fn fence_legacy(&self, checkout: &str, now: u64) -> Result<(), Fault> {
+        // A legacy Create could have been approved up to 30s ahead of the
+        // operator's clock. None of those approvals can be valid after this fence.
+        let until =
+            i64::try_from(now.saturating_add(MAX_APPROVAL_AGE + 30)).map_err(|_| Fault::Invalid)?;
+        self.db.execute("INSERT INTO legacy_approval_fences(checkout,valid_until) VALUES(?,?) ON CONFLICT(checkout) DO UPDATE SET valid_until=MAX(valid_until,excluded.valid_until)",params![checkout,until])?;
+        Ok(())
+    }
+    pub(super) fn legacy_fenced(&self, checkout: &str, now: u64) -> Result<bool, Fault> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM legacy_approval_fences WHERE checkout=? AND valid_until>=?)", params![checkout,i64::try_from(now).map_err(|_|Fault::Invalid)?],|r|r.get(0))?)
+    }
+    pub(super) fn fence_approval(
+        &self,
+        approval: &str,
+        lease: Option<&str>,
+        approved_at: u64,
+        now: u64,
+    ) -> Result<(), Fault> {
+        let until = approved_at.saturating_add(MAX_APPROVAL_AGE);
+        if until >= now {
+            // An empty lease ID can never match a live reservation in reserve().
+            self.db.execute(
+                "INSERT OR IGNORE INTO approvals(id,lease,valid_until) VALUES(?,?,?)",
+                params![
+                    approval,
+                    lease.unwrap_or(""),
+                    i64::try_from(until).map_err(|_| Fault::Invalid)?
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Commit the uncertainty boundary before the provider can allocate.
     pub(super) fn begin_dispatch(&self, id: &str) -> Result<bool, Fault> {
         Ok(self.db.execute(
@@ -213,6 +265,10 @@ impl Ledger {
         Ok(())
     }
     pub(super) fn purge_approvals(&self, now: u64) -> Result<(), Fault> {
+        self.db.execute(
+            "DELETE FROM legacy_approval_fences WHERE valid_until < ?",
+            [i64::try_from(now).map_err(|_| Fault::Invalid)?],
+        )?;
         self.db.execute(
             "DELETE FROM approvals WHERE valid_until < ?",
             [i64::try_from(now).map_err(|_| Fault::Invalid)?],

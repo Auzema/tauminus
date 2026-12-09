@@ -226,3 +226,5 @@ async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     );
     assert_eq!(f.writes("aws-writes").len(), 2); // fixture now returns an ambiguous AWS reply
 }
+
+mod managed;

@@ -20,3 +20,15 @@ Forward authenticated traffic to `POST /v1/managed-machines`. Preserve the Autho
 On the desktop, set `TAUMINUS_MANAGED_ENDPOINT` to the operator's HTTPS base URL, including any routing prefix. Store the account token in the operating system credential manager under service `io.github.kkloudtarus.tauminus` and account `managed-vm-<hash>`. The hash is lowercase SHA-256 of the fully qualified request URL, including `/v1/managed-machines`, as displayed by the managed settings command. The desktop reads the token only for this endpoint. Local fixtures may use HTTP on a literal loopback address.
 
 In **Hosts > Worktree machines**, choose the managed option and approve the operator, checkout and expiry. The service retains opaque checkout and lease identifiers, the provider receipt, expiry, and the verified console public key while the lease is open. The short-lived approval receipt prevents replay after cleanup. Guest code runs on the operator's infrastructure.
+
+## Upgrading existing desktops
+
+The previous desktop kept its installation identifier but did not record which operators had received launch approvals. Stop older desktop versions that share this installation before switching providers. For each operator previously used, obtain the original base URL and the ledger ID from the administrator of that account. After upgrading their service, administrators can read the ID from the account's persistent SQLite database with `SELECT id FROM operator_identity WHERE singleton=1`. The ID remains stable when the bearer credential rotates.
+
+Place the verified origins in `legacy-operators.json` next to the desktop's managed `installation` file, using the original endpoint credentials in the OS keychain.
+
+```json
+[{"endpoint":"https://operator.example/account","operatorId":"0123456789abcdef0123456789abcdef"}]
+```
+
+The desktop contacts each listed account before a paid launch for that checkout. Each account reports any outstanding lease and blocks delayed approvals from older clients. If you cannot verify a historical account, recover its original ledger and access before launching. New installations record the operator identity for each launch automatically.

@@ -15,13 +15,26 @@ pub const ENDPOINT: &str = "/v1/managed-machines";
     deny_unknown_fields
 )]
 pub enum Request {
+    Identity,
+    CheckLegacy {
+        operator_id: String,
+        checkout_id: String,
+    },
     Create {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operator_id: Option<String>,
         checkout_id: String,
         ttl_hours: u8,
         approval_id: String,
         approved_at: u64,
     },
     List,
+    ReconcileApproval {
+        operator_id: String,
+        checkout_id: String,
+        approval_id: String,
+        approved_at: u64,
+    },
     Ssh {
         checkout_id: String,
         lease_id: String,
@@ -58,6 +71,14 @@ pub enum ManagedStatus {
     deny_unknown_fields
 )]
 pub enum Reply {
+    Identity {
+        operator_id: String,
+    },
+    Legacy {
+        operator_id: String,
+        checkout_id: String,
+        lease: Option<Lease>,
+    },
     Lease {
         lease: Lease,
     },
@@ -72,6 +93,12 @@ pub enum Reply {
         host_key: String,
     },
     Removed,
+    Admission {
+        operator_id: String,
+        checkout_id: String,
+        approval_id: String,
+        lease: Option<Lease>,
+    },
 }
 
 /// Canonical hexadecimal identifiers only; no user path or provider parameter crosses this boundary.

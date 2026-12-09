@@ -169,7 +169,7 @@ impl Book {
 }
 
 pub(crate) struct Azure {
-    directories: super::quota::Directories,
+    pub(super) directories: super::quota::Directories,
     clis: Clis,
 }
 impl Azure {
@@ -265,7 +265,12 @@ where
     if current != folder || super::checkout::identity(&current).await? != identity {
         return Err(failed("The checkout changed during confirmation"));
     }
-    let mut books = azure.directories.lock()?;
+    let mut books = azure.directories.lock(&folder)?;
+    azure
+        .directories
+        .managed
+        .check_cli(&books, &ask.project)
+        .await?;
     books
         .ec2
         .check_other_provider(&azure.clis, &folder, now()?)
