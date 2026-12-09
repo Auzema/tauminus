@@ -501,9 +501,9 @@ pub(crate) async fn agent_chat_state(
     projects: State<'_, ProjectsState>,
 ) -> Result<ChatAvailability, CommandError> {
     let key = key.try_into()?;
-    let reason = match agents.chats.slot(&key) {
+    let reason = match &agents.chats.slot(&key) {
         Err(_) => Some(UNAVAILABLE),
-        Ok(slot) if !raw_is_current(&agents, &key, &slot) => {
+        Ok(slot) if !raw_is_current(&agents, &key, slot) => {
             Some("The original foreground CLI is no longer attached.")
         }
         Ok(slot) if slot.context.check(&projects).is_err() => {
@@ -517,7 +517,7 @@ pub(crate) async fn agent_chat_state(
                 "This Claude Code executable did not confirm the required structured input, replay, and safe-mode flags."
             })
         }
-        Ok(slot) if !raw_is_current(&agents, &key, &slot) => {
+        Ok(slot) if !raw_is_current(&agents, &key, slot) => {
             Some("The original foreground CLI exited during capability discovery.")
         }
         #[cfg(target_os = "linux")]
@@ -526,7 +526,7 @@ pub(crate) async fn agent_chat_state(
                 .probe(false)
                 .await
                 .is_some_and(|p| p.project(&slot.context));
-            let current = raw_is_current(&agents, &key, &slot);
+            let current = raw_is_current(&agents, &key, slot);
             return Ok(ChatAvailability {
                 available: current && active,
                 retryable: current && !active,
