@@ -1698,7 +1698,7 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
         notices.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
-    assert!(prompts.asked().is_empty());
+    assert_eq!(prompts.asked().len(), 0, "unexpected authentication prompt");
     assert_eq!(sha256(&destination).await, expected);
     assert!(!part.exists());
 }
