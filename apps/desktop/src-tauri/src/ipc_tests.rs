@@ -2295,6 +2295,11 @@ fn setting<'a>(list: &'a Value, id: &str) -> &'a Value {
 
 #[test]
 fn shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review() {
+    if sync_pair_canaries().checked_child(
+        shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review,
+    ) {
+        return;
+    }
     let (a, _a_dir, b, _b_dir) = synced_project_pair("settings-merge");
     let preferences = json!({"hosts":true, "snippets":true, "projects":true, "settings":true, "credentials":false, "automatic":false});
     for device in [&a, &b] {
@@ -2347,6 +2352,18 @@ fn shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review
     assert_eq!(
         setting(&list, "terminal.clipboard")["value"],
         json!({"text":"both"})
+    );
+    call(&b, "vault_lock", json!({})).unwrap();
+    let unlock_b = |password: &str| call(&b, "vault_unlock", json!({"password": password}));
+    assert_eq!(
+        unlock_b(SYNC_MASTER_A).unwrap_err()["code"],
+        "wrong_password"
+    );
+    unlock_b(SYNC_MASTER_B).unwrap();
+    let settings = call(&b, "settings_list", json!({})).unwrap();
+    assert_eq!(
+        setting(&settings, "appearance.theme")["value"],
+        json!({"text":"dark"})
     );
 }
 
@@ -3074,6 +3091,13 @@ fn project_move_syncs_the_saved_host_order_to_the_second_devices_disk() {
     assert!(reordered.local().eq(initial.local()));
 }
 
+const SYNC_MASTER_A: &str = "fixture-228-device-a-master";
+const SYNC_MASTER_B: &str = "fixture-228-device-b-master";
+
+fn sync_pair_canaries() -> SecretFlowCanaries {
+    SecretFlowCanaries(vec![SYNC_MASTER_A, SYNC_MASTER_B, PASSPHRASE])
+}
+
 fn synced_project_pair(
     prefix: &str,
 ) -> (
@@ -3116,8 +3140,9 @@ fn synced_project_pair(
         .unwrap();
     });
     let (b, dir_b) = app(&format!("{prefix}-b"));
-    for app in [&a, &b] {
-        call(app, "vault_create", json!({"password": "vault password 1"})).unwrap();
+    for (app, password) in [(&a, SYNC_MASTER_A), (&b, SYNC_MASTER_B)] {
+        assert!(app.manage(sync_pair_canaries()));
+        call(app, "vault_create", json!({"password": password})).unwrap();
     }
     let shared = dir_a.0.join("sync-target");
     std::fs::create_dir_all(&shared).unwrap();
@@ -3144,6 +3169,11 @@ fn project_move_relative_resolves_anchor_after_a_concurrent_sync() {
     use tauminus_app::ports::ProjectStore;
     use tauminus_store::JsonProjectStore;
 
+    if sync_pair_canaries()
+        .checked_child(project_move_relative_resolves_anchor_after_a_concurrent_sync)
+    {
+        return;
+    }
     let (a, dir_a, b, _dir_b) = synced_project_pair("project-anchor");
     let names = |result: &Value| -> Vec<String> {
         result["projects"]
@@ -3230,6 +3260,11 @@ fn project_order_syncs_to_disk_after_a_host_policy_revision_advances() {
     use tauminus_domain::{HostId, PolicyRevision};
     use tauminus_store::{JsonHostStore, JsonProjectStore};
 
+    if sync_pair_canaries()
+        .checked_child(project_order_syncs_to_disk_after_a_host_policy_revision_advances)
+    {
+        return;
+    }
     let (a, _dir_a, b, dir_b) = synced_project_pair("project-policy-rev");
 
     // Advance the saved host's local guard policy revision on receiving device B.
