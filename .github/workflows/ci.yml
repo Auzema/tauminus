@@ -237,6 +237,7 @@ jobs:
     name: Frontend
     outputs:
       diagnostics: ${{ steps.receivers.outputs.verified }}
+      epic-demo: ${{ steps.browser-tests.outputs.verified }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -278,7 +279,10 @@ jobs:
         id: browser-tests
         env:
           PLAYWRIGHT_JUNIT_OUTPUT_FILE: browser-results.xml
-        run: pnpm e2e --retries=0 --reporter=github,list,junit
+        run: |
+          pnpm e2e --retries=0 --reporter=github,list,junit
+          python3 ../../ci/secret_flow.py epic browser-results.xml
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
       - run: pnpm exec vite build
 
       # The in-memory shell used by e2e must never ship.
@@ -302,11 +306,12 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - name: Require both sets of receiver observations
+      - name: Require native, diagnostics and EPIC demo observations
         env:
           NATIVE_VERIFIED: ${{ needs.rust.outputs.native-receivers }}
           DIAGNOSTICS_VERIFIED: ${{ needs.web.outputs.diagnostics }}
-        run: test "$NATIVE_VERIFIED" = true && test "$DIAGNOSTICS_VERIFIED" = true
+          EPIC_VERIFIED: ${{ needs.web.outputs.epic-demo }}
+        run: test "$NATIVE_VERIFIED" = true && test "$DIAGNOSTICS_VERIFIED" = true && test "$EPIC_VERIFIED" = true
 
   # Run the exit gate independently of the full frontend suite and its lint checks.
   m9-demo:
