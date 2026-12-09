@@ -166,7 +166,7 @@ Engineering
 
 1. Tests ship in the same pull request as the behaviour change. Rust unit tests sit beside modules, integration tests in each crate's `tests/`, Vitest for frontend logic and components, Playwright for user flows.
 2. Clean Architecture direction: domain <- app <- adapters <- desktop shell. `tauminus-domain` imports no tokio, serde, Tauri, `russh`, `portable-pty` or SQLite type. `cargo xtask deps` enforces layers and, from `M1-06`, adapter edges.
-3. IPC wire types live in `apps/desktop/src-tauri/src/ipc.rs`. After any IPC change run `cargo xtask bindings`. `command_names.rs`, `capabilities/main.json` and `bindings.ts` stay in step.
+3. IPC wire types live in `apps/desktop/src-tauri/src/ipc.rs`. After any IPC change run `cargo xtask bindings` to regenerate `apps/desktop/src/ipc/bindings.ts`. `command_names.rs` stays in step with all Specta-registered commands (`apps/desktop/src-tauri/src/lib.rs` `command_lists_agree`), while `capabilities/main.json` grants only the subset used by the production desktop bundle (`apps/desktop/src/features/editor/bundle.test.ts` `compareGrants` enforces no unused grants and no missing grants).
 4. Only `apps/desktop/src/ipc` imports `@tauri-apps/*`. Every new IPC area gets a fake under `src/ipc/fake-*.ts` for the e2e build.
 5. Terminal bytes and editor text never enter React state, context or a store.
 6. Every new source file carries the SPDX `GPL-3.0-or-later` header.

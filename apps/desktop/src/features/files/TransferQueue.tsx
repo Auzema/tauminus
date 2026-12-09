@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { memo, useId } from "react";
-import { visibleRouteText } from "@/features/terminal/visible-text.ts";
+import { visibleRouteText, visibleText } from "@/features/terminal/visible-text.ts";
 import type { TransferView } from "@/ipc/index.ts";
 import type { FilesState, FilesStore } from "./files-store.ts";
 import { TransferRecovery } from "./TransferRecovery.tsx";
@@ -90,7 +90,7 @@ export function Transfers({
         ])}
       />
       <div id={listId} hidden={!expanded}>
-        {typeof queueRead === "object" && <p role="alert">{queueRead.error}</p>}
+        {typeof queueRead === "object" && <p role="alert">{visibleText(queueRead.error)}</p>}
         {cancellable.length > 1 && (
           <button
             className="tm-btn"
@@ -173,7 +173,7 @@ const TransferRow = memo(function TransferRow({
         {row.status.kind === "transferring" && row.total && !row.note && !row.stopping
           ? "Transferring · "
           : ""}
-        {statusText(row)}
+        {visibleText(statusText(row))}
       </span>
       {row.status.kind === "conflict" &&
         CONFLICT_ACTIONS.map(([choice, label]) => (

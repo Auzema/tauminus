@@ -17,6 +17,7 @@ import { render } from "vitest-browser-react";
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import type { WorkbenchOptions } from "@/app/window-state.ts";
+import { MAX_ROUTE_SHOWN, MAX_SHOWN } from "@/features/terminal/visible-text.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
@@ -289,6 +290,176 @@ it("displays host text with control and direction marks without writing to the t
 
   terminal.type("display check");
   await expect.poll(() => receivedWrites().slice(before.length).join("")).toBe("display check");
+});
+
+it("bounds and escapes oversized questions, transfer paths, and status explanations in the workbench", async () => {
+  const agents = new FakeAgents();
+  const failFile = "<img src=x>\u0007\u202ebad.log";
+  const shownFailFile = "<img src=x>^G<U+202E>bad.log";
+  const failReasonPrefix = "<b>\u0007\u202edisk</b>";
+  const failureReason = failReasonPrefix + "r".repeat(MAX_SHOWN + 50);
+  const files = fakeFiles({
+    failAlways: [failFile],
+    failureReason,
+    tickMs: 5,
+    steps: 2,
+  });
+  const { app, host, inventory } = await setup({ agentSessions: agents, files });
+  app.workspace.newTab(HOME_TERMINAL);
+  await show(app, host);
+  const tab = app.workspace.activeTab!;
+  const terminal = app.workspace.terminal(tab.focused)!;
+  await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
+  const before = [...receivedWrites()];
+
+  const sessionName = "ops\u0007\u200e";
+  const shownSession = "ops^G<U+200E>";
+  inventory.sessions = [
+    { ...listed(host.id, "$1", { kind: "unassigned", reason: OUTSIDE }), name: sessionName },
+  ];
+  await app.inventory!.scan(host.id);
+  await attach(shownSession).click();
+  await expect.poll(() => app.workspace.activeTab?.id).not.toBe(tab.id);
+  const sessionTab = app.workspace.activeTab!;
+  app.tabs.showTab(tab.id);
+  expect(app.workspace.activeTab?.id).toBe(tab.id);
+
+  // 1. Oversized agent question with control, bidi, and HTML in Needs input.
+  const qPrefix = "<b>\u0007\u200e\u202equestion</b>";
+  const question = qPrefix + "q".repeat(MAX_SHOWN + 20);
+  const shownQuestion = `<b>^G<U+200E><U+202E>question</b>${"q".repeat(MAX_SHOWN - qPrefix.length)}… ${20 + qPrefix.length} more characters`;
+  agents.trackHooks(host.id);
+  const agent = {
+    hostId: host.id,
+    instance: fakeRuntimeControls.instance(host.id),
+    runtimeId: "$1",
+  };
+  agents.restore(agent, "codex");
+  agents.report(agent, { activity: "needsInput", inputKind: "question", question });
+  await page.getByRole("button", { name: "1 need input", exact: true }).click();
+  const attention = page.getByRole("dialog", { name: "Needs input" });
+  const questionLabel = attention.getByText(`${shownQuestion} · ${shownSession}`, { exact: true });
+  await expect.element(questionLabel).toBeVisible();
+  await expect.element(questionLabel).toHaveAttribute("title", shownQuestion);
+  expect(attention.element().querySelectorAll("b, img, script")).toHaveLength(0);
+  expect(receivedWrites()).toEqual(before);
+  await questionLabel.click();
+  await expect.poll(() => app.workspace.activeTab?.id).toBe(sessionTab.id);
+
+  // 2. Status-explanation dialog (Session info -> Agent status / Explain status) from the workbench.
+  const at = 1_700_000_000_000;
+  agents.report(agent, {
+    source: "screen",
+    activity: "working",
+    changedMs: at,
+    confirmedMs: at,
+    explanation: {
+      confirmed: {
+        source: "screen",
+        text: "<b>\u0007\u200e\u202eready</b>" + "e".repeat(600),
+        observedMs: at,
+        rule: "<img src=x>\u0007\u202erule" + "r".repeat(260),
+        version: 7,
+      },
+      cause: "<script>alert(1)</script>\u0007\u200ecause" + "c".repeat(260),
+      disagreement: {
+        source: "weak",
+        text: "<i>\u0007\u202ebell</i>" + "d".repeat(600),
+        observedMs: at + 100,
+        rule: "<b>\u200edisagree</b>",
+        version: 2,
+      },
+    },
+  });
+  await page
+    .getByRole("tablist")
+    .getByRole("button", { name: /^More actions/ })
+    .click();
+  await page.getByRole("menuitem", { name: "Session info", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const status = dialog.getByRole("region", { name: "Agent status", exact: true });
+  await expect
+    .element(status.getByRole("heading", { name: "Explain status", exact: true }))
+    .toBeVisible();
+  await expect.poll(() => status.element().querySelectorAll("pre").length).toBe(2);
+  expect(status.element().querySelectorAll("b, i, img, script")).toHaveLength(0);
+  expect([...status.element().querySelectorAll("pre")].map((el) => el.textContent)).toEqual([
+    ("<b>ready</b>" + "e".repeat(600)).slice(0, 512),
+    ("<i>bell</i>" + "d".repeat(600)).slice(0, 512),
+  ]);
+  const rules = [...status.element().querySelectorAll("dt")]
+    .filter((dt) => dt.textContent === "Matched rule")
+    .map((dt) => dt.nextElementSibling?.textContent);
+  expect(rules).toEqual([
+    `<img src=x>^G<U+202E>rule${"r".repeat(239)}… 21 more characters`,
+    "<b><U+200E>disagree</b>",
+  ]);
+  const causeText = [...status.element().querySelectorAll("dt")].find(
+    (dt) => dt.textContent === "Cause",
+  )?.nextElementSibling?.textContent;
+  expect(causeText).toBe(
+    `<script>alert(1)</script>^G<U+200E>cause${"c".repeat(224)}… 36 more characters`,
+  );
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(receivedWrites()).toEqual(before);
+
+  // 3. Oversized transfer path and hostile filename/reason in Transfers and Failed transfers.
+  const dirPrefix = "/home/ops/" + ("d".repeat(199) + "/").repeat(40) + "d".repeat(164) + "/";
+  const hostileFile = "<img src=x>\u0007\u200e\u202enotes.txt";
+  const shownFile = "<img src=x>^G<U+200E><U+202E>notes.txt";
+  const longDir = dirPrefix.slice(0, -1);
+  const longSource = `${dirPrefix}${hostileFile}`;
+  const overflow = longSource.length - MAX_ROUTE_SHOWN;
+  const shownSource = `${dirPrefix}<img src=x>^G<U+200E><U+202E>not… ${overflow} more characters`;
+  const sftp = await files.open(host.id, async () => {
+    throw new Error("unexpected SFTP prompt");
+  });
+  await files.change(sftp.id, { kind: "mkdir", path: longDir });
+  await files.change(sftp.id, { kind: "rename", from: "/home/ops/app.log", to: longSource });
+  await files.download(sftp.id, longSource, "/home/me", false);
+  await files.change(sftp.id, {
+    kind: "rename",
+    from: "/home/ops/deploy/run.sh",
+    to: `/home/ops/${failFile}`,
+  });
+  await files.download(sftp.id, `/home/ops/${failFile}`, "/home/me", true);
+  await files.close(sftp.id);
+
+  app.hostActions.openTransferQueue();
+  const queue = page.getByRole("list", { name: "Transfers" });
+  await expect.element(queue.getByText(shownFile, { exact: true })).toBeVisible();
+  const route = `dev: ${shownSource} → This computer: /home/me/${shownFile}`;
+  const routeLabel = queue.getByText(route, { exact: true });
+  await expect.element(routeLabel).toBeVisible();
+  await expect.element(routeLabel).toHaveAttribute("title", route);
+  const expectedFailReason = `Failed: <b>^G<U+202E>disk</b>${"r".repeat(MAX_SHOWN - 8 - failReasonPrefix.length)}… ${50 + 8 + failReasonPrefix.length + ", resumes from 150 B".length} more characters`;
+  await expect.element(queue.getByText(expectedFailReason, { exact: true })).toBeVisible();
+  expect(queue.element().querySelectorAll("b, img, script")).toHaveLength(0);
+
+  await queue
+    .getByRole("button", { name: `Reveal ${shownFile} in destination`, exact: true })
+    .click();
+  const destination = page.getByRole("region", { name: "Destination", exact: true });
+  await expect
+    .element(destination.getByRole("row", { selected: true }).filter({ hasText: "notes" }))
+    .toBeVisible();
+
+  await page
+    .getByRole("dialog", { name: "Host tools" })
+    .getByRole("button", { name: "Close" })
+    .click();
+  await expect.element(page.getByRole("dialog", { name: "Host tools" })).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Nothing needs input", exact: true }).click();
+  const flyout = page.getByRole("dialog", { name: "Needs input" });
+  const failedSection = flyout.getByRole("region", { name: "Failed transfers" });
+  await expect.element(failedSection).toBeVisible();
+  expect(failedSection.element().querySelectorAll("b, img, script")).toHaveLength(0);
+  expect(failedSection.element().textContent).toContain(
+    `${shownFailFile} · <b>^G<U+202E>disk</b>${"r".repeat(MAX_SHOWN - failReasonPrefix.length)}… ${50 + failReasonPrefix.length} more characters`,
+  );
+  expect(receivedWrites()).toEqual(before);
 });
 
 describe("a session a project takes", () => {

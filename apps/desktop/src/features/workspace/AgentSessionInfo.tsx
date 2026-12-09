@@ -4,6 +4,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { inputKindText, type ListedAgent } from "@/features/agents/agents-list.ts";
+import { isHiddenCodePoint, visibleText } from "@/features/terminal/visible-text.ts";
 import { tabAgentStatus } from "./AgentTabStatus.tsx";
 import { paneIds } from "./layout.ts";
 import type { Tab } from "./workspace.ts";
@@ -35,10 +36,20 @@ function fields(label: string, value: React.ReactNode) {
   );
 }
 
-function evidenceText(text: string) {
-  return Array.from(text.replace(/\p{Cc}/gu, ""))
-    .slice(0, 512)
-    .join("");
+const MAX_FIELD_SHOWN = 256;
+const MAX_EVIDENCE_SHOWN = 512;
+
+function evidenceText(text: string): string {
+  let shown = "";
+  let count = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (/[\p{Cc}\p{Cf}]/u.test(char) || isHiddenCodePoint(code)) continue;
+    shown += char;
+    count += 1;
+    if (count >= MAX_EVIDENCE_SHOWN) break;
+  }
+  return shown;
 }
 
 type Report = NonNullable<ListedAgent["explanation"]>["confirmed"];
@@ -48,7 +59,10 @@ function Evidence({ report }: { report: Report }) {
     <>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
         {fields("Source", sources[report.source])}
-        {fields("Matched rule", report.rule ?? "None")}
+        {fields(
+          "Matched rule",
+          report.rule === null ? "None" : visibleText(report.rule, MAX_FIELD_SHOWN),
+        )}
         {fields("Rule set version", report.version ?? "None")}
         {fields("Observed", time(report.observedMs))}
       </dl>
@@ -102,7 +116,7 @@ export function AgentSessionInfo({ shell, tab }: { shell: Workbench; tab: Tab })
             ? result[0]!.toUpperCase() + result.slice(1) + (row?.unseen ? ", not opened yet" : "")
             : "None",
         )}
-        {evidence?.cause && fields("Cause", evidence.cause)}
+        {evidence?.cause && fields("Cause", visibleText(evidence.cause, MAX_FIELD_SHOWN))}
         {fields("Changed", time(row?.changedMs))}
         {fields("Last confirmed", time(row?.source ? row.confirmedMs : null))}
         {row?.stale && fields("Freshness", "Cached")}

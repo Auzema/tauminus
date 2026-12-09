@@ -108,3 +108,36 @@ it("renders hostile file names and transfer routes as plain text without HTML in
   expect(Reflect.get(window, "txXssProbe")).toBeUndefined();
   await view.unmount();
 });
+
+it("escapes control and bidi marks in transfer status and bounds oversized routes and reasons", async () => {
+  const prefix = ("/" + "a".repeat(199)).repeat(40);
+  const longSource = prefix + "/\u0007\u202e" + "b".repeat(300);
+  const shownSource = `${prefix}/^G<U+202E>${"b".repeat(189)}… 111 more characters`;
+  const longReason = "<b>\u0007\u202ereason</b>" + "r".repeat(4050);
+  const view = await renderQueue([
+    downloadRow({
+      id: 1,
+      source: longSource,
+      status: { kind: "failed", reason: longReason },
+    }),
+    downloadRow({
+      id: 2,
+      name: "other",
+      note: "<img src=x>\u0007\u202eok",
+      leftover: "left\u200eover",
+    }),
+  ]);
+
+  const section = page.getByRole("region", { name: "Transfer queue" }).element();
+  expect(section.querySelectorAll("b, img, script")).toHaveLength(0);
+  const rows = section.querySelectorAll("ul li");
+  const routeEl = rows[0]?.querySelector(".transfer-route");
+  const expectedRoute = `web$(uname): ${shownSource} → This computer: /home/me/out`;
+  expect(routeEl?.textContent).toBe(expectedRoute);
+  expect(routeEl?.getAttribute("title")).toBe(expectedRoute);
+  expect(rows[0]?.querySelector(".transfer-failed")?.textContent).toBe(
+    `Failed: <b>^G<U+202E>reason</b>${"r".repeat(3977)}… 73 more characters`,
+  );
+  expect(rows[1]?.textContent).toContain("Completed. <img src=x>^G<U+202E>ok. left<U+200E>over");
+  await view.unmount();
+});

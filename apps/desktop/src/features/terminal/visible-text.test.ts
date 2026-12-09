@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN, visibleRouteText, visibleText } from "./visible-text.ts";
+import { MAX_ROUTE_SHOWN, MAX_SHOWN, visibleRouteText, visibleText } from "./visible-text.ts";
 
 describe("visibleText", () => {
   it("keeps ordinary text, newlines and tabs", () => {
@@ -33,4 +33,8 @@ it("distinguishes route characters, their literal spellings and the route separa
   expect(visibleRouteText("a → b: c\n\t")).toBe("a <U+2192> b<U+003A> c^J^I");
   expect(visibleRouteText("C:\\Résumé 研究 🚀")).toBe("C:\\Résumé 研究 🚀");
   expect(visibleRouteText(" a b  c\u00a0d ")).toBe("<U+0020>a b<U+0020><U+0020>c<U+00A0>d<U+0020>");
+  const longRoute = "/srv/" + "a".repeat(MAX_ROUTE_SHOWN + 10);
+  expect(visibleRouteText(longRoute)).toBe(
+    `/srv/${"a".repeat(MAX_ROUTE_SHOWN - 5)}… 15 more characters`,
+  );
 });

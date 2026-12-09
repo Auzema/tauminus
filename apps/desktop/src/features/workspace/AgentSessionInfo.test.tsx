@@ -192,6 +192,55 @@ it("explains the agent in the open tab as reports arrive and the connection goes
       "Last confirmed" + new Date(at + 2500).toISOString(),
     );
     expect(section.element().textContent).toContain("Observed" + new Date(at + 2000).toISOString());
+
+    const hostileConfirmed = {
+      source: "screen" as const,
+      text: "<b>\u0007\u200e\u202e\u0085ready</b>" + "e".repeat(600),
+      observedMs: at + 3000,
+      rule: "<img src=x>\u0007\u200erule" + "r".repeat(260),
+      version: 9,
+    };
+    const hostileDisagreement = {
+      source: "weak" as const,
+      text: "<i>\u0007\u202ewait</i>" + "d".repeat(600),
+      observedMs: at + 3100,
+      rule: "<b>\u0007\u202elower</b>",
+      version: 2,
+    };
+    const hostileCause = "<script>alert(1)</script>\u0007\u202eclean" + "c".repeat(260);
+    fakeAgents.report(key, {
+      source: "screen",
+      activity: "working",
+      changedMs: at + 3000,
+      confirmedMs: at + 3000,
+      explanation: {
+        confirmed: hostileConfirmed,
+        cause: hostileCause,
+        disagreement: hostileDisagreement,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(section.element().textContent).toContain("<img src=x>^G<U+200E>rule"),
+    );
+    expect(section.element().querySelectorAll("b, i, img, script")).toHaveLength(0);
+    const pres = [...section.element().querySelectorAll("pre")].map((el) => el.textContent);
+    expect(pres).toEqual([
+      ("<b>ready</b>" + "e".repeat(600)).slice(0, 512),
+      ("<i>wait</i>" + "d".repeat(600)).slice(0, 512),
+    ]);
+    const rules = [...section.element().querySelectorAll("dt")]
+      .filter((dt) => dt.textContent === "Matched rule")
+      .map((dt) => dt.nextElementSibling?.textContent);
+    expect(rules).toEqual([
+      `<img src=x>^G<U+200E>rule${"r".repeat(239)}… 21 more characters`,
+      "<b>^G<U+202E>lower</b>",
+    ]);
+    const causeText = [...section.element().querySelectorAll("dt")].find(
+      (dt) => dt.textContent === "Cause",
+    )?.nextElementSibling?.textContent;
+    expect(causeText).toBe(
+      `<script>alert(1)</script>^G<U+202E>clean${"c".repeat(224)}… 36 more characters`,
+    );
   } finally {
     shell.dispose();
   }

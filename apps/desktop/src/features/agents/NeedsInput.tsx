@@ -149,10 +149,11 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
       <div className="tm-flyout-body">
         {rows.length === 0 && (
           <p className="px-2 py-2 text-muted">
-            {snapshot?.error ??
-              (snapshot && !snapshot.loaded
+            {snapshot?.error
+              ? visibleText(snapshot.error)
+              : snapshot && !snapshot.loaded
                 ? "Loading agent sessions…"
-                : reportedInputLabel(snapshot))}
+                : reportedInputLabel(snapshot)}
           </p>
         )}
         <ul>
@@ -178,7 +179,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                     <span className="block truncate text-xs text-muted">
                       {row.question && `${cliName(row.cli)} · `}
                       {statusLabel(row)}
-                      {row.stale ? " (last known)" : ""} · {place}
+                      {row.stale ? " (last known)" : ""} · {visibleText(place)}
                     </span>
                   </span>
                   {opening === id
@@ -214,8 +215,8 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                       className="tm-flyout-row text-left"
                       onClick={() => void open(target)}
                     >
-                      {cliName(row.cli)} · {target.session} · {statusLabel(row)}
-                      {row.stale && " (last known)"} · {target.place}
+                      {cliName(row.cli)} · {visibleText(target.session)} · {statusLabel(row)}
+                      {row.stale && " (last known)"} · {visibleText(target.place)}
                     </button>
                   </li>
                 );
@@ -257,7 +258,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                       shell.tree.revealHost(host.id);
                     }}
                   >
-                    {host.name} · {host.description}
+                    {visibleText(host.name)} · {visibleText(host.description)}
                   </button>
                 </li>
               ))}
@@ -302,7 +303,8 @@ function MarkedTab({
           shell.tabs.showTabFromPalette(tab.id);
         }}
       >
-        {title} · {TAB_ACTIVITY_LABEL[activity]} · {shell.tabs.placeLabel(tab)}
+        {visibleText(title)} · {TAB_ACTIVITY_LABEL[activity]} ·{" "}
+        {visibleText(shell.tabs.placeLabel(tab))}
       </button>
     </li>
   );
@@ -389,7 +391,7 @@ function FailedTransfers({ client, onOpen }: { client: FilesClient; onOpen: () =
   return (
     <section aria-label="Failed transfers" className="mt-1 border-t border-line p-2">
       <h3 className="font-semibold">Failed transfers</h3>
-      {error && <p>Could not refresh transfers: {error}</p>}
+      {error && <p>Could not refresh transfers: {visibleText(error)}</p>}
       <ul>
         {failed.map((row) => (
           <li key={row.id}>
@@ -399,7 +401,8 @@ function FailedTransfers({ client, onOpen }: { client: FilesClient; onOpen: () =
               className="tm-flyout-row text-left"
               onClick={onOpen}
             >
-              {row.name} · {row.status.kind === "failed" && row.status.reason}
+              {visibleText(row.name)} ·{" "}
+              {row.status.kind === "failed" && visibleText(row.status.reason)}
             </button>
           </li>
         ))}
