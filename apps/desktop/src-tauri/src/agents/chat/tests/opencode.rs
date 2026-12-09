@@ -221,7 +221,11 @@ export default {id:'test-session-picker',tui(api){
     tauri::async_runtime::block_on(async {
         raw_stopped(&slot).await.unwrap();
         let mut view = slot.view.lock().await;
-        assert!(current(&mut view, again["generation"].as_str().unwrap()).unwrap().is_none());
+        assert!(
+            current(&mut view, again["generation"].as_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
     });
 
     let replace_history = |turns: &[(u32, &str)]| {
@@ -230,7 +234,11 @@ export default {id:'test-session-picker',tui(api){
             .current_dir(&folder)
             .output()
             .unwrap();
-        assert!(deleted.status.success(), "{}", String::from_utf8_lossy(&deleted.stderr));
+        assert!(
+            deleted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&deleted.stderr)
+        );
         seed(&exe, &folder, SECOND, turns);
     };
     let mut retry = resume;
@@ -238,17 +246,25 @@ export default {id:'test-session-picker',tui(api){
     retry["generation"] = again["generation"].clone();
     replace_history(&[(2, "Changed under the same message ID")]);
     let error = call(&app, "agent_chat_resume_raw", retry.clone()).unwrap_err();
-    assert!(error["message"].as_str().unwrap().contains("could not confirm"));
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not confirm")
+    );
 
     replace_history(&[(2, "Saved reply 2"), (3, "Late completed reply")]);
     let recovered = call(&app, "agent_chat_resume_raw", retry).unwrap();
     assert_eq!(recovered["conversation"], SECOND);
     let latest = open(&recovered["key"]).unwrap();
     assert_eq!(latest["conversation"], SECOND);
-    assert_eq!(latest["history"], json!([
-        {"user":true,"text":"Question 2"},{"user":false,"text":"Saved reply 2"},
-        {"user":true,"text":"Question 3"},{"user":false,"text":"Late completed reply"}
-    ]));
+    assert_eq!(
+        latest["history"],
+        json!([
+            {"user":true,"text":"Question 2"},{"user":false,"text":"Saved reply 2"},
+            {"user":true,"text":"Question 3"},{"user":false,"text":"Late completed reply"}
+        ])
+    );
     call(
         &app,
         "agent_chat_close",
