@@ -300,6 +300,8 @@ export const commands = {
 	projectMoveRelative: (id: string, target: ProjectMoveTargetSpec) => typedError<ProjectMoveResult, CommandError>(__TAURI_INVOKE("project_move_relative", { id, target })),
 	/**  Whether the project's folder works now, and its Git root and branch. */
 	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
+	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
+	projectCreateWorktree: (id: string, expectedPath: string, name: string) => typedError<TaskWorktreeView, CommandError>(__TAURI_INVOKE("project_create_worktree", { id, expectedPath, name })),
 	/**
 	 *  The forge of the project's `origin` remote, and the owner for GitHub.
 	 *  On a saved host it asks only over a connection already open. A GitHub
@@ -4157,6 +4159,11 @@ export type TargetInput = {
 };
 
 export type TargetKind = "folder" | "git" | "s3";
+
+export type TaskWorktreeView = {
+	branch: string,
+	path: string,
+};
 
 /**  What changes in a session attached through control mode. */
 export type TopologyView = {

@@ -363,6 +363,7 @@ export interface FakeProjects extends ProjectsClient {
 
 export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const folders = [...(options.folders ?? [])];
+  const worktrees = new Map<string, { branch: string; path: string }[]>();
   const restored = readStoredProjects(options.storage);
   let stored: Stored[] = restored?.projects ?? [];
   let next = restored?.next ?? 1;
@@ -694,6 +695,22 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       const problem = probe(null, project.path);
       if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
       return project.path;
+    },
+    taskWorktrees: async (id) => worktrees.get(find(id).path) ?? [],
+    createWorktree: async (id, expectedPath, name) => {
+      const project = find(id);
+      if (project.path !== expectedPath)
+        return fail(
+          "invalid_argument",
+          "The project folder changed. Reopen Task worktrees to review the new location.",
+        );
+      const existing = worktrees.get(project.path) ?? [];
+      const branch = `task/${name}`;
+      if (existing.some((entry) => entry.branch === branch))
+        return fail("invalid_argument", "The task branch already exists");
+      const created = { branch, path: `${project.path}-task-${name}` };
+      worktrees.set(project.path, [...existing, created]);
+      return created;
     },
     list: () => Promise.resolve(list()),
     add: async (input: ProjectAddInput): Promise<AddedProjectView> => {

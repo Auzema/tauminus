@@ -31,6 +31,7 @@ export function ProjectRowMenu({
   menu,
   onOpenTerminal,
   onRename,
+  onWorktree,
   onChangePath,
   onRemove,
 }: {
@@ -39,6 +40,7 @@ export function ProjectRowMenu({
   menu: MenuPresentation;
   onOpenTerminal: () => void;
   onRename: () => void;
+  onWorktree: () => void;
   onChangePath: () => void;
   onRemove: () => void;
 }) {
@@ -82,6 +84,9 @@ export function ProjectRowMenu({
           icon: <Plus />,
           run: () => shell.tabs.openTabLauncher(menu.opener, project, menu.id),
         },
+        ...(local && !project.home
+          ? [{ label: "Task worktrees...", icon: <Folder />, run: onWorktree }]
+          : []),
         "sep",
         { label: "Files", icon: <Folder />, reason: "Available with the Files view" },
         {

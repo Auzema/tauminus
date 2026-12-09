@@ -90,6 +90,14 @@ export class ProjectsStore {
     return undefined;
   }
 
+  taskWorktrees(id: string) {
+    return this.#needClient().taskWorktrees(id);
+  }
+
+  createWorktree(id: string, expectedPath: string, name: string) {
+    return this.#needClient().createWorktree(id, expectedPath, name);
+  }
+
   async remove(id: string): Promise<void> {
     this.#landed(await this.#needClient().remove(id));
   }

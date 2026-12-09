@@ -614,6 +614,51 @@ pub(crate) async fn project_check(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Type)]
+pub(crate) struct TaskWorktreeView {
+    branch: String,
+    path: String,
+}
+
+impl From<tauminus_app::TaskWorktree> for TaskWorktreeView {
+    fn from(tree: tauminus_app::TaskWorktree) -> Self {
+        Self {
+            branch: tree.branch,
+            path: tree.path.as_str().to_owned(),
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_worktrees(
+    state: State<'_, ProjectsState>,
+    id: String,
+) -> Result<Vec<TaskWorktreeView>, CommandError> {
+    let entries = state
+        .projects()?
+        .task_worktrees(&project_id(&id)?)
+        .await
+        .map_err(invalid)?;
+    Ok(entries.into_iter().map(Into::into).collect())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_create_worktree(
+    state: State<'_, ProjectsState>,
+    id: String,
+    expected_path: String,
+    name: String,
+) -> Result<TaskWorktreeView, CommandError> {
+    state
+        .projects()?
+        .create_task_worktree(&project_id(&id)?, &expected_path, &name)
+        .await
+        .map(Into::into)
+        .map_err(invalid)
+}
+
 /// The forge of a project's `origin` remote. The remote itself stays in the
 /// backend: it can hold a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]

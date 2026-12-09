@@ -75,6 +75,8 @@ interface Options {
   prod?: boolean;
   /** Replaces the projects list, such as with one that fails. */
   list?: ProjectsClient["list"];
+  createWorktree?: ProjectsClient["createWorktree"];
+  taskWorktrees?: ProjectsClient["taskWorktrees"];
   remove?: ProjectsClient["remove"];
   /** Wraps the sessions, such as to count the closes. */
   sessions?: (client: SessionClient) => SessionClient;
@@ -112,6 +114,8 @@ async function setup(options: Options = {}): Promise<Setup> {
     home: "/home/me",
     folders: [
       { host: null, path: "/home/me" },
+      { host: null, path: "/home/me/notes" },
+      { host: null, path: "/home/me/archive" },
       { host: saved.id, path: "/srv/api" },
     ],
     hosts: () => [saved.id],
@@ -128,6 +132,8 @@ async function setup(options: Options = {}): Promise<Setup> {
     projects: {
       ...projects,
       ...(options.list && { list: options.list }),
+      ...(options.createWorktree && { createWorktree: options.createWorktree }),
+      ...(options.taskWorktrees && { taskWorktrees: options.taskWorktrees }),
       ...(options.remove && { remove: options.remove }),
     },
     hosts: options.hostsClient ? options.hostsClient(hosts) : hosts,
@@ -1108,6 +1114,138 @@ describe("HostsPanel", () => {
     await expect.element(proxy).toHaveAttribute("readonly");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("shows the requested task branch and checkout under its local project", async () => {
+    const { app } = await setup();
+    await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    await page.getByRole("button", { name: "More actions for Notes" }).click();
+    await page.getByRole("menuitem", { name: "Task worktrees..." }).click();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("release-notes");
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    const task = page.getByRole("treeitem", { name: "task/release-notes", exact: true });
+    await expect.element(task).toHaveAttribute("aria-level", "3");
+    await task.click();
+    await expect
+      .element(
+        page
+          .getByRole("dialog", { name: "task/release-notes" })
+          .getByText("/home/me/notes-task-release-notes", { exact: true }),
+      )
+      .toBeVisible();
+  });
+
+  it("discovers existing worktrees when the project expands after reopening the panel", async () => {
+    const { app, projects } = await setup();
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await projects.createWorktree(added.id, added.path, "prior");
+    await show(app);
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.element(item("task/prior")).toHaveAttribute("aria-level", "3");
+    await page.getByRole("button", { name: "Hide tabs in Notes" }).click();
+    await projects.createWorktree(added.id, added.path, "later");
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.element(item("task/later")).toHaveAttribute("aria-level", "3");
+  });
+
+  it("hides prior worktrees when refreshing an expanded project fails", async () => {
+    let reads = 0;
+    let rejectRefresh!: (error: Error) => void;
+    const { app } = await setup({
+      taskWorktrees: async () => {
+        reads += 1;
+        if (reads === 1) return [{ branch: "task/removed", path: "/home/me/notes-task-removed" }];
+        return new Promise((_, reject) => {
+          rejectRefresh = reject;
+        });
+      },
+    });
+    await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.element(item("task/removed")).toBeVisible();
+    await page.getByRole("button", { name: "Hide tabs in Notes" }).click();
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.poll(() => reads).toBe(2);
+    await expect.element(item("task/removed")).not.toBeInTheDocument();
+    rejectRefresh(new Error("Repository unavailable"));
+    await frames(2);
+    await expect.element(item("task/removed")).not.toBeInTheDocument();
+  });
+
+  it("keeps the selected project dialog open until its create completes", async () => {
+    let finish!: (entry: { branch: string; path: string }) => void;
+    const { app } = await setup({
+      createWorktree: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    await page.getByRole("button", { name: "More actions for Notes" }).click();
+    await page.getByRole("menuitem", { name: "Task worktrees..." }).click();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("pending");
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).toBeVisible();
+    finish({ branch: "task/pending", path: "/home/me/notes-task-pending" });
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("requires reopening Task worktrees when the selected project folder changes", async () => {
+    const { app } = await setup();
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    const open = async () => {
+      await page.getByRole("button", { name: `More actions for ${added.name}` }).click();
+      await page.getByRole("menuitem", { name: "Task worktrees..." }).click();
+    };
+    await open();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("review");
+    await app.projects.setPath(added.id, "/home/me/archive");
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect
+      .element(dialog.getByRole("alert"))
+      .toHaveTextContent(
+        "The project folder changed. Reopen Task worktrees to review the new location.",
+      );
+    expect(await app.projects.taskWorktrees(added.id)).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await open();
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("review");
+    await expect
+      .element(dialog.getByText("/home/me/archive-task-review", { exact: true }))
+      .toBeVisible();
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect.element(item("task/review")).toBeVisible();
+    expect(await app.projects.taskWorktrees(added.id)).toEqual([
+      { branch: "task/review", path: "/home/me/archive-task-review" },
+    ]);
+  });
+
+  it("discards an old worktree list after the project is retargeted", async () => {
+    const calls: ((rows: { branch: string; path: string }[]) => void)[] = [];
+    const { app } = await setup({
+      taskWorktrees: () => new Promise((resolve) => calls.push(resolve)),
+    });
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.poll(() => calls.length).toBe(1);
+    await app.projects.setPath(added.id, "/home/me/archive");
+    await expect.poll(() => calls.length).toBe(2);
+    calls[1]!([{ branch: "task/current", path: "/home/me/archive-task-current" }]);
+    await expect.element(item("task/current")).toBeVisible();
+    calls[0]!([{ branch: "task/stale", path: "/home/me/notes-task-stale" }]);
+    await frames(2);
+    await expect.element(item("task/stale")).not.toBeInTheDocument();
+    await expect.element(item("task/current")).toBeVisible();
   });
 
   it("removes a remote project without running commands on the host", async () => {

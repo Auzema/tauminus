@@ -79,6 +79,9 @@ import { projectKey } from "./tree-state.ts";
 import { messageOf } from "./hosts-store.ts";
 import { AssignSessionDialog, DiscoveredSessionInfo } from "./AssignSessionDialog.tsx";
 import { HerdrAttachDialog } from "./HerdrAttachDialog.tsx";
+import { useTaskWorktrees } from "./use-task-worktrees.ts";
+import { TaskWorktreeDetails, TaskWorktreesDialog } from "./TaskWorktreesDialog.tsx";
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import { ProjectDialog, type ProjectDialogMode } from "./ProjectDialog.tsx";
 import { NEEDS_HOST_LINK, ProjectRowMenu, RemoveProjectDialog } from "./ProjectRowMenu.tsx";
 import { orderHosts } from "./reorder.ts";
@@ -174,6 +177,13 @@ export function HostsPanel({
     shell.runtimeTabs.getWaitingKeys,
   );
   const [query, setQuery] = useState("");
+  const [taskProject, setTaskProject] = useState<ProjectView>();
+  const [selectedTask, setSelectedTask] = useState<TaskWorktreeView>();
+  const { taskTrees, received } = useTaskWorktrees(shell, projects.projects);
+  const showTasks = (project: ProjectView, trees: readonly TaskWorktreeView[]) => {
+    received(project, trees);
+    shell.tree.setOpen(projectKey(project.id), true);
+  };
   const [removing, setRemoving] = useState<{ project: ProjectView; host: string }>();
   const [sessionDialog, setSessionDialog] = useState<{
     kind: "assign" | "info";
@@ -751,6 +761,8 @@ export function HostsPanel({
             hosts={hosts}
             projects={treeProjects}
             tabs={tabRefs}
+            worktrees={taskTrees}
+            onOpenWorktree={setSelectedTask}
             tree={shell.tree}
             avatars={shell.avatars}
             sessionTabs={sessionTabs}
@@ -828,6 +840,7 @@ export function HostsPanel({
                   menu={props}
                   onOpenTerminal={() => newTerminal(project)}
                   onRename={() => setProjectDialog({ kind: "rename", project })}
+                  onWorktree={() => setTaskProject(project)}
                   onChangePath={() => setProjectDialog({ kind: "path", project })}
                   onRemove={() => setRemoving({ project, host: host.label })}
                 />
@@ -982,6 +995,18 @@ export function HostsPanel({
         />
       )}
       {hostReconnect.prompt}
+      {selectedTask && (
+        <TaskWorktreeDetails task={selectedTask} onClose={() => setSelectedTask(undefined)} />
+      )}
+      {taskProject && (
+        <TaskWorktreesDialog
+          key={JSON.stringify([taskProject.id, taskProject.path])}
+          project={taskProject}
+          shell={shell}
+          onClose={() => setTaskProject(undefined)}
+          onLoaded={(entries) => showTasks(taskProject, entries)}
+        />
+      )}
       {removing && (
         <RemoveProjectDialog
           shell={shell}

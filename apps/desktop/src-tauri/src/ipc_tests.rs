@@ -31,6 +31,7 @@ mod saved_host_status;
 #[cfg(target_os = "linux")]
 mod session_discovery;
 mod status_subscriptions;
+mod task_worktrees;
 mod transfer_recovery;
 mod workbench;
 
@@ -62,6 +63,9 @@ pub(crate) fn app_with_builder(
     let _ = std::fs::remove_dir_all(&dir);
     // A home whose ssh config names nothing, so no `ssh -G` runs.
     std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
+    // Git and SQLite need the same physical directory when TMPDIR is a POSIX alias.
+    #[cfg(unix)]
+    let dir = dir.canonicalize().unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
     let app = builder
