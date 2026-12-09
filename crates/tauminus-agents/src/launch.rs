@@ -16,7 +16,7 @@
 //! | Agent | Approval flags | Per-run hooks |
 //! |---|---|---|
 //! | Claude Code | `--permission-mode default`, and `--session-id <uuid>` for a new conversation | `--settings` with inline JSON, on a POSIX host |
-//! | Codex | `--ask-for-approval untrusted --sandbox workspace-write` | none: they need the user's yes (ADR 0037) |
+//! | Codex | Version-specific human approval and sandbox settings (ADR 0045) | none: they need the user's yes (ADR 0037) |
 //! | Gemini CLI | `--approval-mode default` | none known |
 //! | `OpenCode` | none on the command line | none known |
 //! | Custom | none | none |
@@ -46,8 +46,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tauminus_app::ports::{AgentInventory, FoundAgent, InventoryError};
-use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken, is_plain_path};
+use tauminus_app::ports::{AgentInventory, FoundAgent, HelperLocator, InventoryError, Located};
+use tauminus_domain::agent_launch::{
+    AgentCli, AgentMode, LaunchToken, custom_executable, is_plain_path,
+};
 use tauminus_domain::agent_status::Source;
 use tauminus_domain::{HostRef, OsFamily};
 use thiserror::Error;
@@ -62,7 +64,7 @@ mod guarded_claude;
 use guarded_claude::GuardCheck;
 pub use guarded_claude::plan_guarded_claude;
 mod guarded_codex;
-pub use guarded_codex::{check_guarded_codex_args, plan_guarded_codex};
+pub use guarded_codex::{check_guarded_codex_args, plan_guarded_codex, plan_supervised_codex};
 
 /// The hook events a Claude Code launch reports to the journal (ADR 0037,
 /// spike `M5-01`).
@@ -111,9 +113,29 @@ pub enum LaunchError {
     )]
     GuardedCodexNoDaemon,
     #[error(
-        "Tauminus cannot verify the effective permissions of a supervised Codex {0} conversation on this host. Choose another agent, or run the host check again after updating Codex."
+        "No verified supervised approval policy for Codex {0}. Choose another agent or run the host check again after updating Codex."
     )]
     UnsupportedCodexApproval(String),
+    #[error(
+        "Supervised Codex accepts interactive arguments such as --model and resume. To pass an option or subcommand as prompt text, put it after --."
+    )]
+    UnsupportedCodexArguments,
+    #[error(
+        "This release of supervised Codex requires a POSIX host. Choose another agent on this host."
+    )]
+    NotPosixSupervisedCodex,
+    #[error(
+        "Supervised Codex requires a verified tauminus-guard. Check the helper in Host tools for a saved host, or choose another host or agent."
+    )]
+    SupervisedCodexHelper,
+    #[error(
+        "This copy of Tauminus has no verified native helper for supervised Codex. Install a Tauminus release with the helper, or choose another host or agent."
+    )]
+    LocalSupervisedCodexHelper,
+    #[error(
+        "Supervised Codex requires an absolute executable path from the host check. Correct the path and run the host check again."
+    )]
+    BadCodexExecutable,
     #[error(
         "Full access is unavailable because this adapter cannot enforce later host guard changes."
     )]
@@ -264,20 +286,33 @@ pub fn check_mode(host: &HostRef, cli: AgentCli, mode: AgentMode) -> Result<(), 
     Ok(())
 }
 
-/// Builds the plan for an agent found at `executable`. Pure; O(n) in the
-/// arguments.
+/// Builds a plan when the executable alone determines the launch arguments.
+/// Supervised Codex needs the version from inventory. Use [`Launcher::plan`]
+/// so the adapter can select and verify its approval policy.
 ///
 /// # Errors
 /// [`LaunchError`] for arguments over the limits, with a NUL, or setting a
 /// flag Tauminus passes, and for an empty executable or one with a control
 /// character.
 pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    build_plan(executable, request, None)
+    if request.cli == AgentCli::Codex && request.mode == AgentMode::Supervised {
+        return Err(LaunchError::UnsupportedCodexApproval("unknown".into()));
+    }
+    direct_plan(executable, request)
+}
+
+fn direct_plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+    let mode_args = match request.mode {
+        AgentMode::Supervised => supervised_args(request.cli),
+        AgentMode::FullAccess => full_access_args(request.cli),
+    };
+    build_plan(executable, request, mode_args, None)
 }
 
 fn build_plan(
     executable: &str,
     request: &LaunchRequest,
+    mode_args: &[&str],
     guard: Option<GuardCheck<'_>>,
 ) -> Result<LaunchPlan, LaunchError> {
     check_args(request.cli, &request.args)?;
@@ -291,10 +326,6 @@ fn build_plan(
     }
     let mut argv = vec![executable.to_owned()];
     let mut status = capabilities(request.cli, Some(request.family)).status;
-    let mode_args = match request.mode {
-        AgentMode::Supervised => supervised_args(request.cli),
-        AgentMode::FullAccess => full_access_args(request.cli),
-    };
     argv.extend(mode_args.iter().copied().map(str::to_owned));
     if request.cli == AgentCli::ClaudeCode {
         if let Some(id) = &request.conversation {
@@ -518,35 +549,11 @@ pub enum Recheck {
     NotChecked,
 }
 
-// Stable releases published between 0.149.0 and 0.174.0 share the CLI parser
-// that removed this value (openai/codex#39630). Match only checked releases.
-const CODEX_WITHOUT_UNTRUSTED: &[&str] = &[
-    "0.149.0", "0.149.1", "0.150.0", "0.150.1", "0.151.0", "0.152.0", "0.152.1", "0.153.0",
-    "0.153.1", "0.153.2", "0.153.3", "0.153.4", "0.154.0", "0.155.0", "0.155.1", "0.156.0",
-    "0.156.1", "0.157.0", "0.157.1", "0.158.0", "0.159.0", "0.159.1", "0.159.2", "0.159.3",
-    "0.160.0", "0.160.1", "0.161.0", "0.162.0", "0.162.1", "0.163.0", "0.164.0", "0.165.0",
-    "0.166.0", "0.167.0", "0.167.1", "0.167.2", "0.168.0", "0.169.0", "0.169.1", "0.170.0",
-    "0.171.0", "0.172.0", "0.173.0", "0.174.0",
-];
-
-/// The inventory identifies the executable and release. It cannot attest to
-/// the permissions of the interactive thread after managed policy is applied.
-fn plan_installed(found: &FoundAgent, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    let plan = plan(&found.executable, request)?;
-    if plan.cli == AgentCli::Codex
-        && request.mode == AgentMode::Supervised
-        && let Some(version) = found.version.as_deref()
-        && CODEX_WITHOUT_UNTRUSTED.contains(&version)
-    {
-        return Err(LaunchError::UnsupportedCodexApproval(version.to_owned()));
-    }
-    Ok(plan)
-}
-
 /// Plans launches from the host's inventory.
 #[derive(Clone)]
 pub struct Launcher {
     inventory: Arc<dyn AgentInventory>,
+    helper: Option<Arc<dyn HelperLocator>>,
 }
 
 impl std::fmt::Debug for Launcher {
@@ -558,16 +565,68 @@ impl std::fmt::Debug for Launcher {
 impl Launcher {
     #[must_use]
     pub fn new(inventory: Arc<dyn AgentInventory>) -> Self {
-        Self { inventory }
+        Self {
+            inventory,
+            helper: None,
+        }
     }
 
-    /// The plan on `host`, which the user knows as `host_name`. Reads the
-    /// stored inventory only; no host round trip.
+    /// Use this host locator for releases that require the supervised Codex helper.
+    #[must_use]
+    pub fn with_helper(mut self, helper: Arc<dyn HelperLocator>) -> Self {
+        self.helper = Some(helper);
+        self
+    }
+
+    async fn plan_installed(
+        &self,
+        host: &HostRef,
+        found: &FoundAgent,
+        request: &LaunchRequest,
+        refresh_helper: bool,
+    ) -> Result<LaunchPlan, LaunchError> {
+        if request.cli != AgentCli::Codex || request.mode != AgentMode::Supervised {
+            return direct_plan(&found.executable, request);
+        }
+        let version = found.version.as_deref().unwrap_or("unknown");
+        let parsed = semver::Version::parse(version)
+            .map_err(|_| LaunchError::UnsupportedCodexApproval("unknown".into()))?;
+        if parsed.major == 0
+            && parsed.minor < 149
+            && parsed.pre.is_empty()
+            && parsed.build.is_empty()
+        {
+            if !custom_executable(&found.executable, request.family) {
+                return Err(LaunchError::BadCodexExecutable);
+            }
+            return direct_plan(&found.executable, request);
+        }
+        guarded_codex::check_supervised(found, request)?;
+        let locator = self
+            .helper
+            .as_ref()
+            .ok_or(LaunchError::SupervisedCodexHelper)?;
+        if refresh_helper {
+            // The previous launch reported an executable missing. Re-read the
+            // helper on the host, even if the locator still has a cached path.
+            locator.forget(host);
+        }
+        let Located::Verified(helper) = locator.locate(host).await else {
+            return Err(match host {
+                HostRef::Local => LaunchError::LocalSupervisedCodexHelper,
+                HostRef::Saved(_) => LaunchError::SupervisedCodexHelper,
+            });
+        };
+        guarded_codex::supervised_with_helper(found, request, &helper, *host == HostRef::Local)
+    }
+
+    /// Plans from stored inventory and resolves the verified helper on the
+    /// host when its Codex release requires one.
     ///
     /// # Errors
     /// [`LaunchError::NotInstalled`] when the agent is absent from the
     /// host's inventory, [`LaunchError::Inventory`] when it cannot be read,
-    /// and the errors of [`plan`].
+    /// and [`LaunchError`] for an unsupported policy or invalid arguments.
     pub async fn plan(
         &self,
         host: &HostRef,
@@ -577,15 +636,13 @@ impl Launcher {
         check_mode(host, request.cli, request.mode)?;
         if request.cli == AgentCli::Custom {
             let executable = request.executable.as_deref().unwrap_or_default();
-            if !executable.is_empty()
-                && !tauminus_domain::agent_launch::custom_executable(executable, request.family)
-            {
+            if !executable.is_empty() && !custom_executable(executable, request.family) {
                 return Err(LaunchError::BadCustomExecutable);
             }
             return plan(executable, request);
         }
         match self.inventory.find(host, request.cli).await? {
-            Some(found) => plan_installed(&found, request),
+            Some(found) => self.plan_installed(host, &found, request, false).await,
             None => Err(not_installed(request.cli, host_name)),
         }
     }
@@ -612,7 +669,7 @@ impl Launcher {
 
     /// After a launch of `request` failed with not found: checks that one
     /// agent on the host again, once, then plans the request again with what
-    /// it found. `tried` is the executable that was not found.
+    /// it found. `tried` is the missing executable, either the CLI or the helper.
     pub async fn recheck(
         &self,
         host: &HostRef,
@@ -625,16 +682,20 @@ impl Launcher {
             return Recheck::NotChecked;
         }
         match self.inventory.refresh(host, cli).await {
-            Ok(Some(agent)) => match check_mode(host, cli, request.mode)
-                .and_then(|()| plan_installed(&agent, request))
-            {
-                Ok(plan) => Recheck::Ready {
-                    moved: agent.executable != tried,
-                    agent,
-                    plan,
-                },
-                Err(error) => Recheck::Refused { agent, error },
-            },
+            Ok(Some(agent)) => {
+                if let Err(error) = check_mode(host, cli, request.mode) {
+                    return Recheck::Refused { agent, error };
+                }
+                match self.plan_installed(host, &agent, request, true).await {
+                    Ok(plan) => Recheck::Ready {
+                        moved: agent.executable != tried
+                            && plan.argv.first().is_none_or(|path| path != tried),
+                        agent,
+                        plan,
+                    },
+                    Err(error) => Recheck::Refused { agent, error },
+                }
+            }
             Ok(None) => Recheck::NotInstalled(not_installed(cli, host_name)),
             Err(error) => Recheck::Failed(error),
         }

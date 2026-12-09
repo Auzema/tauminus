@@ -336,7 +336,7 @@ mod macos_acl {
         }
     }
 
-    pub(super) fn has_macos_extended_acl(file: &File) -> Result<bool, Errno> {
+    pub(crate) fn has_macos_extended_acl(file: &File) -> Result<bool, Errno> {
         let Some(mut acl) = MacosAcl::get(file)? else {
             return Ok(false);
         };
@@ -367,6 +367,9 @@ mod macos_acl {
         Ok(false)
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos_acl::has_macos_extended_acl;
 
 #[cfg(target_os = "macos")]
 pub(super) fn verify_no_macos_acl(file: &File, path: &Path) -> Result<(), FsError> {

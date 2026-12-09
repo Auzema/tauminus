@@ -80,6 +80,10 @@ enum Mode {
         executable: PathBuf,
         args: Vec<OsString>,
     },
+    SupervisedCodex {
+        executable: PathBuf,
+        args: Vec<OsString>,
+    },
     Status,
     /// `from` is the reader's stored position, `None` to read from the start.
     Journal {
@@ -104,10 +108,12 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
         match flag.to_str()? {
             "--socket" if socket.is_none() => socket = Some(PathBuf::from(args.next()?)),
             "--spool" if spool.is_none() => spool = Some(PathBuf::from(args.next()?)),
-            "--codex" if mode == "codex" && executable.is_none() => {
+            "--codex"
+                if (mode == "codex" || mode == "codex-supervised") && executable.is_none() =>
+            {
                 executable = Some(PathBuf::from(args.next()?));
             }
-            "--" if mode == "codex" => {
+            "--" if mode == "codex" || mode == "codex-supervised" => {
                 codex_args.extend(args);
                 break;
             }
@@ -123,6 +129,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
         "codex" if !probe && !position => Some(Mode::Codex {
             socket: socket?,
             spool: spool?,
+            executable: executable?,
+            args: codex_args,
+        }),
+        "codex-supervised" if !guard_flags && !position => Some(Mode::SupervisedCodex {
             executable: executable?,
             args: codex_args,
         }),
@@ -177,7 +187,7 @@ pub fn main_entry() -> ExitCode {
         say(
             io::stderr(),
             format_args!(
-                "usage: tauminus-guard <broker --socket P | check --socket P --spool P [--probe] | codex --socket P --spool P --codex P [-- ARGS] | status | journal [--generation N --offset N] | version>"
+                "usage: tauminus-guard <broker --socket P | check --socket P --spool P [--probe] | codex --socket P --spool P --codex P [-- ARGS] | codex-supervised --codex P [-- ARGS] | status | journal [--generation N --offset N] | version>"
             ),
         );
         return ExitCode::from(USAGE);
@@ -185,7 +195,10 @@ pub fn main_entry() -> ExitCode {
     #[cfg(not(unix))]
     if matches!(
         mode,
-        Mode::Broker { .. } | Mode::Journal { .. } | Mode::Codex { .. }
+        Mode::Broker { .. }
+            | Mode::Journal { .. }
+            | Mode::Codex { .. }
+            | Mode::SupervisedCodex { .. }
     ) {
         say(
             io::stderr(),
@@ -193,6 +206,17 @@ pub fn main_entry() -> ExitCode {
         );
     }
     run(mode)
+}
+
+#[cfg(unix)]
+fn codex_exit(result: Result<ExitCode, reason::Reason>) -> ExitCode {
+    result.unwrap_or_else(|reason| {
+        say(
+            io::stderr(),
+            format_args!("{}: {}", reason.id(), reason.sentence()),
+        );
+        ExitCode::from(DENY)
+    })
 }
 
 #[cfg(unix)]
@@ -218,16 +242,13 @@ fn run(mode: Mode) -> ExitCode {
             spool,
             executable,
             args,
-        } => match codex::run(socket, spool, &executable, &args, check_env()) {
-            Ok(status) => status,
-            Err(reason) => {
-                say(
-                    io::stderr(),
-                    format_args!("{}: {}", reason.id(), reason.sentence()),
-                );
+        } => codex_exit(codex::run(socket, spool, &executable, &args, check_env())),
+        Mode::SupervisedCodex { executable, args } => {
+            codex::supervised(&executable, &args).unwrap_or_else(|reason| {
+                say(io::stderr(), format_args!("Cannot verify supervised Codex startup ({}). Check the Codex and helper versions and the host's approval requirements.", reason.id()));
                 ExitCode::from(DENY)
-            }
-        },
+            })
+        }
         Mode::Check {
             socket,
             spool,
@@ -335,7 +356,10 @@ fn run(mode: Mode) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::Broker { .. } | Mode::Journal { .. } | Mode::Codex { .. } => ExitCode::from(1),
+        Mode::Broker { .. }
+        | Mode::Journal { .. }
+        | Mode::Codex { .. }
+        | Mode::SupervisedCodex { .. } => ExitCode::from(1),
         // The status hook never fails a CLI, also where it cannot write.
         Mode::Status => ExitCode::SUCCESS,
         Mode::Check { .. } => {
@@ -409,6 +433,31 @@ mod tests {
                 probe: true
             })
         );
+        assert_eq!(
+            args(&[
+                "codex-supervised",
+                "--codex",
+                "/bin/codex",
+                "--",
+                "resume",
+                "fixture"
+            ]),
+            Some(Mode::SupervisedCodex {
+                executable: "/bin/codex".into(),
+                args: vec!["resume".into(), "fixture".into()],
+            })
+        );
+        assert!(
+            args(&[
+                "codex-supervised",
+                "--socket",
+                "/broker",
+                "--codex",
+                "/bin/codex"
+            ])
+            .is_none()
+        );
+        assert!(args(&["codex", "--codex", "/bin/codex"]).is_none());
         assert_eq!(args(&["status"]), Some(Mode::Status));
         assert_eq!(args(&["journal"]), Some(Mode::Journal { from: None }));
         assert_eq!(

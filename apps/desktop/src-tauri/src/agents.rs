@@ -411,6 +411,52 @@ impl HelperLocator for NoHelperKnown {
     }
 }
 
+/// Saved hosts use their verified install. The local PTY runs the native
+/// release resource in place, with its digest pinned into this desktop build.
+#[cfg(unix)]
+pub(crate) struct AgentHelpers {
+    pub(crate) saved: Arc<dyn HelperLocator>,
+    pub(crate) resources: Option<std::path::PathBuf>,
+}
+
+#[cfg(unix)]
+impl HelperLocator for AgentHelpers {
+    fn path<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Option<String>> {
+        if host != &HostRef::Local {
+            return self.saved.path(host);
+        }
+        Box::pin(async move {
+            const NATIVE_HELPER: Option<(&str, &str)> =
+                include!(concat!(env!("OUT_DIR"), "/native-helper.rs"));
+            let (name, digest) = NATIVE_HELPER?;
+            let path = self
+                .resources
+                .as_ref()?
+                .join(crate::guard::BUNDLE_DIR)
+                .join(name);
+            tauminus_pty::verified_bundled_helper(path, digest).await
+        })
+    }
+
+    fn locate<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, tauminus_app::ports::Located> {
+        use tauminus_app::ports::Located;
+        if host != &HostRef::Local {
+            return self.saved.locate(host);
+        }
+        Box::pin(async move {
+            self.path(host)
+                .await
+                .map_or(Located::Inconclusive, Located::Verified)
+        })
+    }
+
+    fn forget(&self, host: &HostRef) {
+        if host != &HostRef::Local {
+            self.saved.forget(host);
+        }
+    }
+}
+
 /// The tasks one host has: its process check and its journal reader.
 #[derive(Default)]
 pub(crate) struct Feeds {

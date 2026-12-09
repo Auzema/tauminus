@@ -94,6 +94,7 @@ pub fn plan_guarded_claude(
     build_plan(
         &found.executable,
         request,
+        super::supervised_args(AgentCli::ClaudeCode),
         Some(GuardCheck {
             helper,
             socket,

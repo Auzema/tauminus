@@ -513,7 +513,7 @@ mod runtime {
             Box::pin(async move {
                 Ok(path.map(|path| FoundAgent {
                     executable: path.into(),
-                    version: None,
+                    version: (cli == AgentCli::Codex).then(|| "0.143.0".into()),
                 }))
             })
         }

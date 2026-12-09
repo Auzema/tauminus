@@ -8,7 +8,7 @@ to-broker {"type":"answer","id":7,"revision":3,"decision":"allow"}
 to-broker {"type":"answer","id":8,"revision":3,"decision":"deny"}
 to-broker {"type":"call-ack","id":7,"revision":3,"outcome":"allowed","status":"recorded"}
 to-broker {"type":"spool-ack","epoch":"fedcba9876543210fedcba9876543210","upto":0}
-from-broker {"type":"hello","protocol":2,"version":"0.0.1","os":"linux","arch":"x86_64","spool":"/home/a/.local/state/tauminus/agents/spool","helper":{"inode":"123","mtime":"456","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}
+from-broker {"type":"hello","protocol":2,"version":"0.0.2","os":"linux","arch":"x86_64","spool":"/home/a/.local/state/tauminus/agents/spool","helper":{"inode":"123","mtime":"456","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}
 from-broker {"type":"bound","socket":"/run/user/1000/tauminus/guard/aaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb.sock"}
 from-broker {"type":"applied","revision":3}
 from-broker {"type":"registered","agent":"0123456789abcdef0123456789abcdef"}

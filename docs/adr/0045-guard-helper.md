@@ -783,7 +783,8 @@ failure row above applies. Each is listed with how Tauminus detects it.
   3 MiB that `M6-04` tests.
 - The four binaries ship inside the app bundle with their SHA-256 digests.
   The helper has its own release version. Protocol 1 shipped helper 0.0.0;
-  protocol 2 requires helper 0.0.1. Each uses its own versioned directory on
+  helper 0.0.1 introduced protocol 2 and 0.0.2 adds supervised Codex.
+  Each uses its own versioned directory on
   the host, so installing the update preserves the executable of older hooks.
 - No Windows helper exists. A guarded Windows host gets no broker, and the
   launcher shows agents as unavailable there with the reason (H6). FreeBSD
@@ -953,24 +954,15 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
     cargo test --locked -p tauminus-agents --test guarded_codex_cli -- --ignored --nocapture
   ```
 
-  On unguarded hosts, Tauminus passes `--ask-for-approval untrusted` at
-  supervised startup. Codex removed this policy in its 0.149.0 release.
-  The official Windows 0.174.0 executable exits with code 2 on that argument,
-  before it opens a session. Tauminus reports the incompatibility when the
-  host check identifies an affected stable release through 0.174.0. For each
-  new stable release, check the official executable with the supervised launch
-  arguments followed by `--help`. If the parser rejects `untrusted`, add that
-  exact version to `CODEX_WITHOUT_UNTRUSTED` and its launch recheck test.
-  On 0.149.0, 0.172.0 and 0.174.0 a disposable, unmanaged session reported
-  human approval and read-only access when requested. Codex can also select
-  a managed permissions profile. The ordinary launch adapter knows only the
-  executable and release. It cannot verify the effective permissions of the
-  interactive thread, so it refuses these launches before tmux starts.
-  A replacement supervised launch remains open in #606.
+  Stable unguarded Codex releases before 0.149.0 use
+  `--ask-for-approval untrusted --sandbox workspace-write`. Codex 0.149.0
+  removed the explicit `untrusted` setting from its CLI and user config.
+  Its project-trust default applies only when the config omits
+  `approval_policy`.
 
   The 0.174.0 opt-in control reads the real service's restrictive managed
   requirements without opening a conversation. The test then checks that
-  Tauminus refuses the ordinary plan with and without a direct-TUI preset.
+  the ordinary planner requires a verified helper. The separate reviewer fixture below exercises the real helper.
   Run it in a disposable Linux container with
   `crates/tauminus-agents/tests/codex-read-only-requirements.toml` mounted
   read-only as `/etc/codex/requirements.toml`. Set `TAUMINUS_CODEX_CLI` to
@@ -983,6 +975,85 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   cargo test --locked -p tauminus-agents --lib "$test_name" -- --ignored --exact
   ```
   [Upstream policy removal](https://github.com/openai/codex/pull/39630)
+
+  For verified newer releases, Tauminus selects `on-request`, a read-only
+  sandbox with network access disabled, and the human approval reviewer.
+  Codex can perform operations permitted by that sandbox. It presents
+  approval requests in the TUI. The local foreground launcher and POSIX
+  SSH foreground and tmux launchers use
+  `tauminus-guard codex-supervised --codex <absolute path> -- [args]`.
+  Helper 0.0.2 introduces this mode. On this computer, macOS and Linux
+  releases verify the platform helper in the application bundle against
+  its build-time SHA-256 and check its path, permissions and version. A
+  source build without that resource refuses this route. On a saved SSH
+  host, its owner can inspect, install or update the helper in Host tools.
+  Each installation needs confirmation for that login.
+  [Codex approvals and sandboxing](https://developers.openai.com/codex/agent-approvals-security/)
+
+  On the official Linux 0.174.0 TUI, the ordinary flags
+  `--no-daemon --ask-for-approval on-request --sandbox read-only -c approvals_reviewer=user`
+  produced `Read Only (Ask for approval)` over a disposable user file
+  that selected `never` and automatic review. A synthetic administrator
+  policy requiring automatic review produced `Read Only (Approve for me)`
+  with the same arguments. In that case `config/read` still returned
+  `approvals_reviewer = "user"`. The running thread returned
+  `approvalsReviewer = "auto_review"`. Both controls ran in isolated
+  processes and submitted no model turn.
+
+  The helper starts a private app server. It checks the running vendor
+  version, config and requirements before connecting the TUI. It refuses
+  managed requirements, execution-rule files and unverified interactive
+  arguments. It disables hooks, MCP servers and auxiliary tools through
+  the app-server settings. For a new or resumed thread, it verifies
+  the thread ID, approval policy, reviewer and sandbox in the actual
+  server response. Each turn uses that verified thread and its settings.
+  Each helper owns one primary thread. A background title request cannot
+  displace the thread awaiting a decision. Start another Tauminus pane
+  to work in a different thread. A failed check stops the private server.
+  The helper allows up to 60 seconds for the server to attest settings
+  before a thread opens or a turn starts. Human command and file approvals
+  go to the TUI over the private socket and have no time limit.
+  [Thread startup](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadStartResponse.ts) ·
+  [Thread resume](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadResumeResponse.ts)
+
+  History requests use the vendor's cursors. The helper requests up to
+  eight items or turns per page. If a response exceeds the 4 MiB frame
+  limit, it retries the same cursor with one entry and uses that smaller
+  size for subsequent pages. An individual entry that still exceeds the
+  limit returns a history error. Releases that return all turns inline
+  must fit their initial admission response within the frame limit.
+
+  The planner and helper admit the 44 stable releases in
+  `SUPERVISED_CODEX_VERSIONS`, from 0.149.0 through 0.174.0. Each
+  official Linux x86-64 musl release passed the ordinary control, fresh
+  launch and saved-thread resume checks. A missing verified helper, an unsupported
+  platform or an unverified release makes supervised startup unavailable.
+  The Windows foreground launcher has no POSIX helper transport. The
+  guarded route above uses its Codex 0.172.0 pin and broker checks.
+
+  Qualify each candidate with its official executable, Python 3.11+,
+  tmux and the helper built from the same tree. The test compares the
+  ordinary TUI with the launch plan and resumes a real saved thread after
+  editing the user file. Its provider points to loopback. The fixture
+  adds one inert note to the saved thread on older releases. On 0.174.0
+  it resumes five local, text-only turns whose combined history exceeds
+  4 MiB and checks the final saved passage in the TUI. A separate local
+  response requests permission for the harmless command `true`. The TUI
+  waits for a decision, and Escape returns `rejected by user` to the fixture.
+
+  ```sh
+  cargo build --locked -p tauminus-guard
+  TAUMINUS_CODEX_VERSION=0.174.0 TAUMINUS_CODEX_CLI=/path/to/codex \
+    cargo test --locked -p tauminus-agents --test supervised_codex_cli \
+      -- --ignored --nocapture
+  ```
+
+  For the managed reviewer regression, mount
+  `crates/tauminus-agents/tests/supervised_codex_requirements.toml` at
+  `/etc/codex/requirements.toml` in a disposable Linux container and set
+  `TAUMINUS_CODEX_MANAGED_FIXTURE=1` for the same command. The ordinary
+  TUI reports automatic review and the supervised launch refuses before
+  a thread appears. This case submits zero turns.
 
   On the official Linux x86-64 musl Codex 0.174.0 release, two offline
   `app-server` processes answered `config/read` over stdio. Both used the

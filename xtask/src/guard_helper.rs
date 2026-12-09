@@ -98,8 +98,9 @@ pub(crate) fn run(args: &[String], root: &Path) -> Result<()> {
 fn build(root: &Path, target_dir: &Path, target: &str) -> Result<()> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
+    let musl = target.ends_with("-musl");
     command.current_dir(root).args([
-        "build",
+        if musl { "rustc" } else { "build" },
         "--locked",
         "--package",
         "tauminus-guard",
@@ -135,14 +136,39 @@ fn build(root: &Path, target_dir: &Path, target: &str) -> Result<()> {
         "CARGO_TARGET_{}_LINKER",
         target.to_ascii_uppercase().replace('-', "_")
     );
-    if target.ends_with("-musl") && std::env::var_os(&linker).is_none() {
-        command.env(&linker, "rust-lld");
+    if musl {
+        // linuxdeploy sets this RUNPATH on every ELF in the AppImage's usr/lib.
+        // Set it before hashing so both local and SSH installs get the producer's
+        // original static PIE. Apply the linker options only to the final binary.
+        command.arg("--");
+        let selected = std::env::var_os(&linker);
+        if selected.is_none() {
+            command.arg("-Clinker=rust-lld");
+        }
+        if selected.as_deref().is_none_or(direct_linker) {
+            command.args(["-Clink-arg=-rpath", "-Clink-arg=$ORIGIN"]);
+        } else {
+            command.arg("-Clink-arg=-Wl,-rpath,$ORIGIN");
+        }
     }
     let status = command
         .status()
         .with_context(|| format!("failed to start {command:?}"))?;
     ensure!(status.success(), "{command:?} failed with {status}");
     Ok(())
+}
+
+fn direct_linker(path: &std::ffi::OsStr) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "rust-lld"
+                || matches!(
+                    name.rsplit('-').next(),
+                    Some("ld" | "ld.bfd" | "ld.gold" | "ld.lld")
+                )
+        })
 }
 
 #[cfg(unix)]
@@ -332,7 +358,27 @@ impl Reader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LIB_SYSTEM, MAX_SIZE, check};
+    use super::{LIB_SYSTEM, MAX_SIZE, check, direct_linker};
+
+    #[test]
+    fn musl_runpath_uses_direct_arguments_for_target_prefixed_linkers() {
+        for name in ["ld", "ld.bfd", "ld.gold", "ld.lld"] {
+            for prefix in ["/usr/bin/", "/tools/aarch64-linux-musl-"] {
+                assert!(direct_linker(std::ffi::OsStr::new(&format!(
+                    "{prefix}{name}"
+                ))));
+            }
+        }
+        assert!(direct_linker(std::ffi::OsStr::new("rust-lld")));
+        for driver in [
+            "gcc",
+            "clang",
+            "/tools/x86_64-linux-musl-gcc",
+            "/ld.gold/cc",
+        ] {
+            assert!(!direct_linker(std::ffi::OsStr::new(driver)));
+        }
+    }
 
     /// An ELF header for `x86_64` with program headers at 64, one of type
     /// `kind` whose contents are `body` at offset 0x100.

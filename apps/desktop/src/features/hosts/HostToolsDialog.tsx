@@ -714,9 +714,9 @@ export function HostToolsDialog({
                         client={shell.preflight}
                         host={host?.id ?? null}
                       />
-                      {host?.guarded ? (
+                      {host?.protocol === "ssh" ? (
                         <GuardHelperSection
-                          key={host.id}
+                          key={`guard-helper-${host.id}`}
                           client={shell.guard}
                           hostId={host.id}
                           label={host.label}

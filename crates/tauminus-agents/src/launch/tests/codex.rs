@@ -4,73 +4,255 @@
 use std::{env, fs, process::Command};
 
 use super::*;
+use tauminus_domain::agent_launch::SUPERVISED_CODEX_VERSIONS;
+
+#[test]
+fn an_executable_without_inventory_cannot_supply_a_supervised_codex_policy() {
+    let result = plan("/vendor/codex", &request(AgentCli::Codex, &[]));
+    assert!(matches!(
+        result,
+        Err(LaunchError::UnsupportedCodexApproval(_))
+    ));
+}
 
 #[tokio::test]
-async fn rechecking_codex_uses_the_new_executable_version() {
+async fn fresh_and_refreshed_inventory_require_the_same_verified_supervised_policy() {
     let inventory = Arc::new(Inventory::default());
-    let launcher = Launcher::new(inventory.clone());
-    let request = request(AgentCli::Codex, &[]);
-    for (version, refused) in [
-        (Some("0.148.0"), false),
-        (Some("0.149.0"), true),
-        (Some("0.153.4"), true),
-        (Some("0.172.0"), true),
-        (Some("0.173.0"), true),
-        (Some("0.174.0"), true),
-        (Some("0.175.0"), false),
-        (Some("0.173.99"), false),
-        (Some("0.173.0-alpha.1"), false),
-        (Some("0.173.0+custom"), false),
-        (Some("unknown"), false),
-        (None, false),
-    ] {
+    let helper = Arc::new(Helpers::at("/verified/tauminus-guard"));
+    let launcher = Launcher::new(inventory.clone()).with_helper(helper.clone());
+    let request = request(AgentCli::Codex, &["--model", "o3", "resume", "--last"]);
+    for version in [
+        Some("0.148.9"),
+        Some("0.148.9-pre.1"),
+        Some("0.148.9+local"),
+        Some("0.149.0"),
+        Some("0.153.4"),
+        Some("0.172.0"),
+        Some("0.174.0"),
+        Some("0.174.1"),
+        Some("0.175.0"),
+        Some("1.0.0"),
+        Some("0.174.0-alpha.1"),
+        Some("0.174.0+custom"),
+        Some("unknown"),
+        None,
+    ]
+    .into_iter()
+    .chain(SUPERVISED_CODEX_VERSIONS.iter().copied().map(Some))
+    {
         let agent = FoundAgent {
             executable: "/new/codex".into(),
             version: version.map(str::to_owned),
         };
         inventory
+            .found
+            .lock()
+            .unwrap()
+            .insert(AgentCli::Codex, Some(agent.clone()));
+        inventory
             .refreshed
             .lock()
             .unwrap()
             .insert(AgentCli::Codex, Ok(Some(agent)));
-        let result = launcher
+        let fresh = launcher.plan(&host(), "web-1", &request).await;
+        let refreshed = launcher
             .recheck(&host(), "web-1", &request, "/old/codex")
             .await;
-        if refused {
-            assert!(
-                matches!(result, Recheck::Refused { .. }),
-                "{version:?}: {result:?}"
-            );
+        let mut expected = if version == Some("0.148.9") {
+            vec![
+                "/new/codex",
+                "--ask-for-approval",
+                "untrusted",
+                "--sandbox",
+                "workspace-write",
+            ]
+        } else if version.is_some_and(|v| SUPERVISED_CODEX_VERSIONS.contains(&v)) {
+            vec![
+                "/verified/tauminus-guard",
+                "codex-supervised",
+                "--codex",
+                "/new/codex",
+                "--",
+            ]
         } else {
-            let Recheck::Ready {
-                plan, moved: true, ..
-            } = result
-            else {
-                panic!("{version:?}: {result:?}")
-            };
-            assert_eq!(
-                argv(&plan),
-                [
-                    "/new/codex",
-                    "--ask-for-approval",
-                    "untrusted",
-                    "--sandbox",
-                    "workspace-write"
-                ]
+            let error = fresh.unwrap_err();
+            assert!(
+                matches!(error, LaunchError::UnsupportedCodexApproval(_)),
+                "{version:?}: {error}"
             );
+            assert!(matches!(refreshed, Recheck::Refused { error: why, .. } if why == error));
+            continue;
+        };
+        expected.extend(["--model", "o3", "resume", "--last"]);
+        let plan = fresh.unwrap();
+        assert_eq!(argv(&plan), expected, "{version:?}");
+        assert_eq!(plan.mode, Some(AgentMode::Supervised));
+        assert!(
+            matches!(refreshed, Recheck::Ready { plan: again, moved: true, .. } if again == plan)
+        );
+    }
+}
+
+struct Helpers {
+    installed: Mutex<Option<String>>,
+    cached: Mutex<Option<String>>,
+}
+
+impl Helpers {
+    fn at(path: &str) -> Self {
+        Self {
+            installed: Mutex::new(Some(path.into())),
+            cached: Mutex::new(None),
         }
     }
 }
 
+impl HelperLocator for Helpers {
+    fn path<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Option<String>> {
+        let mut cached = self.cached.lock().unwrap();
+        if cached.is_none() {
+            *cached = self.installed.lock().unwrap().clone();
+        }
+        let path = cached.clone();
+        Box::pin(async move { path })
+    }
+
+    fn forget(&self, _: &HostRef) {
+        *self.cached.lock().unwrap() = None;
+    }
+}
+
+#[test]
+fn modern_supervised_codex_refuses_native_windows_and_unusable_vendor_paths() {
+    let mut agent = FoundAgent {
+        executable: "/vendor/codex".into(),
+        version: Some("0.174.0".into()),
+    };
+    let mut req = request(AgentCli::Codex, &[]);
+    req.family = OsFamily::Windows;
+    assert_eq!(
+        plan_supervised_codex(&agent, &req, "/verified/helper"),
+        Err(LaunchError::NotPosixSupervisedCodex)
+    );
+    req.family = OsFamily::Posix;
+    for path in ["codex", "~/bin/codex", "/a/../codex", "/a=b/codex", "/"] {
+        agent.executable = path.into();
+        assert_eq!(
+            plan_supervised_codex(&agent, &req, "/verified/helper"),
+            Err(LaunchError::BadCodexExecutable),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_modern_supervised_route_cannot_grant_full_access_or_run_on_a_guarded_host() {
+    let agent = FoundAgent {
+        executable: "/vendor/codex".into(),
+        version: Some("0.174.0".into()),
+    };
+    let mut req = request(AgentCli::Codex, &[]);
+    assert_eq!(
+        plan_guarded_codex(
+            &agent,
+            &req,
+            "/verified/helper",
+            "/guard/socket",
+            "/guard/spool"
+        ),
+        Err(LaunchError::UnsupportedCodexVersion)
+    );
+    req.mode = AgentMode::FullAccess;
+    assert_eq!(
+        plan_supervised_codex(&agent, &req, "/verified/helper"),
+        Err(LaunchError::NoRevocableMode)
+    );
+    let inventory = Arc::new(Inventory::default());
+    inventory
+        .found
+        .lock()
+        .unwrap()
+        .insert(AgentCli::Codex, Some(agent));
+    let launcher = Launcher::new(inventory);
+    assert_eq!(
+        launcher.plan(&host(), "web-1", &req).await,
+        Err(LaunchError::NoRevocableMode)
+    );
+    assert_eq!(
+        argv(&launcher.plan(&HostRef::Local, "local", &req).await.unwrap()),
+        [
+            "/vendor/codex",
+            "--dangerously-bypass-approvals-and-sandbox"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn supervised_recheck_resolves_the_new_helper_and_refuses_an_unknown_one() {
+    let inventory = Arc::new(Inventory::default());
+    let helper = Arc::new(Helpers::at("/first/helper"));
+    let launcher = Launcher::new(inventory.clone()).with_helper(helper.clone());
+    let request = request(AgentCli::Codex, &[]);
+    let agent = FoundAgent {
+        executable: "/vendor/codex".into(),
+        version: Some("0.174.0".into()),
+    };
+    inventory
+        .found
+        .lock()
+        .unwrap()
+        .insert(AgentCli::Codex, Some(agent.clone()));
+    inventory
+        .refreshed
+        .lock()
+        .unwrap()
+        .insert(AgentCli::Codex, Ok(Some(agent)));
+    assert_eq!(
+        launcher
+            .plan(&host(), "web-1", &request)
+            .await
+            .unwrap()
+            .argv[0],
+        "/first/helper"
+    );
+    *helper.installed.lock().unwrap() = Some("/second/helper".into());
+    let updated = launcher
+        .recheck(&host(), "web-1", &request, "/vendor/codex")
+        .await;
+    assert!(
+        matches!(updated, Recheck::Ready { plan, moved: false, .. } if plan.argv[0] == "/second/helper")
+    );
+    let retried_helper = launcher
+        .recheck(&host(), "web-1", &request, "/second/helper")
+        .await;
+    assert!(matches!(
+        retried_helper,
+        Recheck::Ready { moved: false, .. }
+    ));
+    for missing in [None, Some("relative/helper"), Some("/unsafe/../helper")] {
+        *helper.installed.lock().unwrap() = missing.map(str::to_owned);
+        let refused = launcher
+            .recheck(&host(), "web-1", &request, "/vendor/codex")
+            .await;
+        assert!(matches!(
+            refused,
+            Recheck::Refused {
+                error: LaunchError::SupervisedCodexHelper,
+                ..
+            }
+        ));
+    }
+}
+
 // TAUMINUS_CODEX_CLI=/path/to/codex cargo test -p tauminus-agents
-// --lib codex_0_174_rejects_the_supervised_plan -- --ignored
+// --lib codex_0_174_rejects_the_legacy_flags -- --ignored
 #[test]
 #[ignore = "requires the official Codex CLI 0.174.0 executable"]
 #[expect(
     clippy::disallowed_methods,
     reason = "this synchronous test observes the external CLI parser"
 )]
-fn codex_0_174_rejects_the_supervised_plan() {
+fn codex_0_174_rejects_the_legacy_flags() {
     let executable = fs::canonicalize(
         env::var_os("TAUMINUS_CODEX_CLI").expect("set the path to Codex CLI 0.174.0"),
     )
@@ -90,7 +272,8 @@ fn codex_0_174_rejects_the_supervised_plan() {
     };
     let version = cli().arg("--version").output();
     let control = cli().arg("--help").output();
-    let candidate = plan(executable.to_str().unwrap(), &request(AgentCli::Codex, &[])).unwrap();
+    let candidate =
+        direct_plan(executable.to_str().unwrap(), &request(AgentCli::Codex, &[])).unwrap();
     let supervised = cli().args(&candidate.argv[1..]).arg("--help").output();
     fs::remove_dir_all(dir).unwrap();
     let version = version.unwrap();
@@ -112,13 +295,13 @@ fn codex_0_174_rejects_the_supervised_plan() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
+#[tokio::test]
 #[ignore = "requires official Codex 0.174.0 in a disposable Linux container with the read-only managed fixture"]
 #[expect(
     clippy::disallowed_methods,
     reason = "the offline control reads the installed CLI's effective managed requirements"
 )]
-fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
+async fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
     let executable = fs::canonicalize(env::var_os("TAUMINUS_CODEX_CLI").unwrap()).unwrap();
     let managed = Command::new("python3")
         .arg(concat!(
@@ -135,11 +318,12 @@ fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
         executable: executable.to_str().unwrap().to_owned(),
         version: Some("0.174.0".to_owned()),
     };
+    let launcher = Launcher::new(Arc::new(Inventory::default()));
     for args in [&[][..], &["--no-daemon"][..]] {
-        assert_eq!(
-            plan_installed(&found, &request(AgentCli::Codex, args)),
-            Err(LaunchError::UnsupportedCodexApproval("0.174.0".to_owned()))
-        );
+        let result = launcher
+            .plan_installed(&host(), &found, &request(AgentCli::Codex, args), false)
+            .await;
+        assert!(matches!(result, Err(LaunchError::SupervisedCodexHelper)));
     }
 }
 
@@ -169,13 +353,13 @@ fn guarded_codex_refuses_no_daemon_and_preserves_the_same_prompt_text() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
+#[tokio::test]
 #[ignore = "requires the official Linux x86-64 musl Codex 0.143.0 binary and Python 3.11+"]
 #[expect(
     clippy::disallowed_methods,
     reason = "the offline vendor fixture runs a synchronous PTY driver"
 )]
-fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
+async fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
     let executable = fs::canonicalize(
         env::var_os("TAUMINUS_CODEX_CLI").expect("set the path to Codex CLI 0.143.0"),
     )
@@ -184,7 +368,16 @@ fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
         executable: executable.to_str().unwrap().to_owned(),
         version: Some("0.143.0".to_owned()),
     };
-    let plan = plan_installed(&found, &request(AgentCli::Codex, &[])).unwrap();
+    let inventory = Arc::new(Inventory::default());
+    inventory
+        .found
+        .lock()
+        .unwrap()
+        .insert(AgentCli::Codex, Some(found));
+    let plan = Launcher::new(inventory)
+        .plan(&HostRef::Local, "fixture", &request(AgentCli::Codex, &[]))
+        .await
+        .unwrap();
     let result = Command::new("python3")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),

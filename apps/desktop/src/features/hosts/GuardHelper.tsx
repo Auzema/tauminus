@@ -741,7 +741,7 @@ export function HostGuardHelperDialog({
 }
 
 /**
- * The guard helper of a guarded host in Host tools: its state in words and
+ * The guard helper of a saved host in Host tools: its state in words and
  * the action that state offers. Reads the host when it mounts and again after
  * the dialog closes or an install runs. It reads the host's login on each
  * change `watch` observes ([`useHostLogin`]): while that login is not known

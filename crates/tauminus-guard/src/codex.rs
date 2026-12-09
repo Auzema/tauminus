@@ -1,22 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Guarded app-server startup and process ownership for Codex 0.172.0.
+//! Start and own the private app server used for supervised Codex sessions.
 #![expect(
     clippy::disallowed_methods,
     reason = "the host helper has no async runtime"
 )]
 
+mod admission;
+mod history;
 mod proxy;
 mod websocket;
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Write};
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -25,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::{SigSet, Signal};
 use serde_json::{Value, json};
-use tauminus_domain::agent_launch::is_plain_path;
+use tauminus_domain::agent_launch::{SUPERVISED_CODEX_VERSIONS, is_plain_path};
 
 use crate::{check, reason::Reason, sys, wire::Key};
 
@@ -87,7 +91,44 @@ pub(crate) fn run(
         env,
     };
     guard.probe(&stop)?;
-    run_session(executable, args, rules, guard, &stop).map_err(failed)
+    run_session(executable, args, rules, ApprovalPath::Broker(guard), &stop).map_err(failed)
+}
+
+/// This entry point has no broker. Only a separately verified interactive
+/// thread may send its first turn through the supervised proxy.
+pub(crate) fn supervised(executable: &Path, args: &[OsString]) -> Result<ExitCode, Reason> {
+    if !plain(executable) || !safe_tui_args(args) {
+        return Err(Reason::BadInput);
+    }
+    let stop = signal_watcher().map_err(failed)?;
+    run_session(executable, args, Rules::new()?, ApprovalPath::User, &stop).map_err(failed)
+}
+
+enum ApprovalPath {
+    Broker(Guard),
+    User,
+}
+
+impl ApprovalPath {
+    fn policy_wait(&self) -> Duration {
+        match self {
+            Self::Broker(_) => WAIT,
+            Self::User => Duration::from_secs(60),
+        }
+    }
+    fn accepts_server(&self, agent: &Value) -> bool {
+        let Some(version) = agent
+            .as_str()
+            .and_then(|s| s.split_once(' '))
+            .and_then(|(agent, _)| agent.strip_prefix("codex-tui/"))
+        else {
+            return false;
+        };
+        match self {
+            Self::Broker(_) => version == "0.172.0",
+            Self::User => SUPERVISED_CODEX_VERSIONS.contains(&version),
+        }
+    }
 }
 
 fn failed<T>(_error: T) -> Reason {
@@ -251,19 +292,22 @@ fn run_session(
     executable: &Path,
     args: &[OsString],
     rules: Rules,
-    guard: Guard,
+    approval: ApprovalPath,
     stop: &AtomicBool,
 ) -> io::Result<ExitCode> {
     let (directory, listener) = SocketDir::bind()?;
-    let (mut server, initialized, disabled_mcp) = start_server(executable, &rules, stop)?;
+    let (mut server, initialized, disabled_mcp) =
+        start_server(executable, &rules, &approval, stop)?;
     let endpoint = format!("unix://{}", directory.0.join("app.sock").display());
     let mut tui = Process(
-        hardened(executable, &disabled_mcp)
+        // A remote resume rejects permission overrides on the TUI. Its
+        // authoritative app server receives them and attests the thread.
+        hardened(executable, &disabled_mcp, &approval, true)
             .args(["--remote", &endpoint])
             .args(args)
             .spawn()?,
     );
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + approval.policy_wait();
     let stream = loop {
         if stop.load(Ordering::Relaxed)
             || Instant::now() >= deadline
@@ -281,12 +325,37 @@ fn run_session(
     };
     drop(listener);
     let (input, send, events) = server.transport;
-    let bridge = thread::Builder::new()
-        .spawn(move || proxy::run(stream, input, send, events, guard, rules, initialized))?;
+    let unguarded = matches!(approval, ApprovalPath::User);
+    let (ended, end) = mpsc::sync_channel(1);
+    thread::Builder::new().spawn(move || {
+        let _ = ended.send(proxy::run(
+            stream,
+            input,
+            send,
+            &events,
+            approval,
+            rules,
+            initialized,
+        ));
+    })?;
     let mut disconnected = None;
+    let mut bridge_finished = false;
     loop {
         if stop.load(Ordering::Relaxed) {
             return Err(invalid());
+        }
+        if bridge_finished {
+            thread::sleep(POLL);
+        } else {
+            match end.recv_timeout(POLL) {
+                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) if unguarded => {
+                    // Stop an in-flight turn before waiting for its TUI to exit.
+                    let _ = server.process.0.kill();
+                    return Err(invalid());
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => bridge_finished = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
         }
         if let Some(status) = tui.0.try_wait()? {
             return Ok(ExitCode::from(
@@ -296,28 +365,42 @@ fn run_session(
                     .unwrap_or(1),
             ));
         }
-        // A normal WebSocket close drops the app-server's stdin before
-        // the TUI finishes restoring its terminal and exits.
-        if (bridge.is_finished() || server.process.0.try_wait()?.is_some())
+        // A normal WebSocket close can precede the TUI restoring its terminal.
+        if (bridge_finished || server.process.0.try_wait()?.is_some())
             && disconnected.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500)
         {
             return Err(invalid());
         }
-        thread::sleep(POLL);
     }
 }
 
-fn hardened(executable: &Path, disabled_mcp: &[String]) -> Command {
+fn hardened(
+    executable: &Path,
+    disabled_mcp: &[String],
+    approval: &ApprovalPath,
+    remote_tui: bool,
+) -> Command {
     let mut command = Command::new(executable);
+    if !remote_tui || matches!(approval, ApprovalPath::Broker(_)) {
+        for value in [
+            r#"approval_policy="on-request""#,
+            r#"approvals_reviewer="user""#,
+            r#"sandbox_mode="read-only""#,
+        ] {
+            command.args(["-c", value]);
+        }
+    }
     for value in [
-        r#"approval_policy="on-request""#,
-        r#"approvals_reviewer="user""#,
-        r#"sandbox_mode="read-only""#,
         r#"web_search="disabled""#,
         "notify=[]",
         "allow_login_shell=false",
     ] {
         command.args(["-c", value]);
+    }
+    if matches!(approval, ApprovalPath::User) {
+        // The model can select an agent implementation independently of the
+        // legacy multi_agent feature switches.
+        command.args(["-c", "agents.enabled=false"]);
     }
     for feature in FEATURES {
         command.args(["-c", &format!("features.{feature}=false")]);
@@ -330,40 +413,43 @@ fn hardened(executable: &Path, disabled_mcp: &[String]) -> Command {
 
 struct Server {
     process: Process,
-    transport: (ChildStdin, SyncSender<proxy::Event>, Receiver<proxy::Event>),
+    transport: (UnixStream, SyncSender<proxy::Event>, Receiver<proxy::Event>),
 }
 
 fn start_server(
     executable: &Path,
     rules: &Rules,
+    approval: &ApprovalPath,
     stop: &AtomicBool,
 ) -> io::Result<(Server, Value, Vec<String>)> {
     let mut disabled = Vec::new();
     for attempt in 0..=1 {
+        // Keep stdio JSONL on fd 0 while allowing a stalled write to expire.
+        let (input, server_stdin) = UnixStream::pair()?;
+        server_stdin.shutdown(Shutdown::Write)?;
         let mut process = Process(
-            hardened(executable, &disabled)
+            hardened(executable, &disabled, approval, false)
                 .args(["app-server", "--stdio"])
-                .stdin(Stdio::piped())
+                .stdin(Stdio::from(OwnedFd::from(server_stdin)))
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?,
         );
-        let mut input = process.0.stdin.take().ok_or_else(invalid)?;
         let mut output = BufReader::new(process.0.stdout.take().ok_or_else(invalid)?);
         let (send, events) = mpsc::sync_channel(8);
         let reader = send.clone();
         thread::Builder::new().spawn(move || {
             loop {
-                let result = read_rpc(&mut output);
+                let result = history::read_rpc(&mut output);
                 let done = result.is_err();
                 if reader.send(proxy::Event::Server(result)).is_err() || done {
                     return;
                 }
             }
         })?;
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + approval.policy_wait();
         let initialized = startup_rpc(
-            &mut input,
+            &input,
             &events,
             stop,
             deadline,
@@ -372,15 +458,12 @@ fn start_server(
             &json!({"clientInfo":{"name":"codex-tui","version":"0.172.0"},
                 "capabilities":{"experimentalApi":true}}),
         )?;
-        if !initialized["userAgent"]
-            .as_str()
-            .is_some_and(|agent| agent.starts_with("codex-tui/0.172.0 "))
-        {
+        if !approval.accepts_server(&initialized["userAgent"]) {
             return Err(invalid());
         }
-        write_rpc(&mut input, &json!({"method":"initialized"}))?;
+        write_rpc(&input, &json!({"method":"initialized"}), deadline)?;
         let config = startup_rpc(
-            &mut input,
+            &input,
             &events,
             stop,
             deadline,
@@ -389,7 +472,7 @@ fn start_server(
             &config_params(&rules.cwd),
         )?;
         let requirements = startup_rpc(
-            &mut input,
+            &input,
             &events,
             stop,
             deadline,
@@ -397,10 +480,10 @@ fn start_server(
             "configRequirements/read",
             &json!({}),
         )?;
-        if requirements.get("requirements") != Some(&Value::Null) {
+        if !no_requirements(&requirements) {
             return Err(invalid());
         }
-        let enabled = enabled_mcp(&config)?;
+        let enabled = enabled_mcp(&config, approval)?;
         if enabled.is_empty() {
             return Ok((
                 Server {
@@ -420,7 +503,7 @@ fn start_server(
 }
 
 fn startup_rpc(
-    input: &mut ChildStdin,
+    input: &UnixStream,
     events: &Receiver<proxy::Event>,
     stop: &AtomicBool,
     deadline: Instant,
@@ -428,13 +511,20 @@ fn startup_rpc(
     method: &str,
     params: &Value,
 ) -> io::Result<Value> {
-    write_rpc(input, &json!({"id":id, "method":method, "params":params}))?;
+    write_rpc(
+        input,
+        &json!({"id":id, "method":method, "params":params}),
+        deadline,
+    )?;
     while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
         match events.recv_timeout(POLL) {
-            Ok(proxy::Event::Server(Ok(message))) if message["id"] == id => {
+            Ok(proxy::Event::Server(Ok(history::Packet::Message(message))))
+                if message["id"] == id =>
+            {
                 return message.get("result").cloned().ok_or_else(invalid);
             }
-            Ok(proxy::Event::Server(Ok(message))) if message.get("id").is_none() => {}
+            Ok(proxy::Event::Server(Ok(history::Packet::Message(message))))
+                if message.get("id").is_none() => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             _ => return Err(invalid()),
         }
@@ -446,10 +536,15 @@ fn config_params(cwd: &Path) -> Value {
     json!({"includeLayers":true, "cwd":cwd})
 }
 
-fn enabled_mcp(result: &Value) -> io::Result<Vec<String>> {
+fn no_requirements(result: &Value) -> bool {
+    result.get("requirements") == Some(&Value::Null)
+}
+
+fn enabled_mcp(result: &Value, approval: &ApprovalPath) -> io::Result<Vec<String>> {
     let config = result.get("config").ok_or_else(invalid)?;
     let layers = result["layers"].as_array().ok_or_else(invalid)?;
-    if config["approval_policy"] != "on-request"
+    if (matches!(approval, ApprovalPath::User) && config["agents"]["enabled"] != false)
+        || config["approval_policy"] != "on-request"
         || config["approvals_reviewer"] != "user"
         || config["sandbox_mode"] != "read-only"
         || config["web_search"] != "disabled"
@@ -510,26 +605,45 @@ fn unsafe_managed_layer(layer: &Value) -> bool {
     })
 }
 
-fn read_rpc(input: &mut impl BufRead) -> io::Result<Value> {
-    let mut line = Vec::new();
-    (&mut *input)
-        .take((websocket::MAX_MESSAGE + 1) as u64)
-        .read_until(b'\n', &mut line)?;
-    if line.last() != Some(&b'\n') || line.len() > websocket::MAX_MESSAGE {
-        return Err(invalid());
-    }
-    serde_json::from_slice(&line).map_err(|_| invalid())
-}
-
-fn write_rpc(out: &mut ChildStdin, message: &Value) -> io::Result<()> {
-    let body = serde_json::to_vec(message).map_err(|_| invalid())?;
+fn write_rpc(out: &UnixStream, message: &Value, deadline: Instant) -> io::Result<()> {
+    let mut body = serde_json::to_vec(message).map_err(|_| invalid())?;
     if body.len() >= websocket::MAX_MESSAGE {
         return Err(invalid());
     }
-    out.write_all(&body)?;
-    out.write_all(b"\n")
+    body.push(b'\n');
+    check::Deadline::new(out, deadline).write_all(&body)
 }
 
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+    use std::io::Read;
+
+    #[test]
+    fn app_server_that_stops_reading_cannot_hold_a_policy_deadline_open() {
+        let (input, mut stalled) = UnixStream::pair().unwrap();
+        setsockopt(&input, SndBuf, &4096).unwrap();
+        let message = json!({"fixture": "x".repeat(128 * 1024)});
+        let (send, done) = mpsc::channel();
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            let _ = send.send(write_rpc(&input, &message, deadline));
+        });
+        let error = done
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        let mut prefix = Vec::new();
+        stalled.read_to_end(&mut prefix).unwrap();
+        assert!(prefix.starts_with(b"{") && !prefix.ends_with(b"\n"));
+    }
 }

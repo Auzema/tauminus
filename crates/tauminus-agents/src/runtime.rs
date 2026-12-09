@@ -382,6 +382,7 @@ impl TmuxAgentRuntime {
     /// other sources, and its rows say the journal is not read.
     #[must_use]
     pub fn with_journal(mut self, helper: Arc<dyn HelperLocator>, watched: Watched) -> Self {
+        self.launcher = self.launcher.with_helper(Arc::clone(&helper));
         self.journal = Some(Journal { helper, watched });
         self
     }
@@ -899,9 +900,12 @@ fn launch_error(error: LaunchError) -> AgentRuntimeError {
             AgentRuntimeError::Unavailable(format!("{cli} is not installed on {host}"))
         }
         LaunchError::Inventory(error) => AgentRuntimeError::Unavailable(error.to_string()),
-        LaunchError::UnsupportedCodexApproval(_) | LaunchError::UnsupportedCodexVersion => {
-            AgentRuntimeError::Unavailable(error.to_string())
-        }
+        LaunchError::UnsupportedCodexApproval(_)
+        | LaunchError::UnsupportedCodexVersion
+        | LaunchError::NotPosixSupervisedCodex
+        | LaunchError::SupervisedCodexHelper
+        | LaunchError::LocalSupervisedCodexHelper
+        | LaunchError::BadCodexExecutable => AgentRuntimeError::Unavailable(error.to_string()),
         other => AgentRuntimeError::Failed(other.to_string()),
     }
 }

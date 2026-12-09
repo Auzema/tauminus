@@ -240,6 +240,11 @@ jobs:
               echo "$helper is $got, the guard-helper job hashed $want" >&2
               exit 1
             fi
+            # GitHub's artifact download resets file modes. Tauri copies resource
+            # permissions into Unix bundles. Only the native helpers run in place.
+            case "$RUNNER_OS:$helper" in
+              Linux:*-unknown-linux-musl|macOS:*-apple-darwin) chmod 755 "$helper" ;;
+            esac
             echo "$helper $got"
           done < "$sums"
 
@@ -346,6 +351,38 @@ jobs:
           prerelease: false
           uploadWorkflowArtifacts: true
           retryAttempts: 1
+
+      - name: Verify the installed Unix guard helper resources
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sums="$RUNNER_TEMP/guard-helper.sha256"
+          stage=$(mktemp -d)
+          verify() (
+            cd "$1"
+            if [ "$RUNNER_OS" = macOS ]; then
+              shasum -a 256 -c "$sums"
+              test -x tauminus-guard-aarch64-apple-darwin
+              test -x tauminus-guard-x86_64-apple-darwin
+            else
+              sha256sum -c "$sums"
+              test -x tauminus-guard-x86_64-unknown-linux-musl
+            fi
+          )
+          if [ "$RUNNER_OS" = macOS ]; then
+            verify target/universal-apple-darwin/release/bundle/macos/*.app/Contents/Resources/guard-helper
+          else
+            bundle="$GITHUB_WORKSPACE/target/release/bundle"
+            resource=usr/lib/Tauminus/guard-helper
+            (cd "$stage" && "$bundle"/appimage/*.AppImage --appimage-extract > /dev/null)
+            verify "$stage/squashfs-root/$resource"
+            dpkg-deb -x "$bundle"/deb/*.deb "$stage/deb"
+            verify "$stage/deb/$resource"
+            mkdir "$stage/rpm"
+            (cd "$stage/rpm" && rpm2cpio "$bundle"/rpm/*.rpm | cpio -idm --quiet)
+            verify "$stage/rpm/$resource"
+          fi
 
       # The bundles the app updates from, for the signing job: the files
       # the release holds, and for macOS the app as a gzipped tar.

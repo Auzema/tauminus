@@ -1626,10 +1626,12 @@ async function guardedTools(settings: { user?: string } = {}) {
 }
 
 describe("Host tools guard helper", () => {
-  it("installs the helper of a guarded host from its page, and shows nothing for an unguarded one", async () => {
+  it("offers confirmed helper installation for guarded and unguarded SSH hosts only", async () => {
     const client = fakeHosts();
     await client.saveHost({ label: "prod-web", address: "p.lan", tags: ["prod"] });
     await client.saveHost({ label: "dev", address: "d.lan", tags: [] });
+    await client.saveHost({ label: "telnet", address: "telnet.lan", protocol: "telnet" });
+    await client.saveHost({ label: "mosh", address: "mosh.lan", protocol: "mosh" });
     const guard = new FakeGuard();
     const app = new Workbench({
       sessions: fakeSessions,
@@ -1659,10 +1661,30 @@ describe("Host tools guard helper", () => {
     await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
     expect(guard.written).toEqual([id("prod-web")]);
     await prod.unmount();
+    setFakeLink(id("dev"), { kind: "connected" });
     await render(<HostToolsDialog shell={app} initialHost={id("dev")} onClose={() => {}} />);
     await expect.element(page.getByRole("dialog", { name: "Host tools" })).toBeVisible();
     await expect.element(page.getByText("d.lan").first()).toBeInTheDocument();
-    expect(part.elements()).toHaveLength(0);
+    await expect.element(part).toMatchTextContent("not installed");
+    await part.getByRole("button", { name: "Install helper" }).click();
+    const dev = page.getByRole("dialog", { name: "Install guard helper on dev" });
+    await expect.element(dev).toBeVisible();
+    expect(guard.written).toEqual([id("prod-web")]);
+    await dev.getByRole("button", { name: "Install helper" }).click();
+    await dev.getByRole("button", { name: "Done" }).click();
+    await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
+    expect(guard.written).toEqual([id("prod-web"), id("dev")]);
+    const expectNoHelper = async (label: string) => {
+      await page.getByRole("combobox", { name: "Target host" }).selectOptions(id(label));
+      await expect.element(page.getByText(`${label}.lan`).first()).toBeVisible();
+      await expect.element(part).not.toBeInTheDocument();
+      expect(page.getByText("Shells", { exact: true }).elements()).toHaveLength(1);
+      expect(page.getByText("Runtimes", { exact: true }).elements()).toHaveLength(1);
+    };
+    await expectNoHelper("telnet");
+    await page.getByRole("combobox", { name: "Target host" }).selectOptions(id("dev"));
+    await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
+    await expectNoHelper("mosh");
   });
 
   it("hides a manual step from a reconnect until the login it goes through is read", async () => {

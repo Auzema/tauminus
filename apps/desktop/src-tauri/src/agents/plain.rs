@@ -233,6 +233,7 @@ pub(crate) async fn agent_open_plain(
     let conversation = tauminus_agents::runtime::plain_conversation(request.cli, &request.args)
         .map_err(launch_error)?;
     let plan = Launcher::new(Arc::new(PreflightInventory(Arc::clone(preflight_book))))
+        .with_helper(Arc::clone(&agents.sources.helper))
         .plan(
             &host,
             match &host {
@@ -307,6 +308,132 @@ mod tests {
     use super::*;
     use tauminus_domain::agent_launch::AgentCli;
     use tauminus_domain::agent_status::Source;
+
+    /// Exercise the foreground IPC command with an inert helper. Its stdout
+    /// shows which executable and arguments the local PTY actually received.
+    #[test]
+    fn the_foreground_command_uses_the_supervised_policy_for_the_host_family() {
+        use crate::ipc_tests::{app_with_builder, call};
+        use tauminus_app::ports::{BoxFuture, HelperLocator};
+        use tauminus_app::preflight::InventoryStore;
+        use tauminus_domain::preflight::{
+            CheckStatus, Discovery, HostInventory, ProbeResult, SignIn,
+        };
+        use tauri::Manager as _;
+        use tauri::ipc::{CallbackFn, InvokeResponseBody};
+
+        struct Echo;
+        impl HelperLocator for Echo {
+            fn path<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Option<String>> {
+                Box::pin(async move { (*host == HostRef::Local).then(|| "/bin/echo".into()) })
+            }
+        }
+        let (tx, output) = std::sync::mpsc::channel();
+        let builder = tauri::test::mock_builder()
+            .manage(Arc::new(Echo) as Arc<dyn HelperLocator>)
+            .channel_interceptor(move |_, CallbackFn(id), _, body| {
+                if let (1, InvokeResponseBody::Raw(bytes)) = (id, body) {
+                    tx.send(bytes.clone()).unwrap();
+                }
+                true
+            });
+        let (app, _scratch) = app_with_builder("foreground-supervised-codex", |_| {}, builder);
+        let db = app.state::<crate::settings::StateDb>();
+        let store = tauminus_store::preflight::StateInventory::new(db.store.clone().unwrap());
+        let inventory = HostInventory {
+            probes: vec![ProbeResult {
+                group: "codex".into(),
+                status: CheckStatus::Found,
+                reason: None,
+                checked_ms: 1,
+                observed_ms: Some(1),
+                data: vec![Discovery {
+                    name: "codex".into(),
+                    path: "/vendor/codex".into(),
+                    version: Some("0.174.0".into()),
+                    signed_in: SignIn::Unknown,
+                    login: false,
+                    args: vec![],
+                    observed_ms: Some(1),
+                }],
+            }],
+            ..HostInventory::default()
+        };
+        tauri::async_runtime::block_on(store.put(&HostRef::Local, &inventory, 1)).unwrap();
+        let args = serde_json::json!({
+            "request": {"hostId": null, "cli": "codex", "args": ["resume", "--last"]},
+            "size": {"cols": 80, "rows": 24}, "onOutput": "__CHANNEL__:1", "onExit": "__CHANNEL__:2"
+        });
+        let result = call(&app, "agent_open_plain", args);
+        if cfg!(windows) {
+            let error = result.unwrap_err();
+            assert_eq!(error["code"], "launch_failed");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("requires a POSIX host"),
+                "{error}"
+            );
+            return;
+        }
+        result.unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.contains(&b'\n') {
+            bytes.extend(
+                output
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            String::from_utf8(bytes).unwrap().trim(),
+            "codex-supervised --codex /vendor/codex -- resume --last"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "requires a POSIX shell for the saved host exec request"
+    )]
+    async fn a_saved_posix_foreground_launch_runs_the_verified_codex_helper() {
+        let found = tauminus_app::ports::FoundAgent {
+            executable: "/vendor/codex".into(),
+            version: Some("0.174.0".into()),
+        };
+        let request = LaunchRequest {
+            cli: AgentCli::Codex,
+            mode: tauminus_domain::agent_launch::AgentMode::Supervised,
+            args: vec!["resume".into(), "--last".into()],
+            agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
+            session: None,
+            hook: None,
+            family: OsFamily::Posix,
+            executable: None,
+            conversation: None,
+        };
+        let host = HostRef::Saved(tauminus_domain::HostId::parse("web").unwrap());
+        let plan =
+            tauminus_agents::launch::plan_supervised_codex(&found, &request, "/bin/echo").unwrap();
+        let Start::Remote(command, None) =
+            start_of(plan, &host, OsFamily::Posix, Some("/")).unwrap()
+        else {
+            panic!("expected a POSIX SSH exec request")
+        };
+        let terminal = tokio::process::Command::new(
+            std::env::var_os("TAUMINUS_TEST_POSIX_SH").unwrap_or_else(|| "sh".into()),
+        )
+        .args(["-c", &command])
+        .output()
+        .await
+        .unwrap();
+        assert!(terminal.status.success());
+        assert_eq!(
+            String::from_utf8(terminal.stdout).unwrap().trim(),
+            "codex-supervised --codex /vendor/codex -- resume --last"
+        );
+    }
 
     /// Exercise the foreground adapter with a child that prints the words it
     /// received, both directly and through the POSIX host exec request.

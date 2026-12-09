@@ -5,7 +5,7 @@
 name = "tauminus-guard"
 description = "The guard helper that runs on a guarded host: the broker and the check of agent tool calls (ADR 0045)"
 # A different helper release installs alongside earlier helper binaries.
-version = "0.0.1"
+version = "0.0.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

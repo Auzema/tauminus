@@ -15,7 +15,7 @@
 /// the version"). Bump this with the tauminus-guard package whenever a new
 /// binary needs its own install directory. The real helper's version test
 /// compares its package version with this desktop requirement.
-pub const HELPER_VERSION: &str = "0.0.1";
+pub const HELPER_VERSION: &str = "0.0.2";
 /// The wire protocol number of the helper. The helper prints it, and the broker
 /// frames carry it.
 pub const HELPER_PROTOCOL: u64 = 2;

@@ -20,7 +20,11 @@
 //! groups directly, so a writer stuck on a full PTY input buffer cannot delay
 //! it. See [`process`] for why those signals can never hit a reused pid.
 
+#[cfg(unix)]
+mod bundled_helper;
 mod local_fs;
+#[cfg(unix)]
+pub use bundled_helper::verified_bundled_helper;
 mod local_host;
 mod process;
 mod shells;

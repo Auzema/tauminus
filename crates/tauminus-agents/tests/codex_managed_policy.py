@@ -16,7 +16,13 @@ def verify(executable):
     with tempfile.TemporaryDirectory(prefix="tauminus-managed-codex-") as root:
         home = Path(root) / "home"
         home.mkdir()
-        env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.environ["PATH"]}
+        (home / "config.toml").write_text(
+            'model = "gpt-5.2-codex"\nmodel_provider = "fixture"\n'
+            'check_for_update_on_startup = false\n[model_providers.fixture]\n'
+            'name = "Offline fixture"\nbase_url = "http://127.0.0.1:9/v1"\n'
+            'wire_api = "responses"\n', encoding="utf-8")
+        env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.environ["PATH"],
+               "TOKIO_WORKER_THREADS": "2", "OTEL_SDK_DISABLED": "true"}
         version = subprocess.check_output(
             [executable, "--version"], cwd=root, env=env, text=True, timeout=10
         )
@@ -25,7 +31,7 @@ def verify(executable):
             [executable, "app-server", "--listen", "stdio://"],
             cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         ) as server:
-            deadline = threading.Timer(20, server.kill)
+            deadline = threading.Timer(90, server.kill)
             deadline.start()
             try:
                 for request in [

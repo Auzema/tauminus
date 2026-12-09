@@ -4,25 +4,28 @@
 //! The proxy owns both RPC directions and releases an approval only after
 //! matching it to a pending server request and the broker's current policy.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, Cursor};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::ChildStdin;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use super::{Guard, Rules, WAIT, config_params, enabled_mcp, invalid, websocket, write_rpc};
+use super::admission::ThreadAdmission;
+use super::history::{Packet, Request};
+use super::{ApprovalPath, Rules, WAIT, config_params, enabled_mcp, invalid, websocket, write_rpc};
 use crate::{check, wire::Num};
 
 const MAX_PENDING: usize = 64;
 const MAX_CHECKS: usize = 8;
 const INTERNAL: &str = "tauminus-config/";
+const REQUIREMENTS: &str = "tauminus-config/requirements/";
 
 pub(super) enum Event {
-    Server(io::Result<Value>),
+    Server(io::Result<Packet>),
     Client(io::Result<websocket::Message>),
     Checked {
         id: String,
@@ -33,10 +36,10 @@ pub(super) enum Event {
 
 pub(super) fn run(
     mut stream: UnixStream,
-    input: ChildStdin,
+    input: UnixStream,
     send: SyncSender<Event>,
-    events: Receiver<Event>,
-    guard: Guard,
+    events: &Receiver<Event>,
+    approval: ApprovalPath,
     rules: Rules,
     initialized: Value,
 ) -> io::Result<()> {
@@ -58,19 +61,26 @@ pub(super) fn run(
         input,
         stream: &mut stream,
         send,
-        guard,
+        approval,
+        threads: ThreadAdmission::default(),
         rules,
         initialized: Some(initialized),
         ready: false,
-        requests: HashSet::new(),
+        requests: HashMap::new(),
+        small_pages: false,
         preflight: HashMap::new(),
+        policy_deadlines: HashMap::new(),
         approvals: HashMap::new(),
         checks: 0,
         sequence: 0,
     };
-    for event in events {
+    loop {
+        let event = next_event(events, proxy.policy_deadlines.values().min().copied())?;
         match event {
-            Event::Server(message) => proxy.server(&message?)?,
+            Event::Server(message) => match message? {
+                Packet::Message(value) => proxy.server(&value)?,
+                Packet::Oversized(id) => proxy.oversized(id)?,
+            },
             Event::Client(message) => match message? {
                 websocket::Message::Text(bytes) => {
                     let value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
@@ -89,19 +99,39 @@ pub(super) fn run(
             } => proxy.checked(&id, sequence, outcome)?,
         }
     }
-    Ok(())
+}
+
+// Only an outstanding machine policy read or thread admission has a deadline.
+// When the TUI is waiting for human consent, the receiver can sleep indefinitely.
+fn next_event(events: &Receiver<Event>, deadline: Option<Instant>) -> io::Result<Event> {
+    let Some(deadline) = deadline else {
+        return events.recv().map_err(|_| invalid());
+    };
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(io::ErrorKind::TimedOut)?;
+    events.recv_timeout(remaining).map_err(|error| {
+        match error {
+            RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+            RecvTimeoutError::Disconnected => io::ErrorKind::UnexpectedEof,
+        }
+        .into()
+    })
 }
 
 struct Proxy<'a> {
-    input: ChildStdin,
+    input: UnixStream,
     stream: &'a mut UnixStream,
     send: SyncSender<Event>,
-    guard: Guard,
+    approval: ApprovalPath,
     rules: Rules,
+    threads: ThreadAdmission,
     initialized: Option<Value>,
     ready: bool,
-    requests: HashSet<String>,
+    requests: HashMap<String, Request>,
+    small_pages: bool,
     preflight: HashMap<String, Value>,
+    policy_deadlines: HashMap<String, Instant>,
     approvals: HashMap<String, Approval>,
     checks: usize,
     sequence: u64,
@@ -133,7 +163,7 @@ enum Phase {
         sequence: u64,
         revision: u64,
     },
-    Patch,
+    User(Option<String>),
 }
 
 #[derive(Clone)]
@@ -152,7 +182,12 @@ impl Proxy<'_> {
     }
 
     fn send_server(&mut self, message: &Value) -> io::Result<()> {
-        write_rpc(&mut self.input, message)
+        let deadline = self
+            .policy_deadlines
+            .values()
+            .copied()
+            .fold(Instant::now() + WAIT, Instant::min);
+        write_rpc(&self.input, message, deadline)
     }
 
     fn reject_client(&mut self, message: &Value) -> io::Result<()> {
@@ -181,7 +216,14 @@ impl Proxy<'_> {
                 Ok(())
             }
             (method, Some(id)) if self.ready && client_method(method) => {
-                if self.requests.len() >= MAX_PENDING || !self.requests.insert(id.clone()) {
+                if self.requests.len() >= MAX_PENDING || self.requests.contains_key(&id) {
+                    return self.reject_client(&message);
+                }
+                self.requests.insert(id.clone(), Request::Ordinary);
+                if matches!(self.approval, ApprovalPath::User)
+                    && !self.threads.admits(method, &id, &message["params"])
+                {
+                    self.requests.remove(&id);
                     return self.reject_client(&message);
                 }
                 let sandbox = match method {
@@ -192,13 +234,27 @@ impl Proxy<'_> {
                 if let Some(sandbox) = sandbox {
                     let Ok(cwd) = self.prepare(&mut message, sandbox) else {
                         self.requests.remove(&id);
+                        self.threads.cancel(&id);
                         return self.reject_client(&message);
                     };
                     self.sequence += 1;
                     let internal = format!("{INTERNAL}{}", self.sequence);
+                    if matches!(self.approval, ApprovalPath::User) {
+                        self.policy_deadlines
+                            .insert(id, Instant::now() + self.approval.policy_wait());
+                    }
                     self.preflight.insert(internal.clone(), message);
                     self.send_server(&json!({"id":internal,"method":"config/read","params":cwd}))
                 } else {
+                    if matches!(self.approval, ApprovalPath::User)
+                        && matches!(
+                            method,
+                            "thread/items/list" | "thread/turns/list" | "thread/read"
+                        )
+                    {
+                        let pending = Request::history(&mut message, self.small_pages);
+                        self.requests.insert(id, pending);
+                    }
                     self.send_server(&message)
                 }
             }
@@ -211,14 +267,24 @@ impl Proxy<'_> {
             message["params"] = json!({});
         }
         let params = message["params"].as_object_mut().ok_or_else(invalid)?;
-        let cwd = match params.get("cwd") {
-            Some(Value::String(cwd)) => Path::new(cwd),
-            Some(Value::Null) | None => &self.rules.cwd,
-            _ => return Err(invalid()),
+        let cwd = if matches!(self.approval, ApprovalPath::User) && sandbox == "sandboxPolicy" {
+            self.threads.cwd(&params["threadId"]).ok_or_else(invalid)?
+        } else {
+            match params.get("cwd") {
+                Some(Value::String(cwd)) => Path::new(cwd),
+                Some(Value::Null) | None => &self.rules.cwd,
+                _ => return Err(invalid()),
+            }
         };
         self.rules.check(cwd)?;
         let config = config_params(cwd);
         params.insert("cwd".into(), config["cwd"].clone());
+        if matches!(self.approval, ApprovalPath::User) && sandbox == "sandboxPolicy" {
+            // The active thread already returned the verified permissions. A
+            // turn may supply input, but cannot select a different policy.
+            params.retain(|key, _| matches!(key.as_str(), "threadId" | "input"));
+            return Ok(config);
+        }
         for field in [
             "permissions",
             "config",
@@ -234,7 +300,11 @@ impl Proxy<'_> {
         ] {
             params.remove(field);
         }
-        params.insert("approvalPolicy".into(), json!("untrusted"));
+        let policy = match self.approval {
+            ApprovalPath::Broker(_) => "untrusted",
+            ApprovalPath::User => "on-request",
+        };
+        params.insert("approvalPolicy".into(), json!(policy));
         params.insert("approvalsReviewer".into(), json!("user"));
         if sandbox == "sandbox" {
             params.remove("sandboxPolicy");
@@ -255,6 +325,15 @@ impl Proxy<'_> {
             return match (method.as_str(), id) {
                 (Some(method), Some(id)) => self.server_request(method, id, message),
                 (Some(method), None) if server_notification(method) && self.ready => {
+                    if matches!(self.approval, ApprovalPath::User) {
+                        match method {
+                            "thread/closed" => self.threads.closed()?,
+                            "thread/settings/updated" => {
+                                self.threads.settings_changed(&message["params"])?;
+                            }
+                            _ => {}
+                        }
+                    }
                     if method == "serverRequest/resolved"
                         && let Some(id) = rpc_id(&message["params"]["requestId"])
                     {
@@ -277,20 +356,60 @@ impl Proxy<'_> {
             } else {
                 "sandbox"
             };
-            if enabled_mcp(&message["result"]).is_ok_and(|servers| servers.is_empty())
+            let original = rpc_id(&request["id"]).ok_or_else(invalid)?;
+            let user = matches!(self.approval, ApprovalPath::User);
+            let checked = if internal.starts_with(REQUIREMENTS) {
+                super::no_requirements(&message["result"])
+            } else {
+                enabled_mcp(&message["result"], &self.approval)
+                    .is_ok_and(|servers| servers.is_empty())
+            };
+            if checked && user && !internal.starts_with(REQUIREMENTS) {
+                let next = format!("{REQUIREMENTS}{}", &internal[INTERNAL.len()..]);
+                self.preflight.insert(next.clone(), request);
+                return self.send_server(
+                    &json!({"id":next,"method":"configRequirements/read","params":{}}),
+                );
+            }
+            if checked
                 && self.prepare(&mut request, sandbox).is_ok()
+                && (!user || self.threads.can_forward(&original, &request))
             {
-                return self.send_server(&request);
+                let sent = self.send_server(&request);
+                if sandbox == "sandboxPolicy" {
+                    self.policy_deadlines.remove(&original);
+                }
+                return sent;
             }
-            if let Some(id) = rpc_id(&request["id"]) {
-                self.requests.remove(&id);
-            }
+            self.policy_deadlines.remove(&original);
+            self.requests.remove(&original);
+            self.threads.cancel(&original);
             return self.reject_client(&request);
         }
-        if id.is_some_and(|id| self.requests.remove(&id)) {
+        if let Some(id) = id
+            && self.requests.remove(&id).is_some()
+        {
+            if matches!(self.approval, ApprovalPath::User) {
+                self.policy_deadlines.remove(&id);
+                self.threads.reply(&id, message)?;
+            }
             self.send_client(message)?;
         }
         Ok(())
+    }
+
+    fn oversized(&mut self, id: i64) -> io::Result<()> {
+        let key = id.to_string();
+        let Some(Request::History { retry }) = self.requests.get_mut(&key) else {
+            return Err(invalid());
+        };
+        if let Some(page) = retry.take() {
+            self.small_pages = true;
+            return self.send_server(&page);
+        }
+        self.requests.remove(&key);
+        self.send_client(&json!({"id":id,"error":{"code":-32000,
+            "message":"Codex history exceeds the maximum size for one supervised read"}}))
     }
 
     fn server_request(&mut self, method: &str, id: String, message: &Value) -> io::Result<()> {
@@ -323,7 +442,12 @@ impl Proxy<'_> {
                 );
             }
         }
-        let phase = if command {
+        if matches!(self.approval, ApprovalPath::User)
+            && self.threads.cwd(&message["params"]["threadId"]).is_none()
+        {
+            return self.send_server(&decision(&message["id"], dialect, false));
+        }
+        let phase = if command && matches!(self.approval, ApprovalPath::Broker(_)) {
             if self.checks >= MAX_CHECKS {
                 return self.send_server(&decision(&message["id"], dialect, false));
             }
@@ -336,7 +460,16 @@ impl Proxy<'_> {
             }
         } else {
             self.send_client(&request)?;
-            Phase::Patch
+            Phase::User(if matches!(self.approval, ApprovalPath::User) {
+                Some(
+                    message["params"]["threadId"]
+                        .as_str()
+                        .ok_or_else(invalid)?
+                        .to_owned(),
+                )
+            } else {
+                None
+            })
         };
         self.approvals.insert(
             id,
@@ -360,7 +493,7 @@ impl Proxy<'_> {
             return Ok(());
         }
         let mut approval = self.approvals.remove(id).ok_or_else(invalid)?;
-        let accepted = message.get("error").is_none() && accepts(&message["result"]["decision"]);
+        let accepted = accepted_response(&approval.phase, &self.threads, message);
         if accepted && let Phase::Command { call, revision } = approval.phase {
             if self.checks >= MAX_CHECKS {
                 return self.send_server(&decision(&approval.id, approval.dialect, false));
@@ -380,7 +513,10 @@ impl Proxy<'_> {
         expected: u64,
         probe: bool,
     ) -> io::Result<u64> {
-        let mut guard = self.guard.clone();
+        let ApprovalPath::Broker(guard) = &self.approval else {
+            return Err(invalid());
+        };
+        let mut guard = guard.clone();
         guard.args.probe = probe;
         guard.args.revision = Some(Num(expected));
         self.sequence += 1;
@@ -475,6 +611,14 @@ fn rpc_id(value: &Value) -> Option<String> {
     None
 }
 
+fn accepted_response(phase: &Phase, threads: &ThreadAdmission, message: &Value) -> bool {
+    let current = match phase {
+        Phase::User(Some(thread)) => threads.is_current(thread),
+        _ => true,
+    };
+    current && message.get("error").is_none() && accepts(&message["result"]["decision"])
+}
+
 fn accepts(decision: &Value) -> bool {
     const AMENDMENTS: &[&str] = &[
         "acceptWithExecpolicyAmendment",
@@ -567,4 +711,47 @@ fn server_notification(method: &str) -> bool {
             | "account/rateLimits/updated"
             | "model/rerouted"
     )
+}
+
+#[cfg(test)]
+mod supervised_tests {
+    use super::*;
+
+    #[test]
+    fn stalled_machine_reads_expire_even_with_other_events_queued() {
+        let (send, events) = std::sync::mpsc::sync_channel(1);
+        let deadline = Instant::now() + std::time::Duration::from_millis(5);
+        assert!(
+            matches!(next_event(&events, Some(deadline)), Err(e) if e.kind() == io::ErrorKind::TimedOut)
+        );
+        send.send(Event::Server(Ok(Packet::Message(Value::Null))))
+            .unwrap();
+        assert!(
+            matches!(next_event(&events, Some(deadline)), Err(e) if e.kind() == io::ErrorKind::TimedOut)
+        );
+        assert!(matches!(
+            next_event(&events, None),
+            Ok(Event::Server(Ok(Packet::Message(Value::Null))))
+        ));
+    }
+
+    #[test]
+    fn a_held_human_acceptance_cannot_outlive_its_verified_thread() {
+        let mut threads = ThreadAdmission::default();
+        let phase = Phase::User(Some("fixture".to_owned()));
+        let consent = json!({"result":{"decision":"accept"}});
+        assert!(threads.admits("thread/start", "1", &Value::Null));
+        threads
+            .reply(
+                "1",
+                &json!({"result":{
+                    "thread":{"id":"fixture"},"cwd":"/work","approvalPolicy":"on-request",
+                    "approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}
+                }}),
+            )
+            .unwrap();
+        assert!(accepted_response(&phase, &threads, &consent));
+        assert!(threads.closed().is_err());
+        assert!(!accepted_response(&phase, &threads, &consent));
+    }
 }

@@ -241,9 +241,19 @@ impl fmt::Display for LaunchToken {
     }
 }
 
-/// First interactive Codex TUI argument (before `--`) rejected by the pinned
-/// guarded allow-list. Shared between launch planning and the helper so any
-/// unsupported option (such as `--add-dir`) is refused before tmux starts.
+/// Codex releases checked with the offline supervised TUI policy fixture.
+/// The launcher and helper both require an exact match.
+pub const SUPERVISED_CODEX_VERSIONS: &[&str] = &[
+    "0.149.0", "0.149.1", "0.150.0", "0.150.1", "0.151.0", "0.152.0", "0.152.1", "0.153.0",
+    "0.153.1", "0.153.2", "0.153.3", "0.153.4", "0.154.0", "0.155.0", "0.155.1", "0.156.0",
+    "0.156.1", "0.157.0", "0.157.1", "0.158.0", "0.159.0", "0.159.1", "0.159.2", "0.159.3",
+    "0.160.0", "0.160.1", "0.161.0", "0.162.0", "0.162.1", "0.163.0", "0.164.0", "0.165.0",
+    "0.166.0", "0.167.0", "0.167.1", "0.167.2", "0.168.0", "0.169.0", "0.169.1", "0.170.0",
+    "0.171.0", "0.172.0", "0.173.0", "0.174.0",
+];
+
+/// First argument before `--` that cannot run the pinned interactive Codex
+/// TUI against the helper. The launcher and both helper modes share this list.
 #[must_use]
 pub fn first_disallowed_guarded_codex_arg<'a, I>(args: I) -> Option<&'a str>
 where
@@ -274,12 +284,44 @@ where
                     .is_some_and(|value| !value.is_empty())
             }) => {}
             _ if name.starts_with('-') => return Some(word),
-            // The pinned parser also recognizes these wherever an operand could begin.
-            "agents" | "exec" | "e" | "app-server" | "mcp" | "plugin" | "sandbox" | "debug"
-            | "cloud" | "fork" | "review" | "apply" | "a" | "login" | "logout"
-            | "remote-control" | "exec-server" | "archive" | "unarchive" | "completion"
-            | "delete" | "doctor" | "features" | "help" | "migrate-rollouts" | "migrate-nfs-db"
-            | "queue" | "update" => return Some(word),
+            // Include hidden, aliased and platform-specific subcommands from the
+            // pinned parsers. After `--` these words are ordinary operands.
+            "agents"
+            | "app"
+            | "exec"
+            | "e"
+            | "app-server"
+            | "mcp"
+            | "plugin"
+            | "sandbox"
+            | "debug"
+            | "cloud"
+            | "cloud-tasks"
+            | "fork"
+            | "review"
+            | "apply"
+            | "a"
+            | "login"
+            | "logout"
+            | "remote-control"
+            | "exec-server"
+            | "archive"
+            | "unarchive"
+            | "completion"
+            | "delete"
+            | "doctor"
+            | "features"
+            | "help"
+            | "migrate-rollouts"
+            | "migrate-nfs-db"
+            | "queue"
+            | "update"
+            | "tcp-tunnel"
+            | "git-credential"
+            | "execpolicy"
+            | "responses-api-proxy"
+            | "mcp-server"
+            | "stdio-to-uds" => return Some(word),
             _ => {}
         }
     }

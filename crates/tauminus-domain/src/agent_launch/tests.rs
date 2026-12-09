@@ -131,3 +131,24 @@ fn guarded_codex_arg_allowlist_accepts_tui_flags_and_rejects_unmeasured_ones() {
         Some("--model")
     );
 }
+
+#[test]
+fn the_remote_tui_refuses_other_codex_entry_points_and_embedded_mode() {
+    for word in [
+        "app",
+        "cloud-tasks",
+        "execpolicy",
+        "git-credential",
+        "mcp-server",
+        "responses-api-proxy",
+        "stdio-to-uds",
+        "tcp-tunnel",
+        "--no-daemon",
+    ] {
+        assert_eq!(
+            first_disallowed_guarded_codex_arg(["--model", "o3", word]),
+            Some(word)
+        );
+        assert_eq!(first_disallowed_guarded_codex_arg(["--", word]), None);
+    }
+}

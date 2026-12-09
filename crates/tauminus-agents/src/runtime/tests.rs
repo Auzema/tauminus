@@ -204,7 +204,7 @@ fn world() -> World {
             cli,
             FoundAgent {
                 executable: path.into(),
-                version: None,
+                version: (cli == AgentCli::Codex).then(|| "0.143.0".into()),
             },
         );
     }
@@ -423,12 +423,36 @@ async fn codex_without_verified_thread_permissions_is_refused_before_tmux_starts
         ] {
             let result = world.runtime.start(&request).await;
             assert!(
-                matches!(&result, Err(AgentRuntimeError::Unavailable(why)) if why.contains(version) && why.contains("effective permissions")),
+                matches!(&result, Err(AgentRuntimeError::Unavailable(why)) if why.contains("Host tools")),
                 "{result:?}"
             );
         }
     }
     assert!(world.tmux.starts.lock().unwrap().is_empty());
+    let runtime = world.runtime.with_journal(
+        Arc::new(Helpers(Mutex::new(Some("/verified/helper".into())))),
+        Watched::default(),
+    );
+    for args in [
+        &["--no-daemon"][..],
+        &["app"],
+        &["--config", "approval_policy=never"],
+    ] {
+        assert!(runtime.start(&start(AgentCli::Codex, args)).await.is_err());
+    }
+    assert!(world.tmux.starts.lock().unwrap().is_empty());
+    let args = ["--model", "o3", "resume", "weekly planning", "--", "app"];
+    runtime.start(&start(AgentCli::Codex, &args)).await.unwrap();
+    let starts = world.tmux.starts.lock().unwrap();
+    let mut expected = vec![
+        "/verified/helper",
+        "codex-supervised",
+        "--codex",
+        "/usr/bin/codex",
+        "--",
+    ];
+    expected.extend(args);
+    assert_eq!(starts[0].1.argv, expected);
 }
 
 #[tokio::test]

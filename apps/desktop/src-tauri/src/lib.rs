@@ -1004,13 +1004,19 @@ fn manage_agents<R: tauri::Runtime>(
     // saved hosts no helper is known: no hook is planned, no journal is read, and
     // the rows say there is no helper on the host.
     let watched = tauminus_agents::journal::Watched::default();
+    let helper = saved.map_or_else(
+        || Arc::new(agents::NoHelperKnown) as Arc<dyn tauminus_app::ports::HelperLocator>,
+        |saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::HelperLocator>,
+    );
+    #[cfg(unix)]
+    let helper: Arc<dyn tauminus_app::ports::HelperLocator> = Arc::new(agents::AgentHelpers {
+        saved: helper,
+        resources: app.path().resource_dir().ok(),
+    });
     let sources = agents::Sources {
         process: saved.map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::ProcessCheck>),
         process_every: agents::PROCESS_EVERY,
-        helper: saved.map_or_else(
-            || Arc::new(agents::NoHelperKnown) as Arc<dyn tauminus_app::ports::HelperLocator>,
-            |saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::HelperLocator>,
-        ),
+        helper,
         journal: saved
             .map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::AgentEventSource>),
         journal_retry: agents::JOURNAL_RETRY,

@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+allowed_approvals_reviewers = ["auto_review"]
+allowed_approval_policies = ["on-request"]
+allowed_sandbox_modes = ["read-only"]

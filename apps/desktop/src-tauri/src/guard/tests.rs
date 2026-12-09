@@ -696,4 +696,6 @@ fn the_helpers_are_signed_before_upload_and_every_bundle_checks_their_bytes() {
     );
     let tauri = at(build, "tauri-apps/tauri-action");
     assert!(at(build, "pattern: guard-sums-*") < check && check < tauri);
+    let executable = at(build, r#"chmod 755 "$helper""#);
+    assert!(check < executable && executable < tauri);
 }

@@ -76,7 +76,7 @@ fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
     ];
     for (cli, expected) in golden {
         let executable = format!("/bin/{}", cli.command().unwrap());
-        let plan = plan(&executable, &request(cli, &["--model", "opus"])).unwrap();
+        let plan = direct_plan(&executable, &request(cli, &["--model", "opus"])).unwrap();
         assert_eq!(argv(&plan), expected, "{cli}");
         assert_eq!(plan.cli, cli);
         assert_eq!(
@@ -172,7 +172,7 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
             req.executable = Some(executable.to_owned());
         }
 
-        let supervised = plan(executable, &req).unwrap();
+        let supervised = direct_plan(executable, &req).unwrap();
         assert_eq!(
             supervised.mode,
             (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
@@ -408,7 +408,7 @@ fn user_arguments_cannot_set_the_hook_or_approval_flags_again() {
         (AgentCli::Codex, &["-c", " sandbox_mode = \"x\""], "-c"),
     ];
     for (cli, args, flag) in refused {
-        let found = plan("agent", &request(cli, args)).unwrap_err();
+        let found = direct_plan("agent", &request(cli, args)).unwrap_err();
         assert_eq!(
             found,
             LaunchError::Reserved {
@@ -436,7 +436,10 @@ fn other_flags_values_and_operands_after_a_double_dash_pass() {
         (AgentCli::OpenCode, &["--yolo", "-a"]),
     ];
     for (cli, args) in allowed {
-        assert!(plan("agent", &request(cli, args)).is_ok(), "{cli} {args:?}");
+        assert!(
+            direct_plan("agent", &request(cli, args)).is_ok(),
+            "{cli} {args:?}"
+        );
     }
 }
 
@@ -501,7 +504,7 @@ fn arguments_stay_within_their_limits() {
 #[test]
 fn the_environment_names_the_launch_and_session_and_holds_nothing_else() {
     for cli in AgentCli::ALL {
-        let plan = plan("agent", &request(cli, &[])).unwrap();
+        let plan = direct_plan("agent", &request(cli, &[])).unwrap();
         assert_eq!(
             plan.env,
             [
@@ -514,7 +517,7 @@ fn the_environment_names_the_launch_and_session_and_holds_nothing_else() {
     let mut plain = request(AgentCli::Codex, &[]);
     plain.session = None;
     assert_eq!(
-        plan("codex", &plain).unwrap().env,
+        direct_plan("codex", &plain).unwrap().env,
         [("TAUMINUS_AGENT", AGENT.to_owned())]
     );
 }
@@ -627,11 +630,13 @@ fn host() -> HostRef {
 #[tokio::test]
 async fn an_agent_absent_from_the_inventory_has_no_plan() {
     let inventory = Arc::new(Inventory::default());
-    inventory
-        .found
-        .lock()
-        .unwrap()
-        .insert(AgentCli::Codex, Some(found("/usr/bin/codex")));
+    inventory.found.lock().unwrap().insert(
+        AgentCli::Codex,
+        Some(FoundAgent {
+            executable: "/usr/bin/codex".into(),
+            version: Some("0.143.0".into()),
+        }),
+    );
     let launcher = Launcher::new(inventory.clone());
     let error = launcher
         .plan(&host(), "web-1", &request(AgentCli::ClaudeCode, &[]))
@@ -811,5 +816,5 @@ fn a_claude_code_launch_names_its_conversation_with_a_validated_uuid_only() {
 }
 
 fn plan_of(request: &LaunchRequest) -> Result<(), LaunchError> {
-    plan("/usr/bin/agent", request).map(drop)
+    direct_plan("/usr/bin/agent", request).map(drop)
 }

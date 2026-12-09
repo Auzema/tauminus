@@ -23,6 +23,9 @@ bench-session-load = []
 bench-terminal-trace = []
 
 [build-dependencies]
+# Pin the native helper resource. RustCrypto's SHA-256 is already locked for
+# helper builds and checks (MIT OR Apache-2.0).
+sha2 = { version = "=0.11.3", default-features = false }
 tauri-build.workspace = true
 
 [dependencies]
