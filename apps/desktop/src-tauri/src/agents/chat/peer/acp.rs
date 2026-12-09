@@ -18,7 +18,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, watch};
 
 use super::{ASSISTANT_LIMIT, Answer, MAX_REPLAY_FRAME, Peer, read, write};
-use crate::agents::chat::{ChatLine, ChatEvent, EventKind, Prepared, opencode::Turn};
+use crate::agents::chat::{ChatEvent, ChatLine, EventKind, Prepared, opencode::Turn};
 
 const WRONG: &str = "OpenCode could not confirm the same saved conversation and completed turn.";
 const PROTOCOL: &str = "OpenCode returned an unsupported ACP response.";
@@ -41,43 +41,78 @@ struct Wire {
 
 impl Wire {
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<(), &'static str> {
-        write(&mut self.input, &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await
-            .map_err(|_| "OpenCode did not accept the ACP request.")
+        write(
+            &mut self.input,
+            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+        )
+        .await
+        .map_err(|_| "OpenCode did not accept the ACP request.")
     }
 
-    async fn history(&mut self, id: u64, session: &str, folder: &std::path::Path) -> Result<History, &'static str> {
-        self.request(id, "session/load", json!({"sessionId":session,"cwd":folder,"mcpServers":[]})).await?;
+    async fn history(
+        &mut self,
+        id: u64,
+        session: &str,
+        folder: &std::path::Path,
+    ) -> Result<History, &'static str> {
+        self.request(
+            id,
+            "session/load",
+            json!({"sessionId":session,"cwd":folder,"mcpServers":[]}),
+        )
+        .await?;
         let mut history = History::default();
-        self.reply(id, Some(session), |update| history.push(update)).await?;
+        self.reply(id, Some(session), |update| history.push(update))
+            .await?;
         Ok(history)
     }
 
-    async fn reply(&mut self, id: u64, session: Option<&str>, mut update: impl FnMut(&Value) -> Result<(), &'static str>) -> Result<Value, &'static str> {
+    async fn reply(
+        &mut self,
+        id: u64,
+        session: Option<&str>,
+        mut update: impl FnMut(&Value) -> Result<(), &'static str>,
+    ) -> Result<Value, &'static str> {
         let mut total = 0;
         for _ in 0..8192 {
-            let (msg, _) = read(&mut self.output, &mut self.frame, MAX_REPLAY_FRAME).await
+            let (msg, _) = read(&mut self.output, &mut self.frame, MAX_REPLAY_FRAME)
+                .await
                 .map_err(|_| "OpenCode ended the ACP connection or exceeded the output limit.")?;
             total += serde_json::to_vec(&msg).map_err(|_| PROTOCOL)?.len();
-            if total > LOAD_LIMIT || msg["jsonrpc"] != "2.0" { return Err(PROTOCOL); }
+            if total > LOAD_LIMIT || msg["jsonrpc"] != "2.0" {
+                return Err(PROTOCOL);
+            }
             if let Some(method) = msg["method"].as_str() {
                 let params = &msg["params"];
                 if method == "session/update" {
                     // Advertised commands can arrive late from a previous load and contain no chat history.
-                    if params["update"]["sessionUpdate"] == "available_commands_update" { continue; }
-                    if session.is_none() || params["sessionId"].as_str() != session { return Err(WRONG); }
+                    if params["update"]["sessionUpdate"] == "available_commands_update" {
+                        continue;
+                    }
+                    if session.is_none() || params["sessionId"].as_str() != session {
+                        return Err(WRONG);
+                    }
                     update(&params["update"])?;
                 } else if let Some(request) = msg.get("id") {
                     // This client does not grant tool permissions or provide filesystem/terminal methods.
-                    let response = if method == "session/request_permission" && session.is_some()
-                        && params["sessionId"].as_str() == session {
+                    let response = if method == "session/request_permission"
+                        && session.is_some()
+                        && params["sessionId"].as_str() == session
+                    {
                         json!({"jsonrpc":"2.0","id":request,"result":{"outcome":{"outcome":"cancelled"}}})
                     } else {
                         json!({"jsonrpc":"2.0","id":request,"error":{"code":-32601,"message":"Method unavailable"}})
                     };
-                    write(&mut self.input, &response).await.map_err(|_| PROTOCOL)?;
+                    write(&mut self.input, &response)
+                        .await
+                        .map_err(|_| PROTOCOL)?;
                 }
             } else if msg["id"].as_u64() == Some(id) && msg.get("error").is_none() {
-                return msg.get("result").filter(|result| result.is_object()).cloned().ok_or(PROTOCOL);
+                return msg
+                    .get("result")
+                    .filter(|result| result.is_object())
+                    .cloned()
+                    .ok_or(PROTOCOL);
             } else {
                 return Err("OpenCode did not confirm the requested operation.");
             }
@@ -96,14 +131,23 @@ struct History {
 
 impl History {
     fn text(&self, id: &str) -> Option<&str> {
-        self.lines.iter().find(|(key, _)| key == id).map(|(_, line)| line.text.as_str())
+        self.lines
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, line)| line.text.as_str())
     }
 
     fn completed(&self, session: &str) -> Option<Turn> {
         let user = self.last_user.as_ref()?;
         let assistant = self.last_assistant.as_ref()?;
         if !self.lines.iter().any(|(id, line)| line.user && id == user)
-            || !self.lines.back().is_some_and(|(id, line)| !line.user && id == assistant) { return None; }
+            || !self
+                .lines
+                .back()
+                .is_some_and(|(id, line)| !line.user && id == assistant)
+        {
+            return None;
+        }
         Some(Turn {
             session: session.to_owned(),
             user: user.clone(),
@@ -119,25 +163,46 @@ impl History {
             Some("agent_message_chunk") => false,
             _ => return Ok(()),
         };
-        let id = update["messageId"].as_str().filter(|id| crate::agents::chat::opencode::id(id, "msg_")).ok_or(WRONG)?;
+        let id = update["messageId"]
+            .as_str()
+            .filter(|id| crate::agents::chat::opencode::id(id, "msg_"))
+            .ok_or(WRONG)?;
         if user {
             self.last_user = Some(id.into());
             self.last_assistant = None;
         } else {
             self.last_assistant = Some(id.into());
         }
-        if update["content"]["type"] != "text" { return Ok(()); }
+        if update["content"]["type"] != "text" {
+            return Ok(());
+        }
         let text = update["content"]["text"].as_str().ok_or(PROTOCOL)?;
-        if text.is_empty() { return Ok(()); }
-        if self.lines.back().is_none_or(|(prev, line)| prev != id || line.user != user) {
-            self.lines.push_back((id.to_owned(), ChatLine { user, text: String::new() }));
+        if text.is_empty() {
+            return Ok(());
+        }
+        if self
+            .lines
+            .back()
+            .is_none_or(|(prev, line)| prev != id || line.user != user)
+        {
+            self.lines.push_back((
+                id.to_owned(),
+                ChatLine {
+                    user,
+                    text: String::new(),
+                },
+            ));
         }
         let line = &mut self.lines.back_mut().expect("current message").1.text;
-        if line.len().saturating_add(text.len()) > ASSISTANT_LIMIT { return Err("An OpenCode message exceeds the chat display limit."); }
+        if line.len().saturating_add(text.len()) > ASSISTANT_LIMIT {
+            return Err("An OpenCode message exceeds the chat display limit.");
+        }
         line.push_str(text);
         self.bytes += text.len();
         while self.lines.len() > 200 || self.bytes > 256 * 1024 {
-            if let Some((_, old)) = self.lines.pop_front() { self.bytes -= old.text.len(); }
+            if let Some((_, old)) = self.lines.pop_front() {
+                self.bytes -= old.text.len();
+            }
         }
         Ok(())
     }
@@ -146,44 +211,86 @@ impl History {
 pub(in crate::agents::chat) struct Loaded {
     wire: Wire,
     folder: std::path::PathBuf,
-    pub(in crate::agents::chat) turn: Turn,
+    pub(in crate::agents::chat) turn: watch::Sender<Turn>,
     pub(in crate::agents::chat) history: Vec<ChatLine>,
 }
 
 impl Loaded {
-    pub(in crate::agents::chat) async fn load(context: &Prepared, turn: &Turn) -> Result<Self, &'static str> {
-        let mut child = context.command().arg("acp")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .kill_on_drop(true).spawn().map_err(|_| "OpenCode ACP could not start.")?;
+    pub(in crate::agents::chat) async fn load(
+        context: &Prepared,
+        turn: &Turn,
+    ) -> Result<Self, &'static str> {
+        let mut child = context
+            .command()
+            .arg("acp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| "OpenCode ACP could not start.")?;
         let mut wire = Wire {
             input: child.stdin.take().expect("piped stdin"),
             output: BufReader::new(child.stdout.take().expect("piped stdout")),
-            child, frame: Vec::new(),
+            child,
+            frame: Vec::new(),
         };
         let history = tokio::time::timeout(Duration::from_secs(15), async {
-            wire.request(1, "initialize", json!({"protocolVersion":1,"clientCapabilities":{}})).await?;
+            wire.request(
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )
+            .await?;
             let init = wire.reply(1, None, |_| Ok(())).await?;
-            if init["protocolVersion"] != 1 || init["agentCapabilities"]["loadSession"] != true
-                || init["agentInfo"]["name"] != "OpenCode" { return Err(PROTOCOL); }
+            if init["protocolVersion"] != 1
+                || init["agentCapabilities"]["loadSession"] != true
+                || init["agentInfo"]["name"] != "OpenCode"
+            {
+                return Err(PROTOCOL);
+            }
             let history = wire.history(2, &turn.session, &context.folder).await?;
-            if history.completed(&turn.session).as_ref() != Some(turn) { return Err(WRONG); }
+            if history.completed(&turn.session).as_ref() != Some(turn) {
+                return Err(WRONG);
+            }
             Ok(history.lines.into_iter().map(|(_, line)| line).collect())
-        }).await.map_err(|_| "OpenCode timed out while verifying its saved conversation.")??;
-        Ok(Self { wire, folder: context.folder.clone(), turn: turn.clone(), history })
+        })
+        .await
+        .map_err(|_| "OpenCode timed out while verifying its saved conversation.")??;
+        Ok(Self {
+            wire,
+            folder: context.folder.clone(),
+            turn: watch::Sender::new(turn.clone()),
+            history,
+        })
     }
 
-    pub(in crate::agents::chat) fn start(self, generation: String, mut retired: watch::Receiver<()>, events: impl Fn(ChatEvent) -> bool + Send + Sync + 'static) -> Peer {
-        let Self { mut wire, folder, turn, .. } = self;
-        let session = turn.session.clone();
-        let latest = Arc::new(std::sync::Mutex::new(turn));
-        let observed = Arc::clone(&latest);
+    pub(in crate::agents::chat) fn start(
+        self,
+        generation: String,
+        mut retired: watch::Receiver<()>,
+        events: impl Fn(ChatEvent) -> bool + Send + Sync + 'static,
+    ) -> Peer {
+        let Self {
+            mut wire,
+            folder,
+            turn,
+            ..
+        } = self;
+        let session = turn.borrow().session.clone();
         let (input, mut requests) = mpsc::channel::<(String, Answer)>(1);
         let (stop, mut stopped) = watch::channel(false);
         let (receipt, reaped) = watch::channel(false);
         let busy = Arc::new(AtomicBool::new(false));
         let running = Arc::clone(&busy);
         tokio::spawn(async move {
-            let emit = |kind, text| events(ChatEvent { generation: generation.clone(), kind, text });
+            let emit = |kind, text| {
+                events(ChatEvent {
+                    generation: generation.clone(),
+                    kind,
+                    text,
+                })
+            };
             let serve = async {
                 let mut id = 2;
                 loop {
@@ -192,39 +299,65 @@ impl Loaded {
                         _ = wire.child.wait() => return Err("OpenCode ended the chat."),
                     };
                     id += 1;
-                    let turn = async {
-                        wire.request(id, "session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":text}]})).await?;
+                    let prompt = async {
+                        wire.request(
+                            id,
+                            "session/prompt",
+                            json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
+                        )
+                        .await?;
                         let mut response = String::new();
                         let mut assistant_id = None;
-                        let reply = wire.reply(id, Some(&session), |update| {
-                            if update["sessionUpdate"] == "agent_message_chunk" && update["content"]["type"] == "text" {
-                                let text = update["content"]["text"].as_str().ok_or(PROTOCOL)?;
-                                if response.len().saturating_add(text.len()) > ASSISTANT_LIMIT { return Err("OpenCode returned too much text."); }
-                                response.push_str(text);
-                                assistant_id = update["messageId"].as_str().map(str::to_owned);
-                            }
-                            Ok(())
-                        }).await?;
-                        if reply["stopReason"] != "end_turn" { return Err("OpenCode could not complete this turn. Check the raw CLI before retrying."); }
+                        let reply = wire
+                            .reply(id, Some(&session), |update| {
+                                if update["sessionUpdate"] == "agent_message_chunk"
+                                    && update["content"]["type"] == "text"
+                                {
+                                    let text =
+                                        update["content"]["text"].as_str().ok_or(PROTOCOL)?;
+                                    if response.len().saturating_add(text.len()) > ASSISTANT_LIMIT {
+                                        return Err("OpenCode returned too much text.");
+                                    }
+                                    response.push_str(text);
+                                    assistant_id = update["messageId"].as_str().map(str::to_owned);
+                                }
+                                Ok(())
+                            })
+                            .await?;
+                        if reply["stopReason"] != "end_turn" {
+                            return Err(
+                                "OpenCode could not complete this turn. Check the raw CLI before retrying.",
+                            );
+                        }
                         id += 1;
                         let saved = wire.history(id, &session, &folder).await?;
-                        let previous = observed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                        let previous = turn.borrow().clone();
                         let latest = saved.completed(&session).ok_or(WRONG)?;
-                        if latest.user == previous.user || latest.assistant == previous.assistant ||
-                            assistant_id.as_deref() != Some(latest.assistant.as_str()) ||
-                            saved.text(&latest.user) != Some(text.as_str()) || saved.text(&latest.assistant) != Some(response.as_str()) {
-                            return Err("OpenCode did not confirm the submitted turn in its saved conversation.");
+                        if latest.user == previous.user
+                            || latest.assistant == previous.assistant
+                            || assistant_id.as_deref() != Some(latest.assistant.as_str())
+                            || saved.text(&latest.user) != Some(text.as_str())
+                            || saved.text(&latest.assistant) != Some(response.as_str())
+                        {
+                            return Err(
+                                "OpenCode did not confirm the submitted turn in its saved conversation.",
+                            );
                         }
-                        *observed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = latest;
+                        turn.send_replace(latest);
                         Ok(response)
                     };
-                    let result = tokio::time::timeout(Duration::from_secs(300), turn).await
-                        .unwrap_or(Err("OpenCode timed out. Check the raw CLI before retrying."));
+                    let result = tokio::time::timeout(Duration::from_secs(300), prompt)
+                        .await
+                        .unwrap_or(Err(
+                            "OpenCode timed out. Check the raw CLI before retrying.",
+                        ));
                     running.store(false, Ordering::Release);
                     match result {
                         Ok(text) => {
                             let _ = answer.send(Ok(()));
-                            if !text.is_empty() && !emit(EventKind::Assistant, text) { return Ok(()); }
+                            if !text.is_empty() && !emit(EventKind::Assistant, text) {
+                                return Ok(());
+                            }
                         }
                         Err(reason) => {
                             let _ = answer.send(Err(reason));
@@ -240,12 +373,21 @@ impl Loaded {
                 result = serve => result,
             };
             let _ = wire.child.start_kill();
-            if wire.child.wait().await.is_ok() { receipt.send_replace(true); }
+            if wire.child.wait().await.is_ok() {
+                receipt.send_replace(true);
+            }
             running.store(false, Ordering::Release);
-            if let Err(reason) = result { emit(EventKind::Error, reason.into()); }
+            if let Err(reason) = result {
+                emit(EventKind::Error, reason.into());
+            }
             emit(EventKind::Closed, String::new());
         });
-        Peer { input, stop, reaped, busy: Some(busy), turn: Some(latest) }
+        Peer {
+            input,
+            stop,
+            reaped,
+            busy: Some(busy),
+        }
     }
 }
 
@@ -260,24 +402,35 @@ mod tests {
             ("user_message_chunk", "msg_21", "Question 2"),
             ("agent_message_chunk", "msg_22", "Saved reply 2"),
         ] {
-            history.push(&json!({
-                "sessionUpdate": kind, "messageId": id, "content":{"type":"text","text":text}
-            })).unwrap();
+            history
+                .push(&json!({
+                    "sessionUpdate": kind, "messageId": id, "content":{"type":"text","text":text}
+                }))
+                .unwrap();
         }
         let turn = Turn {
             session: "ses_02".into(),
             user: "msg_21".into(),
             assistant: "msg_22".into(),
             user_hash: "6f6cb2379d5b20df39599b65ae7501a6f4c565e7913217e30b492f871872eabd".into(),
-            assistant_hash: "eb573ef88f8b9c4ee846d1f210c0b82efd1b79f8ca21fa0be4833e13210c8e49".into(),
+            assistant_hash: "eb573ef88f8b9c4ee846d1f210c0b82efd1b79f8ca21fa0be4833e13210c8e49"
+                .into(),
         };
         assert_eq!(history.completed("ses_02").as_ref(), Some(&turn));
         assert_ne!(history.completed("ses_other").as_ref(), Some(&turn));
-        history.push(&json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_22",
-            "content":{"type":"text","text":" edited"}})).unwrap();
+        history
+            .push(
+                &json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_22",
+            "content":{"type":"text","text":" edited"}}),
+            )
+            .unwrap();
         assert_ne!(history.completed("ses_02").as_ref(), Some(&turn));
-        history.push(&json!({"sessionUpdate":"user_message_chunk","messageId":"msg_23",
-            "content":{"type":"text","text":"pending"}})).unwrap();
+        history
+            .push(
+                &json!({"sessionUpdate":"user_message_chunk","messageId":"msg_23",
+            "content":{"type":"text","text":"pending"}}),
+            )
+            .unwrap();
         assert!(history.completed("ses_02").is_none());
     }
 }

@@ -276,6 +276,11 @@ export class AgentChatStore {
   async raw(pane: PaneId) {
     const entry = this.#panes.get(pane);
     if (!entry?.receiver || entry.state.pending || !this.#live(pane, entry)) return;
+    const { spec: before } = entry.controller;
+    if (entry.sending && before.kind === "plain-agent" && before.conversation?.cli === "opencode") {
+      this.#report("Wait for the current OpenCode reply before returning to the CLI.");
+      return;
+    }
     entry.token = String(++this.#sequence);
     this.#update(entry, { pending: true, error: undefined });
     try {

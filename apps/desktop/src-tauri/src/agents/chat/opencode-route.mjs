@@ -37,8 +37,8 @@ export default {
         const messages = api.state.session.messages(session);
         const restore = request[1] === "restore";
         const target = restore && fs.readFileSync(join(root, name), "utf8");
-        const expected = target && JSON.parse(target);
-        const last = restore ? messages.findLast((m) => m.role === "assistant" && m.finish === "stop" && !m.error && (!expected || m.id === expected)) : messages.at(-1);
+        const expected = restore && JSON.parse(target);
+        const last = restore ? messages.findLast((m) => m.role === "assistant" && m.finish === "stop" && !m.error && m.id === expected) : messages.at(-1);
         const user = messages.findLast((m) => m.role === "user" && (!restore || m.id === last?.parentID));
         const status = api.state.session.status(session);
         if (info?.id !== session || (!restore && ((status && status.type !== "idle") ||

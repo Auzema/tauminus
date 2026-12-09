@@ -66,23 +66,25 @@ impl Bridge {
 
     pub(super) fn attach(&self, raw: &mut LocalShell) {
         let config = self.0.path().join("tui.json");
-        raw.env.push(("OPENCODE_TUI_CONFIG".into(), config.to_string_lossy().into_owned()));
+        raw.env.push((
+            "OPENCODE_TUI_CONFIG".into(),
+            config.to_string_lossy().into_owned(),
+        ));
     }
 
     pub(super) async fn resumed(
         &self,
         context: &Arc<Prepared>,
-        session: &str,
-        expected: Option<&Turn>,
+        expected: &Turn,
         child: Arc<dyn HandoffChild>,
         reaped: watch::Receiver<bool>,
     ) -> bool {
         tokio::time::timeout(Duration::from_secs(12), async {
             while !*reaped.borrow() {
-                let Some(proof) = self.request("restore", expected).await else {
+                let Some(proof) = self.request("restore", Some(expected)).await else {
                     continue;
                 };
-                if proof.turn().session != session || expected.is_some_and(|turn| proof.turn() != turn) {
+                if proof.turn() != expected {
                     return false;
                 }
                 let context = Arc::clone(context);
@@ -121,7 +123,11 @@ impl Bridge {
         tokio::time::timeout(Duration::from_millis(900), async {
             loop {
                 if let Some((receipt, source)) = read_receipt(&files.reply) {
-                    return Probe { _request: files, receipt, source };
+                    return Probe {
+                        _request: files,
+                        receipt,
+                        source,
+                    };
                 }
                 tokio::time::sleep(Duration::from_millis(15)).await;
             }
@@ -189,7 +195,10 @@ impl Probe {
             && same(&context.program_file, &proc.join("exe"))
             && same(&context.project_directory, &proc.join("cwd"))
             && same(&context.project_directory, &context.folder)
-            && same(&self.source, &proc.join("fd").join(self.receipt.fd.to_string()))
+            && same(
+                &self.source,
+                &proc.join("fd").join(self.receipt.fd.to_string()),
+            )
     }
 }
 

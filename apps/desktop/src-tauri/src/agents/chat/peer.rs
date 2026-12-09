@@ -3,7 +3,10 @@
 
 //! One Claude SDK process. Only assistant text from its resumed session reaches the view.
 use std::process::Stdio;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(target_os = "linux")]
 pub(super) mod acp;
@@ -94,8 +97,6 @@ pub(super) struct Peer {
     stop: watch::Sender<bool>,
     reaped: watch::Receiver<bool>,
     busy: Option<Arc<AtomicBool>>,
-    #[cfg(target_os = "linux")]
-    pub(super) turn: Option<Arc<std::sync::Mutex<super::opencode::Turn>>>,
 }
 
 impl Peer {
@@ -220,13 +221,13 @@ impl Peer {
             stop,
             reaped,
             busy: None,
-            #[cfg(target_os = "linux")]
-            turn: None,
         })
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.busy.as_ref().is_some_and(|busy| busy.load(Ordering::Acquire))
+        self.busy
+            .as_ref()
+            .is_some_and(|busy| busy.load(Ordering::Acquire))
     }
 
     pub(super) fn send(
@@ -237,11 +238,17 @@ impl Peer {
             return Err("This OpenCode message exceeds the 64 KiB verified replay limit.");
         }
         let (answer, received) = oneshot::channel();
-        if self.busy.as_ref().is_some_and(|busy| busy.swap(true, Ordering::AcqRel)) {
+        if self
+            .busy
+            .as_ref()
+            .is_some_and(|busy| busy.swap(true, Ordering::AcqRel))
+        {
             return Err("The chat is busy.");
         }
         if self.input.try_send((text, answer)).is_err() {
-            if let Some(busy) = &self.busy { busy.store(false, Ordering::Release); }
+            if let Some(busy) = &self.busy {
+                busy.store(false, Ordering::Release);
+            }
             return Err("The chat is busy or closed.");
         }
         Ok(received)

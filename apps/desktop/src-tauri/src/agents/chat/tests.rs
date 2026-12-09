@@ -17,7 +17,7 @@ use tauri::Manager as _;
 
 struct Approval(Arc<AtomicBool>);
 impl ChatTrust for Approval {
-    fn confirm(&self, folder: String, _: tauminus_domain::agent_launch::AgentCli) -> BoxFuture<'_, bool> {
+    fn confirm(&self, folder: String, _: AgentCli) -> BoxFuture<'_, bool> {
         assert!(folder.ends_with("/project"));
         Box::pin(async { self.0.load(Ordering::SeqCst) })
     }
@@ -296,7 +296,12 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
             output.extend(
                 raw_output
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .expect("original child must reply"),
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "{scenario}: PTY {} did not acknowledge {msg:?}: {error}; received {:?}",
+                            session, String::from_utf8_lossy(&output)
+                        )
+                    }),
             );
         }
     };

@@ -226,6 +226,30 @@ describe("agent chat ownership", () => {
     expect(client.close).toHaveBeenCalledOnce();
   });
 
+  it("keeps a pending OpenCode turn usable until its saved reply is confirmed", async () => {
+    const { store, client, original } = fixture();
+    client.open.mockResolvedValue({
+      generation: "gen",
+      conversation: "ses_selected",
+      cli: "opencode",
+      history: [],
+    });
+    await store.open(pane);
+    const ack = deferred<void>();
+    client.send.mockReturnValueOnce(ack.promise);
+    store.draft(pane, "pending");
+    const sending = store.submit(pane, "pending");
+    await store.raw(pane);
+    expect(original.resumeFromChat).not.toHaveBeenCalled();
+    expect(store.snapshot(pane)).toMatchObject({ view: "chat", status: "ready", draft: "pending" });
+    ack.resolve();
+    await sending;
+    expect(store.snapshot(pane)?.draft).toBe("");
+    await store.raw(pane);
+    expect(original.resumeFromChat).toHaveBeenCalledOnce();
+    expect(store.snapshot(pane)).toMatchObject({ view: "cli", status: "ready" });
+  });
+
   it("can return to raw while a turn is waiting for its receiver", async () => {
     const { store, client, original } = fixture();
     await store.open(pane);

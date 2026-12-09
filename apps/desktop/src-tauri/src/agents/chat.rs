@@ -83,8 +83,10 @@ impl Prepared {
                 }
                 (Some(evidence::Config::capture(raw)?), None)
             }
-            AgentCli::OpenCode if raw.args == request.args && (raw.args.is_empty()
-                || matches!(raw.args.as_slice(), [flag, id] if flag == "--session" && opencode::id(id, "ses_"))) =>
+            AgentCli::OpenCode
+                if raw.args == request.args
+                    && (raw.args.is_empty()
+                        || matches!(raw.args.as_slice(), [flag, id] if flag == "--session" && opencode::id(id, "ses_"))) =>
             {
                 (None, Some(opencode::Bridge::new(raw)?))
             }
@@ -137,7 +139,11 @@ impl Prepared {
 
     fn check(&self, projects: &ProjectsState) -> Result<(), CommandError> {
         #[cfg(target_os = "linux")]
-        if self.config.as_ref().is_some_and(|config| !config.unchanged()) {
+        if self
+            .config
+            .as_ref()
+            .is_some_and(|config| !config.unchanged())
+        {
             return Err(refused("The Claude Code configuration directory changed."));
         }
         let current = projects.projects()?.find(&self.project)?;
@@ -181,8 +187,7 @@ impl Prepared {
     }
 
     fn launch_mode(&self) -> Option<AgentMode> {
-        (self.request.cli == AgentCli::ClaudeCode)
-            .then_some(AgentMode::Supervised)
+        (self.request.cli == AgentCli::ClaudeCode).then_some(AgentMode::Supervised)
     }
 
     fn command(&self) -> tokio::process::Command {
@@ -216,7 +221,10 @@ impl Prepared {
                 let mut stderr = child.stderr.take().expect("piped diagnostics").take(65_537);
                 let (mut bytes, mut diagnostics) = (Vec::new(), Vec::new());
                 let inspected = tokio::time::timeout(Duration::from_secs(8), async {
-                    tokio::try_join!(stdout.read_to_end(&mut bytes), stderr.read_to_end(&mut diagnostics))?;
+                    tokio::try_join!(
+                        stdout.read_to_end(&mut bytes),
+                        stderr.read_to_end(&mut diagnostics)
+                    )?;
                     if bytes.len() > 65_536 || diagnostics.len() > 65_536 {
                         return Ok(false);
                     }
@@ -234,7 +242,9 @@ impl Prepared {
                 }
                 let help = String::from_utf8_lossy(&bytes);
                 if self.request.cli == AgentCli::OpenCode {
-                    return help.lines().any(|line| line.split_whitespace().take(2).eq(["opencode", "acp"]))
+                    return help
+                        .lines()
+                        .any(|line| line.split_whitespace().take(2).eq(["opencode", "acp"]))
                         && help.split_whitespace().any(|arg| arg == "--session");
                 }
                 [
@@ -285,6 +295,8 @@ enum View {
     Chat {
         generation: String,
         conversation: String,
+        #[cfg(target_os = "linux")]
+        completed: Option<watch::Receiver<opencode::Turn>>,
         peer: Option<Peer>,
     },
 }
@@ -438,7 +450,11 @@ pub(crate) async fn agent_chat_state(
             #[cfg(target_os = "linux")]
             if let Some(bridge) = &slot.context.opencode {
                 let supported = slot.context.supports_chat().await;
-                let active = supported && bridge.probe(false).await.is_some_and(|p| p.project(&slot.context));
+                let active = supported
+                    && bridge
+                        .probe(false)
+                        .await
+                        .is_some_and(|p| p.project(&slot.context));
                 let current = raw_is_current(&agents, &key, &slot);
                 let available = active && current;
                 return Ok(ChatAvailability {
@@ -540,9 +556,16 @@ pub(crate) async fn agent_chat_open(
     }
     #[cfg(target_os = "linux")]
     let peek = if let Some(bridge) = &slot.context.opencode {
-        Some(bridge.probe(false).await.filter(|p| p.project(&slot.context))
-            .ok_or_else(|| refused(opencode::UNCONFIRMED))?)
-    } else { None };
+        Some(
+            bridge
+                .probe(false)
+                .await
+                .filter(|p| p.project(&slot.context))
+                .ok_or_else(|| refused(opencode::UNCONFIRMED))?,
+        )
+    } else {
+        None
+    };
     let folder = slot
         .context
         .folder
@@ -568,7 +591,9 @@ pub(crate) async fn agent_chat_open(
     let proof = if let (Some(bridge), Some(peek)) = (&slot.context.opencode, peek) {
         Some(bridge.probe(true).await.filter(|p| p.turn() == peek.turn())
             .ok_or_else(|| refused("The OpenCode conversation changed before the switch. The CLI remains open."))?)
-    } else { None };
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     let runtime = tokio::runtime::Handle::current();
     slot.context.check(&projects)?;
@@ -576,33 +601,58 @@ pub(crate) async fn agent_chat_open(
         return Err(refused("This raw CLI is no longer active."));
     }
     let handoff = Arc::clone(&slot);
-    const UNVERIFIED: &str = "The raw CLI could not confirm its current saved conversation. It remains open.";
+    const UNVERIFIED: &str =
+        "The raw CLI could not confirm its current saved conversation. It remains open.";
     let mut verified = tauri::async_runtime::spawn_blocking(move || {
         let mut active = Err(UNVERIFIED);
         let ended = handoff.child.end_if(&mut |pid| {
             #[cfg(target_os = "linux")]
             if let Some(proof) = &proof {
-                if !proof.held_by(pid, &handoff.context) { return false; }
+                if !proof.held_by(pid, &handoff.context) {
+                    return false;
+                }
                 // Load while the PTY cannot change routes. Rejecting the replay resumes the original child.
-                active = runtime.block_on(peer::acp::Loaded::load(&handoff.context, proof.turn()))
+                active = runtime
+                    .block_on(peer::acp::Loaded::load(&handoff.context, proof.turn()))
                     .map(|peer| Verified::OpenCode(Box::new(peer)));
-                return active.is_ok() && proof.held_by(pid, &handoff.context) && handoff.live.has_changed().is_ok();
+                return active.is_ok()
+                    && proof.held_by(pid, &handoff.context)
+                    && handoff.live.has_changed().is_ok();
             }
-            active = evidence::conversation(pid, &handoff.context).map(Verified::Claude).ok_or(UNVERIFIED);
+            active = evidence::conversation(pid, &handoff.context)
+                .map(Verified::Claude)
+                .ok_or(UNVERIFIED);
             active.is_ok() && handoff.live.has_changed().is_ok()
         });
-        if ended { active } else { Err(active.err().unwrap_or(UNVERIFIED)) }
-    }).await.map_err(|_| refused(UNVERIFIED))?.map_err(refused)?;
+        if ended {
+            active
+        } else {
+            Err(active.err().unwrap_or(UNVERIFIED))
+        }
+    })
+    .await
+    .map_err(|_| refused(UNVERIFIED))?
+    .map_err(refused)?;
+    #[cfg(target_os = "linux")]
+    let completed = match &verified {
+        Verified::OpenCode(loaded) => Some(loaded.turn.subscribe()),
+        Verified::Claude(_) => None,
+    };
     let (conversation, history) = match &mut verified {
         Verified::Claude(id) => (id.clone(), None),
         #[cfg(target_os = "linux")]
-        Verified::OpenCode(peer) => (peer.turn.session.clone(), Some(std::mem::take(&mut peer.history))),
+        Verified::OpenCode(peer) => (
+            peer.turn.borrow().session.clone(),
+            Some(std::mem::take(&mut peer.history)),
+        ),
     };
     // The verified native process has been signalled. Its natural exit can beat removal here.
     let _ = sessions.close(slot.session);
     *view = View::Chat {
         generation: generation.clone(),
         conversation: conversation.clone(),
+        #[cfg(target_os = "linux")]
+        completed,
         peer: None,
     };
     let started = async {
@@ -614,7 +664,11 @@ pub(crate) async fn agent_chat_open(
         let channel = on_event.clone();
         #[cfg(target_os = "linux")]
         if let Verified::OpenCode(loaded) = verified {
-            return Ok(loaded.start(generation.clone(), slot.live.clone(), move |event| channel.send(event).is_ok()));
+            return Ok(
+                loaded.start(generation.clone(), slot.live.clone(), move |event| {
+                    channel.send(event).is_ok()
+                }),
+            );
         }
         Peer::start(
             &slot.context,
@@ -627,13 +681,7 @@ pub(crate) async fn agent_chat_open(
     }
     .await;
     match started {
-        Ok(peer) => {
-            *view = View::Chat {
-                conversation: conversation.clone(),
-                generation: generation.clone(),
-                peer: Some(peer),
-            }
-        }
+        Ok(peer) => *current(&mut view, &generation)? = Some(peer),
         Err(error) => {
             let _ = on_event.send(ChatEvent {
                 generation: generation.clone(),
@@ -736,6 +784,8 @@ pub(crate) async fn agent_chat_resume_raw(
     let View::Chat {
         generation: active,
         conversation,
+        #[cfg(target_os = "linux")]
+        completed,
         peer,
     } = &mut *view
     else {
@@ -747,7 +797,9 @@ pub(crate) async fn agent_chat_resume_raw(
     let conversation = conversation.clone();
     slot.context.check(&projects)?;
     if peer.as_ref().is_some_and(Peer::busy) {
-        return Err(refused("Wait for the current OpenCode reply before returning to the CLI."));
+        return Err(refused(
+            "Wait for the current OpenCode reply before returning to the CLI.",
+        ));
     }
     let size = TerminalSize::try_from(size)?;
     let token = tauminus_agents::runtime::plain_launch_token().map_err(AgentError::Runtime)?;
@@ -755,7 +807,14 @@ pub(crate) async fn agent_chat_resume_raw(
     let session_slot = sessions.reserve()?;
     raw_stopped(&slot).await?;
     #[cfg(target_os = "linux")]
-    let turn = peer.as_ref().and_then(|p| p.turn.as_ref()).map(|t| t.lock().unwrap_or_else(PoisonError::into_inner).clone());
+    let restore = if let Some(bridge) = &slot.context.opencode {
+        let completed = completed
+            .as_ref()
+            .ok_or_else(|| refused(opencode::UNCONFIRMED))?;
+        Some((bridge, completed.borrow().clone()))
+    } else {
+        None
+    };
     if let Some(peer) = peer {
         peer.stop().await.map_err(refused)?;
     }
@@ -790,7 +849,9 @@ pub(crate) async fn agent_chat_resume_raw(
     #[cfg(target_os = "linux")]
     let process = {
         let mut process = process;
-        if let Some(bridge) = &context.opencode { bridge.attach(&mut process); }
+        if let Some(bridge) = &context.opencode {
+            bridge.attach(&mut process);
+        }
         process
     };
     let shells = shells.inner().clone();
@@ -810,14 +871,16 @@ pub(crate) async fn agent_chat_resume_raw(
     };
     *slot.raw_exit.lock().unwrap_or_else(PoisonError::into_inner) = reaped.clone();
     #[cfg(target_os = "linux")]
-    if let Some(bridge) = &context.opencode {
+    if let Some((bridge, expected)) = restore {
         let Some(child) = stream.terminator.handoff_child() else {
             stream.terminator.terminate();
             return Err(refused(opencode::UNCONFIRMED));
         };
-        if !bridge.resumed(context, id.as_str(), turn.as_ref(), child, reaped).await {
+        if !bridge.resumed(context, &expected, child, reaped).await {
             stream.terminator.terminate();
-            return Err(refused("The resumed OpenCode CLI could not confirm the selected conversation and completed turn."));
+            return Err(refused(
+                "The resumed OpenCode CLI could not confirm the selected conversation and completed turn.",
+            ));
         }
     }
     Foreground {
