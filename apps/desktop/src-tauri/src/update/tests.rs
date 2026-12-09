@@ -1383,7 +1383,11 @@ mod signed {
             "downloadUrl": "https://example.test/setup.MSI?token=fixture-private-update",
             "postponed": false,
         });
-        std::fs::write(dir.join("staged.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("staged.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
         std::fs::write(dir.join("staged.bin"), &bundle).unwrap();
         let snapshot = read_staged_manifest(&dir).unwrap().unwrap();
 

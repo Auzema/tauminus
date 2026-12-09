@@ -448,7 +448,8 @@ fn read_staged_bundle(dir: &Path, manifest: &StagedManifest) -> Result<Vec<u8>, 
     // A replacement publishes its manifest before it removes the previous bundle.
     if read_staged_manifest(dir)?.as_ref() != Some(manifest) {
         return Err(StartupError::UnresolvedRead(
-            "The staged update changed during recovery. Retry to read the current update.".to_owned(),
+            "The staged update changed during recovery. Retry to read the current update."
+                .to_owned(),
         ));
     }
     bytes.ok_or_else(|| {
