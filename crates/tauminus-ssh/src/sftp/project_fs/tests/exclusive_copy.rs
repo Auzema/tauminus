@@ -99,6 +99,7 @@ async fn sample(
     let mut peer = Peer::new(false, false);
     peer.extensions.copy_data = support;
     peer.read_limit = read_limit;
+    peer.max_request_len = CHUNK as usize;
     let (stop, cancelled) = watch::channel(());
     let cancel = fault == Some(PeerFailure::CancelPublicWrite);
     let partial = fault == Some(PeerFailure::CopyPartial);
@@ -200,6 +201,21 @@ async fn cancelling_after_the_server_writes_preserves_the_completed_stage() {
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn exclusive_copy_falls_back_after_generic_failure_at_offset_zero() {
+    let block = CHUNK as usize;
+    let run = sample(
+        Some(true),
+        2 * block + 17,
+        block / 2,
+        Duration::ZERO,
+        Some(PeerFailure::CopyFirstDeclined),
+    )
+    .await;
+    assert_eq!((run.copies, run.reads, run.writes), (1, 5, 5));
+    assert!(run.peak <= 2);
 }
 
 #[tokio::test]

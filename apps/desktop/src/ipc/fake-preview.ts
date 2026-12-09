@@ -56,6 +56,12 @@ interface FakePreview extends PreviewClient {
   fail(id: string, failure: PreviewFailureClass, message?: string): void;
 }
 
+declare global {
+  interface Window {
+    tauminusPreviewViews?: FakePreview["views"];
+  }
+}
+
 const message: Record<PreviewFailureClass, string> = {
   tunnelNotRunning: "Tunnel not running",
   dnsError: "The name of the service did not resolve",
@@ -164,8 +170,10 @@ export function fakePreview(
   // Ids only grow, so a closed preview's id is never its successor's.
   let last = 0;
 
+  const views = () => [...open.values()];
+  if (typeof window !== "undefined") window.tauminusPreviewViews = views;
   return {
-    views: () => [...open.values()],
+    views,
     availability: async () => ({
       available: unavailable === undefined,
       reason: unavailable ?? null,

@@ -76,6 +76,101 @@ fn open_project(app: &App<MockRuntime>, dir: &Path) -> Value {
     project.clone()
 }
 
+#[test]
+fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
+    let (app, scratch) = super::app("project-task-worktree");
+    let root = scratch.0.join("notes");
+    init_test_git(&root);
+    std::fs::write(root.join("task.md"), b"base").unwrap();
+    run_test_git(&root, &["add", "task.md"]);
+    run_test_git(&root, &["commit", "--quiet", "-m", "fixture"]);
+    let added = call(&app, "project_add", json!({"input":{"path":root}})).unwrap();
+    let id = &added["added"]["id"];
+    let list = || call(&app, "project_task_worktrees", json!({"id":id})).unwrap();
+    assert_eq!(list(), json!([]));
+    let create = |name: &str| {
+        call(
+            &app,
+            "project_create_worktree",
+            json!({"id":id,"expectedPath":added["added"]["path"],"name":name}),
+        )
+    };
+    let path = scratch.0.join("notes-task-release-notes");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("keep.txt"), b"user file").unwrap();
+    assert!(create("release-notes").is_err());
+    assert_eq!(std::fs::read(path.join("keep.txt")).unwrap(), b"user file");
+    assert!(run_test_git(&root, &["branch", "--list", "task/release-notes"]).is_empty());
+    assert_eq!(list(), json!([]));
+    std::fs::rename(&path, scratch.0.join("preserved")).unwrap();
+    let tree = create("release-notes").unwrap();
+    assert_eq!(tree["branch"], "task/release-notes");
+    assert_eq!(Path::new(tree["path"].as_str().unwrap()), path);
+    assert_eq!(std::fs::read(path.join("task.md")).unwrap(), b"base");
+    assert_eq!(
+        String::from_utf8(run_test_git(&path, &["branch", "--show-current"]))
+            .unwrap()
+            .trim(),
+        "task/release-notes"
+    );
+    assert_eq!(
+        String::from_utf8(run_test_git(&root, &["branch", "--show-current"]))
+            .unwrap()
+            .trim(),
+        "main"
+    );
+    std::fs::write(path.join("task.md"), b"task").unwrap();
+    assert!(create("release-notes").is_err());
+    assert!(create("../elsewhere").is_err());
+    assert_eq!(std::fs::read(root.join("task.md")).unwrap(), b"base");
+    assert_eq!(std::fs::read(path.join("task.md")).unwrap(), b"task");
+    assert_eq!(list(), json!([tree]));
+
+    let replacement = scratch.0.join("archive");
+    init_test_git(&replacement);
+    run_test_git(
+        &replacement,
+        &["commit", "--allow-empty", "-m", "another project"],
+    );
+    let refreshed = call(
+        &app,
+        "project_set_path",
+        json!({"id":id,"path":replacement}),
+    )
+    .unwrap();
+    let error = create("review").unwrap_err();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Reopen Task worktrees")
+    );
+    for folder in [&root, &replacement] {
+        assert!(run_test_git(folder, &["branch", "--list", "task/review"]).is_empty());
+    }
+    assert!(!scratch.0.join("notes-task-review").exists());
+    assert!(!scratch.0.join("archive-task-review").exists());
+    assert_eq!(list(), json!([]));
+    let current = refreshed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == *id)
+        .unwrap();
+    let created = call(
+        &app,
+        "project_create_worktree",
+        json!({"id":id,"expectedPath":current["path"],"name":"review"}),
+    )
+    .unwrap();
+    assert_eq!(
+        Path::new(created["path"].as_str().unwrap()),
+        scratch.0.join("archive-task-review")
+    );
+    assert_eq!(list(), json!([created]));
+    assert!(run_test_git(&root, &["branch", "--list", "task/review"]).is_empty());
+}
+
 fn check_identity_settings(app: &App<MockRuntime>, identity: &Value) {
     const KEY: &str = "connections.identity";
     let saved = call(

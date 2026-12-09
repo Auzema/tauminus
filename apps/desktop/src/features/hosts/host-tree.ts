@@ -13,6 +13,7 @@
 // below it. `keyAction` and `revealOf` are O(1), `firstVisible` O(log n)
 // and `unlistedHosts` O(T).
 
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import type { HostView, ProjectView } from "@/ipc/index.ts";
 
 import type { Discovery } from "./inventory-store.ts";
@@ -67,7 +68,15 @@ interface RowBase {
   readonly parent: number;
 }
 
+export type ProjectWorktrees = ReadonlyMap<string, readonly TaskWorktreeView[]>;
+
 export type Row =
+  | (RowBase & {
+      readonly kind: "worktree";
+      readonly host: HostNode;
+      readonly project: ProjectView;
+      readonly worktree: TaskWorktreeView;
+    })
   | (RowBase & { readonly kind: "host"; readonly host: HostNode; readonly open: boolean })
   | (RowBase & {
       readonly kind: "project";
@@ -220,6 +229,7 @@ export function unlistedHosts(saved: ReadonlySet<string>, tabs: readonly TabRef[
 }
 
 interface TreeOptions {
+  readonly worktrees?: ProjectWorktrees | undefined;
   /** Tabs that hold a tmux pane. */
   readonly sessionTabs?: ReadonlySet<string>;
   /**
@@ -253,7 +263,7 @@ export function treeRows(
   hosts: readonly HostNode[],
   index: TreeIndex,
   isOpen: (key: NodeKey) => boolean,
-  { sessionTabs = NONE, addProject = true, sessions = NO_SESSIONS }: TreeOptions = {},
+  { sessionTabs = NONE, addProject = true, sessions = NO_SESSIONS, worktrees }: TreeOptions = {},
 ): Row[] {
   const rows: Row[] = [];
   hosts.forEach((host, h) => {
@@ -345,7 +355,8 @@ export function treeRows(
       });
       if (!projectOpen) continue;
       // Its tabs, or New terminal when it has none, then the sessions it takes.
-      const children = Math.max(tabs.length, 1) + proposed.length;
+      const tasks = worktrees?.get(project.id) ?? [];
+      const children = Math.max(tabs.length, 1) + proposed.length + tasks.length;
       if (tabs.length === 0) {
         rows.push({
           kind: "newTerminal",
@@ -369,6 +380,19 @@ export function treeRows(
           host,
           project,
           session,
+        });
+      });
+      tasks.forEach((worktree, i) => {
+        rows.push({
+          kind: "worktree",
+          key: `w:${project.id}:${worktree.path}`,
+          level: 3,
+          pos: children - tasks.length + i + 1,
+          size: children,
+          parent: projectAt,
+          host,
+          project,
+          worktree,
         });
       });
     }

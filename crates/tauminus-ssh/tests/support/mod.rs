@@ -53,7 +53,7 @@ pub(crate) fn keygen(dir: &Path, args: &[&str]) {
         .stderr(Stdio::null())
         .status()
         .expect("ssh-keygen runs");
-    assert!(status.success(), "ssh-keygen {args:?} failed");
+    assert!(status.success(), "ssh-keygen failed with {status}");
 }
 
 /// The sshd binary, or `None` to skip. CI must have it.

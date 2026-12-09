@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { MAX_SUGGESTIONS, suggest } from "./match.ts";
+import { MAX_SUGGESTIONS, stableSuggestions, suggest } from "./match.ts";
 import type { SpecNode } from "./spec.ts";
 import { COMMANDS, loadSpec } from "./specs.ts";
 import { tokenize } from "./tokenize.ts";
@@ -152,4 +152,15 @@ describe("the shipped specs", () => {
     ).toContain("restart");
     // Loading the largest specs takes a moment on a busy machine.
   }, 20_000);
+});
+
+it("abandons the menu if echoes change the accepted word on all three reads", async () => {
+  const echoes = ["git ch", "git co", "git che", "git checkout "];
+  expect(
+    await stableSuggestions(
+      () => echoes.shift(),
+      ["git"],
+      async () => GIT,
+    ),
+  ).toBeUndefined();
 });

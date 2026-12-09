@@ -63,12 +63,14 @@ import {
 import { type MenuProps, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
 import { TabRenameField } from "@/features/workspace/TabActions.tsx";
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import type { HostMoveTarget, ProjectView } from "@/ipc/index.ts";
 import type { LocalOs } from "@/app/window-state.ts";
 
 import {
   type HostNode,
   type PlaceKind,
+  type ProjectWorktrees,
   type Row,
   type TabRef,
   firstVisible,
@@ -123,6 +125,8 @@ interface TitleSource {
 }
 
 export interface HostTreeProps {
+  worktrees?: ProjectWorktrees;
+  onOpenWorktree?: (worktree: TaskWorktreeView) => void;
   hosts: readonly HostNode[];
   projects: readonly ProjectView[];
   tabs: readonly TabRef[];
@@ -230,6 +234,8 @@ export function HostTree({
   hosts,
   projects,
   tabs,
+  worktrees,
+  onOpenWorktree,
   tree,
   sessionTabs = NO_TMUX,
   sessions = NO_SESSIONS,
@@ -265,8 +271,14 @@ export function HostTree({
   const open = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const index = useMemo(() => indexTree(projects, tabs), [projects, tabs]);
   const rows = useMemo(
-    () => treeRows(hosts, index, (key) => open.isOpen(key), { sessionTabs, addProject, sessions }),
-    [hosts, index, open, sessionTabs, addProject, sessions],
+    () =>
+      treeRows(hosts, index, (key) => open.isOpen(key), {
+        sessionTabs,
+        addProject,
+        sessions,
+        worktrees,
+      }),
+    [hosts, index, open, sessionTabs, addProject, sessions, worktrees],
   );
   // Row index and lookup by key, for the tab stop, keys and drag hit-testing. O(V) per change.
   const at = useMemo(() => new Map(rows.map((row, i) => [row.key, i])), [rows]);
@@ -461,6 +473,9 @@ export function HostTree({
         return;
       case "tab":
         onActivateTab(row.tab.id);
+        return;
+      case "worktree":
+        onOpenWorktree?.(row.worktree);
         return;
       case "newTerminal":
         onNewTerminal(row.project);
@@ -796,6 +811,21 @@ export function HostTree({
           <Item key={row.key} {...common} label="Add project" onActivate={() => activate(row)}>
             <FolderPlus className="shrink-0" />
             <span className="truncate">Add project</span>
+          </Item>,
+        );
+        break;
+      case "worktree":
+        items.push(
+          <Item
+            key={row.key}
+            {...common}
+            label={row.worktree.branch}
+            onActivate={() => activate(row)}
+          >
+            <Folder className="shrink-0" />
+            <span title={row.worktree.path} className="truncate">
+              {row.worktree.branch}
+            </span>
           </Item>,
         );
         break;

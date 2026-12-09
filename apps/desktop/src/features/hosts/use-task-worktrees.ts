@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { Workbench } from "@/app/workbench.ts";
+import type { ProjectView, TaskWorktreeView } from "@/ipc/projects.ts";
+import { projectKey } from "./tree-state.ts";
+
+export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectView[]) {
+  const open = useSyncExternalStore(shell.tree.subscribe, shell.tree.getSnapshot);
+  const [loaded, setLoaded] = useState<
+    ReadonlyMap<string, { path: string; entries: readonly TaskWorktreeView[] }>
+  >(new Map());
+  const [previousOpen, setPreviousOpen] = useState(open);
+  if (previousOpen !== open) {
+    setPreviousOpen(open);
+    const retained = new Map(loaded);
+    for (const id of loaded.keys()) {
+      if (!open.isOpen(projectKey(id))) retained.delete(id);
+    }
+    if (retained.size !== loaded.size) setLoaded(retained);
+  }
+  const observations = useRef(new Map<string, { path: string }>());
+  const received = useCallback(
+    (project: ProjectView, entries: readonly TaskWorktreeView[]) => {
+      const current = shell.projects
+        .getSnapshot()
+        .projects.find((entry) => entry.id === project.id);
+      if (current?.path !== project.path || current.host !== null) return;
+      observations.current.set(project.id, { path: project.path });
+      setLoaded((prior) => {
+        const next = new Map(prior);
+        for (const id of next.keys()) if (!observations.current.has(id)) next.delete(id);
+        next.set(project.id, { path: project.path, entries });
+        return next;
+      });
+    },
+    [shell],
+  );
+
+  useEffect(() => shell.projects.onTaskWorktrees(received), [shell, received]);
+
+  useEffect(() => {
+    const visible = projects.filter(
+      (p) => p.host === null && !p.home && open.isOpen(projectKey(p.id)),
+    );
+    const paths = new Map(visible.map((project) => [project.id, project.path]));
+    for (const [id, observation] of observations.current) {
+      if (observation.path !== paths.get(id)) observations.current.delete(id);
+    }
+    const missing = visible.filter((project) => !observations.current.has(project.id));
+    let cancelled = false;
+    const load = async () => {
+      for (const project of missing) {
+        if (cancelled) break;
+        if (observations.current.has(project.id)) continue;
+        const observation = { path: project.path };
+        observations.current.set(project.id, observation);
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- Expand all must not start hundreds of Git processes together.
+          const entries = await shell.projects.taskWorktrees(project.id);
+          if (
+            observations.current.get(project.id) === observation &&
+            shell.tree.isOpen(projectKey(project.id))
+          )
+            received(project, entries);
+        } catch {
+          // A non-Git project also expands normally. Its action reports Git errors.
+        }
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [shell, projects, open, received]);
+  const taskTrees = useMemo(() => {
+    const rows = new Map<string, readonly TaskWorktreeView[]>();
+    for (const project of projects) {
+      const saved = loaded.get(project.id);
+      if (saved?.path === project.path && project.host === null)
+        rows.set(project.id, saved.entries);
+    }
+    return rows;
+  }, [projects, loaded]);
+  return taskTrees;
+}

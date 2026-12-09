@@ -168,9 +168,9 @@ describe("GuardHelperSection", () => {
 
   it("updates an older helper", async () => {
     const guard = new FakeGuard();
-    guard.setHost(HOST, { older: "0.4.0" });
+    guard.setHost(HOST, { older: "0.0.1" });
     const { view, part } = await section(guard);
-    await expect.element(part).toMatchTextContent(`the host has 0.4.0`);
+    await expect.element(part).toMatchTextContent("the host has 0.0.1");
     expect(part.getByRole("button", { name: "Install helper" }).elements()).toHaveLength(0);
     await part.getByRole("button", { name: "Update helper" }).click();
     const dialog = view.getByRole("dialog", { name: "Update guard helper on web" });

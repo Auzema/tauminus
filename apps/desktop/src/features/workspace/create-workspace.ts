@@ -38,6 +38,10 @@ export function createWorkspace(
         spec?.kind === "unavailable"
           ? sessionHost(spec)
           : undefined;
+      const runtimeTarget =
+        spec?.kind === "runtime" || spec?.kind === "runtime-new"
+          ? app.hosts.getSnapshot().view.hosts.find((host) => host.id === spec.hostId)?.target
+          : undefined;
       // Set once the controller exists: triggers fire only after output.
       let created: TerminalController | undefined;
       const restoredProject =
@@ -88,17 +92,21 @@ export function createWorkspace(
               if (
                 tab?.kind !== "terminal" ||
                 tab.focused !== paneId ||
-                (launched?.kind !== "local" && launched?.kind !== "host")
+                (launched?.kind !== "local" &&
+                  launched?.kind !== "host" &&
+                  !(launched?.kind === "runtime" && created?.tmuxControlPane))
               )
                 return undefined;
-              const host = launched.kind === "host" ? launched.hostId : null;
-              if (launched.kind === "host") {
+              const host = launched.kind === "local" ? null : launched.hostId;
+              const target = launched.kind === "host" ? launched.target : runtimeTarget;
+              if (host !== null) {
                 const savedHost = app.hosts
                   .getSnapshot()
                   .view.hosts.find((item) => item.id === host);
                 if (
+                  !target ||
                   savedHost?.protocol !== "ssh" ||
-                  JSON.stringify(savedHost.target) !== JSON.stringify(launched.target)
+                  JSON.stringify(savedHost.target) !== JSON.stringify(target)
                 )
                   return undefined;
               }
@@ -110,7 +118,7 @@ export function createWorkspace(
                 ? {
                     project: project.id,
                     root: project.path,
-                    host: launched.kind === "host" ? launched.target.destination.host : null,
+                    host: target?.destination.host ?? null,
                   }
                 : undefined;
             },

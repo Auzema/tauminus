@@ -2182,6 +2182,67 @@ async fn project_download_classifies_the_copied_prefix_across_short_reads() {
 }
 
 #[tokio::test]
+async fn editable_text_range_refuses_a_same_size_change_during_the_second_read() {
+    let (files, state) = disconnecting_project_files();
+    {
+        let mut state = state.lock().unwrap();
+        state.entries.get_mut("/srv/project/target.txt").unwrap().1 = vec![b'a'; BINARY_WINDOW + 1];
+        state.modified_on_range_read = Some(1_700_000_001);
+    }
+    assert!(matches!(
+        files.read_range(&scope(), "target.txt", BINARY_WINDOW as u64 - 1, 2).await,
+        Err(ProjectFilesError::Fs(FsError::Io(message))) if message == "file changed during read"
+    ));
+}
+
+#[tokio::test]
+async fn remote_pdf_text_operations_read_only_the_header_and_preview_reads_the_file() {
+    let (fs, state) = FakeFs::new();
+    let files = project_files(fs);
+    let scope = ProjectScope {
+        host: HostRef::Saved(tauminus_domain::HostId::parse("reports").unwrap()),
+        ..scope()
+    };
+    let requests = {
+        let mut state = state.lock().unwrap();
+        state
+            .entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        Arc::clone(&state.read_requests)
+    };
+    for size in [
+        BINARY_WINDOW + 1,
+        usize::try_from(MAX_EDIT_BYTES + 1).unwrap(),
+    ] {
+        let mut pdf = vec![b' '; size];
+        pdf[..9].copy_from_slice(b"%PDF-1.7\n");
+        pdf[size - 5..].copy_from_slice(b"%%EOF");
+        state.lock().unwrap().entries.insert(
+            "/srv/project/report".into(),
+            (EntryKind::File, pdf.clone(), Some(0o644)),
+        );
+        requests.lock().unwrap().clear();
+        assert!(matches!(
+            files.read_range(&scope, "report", 0, 12).await,
+            Err(ProjectFilesError::BinaryFile)
+        ));
+        assert_eq!(*requests.lock().unwrap(), [(0, BINARY_WINDOW as u64)]);
+        requests.lock().unwrap().clear();
+        assert!(matches!(
+            files
+                .write(&scope, "report", "updated", WriteOptions::default())
+                .await,
+            Err(ProjectFilesError::BinaryFile)
+        ));
+        assert_eq!(*requests.lock().unwrap(), [(0, BINARY_WINDOW as u64)]);
+        assert!(matches!(
+            files.read(&scope, "report", None).await.unwrap(),
+            ReadOutcome::Pdf { bytes, .. } if bytes == pdf
+        ));
+    }
+}
+
+#[tokio::test]
 async fn pdf_bytes_are_read_only_after_the_confined_file_passes_policy() {
     let (fs, state) = FakeFs::new();
     let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF";

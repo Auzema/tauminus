@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeSet;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, channel},
+};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -50,6 +53,40 @@ pub(super) fn expect_delivery(
             );
             pending.remove(&callback);
         }
+    }
+}
+
+/// Close the three subscription producers, including tasks released earlier in the test,
+/// before checking every callback left after the last expected delivery.
+pub(super) fn finish_status(
+    app: &App<MockRuntime>,
+    events: &Receiver<(u32, Value)>,
+    canaries: &SecretFlowCanaries,
+    mut tasks: Vec<tokio::task::AbortHandle>,
+) {
+    let links = app.state::<Arc<crate::host_links::SavedLinks>>();
+    let agents = app.state::<crate::agents::AgentsState>();
+    tasks.extend(links.status_task_handles());
+    tasks.extend(agents.list_task_handles());
+    links.clear_streams();
+    agents.clear_streams();
+    // The sync publisher holds this same lock throughout its channel send.
+    app.state::<crate::sync::SyncState>()
+        .channel
+        .lock()
+        .unwrap()
+        .take();
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while tasks.iter().any(|task| !task.is_finished()) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("status subscriptions stopped");
+    });
+    for (_, event) in events.try_iter() {
+        canaries.check_json("status channel", &event);
     }
 }
 
@@ -103,6 +140,9 @@ fn status_subscription_limit_is_per_host_and_releases_one_slot() {
     let disabled = |event: &Value| event["connection"]["kind"] == "disabled";
     expect_delivery(&events, &canaries, 1..=16, disabled);
 
+    let retiring = app
+        .state::<Arc<crate::host_links::SavedLinks>>()
+        .status_task_handles();
     call(
         &app,
         "link_status_release",
@@ -112,6 +152,7 @@ fn status_subscription_limit_is_per_host_and_releases_one_slot() {
     subscribe(&host, 19).unwrap();
     expect_delivery(&events, &canaries, [19], disabled);
     assert_eq!(subscribe(&host, 20).unwrap_err()["code"], "not_allowed");
+    finish_status(&app, &events, &canaries, retiring);
 }
 
 #[test]
@@ -149,9 +190,74 @@ fn status_subscription_limit_keeps_all_agents_list_receivers() {
         event["kind"] == "row" && event["row"]["key"]["runtimeId"] == "$1"
     });
 
+    let retiring = agents.list_task_handles();
     agents.clear_streams();
     subscribe(18).unwrap();
     expect_delivery(&events, &canaries, [18], |event| {
         event["kind"] == "rows" && event["rows"][0]["key"]["runtimeId"] == "$1"
     });
+    finish_status(&app, &events, &canaries, retiring);
+}
+
+#[test]
+fn trailing_link_agent_and_sync_callbacks_are_checked_through_shutdown() {
+    use tauri::ipc::JavaScriptChannelId;
+
+    let canaries = SecretFlowCanaries(vec![PASSWORD]);
+    for leak in [None, Some(19), Some(18), Some(27)] {
+        let (app, _scratch, events) = app_with_events("trailing-status-control");
+        let saved = call(
+            &app,
+            "host_save",
+            json!({"host": {"label": "local fixture", "address": "127.0.0.1"}}),
+        )
+        .unwrap();
+        let host = &saved["hosts"][0]["id"];
+        call(&app, "link_disable", json!({"id": host, "disabled": true})).unwrap();
+        call(
+            &app,
+            "link_status",
+            json!({"id": host, "onStatus": "__CHANNEL__:19"}),
+        )
+        .unwrap();
+        call(&app, "agent_list", json!({"onEvent": "__CHANNEL__:18"})).unwrap();
+        call(&app, "sync_listen", json!({"onStatus": "__CHANNEL__:27"})).unwrap();
+
+        let view = app.get_webview_window("main").unwrap();
+        let channels = [19, 18, 27].map(|id| {
+            let callback = format!("__CHANNEL__:{id}")
+                .parse::<JavaScriptChannelId>()
+                .unwrap();
+            (id, callback.channel_on::<_, Value>(view.as_ref().clone()))
+        });
+        for (_, channel) in &channels {
+            channel
+                .send(json!({"fixture": "final expected delivery"}))
+                .unwrap();
+        }
+        expect_delivery(&events, &canaries, [19, 18, 27], |value| {
+            value["fixture"] == "final expected delivery"
+        });
+        for (id, channel) in &channels {
+            let note = if Some(*id) == leak {
+                PASSWORD
+            } else {
+                "ordinary trailing event"
+            };
+            channel.send(json!({"status": [{"note": note}]})).unwrap();
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finish_status(&app, &events, &canaries, vec![]);
+        }));
+        if let Some(id) = leak {
+            let panic = result.expect_err("a trailing callback contained the fixture password");
+            assert!(
+                panic.downcast_ref::<String>().map(String::as_str)
+                    == Some("secret in status channel"),
+                "unexpected diagnostic for trailing callback {id}"
+            );
+        } else {
+            result.unwrap();
+        }
+    }
 }

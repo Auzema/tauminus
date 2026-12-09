@@ -764,6 +764,12 @@ export class TabController {
       .projects.find((p) => p.id === project.id && p.host === project.host);
   }
 
+  /** The project owning the active tab, or the picked project when no tab is active. */
+  selectedProject(): ProjectView | undefined {
+    const target = this.#newTabTarget();
+    return target.kind === "project" ? target.project : undefined;
+  }
+
   /** Where New tab opens. O(H + P). */
   #newTabTarget(): NewTabTarget {
     const active = this.#app.workspace.activeTab;

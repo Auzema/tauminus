@@ -36,7 +36,7 @@ export const MAX_STREAMS = 8;
 /** Calls held at once on one host, as the broker caps them. */
 export const MAX_HELD = 16;
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.0.3";
 export const SHA256 = "ab".repeat(32);
 const HOME = "/home/dev";
 /** An install step over SFTP, as the backend names it. */

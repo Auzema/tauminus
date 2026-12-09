@@ -36,6 +36,7 @@ mod saved_host_status;
 #[cfg(target_os = "linux")]
 mod session_discovery;
 mod status_subscriptions;
+mod task_worktrees;
 mod transfer_recovery;
 mod workbench;
 
@@ -67,6 +68,9 @@ pub(crate) fn app_with_builder(
     let _ = std::fs::remove_dir_all(&dir);
     // Each mock desktop gets its own SSH configuration.
     std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
+    // Git and SQLite need the same physical directory when TMPDIR is a POSIX alias.
+    #[cfg(unix)]
+    let dir = dir.canonicalize().unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
     let app = builder
@@ -205,10 +209,19 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
     prefs["automatic"] = false.into();
     call(&app, "sync_preferences", json!({"preferences": prefs})).unwrap();
 
-    // An unfinished private checkout makes Git print the marker before it can fetch.
+    // Git versions disagree on the diagnostic for a missing gitdir. A malformed
+    // repository format includes its rejected value in the raw error before any fetch.
     let checkout = dir.0.join("config/sync/git-snippets-v2");
-    std::fs::create_dir_all(&checkout).unwrap();
-    std::fs::write(checkout.join(".git"), format!("gitdir: {TOKEN}\n")).unwrap();
+    let private = checkout.join("private-checkout");
+    std::fs::create_dir_all(private.join("objects")).unwrap();
+    std::fs::create_dir_all(private.join("refs")).unwrap();
+    std::fs::write(private.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        private.join("config"),
+        format!("[core]\n\trepositoryformatversion = {TOKEN}\n"),
+    )
+    .unwrap();
+    std::fs::write(checkout.join(".git"), "gitdir: private-checkout\n").unwrap();
 
     let vault = app.state::<Arc<Vault>>();
     let setup = SyncSetup {
@@ -267,6 +280,7 @@ fn sync_status_hides_the_token_of_a_saved_git_remote() {
             && event["setup"] == status["setup"]
             && event["last"]["error"] == after["last"]["error"]
     });
+    status_subscriptions::finish_status(&app, &events, &canaries, vec![]);
 }
 
 #[test]

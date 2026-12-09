@@ -67,6 +67,7 @@ function listing(nodes: Tree, path: string): Listing {
 declare global {
   interface Window {
     tauminusTestDrop?: (paths: string[], x?: number, y?: number) => void;
+    tauminusFileSize?: (side: "remote" | "local", path: string) => number | undefined;
   }
 }
 
@@ -158,6 +159,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   let timer: ReturnType<typeof setInterval> | undefined;
   if (typeof window !== "undefined") {
     window.tauminusTestDrop = (paths, x = 0, y = 0) => drop?.({ paths, x, y });
+    window.tauminusFileSize = (side, path) => (side === "local" ? local : remote).get(path)?.size;
   }
 
   const kind = (job: Job) => job.view.status.kind;

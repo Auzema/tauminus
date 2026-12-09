@@ -20,6 +20,7 @@ import {
   type ProjectForge,
   type ProjectOriginView,
   type ProjectView,
+  type TaskWorktreeView,
   commands,
 } from "./bindings.ts";
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
@@ -42,6 +43,7 @@ export type {
   ProjectForge,
   ProjectOriginView,
   ProjectView,
+  TaskWorktreeView,
 };
 
 /** The most projects in all, and on one host. A path is at most 4 KiB. */
@@ -59,6 +61,8 @@ export const BROWSE_LIMIT = 5000;
  */
 export interface ProjectsClient {
   list(): Promise<ProjectView[]>;
+  taskWorktrees(id: string): Promise<TaskWorktreeView[]>;
+  createWorktree(id: string, expectedPath: string, name: string): Promise<TaskWorktreeView>;
   /** Checks that the folder exists and can be listed, then reads its Git root. */
   add(input: ProjectAddInput): Promise<AddedProjectView>;
   rename(id: string, name: string): Promise<ProjectView[]>;
@@ -120,6 +124,9 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 
 export const tauriProjects: ProjectsClient = {
   list: () => unwrap(commands.projectsList()),
+  taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
+  createWorktree: (id, expectedPath, name) =>
+    unwrap(commands.projectCreateWorktree(id, expectedPath, name)),
   add: (input) => unwrap(commands.projectAdd(input)),
   rename: (id, name) => unwrap(commands.projectRename(id, name)),
   setPath: (id, path) => unwrap(commands.projectSetPath(id, path)),

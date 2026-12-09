@@ -66,7 +66,8 @@ import {
   suggestionWord,
   type HistorySuggestionSource,
 } from "@/features/complete/history-suggestion.ts";
-import { MAX_SUGGESTIONS, type Suggestion, suggest } from "@/features/complete/match.ts";
+import { MAX_SUGGESTIONS, type Suggestion, stableSuggestions } from "@/features/complete/match.ts";
+import { tokenize } from "@/features/complete/tokenize.ts";
 import {
   directoryReport,
   matchesAuthority,
@@ -76,7 +77,6 @@ import {
   type PathSource,
 } from "@/features/complete/path-suggestions.ts";
 import { COMMANDS, loadSpec } from "@/features/complete/specs.ts";
-import { tokenize } from "@/features/complete/tokenize.ts";
 import { startUnannouncedCompositions } from "./ime.ts";
 import { InputQueue, binaryStringToBytes } from "./input-queue.ts";
 import { asksToOpen, isOpenableLink } from "./links.ts";
@@ -146,6 +146,93 @@ export interface CompletionState {
   current: string;
   column: number;
   row: number;
+}
+
+interface PathEdit {
+  before: string;
+  kept: number;
+  key: Promise<CryptoKey | undefined>;
+  ready: Promise<boolean>;
+  prefixes: Uint8Array<ArrayBuffer>;
+  // Per pending code point, the maximum columns it can leave blank after Backspace.
+  addedCells: number[];
+  erased: number;
+  clearedAt?: { row: number; column: number };
+  changed: boolean;
+  longestEcho: number;
+  endingErase: boolean;
+  queued: number;
+  invalid: boolean;
+}
+
+const PATH_BLOCK = 16;
+const MAX_PATH_EDIT = 4096;
+const PATH_ORIGIN = new Uint8Array(PATH_BLOCK);
+
+function pathEchoKey(): Promise<CryptoKey | undefined> {
+  try {
+    return crypto.subtle
+      .generateKey({ name: "AES-CBC", length: 128 }, false, ["encrypt"])
+      .catch(() => undefined);
+  } catch {
+    // Plain HTTP and restricted webviews may lack SubtleCrypto. Keyboard delivery stays available.
+    return Promise.resolve(undefined);
+  }
+}
+
+// Each encrypted block commits to the entire prefix through that code point, using a
+// new non-extractable, encrypt-only key for this lookup. Backspace can rewind without
+// retaining input text. A multi-character input takes one provider call.
+function pathBlocks(text: string): Uint8Array<ArrayBuffer> {
+  const chars = Array.from(text);
+  const bytes = new Uint8Array(chars.length * PATH_BLOCK);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < chars.length; i++) view.setUint32(i * PATH_BLOCK, chars[i]!.codePointAt(0)!);
+  return bytes;
+}
+
+function appendPathEdit(edit: PathEdit, text: string): void {
+  if (edit.queued >= 64) {
+    edit.invalid = true;
+    return;
+  }
+  edit.queued++;
+  const bytes = pathBlocks(text);
+  const at = edit.addedCells.length * PATH_BLOCK;
+  for (const char of text) edit.addedCells.push(char.charCodeAt(0) < 128 ? 1 : 2);
+  edit.ready = edit.ready
+    .then(async (ready) => {
+      const key = await edit.key;
+      if (!ready || !key) return false;
+      const iv = at === 0 ? PATH_ORIGIN : edit.prefixes.subarray(at - PATH_BLOCK, at);
+      const output = await crypto.subtle.encrypt({ name: "AES-CBC", iv }, key, bytes);
+      const end = at + bytes.length;
+      if (edit.prefixes.length < end) {
+        const grown = new Uint8Array(
+          Math.min(MAX_PATH_EDIT * PATH_BLOCK, Math.max(end, edit.prefixes.length * 2)),
+        );
+        grown.set(edit.prefixes);
+        edit.prefixes = grown;
+      }
+      // The provider appends a padding block; only the data blocks describe prefixes.
+      edit.prefixes.set(new Uint8Array(output, 0, bytes.length), at);
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      edit.queued--;
+    });
+}
+
+async function matchesPathSuffix(edit: PathEdit, suffix: string): Promise<boolean> {
+  const bytes = pathBlocks(suffix);
+  if (bytes.length !== edit.addedCells.length * PATH_BLOCK) return false;
+  const key = await edit.key;
+  if (!key || !(await edit.ready)) return false;
+  const result = await crypto.subtle.encrypt({ name: "AES-CBC", iv: PATH_ORIGIN }, key, bytes);
+  const end = bytes.length;
+  const last = new Uint8Array(result, end - PATH_BLOCK, PATH_BLOCK);
+  return last.every((value, i) => value === edit.prefixes[end - PATH_BLOCK + i]);
 }
 
 /** What a pane shows about filling a password; see `TerminalController.getFill`. */
@@ -555,13 +642,24 @@ export class TerminalController {
   readonly #snippetMarks: SnippetPromptMarks;
   readonly #suggestions: HistorySuggestionSource | undefined;
   readonly #paths: PathSource | undefined;
+  #directoryReportsAllowed = true;
   #nextDirectory: DirectoryReport | undefined;
   #promptDirectory: DirectoryReport | undefined;
   #initialDirectoryHost: string | undefined;
   #firstDirectoryPrompt = true;
   #directoryStartInput = 0;
   #completionRequest = 0;
-  #readingDirectory = false;
+  #readingDirectory:
+    | {
+        directory: DirectoryReport;
+        key: string;
+        current: () => boolean;
+        edit?: PathEdit;
+        result: ReturnType<PathSource["list"]>;
+      }
+    | undefined;
+  #checkPathEcho: (() => void) | undefined;
+  #completionErased = 0;
   #pathStillCurrent: (() => boolean) | undefined;
   #stopSuggestions: (() => void) | undefined;
   #suggestRevision = 0;
@@ -933,9 +1031,39 @@ export class TerminalController {
     this.#watcher = options.triggers
       ? new TriggerWatcher(this.terminal, options.triggers.source, options.triggers.fired)
       : undefined;
+    this.terminal.parser.registerCsiHandler({ final: "K" }, (params) => {
+      const listing = this.#readingDirectory;
+      if (
+        params.length === 1 &&
+        params[0] === 0 &&
+        listing?.edit?.endingErase &&
+        listing.current()
+      ) {
+        const screen = this.terminal.buffer.active;
+        const row = screen.baseY + screen.cursorY;
+        const column = screen.cursorX;
+        // Observe the occupied cells before xterm clears them, even when the entire
+        // redraw arrives in one SSH chunk. An EL at an already empty cursor proves nothing.
+        const tail = screen.getLine(row)?.translateToString(true, column);
+        // trimRight removes untouched cells but preserves explicitly printed spaces.
+        if (screen.type === "normal" && tail) {
+          listing.edit.clearedAt = { row, column };
+        }
+      }
+      return false;
+    });
     this.terminal.onWriteParsed(() => {
       this.#checkFill();
       this.#parses += 1;
+      const listing = this.#readingDirectory;
+      if (listing?.edit && listing.current()) {
+        const line = this.#completionLine(listing.edit.erased);
+        if (line !== undefined) {
+          listing.edit.longestEcho = Math.max(listing.edit.longestEcho, line.length);
+          if (line !== listing.edit.before) listing.edit.changed = true;
+        }
+      }
+      this.#checkPathEcho?.();
       for (const waiter of this.#parseWaiters) waiter();
       this.#parseWaiters.clear();
     });
@@ -997,7 +1125,7 @@ export class TerminalController {
     });
     this.terminal.parser.registerOscHandler(7, (data) => {
       if (this.#config.shellIntegration && this.#parsingCurrentOutput()) {
-        this.#nextDirectory = directoryReport(data);
+        this.#nextDirectory = this.#directoryReportsAllowed ? directoryReport(data) : undefined;
         this.#promptDirectory = undefined;
       }
       return false;
@@ -1013,15 +1141,23 @@ export class TerminalController {
       if (this.#parsingCurrentOutput()) {
         const previous = this.#marks.promptMarker;
         this.#marks.handle(data);
-        if (data === "C" || data.startsWith("C;")) {
+        if (/^[CD](?:;|$)/u.test(data)) {
+          this.#directoryReportsAllowed = data.startsWith("D");
           this.#nextDirectory = undefined;
           this.#promptDirectory = undefined;
+        } else if (/^A(?:;|$)/u.test(data)) {
+          this.#directoryReportsAllowed = true;
         } else if (this.#marks.promptMarker && this.#marks.promptMarker !== previous) {
+          this.#directoryReportsAllowed = false;
           this.#promptDirectory = this.#nextDirectory;
           // The login shell may report its machine name even for a local pane
           // or an SSH alias. Learn that spelling only from the first marked prompt
           // before user input, never from a later shell or a nested SSH command.
-          if (this.#firstDirectoryPrompt && this.#typingRevision === this.#directoryStartInput)
+          if (
+            this.#firstDirectoryPrompt &&
+            (this.spec.kind === "local" || this.spec.kind === "host") &&
+            this.#typingRevision === this.#directoryStartInput
+          )
             this.#initialDirectoryHost = this.#nextDirectory?.authority;
           this.#firstDirectoryPrompt = false;
           this.#nextDirectory = undefined;
@@ -1641,6 +1777,15 @@ export class TerminalController {
       .catch((error: unknown) => this.#linkFailed(error));
   }
 
+  /** A tmux control stream names the individual pane that receives these keys. */
+  get tmuxControlPane(): boolean {
+    return (
+      this.#controlPane &&
+      this.spec.kind === "runtime" &&
+      this.spec.key.instance.startsWith("tmux:")
+    );
+  }
+
   /** Whether the pane can accept user input now. */
   get inputLocked(): boolean {
     return (
@@ -1752,43 +1897,58 @@ export class TerminalController {
     const request = this.#completionRequest;
     this.#clearGhost();
     const prompt = this.#marks.promptMarker;
-    let line = this.#typedLine();
-    let typed = tokenize(line ?? "");
-    let items: Suggestion[] = [];
-    // The echo of the last keys may land while a spec loads: read again,
-    // a few times, until the line holds still.
-    for (let tries = 0; line !== undefined && tries < 3; tries += 1) {
-      typed = tokenize(line);
-      // oxlint-disable-next-line no-await-in-loop -- each try reads the line it waited for
-      items = await suggest(typed, COMMANDS, loadSpec);
-      const now = this.#typedLine();
-      if (now === line) break;
-      line = now;
-      items = [];
-    }
-    if (request !== this.#completionRequest) return false;
     const dir = this.#promptDirectory;
     const paths = this.#paths;
     const scope = paths?.current();
     const session = this.#session;
-    const pathLine = line;
+    let lookup = this.#readingDirectory;
+    const edit = lookup?.current() ? lookup.edit : undefined;
+    const erased = edit?.erased ?? 0;
+    const read = () => this.#completionLine(erased);
+    if (lookup && edit) {
+      // A shortcut may arrive with the cursor inside an unfinished erase or folder name.
+      // Wait for the accepted input before deciding which directory this shortcut needs.
+      const active = lookup;
+      await active.result.catch(() => {});
+      if (request !== this.#completionRequest || !active.current()) return false;
+      this.#readingDirectory = active;
+      try {
+        if (
+          !(await this.#waitForPathEcho(
+            edit,
+            () => request === this.#completionRequest && active.current(),
+          ))
+        )
+          return false;
+      } finally {
+        if (this.#readingDirectory === active) this.#readingDirectory = undefined;
+      }
+      if (request !== this.#completionRequest || !active.current()) return false;
+    }
+    const match = await stableSuggestions(read, COMMANDS, loadSpec);
+    if (!match || request !== this.#completionRequest) return false;
+    let { line, typed, items } = match;
+    if (
+      edit &&
+      line.slice(0, line.length - typed.current.length) !==
+        edit.before.slice(0, edit.before.length - tokenize(edit.before).current.length)
+    )
+      return false;
     let validPath: (() => boolean) | undefined;
     if (
       dir &&
       paths &&
       scope &&
       session &&
-      pathLine !== undefined &&
       prompt &&
       !this.inputLocked &&
       this.#status.kind === "running" &&
       this.#config.shellIntegration &&
       matchesAuthority(dir, scope, this.#initialDirectoryHost) &&
       this.#marks.promptMarker === prompt &&
-      !this.#readingDirectory &&
       items.length < MAX_SUGGESTIONS
     ) {
-      const query = pathQuery(pathLine, typed, dir.path, scope.root);
+      let query = pathQuery(line, typed, dir.path, scope.root);
       if (query) {
         const current = () => {
           const now = paths.current();
@@ -1799,16 +1959,52 @@ export class TerminalController {
             this.#session === session &&
             this.#promptDirectory === dir &&
             this.#marks.promptMarker === prompt &&
-            this.#typedLine() === pathLine &&
             now?.project === scope.project &&
             now.root === scope.root &&
             now.host === scope.host
           );
         };
-        this.#readingDirectory = true;
+        const keyFor = (folder: string) =>
+          JSON.stringify([this.#openEpoch, scope.project, scope.root, scope.host, folder]);
+        const listDirectory = (folder: string) => {
+          const reading = {
+            directory: dir,
+            key: keyFor(folder),
+            current,
+            result: paths.list(scope.project, folder).finally(() => {
+              if (this.#readingDirectory === reading) this.#readingDirectory = undefined;
+            }),
+          };
+          this.#readingDirectory = reading;
+          return reading;
+        };
         try {
-          const result = await paths.list(scope.project, query.folder);
-          if (current()) {
+          if (lookup && (lookup.key !== keyFor(query.folder) || lookup.directory !== dir)) {
+            await lookup.result.catch(() => {});
+            lookup = undefined;
+          }
+          if (request !== this.#completionRequest || !current() || read() === undefined)
+            return false;
+          lookup ??= listDirectory(query.folder);
+          const result = await lookup.result.catch(() => undefined);
+          if (request !== this.#completionRequest || !current()) return false;
+          if (read() !== line) {
+            // Only the current argument may have changed while the directory was loading.
+            const echoed = await stableSuggestions(read, COMMANDS, loadSpec);
+            if (
+              !echoed ||
+              request !== this.#completionRequest ||
+              !current() ||
+              echoed.line.slice(0, echoed.line.length - echoed.typed.current.length) !==
+                line.slice(0, line.length - typed.current.length)
+            )
+              return false;
+            const next = pathQuery(echoed.line, echoed.typed, dir.path, scope.root);
+            if (!next || next.folder !== query.folder) return false;
+            query = next;
+            ({ line, typed, items } = echoed);
+          }
+          if (result) {
             const names = new Set(items.map((item) => item.name));
             items.push(
               ...pathSuggestions(query, result.entries, MAX_SUGGESTIONS - items.length).filter(
@@ -1819,8 +2015,6 @@ export class TerminalController {
           }
         } catch {
           // A closed SFTP link, revoked scope or oversized listing leaves the static entries usable.
-        } finally {
-          this.#readingDirectory = false;
         }
       }
     }
@@ -1828,8 +2022,7 @@ export class TerminalController {
     if (
       this.#disposed ||
       this.#marks.promptMarker !== prompt ||
-      this.#typedLine() !== line ||
-      line === undefined ||
+      read() !== line ||
       items.length === 0
     ) {
       this.#closeCompletion();
@@ -1838,6 +2031,7 @@ export class TerminalController {
     const buffer = this.terminal.buffer.active;
     this.#clearGhost();
     this.#completionPrompt = prompt;
+    this.#completionErased = erased;
     this.#pathStillCurrent = validPath;
     this.#completion = {
       items,
@@ -2038,7 +2232,7 @@ export class TerminalController {
       item.kind === "file" || item.kind === "directory" ? this.#pathStillCurrent : undefined;
     if (
       this.#marks.promptMarker !== this.#completionPrompt ||
-      this.#typedLine() !== open.line ||
+      this.#completionLine() !== open.line ||
       (pathCurrent && !pathCurrent())
     ) {
       this.#closeCompletion();
@@ -2050,12 +2244,13 @@ export class TerminalController {
     // As if typed: panes typing together get it too, as they got the rest
     // of the word.
     const prompt = this.#marks.promptMarker;
+    const erased = this.#completionErased;
     // As for a suggestion: the prompt and the line, whatever closed the list.
     this.#acceptText(
       rest,
       () =>
         this.#marks.promptMarker === prompt &&
-        this.#typedLine() === open.line &&
+        this.#completionLine(erased) === open.line &&
         (!pathCurrent || pathCurrent()),
       () => this.#closeCompletion(),
     );
@@ -2078,6 +2273,68 @@ export class TerminalController {
     promptRevision = this.#snippetMarks.revision,
     original633Prompt = this.#snippetMarks.original633Prompt,
   ): void {
+    const listing = this.#readingDirectory;
+    if (data && listing?.current()) {
+      this.#closeCompletion();
+      const line = this.#completionLine(listing.edit?.erased ?? 0);
+      // A split erase can temporarily leave a cell after the cursor. Continue an existing
+      // observation there, but never start one on an unreadable or hidden prompt.
+      if (
+        this.atSecretPrompt ||
+        this.terminal.buffer.active.type === "alternate" ||
+        !this.#marks.input
+      ) {
+        if (listing.edit) listing.edit.invalid = true;
+      } else if (line !== undefined || listing.edit) {
+        let edit = listing.edit;
+        if (!edit && line !== undefined) {
+          edit = {
+            before: line,
+            kept: line.length,
+            key: pathEchoKey(),
+            ready: Promise.resolve(true),
+            prefixes: new Uint8Array(0),
+            addedCells: [],
+            erased: 0,
+            changed: false,
+            longestEcho: line.length,
+            endingErase: false,
+            queued: 0,
+            invalid: false,
+          };
+          listing.edit = edit;
+        }
+        if (edit && !edit.invalid) {
+          delete edit.clearedAt;
+          if (line !== undefined && line !== edit.before) edit.changed = true;
+          if (data === "\u007f" || data === "\b") {
+            let width = edit.addedCells.pop();
+            if (width === undefined) {
+              const kept = edit.before.slice(0, edit.kept);
+              const last = Array.from(kept).at(-1);
+              width = last ? (last.charCodeAt(0) < 128 ? 1 : 2) : 0;
+              if (last && line === kept) {
+                const screen = this.terminal.buffer.active;
+                const preceding = screen
+                  .getLine(screen.baseY + screen.cursorY)
+                  ?.getCell(screen.cursorX - 1);
+                // The trailing cell of a double-width glyph has width zero.
+                if (preceding) width = preceding.getWidth() || 2;
+              }
+              edit.kept -= last?.length ?? 0;
+            }
+            edit.erased += width;
+            edit.endingErase = true;
+          } else if (
+            edit.addedCells.length + data.length <= MAX_PATH_EDIT &&
+            /^[\p{L}\p{N}_./:+@,%= -]+$/u.test(data)
+          ) {
+            appendPathEdit(edit, data);
+            edit.endingErase = false;
+          } else edit.invalid = true;
+        }
+      }
+    }
     if (/[\r\n]/u.test(data)) {
       this.#marks.submitted();
       if (!original633Prompt) this.#snippetMarks.unmarkedSubmission();
@@ -2109,10 +2366,81 @@ export class TerminalController {
 
   #closeCompletion(): void {
     this.#completionRequest++;
+    this.#checkPathEcho?.();
     this.#pathStillCurrent = undefined;
+    this.#completionErased = 0;
     if (!this.#completion) return;
     this.#completion = undefined;
     this.#notify();
+  }
+
+  #waitForPathEcho(edit: PathEdit, current: () => boolean): Promise<boolean> {
+    return new Promise((resolve) => {
+      const finish = (ready: boolean) => {
+        clearTimeout(timer);
+        this.#checkPathEcho = undefined;
+        resolve(ready);
+      };
+      let comparing: string | undefined;
+      const live = () =>
+        current() &&
+        !edit.invalid &&
+        !this.atSecretPrompt &&
+        this.terminal.buffer.active.type !== "alternate";
+      const check = (atDeadline = false) => {
+        if (!live()) return finish(false);
+        const line = this.#completionLine(edit.erased);
+        if (line === undefined) {
+          if (atDeadline) finish(false);
+          return;
+        }
+        edit.longestEcho = Math.max(edit.longestEcho, line.length);
+        if (line !== edit.before) edit.changed = true;
+        // A fragmented append can briefly equal the final, shortened argument before
+        // any erase reaches the terminal. Wait for the erase during streaming. At the
+        // deadline zsh may have painted only the final edit, so verify the line itself.
+        if (!atDeadline && edit.endingErase && edit.longestEcho <= line.length) {
+          const screen = this.terminal.buffer.active;
+          const tail = screen
+            .getLine(screen.baseY + screen.cursorY)
+            ?.translateToString(true, screen.cursorX);
+          const cleared = edit.clearedAt;
+          const erasedToEnd =
+            cleared?.row === screen.baseY + screen.cursorY && cleared.column === screen.cursorX;
+          if (!erasedToEnd && (!tail || /[^ ]/u.test(tail))) return;
+          edit.changed = true;
+        }
+        if (
+          (!edit.changed && !atDeadline) ||
+          line.length < edit.kept + edit.addedCells.length ||
+          !line.startsWith(edit.before.slice(0, edit.kept))
+        ) {
+          if (atDeadline) finish(false);
+          return;
+        }
+        if (!edit.addedCells.length) {
+          const matches = line.length === edit.kept;
+          if (matches || atDeadline) finish(matches);
+          return;
+        }
+        if (line === comparing && !atDeadline) return;
+        comparing = line;
+        void matchesPathSuffix(edit, line.slice(edit.kept)).then(
+          (matches) => {
+            if (this.#checkPathEcho !== check) return;
+            const ready = matches && live() && this.#completionLine(edit.erased) === line;
+            if (ready || atDeadline) finish(ready);
+          },
+          () => {
+            if (this.#checkPathEcho === check) finish(false);
+          },
+        );
+      };
+      // Missing echo leaves no safe suffix to offer. Release the observation even on a silent link.
+      const timer = setTimeout(() => check(true), 3000);
+      this.#checkPathEcho = check;
+      check();
+    });
   }
 
   /** The keys the list takes while it shows; `true` when one was taken. */
@@ -2131,7 +2459,10 @@ export class TerminalController {
     }
     if (plain && (event.key === "Enter" || event.key === "Tab")) {
       // The line moved on since the list opened: the key is the shell's.
-      if (this.#marks.promptMarker !== this.#completionPrompt || this.#typedLine() !== open.line) {
+      if (
+        this.#marks.promptMarker !== this.#completionPrompt ||
+        this.#completionLine() !== open.line
+      ) {
         this.#closeCompletion();
         return false;
       }
@@ -2154,7 +2485,7 @@ export class TerminalController {
    * to the cursor, when the cursor ends it; `undefined` when completing
    * would guess.
    */
-  #typedLine(marks = this.#marks): string | undefined {
+  #typedLine(marks = this.#marks, erased = 0): string | undefined {
     const screen = this.terminal.buffer.active;
     const input = marks.input;
     if (screen.type === "alternate" || !input || this.atSecretPrompt) return undefined;
@@ -2168,14 +2499,19 @@ export class TerminalController {
       if (y > input.line && !line.isWrapped) return undefined;
       const from = y === input.line ? input.x : 0;
       const to = y === row ? screen.cursorX : this.terminal.cols;
-      if (
-        y === row &&
-        (line.translateToString(true, to) !== "" || screen.getLine(y + 1)?.isWrapped)
-      )
-        return undefined;
+      if (y === row) {
+        const tail = line.translateToString(true, to);
+        if (tail.length > erased || /[^ ]/u.test(tail) || screen.getLine(y + 1)?.isWrapped)
+          return undefined;
+      }
       text += line.translateToString(false, from, to);
     }
     return text;
+  }
+
+  #completionLine(erased = this.#completionErased): string | undefined {
+    // A shell can erase with BS, space, BS, leaving an explicit blank beyond the cursor.
+    return this.#typedLine(this.#marks, erased);
   }
 
   /**
@@ -3252,6 +3588,7 @@ export class TerminalController {
       return;
     }
     this.#disposed = true;
+    this.#checkPathEcho?.();
     clearTimeout(this.#markTimer);
     clearTimeout(this.#checkTimer);
     this.#accepting = undefined;
@@ -3346,6 +3683,7 @@ export class TerminalController {
     this.#coalescedClipboard = 0;
     this.#clipboardSkipped = undefined;
     this.#integratedShell = undefined;
+    this.#directoryReportsAllowed = true;
     this.#firstDirectoryPrompt = true;
     this.#directoryStartInput = this.#typingRevision;
     this.#initialDirectoryHost = undefined;

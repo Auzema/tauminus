@@ -25,6 +25,7 @@ export function paletteCommands(
   snippets: readonly SnippetView[],
   openAgent?: (target: OpenRow) => void,
   agentList: AgentsSnapshot | undefined = shell.agentSessions?.getSnapshot(),
+  worktrees?: { selectedProject: ProjectView | undefined; open: (project: ProjectView) => void },
 ): Command[] {
   const hostNames = new Map(hosts.map((host) => [host.id, host.label]));
   const projectsById = new Map(projects.map((project) => [project.id, project]));
@@ -61,6 +62,8 @@ export function paletteCommands(
   });
   if (scope === "projects") return [...openTabs, ...savedProjects];
 
+  const selectedProject = worktrees?.selectedProject;
+
   const labels = labelsOf(
     shell.hosts.getSnapshot(),
     shell.projects.getSnapshot(),
@@ -89,6 +92,26 @@ export function paletteCommands(
     : [];
   return [
     ...shell.commands.list().filter(({ id }) => id !== "palette.open"),
+    ...(worktrees
+      ? [
+          {
+            id: "project.createTaskWorktree",
+            group: "Project & sessions" as const,
+            label: "Create task worktree…",
+            keywords: ["git", "branch", "checkout", "new worktree"],
+            ...(selectedProject ? { target: selectedProject.name } : {}),
+            available: () =>
+              selectedProject?.host === null &&
+              !selectedProject.home &&
+              shell.tabs.selectedProject() === selectedProject
+                ? undefined
+                : "Select a local project to create a task worktree.",
+            run: () => {
+              if (selectedProject) worktrees.open(selectedProject);
+            },
+          },
+        ]
+      : []),
     {
       id: "attention.needsInput",
       group: "Navigate",

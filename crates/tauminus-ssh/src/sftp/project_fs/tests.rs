@@ -2946,6 +2946,7 @@ enum OpenHandle {
 #[derive(PartialEq, Eq)]
 enum PeerFailure {
     CancelPublicWrite,
+    CopyFirstDeclined,
     CopyPartial,
     CopySecondDenied,
     LinkUnsupported,
@@ -3023,6 +3024,7 @@ struct Peer {
     failed_closes: Option<Arc<AtomicUsize>>,
     reads: Arc<AtomicUsize>,
     read_limit: usize,
+    max_request_len: usize,
     cancel_public_write: Option<tokio::sync::watch::Sender<()>>,
     read_opens: Arc<AtomicUsize>,
     creates: Arc<AtomicUsize>,
@@ -3073,6 +3075,7 @@ impl Peer {
             failed_closes: None,
             reads: Arc::default(),
             read_limit: 3,
+            max_request_len: usize::MAX,
             cancel_public_write: None,
             read_opens: Arc::default(),
             creates: Arc::default(),
@@ -3382,6 +3385,9 @@ impl Handler for Peer {
         len: u32,
     ) -> Result<Data, Self::Error> {
         self.record("read");
+        if len as usize > self.max_request_len {
+            return Err(StatusCode::BadMessage.into());
+        }
         self.reads.fetch_add(1, Ordering::SeqCst);
         let node = self.existing(Self::referent(self.file_handle(&handle, OpenFlags::READ)?))?;
         let start = usize::try_from(offset).unwrap().min(node.data.len());
@@ -3404,6 +3410,9 @@ impl Handler for Peer {
         mut data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
         self.record("write");
+        if data.len() > self.max_request_len {
+            return Err(StatusCode::BadMessage.into());
+        }
         self.upload_request("write").await?;
         let path = self.file_handle(&handle, OpenFlags::WRITE)?.to_owned();
         if path == exclusive_copy::TARGET && offset != self.existing(&path)?.data.len() as u64 {
@@ -3791,6 +3800,11 @@ impl Handler for Peer {
                 let bytes = src.get(at..end).ok_or(StatusCode::Failure)?.to_vec();
                 let path = self.file_handle(&to, OpenFlags::WRITE)?.to_owned();
                 let destination = self.files.get_mut(&path).unwrap();
+                if self.failure == Some(PeerFailure::CopyFirstDeclined) {
+                    assert_eq!((at, offset, destination.data.len()), (0, 0, 0));
+                    self.failure = None;
+                    return Err(StatusCode::Failure.into());
+                }
                 destination.payload_started = true;
                 if self.failure == Some(PeerFailure::CopySecondDenied) && at > 0 {
                     return Err(StatusCode::PermissionDenied.into());

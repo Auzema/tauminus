@@ -83,6 +83,9 @@ NATIVE = (
     "recording::tests::a_recording_is_the_output_as_asciicast_until_stopped",
     "recording::tests::a_locked_vault_records_once_its_key_exists_but_plays_back_only_open",
     "recordings::tests::a_recording_is_listed_while_written_and_reads_back_sealed",
+    "reconnect_output_requires_the_receiver_and_checks_both_streams",
+    "key_generation_failure_keeps_the_passphrase_out_of_its_diagnostic",
+    "ipc_tests::status_subscriptions::trailing_link_agent_and_sync_callbacks_are_checked_through_shutdown",
 )
 DIAGNOSTICS = "keeps saved identity and host details out of displayed and copied diagnostics"
 DIAGNOSTICS_FILE = "src/features/settings-dialog/AboutDiagnostics.test.tsx"
