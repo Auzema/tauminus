@@ -183,10 +183,10 @@ impl Clis {
     async fn gce_run(&self, scope: &GceScope, args: &[&str]) -> Result<tauminus_cli::Run, String> {
         scope.validate()?;
         let program = self.find(&GCLOUD)?;
-        let mut argv = vec!["compute", "instances"];
-        argv.extend_from_slice(args);
-        argv.extend_from_slice(&["--project", &scope.project, "--quiet"]);
-        let run = self.command(&GCLOUD, &program, &argv).await?;
+        let mut command = vec!["compute", "instances"];
+        command.extend_from_slice(args);
+        command.extend_from_slice(&["--project", &scope.project, "--quiet"]);
+        let run = self.command(&GCLOUD, &program, &command).await?;
         if !run.status.success() {
             return Err(format!(
                 "gcloud did not confirm {} ({}). Check the project inventory.",

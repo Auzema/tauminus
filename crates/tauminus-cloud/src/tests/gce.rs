@@ -87,7 +87,7 @@ async fn google_launch_inventory_serial_pin_and_cleanup_use_the_approved_project
     assert_eq!(found.address.as_deref(), Some("192.0.2.5"));
     let listed = clis.gce_machines(&request.scope).await.unwrap();
     assert!(!listed.incomplete);
-    assert_eq!(listed.machines, [found.clone()]);
+    assert_eq!(listed.machines.as_slice(), std::slice::from_ref(&found));
     assert_eq!(clis.gce_host_key(&found).await.unwrap(), KEY);
     clis.gce_terminate(&found).await.unwrap();
     assert_eq!(
@@ -137,7 +137,7 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
         clis.gce_create(&request).await,
         Err(CreateError::Rejected(_))
     ));
-    assert!(dir.log("gcloud").is_empty());
+    assert_eq!(dir.log("gcloud"), "");
     request.subnet = "default".into();
     let expected = clis.gce_create(&request).await.unwrap();
     let mut damaged = row(&request);
@@ -146,7 +146,7 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
     put(&dir, "listed", &json!([row(&request), damaged]));
     let partial = clis.gce_machines(&request.scope).await.unwrap();
     assert!(partial.incomplete);
-    assert_eq!(partial.machines, [expected.clone()]);
+    assert_eq!(partial.machines.as_slice(), std::slice::from_ref(&expected));
     put(&dir, "listed", &json!([row(&request), row(&request)]));
     let duplicate = clis.gce_machines(&request.scope).await.unwrap();
     assert!(duplicate.incomplete && duplicate.machines.is_empty());
