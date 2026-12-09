@@ -133,6 +133,7 @@
     "allow-recording-stop",
     "allow-recordings-active",
     "allow-recordings-list",
+    "allow-recording-import",
     "allow-recording-read",
     "allow-recording-checkpoints",
     "allow-recording-save-checkpoints",

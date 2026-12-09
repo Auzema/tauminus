@@ -10,6 +10,8 @@
 //! never waits on the disk: when the writer falls that far behind, or the
 //! recording reaches [`MAX_BYTES`], the recording stops there and says so.
 
+mod import;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -48,6 +50,8 @@ pub enum RecordingError {
     Session(#[from] SessionError),
     #[error("could not read or write the recording: {0}")]
     Store(String),
+    #[error("could not import recording: {0}")]
+    InvalidCast(&'static str),
     #[error("no recording {0}")]
     NotFound(String),
     #[error("this pane is already recording")]
@@ -99,6 +103,12 @@ pub trait RecordingStore: Send + Sync + 'static {
     fn new_id(&self) -> String;
     /// Starts a recording sealed to `public`, its `meta` stored as begun.
     fn create(
+        &self,
+        meta: &RecordingMeta,
+        public: &[u8; 32],
+    ) -> Result<Box<dyn RecordingSink>, String>;
+    /// Starts an import whose manifest becomes visible only when the sink finishes.
+    fn create_import(
         &self,
         meta: &RecordingMeta,
         public: &[u8; 32],

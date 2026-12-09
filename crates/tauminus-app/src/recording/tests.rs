@@ -87,6 +87,14 @@ impl RecordingStore for MemoryStore {
         }))
     }
 
+    fn create_import(
+        &self,
+        meta: &RecordingMeta,
+        public: &[u8; 32],
+    ) -> Result<Box<dyn RecordingSink>, String> {
+        self.create(meta, public)
+    }
+
     fn list(&self) -> Result<Vec<RecordingMeta>, String> {
         Ok(lock(&self.finished).values().cloned().collect())
     }

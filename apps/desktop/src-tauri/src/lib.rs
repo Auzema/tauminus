@@ -225,6 +225,7 @@ macro_rules! registered_commands {
             recordings::recording_stop,
             recordings::recordings_active,
             recordings::recordings_list,
+            recordings::recording_import::<tauri::Wry>,
             recordings::recording_read,
             recordings::recording_checkpoints,
             recordings::recording_save_checkpoints,
@@ -1315,6 +1316,7 @@ fn manage_connections<R: tauri::Runtime>(
     app.manage(files::recovery::AtStartup::capture(
         config_dir.join("transfers"),
     ));
+    app.manage(recordings::RecordingPicker(recordings::pick::<R>));
     app.manage::<inspector::AgentUploadPicker<R>>(Box::new(inspector::pick_upload_file::<R>));
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home));

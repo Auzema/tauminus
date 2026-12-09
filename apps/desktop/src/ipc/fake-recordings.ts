@@ -87,6 +87,26 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
       });
       return id;
     },
+    async importCast() {
+      needsOpen();
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".cast";
+      const file = await new Promise<File | null>((resolve) => {
+        input.onchange = () => resolve(input.files?.[0] ?? null);
+        input.oncancel = () => resolve(null);
+        input.click();
+      });
+      if (!file) return null;
+      needsOpen();
+      const cast = await file.text();
+      const first: unknown = JSON.parse(cast.split("\n", 1)[0] ?? "");
+      if (typeof first !== "object" || !first || Reflect.get(first, "version") !== 2) {
+        throw new Error("Expected an asciicast v2 recording.");
+      }
+      needsOpen();
+      return get(this.seed("Imported recording", cast)).view;
+    },
     async start(
       session: number,
       size: GridSize,

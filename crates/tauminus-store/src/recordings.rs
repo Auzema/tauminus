@@ -27,11 +27,13 @@ use crate::sealed_stream::{Ending, Kind, SealedError, SealedWriter, read};
 
 /// Most recordings listed; the list is newest first.
 const MAX_LISTED: usize = 10_000;
-const RECORDING_FILES: [&str; 4] = [
+const IMPORT_MARKER: &str = ".importing";
+const RECORDING_FILES: [&str; 5] = [
     ".cast.sealed",
     ".checkpoints.sealed",
     ".bookmarks.sealed",
     ".json",
+    IMPORT_MARKER,
 ];
 
 #[derive(Debug, Clone)]
@@ -42,6 +44,56 @@ pub struct FileRecordingStore {
 impl FileRecordingStore {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    fn create_sink(
+        &self,
+        meta: &RecordingMeta,
+        public: &[u8; 32],
+        list_while_active: bool,
+    ) -> Result<Box<dyn RecordingSink>, String> {
+        let _mutation = self.mutation_lock()?;
+        let meta_path = self.path(&meta.id, ".json")?;
+        let marker = if list_while_active {
+            None
+        } else {
+            self.reclaim_imports()?;
+            Some(self.path(&meta.id, IMPORT_MARKER)?)
+        };
+        let path = self.path(&meta.id, ".writer.lock")?;
+        let writer_lock = WriterLock {
+            _file: lock_file(&path)?,
+            path,
+        };
+        if let Some(path) = &marker {
+            File::options()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|e| e.to_string())?;
+        }
+        let writer = SealedWriter::create(
+            &self.path(&meta.id, ".cast.sealed")?,
+            Kind::Recording,
+            &meta.id,
+            public,
+        )
+        .map_err(sealed)?;
+        // Listed while it records, as not complete: a crash leaves it so.
+        if list_while_active && let Err(error) = save_meta(&meta_path, meta) {
+            drop(writer);
+            std::fs::remove_file(self.path(&meta.id, ".cast.sealed")?).map_err(|cleanup| {
+                format!("{error}; could not remove unfinished cast: {cleanup}")
+            })?;
+            return Err(error);
+        }
+        Ok(Box::new(FileSink {
+            writer,
+            meta_path,
+            marker,
+            _writer_lock: writer_lock,
+            pending: zeroize::Zeroizing::new(Vec::with_capacity(GATHER)),
+        }))
     }
 
     /// The folder, this user's only, even if it was there before.
@@ -87,6 +139,35 @@ impl FileRecordingStore {
             Err(std::fs::TryLockError::WouldBlock) => Ok(true),
             Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
         }
+    }
+
+    /// Retry abandoned imports only. A live recording without a manifest can belong
+    /// to a different interrupted operation, so recovery requires an import marker.
+    fn reclaim_imports(&self) -> Result<(), String> {
+        for entry in std::fs::read_dir(&self.dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(IMPORT_MARKER)) else {
+                continue;
+            };
+            if !valid_id(id) || self.has_writer(id)? {
+                continue;
+            }
+            if self
+                .path(id, ".json")?
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            } else {
+                self.remove_files(id, &[])?;
+            }
+        }
+        Ok(())
     }
 
     /// Called under the mutation lock. Keep the manifest until all sidecars are gone.
@@ -292,6 +373,7 @@ const GATHER: usize = 64 * 1024;
 struct FileSink {
     writer: SealedWriter,
     meta_path: PathBuf,
+    marker: Option<PathBuf>,
     _writer_lock: WriterLock,
     /// Lines not yet sealed; wiped as they go.
     pending: zeroize::Zeroizing<Vec<u8>>,
@@ -329,11 +411,17 @@ impl RecordingSink for FileSink {
         let Self {
             writer,
             meta_path,
+            marker,
             _writer_lock,
             ..
         } = *self;
         writer.finish(b"").map_err(sealed)?;
-        save_meta(&meta_path, meta)
+        save_meta(&meta_path, meta)?;
+        // A crash here leaves a complete manifest. The next import removes just its marker.
+        if let Some(path) = marker {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
     }
 }
 
@@ -355,34 +443,15 @@ impl RecordingStore for FileRecordingStore {
         meta: &RecordingMeta,
         public: &[u8; 32],
     ) -> Result<Box<dyn RecordingSink>, String> {
-        let _mutation = self.mutation_lock()?;
-        let meta_path = self.path(&meta.id, ".json")?;
-        let path = self.path(&meta.id, ".writer.lock")?;
-        let writer_lock = WriterLock {
-            _file: lock_file(&path)?,
-            path,
-        };
-        let writer = SealedWriter::create(
-            &self.path(&meta.id, ".cast.sealed")?,
-            Kind::Recording,
-            &meta.id,
-            public,
-        )
-        .map_err(sealed)?;
-        // Listed while it records, as not complete: a crash leaves it so.
-        if let Err(error) = save_meta(&meta_path, meta) {
-            drop(writer);
-            std::fs::remove_file(self.path(&meta.id, ".cast.sealed")?).map_err(|cleanup| {
-                format!("{error}; could not remove unfinished cast: {cleanup}")
-            })?;
-            return Err(error);
-        }
-        Ok(Box::new(FileSink {
-            writer,
-            meta_path,
-            _writer_lock: writer_lock,
-            pending: zeroize::Zeroizing::new(Vec::with_capacity(GATHER)),
-        }))
+        self.create_sink(meta, public, true)
+    }
+
+    fn create_import(
+        &self,
+        meta: &RecordingMeta,
+        public: &[u8; 32],
+    ) -> Result<Box<dyn RecordingSink>, String> {
+        self.create_sink(meta, public, false)
     }
 
     fn list(&self) -> Result<Vec<RecordingMeta>, String> {

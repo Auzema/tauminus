@@ -141,6 +141,7 @@ const COMMANDS: &[&str] = &[
     "recording_stop",
     "recordings_active",
     "recordings_list",
+    "recording_import",
     "recording_read",
     "recording_checkpoints",
     "recording_save_checkpoints",

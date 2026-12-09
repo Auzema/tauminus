@@ -83,7 +83,7 @@ test("records a pane from what it shows, then plays it back, searches, and bookm
   await expect(player).toContainText("the needle");
 
   await dialog.getByLabel("Bookmark", { exact: true }).fill("found it");
-  await dialog.getByLabel("Comment").fill("the line we wanted");
+  await dialog.getByLabel("Note", { exact: true }).fill("the line we wanted");
   await dialog.getByRole("button", { name: "Add" }).click();
   await expect(dialog.getByRole("list", { name: "Bookmarks" })).toContainText("found it");
   await expect(dialog.getByRole("list", { name: "Bookmarks" })).toContainText("the line we wanted");
@@ -236,4 +236,29 @@ test("records terminal output while a history decoration is visible and accepts 
   await expect(
     dialog.getByRole("list", { name: "Search results" }).getByRole("button"),
   ).toHaveCount(0);
+});
+
+test("imports a personal recording and saves a note without a bookmark label", async ({ page }) => {
+  await createVault(page);
+  await palette(page, "Recordings: play back recorded sessions");
+  const logs = recordings(page);
+  const chooser = page.waitForEvent("filechooser");
+  await logs.getByRole("button", { name: "Import recording" }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: "session.cast",
+    mimeType: "application/x-asciicast",
+    buffer: Buffer.from('{"version":2,"width":80,"height":24}\n[0,"o","build complete"]\n'),
+  });
+  await expect(logs.getByTestId("player-screen")).toContainText("build complete");
+  await logs.getByLabel("Note", { exact: true }).fill("check the result");
+  await logs.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(logs.getByRole("list", { name: "Bookmarks" })).toContainText("check the result");
+  await logs.getByRole("button", { name: /Session logs$/u }).click();
+  await logs.getByRole("button", { name: "Play Imported recording" }).click();
+  const marks = logs.getByRole("list", { name: "Bookmarks" });
+  await expect(marks).toContainText("check the result");
+  await marks.getByRole("button", { name: /^Remove note at/u }).click();
+  await expect(marks).not.toContainText("check the result");
 });

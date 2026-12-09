@@ -593,6 +593,25 @@ export const commands = {
 	recordingsActive: () => __TAURI_INVOKE<ActiveRecording[]>("recordings_active"),
 	/**  Every recording, newest first. Needs no unlock. */
 	recordingsList: () => typedError<RecordingView[], CommandError>(__TAURI_INVOKE("recordings_list")),
+	/**  Imports a user-selected asciicast v2 recording into personal session logs. */
+	recordingImport: () => typedError<{
+	id: string,
+	title: string,
+	host: string | null,
+	project: string | null,
+	session: string | null,
+	/**  Milliseconds since the Unix epoch, as a JavaScript `Date` takes. */
+	startedMs: number | null,
+	durationMs: number | null,
+	bytes: number | null,
+	/**
+	 *  Stopped before the session did: the disk fell behind, or the size
+	 *  limit was reached.
+	 */
+	truncated: boolean,
+	/**  Ended cleanly; `false` after a crash, or while still recording. */
+	complete: boolean,
+} | null, CommandError>(__TAURI_INVOKE("recording_import")),
 	/**
 	 *  Sends recording `id`'s asciicast text on `on_chunk`, in order, in
 	 *  pieces of at most 256 KiB. Needs the vault open.
