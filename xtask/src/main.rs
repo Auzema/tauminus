@@ -276,7 +276,7 @@ fn layer_violations(metadata: &serde_json::Value) -> Vec<String> {
                 violations.push(format!("{crate_name} must not depend on {name}"));
             } else if *crate_name == "tauminus-app"
                 && name == "rand"
-                && rand_enables_os_entropy(dependency)
+                && rand_enables_os_entropy(dependency, &package["features"])
             {
                 violations.push(
                     "tauminus-app must disable rand's default, sys_rng and thread_rng features"
@@ -289,14 +289,30 @@ fn layer_violations(metadata: &serde_json::Value) -> Vec<String> {
 }
 
 /// The locked rand defaults include the system generator and the thread generator it seeds.
-fn rand_enables_os_entropy(dependency: &serde_json::Value) -> bool {
-    let requests_os_rng = |feature: &serde_json::Value| {
-        matches!(feature.as_str(), Some("default" | "sys_rng" | "thread_rng"))
-    };
+fn rand_enables_os_entropy(
+    dependency: &serde_json::Value,
+    package_features: &serde_json::Value,
+) -> bool {
+    let requests_os_rng = |feature: &str| matches!(feature, "default" | "sys_rng" | "thread_rng");
+    let rand_name = dependency["rename"].as_str().unwrap_or("rand");
     dependency["uses_default_features"].as_bool() != Some(false)
-        || dependency["features"]
-            .as_array()
-            .is_some_and(|features| features.iter().any(requests_os_rng))
+        || dependency["features"].as_array().is_some_and(|features| {
+            features
+                .iter()
+                .filter_map(|f| f.as_str())
+                .any(requests_os_rng)
+        })
+        || package_features.as_object().is_some_and(|features| {
+            // Any package feature can be selected, including one outside the default set.
+            features
+                .values()
+                .filter_map(|v| v.as_array())
+                .flatten()
+                .filter_map(|v| v.as_str()?.split_once('/'))
+                .any(|(name, feature)| {
+                    name.trim_end_matches('?') == rand_name && requests_os_rng(feature)
+                })
+        })
 }
 
 /// Every adapter crate. A workspace crate named `tauminus-*` that is neither the
@@ -543,6 +559,31 @@ mod tests {
                 allowed,
                 "{manifest}"
             );
+        }
+    }
+
+    #[test]
+    fn app_features_may_only_forward_caller_seeded_rand_features() {
+        for (rename, kind, optional, member, allowed) in [
+            (None, None, false, "rand/sys_rng", false),
+            (None, None, false, "rand/thread_rng", false),
+            (Some("rng"), None, false, "rng/default", false),
+            (Some("rng"), None, true, "rng?/sys_rng", false),
+            (Some("rng"), None, true, "rng?/std_rng", true),
+            (None, None, false, "rand/std_rng", true),
+            (None, None, false, "serde/default", true),
+            (Some("rng"), None, true, "dep:rng", true),
+            (None, Some("dev"), false, "rand/sys_rng", true),
+        ] {
+            let mut manifest = metadata(&[]);
+            let app = &mut manifest["packages"][1];
+            app["dependencies"] = serde_json::json!([
+                {"name": "rand", "rename": rename, "kind": kind, "optional": optional,
+                 "uses_default_features": false, "features": []},
+                {"name": "serde", "kind": null},
+            ]);
+            app["features"] = serde_json::json!({"sampling": [member], "extra": ["sampling"]});
+            assert_eq!(layer_violations(&manifest).is_empty(), allowed, "{member}");
         }
     }
 
