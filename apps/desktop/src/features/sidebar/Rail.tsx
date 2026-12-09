@@ -418,7 +418,6 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           shell={shell}
           project={taskProject}
           onClose={() => setTaskProject(undefined)}
-          onLoaded={() => {}}
         />
       )}
       {removing && (

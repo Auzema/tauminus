@@ -16,10 +16,13 @@ import type {
   ProjectView,
   ProjectsClient,
 } from "@/ipc/index.ts";
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import type { PromptHandler } from "@/ipc/sessions.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 
 import type { MoveOutcome } from "./reorder.ts";
+
+type WorktreesListener = (project: ProjectView, entries: readonly TaskWorktreeView[]) => void;
 
 export interface ProjectsSnapshot {
   readonly status: "loading" | "ready" | "failed";
@@ -44,6 +47,7 @@ export const HOME_ONLY: readonly ProjectView[] = [
 export class ProjectsStore {
   readonly #client: ProjectsClient | undefined;
   readonly #listeners = new Set<() => void>();
+  readonly #worktreesListeners = new Set<WorktreesListener>();
   #snapshot: ProjectsSnapshot;
   #loads = 0;
   #moveQueue: Promise<unknown> = Promise.resolve();
@@ -88,6 +92,19 @@ export class ProjectsStore {
   async checkLocal(project: ProjectView): Promise<ProjectCheck | undefined> {
     if (project.host === null && project.path) return this.#client?.check(project.id);
     return undefined;
+  }
+
+  onTaskWorktrees(listener: WorktreesListener): () => void {
+    this.#worktreesListeners.add(listener);
+    return () => this.#worktreesListeners.delete(listener);
+  }
+
+  /** Share the dialog's Git results with an already expanded project tree. */
+  publishTaskWorktrees(project: ProjectView, entries: readonly TaskWorktreeView[]): boolean {
+    const current = this.#snapshot.projects.find((p) => p.id === project.id);
+    if (current?.path !== project.path || current.host !== null) return false;
+    for (const listener of this.#worktreesListeners) listener(project, entries);
+    return true;
   }
 
   taskWorktrees(id: string) {

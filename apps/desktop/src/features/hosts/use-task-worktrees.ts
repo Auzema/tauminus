@@ -38,6 +38,8 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
     [shell],
   );
 
+  useEffect(() => shell.projects.onTaskWorktrees(received), [shell, received]);
+
   useEffect(() => {
     const visible = projects.filter(
       (p) => p.host === null && !p.home && open.isOpen(projectKey(p.id)),
@@ -81,5 +83,5 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
     }
     return rows;
   }, [projects, loaded]);
-  return { taskTrees, received };
+  return taskTrees;
 }

@@ -179,11 +179,7 @@ export function HostsPanel({
   const [query, setQuery] = useState("");
   const [taskProject, setTaskProject] = useState<ProjectView>();
   const [selectedTask, setSelectedTask] = useState<TaskWorktreeView>();
-  const { taskTrees, received } = useTaskWorktrees(shell, projects.projects);
-  const showTasks = (project: ProjectView, trees: readonly TaskWorktreeView[]) => {
-    received(project, trees);
-    shell.tree.setOpen(projectKey(project.id), true);
-  };
+  const taskTrees = useTaskWorktrees(shell, projects.projects);
   const [removing, setRemoving] = useState<{ project: ProjectView; host: string }>();
   const [sessionDialog, setSessionDialog] = useState<{
     kind: "assign" | "info";
@@ -1004,7 +1000,7 @@ export function HostsPanel({
           project={taskProject}
           shell={shell}
           onClose={() => setTaskProject(undefined)}
-          onLoaded={(entries) => showTasks(taskProject, entries)}
+          revealInTree
         />
       )}
       {removing && (

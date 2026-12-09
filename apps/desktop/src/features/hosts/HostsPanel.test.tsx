@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Palette } from "@/app/Palette.tsx";
 import "@/app/styles.css";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1115,6 +1116,130 @@ describe("HostsPanel", () => {
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
   });
+
+  it("creates a worktree from the command palette in the selected local project", async () => {
+    const { app, projects } = await setup();
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const { added: other } = await app.projects.add({ path: "/home/me/archive", name: "Archive" });
+    await projects.createWorktree(added.id, added.path, "existing");
+    await render(
+      <>
+        <HostsPanel shell={app} onConnect={() => {}} />
+        <Palette shell={app} />
+      </>,
+    );
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.element(item("task/existing")).toBeVisible();
+    await item("Notes").click();
+    app.setPaletteOpen(true);
+    await page.getByRole("combobox", { name: "Search commands" }).fill("create task worktree");
+    await expect.element(page.getByRole("option", { name: /Create task worktree/ })).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("from-palette");
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect.element(item("task/from-palette")).toBeVisible();
+    await expect.element(item("task/existing")).toBeVisible();
+    expect(await projects.taskWorktrees(added.id)).toContainEqual({
+      branch: "task/from-palette",
+      path: "/home/me/notes-task-from-palette",
+    });
+    expect(await projects.taskWorktrees(other.id)).toEqual([]);
+  });
+
+  it("updates the worktree command when the picked project changes while searching", async () => {
+    const { app, api, projects } = await setup();
+    const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const { added: archive } = await app.projects.add({
+      path: "/home/me/archive",
+      name: "Archive",
+    });
+    app.tabs.selectProject(notes);
+    app.setPaletteOpen(true);
+    await render(<Palette shell={app} />);
+    await page.getByRole("combobox", { name: "Search commands" }).fill("create task worktree");
+    await expect
+      .element(page.getByRole("option", { name: /Create task worktree.*Notes/ }))
+      .toBeVisible();
+    // The selection changes before the palette handles the same Enter event.
+    page
+      .getByRole("combobox", { name: "Search commands" })
+      .element()
+      .addEventListener("keydown", () => app.tabs.selectProject(api), {
+        capture: true,
+        once: true,
+      });
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+    await expect
+      .element(page.getByRole("status"))
+      .toHaveTextContent("Select a local project to create a task worktree.");
+    const home = app.projects.getSnapshot().projects.find((project) => project.home);
+    if (!home) throw new Error("Home project missing");
+    app.tabs.selectProject(home);
+    await expect
+      .element(page.getByRole("option", { name: /Create task worktree.*Home/ }))
+      .toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+    app.tabs.selectProject(archive);
+    await expect
+      .element(page.getByRole("option", { name: /Create task worktree.*Archive/ }))
+      .toBeVisible();
+    expect(page.getByRole("status").element().textContent).toBe("");
+    await userEvent.keyboard("{Enter}");
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Archive" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("current");
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(await projects.taskWorktrees(notes.id)).toEqual([]);
+    expect(await projects.taskWorktrees(archive.id)).toEqual([
+      { branch: "task/current", path: "/home/me/archive-task-current" },
+    ]);
+  });
+
+  it("uses the active tab's project when opening its worktree dialog from the palette", async () => {
+    const { app } = await setup();
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const { added: archive } = await app.projects.add({
+      path: "/home/me/archive",
+      name: "Archive",
+    });
+    expect(app.tabs.newTerminalIn(archive).ok).toBe(true);
+    const archiveTab = app.workspace.activeTab!.id;
+    expect(app.tabs.newTerminalIn(added).ok).toBe(true);
+    expect(app.getState().pickedProject).toBeUndefined();
+    app.setPaletteOpen(true);
+    await render(<Palette shell={app} />);
+    await page.getByRole("combobox", { name: "Search commands" }).fill("create task worktree");
+    await expect
+      .element(page.getByRole("option", { name: /Create task worktree.*Notes/ }))
+      .toBeVisible();
+    app.tabs.showTab(archiveTab);
+    await expect
+      .element(page.getByRole("option", { name: /Create task worktree.*Archive/ }))
+      .toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(page.getByRole("dialog", { name: "Task worktrees for Archive" }))
+      .toBeVisible();
+  });
+
+  it.each(["remote", "home"] as const)(
+    "keeps the worktree palette command unavailable for %s",
+    async (target) => {
+      const { app, api } = await setup();
+      if (target === "remote") app.tabs.selectProject(api);
+      app.setPaletteOpen(true);
+      await render(<Palette shell={app} />);
+      await page.getByRole("combobox", { name: "Search commands" }).fill("create task worktree");
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .element(page.getByRole("status"))
+        .toHaveTextContent("Select a local project to create a task worktree.");
+      await expect.element(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+    },
+  );
 
   it("shows the requested task branch and checkout under its local project", async () => {
     const { app } = await setup();

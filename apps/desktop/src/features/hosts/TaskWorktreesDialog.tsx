@@ -9,25 +9,31 @@ import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import type { ProjectView, TaskWorktreeView } from "@/ipc/projects.ts";
 import { messageOf } from "./hosts-store.ts";
+import { projectKey } from "./tree-state.ts";
 
 export function TaskWorktreesDialog({
   shell,
   project,
   onClose,
-  onLoaded,
+  revealInTree = false,
 }: {
   shell: Workbench;
   project: ProjectView;
   onClose: () => void;
-  onLoaded: (entries: readonly TaskWorktreeView[]) => void;
+  revealInTree?: boolean;
 }) {
   const [entries, setEntries] = useState<TaskWorktreeView[]>();
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+  const publish = (trees: TaskWorktreeView[]) => {
+    if (revealInTree && shell.projects.publishTaskWorktrees(project, trees)) {
+      shell.tree.setOpen(projectKey(project.id), true);
+    }
+  };
   const received = useEffectEvent((trees: TaskWorktreeView[]) => {
     setEntries(trees);
-    onLoaded(trees);
+    publish(trees);
   });
   useEffect(() => {
     let active = true;
@@ -50,7 +56,7 @@ export function TaskWorktreesDialog({
     setError(undefined);
     try {
       const added = await shell.projects.createWorktree(project.id, project.path, name);
-      onLoaded([...entries, added]);
+      publish([...entries, added]);
       onClose();
     } catch (failure) {
       setError(messageOf(failure));

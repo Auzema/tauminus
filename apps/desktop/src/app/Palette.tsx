@@ -13,6 +13,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { TaskWorktreesDialog } from "@/features/hosts/TaskWorktreesDialog.tsx";
+import type { ProjectView } from "@/ipc/projects.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { WindowedRows } from "@/design/WindowedRows.tsx";
 import { IconButton } from "@/design/Button.tsx";
@@ -35,6 +37,7 @@ const noSubscribe = () => () => {};
 export function Palette({ shell }: { shell: Workbench }) {
   const { paletteOpen, paletteScope } = useSyncExternalStore(shell.subscribe, shell.getState);
   const [recent, setRecent] = useState<string[]>([]);
+  const [taskProject, setTaskProject] = useState<ProjectView>();
   const { open, dialog } = useOpenRow(shell, () => shell.setPaletteOpen(false));
   return (
     <>
@@ -45,11 +48,20 @@ export function Palette({ shell }: { shell: Workbench }) {
           openAgent={(target) => {
             void open(target);
           }}
+          openTaskWorktrees={setTaskProject}
           scope={paletteScope}
           recent={recent}
           noteRecent={(id) =>
             setRecent((previous) => [id, ...previous.filter((item) => item !== id)].slice(0, 5))
           }
+        />
+      )}
+      {taskProject && (
+        <TaskWorktreesDialog
+          shell={shell}
+          project={taskProject}
+          onClose={() => setTaskProject(undefined)}
+          revealInTree
         />
       )}
       {dialog}
@@ -60,17 +72,23 @@ export function Palette({ shell }: { shell: Workbench }) {
 function PaletteDialog({
   shell,
   openAgent,
+  openTaskWorktrees,
   scope,
   recent,
   noteRecent,
 }: {
   shell: Workbench;
   openAgent: (target: OpenRow) => void;
+  openTaskWorktrees: (project: ProjectView) => void;
   scope: PaletteScope;
   recent: readonly string[];
   noteRecent: (id: string) => void;
 }) {
-  const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
+  const { tabs, activeTabId } = useSyncExternalStore(
+    shell.workspace.subscribe,
+    shell.workspace.getSnapshot,
+  );
+  const { pickedProject } = useSyncExternalStore(shell.subscribe, shell.getState);
   const { view } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const snippets = useSyncExternalStore(shell.snippets?.subscribe ?? noSubscribe, () =>
     shell.snippets?.getSnapshot(),
@@ -93,6 +111,13 @@ function PaletteDialog({
       : projects.status === "failed"
         ? "Saved projects could not be loaded."
         : undefined;
+  const active = tabs.find((tab) => tab.id === activeTabId);
+  const place = active && shell.tabs.tabPlace(active);
+  const selectedProject = place
+    ? projects.projects.find(
+        (project) => project.host === place.host && project.id === place.project,
+      )
+    : projects.projects.find((project) => project.id === pickedProject);
   const scoped = scope === "projects";
   const commands = paletteCommands(
     shell,
@@ -104,6 +129,7 @@ function PaletteDialog({
     snippets?.snippets ?? [],
     openAgent,
     agentList,
+    { selectedProject, open: openTaskWorktrees },
   );
   return <PaletteSearch {...{ shell, scoped, recent, noteRecent, commands, projectStatus }} />;
 }
@@ -125,11 +151,15 @@ function PaletteSearch({
 }) {
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
-  const [reason, setReason] = useState<string>();
+  const [rejectedId, setRejectedId] = useState<string>();
   const listId = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const keymap = useKeymap(shell);
+  const reason = rejectedId
+    ? commands.find((command) => command.id === rejectedId)?.available?.()
+    : undefined;
+  if (rejectedId && !reason) setRejectedId(undefined);
   const status = reason ?? projectStatus;
   const ranked = groupCommands(commands, query, scoped ? [] : recent);
   const groups = ranked.map(({ group, rows }, index) => {
@@ -164,7 +194,7 @@ function PaletteSearch({
       });
       shell.focusShownPane();
     });
-    if (result.status === "unavailable") setReason(result.reason);
+    if (result.status === "unavailable") setRejectedId(command.id);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (composing(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -174,7 +204,7 @@ function PaletteSearch({
       const offset = event.key === "ArrowDown" ? 1 : -1;
       const index = rows.indexOf(selected);
       setSelectedId(rows[(index + offset + rows.length) % rows.length]?.id);
-      setReason(undefined);
+      setRejectedId(undefined);
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (selected) run(selected.command);
@@ -237,7 +267,7 @@ function PaletteSearch({
           onChange={(event) => {
             setQuery(event.target.value);
             setSelectedId(undefined);
-            setReason(undefined);
+            setRejectedId(undefined);
           }}
           onKeyDown={onKeyDown}
         />
@@ -280,7 +310,7 @@ function PaletteSearch({
                     onPointerMove={() => {
                       if (!active) {
                         setSelectedId(id);
-                        setReason(undefined);
+                        setRejectedId(undefined);
                       }
                     }}
                     onClick={() => {
