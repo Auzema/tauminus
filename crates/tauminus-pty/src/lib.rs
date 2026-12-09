@@ -75,6 +75,31 @@ impl PtyLauncher for NativePtyLauncher {
         shell: &LocalShell,
         size: TerminalSize,
     ) -> Result<TerminalStream, LaunchError> {
+        Self::launch_native(shell, size, |_| Ok(()))
+    }
+}
+
+impl NativePtyLauncher {
+    /// Inject a writer startup check after the real candidate has started.
+    #[cfg(any(test, feature = "testing"))]
+    #[allow(
+        clippy::unused_self,
+        reason = "mirrors the launcher's normal test entry point"
+    )]
+    pub fn launch_with_writer_check(
+        &self,
+        shell: &LocalShell,
+        size: TerminalSize,
+        check: impl FnOnce(Option<u32>) -> io::Result<()>,
+    ) -> Result<TerminalStream, LaunchError> {
+        Self::launch_native(shell, size, |child| check(child.process_id()))
+    }
+
+    fn launch_native(
+        shell: &LocalShell,
+        size: TerminalSize,
+        before_writer: impl FnOnce(&dyn portable_pty::Child) -> io::Result<()>,
+    ) -> Result<TerminalStream, LaunchError> {
         let command = command_for(shell);
         #[cfg(windows)]
         check_cmd_working_directory(&command)?;
@@ -87,9 +112,23 @@ impl PtyLauncher for NativePtyLauncher {
             source,
         };
 
+        let pty_error = |error| launch_error(io::Error::other(error));
         let pair = native_pty_system()
             .openpty(pty_size(size))
-            .map_err(|e| launch_error(io::Error::other(e)))?;
+            .map_err(pty_error)?;
+        let reader = pair.master.try_clone_reader().map_err(pty_error)?;
+        let readiness = PtyReadiness::new(&*pair.master);
+        let writer = pair.master.take_writer().map_err(pty_error)?;
+        let master = Arc::new(Mutex::new(pair.master));
+        let guard = Arc::new(process::ProcessGuard::default());
+        let (reaped, child_reaped) = tokio::sync::watch::channel(false);
+        let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
+        let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
+        let (reader_done_tx, reader_done_rx) = std_mpsc::channel::<()>();
+        let reader_events = events_tx.clone();
+        let to_waiter = start_waiter(Arc::clone(&guard), reaped, reader_done_rx, events_tx)
+            .map_err(launch_error)?;
+
         let child = pair.slave.spawn_command(command).map_err(|error| {
             // The OS rejects a vanished cwd at spawn. Distinguish it from
             // an unavailable executable so the pane can offer a new folder.
@@ -101,56 +140,95 @@ impl PtyLauncher for NativePtyLauncher {
                     source,
                 };
             }
-            launch_error(io::Error::other(error))
+            pty_error(error)
         })?;
         // The child holds its own copy of the slave side. Closing ours lets the
         // reader see EOF when the child exits.
         drop(pair.slave);
 
-        let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
-        let readiness = PtyReadiness::new(&*pair.master);
-        let writer = pair.master.take_writer().map_err(io::Error::other)?;
-        let read_ready = readiness.clone();
-        let master = Arc::new(Mutex::new(pair.master));
-        let guard = Arc::new(process::ProcessGuard::default());
-        let (reaped, child_reaped) = tokio::sync::watch::channel(false);
-        let terminator = PtyTerminator {
-            guard: Arc::clone(&guard),
-            child_reaped,
-            killer: Mutex::new(child.clone_killer()),
-            #[cfg(unix)]
-            shell_pid: child.process_id().and_then(|pid| i32::try_from(pid).ok()),
-            #[cfg(unix)]
-            master: Arc::clone(&master),
+        #[cfg(unix)]
+        let shell_pid = child.process_id().and_then(|id| i32::try_from(id).ok());
+        let start_io = || -> io::Result<()> {
+            let read_ready = readiness.clone();
+            before_writer(child.as_ref())?;
+            let writer_master = Arc::clone(&master);
+            thread::Builder::new()
+                .name("pty-writer".into())
+                .spawn(move || write_loop(&writer_master, writer, input_rx, &readiness))?;
+            // Start the reader last so a thread-start failure always drops its output pipe clone.
+            thread::Builder::new()
+                .name("pty-reader".into())
+                .spawn(move || read_loop(reader, &reader_events, reader_done_tx, &read_ready))?;
+            Ok(())
         };
-
-        let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
-        let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
-        // Closed by the reader when it stops, so the waiter knows the PTY is
-        // drained.
-        let (reader_done_tx, reader_done_rx) = std_mpsc::channel::<()>();
-
-        let reader_events = events_tx.clone();
-        thread::Builder::new()
-            .name("pty-reader".into())
-            .spawn(move || read_loop(reader, &reader_events, reader_done_tx, &read_ready))?;
-        thread::Builder::new()
-            .name("pty-writer".into())
-            .spawn(move || write_loop(&master, writer, input_rx, &readiness))?;
-        thread::Builder::new()
-            .name("pty-waiter".into())
-            .spawn(move || {
-                let code = process::wait_for_exit(child, &guard, &reaped);
-                let _ = reader_done_rx.recv_timeout(EXIT_DRAIN);
-                let _ = events_tx.blocking_send(TerminalEvent::Exited { code });
-            })?;
-
+        let killer = Mutex::new(child.clone_killer());
+        let started = match start_io() {
+            Err(error) => Err((error, child)),
+            Ok(()) => to_waiter.send(child).map_err(|unsent| {
+                (
+                    io::Error::other("The PTY waiter stopped before taking the child."),
+                    unsent.0,
+                )
+            }),
+        };
+        if let Err((source, mut child)) = started {
+            drop(input_tx);
+            drop(events_rx);
+            // The launcher still owns the unreaped child. No waiter can release its PID here.
+            #[cfg(unix)]
+            process::signal_groups(
+                master
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .process_group_leader(),
+                shell_pid,
+                process::Ending::Kill,
+            );
+            return Err(match process::stop_starting_child(child.as_mut()) {
+                Ok(()) => launch_error(source),
+                Err(cleanup) => {
+                    // The waiter retains ownership of a child whose exit the OS could not confirm.
+                    let _ = to_waiter.send(child);
+                    LaunchError::Io(io::Error::other(format!(
+                        "Failed to start {program}: {source}. Could not confirm child exit: {cleanup}"
+                    )))
+                }
+            });
+        }
         Ok(TerminalStream {
             input: input_tx,
             events: events_rx,
-            terminator: Box::new(terminator),
+            terminator: Box::new(PtyTerminator {
+                guard,
+                child_reaped,
+                killer,
+                #[cfg(unix)]
+                shell_pid,
+                #[cfg(unix)]
+                master,
+            }),
         })
     }
+}
+
+// Reserve the waiter before spawn. A failed thread spawn drops its entire closure.
+fn start_waiter(
+    guard: Arc<process::ProcessGuard>,
+    reaped: tokio::sync::watch::Sender<bool>,
+    reader_done: std_mpsc::Receiver<()>,
+    events: mpsc::Sender<TerminalEvent>,
+) -> io::Result<std_mpsc::Sender<Box<dyn portable_pty::Child + Send + Sync>>> {
+    let (send, receive) = std_mpsc::channel();
+    thread::Builder::new()
+        .name("pty-waiter".into())
+        .spawn(move || {
+            if let Ok(child) = receive.recv() {
+                let code = process::wait_for_exit(child, &guard, &reaped);
+                let _ = reader_done.recv_timeout(EXIT_DRAIN);
+                let _ = events.blocking_send(TerminalEvent::Exited { code });
+            }
+        })?;
+    Ok(send)
 }
 
 /// Ends the shell the way closing a terminal window does.

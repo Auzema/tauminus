@@ -124,6 +124,36 @@ fn user_library_path_is_kept_outside_appimage() {
 mod unix {
     use super::*;
 
+    #[test]
+    fn writer_start_failure_reaps_the_candidate_before_returning() {
+        use nix::errno::Errno;
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+
+        let mut candidate = None;
+        let error = NativePtyLauncher
+            .launch_with_writer_check(
+                &shell("/bin/sh", &["-c", "read line"]),
+                TerminalSize::default(),
+                |pid| {
+                    let pid = Pid::from_raw(i32::try_from(pid.unwrap()).unwrap());
+                    assert_eq!(
+                        waitpid(pid, Some(WaitPidFlag::WNOHANG)),
+                        Ok(WaitStatus::StillAlive)
+                    );
+                    candidate = Some(pid);
+                    Err(io::Error::other("writer fixture"))
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(error, LaunchError::Spawn { program, source }
+            if program == "/bin/sh" && source.to_string() == "writer fixture"));
+        assert_eq!(
+            waitpid(candidate.unwrap(), Some(WaitPidFlag::WNOHANG)),
+            Err(Errno::ECHILD)
+        );
+    }
+
     #[tokio::test]
     async fn reports_output_and_exit_code() {
         let mut handle = NativePtyLauncher
@@ -349,6 +379,48 @@ mod unix {
 mod windows {
     use super::*;
     use tauminus_app::ports::TestOutcome;
+
+    #[test]
+    #[allow(
+        unsafe_code,
+        reason = "observe the spawned fixture through its own process handle"
+    )]
+    fn writer_start_failure_signals_the_candidate_process_handle_before_returning() {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        let mut candidate = None;
+        let error = NativePtyLauncher
+            .launch_with_writer_check(
+                &shell("cmd.exe", &["/D", "/Q"]),
+                TerminalSize::default(),
+                |pid| {
+                    // SAFETY: The PID belongs to the fixture. Only synchronization access is requested.
+                    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid.unwrap()) };
+                    assert!(!raw.is_null());
+                    // SAFETY: OpenProcess returned a new, owned handle.
+                    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+                    // SAFETY: The owned handle remains live for the zero-time wait.
+                    assert_eq!(
+                        unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+                        WAIT_TIMEOUT
+                    );
+                    candidate = Some(handle);
+                    Err(io::Error::other("writer fixture"))
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(error, LaunchError::Spawn { program, source }
+            if program == "cmd.exe" && source.to_string() == "writer fixture"));
+        let handle = candidate.unwrap();
+        // SAFETY: This is the same owned process handle observed in the callback.
+        assert_eq!(
+            unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+    }
 
     #[tokio::test]
     async fn an_idle_conpty_accepts_guarded_input() {

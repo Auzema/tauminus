@@ -106,6 +106,24 @@ impl tauminus_app::ports::HandoffChild for Handoff {
     }
 }
 
+/// The caller has sole ownership until startup succeeds or cleanup is confirmed.
+pub(super) fn stop_starting_child(child: &mut dyn Child) -> std::io::Result<()> {
+    loop {
+        match child.kill() {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            // The child may have already exited before the signal reached it.
+            Err(error) => return child.try_wait()?.map(|_| ()).ok_or(error),
+        }
+    }
+    loop {
+        match child.wait() {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            result => return result.map(|_| ()),
+        }
+    }
+}
+
 /// Blocks until the shell exits, reaps it under the guard, and returns its
 /// exit code. `None` means the shell was killed by a signal or its status
 /// could not be read.
