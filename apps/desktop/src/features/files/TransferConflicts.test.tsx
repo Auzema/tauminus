@@ -82,3 +82,29 @@ it("escapes and bounds host, path and incoming names while keeping conflict sele
 
   await view.unmount();
 });
+
+it("distinguishes BEL from a literal caret in the visible and accessible conflict names", async () => {
+  const conflicts = ["a\u0007b", "a^Gb"].map((name, index) => {
+    const entry = { name, kind: "file" as const, size: 1, modified: 0, canReplace: true };
+    return { index, incoming: entry, existing: entry, canReplace: true };
+  });
+  const view = await render(
+    <TransferConflicts
+      conflicts={conflicts}
+      host="Build"
+      path="/dest"
+      verify={async () => true}
+      finish={() => {}}
+    />,
+  );
+  const dialog = view.getByRole("dialog", { name: "Resolve name conflicts" });
+  const checkRow = async (index: number, label: string) => {
+    const row = dialog.getByRole("listitem").nth(index);
+    await expect.element(row.getByText(label, { exact: true })).toBeVisible();
+    await expect
+      .element(row.getByRole("radiogroup", { name: `What to do with ${label}`, exact: true }))
+      .toBeVisible();
+  };
+  await checkRow(0, "a^Gb");
+  await checkRow(1, "a<U+005E>Gb");
+});
