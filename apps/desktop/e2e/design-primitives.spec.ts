@@ -7,7 +7,7 @@
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, palette } from "./pages/index.ts";
-import { auditPhoneControls } from "./phone-controls.ts";
+import { auditPhoneControls, expectPhoneDialogBounds } from "./phone-controls.ts";
 
 const GALLERY = "/design-gallery.html";
 
@@ -473,7 +473,7 @@ for (const [name, viewport] of [
 async function tapPhoneDialogBack(dialog: Locator, name: string) {
   await expect(dialog).toBeVisible();
   await settled(dialog);
-  expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await expectPhoneDialogBounds(dialog);
   const back = dialog.getByRole("button", { name, exact: true });
   const box = await back.boundingBox();
   expect(box?.width).toBeGreaterThanOrEqual(44);

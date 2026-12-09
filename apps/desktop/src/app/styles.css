@@ -139,7 +139,13 @@
 
 @layer components {
   :root:has(.tm-desktop-titlebar) {
-    --tm-window-bar-height: calc(var(--spacing) * 10 + env(safe-area-inset-top));
+    --tm-caption-height: calc(var(--spacing) * 10);
+    --tm-window-bar-height: calc(var(--tm-caption-height) + env(safe-area-inset-top));
+  }
+  @media (pointer: coarse) {
+    :root:has(.tm-desktop-titlebar) {
+      --tm-caption-height: max(var(--spacing) * 10, var(--tm-touch-target));
+    }
   }
   /* A modal shields the header's app buttons. Its caption still receives drags
      and the window controls sit above this scrim. */

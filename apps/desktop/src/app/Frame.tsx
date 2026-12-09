@@ -294,7 +294,7 @@ export function Frame({
       >
         <header
           data-tauri-drag-region
-          className="tm-desktop-titlebar relative isolate flex h-10 shrink-0 items-center gap-2 border-b border-line bg-surface-1 pl-3"
+          className="tm-desktop-titlebar relative isolate flex h-(--tm-caption-height) shrink-0 items-center gap-2 border-b border-line bg-surface-1 pl-3"
         >
           <IconButton
             label={toggleLabel}

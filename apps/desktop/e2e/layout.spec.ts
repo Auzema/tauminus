@@ -310,6 +310,24 @@ test("dims without a fade when motion is reduced", async ({ page }) => {
 test.describe("on a touch screen", () => {
   test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
 
+  test("taps the bottom edge of Maximize above Add host at Small UI size", async ({ page }) => {
+    await page.goto("/");
+    await expect(focusedScreen(page)).toContainText("$");
+    await page.evaluate(() => document.documentElement.setAttribute("data-ui-size", "small"));
+    await frame(page).addHostButton.tap();
+    const dialog = frame(page).addHostDialog;
+    await expect(dialog).toBeVisible();
+    const controls = page.getByRole("group", { name: "Window", exact: true });
+    const button = (await controls.getByRole("button", { name: "Maximize" }).boundingBox())!;
+    expect(button.height).toBeGreaterThanOrEqual(40);
+    await page.touchscreen.tap(
+      button.x + button.width / 2,
+      Math.floor(button.y + button.height - 1),
+    );
+    await expect(controls.getByRole("button", { name: "Restore down" })).toBeVisible();
+    await expect(dialog).toBeVisible();
+  });
+
   test("gives buttons and fields 40 px targets", async ({ page }) => {
     await page.goto("/");
     await expect(focusedScreen(page)).toContainText("$");
