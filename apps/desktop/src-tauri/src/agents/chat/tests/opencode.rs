@@ -95,82 +95,105 @@ fn start_raw(
     (raw, channels)
 }
 
-#[test]
-fn failed_raw_resume_restores_the_same_chat_receiver() {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
+struct RecoveryChat {
+    app: tauri::App<tauri::test::MockRuntime>,
+    folder: PathBuf,
+    resume: Value,
+    events: std::sync::mpsc::Receiver<Value>,
+    _scratch: crate::ipc_tests::Scratch,
+}
 
-    let (events, received) = std::sync::mpsc::channel();
-    let builder = tauri::test::mock_builder()
-        .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>)
-        .channel_interceptor(move |_, id, _, body| {
-            if let (14, tauri::ipc::InvokeResponseBody::Json(text)) = (id.0, body) {
-                let _ = events.send(serde_json::from_str::<Value>(text).unwrap());
+impl RecoveryChat {
+    fn open(name: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+
+        let (events, received) = std::sync::mpsc::channel();
+        let builder = tauri::test::mock_builder()
+            .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>)
+            .channel_interceptor(move |_, id, _, body| {
+                if let (14, tauri::ipc::InvokeResponseBody::Json(text)) = (id.0, body) {
+                    let _ = events.send(serde_json::from_str::<Value>(text).unwrap());
+                }
+                true
+            });
+        let mut root = PathBuf::new();
+        let (app, _scratch) = app_with_builder(
+            name,
+            |config| root = config.parent().unwrap().into(),
+            builder,
+        );
+        let folder = root.join("project");
+        fs::create_dir(&folder).unwrap();
+        let executable = root.join("opencode");
+        let source = root.join("pty.rs");
+        fs::write(&source, include_str!("opencode-recovery-pty.rs")).unwrap();
+        assert!(
+            Command::new("rustc")
+                .arg("--edition=2024")
+                .arg(source)
+                .arg("-o")
+                .arg(&executable)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(folder.join("peer.py"), include_str!("opencode-recovery.py")).unwrap();
+        let history = folder.join("history.json");
+        let initial = json!([["Initial question", "Initial answer"]]);
+        fs::write(&history, initial.to_string()).unwrap();
+        let hash = |s: &[u8]| {
+            let mut hex = String::new();
+            for byte in Sha256::digest(s) {
+                write!(hex, "{byte:02x}").unwrap();
             }
-            true
-        });
-    let mut root = PathBuf::new();
-    let (app, _scratch) = app_with_builder(
-        "opencode-recovery",
-        |config| root = config.parent().unwrap().into(),
-        builder,
-    );
-    let folder = root.join("project");
-    fs::create_dir(&folder).unwrap();
-    let executable = root.join("opencode");
-    let source = root.join("pty.rs");
-    fs::write(&source, include_str!("opencode-recovery-pty.rs")).unwrap();
-    assert!(
-        Command::new("rustc")
-            .arg("--edition=2024")
-            .arg(source)
-            .arg("-o")
-            .arg(&executable)
-            .status()
-            .unwrap()
-            .success()
-    );
-    fs::write(folder.join("peer.py"), include_str!("opencode-recovery.py")).unwrap();
-    let history = folder.join("history.json");
-    let initial = json!([["Initial question", "Initial answer"]]);
-    fs::write(&history, initial.to_string()).unwrap();
-    let hash = |s: &[u8]| {
-        let mut hex = String::new();
-        for byte in Sha256::digest(s) {
-            write!(hex, "{byte:02x}").unwrap();
-        }
-        hex
-    };
-    fs::write(folder.join("route.json"), json!({
-        "session":"ses_fixture", "user":"msg_user0", "assistant":"msg_agent0", "directory":folder,
-        "user_hash":hash(b"Initial question"), "assistant_hash":hash(b"Initial answer"),
-    }).to_string()).unwrap();
-    let (raw, mut resume) = start_raw(&app, &folder, &executable);
-    let key = &raw["key"];
-    let opened = call(
-        &app,
-        "agent_chat_open",
-        json!({"key":key,"onEvent":"__CHANNEL__:14"}),
-    )
-    .unwrap();
-    let generation = &opened["generation"];
-    assert_eq!(opened["conversation"], "ses_fixture");
-    assert_eq!(
-        opened["history"],
-        json!([{"user": true, "text": "Initial question"}, {"user": false, "text": "Initial answer"}])
-    );
-    resume["key"] = key.clone();
-    resume["generation"] = generation.clone();
-    let send = |text| {
-        call(
+            hex
+        };
+        fs::write(folder.join("route.json"), json!({
+            "session":"ses_fixture", "user":"msg_user0", "assistant":"msg_agent0", "directory":folder,
+            "user_hash":hash(b"Initial question"), "assistant_hash":hash(b"Initial answer"),
+        }).to_string()).unwrap();
+        let (raw, mut resume) = start_raw(&app, &folder, &executable);
+        let key = &raw["key"];
+        let opened = call(
             &app,
-            "agent_chat_send",
-            json!({"key":key,"generation":generation,"text":text}),
+            "agent_chat_open",
+            json!({"key":key,"onEvent":"__CHANNEL__:14"}),
         )
-    };
-    let event = || received.recv_timeout(Duration::from_secs(5)).unwrap();
-    let refuse = || {
-        let error = call(&app, "agent_chat_resume_raw", resume.clone()).unwrap_err();
+        .unwrap();
+        let generation = &opened["generation"];
+        assert_eq!(opened["conversation"], "ses_fixture");
+        assert_eq!(
+            opened["history"],
+            json!([{"user": true, "text": "Initial question"}, {"user": false, "text": "Initial answer"}])
+        );
+        resume["key"] = key.clone();
+        resume["generation"] = generation.clone();
+        Self {
+            app,
+            folder,
+            resume,
+            events: received,
+            _scratch,
+        }
+    }
+
+    fn send(&self, text: &str) -> Result<Value, Value> {
+        call(
+            &self.app,
+            "agent_chat_send",
+            json!({
+                "key":self.resume["key"], "generation":self.resume["generation"], "text":text
+            }),
+        )
+    }
+
+    fn resume_error(&self) -> Value {
+        call(&self.app, "agent_chat_resume_raw", self.resume.clone()).unwrap_err()
+    }
+
+    fn refuse_route(&self) {
+        let error = self.resume_error();
         assert!(
             error["message"]
                 .as_str()
@@ -178,25 +201,43 @@ fn failed_raw_resume_restores_the_same_chat_receiver() {
                 .contains("could not confirm"),
             "{error}"
         );
-    };
-    send("Before switch").unwrap();
-    assert_eq!(
-        event(),
-        json!({"generation": generation, "kind":"assistant","text":"Reply to Before switch"})
-    );
-    refuse();
-    send("After switch")
+    }
+
+    fn event(&self, kind: &str, text: &str) {
+        assert_eq!(
+            self.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!({"generation":self.resume["generation"], "kind":kind, "text":text})
+        );
+    }
+
+    fn history(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.folder.join("history.json")).unwrap()).unwrap()
+    }
+
+    fn close(self) {
+        call(
+            &self.app,
+            "agent_chat_close",
+            json!({
+                "key":self.resume["key"], "generation":self.resume["generation"]
+            }),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn failed_raw_resume_restores_the_same_chat_receiver() {
+    let chat = RecoveryChat::open("opencode-recovery");
+    chat.send("Before switch").unwrap();
+    chat.event("assistant", "Reply to Before switch");
+    chat.refuse_route();
+    chat.send("After switch")
         .expect("the original Chat must accept input after the candidate CLI is refused");
-    assert_eq!(event()["kind"], "closed");
-    assert_eq!(
-        event(),
-        json!({"generation":generation,"kind":"restored","text":""})
-    );
-    assert_eq!(
-        event(),
-        json!({"generation":generation,"kind":"assistant","text":"Reply to After switch"})
-    );
-    let pid = fs::read_to_string(folder.join("candidate.pid"))
+    chat.event("closed", "");
+    chat.event("restored", "");
+    chat.event("assistant", "Reply to After switch");
+    let pid = fs::read_to_string(chat.folder.join("candidate.pid"))
         .unwrap()
         .parse::<u32>()
         .unwrap();
@@ -204,7 +245,7 @@ fn failed_raw_resume_restores_the_same_chat_receiver() {
         !PathBuf::from(format!("/proc/{pid}")).exists(),
         "refused CLI still running"
     );
-    let saved: Value = serde_json::from_slice(&fs::read(&history).unwrap()).unwrap();
+    let saved = chat.history();
     assert_eq!(
         saved,
         json!([
@@ -214,26 +255,58 @@ fn failed_raw_resume_restores_the_same_chat_receiver() {
         ])
     );
     // A second recovery must use the turn acknowledged by the replacement peer.
-    refuse();
-    assert_eq!(event()["kind"], "closed");
-    assert_eq!(event()["kind"], "restored");
+    chat.refuse_route();
+    chat.event("closed", "");
+    chat.event("restored", "");
     let mut changed = saved;
     changed[2][1] = json!("Changed under the same assistant ID");
-    fs::write(&history, changed.to_string()).unwrap();
-    refuse();
-    assert!(send("Must not reach changed history").is_err());
+    fs::write(chat.folder.join("history.json"), changed.to_string()).unwrap();
+    chat.refuse_route();
+    assert!(chat.send("Must not reach changed history").is_err());
+    assert_eq!(chat.history(), changed);
+    chat.event("closed", "");
+    assert!(chat.events.try_iter().all(|e| e["kind"] != "restored"));
+    chat.close();
+}
+
+#[test]
+fn undo_blocks_restored_input_until_redo_on_the_same_chat() {
+    let chat = RecoveryChat::open("opencode-undo-recovery");
+    chat.send("Second turn").unwrap();
+    chat.event("assistant", "Reply to Second turn");
+    let saved = chat.history();
     assert_eq!(
-        serde_json::from_slice::<Value>(&fs::read(&history).unwrap()).unwrap(),
-        changed
+        saved,
+        json!([
+            ["Initial question", "Initial answer"],
+            ["Second turn", "Reply to Second turn"]
+        ])
     );
-    assert_eq!(event()["kind"], "closed");
-    assert!(received.try_iter().all(|e| e["kind"] != "restored"));
-    call(
-        &app,
-        "agent_chat_close",
-        json!({"key":key,"generation":generation}),
-    )
-    .unwrap();
+
+    // Like OpenCode 1.19.6, ACP still replays both saved turns under Undo.
+    let reverted = chat.folder.join("reverted");
+    fs::write(&reverted, "msg_user1").unwrap();
+    chat.refuse_route();
+    chat.event("closed", "");
+    assert!(
+        chat.events.try_iter().all(|e| e["kind"] != "restored"),
+        "Undo must keep the original Chat input closed"
+    );
+    assert!(chat.send("Must not reach the undone turn").is_err());
+    assert_eq!(chat.history(), saved);
+
+    fs::remove_file(reverted).unwrap();
+    chat.refuse_route();
+    chat.event("restored", "");
+    chat.send("After Redo").unwrap();
+    chat.event("assistant", "Reply to After Redo");
+    let mut expected = saved;
+    expected
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["After Redo", "Reply to After Redo"]));
+    assert_eq!(chat.history(), expected);
+    chat.close();
 }
 
 // No prompts are submitted. The public import format seeds completed turns for the real TUI and ACP.
