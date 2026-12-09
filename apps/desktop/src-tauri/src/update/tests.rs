@@ -268,14 +268,14 @@ mod signed {
 
     fn read_staged_msi(dir: &std::path::Path) -> StagedManifest {
         let raw = std::fs::read_to_string(dir.join("staged.json")).unwrap();
-        for private in ["downloadUrl", "://", "fixture-private-"] {
+        for private in ["://", "fixture-private-"] {
             assert!(
                 !raw.contains(private),
                 "private download data in staged.json"
             );
         }
         let saved: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(saved["installerKind"], "msi");
+        assert_eq!(saved["downloadUrl"], "update.msi");
         serde_json::from_value(saved).unwrap()
     }
 
@@ -1073,6 +1073,7 @@ mod signed {
             postponed: true,
             bundle_file: "staged.bin".to_owned(),
         };
+        assert_eq!(json!(&nsis_manifest)["downloadUrl"], "update.exe");
         let (nsis_prog, nsis_args) = windows_installer_command(
             &nsis_manifest,
             std::path::Path::new("C:\\Temp\\tauminus.exe"),
@@ -1084,6 +1085,7 @@ mod signed {
             installer_kind: kind("https://example.test/setup.MsI?name=other.exe#other.exe"),
             ..nsis_manifest
         };
+        assert_eq!(json!(&msi_manifest)["downloadUrl"], "update.msi");
         let (msi_prog, msi_args) = windows_installer_command(
             &msi_manifest,
             std::path::Path::new("C:\\Temp\\tauminus.msi"),

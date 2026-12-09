@@ -96,9 +96,11 @@ fn safe_bundle_path(dir: &Path, bundle_file: &str) -> Option<PathBuf> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", try_from = "String")]
+#[serde(try_from = "String")]
 enum InstallerKind {
+    #[serde(rename = "update.exe")]
     Exe,
+    #[serde(rename = "update.msi")]
     Msi,
 }
 
@@ -117,8 +119,8 @@ impl TryFrom<String> for InstallerKind {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
-            "exe" => Ok(Self::Exe),
-            "msi" => Ok(Self::Msi),
+            "update.exe" => Ok(Self::Exe),
+            "update.msi" => Ok(Self::Msi),
             // Older manifests stored the download URL. Keep only its installer kind.
             url => tauri::Url::parse(url)
                 .map(|url| Self::from_url(&url))
@@ -136,7 +138,8 @@ pub(crate) struct StagedManifest {
     pub(crate) current_version: String,
     pub(crate) target: String,
     pub(crate) signature: String,
-    #[serde(alias = "downloadUrl")]
+    // Older releases require this key and select the installer by its filename suffix.
+    #[serde(rename = "downloadUrl")]
     installer_kind: InstallerKind,
     pub(crate) postponed: bool,
     #[serde(default = "default_bundle_file")]
