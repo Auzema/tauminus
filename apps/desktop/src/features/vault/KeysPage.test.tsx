@@ -11,6 +11,44 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { KeysPage } from "./KeysPage.tsx";
 
+it("shows the system idle ceiling and lets the user choose a shorter timeout", async () => {
+  const vault = fakeVault();
+  await vault.create("fixture passphrase");
+  const status = vault.status.bind(vault);
+  vi.spyOn(vault, "status").mockImplementation(async () => {
+    const current = await status();
+    return { ...current, idleMinutes: Math.min(current.idleMinutes, 7), idleLimitMinutes: 7 };
+  });
+  const shell = new Workbench({
+    hosts: fakeHosts(),
+    sessions: fakeSessions,
+    vault,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    const view = await render(<KeysPage shell={shell} host={undefined} />);
+    await view.getByText("Settings", { exact: true }).click();
+    await expect
+      .element(view.getByText("System policy limits vault inactivity to 7 minutes."))
+      .toBeVisible();
+    const picker = view.getByRole("combobox", { name: "Lock after this long unused" });
+    await expect.element(picker).toHaveValue("7");
+    expect(
+      Array.from(picker.element().querySelectorAll("option"))
+        .map((option) => Number(option.value))
+        .every((minutes) => minutes <= 7),
+    ).toBe(true);
+    await picker.selectOptions("5");
+    await expect.poll(async () => (await status()).idleMinutes).toBe(5);
+    await expect.element(picker).toHaveValue("5");
+  } finally {
+    shell.dispose();
+  }
+});
+
 it("keeps the identity when its saved host assignments cannot be loaded", async () => {
   const hosts = fakeHosts();
   const vault = fakeVault();

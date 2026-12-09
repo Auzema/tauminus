@@ -889,7 +889,7 @@ export const commands = {
 	clipboardAllowSession: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<null, CommandError>(__TAURI_INVOKE("clipboard_allow_session", { sessionId, access })),
 	/**  Persists OSC 52 clipboard access for this session's saved host in settings. */
 	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView_Serialize, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
-	vaultStatus: () => typedError<VaultStatusSpec, CommandError>(__TAURI_INVOKE("vault_status")),
+	vaultStatus: () => typedError<VaultStatusSpec_Serialize, CommandError>(__TAURI_INVOKE("vault_status")),
 	/**  Creates the vault with a master password of at least 8 characters. */
 	vaultCreate: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_create", { password })),
 	vaultUnlock: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_unlock", { password })),
@@ -4410,13 +4410,28 @@ export type VariableView = {
 	default: string | null,
 };
 
-export type VaultStatusSpec = {
+export type VaultStatusSpec = VaultStatusSpec_Serialize | VaultStatusSpec_Deserialize;
+
+export type VaultStatusSpec_Deserialize = {
 	exists: boolean,
 	unlocked: boolean,
 	keychain: KeychainSpec,
 	presence: PresenceSpec,
 	/**  Minutes unused before the vault locks itself. */
 	idleMinutes: number,
+	/**  Maximum idle minutes allowed by the system administrator. */
+	idleLimitMinutes: number | null,
+};
+
+export type VaultStatusSpec_Serialize = {
+	exists: boolean,
+	unlocked: boolean,
+	keychain: KeychainSpec,
+	presence: PresenceSpec,
+	/**  Minutes unused before the vault locks itself. */
+	idleMinutes: number,
+	/**  Maximum idle minutes allowed by the system administrator. */
+	idleLimitMinutes?: number | null,
 };
 
 /**  One page of the windows of an attached session, for the overflow list. */

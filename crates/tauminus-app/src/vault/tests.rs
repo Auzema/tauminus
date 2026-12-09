@@ -387,6 +387,48 @@ async fn it_locks_itself_after_going_unused() {
     assert!(vault.set_idle(Duration::from_secs(1)).await.is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn system_idle_limit_applies_at_open_and_after_preferences_change() {
+    let vault = Vault::with_idle_policy(
+        Arc::new(Arc::new(Memory::default())),
+        MAX_IDLE,
+        Arc::new(NoPresence),
+        Some(Duration::from_mins(5)),
+    );
+    vault.create(secret("correct horse")).await.unwrap();
+    let id = vault.save_identity(input("limited")).await.unwrap();
+    let status = vault.status().await;
+    assert_eq!(status.idle, Duration::from_mins(5));
+    assert_eq!(status.idle_limit, Some(status.idle));
+
+    vault.set_idle(MIN_IDLE).await.unwrap();
+    assert_eq!(vault.status().await.idle, MIN_IDLE);
+    vault.set_idle(MAX_IDLE).await.unwrap();
+    assert_eq!(vault.status().await.idle, Duration::from_mins(5));
+    tokio::time::sleep(Duration::from_mins(5)).await;
+    vault.touch().await;
+    assert_eq!(vault.delete_identity(id).await, Err(VaultError::Locked));
+}
+
+#[tokio::test(start_paused = true)]
+async fn extending_a_short_preference_does_not_revive_an_expired_session() {
+    let vault = Vault::with_idle_policy(
+        Arc::new(Arc::new(Memory::default())),
+        MIN_IDLE,
+        Arc::new(NoPresence),
+        Some(Duration::from_mins(5)),
+    );
+    vault.create(secret("correct horse")).await.unwrap();
+    let id = vault.save_identity(input("expired")).await.unwrap();
+
+    // Model a wake after the short preference expired but before either the
+    // five-minute ceiling or the next auto-lock tick. Don't advance Tokio's clock.
+    vault.state.lock().await.open.as_mut().unwrap().used.wall =
+        std::time::SystemTime::now() - Duration::from_secs(61);
+    vault.set_idle(MAX_IDLE).await.unwrap();
+    assert_eq!(vault.delete_identity(id).await, Err(VaultError::Locked));
+}
+
 #[tokio::test]
 async fn changing_the_password_needs_the_current_one() {
     let (memory, vault) = vault();

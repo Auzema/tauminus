@@ -12,7 +12,7 @@ import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import {
@@ -154,6 +154,16 @@ function shown(view: SettingView, value: SettingValue, host: string | undefined)
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function VaultIdlePolicy({ shell }: { shell: Workbench }) {
+  const { status } = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
+  const limit = status?.idleLimitMinutes;
+  return limit ? (
+    <p>
+      System policy limits vault inactivity to {limit} minutes. A shorter preference still applies.
+    </p>
+  ) : null;
 }
 
 /**
@@ -748,6 +758,7 @@ export function SettingsDialog({
         {group === "about" && historyShell && <AboutDiagnostics shell={historyShell} />}
         {group === "security" && historyShell && (
           <section aria-label="Vault tools">
+            <VaultIdlePolicy shell={historyShell} />
             <h3>Secret sources</h3>
             <p>
               Identities can store secrets in the local vault or refer to a password manager. Manage

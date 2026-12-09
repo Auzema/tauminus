@@ -41,11 +41,13 @@ fn the_status_says_why_the_presence_check_cannot_run() {
             available: Err("no sensor".into()),
         },
         idle: Duration::from_mins(15),
+        idle_limit: Some(Duration::from_mins(20)),
     });
     assert!(matches!(
         status.keychain,
         KeychainSpec::On { presence: true }
     ));
+    assert_eq!(status.idle_limit_minutes, Some(20));
     assert_eq!(status.presence.name, "Touch ID");
     assert_eq!(status.presence.unavailable.as_deref(), Some("no sensor"));
 }

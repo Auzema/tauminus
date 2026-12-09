@@ -508,6 +508,8 @@ pub struct VaultStatus {
     pub keychain: KeychainState,
     pub presence: PresenceState,
     pub idle: Duration,
+    /// Maximum inactivity allowed by the system administrator, when configured.
+    pub idle_limit: Option<Duration>,
 }
 
 struct Open {
@@ -567,6 +569,7 @@ impl IdentityRevisions {
 /// on the open vault are serialized by one async mutex; each costs O(i) in
 /// the identities, i ≤ 1000.
 pub struct Vault {
+    idle_limit: Option<Duration>,
     backend: Arc<dyn VaultBackend>,
     presence: Arc<dyn Presence>,
     /// One presence prompt at a time.
@@ -602,9 +605,21 @@ impl Vault {
         idle: Duration,
         presence: Arc<dyn Presence>,
     ) -> Arc<Self> {
+        Self::with_idle_policy(backend, idle, presence, None)
+    }
+
+    /// Applies the administrator's idle ceiling on startup and on every later preference change.
+    pub fn with_idle_policy(
+        backend: Arc<dyn VaultBackend>,
+        idle: Duration,
+        presence: Arc<dyn Presence>,
+        idle_limit: Option<Duration>,
+    ) -> Arc<Self> {
+        let idle_limit = idle_limit.map(|limit| limit.clamp(MIN_IDLE, MAX_IDLE));
         let authorization = watch::Sender::new(0);
         let availability = watch::Sender::new(0);
         let vault = Arc::new(Self {
+            idle_limit,
             backend,
             presence,
             asking: Mutex::new(()),
@@ -613,7 +628,7 @@ impl Vault {
                 unlocked: watch::Sender::new(false),
                 authorization: authorization.clone(),
                 availability: availability.clone(),
-                idle: idle.clamp(MIN_IDLE, MAX_IDLE),
+                idle: idle.clamp(MIN_IDLE, idle_limit.unwrap_or(MAX_IDLE)),
                 locks: 0,
                 sessions: 0,
             })),
@@ -688,6 +703,7 @@ impl Vault {
                 available,
             },
             idle: state.idle,
+            idle_limit: self.idle_limit,
         }
     }
 
@@ -807,7 +823,11 @@ impl Vault {
                 "the idle time must be between 1 minute and 24 hours".into(),
             ));
         }
-        self.state.lock().await.idle = idle;
+        let mut state = self.state.lock().await;
+        // Extending a preference cannot revive a session already past its old deadline.
+        state.expire();
+        state.idle = idle.min(self.idle_limit.unwrap_or(MAX_IDLE));
+        state.expire();
         Ok(())
     }
 

@@ -1385,7 +1385,11 @@ fn open_vault<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Pa
         .book()
         .map_or(tauminus_app::vault::DEFAULT_IDLE, vault::idle_duration);
     let vault = tauri::async_runtime::block_on(async {
-        Vault::with_presence(Arc::new(backend), idle, presence)
+        #[cfg(target_os = "linux")]
+        let limit = vault::idle_policy::system_limit();
+        #[cfg(not(target_os = "linux"))]
+        let limit = None;
+        Vault::with_idle_policy(Arc::new(backend), idle, presence, limit)
     });
     // Secrets from password managers (ADR 0035): read through their own
     // CLIs, and a new reference only once the user allows it. A consent

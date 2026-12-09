@@ -695,6 +695,9 @@ function Settings({
     <details className="rounded border border-current/15 px-3 py-2">
       <summary className="cursor-pointer select-none">Settings</summary>
       <div className="mt-2">
+        {status.idleLimitMinutes && (
+          <p>System policy limits vault inactivity to {status.idleLimitMinutes} minutes.</p>
+        )}
         <Field label="Lock after this long unused">
           <select
             value={status.idleMinutes}
@@ -704,7 +707,14 @@ function Settings({
             }}
             className={FIELD}
           >
-            {Array.from(new Set([...IDLE_CHOICES, status.idleMinutes]))
+            {Array.from(
+              new Set([
+                ...IDLE_CHOICES,
+                status.idleMinutes,
+                ...(status.idleLimitMinutes ? [status.idleLimitMinutes] : []),
+              ]),
+            )
+              .filter((minutes) => !status.idleLimitMinutes || minutes <= status.idleLimitMinutes)
               .toSorted((a, b) => a - b)
               .map((minutes) => (
                 <option key={minutes} value={minutes}>
