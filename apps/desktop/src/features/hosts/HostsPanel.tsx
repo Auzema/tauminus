@@ -51,6 +51,7 @@ import { PhoneHostCards } from "@/features/mobile/PhoneHostCards.tsx";
 import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
 import { AddHostDialog } from "./AddHostDialog.tsx";
+import { CloudMachinesDialog } from "./CloudMachinesDialog.tsx";
 import type { AddHostMode } from "./add-host.ts";
 import { THIS_COMPUTER, hostNodes, useTabRefs } from "./host-nodes.ts";
 import type { HostNode } from "./host-tree.ts";
@@ -180,6 +181,7 @@ export function HostsPanel({
   const [taskProject, setTaskProject] = useState<ProjectView>();
   const [selectedTask, setSelectedTask] = useState<TaskWorktreeView>();
   const taskTrees = useTaskWorktrees(shell, projects.projects);
+  const [showMachines, setShowMachines] = useState(false);
   const [removing, setRemoving] = useState<{ project: ProjectView; host: string }>();
   const [sessionDialog, setSessionDialog] = useState<{
     kind: "assign" | "info";
@@ -627,6 +629,9 @@ export function HostsPanel({
   const headerMenu = useMenu();
   const active = tabRefs.find((tab) => tab.id === activeTabId);
   const headerEntries: MenuEntry[] = [
+    ...(shell.cloudMachines
+      ? [{ label: "Worktree machines", run: () => setShowMachines(true) }]
+      : []),
     { label: "Expand all", icon: <ExpandAll />, run: () => shell.tree.expandAll() },
     {
       label: "Reveal active tab",
@@ -1003,6 +1008,14 @@ export function HostsPanel({
           shell={shell}
           onClose={() => setTaskProject(undefined)}
           revealInTree
+        />
+      )}
+      {showMachines && shell.cloudMachines && (
+        <CloudMachinesDialog
+          store={shell.cloudMachines}
+          projects={projects.projects}
+          listCheckouts={(id) => shell.projects.taskWorktrees(id)}
+          onClose={() => setShowMachines(false)}
         />
       )}
       {removing && (

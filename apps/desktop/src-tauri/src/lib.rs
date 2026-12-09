@@ -240,6 +240,12 @@ macro_rules! registered_commands {
             import::hosts_import_from::<tauri::Wry>,
             cloud::cloud_preview,
             cloud::cloud_import,
+            cloud::machines::cloud_machine_scopes,
+            cloud::machines::cloud_machine_list,
+            cloud::machines::cloud_machine_forget,
+            cloud::machines::cloud_machine_create::<tauri::Wry>,
+            cloud::machines::cloud_machine_terminate::<tauri::Wry>,
+            cloud::machines::cloud_machine_ssh,
             update::update_version::<tauri::Wry>,
             update::update_check::<tauri::Wry>,
             update::update_install,
@@ -1209,6 +1215,10 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
     app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
+    app.manage(cloud::machines::Machines::new(
+        config_dir.join("worktree-machines"),
+        tauminus_cloud::Clis::new(),
+    ));
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))

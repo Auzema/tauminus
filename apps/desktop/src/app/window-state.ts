@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
+import type { CloudMachinesClient } from "@/ipc/cloud-machines.ts";
 import type {
   AgentKeyView,
   AgentsClient,
@@ -233,6 +234,7 @@ export type NewTabTarget =
 
 export interface WorkbenchOptions {
   listCompletionDirectory?: PathSource["list"];
+  cloudMachines?: CloudMachinesClient | undefined;
   diffNotes?: DiffNotesClient | undefined;
   gateUserSend?: AgentsClient["gateUserSend"];
   gateInput?: AgentsClient["gateInput"];
