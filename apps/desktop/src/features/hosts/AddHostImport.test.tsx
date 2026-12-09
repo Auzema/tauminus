@@ -582,7 +582,7 @@ describe("An import under way", () => {
         .element(page.getByRole("status").filter({ hasText: "still finalizing" }))
         .toBeVisible();
       await tab("File or cloud").click();
-      const source = page.getByRole("button", { name: /MobaXterm/ });
+      const source = page.getByRole("button", { name: "PuTTY on this computer" });
       await source.click();
       await expect.poll(() => writes).toBe(1);
       await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
@@ -601,7 +601,7 @@ describe("An import under way", () => {
         .poll(() => made.app.hosts.getSnapshot().backgroundImport?.kind)
         .toBe(outcome === "failure" ? "failed" : "report");
       await open(made, { mode: "fileOrCloud" });
-      const pattern = outcome === "failure" ? /file write failed/ : /Imported.*MobaXterm/;
+      const pattern = outcome === "failure" ? /file write failed/ : /Imported.*PuTTY/;
       await expect.element(page.getByText(pattern)).toBeVisible();
       expect(made.app.hosts.getSnapshot().notice).toMatch(pattern);
       expect(made.app.hosts.getSnapshot().sshImport?.kind).toBe("complete");
@@ -785,18 +785,70 @@ describe("An import under way", () => {
 });
 
 describe("File or cloud", () => {
-  it("imports another client's file and keeps its report, skips and all, without connecting", async () => {
+  it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
-    await page.getByRole("button", { name: "MobaXterm (.ini, .mxtsessions)…" }).click();
+    const pick = page.getByRole("button", { name: "MobaXterm (.ini, .mxtsessions)…" });
+    await pick.click();
+    const preview = page.getByRole("region", { name: "MobaXterm import preview" });
+    await expect.element(preview.getByRole("checkbox", { name: /desk/ })).toBeDisabled();
+    await expect.element(preview.getByText(/a RDP session, not SSH/)).toBeVisible();
+    expect(savedHosts(made)).toEqual([]);
+    await preview.getByRole("button", { name: "Cancel preview" }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    expect(made.app.hosts.getSnapshot().view.groups).toEqual([]);
+    expect(savedHosts(made)).toEqual([]);
+
+    await pick.click();
+    await preview.getByRole("checkbox", { name: /second\.moba\.internal/ }).click();
     await expect
-      .element(page.getByRole("alert"))
+      .element(preview.getByRole("checkbox", { name: /web\.moba\.internal/ }))
+      .not.toBeChecked();
+    await made.app.hosts.saveHost({ label: "moba-db", address: "previous.example" });
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    const report = page.getByRole("alert");
+    await expect
+      .element(report)
       .toHaveTextContent(
-        "Imported 1 host from MobaXterm; skipped 1: desk (a RDP session, not SSH)",
+        "Imported 1 host from MobaXterm; skipped 3: moba-web (item 1: duplicate name), " +
+          "moba-db (item 2: already saved), desk (item 4: a RDP session, not SSH)",
       );
-    expect(savedHosts(made).map((h) => h.label)).toEqual(["moba-web"]);
+    expect(
+      savedHosts(made)
+        .map((host) => host.address)
+        .toSorted(),
+    ).toEqual(["previous.example", "second.moba.internal"]);
     expect(made.tried).toEqual([]);
     expect(made.opened).toEqual([]);
+  });
+
+  it("keeps the MobaXterm selection when saving fails and shows the actual retry result", async () => {
+    let attempts = 0;
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvImport(token, chosen) {
+          if (++attempts === 1) throw new Error("inventory write failed");
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: /MobaXterm/ }).click();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Import from MobaXterm failed: inventory write failed");
+    expect(savedHosts(made)).toEqual([]);
+    await apply.click();
+    await expect.poll(() => savedHosts(made).length).toBe(2);
+    await expect
+      .element(page.getByRole("region", { name: "MobaXterm import preview" }))
+      .not.toBeInTheDocument();
+    expect(made.app.hosts.getSnapshot().notice).toMatch(
+      /Imported 2 hosts from MobaXterm; skipped 2/,
+    );
   });
 
   it("remaps a picked CSV, chooses between duplicate names and reports ignored fields after saving", async () => {

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A picked CSV stays in this process. Only the mapped host properties reach the
-//! renderer, and confirmation names exactly one mapping and its selected rows.
+//! Picked files stay in this process. CSV mappings and fixed-format MobaXterm
+//! bookmarks share one selection and one inventory-checked save.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout_at};
 
 use super::{IMPORT_LIMIT, ImportKind, MAX_FILE, blocking, decode, pick, read_capped, timed_out};
+use crate::files::Home;
 use crate::hosts::{Hosts, ImportResult, import_result, is_bidi_control, listed};
 use crate::ipc::{CommandError, ErrorCode};
 use crate::zmodem::Choosing;
@@ -80,8 +82,22 @@ struct Session {
     pending: Option<Pending>,
 }
 
+enum Source {
+    Csv(Arc<str>),
+    MobaXterm,
+}
+
+impl Source {
+    fn group(&self) -> &'static str {
+        match self {
+            Self::Csv(_) => GROUP,
+            Self::MobaXterm => "MobaXterm",
+        }
+    }
+}
+
 struct Pending {
-    source: Arc<str>,
+    source: Source,
     entries: Vec<ConfigHost>,
     rows: Vec<CsvRow>,
     omitted_rows: usize,
@@ -138,7 +154,7 @@ fn invalid(message: &str) -> CommandError {
 fn gone() -> CommandError {
     CommandError::new(
         ErrorCode::NotFound,
-        "this CSV preview has changed; choose the file again",
+        "this import preview has changed; choose the file again",
     )
 }
 
@@ -192,7 +208,10 @@ pub(crate) async fn csv_remap(
 ) -> Result<CsvPreview, CommandError> {
     timeout_at(Instant::now() + IMPORT_LIMIT, async {
         let mut session = import.0.lock().await;
-        let source = Arc::clone(&session.current(token)?.source);
+        let Source::Csv(source) = &session.current(token)?.source else {
+            return Err(invalid("only CSV columns can be remapped"));
+        };
+        let source = Arc::clone(source);
         prepare(&mut session, hosts.book()?, source, Some(fields)).await
     })
     .await
@@ -200,6 +219,12 @@ pub(crate) async fn csv_remap(
 }
 
 impl Session {
+    fn discard(&mut self, token: u32) {
+        if self.version == token {
+            self.pending = None;
+        }
+    }
+
     fn current(&self, token: u32) -> Result<&Pending, CommandError> {
         self.pending
             .as_ref()
@@ -242,9 +267,62 @@ async fn prepare(
         Ok::<_, CommandError>((columns, parsed))
     })
     .await??;
+    preview_rows(session, book, Source::Csv(source), columns, parsed).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn moba_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    hosts: State<'_, Hosts>,
+    choosing: State<'_, Choosing>,
+    home: State<'_, Home>,
+    import: State<'_, CsvImport>,
+) -> Result<Option<CsvPreview>, CommandError> {
+    let Some(path) = pick(app, &choosing, ImportKind::MobaXterm).await? else {
+        return Ok(None);
+    };
+    let home = home.0.clone().unwrap_or_default();
+    timeout_at(Instant::now() + IMPORT_LIMIT, async {
+        let mut session = import.0.lock().await;
+        session.pending = None;
+        let parsed = blocking(move || moba_rows(&path, &home)).await??;
+        preview_rows(
+            &mut session,
+            hosts.book()?,
+            Source::MobaXterm,
+            vec![],
+            parsed,
+        )
+        .await
+        .map(Some)
+    })
+    .await
+    .map_err(|_| timed_out())?
+}
+
+fn moba_rows(path: &Path, home: &Path) -> Result<csv::Mapped, CommandError> {
+    let bytes = read_capped(path, MAX_FILE)?;
+    let (hosts, omitted_rows) =
+        tauminus_import::mobaxterm::bookmarks_with_omissions(&decode(&bytes), home);
+    Ok(csv::Mapped {
+        source_items: (1..=hosts.len()).collect(),
+        hosts,
+        omitted_rows,
+        omitted_columns: 0,
+    })
+}
+
+async fn preview_rows(
+    session: &mut Session,
+    book: &HostBook,
+    source: Source,
+    columns: Vec<CsvColumn>,
+    parsed: csv::Mapped,
+) -> Result<CsvPreview, CommandError> {
     let omitted_columns = parsed.omitted_columns;
     let omitted_rows = parsed.omitted_rows;
-    let states = book.file_import_rows(GROUP, &parsed.hosts).await?;
+    let states = book.file_import_rows(source.group(), &parsed.hosts).await?;
     let local_user = crate::ssh::local_user().ok();
     let rows: Vec<_> = parsed
         .hosts
@@ -278,7 +356,7 @@ async fn prepare(
     session.version = session
         .version
         .checked_add(1)
-        .ok_or_else(|| invalid("CSV preview limit reached"))?;
+        .ok_or_else(|| invalid("file preview limit reached"))?;
     session.pending = Some(Pending {
         source,
         entries: parsed.hosts,
@@ -302,10 +380,7 @@ pub(crate) async fn csv_discard(
     import: State<'_, CsvImport>,
     token: u32,
 ) -> Result<(), CommandError> {
-    let mut session = import.0.lock().await;
-    if session.version == token {
-        session.pending = None;
-    }
+    import.0.lock().await.discard(token);
     Ok(())
 }
 
@@ -367,7 +442,8 @@ async fn apply(
             ));
         }
     }
-    let source = Parsed::new(GROUP, "selected CSV rows".into(), picked);
+    let group = pending.source.group();
+    let source = Parsed::new(group, "selected file rows".into(), picked);
     let (mut report, inventory) =
         book.import_by(&source, deadline)
             .await
@@ -404,7 +480,7 @@ async fn apply(
         if row.group != saved {
             folder_change_count += 1;
             if folder_changes.len() < remaining_details {
-                let actual = std::iter::once(GROUP)
+                let actual = std::iter::once(group)
                     .chain(saved)
                     .collect::<Vec<_>>()
                     .join("/");
@@ -412,7 +488,7 @@ async fn apply(
                     "item {} ({}): requested {}/{}, saved in {}",
                     row.source_item,
                     row.name,
-                    GROUP,
+                    group,
                     row.group.join("/"),
                     shown(&actual)
                 ));
@@ -612,6 +688,95 @@ mod tests {
                 .unwrap()
                 .contains("fixture-code-")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn moba_confirmation_saves_only_chosen_bookmarks_and_rechecks_other_writes() {
+        let dir = scratch("moba-confirm");
+        let path = dir.join("sessions.mxtsessions");
+        std::fs::write(
+            &path,
+            "[Bookmarks]\nSubRep=Build\nweb=#109#0%one.example%22%one\n\
+             db=#109#0%db.example%22%reader\nweb=#109#0%two.example%2200%two\n\
+             desk=#109#4%desk.example\nlab=#109#0%lab.example%22%three\n\
+             [Passwords]\nfixture-private=fixture-not-a-credential\n",
+        )
+        .unwrap();
+        let book = book_in(&dir).await;
+        let import = CsvImport::default();
+        let first = {
+            let mut session = import.0.lock().await;
+            let first = preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+            )
+            .await
+            .unwrap();
+            session.discard(first.token);
+            first
+        };
+        assert!(apply(&import, &book, first.token, vec![0]).await.is_err());
+        assert!(!dir.join("hosts.json").exists());
+        let next = {
+            let mut session = import.0.lock().await;
+            let next = preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+            )
+            .await
+            .unwrap();
+            session.discard(first.token);
+            next
+        };
+        assert_eq!(next.rows.len(), 5);
+        assert_eq!(next.rows[2].port, 2200);
+        assert_eq!(next.rows[2].group, ["Build"]);
+        assert!(next.rows[3].problem.is_some());
+        assert!(!serde_json::to_string(&next).unwrap().contains("fixture-"));
+        for invalid in [vec![0, 2], vec![3], vec![9]] {
+            assert!(apply(&import, &book, next.token, invalid).await.is_err());
+        }
+        assert!(!dir.join("hosts.json").exists());
+        // The selected file may change and another window may save after the preview.
+        std::fs::write(&path, "[Bookmarks]\nchanged=#109#0%changed.example%22%who\n").unwrap();
+        let other = Parsed::new(
+            "Other",
+            "existing".into(),
+            csv::hosts("Name,Host\ndb,kept.example\nneighbor,two.example\n"),
+        );
+        book_in(&dir).await.import(&other).await.unwrap();
+        let done = apply(&import, &book, next.token, vec![1, 2]).await.unwrap();
+        assert_eq!(done.result.added, 1);
+        assert_eq!(done.result.skipped_count, 4);
+        for reason in ["already saved", "duplicate name", "not selected", "not SSH"] {
+            assert!(
+                done.result
+                    .skipped
+                    .iter()
+                    .any(|row| row.reason.contains(reason))
+            );
+        }
+        let inventory = book_in(&dir).await.snapshot().await;
+        let web = inventory
+            .hosts()
+            .find(|host| host.label.as_str() == "web")
+            .unwrap();
+        assert_eq!(inventory.hosts().count(), 3);
+        assert_eq!(web.address.as_str(), "two.example");
+        assert_eq!(web.settings.port, Some(2200));
+        assert_eq!(web.settings.user.as_ref().unwrap().as_str(), "two");
+        let folder = inventory.group(web.group.as_ref().unwrap()).unwrap();
+        assert_eq!(folder.name.as_str(), "Build");
+        let group = inventory.group(folder.parent.as_ref().unwrap()).unwrap();
+        assert_eq!(group.name.as_str(), "MobaXterm");
+        assert!(apply(&import, &book, next.token, vec![2]).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

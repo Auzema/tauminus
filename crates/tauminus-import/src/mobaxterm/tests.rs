@@ -90,3 +90,13 @@ fn a_deep_folder_is_cut_and_a_bad_port_reported() {
         Some("the port 99999 is not a number")
     );
 }
+
+#[test]
+fn counts_only_sessions_beyond_the_preview_limit() {
+    let mut text = String::from("[Bookmarks]\n");
+    text.push_str(&"web=#109#0%host.test%22%user\n".repeat(super::MAX_SESSIONS));
+    text.push_str("not-a-session=ignored\nextra=#109#0%extra.test%22%user\n");
+    let (entries, omitted) = super::bookmarks_with_omissions(&text, std::path::Path::new("/h"));
+    assert_eq!(entries.len(), super::MAX_SESSIONS);
+    assert_eq!(omitted, 1);
+}

@@ -58,7 +58,14 @@ fn key_path(text: &str, home: &Path) -> Option<PathBuf> {
 /// `.mxtsessions`; `home` stands for `_ProfileDir_` in key paths. O(n).
 #[must_use]
 pub fn bookmarks(text: &str, home: &Path) -> Vec<ConfigHost> {
+    bookmarks_with_omissions(text, home).0
+}
+
+/// The same bookmarks plus the number of further sessions beyond the import limit.
+#[must_use]
+pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, usize) {
     let mut hosts = Vec::new();
+    let mut omitted = 0;
     let mut in_bookmarks = false;
     let mut folder: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -87,24 +94,28 @@ pub fn bookmarks(text: &str, home: &Path) -> Vec<ConfigHost> {
             }
             "ImgNum" => {}
             name => {
-                if hosts.len() >= MAX_SESSIONS {
-                    break;
+                let Some(fields) = value.split('#').nth(2) else {
+                    continue;
+                };
+                let Some(kind) = fields.split('%').next().and_then(|s| s.trim().parse().ok()) else {
+                    continue;
+                };
+                if hosts.len() == MAX_SESSIONS {
+                    omitted += 1;
+                    continue;
                 }
-                if let Some(mut session) = session(name, value, home) {
-                    session.folder.clone_from(&folder);
-                    hosts.push(session.into_config());
-                }
+                let mut session = session(name, kind, fields, home);
+                session.folder.clone_from(&folder);
+                hosts.push(session.into_config());
             }
         }
     }
-    hosts
+    (hosts, omitted)
 }
 
-/// One session line; `None` if it is not one.
-fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
-    let parts: Vec<&str> = value.split('#').collect();
-    let fields: Vec<&str> = parts.get(2)?.split('%').collect();
-    let kind: usize = fields.first()?.trim().parse().ok()?;
+/// The numbered fields of a recognized session line.
+fn session(name: &str, kind: usize, fields: &str, home: &Path) -> Session {
+    let fields: Vec<&str> = fields.split('%').collect();
     let field = |i: usize| fields.get(i).copied().unwrap_or_default();
     let text = |i: usize| Some(unescape(field(i))).filter(|v| !v.is_empty());
     let (port, port_problem) = match crate::port(field(2)) {
@@ -123,7 +134,7 @@ fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
         let what = TYPES.get(kind).copied().unwrap_or("another kind of");
         session.problem = Some(format!("a {what} session, not SSH"));
         session.port = None;
-        return Some(session);
+        return session;
     }
     session.key = key_path(field(14), home);
     // Jump hosts, ports and users: parallel lists for a chain of hops.
@@ -159,7 +170,7 @@ fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
             ));
         }
     }
-    Some(session)
+    session
 }
 
 #[cfg(test)]

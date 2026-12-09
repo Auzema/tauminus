@@ -156,8 +156,10 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   let next = 1;
   const id = () => `id${next++}`;
   let csvToken = 0;
+  let fileGroup = "CSV import";
   let csvList: CsvPreview | null = null;
   const observeCsv = (fields: (CsvField | null)[]): CsvPreview => {
+    fileGroup = "CSV import";
     const columns = ["Label", "Machine", "User", "Port", "Folder", "Password"].map((name, i) => ({
       name,
       field: fields[i] ?? null,
@@ -567,8 +569,34 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       };
     },
     csvPreview: async () => observeCsv(["name", null, "user", "port", "group", null]),
+    mobaPreview: async () => {
+      fileGroup = "MobaXterm";
+      const sessions = [
+        ["moba-web", "web.moba.internal"],
+        ["moba-db", "db.moba.internal"],
+        ["moba-web", "second.moba.internal"],
+        ["desk", "rdp.moba.internal"],
+      ] as const;
+      const rows = sessions.map(([name, address], at) => ({
+        sourceItem: at + 1,
+        name,
+        address,
+        port: 22,
+        user: null,
+        group: [],
+        folderAvailable: true,
+        problem:
+          name === "desk"
+            ? "a RDP session, not SSH"
+            : hosts.some((host) => host.label === name)
+              ? "already saved"
+              : null,
+      }));
+      csvList = { token: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
+      return csvList;
+    },
     csvRemap: async (token, fields) => {
-      if (!csvList || csvList.token !== token || fields[5])
+      if (fileGroup !== "CSV import" || !csvList || csvList.token !== token || fields[5])
         throw new Error("this CSV preview has changed");
       return observeCsv(fields);
     },
@@ -596,7 +624,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           continue;
         }
         let parent: string | null = null;
-        for (const name of ["CSV import", ...row.group]) {
+        for (const name of [fileGroup, ...row.group]) {
           let group: GroupView | undefined = groups.find(
             (g) => g.parent === parent && g.name === name,
           );

@@ -25,7 +25,8 @@ function isField(value: string): value is CsvField {
 
 const PAGE = 50;
 
-export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolean }) {
+export function FileImportForm({ store, busy }: { store: HostsStore; busy: boolean }) {
+  const [kind, setKind] = useState<"csv" | "mobaXterm">("csv");
   const [preview, setPreview] = useState<CsvPreview>();
   const [chosen, setChosen] = useState(new Map<string, number>());
   const [page, setPage] = useState(0);
@@ -90,12 +91,17 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
       if (owner.current.alive) setWorking(false);
     }
   };
-  const choose = async () => {
+  const discard = async () => {
     if (preview) await store.csvDiscard(preview.token);
     delete owner.current.token;
     selectionStarted.current = false;
-    setPreview(undefined);
-    const next = await store.csvPreview();
+    if (owner.current.alive) setPreview(undefined);
+  };
+  const choose = async (source: "csv" | "mobaXterm") => {
+    await discard();
+    if (!owner.current.alive) return;
+    setKind(source);
+    const next = await store.filePreview(source);
     if (next) receive(next);
   };
   const remap = async (at: number, field: CsvField | null) => {
@@ -107,44 +113,54 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
   };
   const apply = async () => {
     if (!preview) return;
-    await store.csvImport(preview.token, [...chosen.values()]);
+    await store.importSelectedFile(kind, preview.token, [...chosen.values()]);
     delete owner.current.token;
     if (owner.current.alive) setPreview(undefined);
   };
   const disabled = working || busy;
   return (
     <div className="mt-2 space-y-2">
-      <Button size="sm" disabled={disabled} onClick={() => void run(choose)}>
-        A CSV file…
-      </Button>
+      <div className="flex flex-wrap gap-1">
+        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("mobaXterm"))}>
+          MobaXterm (.ini, .mxtsessions)…
+        </Button>
+        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("csv"))}>
+          A CSV file…
+        </Button>
+      </div>
       {error && <p role="alert">{error}</p>}
       {preview && (
-        <section aria-label="CSV import preview" className="space-y-2 text-sm">
-          <fieldset className="grid gap-1">
-            <legend>Map CSV columns</legend>
-            {preview.columns.map((column, i) => (
-              // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
-              <label key={i} className="flex flex-wrap items-center gap-2">
-                <span>{column.name}</span>
-                <select
-                  aria-label={`Column ${i + 1}: ${column.name}`}
-                  disabled={disabled || column.locked}
-                  value={column.field ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    void run(() => remap(i, isField(value) ? value : null));
-                  }}
-                >
-                  <option value="">{column.locked ? "Ignore credential" : "Ignore"}</option>
-                  {Object.entries(DESTINATIONS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          </fieldset>
+        <section
+          aria-label={kind === "csv" ? "CSV import preview" : "MobaXterm import preview"}
+          className="space-y-2 text-sm"
+        >
+          {kind === "csv" && (
+            <fieldset className="grid gap-1">
+              <legend>Map CSV columns</legend>
+              {preview.columns.map((column, i) => (
+                // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
+                <label key={i} className="flex flex-wrap items-center gap-2">
+                  <span>{column.name}</span>
+                  <select
+                    aria-label={`Column ${i + 1}: ${column.name}`}
+                    disabled={disabled || column.locked}
+                    value={column.field ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      void run(() => remap(i, isField(value) ? value : null));
+                    }}
+                  >
+                    <option value="">{column.locked ? "Ignore credential" : "Ignore"}</option>
+                    {Object.entries(DESTINATIONS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+          )}
           {preview.omittedColumns > 0 && (
             <p>{preview.omittedColumns} additional columns omitted.</p>
           )}
@@ -203,6 +219,9 @@ export function CsvImportForm({ store, busy }: { store: HostsStore; busy: boolea
             onClick={() => void run(apply)}
           >
             Import selected hosts
+          </Button>
+          <Button size="sm" disabled={disabled} onClick={() => void run(discard)}>
+            Cancel preview
           </Button>
         </section>
       )}

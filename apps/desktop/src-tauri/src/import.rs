@@ -70,6 +70,12 @@ pub(crate) async fn hosts_import_from<R: tauri::Runtime>(
             "preview the CSV and choose hosts before importing",
         ));
     }
+    if kind == ImportKind::MobaXterm {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "preview the MobaXterm file and choose sessions before importing",
+        ));
+    }
     let home = home.0.clone().unwrap_or_default();
     let reading: Box<dyn FnOnce() -> Result<Parsed, CommandError> + Send> =
         if kind == ImportKind::Putty {

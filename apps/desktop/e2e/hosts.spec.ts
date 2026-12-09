@@ -89,7 +89,12 @@ test.describe("saved hosts", () => {
     const dialog = frame(page).addHostDialog;
     await dialog.getByRole("tab", { name: "File or cloud" }).click();
     await dialog.getByRole("button", { name: "MobaXterm (.ini, .mxtsessions)…" }).click();
-    const report = "Imported 1 host from MobaXterm; skipped 1: desk (a RDP session, not SSH)";
+    const preview = dialog.getByRole("region", { name: "MobaXterm import preview" });
+    await expect(preview.getByRole("checkbox", { name: /desk/ })).toBeDisabled();
+    await preview.getByRole("checkbox", { name: /moba-db/ }).uncheck();
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    const report =
+      /Imported 1 host from MobaXterm; skipped 3: .*not selected.*duplicate name.*RDP session/u;
     await expect(dialog.getByRole("alert")).toHaveText(report);
     await expect(sidebar(page).getByRole("status")).toHaveText(report);
     await dialog.getByRole("button", { name: "Done", exact: true }).click();

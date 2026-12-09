@@ -689,6 +689,13 @@ export const commands = {
 	omittedRows: number,
 	omittedColumns: number,
 } | null, CommandError>(__TAURI_INVOKE("csv_preview")),
+	mobaPreview: () => typedError<{
+	token: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	omittedRows: number,
+	omittedColumns: number,
+} | null, CommandError>(__TAURI_INVOKE("moba_preview")),
 	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
 	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
 	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),
