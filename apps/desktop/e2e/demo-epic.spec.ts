@@ -32,6 +32,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   );
 
   const host = "dev-box";
+  const commandMarker = "fixture-228-private-review";
   const readme = "# Demo\n";
   const repository = await demoRepository(page, info.outputPath("repository"), readme);
   repository.finishSave();
@@ -96,7 +97,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     has: page.getByRole("img", { name: "tmux session on dev-box" }),
   });
   await test.step("Review and deny a held tool call from the attached project", async () => {
-    const command = "pwd";
+    const command = `pwd # ${commandMarker}`;
     const call = await page.evaluate(
       ({ hostId, line }) => {
         const guard = window.tauminusFakeGuard;
@@ -222,6 +223,14 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   const prefs = settings(page);
   await prefs.openFromAppMenu();
   await expect(prefs.dialog).toBeVisible();
+  await prefs.group("About & diagnostics");
+  await prefs.dialog.getByRole("button", { name: "View diagnostics" }).click();
+  const diagnostics = prefs.dialog.getByLabel("Diagnostics", { exact: true });
+  await expect(diagnostics).toContainText("Hosts: 1 (1 SSH)");
+  const report = await diagnostics.innerText();
+  for (const privateText of [commandMarker, "reconnect.test", "/srv/demo"]) {
+    expect(report).not.toContain(privateText);
+  }
   await expect.poll(attached).toEqual(expected);
   await page.keyboard.press("Escape");
   await expect(prefs.dialog).toHaveCount(0);
@@ -427,10 +436,16 @@ test("the project keeps its tmux session through a guard review, commit, transfe
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
     ),
   ).toEqual(["attach $0"]);
-  const storedKeys = await page.evaluate(() => ({
-    local: Object.keys(localStorage).filter((key) => key.startsWith("tauminus.")),
-    session: Object.keys(sessionStorage).filter((key) => key.startsWith("tauminus.")),
-  }));
+  const storedKeys = await page.evaluate((marker) => {
+    const unexpectedKeys = (store: Storage) =>
+      Object.entries(store)
+        .filter(
+          ([key, value]) =>
+            key.startsWith("tauminus.") || key.includes(marker) || value.includes(marker),
+        )
+        .map(([key]) => key);
+    return { local: unexpectedKeys(localStorage), session: unexpectedKeys(sessionStorage) };
+  }, commandMarker);
   expect(storedKeys).toEqual({ local: [], session: [] });
   expect(external).toEqual([]);
 });

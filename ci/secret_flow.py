@@ -65,6 +65,11 @@ NATIVE = (
 )
 DIAGNOSTICS = "keeps saved identity and host details out of displayed and copied diagnostics"
 DIAGNOSTICS_FILE = "src/features/settings-dialog/AboutDiagnostics.test.tsx"
+EPIC = (
+    "the project keeps its tmux session through a guard review, "
+    "commit, transfer, preview and postponed update"
+)
+EPIC_FILE = "demo-epic.spec.ts"
 
 
 def missing_native(lines):
@@ -77,26 +82,28 @@ def missing_native(lines):
     return [case for case in NATIVE if counts[case] != 1]
 
 
-def missing_browser(browser):
+def missing_browser(browser, name=DIAGNOSTICS, filename=DIAGNOSTICS_FILE):
     cases = [
         case for case in browser.iter("testcase")
-        if case.get("name") == DIAGNOSTICS and case.get("classname") == DIAGNOSTICS_FILE
+        if case.get("name") == name and case.get("classname") == filename
     ]
     if len(cases) != 1 or any(
         cases[0].find(status) is not None for status in ("failure", "error", "skipped")
     ):
-        return [DIAGNOSTICS]
+        return [name]
     return []
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("receiver", choices=("native", "browser"))
+    parser.add_argument("receiver", choices=("native", "browser", "epic"))
     parser.add_argument("report", type=Path)
     args = parser.parse_args()
     if args.receiver == "native":
         with args.report.open(encoding="utf-8") as stream:
             missing = missing_native(stream)
+    elif args.receiver == "epic":
+        missing = missing_browser(ET.parse(args.report), EPIC, EPIC_FILE)
     else:
         missing = missing_browser(ET.parse(args.report))
     if missing:
