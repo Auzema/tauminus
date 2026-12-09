@@ -213,6 +213,87 @@ it("opens the configured local folder and requires confirmation before queuing a
   expect(upload.mock.calls[0]?.[0].replace?.digest).toHaveLength(64);
 });
 
+it.each([
+  { replace: "draft^copy.txt", skip: "draft<U+005E>copy.txt" },
+  { replace: "draft<U+005E>copy.txt", skip: "draft^copy.txt" },
+])("queues only the chosen raw filename when replacing $replace", async ({ replace, skip }) => {
+  const client = fakeFiles({ steps: 1 });
+  const session = (await client.open("db", async () => ({ kind: "cancel" }))).id;
+  const caret = "draft^copy.txt";
+  const literal = "draft<U+005E>copy.txt";
+  const labels = new Map([
+    [caret, "draft<U+005E>copy.txt"],
+    [literal, "draft<U+003C>U+005E>copy.txt"],
+  ]);
+  await client.localChange({ kind: "rename", from: "/home/me/notes.txt", to: `/home/me/${caret}` });
+  await client.localChange({
+    kind: "rename",
+    from: "/home/me/photos/cat.jpg",
+    to: `/home/me/${literal}`,
+  });
+  await client.change(session, {
+    kind: "rename",
+    from: "/home/ops/app.log",
+    to: `/home/ops/${caret}`,
+  });
+  await client.change(session, {
+    kind: "rename",
+    from: "/home/ops/deploy/run.sh",
+    to: `/home/ops/${literal}`,
+  });
+  const copy = vi.spyOn(client, "copyFile");
+  const page = await render(
+    <SftpPage
+      client={client}
+      shell={shell}
+      hosts={hosts}
+      target="db"
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  await page
+    .getByRole("region", { name: "Destination", exact: true })
+    .getByRole("button", { name: "Connect to browse" })
+    .click();
+  const source = page.getByRole("region", { name: "Source", exact: true });
+  await source.getByRole("row").filter({ hasText: caret }).click();
+  await source
+    .getByRole("row")
+    .filter({ hasText: literal })
+    .click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: "Copy selected to Destination" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resolve name conflicts" });
+  const choose = async (raw: string, choice: "Replace" | "Skip") => {
+    const label = labels.get(raw)!;
+    const row = dialog.getByRole("listitem").filter({ hasText: label });
+    await expect.element(row.getByText(label, { exact: true })).toBeVisible();
+    await row
+      .getByRole("radiogroup", { name: `What to do with ${label}`, exact: true })
+      .getByRole("radio", { name: choice, exact: true })
+      .click();
+  };
+  await choose(replace, "Replace");
+  await choose(skip, "Skip");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect
+    .poll(() => copy.mock.calls.map(([spec]) => spec))
+    .toEqual([
+      expect.objectContaining({
+        path: `/home/me/${replace}`,
+        into: "/home/ops",
+        name: replace,
+        replace: expect.objectContaining({ digest: expect.any(String) }),
+      }),
+    ]);
+  await expect
+    .poll(async () => {
+      const { entries } = await client.list(session, "/home/ops");
+      return [caret, literal].map((name) => entries.find((entry) => entry.name === name)?.size);
+    })
+    .toEqual(replace === caret ? [1200, 300] : [5_000_000, 48_000]);
+});
+
 it("cancels Replace all during verification without reading the next file or copying either", async () => {
   const client = fakeFiles();
   await client.localChange({ kind: "rename", from: "/home/me/notes.txt", to: "/home/me/app.log" });

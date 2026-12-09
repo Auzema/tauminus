@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
-import { visibleText } from "@/features/terminal/visible-text.ts";
+import { MAX_SHOWN, visibleRouteText, visibleText } from "@/features/terminal/visible-text.ts";
 import type { ConflictChoice, CopyConflict, Picked } from "./sftp-copy.ts";
 import { sizeText } from "./transfer-text.ts";
 
@@ -121,7 +121,7 @@ export function TransferConflicts({
       {checking && <output>Verifying the selected destination files…</output>}
       <ul aria-label="Name conflicts" className="grid gap-3">
         {conflicts.map(({ index, incoming, existing, canReplace }) => {
-          const incomingName = visibleText(incoming.name);
+          const incomingName = visibleRouteText(incoming.name, MAX_SHOWN);
           const incomingTime = incoming.modified;
           const existingTime = existing.modified;
           const dates = incomingTime != null && existingTime != null;
