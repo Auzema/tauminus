@@ -379,6 +379,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
             client_token: replacement.client_token.clone(),
         },
         4210,
+        ReceiptSource::Inventory,
     )
     .unwrap();
     drop(book);
@@ -699,6 +700,10 @@ async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_pa
         r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+case "$2:$3" in
+  disks:list) cat disks; exit 0 ;;
+  images:list) cat images; exit 0 ;;
+esac
 case "$3" in
   list) cat inventory ;;
   describe) cat instance ;;
@@ -711,7 +716,7 @@ case "$3" in
     done
     if [ -f deny ]; then
       echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource:" >&2
-      echo " - Required 'compute.instances.create' permission for the requested project" >&2
+      echo " - Required 'compute.subnetworks.use' permission for the selected subnet" >&2
       exit 1
     fi
     echo create >> writes
@@ -763,10 +768,28 @@ esac
     let name = format!("tauminus-{token}");
     let expiry = std::fs::read_to_string(dir.0.join("expiry")).unwrap();
     let subnet = "https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/default";
+    let disk = format!("{zone}/disks/worktree-boot");
+    let image = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture";
+    std::fs::write(
+        dir.0.join("disks"),
+        serde_json::to_vec(
+            &serde_json::json!([{"selfLink":disk,"sourceImage":image,"sourceImageId":"302"}]),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("images"),
+        serde_json::to_vec(
+            &serde_json::json!([{"selfLink":image,"family":"debian-12","id":"302"}]),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let row = serde_json::json!({"id":"123456", "name":name, "zone":zone,
         "selfLink":format!("{zone}/instances/{name}"), "labels":fields,
         "scheduling":{"terminationTime":expiry,"instanceTerminationAction":"DELETE"},
-        "disks":[{"boot":true,"autoDelete":true}], "serviceAccounts":[],
+        "disks":[{"boot":true,"autoDelete":true,"source":disk}], "serviceAccounts":[],
         "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
         "machineType":format!("{zone}/machineTypes/e2-micro"),
         "networkInterfaces":[{"subnetwork":subnet,"accessConfigs":[{"natIP":"192.0.2.9"}]}]});
@@ -789,6 +812,10 @@ esac
             serde_json::json!([{"email":"synthetic@example.invalid"}]),
         ),
         ("/disks/0/autoDelete", serde_json::json!(false)),
+        (
+            "/disks/0/source",
+            serde_json::json!(format!("{zone}/disks/replacement-boot")),
+        ),
         (
             "/machineType",
             serde_json::json!(format!("{zone}/machineTypes/e2-standard-8")),
@@ -844,7 +871,7 @@ esac
     assert_eq!(recovered.client_token, token);
     assert_eq!(recovered.checkout.as_deref(), Some("/work/task"));
     assert!(recovered.cleanup_reason.is_none());
-    assert_eq!(recovered.original_instance_id.as_deref(), Some("123456"));
+    assert_eq!(recovered.original_instance_id, None);
     let cleanup = approved_termination(&start(), &recovered, async |_| {
         panic!("GCE must never ask to dispatch a delete")
     })
@@ -892,12 +919,12 @@ esac
             .unwrap()
             .contains("different VM")
     );
-    assert_eq!(listed.original_instance_id.as_deref(), Some("123456"));
+    assert_eq!(listed.original_instance_id, None);
     assert!(start().current(&listed).await.is_err());
     let cleanup = approved_termination(&start(), &listed, async |_| panic!("no cloud delete"))
         .await
         .unwrap_err();
-    assert!(cleanup.message.contains("original instance ID 123456"));
+    assert!(cleanup.message.contains("no recorded original instance ID"));
     assert!(start().create(&request, folder).await.is_err());
     assert_eq!(
         std::fs::read_to_string(dir.0.join("writes")).unwrap(),

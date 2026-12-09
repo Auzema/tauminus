@@ -20,6 +20,11 @@ const MAX_LEDGER_BYTES: usize = 512 * 1024;
 // permitted retry ten minutes beyond its expiry to become visible.
 const ABSENCE_GRACE_SECS: u32 = 600;
 
+pub(super) enum ReceiptSource {
+    Create,
+    Inventory,
+}
+
 #[derive(Deserialize, Serialize)]
 pub(super) struct Reservation {
     ask: CloudMachineAsk,
@@ -28,6 +33,9 @@ pub(super) struct Reservation {
     expiry: u32,
     #[serde(default)]
     instance_id: Option<String>,
+    // Older ledgers recorded inventory observations and create receipts in the same field.
+    #[serde(default)]
+    create_confirmed: bool,
     #[serde(default)]
     observed_at: u32,
 }
@@ -141,7 +149,7 @@ impl Book {
         self.ledger
             .reservations
             .iter()
-            .find(|r| r.token == token && r.ask.scope.same_location(scope))?
+            .find(|r| r.create_confirmed && r.token == token && r.ask.scope.same_location(scope))?
             .instance_id
             .as_deref()
     }
@@ -154,7 +162,8 @@ impl Book {
             .iter()
             .find(|r| r.token == m.client_token)
         {
-            if matches!(m.scope, CloudMachineScope::Google(_))
+            if r.create_confirmed
+                && matches!(m.scope, CloudMachineScope::Google(_))
                 && r.ask.scope.same_location(&m.scope)
             {
                 view.original_instance_id.clone_from(&r.instance_id);
@@ -163,12 +172,12 @@ impl Book {
                 view.project_id = Some(r.ask.worktree.clone());
                 view.checkout = r.ask.checkout.clone();
             } else if matches!(m.scope, CloudMachineScope::Google(_)) {
-                let reason = if view
-                    .original_instance_id
+                let reason = if r
+                    .instance_id
                     .as_ref()
                     .is_some_and(|id| id != &m.instance_id)
                 {
-                    "The name now identifies a different VM. Review both IDs in Compute Engine."
+                    "The name now identifies a different VM. Verify its ID against the launch records in Compute Engine."
                 } else {
                     tauminus_cloud::gce::UNVERIFIED
                 };
@@ -352,6 +361,7 @@ impl Book {
             token: format!("{:032x}", rand::random::<u128>()),
             expiry,
             instance_id: None,
+            create_confirmed: false,
             observed_at: 0,
         };
         let launch = entry.launch();
@@ -369,7 +379,12 @@ impl Book {
         Ok((launch, true))
     }
 
-    pub(super) fn observed(&mut self, m: &Receipt, at: u32) -> Result<(), CommandError> {
+    pub(super) fn observed(
+        &mut self,
+        m: &Receipt,
+        at: u32,
+        source: ReceiptSource,
+    ) -> Result<(), CommandError> {
         let Some(r) = self
             .ledger
             .reservations
@@ -388,6 +403,7 @@ impl Book {
             }));
         }
         r.instance_id = Some(m.instance_id.clone());
+        r.create_confirmed |= matches!(source, ReceiptSource::Create);
         r.observed_at = r.observed_at.max(at);
         self.save()
     }

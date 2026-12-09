@@ -22,7 +22,7 @@ use tauri::State;
 
 use crate::ipc::{CommandError, ErrorCode};
 use crate::projects::ProjectsState;
-use state::Book;
+use state::{Book, ReceiptSource};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -202,7 +202,7 @@ impl Machines {
             } else {
                 existing
             };
-            book.observed(existing, now()?)?;
+            book.observed(existing, now()?, ReceiptSource::Inventory)?;
             return book.view(existing);
         }
         // A Compute Engine name is reusable after deletion. If the first dispatch
@@ -223,7 +223,7 @@ impl Machines {
             }
             Err(CreateError::Uncertain(reason)) => return Err(failed(reason)),
         };
-        book.observed(&machine, now()?)?;
+        book.observed(&machine, now()?, ReceiptSource::Create)?;
         book.view(&machine)
     }
 }
@@ -488,7 +488,7 @@ async fn approved_termination(
     .await?;
     let mut book = Book::open(&machines.directory)?;
     // EC2 can acknowledge shutdown before removal. Reconcile the original native token later.
-    book.observed(&target, now()?)?;
+    book.observed(&target, now()?, ReceiptSource::Inventory)?;
     machines
         .clis
         .ec2_terminate(&target.map_scope(|_| scope.provider()))

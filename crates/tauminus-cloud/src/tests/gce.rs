@@ -41,7 +41,7 @@ fn row(request: &GceLaunch) -> Value {
     json!({"zone":zone, "name":name, "id":"904281", "selfLink":format!("{zone}/instances/{name}"),
         "machineType":format!("{zone}/machineTypes/{}", request.machine_type),
         "scheduling":{"terminationTime":end,"instanceTerminationAction":"DELETE"},
-        "disks":[{"boot":true,"autoDelete":true}], "serviceAccounts":[],
+        "disks":[{"boot":true,"autoDelete":true,"source":format!("{zone}/disks/boot-volume")}], "serviceAccounts":[],
         "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},
         "labels":{"tauminus-owner":"worktree-v1", "tauminus-worktree":request.worktree, "tauminus-launch":request.client_token,
             "tauminus-expiry":request.expires_at.to_string()},
@@ -55,6 +55,17 @@ fn put(dir: &Dir, filename: &str, value: &Value) {
 
 fn fixture(dir: &Dir, r: &GceLaunch) {
     let instance = row(r);
+    let source = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture";
+    put(
+        dir,
+        "disks",
+        &json!([{"selfLink":instance["disks"][0]["source"], "sourceImage":source, "sourceImageId":"302"}]),
+    );
+    put(
+        dir,
+        "images",
+        &json!([{"selfLink":source, "family":"debian-12","id":"302"}]),
+    );
     put(dir, "instance", &instance);
     put(dir, "listed", &json!([instance]));
     put(dir, "created", &json!([instance]));
@@ -73,7 +84,12 @@ if [ "$1" = projects ]; then
   echo '{"projectId":"example-project","projectNumber":"987654321"}'
   exit 0
 fi
-[ "$1" = compute ] && [ "$2" = instances ] || exit 3
+[ "$1" = compute ] || exit 3
+case "$2:$3" in
+  disks:list) cat disks; exit 0 ;;
+  images:list) cat images; exit 0 ;;
+esac
+[ "$2" = instances ] || exit 3
 action=$3
 case "$action" in
   create)
@@ -119,8 +135,15 @@ async fn google_launch_inventory_and_serial_pin_use_the_approved_terms_and_final
     );
     let log = dir.log("gcloud");
     for line in log.lines() {
-        assert!(line.contains("--project|example-project|--quiet|"));
-        if !line.contains("instances|list|") {
+        if line.contains("images|list|") {
+            assert!(
+                line.contains("--project|debian-cloud|")
+                    && line.contains("name=(debian-12-fixture)")
+            );
+        } else {
+            assert!(line.contains("--project|example-project|"));
+        }
+        if line.contains("instances|") && !line.contains("instances|list|") {
             assert!(line.contains("--zone|us-central1-a|"));
         }
     }
@@ -210,6 +233,43 @@ async fn changed_google_receipts_and_damaged_inventory_fail_closed() {
 }
 
 #[tokio::test]
+async fn boot_disk_must_trace_to_the_approved_image_family_and_immutable_image_id() {
+    let dir = Dir::new("google-boot-image");
+    let request = launch();
+    fixture(&dir, &request);
+    let clis = dir.clis();
+    let expected = clis.gce_create(&request).await.unwrap();
+    let vm = row(&request);
+    let disk = &vm["disks"][0]["source"];
+    let source = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture";
+    for (link, id, family) in [
+        (source.to_owned(), "999", "debian-12"),
+        (source.to_owned(), "302", "debian-11"),
+        (
+            source.replace("debian-cloud", "example-project"),
+            "302",
+            "debian-12",
+        ),
+    ] {
+        put(
+            &dir,
+            "disks",
+            &json!([{"selfLink":disk,"sourceImage":link,"sourceImageId":id}]),
+        );
+        put(
+            &dir,
+            "images",
+            &json!([{"selfLink":source,"id":"302","family":family}]),
+        );
+        let listed = clis.gce_machines(&request.scope).await.unwrap();
+        assert_eq!(listed.machines.len(), 1);
+        assert_eq!(listed.machines[0].instance_id, expected.instance_id);
+        assert!(listed.machines[0].gce_settings.is_none());
+        assert!(clis.gce_machine(&expected).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn numeric_google_links_require_the_requested_project_number_and_exact_zone() {
     let dir = Dir::new("google-project-number");
     let request = launch();
@@ -287,6 +347,18 @@ exit 1"#,
         (
             "HTTPError 403: Permission 'compute.instances.create' denied on resource 'project'",
             true,
+        ),
+        (
+            "Could not fetch resource:\n - Required 'compute.subnetworks.use' permission for 'projects/example-project/regions/us-central1/subnetworks/default'",
+            true,
+        ),
+        (
+            "PERMISSION_DENIED: Permission 'compute.instances.setMetadata' denied on resource 'project'",
+            true,
+        ),
+        (
+            "Could not fetch resource:\n - Required 'compute.instances.get' permission for the requested instance",
+            false,
         ),
         (
             "Could not fetch resource:\n - Quota 'CPUS' exceeded. Limit: 4",

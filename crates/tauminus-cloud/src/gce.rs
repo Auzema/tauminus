@@ -4,7 +4,7 @@
 //! Desktop-owned Google Compute Engine worktree machines. All operations select
 //! an explicit project. Inventory covers every zone so moving zones cannot reset quota.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::io::Write as _;
 use std::net::IpAddr;
 
@@ -40,6 +40,8 @@ pub struct GceSettings {
 
 const FIELDS: &str = "--format=json(id,name,selfLink,zone,labels,networkInterfaces,machineType,scheduling,serviceAccounts,disks,metadata)";
 pub const UNVERIFIED: &str = "The effective Google Cloud launch settings could not be verified. Review this VM in Compute Engine for manual cleanup.";
+const IMAGE_PROJECT: &str = "debian-cloud";
+const IMAGE_FAMILY: &str = "debian-12";
 const MANAGED: &str = "worktree-v1";
 const BOOTSTRAP: &str = include_str!("gce-bootstrap.sh");
 
@@ -265,19 +267,158 @@ fn rejected_create(stderr: &[u8]) -> bool {
     let quota = detail
         .strip_prefix("Quota '")
         .and_then(|message| message.split_once("' exceeded."));
-    detail.starts_with("Required 'compute.instances.create' permission for ")
-        || detail.starts_with("Permission 'compute.instances.create' denied on resource")
-        || matches!(
-            quota,
-            Some((
-                "CPUS" | "INSTANCES" | "IN_USE_ADDRESSES" | "DISKS_TOTAL_GB",
-                _
-            ))
-        )
-        || detail.starts_with("Invalid value for field 'resource.")
+    let withheld = detail
+        .strip_prefix("Required '")
+        .and_then(|message| message.split_once("' permission for "))
+        .or_else(|| {
+            detail
+                .strip_prefix("Permission '")?
+                .split_once("' denied on resource ")
+        });
+    withheld.is_some_and(|(permission, resource)| {
+        !resource.trim().is_empty()
+            && matches!(
+                permission,
+                "compute.instances.create"
+                    | "compute.instances.setMetadata"
+                    | "compute.instances.setLabels"
+                    | "compute.subnetworks.use"
+                    | "compute.subnetworks.useExternalIp"
+                    | "compute.disks.create"
+                    | "compute.images.useReadOnly"
+            )
+    }) || matches!(
+        quota,
+        Some((
+            "CPUS" | "INSTANCES" | "IN_USE_ADDRESSES" | "DISKS_TOTAL_GB",
+            _
+        ))
+    ) || detail.starts_with("Invalid value for field 'resource.")
+}
+
+// Only accept the attached zonal disk in the same project and zone as the instance.
+fn boot_path<'a>(scope: &GceScope, number: Option<&str>, row: &'a Value) -> Option<&'a str> {
+    let [disk] = row["disks"].as_array()?.as_slice() else {
+        return None;
+    };
+    let path = scoped_resource(&disk["source"], &scope.project, number)?;
+    let disk_name = path.strip_prefix(&format!("zones/{}/disks/", scope.zone))?;
+    (disk["boot"] == true && disk["autoDelete"] == true && name(disk_name)).then_some(path)
 }
 
 impl Clis {
+    // Batch by resource name. The exact project, zone, link and immutable image ID
+    // are checked on the returned records, even if a provider filter is incomplete.
+    async fn boot_resources(
+        &self,
+        project: &str,
+        collection: &str,
+        names: &BTreeSet<&str>,
+    ) -> Vec<Value> {
+        let mut rows = Vec::new();
+        let names: Vec<_> = names.iter().copied().collect();
+        for batch in names.chunks(48) {
+            let filter = format!("name=({})", batch.join(" "));
+            let fields = if collection == "images" {
+                "--format=json(selfLink,id,family)"
+            } else {
+                "--format=json(selfLink,sourceImage,sourceImageId)"
+            };
+            let mut args = vec![
+                "compute",
+                collection,
+                "list",
+                "--filter",
+                &filter,
+                "--project",
+                project,
+                "--limit",
+                "10001",
+                fields,
+                "--quiet",
+            ];
+            if collection == "images" {
+                args.extend(["--no-standard-images", "--show-deprecated"]);
+            }
+            if let Ok(Value::Array(found)) = self.run(&GCLOUD, &args).await {
+                rows.extend(found.into_iter().take(MAX_INSTANCES));
+            }
+        }
+        rows
+    }
+
+    async fn approved_boot_disks(
+        &self,
+        project: &str,
+        number: Option<&str>,
+        instances: &[Value],
+    ) -> BTreeSet<String> {
+        let requested: BTreeSet<_> = instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .filter_map(|row| {
+                let (scope, _, _) = identity(project, number, row).ok()?;
+                boot_path(&scope, number, row)
+            })
+            .collect();
+        let disk_names = requested
+            .iter()
+            .filter_map(|path| path.rsplit('/').next())
+            .collect();
+        let disks = self.boot_resources(project, "disks", &disk_names).await;
+        let mut sources = Vec::new();
+        for disk in &disks {
+            let Some(path) = scoped_resource(&disk["selfLink"], project, number) else {
+                continue;
+            };
+            if !requested.contains(path) {
+                continue;
+            }
+            let Some((IMAGE_PROJECT, source)) = project_resource(&disk["sourceImage"]) else {
+                continue;
+            };
+            let Some(image) = source.strip_prefix("global/images/").filter(|n| name(n)) else {
+                continue;
+            };
+            let Some(id) = disk["sourceImageId"].as_str().filter(|s| {
+                s.parse::<u64>()
+                    .is_ok_and(|v| v != 0 && v.to_string() == *s)
+            }) else {
+                continue;
+            };
+            sources.push((path, image, id));
+        }
+        let names = sources.iter().map(|&(_, image, _)| image).collect();
+        let images = self.boot_resources(IMAGE_PROJECT, "images", &names).await;
+        let approved: BTreeSet<_> = images
+            .iter()
+            .filter_map(|image| {
+                let (owner, path) = project_resource(&image["selfLink"])?;
+                (owner == IMAGE_PROJECT && image["family"] == IMAGE_FAMILY)
+                    .then_some((path.strip_prefix("global/images/")?, image["id"].as_str()?))
+            })
+            .collect();
+        sources
+            .into_iter()
+            .filter(|&(_, image, id)| approved.contains(&(image, id)))
+            .map(|(disk, _, _)| disk.to_owned())
+            .collect()
+    }
+
+    async fn approved_boot_disk(
+        &self,
+        scope: &GceScope,
+        number: Option<&str>,
+        row: &Value,
+    ) -> bool {
+        let Some(path) = boot_path(scope, number, row) else {
+            return false;
+        };
+        self.approved_boot_disks(&scope.project, number, std::slice::from_ref(row))
+            .await
+            .contains(path)
+    }
+
     async fn gce_run(
         &self,
         scope: &GceScope,
@@ -334,6 +475,7 @@ impl Clis {
                 &row["zone"],
                 &row["selfLink"],
                 &row["machineType"],
+                &row["disks"][0]["source"],
                 &row["networkInterfaces"][0]["subnetwork"],
             ]
             .into_iter()
@@ -439,9 +581,9 @@ impl Clis {
                     "--subnet",
                     &subnet,
                     "--image-project",
-                    "debian-cloud",
+                    IMAGE_PROJECT,
                     "--image-family",
-                    "debian-12",
+                    IMAGE_FAMILY,
                     "--no-service-account",
                     "--no-scopes",
                     "--boot-disk-auto-delete",
@@ -479,6 +621,12 @@ impl Clis {
         }) {
             return Err(Uncertain(UNVERIFIED.into()));
         }
+        if !self
+            .approved_boot_disk(&launch.scope, number.as_deref(), row)
+            .await
+        {
+            return Err(Uncertain(UNVERIFIED.into()));
+        }
         Ok(found)
     }
 
@@ -502,6 +650,9 @@ impl Clis {
             .as_array()
             .ok_or("Expected a Google Cloud instance list")?;
         let mut incomplete = warning || rows.len() > MAX_INSTANCES;
+        let approved = self
+            .approved_boot_disks(&scope.project, number.as_deref(), rows)
+            .await;
         let mut verified = BTreeMap::new();
         for row in rows.iter().take(MAX_INSTANCES) {
             let Ok((location, id, _)) = identity(&scope.project, number.as_deref(), row) else {
@@ -510,7 +661,13 @@ impl Clis {
             };
             match verified.entry((location.zone, id)) {
                 Entry::Vacant(slot) => {
-                    let owned = machine(&scope.project, number.as_deref(), row).ok();
+                    let mut owned = machine(&scope.project, number.as_deref(), row).ok();
+                    if let Some(ref mut machine) = owned
+                        && !boot_path(&machine.scope, number.as_deref(), row)
+                            .is_some_and(|p| approved.contains(p))
+                    {
+                        machine.gce_settings = None;
+                    }
                     incomplete |= owned.is_none();
                     slot.insert(owned);
                 }
@@ -601,6 +758,12 @@ impl Clis {
                 .gce_settings
                 .as_ref()
                 .is_some_and(|settings| actual.gce_settings.as_ref() != Some(settings))
+        {
+            return Err(UNVERIFIED.into());
+        }
+        if !self
+            .approved_boot_disk(&actual.scope, number.as_deref(), &row)
+            .await
         {
             return Err(UNVERIFIED.into());
         }
