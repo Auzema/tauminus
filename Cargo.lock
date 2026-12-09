@@ -5702,6 +5702,8 @@ dependencies = [
 name = "tauminus-import"
 version = "0.0.0"
 dependencies = [
+ "serde",
+ "specta",
  "tauminus-app",
  "tauminus-charset",
  "tauminus-domain",

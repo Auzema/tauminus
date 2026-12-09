@@ -12,6 +12,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
+specta.workspace = true
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
 # Text in UTF-16 or Windows-1252, as Windows tools write it.

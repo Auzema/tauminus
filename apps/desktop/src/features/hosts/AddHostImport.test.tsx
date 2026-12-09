@@ -799,8 +799,95 @@ describe("File or cloud", () => {
     expect(made.opened).toEqual([]);
   });
 
+  it("remaps a picked CSV, chooses between duplicate names and reports ignored fields after saving", async () => {
+    const writes: number[][] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    await expect.element(page.getByRole("combobox", { name: "Column 6: Password" })).toBeDisabled();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect.element(page.getByText(/duplicate of item 1/)).toBeVisible();
+    await page.getByRole("checkbox", { name: /Item 2/ }).click();
+    await page.getByRole("checkbox", { name: /Item 3/ }).click();
+    const folder = page.getByRole("combobox", { name: "Column 5: Folder" });
+    await folder.selectOptions("");
+    await expect.element(page.getByRole("checkbox", { name: /Item 2/ })).toBeChecked();
+    await expect.element(page.getByRole("checkbox", { name: /Item 3/ })).not.toBeChecked();
+    await folder.selectOptions("group");
+    expect(savedHosts(made)).toEqual([]);
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Imported 1 host from a CSV file; skipped 2: web (not selected), db (not selected). Ignored fields: Password",
+      );
+    expect(writes).toEqual([[1]]);
+    const [host] = savedHosts(made);
+    expect(host).toMatchObject({
+      label: "web",
+      address: "second.example",
+      settings: { user: "dev", port: 2200 },
+    });
+    expect(
+      made.app.hosts.getSnapshot().view.groups.find((group) => group.id === host?.group)?.name,
+    ).toBe("lab");
+    expect(made.tried).toEqual([]);
+    expect(made.opened).toEqual([]);
+  });
+
+  it("requires a new choice after clearing and restoring the address mapping", async () => {
+    const made = await setup();
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    const address = page.getByRole("combobox", { name: "Column 2: Machine" });
+    await address.selectOptions("host");
+    await expect.element(page.getByRole("checkbox", { name: /first.example/ })).toBeChecked();
+    await address.selectOptions("");
+    await address.selectOptions("host");
+    await expect.element(page.getByRole("checkbox", { name: /first.example/ })).not.toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(savedHosts(made)).toEqual([]);
+  });
+
+  it("discards a mapped list when Add host closes before confirmation", async () => {
+    const discarded: number[] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvDiscard(token) {
+          await client.csvDiscard(token);
+          discarded.push(token);
+        },
+      }),
+    });
+    const opened = await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect.element(page.getByRole("checkbox", { name: /first.example/ })).toBeChecked();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await opened.unmount();
+    await expect.poll(() => discarded.length).toBe(1);
+    await open(made, { mode: "fileOrCloud" });
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .not.toBeInTheDocument();
+    expect(savedHosts(made)).toEqual([]);
+  });
+
   it("says nothing when no file was picked", async () => {
-    const made = await setup({ wrap: (client) => ({ ...client, importFrom: async () => null }) });
+    const made = await setup({ wrap: (client) => ({ ...client, csvPreview: async () => null }) });
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
     await expect.element(page.getByRole("button", { name: "A CSV file…" })).not.toBeDisabled();
@@ -819,7 +906,7 @@ describe("File or cloud", () => {
         ...client,
         // A file on a stalled mount: the backend fails the import at its
         // deadline, with nothing saved.
-        async importFrom() {
+        async csvPreview() {
           reads += 1;
           await expired;
           throw new Error("the import took longer than 30 s: nothing was saved");

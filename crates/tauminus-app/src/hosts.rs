@@ -305,7 +305,15 @@ pub enum ConfigState {
 /// What importing each of `entries` would do to `inventory`, in their order
 /// (spec 4.4-R2): the checks [`HostBook::import_entries`] makes. O(H + n).
 pub fn config_states_in(inventory: &Inventory, entries: &[ConfigHost]) -> Vec<ConfigState> {
-    let saved = Saved::of(inventory);
+    import_states(inventory, entries, Repeats::NameOrAddress)
+}
+
+fn import_states(
+    inventory: &Inventory,
+    entries: &[ConfigHost],
+    repeats: Repeats,
+) -> Vec<ConfigState> {
+    let saved = (repeats == Repeats::NameOrAddress).then(|| Saved::of(inventory));
     let labels: std::collections::HashSet<&str> =
         inventory.hosts().map(|h| h.label.as_str()).collect();
     // An entry is only read here; the id it would get is made on import.
@@ -324,9 +332,12 @@ pub fn config_states_in(inventory: &Inventory, entries: &[ConfigHost]) -> Vec<Co
                 Ok(host) if labels.contains(host.label.as_str()) => {
                     ConfigState::Added(host.label.as_str().to_owned())
                 }
-                Ok(host) => saved.find(&host).map_or(ConfigState::New, |label| {
-                    ConfigState::Added(label.to_owned())
-                }),
+                Ok(host) => saved
+                    .as_ref()
+                    .and_then(|saved| saved.find(&host))
+                    .map_or(ConfigState::New, |label| {
+                        ConfigState::Added(label.to_owned())
+                    }),
             }
         })
         .collect()
@@ -1409,6 +1420,18 @@ impl HostBook {
         entries: &[ConfigHost],
     ) -> Result<Vec<ConfigState>, HostBookError> {
         Ok(config_states_in(&self.saved_now().await?, entries))
+    }
+
+    /// File imports allow different profiles at the same address.
+    pub async fn file_import_states(
+        &self,
+        entries: &[ConfigHost],
+    ) -> Result<Vec<ConfigState>, HostBookError> {
+        Ok(import_states(
+            &self.saved_now().await?,
+            entries,
+            Repeats::Name,
+        ))
     }
 
     /// The list as the store holds it now, for a preview: the file is

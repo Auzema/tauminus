@@ -679,6 +679,16 @@ export const commands = {
 	 */
 	durabilityWarning: string | null,
 } | null, CommandError>(__TAURI_INVOKE("hosts_import_from", { kind })),
+	csvPreview: () => typedError<{
+	token: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	omittedRows: number,
+	omittedColumns: number,
+} | null, CommandError>(__TAURI_INVOKE("csv_preview")),
+	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
+	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
+	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),
 	/**
 	 *  Lists a cloud account through its CLI and shows what an import would
 	 *  do. Nothing is saved.
@@ -1622,6 +1632,40 @@ export type CrumbView = {
 	/**  The folder's own name; the whole root for a root. */
 	name: string,
 	path: string,
+};
+
+export type CsvColumn = {
+	name: string,
+	field: CsvField | null,
+	locked: boolean,
+};
+
+/**  The host property read from a source column. */
+export type CsvField = "name" | "host" | "port" | "user" | "group" | "protocol" | "id" | "parent" | "nodeType";
+
+export type CsvImported = {
+	result: ImportResult,
+	ignoredFields: string[],
+	omittedColumns: number,
+	omittedRows: number,
+};
+
+export type CsvPreview = {
+	token: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	omittedRows: number,
+	omittedColumns: number,
+};
+
+export type CsvRow = {
+	sourceItem: number,
+	name: string,
+	address: string,
+	user: string | null,
+	port: number,
+	group: string[],
+	problem: string | null,
 };
 
 export type DependencyActionView = "install" | "update";

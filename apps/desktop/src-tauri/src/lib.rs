@@ -238,6 +238,10 @@ macro_rules! registered_commands {
             config_import::ssh_config_preview,
             config_import::hosts_import_ssh_config_chosen::<tauri::Wry>,
             import::hosts_import_from::<tauri::Wry>,
+            import::csv_preview::csv_preview::<tauri::Wry>,
+            import::csv_preview::csv_remap,
+            import::csv_preview::csv_import_chosen,
+            import::csv_preview::csv_discard,
             cloud::cloud_preview,
             cloud::cloud_import,
             update::update_version::<tauri::Wry>,
@@ -452,6 +456,7 @@ fn manage_hosts<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::
     });
     // The ~/.ssh/config reading Add host shows, which an import saves from.
     app.manage(config_import::ConfigImport::default());
+    app.manage(import::csv_preview::CsvImport::default());
 }
 
 /// The snippet and highlight libraries, each kept as it is and reported
