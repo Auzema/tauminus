@@ -15,7 +15,7 @@ use tauminus_store::{install_runs::StateInstallRuns, preflight::StateInventory};
 use tauri::test::MockRuntime;
 use tauri::{App, Manager as _};
 
-use super::{SecretFlowCanaries, app, call};
+use super::{SecretFlowCanaries, app, call, save_password_identity};
 use crate::{preflight::PreflightState, runtime_install::InstallState, settings::StateDb};
 
 const PREVIOUS_PATH: &str = "/home/ops/fixture-228-previous-host/bin/tmux";
@@ -88,16 +88,7 @@ fn saved_host_views_hide_stale_paths_and_install_tokens() {
     }
     let (app, _dir) = app("saved-host-status");
     app.manage(canaries);
-    call(&app, "vault_create", json!({"password": MASTER})).unwrap();
-    let identity = call(
-        &app,
-        "identity_save",
-        json!({"identity": {"name": "Build user", "user": "ops", "password": PASSWORD}}),
-    )
-    .unwrap();
-    let identities = call(&app, "identities_list", json!({})).unwrap();
-    assert_eq!(identities[0]["id"], identity);
-    assert_eq!(identities[0]["hasPassword"], true);
+    let identity = save_password_identity(&app, MASTER, PASSWORD);
     let save = |id: Option<&str>, address: &str| {
         call(
             &app,
