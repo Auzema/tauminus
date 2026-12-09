@@ -8,7 +8,7 @@ use serde::Serialize;
 use specta::Type;
 use tauminus_agents::{LaunchPlan, LaunchRequest, Launcher};
 use tauminus_app::agents::{AgentError, StartRequest};
-use tauminus_app::ports::AgentRuntimeError;
+use tauminus_app::ports::{AgentRuntimeError, Terminator};
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
 use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
@@ -335,12 +335,9 @@ impl Foreground {
             from_chat,
             proof,
         } = self;
-        let reaped = prepared
-            .as_ref()
-            .and_then(|_| stream.terminator.child_reaped());
-        let child = prepared
-            .as_ref()
-            .and_then(|_| stream.terminator.handoff_child());
+        let terminator = prepared.as_ref().map(|_| stream.terminator.as_ref());
+        let reaped = terminator.and_then(Terminator::child_reaped);
+        let child = terminator.and_then(Terminator::handoff_child);
         // Enrollment records a candidate; the stopped child must match both held
         // descriptors at the destructive handoff. Do not permanently exclude a
         // process if an early /proc observation races the startup/exit transition.
