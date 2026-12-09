@@ -47,46 +47,22 @@ fn webview_capability_holds_no_updater_plugin_permission() {
     assert!(perms.iter().any(|p| p == "allow-update-restart"));
 }
 
-/// The check and download the app runs, against a local server. Debug
-/// builds only: release builds refuse its plain HTTP, as they should. The
-/// client heeds `HTTP_PROXY`, so a proxy set without `NO_PROXY=127.0.0.1`
-/// fails these tests.
-#[cfg(debug_assertions)]
-mod signed {
-    use std::io::{Read, Write};
+mod loopback {
+    use std::io::{ErrorKind, Read, Write};
     use std::net::TcpListener;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::process::Command;
+    use std::time::Duration;
 
     use serde_json::{Value, json};
-    use tauri::Manager;
-    use tauri::ipc::Channel;
+    use tauri::Manager as _;
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+    use tauri_plugin_updater::UpdaterExt as _;
 
-    use super::super::{
-        CommandError, ErrorCode, PostponedOutcome, ReadyUpdate, StagedManifest, StartupError,
-        Updates, WATCH, apply_postponed_from_dir, apply_postponed_with_verifier, download,
-        install_with_options, is_newer_version, persist_staged_files, postpone_ready,
-        recheck_staged_without_launching, retry_recovered_update, update_check, update_install,
-        update_restart, update_version, windows_installer_command,
-    };
-
-    /// A bundle and its signatures, made with the test key in
-    /// `xtask/tests/fixtures`, which signs nothing anyone installs.
-    fn fixture(name: &str) -> Vec<u8> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/update")
-            .join(name);
-        std::fs::read(path).unwrap()
-    }
-
-    fn text(name: &str) -> String {
-        String::from_utf8(fixture(name)).unwrap()
-    }
+    use super::super::Updates;
+    use crate::ipc_tests::SecretFlowCanaries;
 
     /// The app's own updater settings, from `tauri.conf.json`.
-    fn app_settings() -> Value {
+    pub(super) fn app_settings() -> Value {
         let conf: Value = serde_json::from_slice(
             &std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tauri.conf.json")).unwrap(),
         )
@@ -97,44 +73,65 @@ mod signed {
     /// Serves `latest.json`, announcing 99.0.0 with `signature`, and `bundle`,
     /// over HTTP on 127.0.0.1 until the test process ends. Returns the
     /// `latest.json` URL.
-    fn serve(bundle: Vec<u8>, signature: &str) -> String {
+    pub(super) fn serve(bundle: Vec<u8>, signature: &str) -> String {
+        serve_with_bundle_response(bundle, signature, Ok("200 OK"))
+    }
+
+    pub(super) fn serve_with_bundle_response(
+        bundle: Vec<u8>,
+        signature: &str,
+        bundle_response: Result<&'static str, ErrorKind>,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
         let latest = json!({
             "version": "99.0.0",
             "notes": "",
             "pub_date": "2026-10-27T00:00:00Z",
             "platforms": {
-                "tauminus-test": { "url": format!("{base}/bundle?token=fixture-private-update"), "signature": signature },
+                "tauminus-test": {
+                    "url": format!("http://fixture-private-user:fixture-private-pass@{address}/fixture-private-bundle.MSI?token=fixture-private-update#fixture-private-fragment"),
+                    "signature": signature,
+                },
             },
         })
         .to_string()
         .into_bytes();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
+            let mut accepting = Some(listener);
+            while let Some(socket) = &accepting {
+                let Ok((mut stream, _)) = socket.accept() else {
+                    continue;
+                };
                 let mut request = Vec::new();
                 let mut byte = [0u8; 1];
                 while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
                     request.push(byte[0]);
                 }
-                let body = if request.starts_with(b"GET /latest.json ") {
-                    &latest
+                let (status, body) = if request.starts_with(b"GET /latest.json ") {
+                    if bundle_response == Err(ErrorKind::ConnectionRefused) {
+                        // Close the listener before delivering the manifest on the accepted stream.
+                        accepting = None;
+                    }
+                    ("200 OK", &latest)
+                } else if let Ok(status) = bundle_response {
+                    (status, &bundle)
                 } else {
-                    &bundle
+                    // Close the bundle connection before its HTTP response.
+                    continue;
                 };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(body);
             }
         });
-        format!("{base}/latest.json")
+        format!("http://{address}/latest.json")
     }
 
-    fn updater_app(settings: Value) -> tauri::App<MockRuntime> {
+    pub(super) fn updater_app(settings: Value) -> tauri::App<MockRuntime> {
         let mut context = mock_context(noop_assets());
         context
             .config_mut()
@@ -152,6 +149,134 @@ mod signed {
             .unwrap();
         app.manage(Updates::default());
         app
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the parent reads both child streams after the global subscriber exits"
+    )]
+    fn raw_manifest_stays_out_of_desktop_logs() {
+        const TEST: &str = "update::tests::loopback::raw_manifest_stays_out_of_desktop_logs";
+        const CHILD: &str = "TAUMINUS_TEST_UPDATER_LOG_CHILD";
+        const INFO: &str = "verified local update manifest";
+        const DEBUG: &str = "desktop debug logging receipt";
+        const TRACE: &str = "desktop trace logging receipt";
+
+        let signature = include_str!("../../tests/fixtures/update/bundle-99.0.0.sig").trim();
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            crate::init_logging();
+            let mut settings = app_settings();
+            settings["endpoints"] = json!([serve(Vec::new(), signature)]);
+            // Only the test manifest endpoint uses loopback HTTP, including in release builds.
+            settings["dangerousInsecureTransportProtocol"] = json!(true);
+            let app = updater_app(settings);
+            let update = tauri::async_runtime::block_on(async {
+                app.handle()
+                    .updater_builder()
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .unwrap()
+                    .check()
+                    .await
+                    .unwrap()
+                    .expect("the local manifest announces a newer release")
+            });
+            assert_eq!(update.version, "99.0.0");
+            assert!(update.signature == signature, "missing fixture signature");
+            assert!(
+                update.download_url.query() == Some("token=fixture-private-update"),
+                "missing fixture download URL"
+            );
+            tracing::info!(target: "tauri_plugin_updater::updater", "{INFO}");
+            tracing::debug!("{DEBUG}");
+            tracing::trace!("{TRACE}");
+            return;
+        }
+
+        for (filter, debug, trace) in [
+            (None, false, false),
+            (Some("debug"), true, false),
+            (
+                Some("trace,tauri_plugin_updater::updater=trace"),
+                true,
+                true,
+            ),
+        ] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([TEST, "--exact", "--nocapture", "--color", "never"])
+                .env(CHILD, TEST)
+                .env("NO_PROXY", "127.0.0.1")
+                .env("no_proxy", "127.0.0.1")
+                .env_remove("TAUMINUS_LOG");
+            if let Some(filter) = filter {
+                command.env("TAUMINUS_LOG", filter);
+            }
+            let output = command.output().unwrap();
+            SecretFlowCanaries(vec![signature, "fixture-private-"]).check_output(&output);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{filter:?}: {stdout}{stderr}");
+            let logged = |message: &str| stdout.contains(message) || stderr.contains(message);
+            assert!(logged(INFO), "missing updater info receipt for {filter:?}");
+            assert_eq!(logged(DEBUG), debug, "desktop debug receipt for {filter:?}");
+            assert_eq!(logged(TRACE), trace, "desktop trace receipt for {filter:?}");
+        }
+    }
+}
+
+/// The check and download the app runs, against a local server. Debug
+/// builds only: release builds refuse its plain HTTP, as they should. The
+/// client heeds `HTTP_PROXY`, so a proxy set without `NO_PROXY=127.0.0.1`
+/// fails these tests.
+#[cfg(debug_assertions)]
+mod signed {
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+    use tauri::Manager;
+    use tauri::ipc::Channel;
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+    use super::super::{
+        CommandError, ErrorCode, InstallerKind, PostponedOutcome, ReadyUpdate, StagedManifest,
+        StartupError, Updates, WATCH, apply_postponed_from_dir, apply_postponed_with_verifier,
+        download, install_with_options, is_newer_version, persist_staged_files, postpone_ready,
+        read_staged_bundle, read_staged_manifest, recheck_staged_without_launching,
+        retry_recovered_update, update_check, update_install, update_restart, update_version,
+        windows_installer_command,
+    };
+    use super::loopback::{app_settings, serve, serve_with_bundle_response, updater_app};
+
+    /// A bundle and its signatures, made with the test key in
+    /// `xtask/tests/fixtures`, which signs nothing anyone installs.
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/update")
+            .join(name);
+        std::fs::read(path).unwrap()
+    }
+
+    fn text(name: &str) -> String {
+        String::from_utf8(fixture(name)).unwrap()
+    }
+
+    fn read_staged_msi(dir: &std::path::Path) -> StagedManifest {
+        let raw = std::fs::read_to_string(dir.join("staged.json")).unwrap();
+        for private in ["downloadUrl", "://", "fixture-private-"] {
+            assert!(
+                !raw.contains(private),
+                "private download data in staged.json"
+            );
+        }
+        let saved: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved["installerKind"], "msi");
+        serde_json::from_value(saved).unwrap()
     }
 
     #[test]
@@ -239,7 +364,10 @@ mod signed {
         // Signed for 98.0.0, announced as 99.0.0: an older bundle passed off
         // as the new one.
         let refused = refusal(fetch(bundle.clone(), "bundle-98.0.0.sig", false).await);
-        assert!(refused.contains("signed for version 98.0.0"), "{refused}");
+        assert!(
+            refused.contains("signed for a different version"),
+            "{refused}"
+        );
 
         // `requireSignedVersion` in tauri.conf.json refuses a signature that
         // names no version.
@@ -402,12 +530,19 @@ mod signed {
             .await
             .unwrap();
 
+            let downloaded = read_staged_msi(&staging_dir);
+            assert!(!downloaded.postponed);
+
             // User chooses Later: persists postponed=true to disk and app keeps running.
             postpone_ready(&app.state::<Updates>()).unwrap();
-            assert!(staging_dir.join("staged.json").exists());
-            let saved: StagedManifest =
-                serde_json::from_slice(&std::fs::read(staging_dir.join("staged.json")).unwrap())
-                    .unwrap();
+            let saved = read_staged_msi(&staging_dir);
+            assert_eq!(
+                saved,
+                StagedManifest {
+                    postponed: true,
+                    ..downloaded
+                }
+            );
             assert!(staging_dir.join(&saved.bundle_file).exists());
             // App exits (dropped here).
         }
@@ -465,7 +600,7 @@ mod signed {
             current_version: "0.15.0-1".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: "test-sig".to_owned(),
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v0.15.0-2/tauminus_0.15.0-2_x64-setup.exe".to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: true,
             bundle_file: "staged.bin".to_owned(),
         };
@@ -609,7 +744,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: "test-sig".to_owned(),
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus_99.0.0_x64-setup.exe".to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: true,
             bundle_file: "staged.bin".to_owned(),
         };
@@ -656,12 +791,85 @@ mod signed {
     }
 
     #[test]
-    fn http_error_variant_maps_to_protocol_error_not_offline() {
-        let err = super::super::failed(&tauri_plugin_updater::Error::Network(
-            "Download request failed with status: 404 Not Found".to_owned(),
-        ));
-        assert_eq!(err.code, ErrorCode::ProtocolError);
-        assert!(err.message.contains("404"));
+    fn a_refused_bundle_connection_stays_offline_and_can_be_retried() {
+        let mut settings = app_settings();
+        settings["endpoints"] = json!([serve_with_bundle_response(
+            Vec::new(),
+            &text("bundle-99.0.0.sig"),
+            Err(ErrorKind::ConnectionRefused)
+        )]);
+        let app = updater_app(settings);
+        let checked = crate::ipc_tests::call(&app, "update_check", json!({})).unwrap();
+        assert_eq!(checked["update"]["version"], "99.0.0");
+
+        // Retry uses the pending update without a second manifest check.
+        for _ in 0..2 {
+            let err = crate::ipc_tests::call(
+                &app,
+                "update_install",
+                json!({"onProgress": "__CHANNEL__:1"}),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                json!({
+                    "code": "connect_failed",
+                    "message": "could not reach the update server",
+                    "class": null
+                })
+            );
+        }
+        let later = crate::ipc_tests::call(&app, "update_postpone", json!({})).unwrap_err();
+        assert_eq!(
+            later,
+            json!({
+                "code": "not_found",
+                "message": "no update is ready to postpone",
+                "class": null
+            })
+        );
+    }
+
+    #[test]
+    fn failed_bundle_requests_return_only_the_public_error_to_the_webview() {
+        for response in [Ok("404 Not Found"), Err(ErrorKind::UnexpectedEof)] {
+            let mut settings = app_settings();
+            settings["endpoints"] = json!([serve_with_bundle_response(
+                Vec::new(),
+                &text("bundle-99.0.0.sig"),
+                response
+            )]);
+            let app = updater_app(settings);
+            let check = crate::ipc_tests::call(&app, "update_check", json!({})).unwrap();
+            assert_eq!(check["update"]["version"], "99.0.0");
+            let err = crate::ipc_tests::call(
+                &app,
+                "update_install",
+                json!({"onProgress": "__CHANNEL__:1"}),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                json!({
+                    "code": "protocol_error",
+                    "message": "the request to the update server failed",
+                    "class": null
+                })
+            );
+            let updates = app.state::<Updates>();
+            let state = updates.0.lock().unwrap();
+            let pending = state
+                .pending
+                .as_ref()
+                .expect("download remains available for retry");
+            assert!(
+                pending
+                    .download_url
+                    .query_pairs()
+                    .any(|(k, v)| k == "token" && v == "fixture-private-update")
+            );
+            assert!(state.ready.is_none());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -674,7 +882,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: "test-sig".to_owned(),
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus_99.0.0_x64-setup.exe".to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: false,
             bundle_file: "staged.bin".to_owned(),
         };
@@ -711,35 +919,55 @@ mod signed {
         let _ = std::fs::remove_dir_all(&staging_dir);
         std::fs::create_dir_all(&staging_dir).unwrap();
 
-        let manifest = StagedManifest {
-            version: "99.0.0".to_owned(),
-            current_version: "0.14.0".to_owned(),
-            target: "windows-x86_64".to_owned(),
-            signature: signature.trim().to_owned(),
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus_99.0.0_x64-setup.exe".to_owned(),
-            postponed: false,
-            bundle_file: "staged.bin".to_owned(),
-        };
-        std::fs::write(
-            staging_dir.join("staged.json"),
-            serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
+        // The original manifest stored a URL and defaulted to staged.bin.
+        let legacy = json!({
+            "version": "99.0.0",
+            "currentVersion": "0.14.0",
+            "target": "windows-x86_64",
+            "signature": signature.trim(),
+            "downloadUrl": "https://fixture-private-user:fixture-private-pass@example.test/fixture-private-setup.MsI?token=fixture-private-update#fixture-private-fragment",
+            "postponed": false,
+        });
+        let original = serde_json::to_vec(&legacy).unwrap();
+        std::fs::write(staging_dir.join("staged.json"), &original).unwrap();
         std::fs::write(staging_dir.join("staged.bin"), &bundle).unwrap();
 
         let updates = Updates::default();
         updates.set_staging_dir(staging_dir.clone());
-        updates.0.lock().unwrap().ready = Some(ReadyUpdate::Recovered {
-            manifest,
-            bytes: bundle.clone(),
-            error: None,
-        });
+        // Recovery is read-only even when the next manifest write would fail.
+        let blocked_tmp = staging_dir.join("staged.tmp");
+        std::fs::create_dir(&blocked_tmp).unwrap();
+        assert_eq!(
+            apply_postponed_from_dir(
+                &staging_dir,
+                "0.14.0",
+                pubkey.trim(),
+                Some(&updates),
+                |_, _| panic!("an update waiting for explicit retry must not launch"),
+            ),
+            PostponedOutcome::Recovered("99.0.0".to_owned())
+        );
+        let before_later = read_staged_manifest(&staging_dir).unwrap().unwrap();
+        assert_eq!(
+            postpone_ready(&updates).unwrap_err().code,
+            ErrorCode::StoreFailed
+        );
+        assert!(std::fs::read(staging_dir.join("staged.json")).unwrap() == original);
+        assert_eq!(
+            std::fs::read(staging_dir.join("staged.bin")).unwrap(),
+            bundle
+        );
+        std::fs::remove_dir(&blocked_tmp).unwrap();
 
         // User chooses Later on the recovered update, arming `postponed = true` on disk.
         postpone_ready(&updates).unwrap();
-        let armed: StagedManifest =
-            serde_json::from_slice(&std::fs::read(staging_dir.join("staged.json")).unwrap())
-                .unwrap();
+        assert!(
+            read_staged_bundle(&staging_dir, &before_later)
+                .unwrap_err()
+                .is_unresolved()
+        );
+        let armed = read_staged_msi(&staging_dir);
+        assert_eq!(armed.bundle_file, "staged.bin");
         assert!(armed.postponed);
 
         // If disarm cannot be written, explicit Retry stops before launching and retains the package.
@@ -760,9 +988,7 @@ mod signed {
         retry_recovered_update(&updates, pubkey.trim(), |m, bytes| {
             assert!(!m.postponed);
             assert_eq!(bytes, bundle.as_slice());
-            let on_disk: StagedManifest =
-                serde_json::from_slice(&std::fs::read(staging_dir.join("staged.json")).unwrap())
-                    .unwrap();
+            let on_disk = read_staged_msi(&staging_dir);
             assert!(
                 !on_disk.postponed,
                 "staged.json must be disarmed on disk before launching installer"
@@ -837,12 +1063,13 @@ mod signed {
 
     #[test]
     fn windows_installer_command_preserves_relaunch_for_nsis_and_msi() {
+        let kind = |url| InstallerKind::from_url(&tauri::Url::parse(url).unwrap());
         let nsis_manifest = StagedManifest {
             version: "0.15.0".to_owned(),
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: String::new(),
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v0.15.0/Tauminus_0.15.0_x64-setup.exe".to_owned(),
+            installer_kind: kind("https://example.test/setup.exe?name=other.msi#other.msi"),
             postponed: true,
             bundle_file: "staged.bin".to_owned(),
         };
@@ -854,7 +1081,7 @@ mod signed {
         assert_eq!(nsis_args, vec!["/P", "/UPDATE", "/R"]);
 
         let msi_manifest = StagedManifest {
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v0.15.0/Tauminus_0.15.0_x64_en-US.msi".to_owned(),
+            installer_kind: kind("https://example.test/setup.MsI?name=other.exe#other.exe"),
             ..nsis_manifest
         };
         let (msi_prog, msi_args) = windows_installer_command(
@@ -973,7 +1200,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: "test-sig".to_owned(),
-            download_url: "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus_99.0.0_x64-setup.exe".to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: false,
             bundle_file: "staged.bin".to_owned(),
         };
@@ -1064,9 +1291,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: "sig".to_owned(),
-            download_url:
-                "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus.exe"
-                    .to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: true,
             bundle_file: "../outside-secret.txt".to_owned(),
         };
@@ -1145,6 +1370,51 @@ mod signed {
     }
 
     #[test]
+    fn a_delayed_recovery_read_preserves_the_replacement_bundle() {
+        let dir =
+            std::env::temp_dir().join(format!("tauminus-update-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle = fixture("bundle");
+        let legacy = json!({
+            "version": "98.0.0",
+            "currentVersion": "0.14.0",
+            "target": "windows-x86_64",
+            "signature": text("bundle-98.0.0.sig").trim(),
+            "downloadUrl": "https://example.test/setup.MSI?token=fixture-private-update",
+            "postponed": false,
+        });
+        std::fs::write(dir.join("staged.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        std::fs::write(dir.join("staged.bin"), &bundle).unwrap();
+        let snapshot = read_staged_manifest(&dir).unwrap().unwrap();
+
+        let next = StagedManifest {
+            version: "99.0.0".to_owned(),
+            signature: text("bundle-99.0.0.sig").trim().to_owned(),
+            bundle_file: "staged-99.0.0.bin".to_owned(),
+            ..snapshot.clone()
+        };
+        persist_staged_files(&dir, &next, &bundle).unwrap();
+        assert!(!dir.join(&snapshot.bundle_file).exists());
+        assert!(
+            read_staged_bundle(&dir, &snapshot)
+                .unwrap_err()
+                .is_unresolved()
+        );
+        assert_eq!(read_staged_msi(&dir), next);
+        assert_eq!(
+            apply_postponed_from_dir(
+                &dir,
+                "0.14.0",
+                text("signer.key.pub").trim(),
+                None,
+                |_, _| panic!("manual recovery must not launch"),
+            ),
+            PostponedOutcome::Recovered("99.0.0".to_owned())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn failed_replacement_manifest_preserves_previous_staged_pair() {
         let staging_dir = std::env::temp_dir().join(format!(
             "tauminus-update-atomic-pair-{}-{}",
@@ -1159,9 +1429,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: text("bundle-98.0.0.sig").trim().to_owned(),
-            download_url:
-                "https://github.com/KKloudTarus/tauminus/releases/download/v98.0.0/tauminus.exe"
-                    .to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: true,
             bundle_file: "staged-98.0.0-old.bin".to_owned(),
         };
@@ -1209,9 +1477,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "tauminus-test".to_owned(),
             signature: text("bundle-99.0.0.sig").trim().to_owned(),
-            download_url:
-                "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus.exe"
-                    .to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: true,
             bundle_file: "staged-99.0.0.bin".to_owned(),
         };
@@ -1371,9 +1637,7 @@ mod signed {
             current_version: "0.14.0".to_owned(),
             target: "windows-x86_64".to_owned(),
             signature: "sig".to_owned(),
-            download_url:
-                "https://github.com/KKloudTarus/tauminus/releases/download/v99.0.0/tauminus.exe"
-                    .to_owned(),
+            installer_kind: InstallerKind::Exe,
             postponed: true,
             bundle_file: "staged.bin".to_owned(),
         };

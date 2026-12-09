@@ -237,6 +237,16 @@ jobs:
             dbus-run-session -- cargo test "${args[@]}" --test-threads=1
           done
 
+      - name: Check packaged updater manifest logging
+        shell: bash
+        run: |
+          test_name=update::tests::loopback::raw_manifest_stays_out_of_desktop_logs
+          args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol
+                --config 'profile.test.package.tauminus-desktop.debug-assertions=false' "$test_name" -- --exact)
+          cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
+          cargo test "${args[@]}" --color never |
+            awk -v receipt="test $test_name ... ok" '{ print } $0 == receipt { passes++ } END { exit (passes != 1) }'
+
   web:
     name: Frontend
     outputs:

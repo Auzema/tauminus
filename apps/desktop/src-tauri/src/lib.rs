@@ -71,7 +71,9 @@ use tauminus_store::{
 };
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    EnvFilter, filter::Targets, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
 
 // Both the IPC handler and the TypeScript exporter use this list.
 macro_rules! registered_commands {
@@ -1496,12 +1498,23 @@ fn remove_retired_ai_settings(config_dir: &std::path::Path) {
     }
 }
 
-pub fn run() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+fn init_logging() {
+    let configured =
+        EnvFilter::try_from_env("TAUMINUS_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // The updater logs raw manifests at verbose levels, including private download URLs.
+    // Apply its ceiling independently of even a more specific TAUMINUS_LOG directive.
+    let ceiling = Targets::new()
+        .with_default(tracing::Level::TRACE)
+        .with_target("tauri_plugin_updater", tracing::Level::INFO);
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(configured)
+        .with(ceiling)
         .init();
+}
+
+pub fn run() -> anyhow::Result<()> {
+    init_logging();
 
     let app = tauri::Builder::default();
     #[cfg(feature = "bench-terminal-trace")]

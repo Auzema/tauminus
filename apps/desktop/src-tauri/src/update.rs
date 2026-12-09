@@ -95,6 +95,38 @@ fn safe_bundle_path(dir: &Path, bundle_file: &str) -> Option<PathBuf> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", try_from = "String")]
+enum InstallerKind {
+    Exe,
+    Msi,
+}
+
+impl InstallerKind {
+    fn from_url(url: &tauri::Url) -> Self {
+        if url.path().to_ascii_lowercase().ends_with(".msi") {
+            Self::Msi
+        } else {
+            Self::Exe
+        }
+    }
+}
+
+impl TryFrom<String> for InstallerKind {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "exe" => Ok(Self::Exe),
+            "msi" => Ok(Self::Msi),
+            // Older manifests stored the download URL. Keep only its installer kind.
+            url => tauri::Url::parse(url)
+                .map(|url| Self::from_url(&url))
+                .map_err(|_| "invalid staged installer kind"),
+        }
+    }
+}
+
 /// Persisted metadata needed to reverify and apply a postponed staged update
 /// offline on the next launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,7 +136,8 @@ pub(crate) struct StagedManifest {
     pub(crate) current_version: String,
     pub(crate) target: String,
     pub(crate) signature: String,
-    pub(crate) download_url: String,
+    #[serde(alias = "downloadUrl")]
+    installer_kind: InstallerKind,
     pub(crate) postponed: bool,
     #[serde(default = "default_bundle_file")]
     pub(crate) bundle_file: String,
@@ -290,16 +323,32 @@ fn view(update: &Update) -> UpdateView {
 }
 
 fn failed(error: &tauri_plugin_updater::Error) -> CommandError {
-    // Only genuine connection/DNS/timeout errors map to ConnectFailed (Offline).
-    // `Error::Network` is used by tauri-plugin-updater for HTTP 4xx/5xx responses
-    // where the server answered, so those map to ProtocolError (Failed).
-    let code = match error {
-        tauri_plugin_updater::Error::Reqwest(err) if err.is_connect() || err.is_timeout() => {
-            ErrorCode::ConnectFailed
+    use tauri_plugin_updater::Error;
+
+    // Transport and manifest errors can include the complete URL or other remote input.
+    let message = match error {
+        Error::Reqwest(err) if err.is_connect() || err.is_timeout() => {
+            return CommandError::new(
+                ErrorCode::ConnectFailed,
+                "could not reach the update server",
+            );
         }
-        _ => ErrorCode::ProtocolError,
+        Error::Reqwest(_) | Error::Network(_) => "the request to the update server failed",
+        Error::Minisign(minisign_verify::Error::UnexpectedKeyId) => {
+            "the update was signed with a different key"
+        }
+        Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
+            "update signature verification failed"
+        }
+        Error::SignedVersionMismatch { .. } => "the update was signed for a different version",
+        Error::MissingSignedVersion => "the update signature does not specify the version",
+        // This recovery message identifies the local backup of the app if restoration failed.
+        Error::PreviousAppNotRestored(_) => {
+            return CommandError::new(ErrorCode::ProtocolError, error.to_string());
+        }
+        _ => "the update could not be completed",
     };
-    CommandError::new(code, error.to_string())
+    CommandError::new(ErrorCode::ProtocolError, message)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -361,6 +410,51 @@ fn persist_manifest_only(dir: &Path, manifest: &StagedManifest) -> Result<(), Co
     write_atomic(&manifest_path, &manifest_bytes)
         .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))?;
     Ok(())
+}
+
+/// A valid legacy manifest keeps its on-disk form until the next staging write.
+fn read_staged_manifest(dir: &Path) -> Result<Option<StagedManifest>, StartupError> {
+    let raw = match std::fs::read(dir.join(STAGED_MANIFEST_FILE)) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(StartupError::UnresolvedRead(format!(
+                "Could not read the staged update manifest ({err}); any postponed update may still launch on a later start."
+            )));
+        }
+    };
+    serde_json::from_slice(&raw).map(Some).map_err(|_| {
+        clear_staged_files(dir);
+        StartupError::Rejected("staged update manifest is corrupt".to_owned())
+    })
+}
+
+fn read_staged_bundle(dir: &Path, manifest: &StagedManifest) -> Result<Vec<u8>, StartupError> {
+    let Some(path) = safe_bundle_path(dir, &manifest.bundle_file) else {
+        clear_staged_files(dir);
+        return Err(StartupError::Rejected(
+            "staged update manifest references an invalid bundle path".to_owned(),
+        ));
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(StartupError::UnresolvedRead(format!(
+                "Could not read the staged update bundle ({err}); any postponed update may still launch on a later start."
+            )));
+        }
+    };
+    // A replacement publishes its manifest before it removes the previous bundle.
+    if read_staged_manifest(dir)?.as_ref() != Some(manifest) {
+        return Err(StartupError::UnresolvedRead(
+            "The staged update changed during recovery. Retry to read the current update.".to_owned(),
+        ));
+    }
+    bytes.ok_or_else(|| {
+        clear_staged_files(dir);
+        StartupError::Rejected("staged update bundle is missing".to_owned())
+    })
 }
 
 fn clear_staged_files(dir: &Path) {
@@ -444,7 +538,7 @@ pub(crate) fn windows_installer_command(
     installer_path: &Path,
 ) -> (String, Vec<String>) {
     let path = installer_path.to_string_lossy().into_owned();
-    if manifest.download_url.to_ascii_lowercase().ends_with(".msi") {
+    if manifest.installer_kind == InstallerKind::Msi {
         (
             "msiexec.exe".to_owned(),
             vec![
@@ -499,7 +593,6 @@ where
     V: FnOnce(&[u8], &StagedManifest) -> Result<(), String>,
     F: FnOnce(&StagedManifest, &[u8]) -> Result<(), String>,
 {
-    let manifest_path = staging_dir.join(STAGED_MANIFEST_FILE);
     let record_error = |err: StartupError| -> PostponedOutcome {
         let reason = err.message().to_owned();
         if let Some(store) = updates {
@@ -511,27 +604,13 @@ where
         }
         PostponedOutcome::Rejected(reason)
     };
-    let manifest_raw = match std::fs::read(&manifest_path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return PostponedOutcome::None;
-        }
+    let mut manifest = match read_staged_manifest(staging_dir) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => return PostponedOutcome::None,
         Err(err) => {
-            // Preserve staged files on transient/locking read errors (e.g. a
-            // Windows sharing violation) and warn that the next-start schedule
-            // is not yet known to be cleared.
-            let reason = format!(
-                "Could not read the staged update manifest ({err}); any postponed update may still launch on a later start."
-            );
-            tracing::warn!(%reason, "staged update manifest could not be read on startup");
-            return record_error(StartupError::UnresolvedRead(reason));
+            tracing::warn!(reason = %err.message(), "could not recover staged update manifest");
+            return record_error(err);
         }
-    };
-    let Ok(mut manifest) = serde_json::from_slice::<StagedManifest>(&manifest_raw) else {
-        clear_staged_files(staging_dir);
-        return record_error(StartupError::Rejected(
-            "staged update manifest is corrupt".to_owned(),
-        ));
     };
     match is_newer_version(&manifest.version, running_version) {
         Ok(true) => {}
@@ -544,26 +623,13 @@ where
             return record_error(StartupError::Rejected(reason));
         }
     }
-    let Some(bundle_path) = safe_bundle_path(staging_dir, &manifest.bundle_file) else {
-        clear_staged_files(staging_dir);
-        return record_error(StartupError::Rejected(
-            "staged update manifest references an invalid bundle path".to_owned(),
-        ));
-    };
-    let bytes = match std::fs::read(&bundle_path) {
+    let bytes = match read_staged_bundle(staging_dir, &manifest) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            clear_staged_files(staging_dir);
-            return record_error(StartupError::Rejected(
-                "staged update bundle is missing".to_owned(),
-            ));
-        }
         Err(err) => {
-            let reason = format!(
-                "Could not read the staged update bundle ({err}); any postponed update may still launch on a later start."
-            );
-            tracing::warn!(%reason, version = %manifest.version, "staged update bundle could not be read on startup");
-            return record_error(StartupError::UnresolvedRead(reason));
+            if let StartupError::UnresolvedRead(reason) = &err {
+                tracing::warn!(%reason, version = %manifest.version, "staged update bundle could not be read on startup");
+            }
+            return record_error(err);
         }
     };
     if let Err(reason) = verify_fn(&bytes, &manifest) {
@@ -679,8 +745,10 @@ pub(crate) fn apply_postponed_on_startup<R: tauri::Runtime>(
 
 #[cfg(windows)]
 fn launch_postponed_installer(manifest: &StagedManifest, bytes: &[u8]) -> Result<(), String> {
-    let is_msi = manifest.download_url.to_ascii_lowercase().ends_with(".msi");
-    let ext = if is_msi { "msi" } else { "exe" };
+    let ext = match manifest.installer_kind {
+        InstallerKind::Exe => "exe",
+        InstallerKind::Msi => "msi",
+    };
     let temp_path = std::env::temp_dir().join(format!(
         "tauminus-update-{}-{}.{ext}",
         manifest.version,
@@ -712,10 +780,9 @@ pub(crate) fn recheck_staged_without_launching(
     pubkey_b64: &str,
     updates: &Updates,
 ) -> PostponedOutcome {
-    let manifest_path = staging_dir.join(STAGED_MANIFEST_FILE);
-    let manifest_raw = match std::fs::read(&manifest_path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+    let manifest = match read_staged_manifest(staging_dir) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => {
             updates
                 .0
                 .lock()
@@ -724,26 +791,14 @@ pub(crate) fn recheck_staged_without_launching(
             return PostponedOutcome::None;
         }
         Err(err) => {
-            let reason = format!(
-                "Could not read the staged update manifest ({err}); any postponed update may still launch on a later start."
-            );
+            let reason = err.message().to_owned();
             updates
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .startup_error = Some(StartupError::UnresolvedRead(reason.clone()));
+                .startup_error = Some(err);
             return PostponedOutcome::Rejected(reason);
         }
-    };
-    let Ok(manifest) = serde_json::from_slice::<StagedManifest>(&manifest_raw) else {
-        clear_staged_files(staging_dir);
-        let reason = "staged update manifest is corrupt".to_owned();
-        updates
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .startup_error = Some(StartupError::Rejected(reason.clone()));
-        return PostponedOutcome::Rejected(reason);
     };
     match is_newer_version(&manifest.version, running_version) {
         Ok(true) => {}
@@ -766,37 +821,15 @@ pub(crate) fn recheck_staged_without_launching(
             return PostponedOutcome::Rejected(reason);
         }
     }
-    let Some(bundle_path) = safe_bundle_path(staging_dir, &manifest.bundle_file) else {
-        clear_staged_files(staging_dir);
-        let reason = "staged update manifest references an invalid bundle path".to_owned();
-        updates
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .startup_error = Some(StartupError::Rejected(reason.clone()));
-        return PostponedOutcome::Rejected(reason);
-    };
-    let bytes = match std::fs::read(&bundle_path) {
+    let bytes = match read_staged_bundle(staging_dir, &manifest) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            clear_staged_files(staging_dir);
-            let reason = "staged update bundle is missing".to_owned();
-            updates
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .startup_error = Some(StartupError::Rejected(reason.clone()));
-            return PostponedOutcome::Rejected(reason);
-        }
         Err(err) => {
-            let reason = format!(
-                "Could not read the staged update bundle ({err}); any postponed update may still launch on a later start."
-            );
+            let reason = err.message().to_owned();
             updates
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .startup_error = Some(StartupError::UnresolvedRead(reason.clone()));
+                .startup_error = Some(err);
             return PostponedOutcome::Rejected(reason);
         }
     };
@@ -981,7 +1014,7 @@ pub(crate) async fn install_with_options(
             current_version: update.current_version.clone(),
             target: update.target.clone(),
             signature: update.signature.clone(),
-            download_url: update.download_url.to_string(),
+            installer_kind: InstallerKind::from_url(&update.download_url),
             postponed: false,
             bundle_file: next_bundle_filename(&update.version),
         };
