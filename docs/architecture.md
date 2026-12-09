@@ -268,6 +268,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `tauri-runtime-wry@2.13.0` | Wry bindings to the Tauri runtime | Apache-2.0 OR MIT | Active · 2026-12-07 | 79,954 |
 | `tauri-utils@2.11.0` | Utilities for Tauri | Apache-2.0 OR MIT | Active · 2026-12-07 | 171,970 |
 | `tempfile@3.27.0` | A library for managing temporary files and directories | MIT OR Apache-2.0 | Active · 2026-12-04 | 44,780 |
+| `time@0.3.55` | Format the Google Cloud VM termination time as an RFC 3339 UTC timestamp | MIT OR Apache-2.0 | Active · 2026-10-16 | 279,955 |
 | `toml@1.1.8+spec-1.1.0` | A native Rust encoder and decoder of TOML-formatted files and streams. Provides implementations of the standard Serialize/Deserialize traits for TOML data to facilitate deserializing and serializing Rust structures | MIT OR Apache-2.0 | Active · 2026-12-01 | 56,518 |
 | `tray-icon@0.27.0` | Create tray icons for desktop applications | MIT OR Apache-2.0 | Active · 2026-12-03 | 68,911 |
 | `unicode-width@0.1.14` | Determine displayed width of `char` and `str` types according to Unicode Standard Annex #11 rules | MIT OR Apache-2.0 | Active · 2026-10-28 | 271,615 |
