@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! OpenCode's Agent Client Protocol. Loading is read-only. Prompts are admitted
+//! `OpenCode`'s Agent Client Protocol. Loading is read-only. Prompts are admitted
 //! only after the original PTY has exited and the verified replay is displayed.
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -51,6 +51,65 @@ impl Wire {
         )
         .await
         .map_err(|_| "OpenCode did not accept the ACP request.")
+    }
+
+    async fn prompt(
+        &mut self,
+        id: &mut u64,
+        session: &str,
+        folder: &std::path::Path,
+        turn: &watch::Sender<Turn>,
+        text: &str,
+    ) -> Result<String, &'static str> {
+        *id += 1;
+        self.request(
+            *id,
+            "session/prompt",
+            json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
+        )
+        .await?;
+        let mut responses = HashMap::<String, String>::new();
+        let mut assistant_id = None;
+        let reply = self
+            .reply(*id, Some(session), |update| {
+                if update["sessionUpdate"] == "agent_message_chunk"
+                    && update["content"]["type"] == "text"
+                {
+                    let text = update["content"]["text"].as_str().ok_or(PROTOCOL)?;
+                    let message_id = update["messageId"]
+                        .as_str()
+                        .filter(|id| crate::agents::chat::opencode::id(id, "msg_"))
+                        .ok_or(WRONG)?;
+                    let response = responses.entry(message_id.to_owned()).or_default();
+                    if response.len().saturating_add(text.len()) > ASSISTANT_LIMIT {
+                        return Err("OpenCode returned too much text.");
+                    }
+                    response.push_str(text);
+                    assistant_id = Some(message_id.to_owned());
+                }
+                Ok(())
+            })
+            .await?;
+        if reply["stopReason"] != "end_turn" {
+            return Err(
+                "OpenCode could not complete this turn. Check the raw CLI before retrying.",
+            );
+        }
+        *id += 1;
+        let saved = self.history(*id, session, folder).await?;
+        let previous = turn.borrow().clone();
+        let latest = saved.completed(session).ok_or(WRONG)?;
+        let response = responses.remove(&latest.assistant).ok_or(WRONG)?;
+        if latest.user == previous.user
+            || latest.assistant == previous.assistant
+            || assistant_id.as_deref() != Some(latest.assistant.as_str())
+            || latest.user_hash != text_hash(text)
+            || saved.text(&latest.assistant) != Some(response.as_str())
+        {
+            return Err("OpenCode did not confirm the submitted turn in its saved conversation.");
+        }
+        turn.send_replace(latest);
+        Ok(response)
     }
 
     async fn history(
@@ -320,61 +379,7 @@ impl Loaded {
                         message = requests.recv() => match message { Some(message) => message, None => return Ok(()) },
                         _ = wire.child.wait() => return Err("OpenCode ended the chat."),
                     };
-                    id += 1;
-                    let prompt = async {
-                        wire.request(
-                            id,
-                            "session/prompt",
-                            json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
-                        )
-                        .await?;
-                        let mut responses = HashMap::<String, String>::new();
-                        let mut assistant_id = None;
-                        let reply = wire
-                            .reply(id, Some(&session), |update| {
-                                if update["sessionUpdate"] == "agent_message_chunk"
-                                    && update["content"]["type"] == "text"
-                                {
-                                    let text =
-                                        update["content"]["text"].as_str().ok_or(PROTOCOL)?;
-                                    let message_id = update["messageId"]
-                                        .as_str()
-                                        .filter(|id| crate::agents::chat::opencode::id(id, "msg_"))
-                                        .ok_or(WRONG)?;
-                                    let response =
-                                        responses.entry(message_id.to_owned()).or_default();
-                                    if response.len().saturating_add(text.len()) > ASSISTANT_LIMIT {
-                                        return Err("OpenCode returned too much text.");
-                                    }
-                                    response.push_str(text);
-                                    assistant_id = Some(message_id.to_owned());
-                                }
-                                Ok(())
-                            })
-                            .await?;
-                        if reply["stopReason"] != "end_turn" {
-                            return Err(
-                                "OpenCode could not complete this turn. Check the raw CLI before retrying.",
-                            );
-                        }
-                        id += 1;
-                        let saved = wire.history(id, &session, &folder).await?;
-                        let previous = turn.borrow().clone();
-                        let latest = saved.completed(&session).ok_or(WRONG)?;
-                        let response = responses.remove(&latest.assistant).ok_or(WRONG)?;
-                        if latest.user == previous.user
-                            || latest.assistant == previous.assistant
-                            || assistant_id.as_deref() != Some(latest.assistant.as_str())
-                            || latest.user_hash != text_hash(&text)
-                            || saved.text(&latest.assistant) != Some(response.as_str())
-                        {
-                            return Err(
-                                "OpenCode did not confirm the submitted turn in its saved conversation.",
-                            );
-                        }
-                        turn.send_replace(latest);
-                        Ok(response)
-                    };
+                    let prompt = wire.prompt(&mut id, &session, &folder, &turn, &text);
                     let result = tokio::time::timeout(Duration::from_secs(300), prompt)
                         .await
                         .unwrap_or(Err(

@@ -107,14 +107,14 @@ struct Event {
 }
 
 async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
-    let pid = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
-    let actual = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    let sender_pid = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
+    let actual = std::fs::metadata(format!("/proc/{sender_pid}/exe")).ok()?;
     let executable = curl.metadata().ok()?;
     if (actual.dev(), actual.ino()) != (executable.dev(), executable.ino()) {
         return None;
     }
     let mut ancestors = Vec::new();
-    let mut parent = pid;
+    let mut parent = sender_pid;
     // The CLI launches the hook directly or via its command shell.
     for _ in 0..4 {
         let (ppid, ticks) = process(parent)?;

@@ -36,6 +36,10 @@ fn supervised_raw_with_non_resume_arguments_stays_usable_after_chat_refuses() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the IPC fixture follows the same raw session through both Chat refusals"
+)]
 fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
     let (stdout, received) = mpsc::channel();
     let builder = tauri::test::mock_builder()
@@ -52,7 +56,7 @@ fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
     let mut root = PathBuf::new();
     let (app, _scratch) = app_with_builder(
         name,
-        |config| root = config.parent().unwrap().to_owned(),
+        |config| config.parent().unwrap().clone_into(&mut root),
         builder,
     );
     let folder = root.join("project");
@@ -105,13 +109,13 @@ fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
     let key = &raw["key"];
     let session = &raw["session"];
     wait_launches(&folder, 1);
-    let argv = fs::read_to_string(folder.join("launches")).unwrap();
+    let launch_log = fs::read_to_string(folder.join("launches")).unwrap();
     assert!(
-        argv.contains(&format!("[--permission-mode][{permission}]")),
-        "{argv}"
+        launch_log.contains(&format!("[--permission-mode][{permission}]")),
+        "{launch_log}"
     );
     for arg in args {
-        assert!(argv.contains(&format!("[{arg}]")), "{argv}");
+        assert!(launch_log.contains(&format!("[{arg}]")), "{launch_log}");
     }
     assert!(raw["conversation"].is_string());
     let row_key: AgentKeyView = serde_json::from_value(key.clone()).unwrap();

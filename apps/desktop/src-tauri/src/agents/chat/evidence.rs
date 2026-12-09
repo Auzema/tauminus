@@ -199,11 +199,10 @@ mod linux {
             .to_str()?
             .encode_utf16()
             .map(|c| {
-                if c <= 127 && (c as u8).is_ascii_alphanumeric() {
-                    char::from(c as u8)
-                } else {
-                    '-'
-                }
+                u8::try_from(c)
+                    .ok()
+                    .filter(u8::is_ascii_alphanumeric)
+                    .map_or('-', char::from)
             })
             .collect();
         (key.len() <= 200).then_some(key)
@@ -220,10 +219,10 @@ mod linux {
         if size > LIMIT {
             return None;
         }
-        if let Some((held, len, expected)) = &base.prefix {
-            if !same(held, file) || size <= *len || prefix_digest(file, *len)? != *expected {
-                return None;
-            }
+        if let Some((held, len, expected)) = &base.prefix
+            && (!same(held, file) || size <= *len || prefix_digest(file, *len)? != *expected)
+        {
+            return None;
         }
         if prompt.is_empty() || receipts.len() != prompt.len() {
             return None;

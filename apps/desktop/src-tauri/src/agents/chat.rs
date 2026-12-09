@@ -110,6 +110,7 @@ impl Prepared {
         raw: &mut LocalShell,
         id: Option<&AgentRef>,
     ) -> Option<Arc<Self>> {
+        use std::os::unix::fs::OpenOptionsExt as _;
         if request.host != HostRef::Local
             || request.mode != AgentMode::Supervised
             || request.executable.is_some()
@@ -146,7 +147,6 @@ impl Prepared {
         if !executable.is_absolute() || !folder.is_absolute() {
             return None;
         }
-        use std::os::unix::fs::OpenOptionsExt as _;
         let program_file = File::options()
             .read(true)
             .custom_flags(nix::libc::O_NONBLOCK)
@@ -242,6 +242,43 @@ impl Prepared {
             .env_remove("SSH_AUTH_SOCK")
             .env_remove("SSH_AGENT_PID");
         command
+    }
+
+    fn resume_shell(&self, conversation: String, token: String) -> LocalShell {
+        let args = if self.request.cli == AgentCli::OpenCode {
+            vec!["--session".into(), conversation]
+        } else {
+            vec![
+                "--permission-mode".into(),
+                "default".into(),
+                "--resume".into(),
+                conversation,
+            ]
+        };
+        LocalShell {
+            program: Some(self.program().to_string_lossy().into_owned()),
+            args,
+            cwd: Some(self.directory()),
+            env: vec![
+                ("TAUMINUS_AGENT".into(), token),
+                ("SSH_AUTH_SOCK".into(), String::new()),
+                ("SSH_AGENT_PID".into(), String::new()),
+            ],
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn attach_resume_bridge(
+        &self,
+        process: &mut LocalShell,
+        chat: Option<&OpenCodeChat>,
+    ) -> Result<Option<(&opencode::Bridge, opencode::Turn)>, CommandError> {
+        let Some(bridge) = &self.opencode else {
+            return Ok(None);
+        };
+        let chat = chat.ok_or_else(|| refused(opencode::UNCONFIRMED))?;
+        bridge.attach(process);
+        Ok(Some((bridge, chat.completed.borrow().clone())))
     }
 
     async fn supports_chat(&self) -> bool {
@@ -423,6 +460,10 @@ impl Registry {
             .ok_or_else(|| refused(UNAVAILABLE))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "register the session and its process receipts under the same owner"
+    )]
     pub(super) fn register(
         &self,
         key: SessionKey,
@@ -645,26 +686,16 @@ impl<R: Runtime> ChatTrust for NativeChatTrust<R> {
     }
 }
 
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn agent_chat_open(
-    consent: State<'_, Arc<dyn ChatTrust>>,
-    key: AgentKeyView,
-    agents: State<'_, AgentsState>,
-    sessions: State<'_, Arc<SessionManager>>,
-    projects: State<'_, ProjectsState>,
-    on_event: Channel<ChatEvent>,
-) -> Result<ChatOpened, CommandError> {
-    let key = key.try_into()?;
-    let slot = agents.chats.slot(&key)?;
-    let mut view = slot
-        .view
-        .try_lock()
-        .map_err(|_| refused("Another view switch is in progress."))?;
-    if !matches!(*view, View::Raw) || !raw_is_current(&agents, &key, &slot) {
-        return Err(refused("This raw CLI is no longer active."));
-    }
-    slot.context.check(&projects)?;
+async fn confirm_raw_handoff(
+    slot: &Arc<Slot>,
+    key: &SessionKey,
+    agents: &AgentsState,
+    sessions: &SessionManager,
+    projects: &ProjectsState,
+    consent: &dyn ChatTrust,
+) -> Result<(String, Verified), CommandError> {
+    const UNVERIFIED: &str = "The raw CLI could not confirm that all submitted prompts and completed replies are saved in its active conversation. You can continue in the raw CLI.";
+    slot.context.check(projects)?;
     let claude = slot.context.request.cli == AgentCli::ClaudeCode;
     if !slot.context.supports_chat().await {
         return Err(refused(if claude {
@@ -677,7 +708,7 @@ pub(crate) async fn agent_chat_open(
         return Err(refused(INPUT_REQUIREMENT));
     }
     #[cfg(target_os = "linux")]
-    let peek = if let Some(bridge) = &slot.context.opencode {
+    let initial_route = if let Some(bridge) = &slot.context.opencode {
         Some(
             bridge
                 .probe(false)
@@ -702,26 +733,25 @@ pub(crate) async fn agent_chat_open(
             "Chat was not opened.",
         ));
     }
-    slot.context.check(&projects)?;
-    if !raw_is_current(&agents, &key, &slot) {
+    slot.context.check(projects)?;
+    if !raw_is_current(agents, key, slot) {
         return Err(refused("This raw CLI is no longer active."));
     }
     let generation = tauminus_agents::runtime::plain_launch_token()
         .map_err(AgentError::Runtime)?
         .to_string();
     let pending = sessions.chat_pending_writes(slot.session)?;
-    let handoff = Arc::clone(&slot);
+    let handoff = Arc::clone(slot);
     #[cfg(target_os = "linux")]
     let runtime = tokio::runtime::Handle::current();
-    const UNVERIFIED: &str = "The raw CLI could not confirm that all submitted prompts and completed replies are saved in its active conversation. You can continue in the raw CLI.";
-    let mut verified = tauri::async_runtime::spawn_blocking(move || {
+    let verified = tauri::async_runtime::spawn_blocking(move || {
         let mut active = Err(UNVERIFIED);
         let ended = handoff.proof.input.end_if(&pending, |prompt, claim| {
             #[cfg(target_os = "linux")]
-            if let (Some(bridge), Some(peek)) = (&handoff.context.opencode, &peek) {
+            if let (Some(bridge), Some(initial_route)) = (&handoff.context.opencode, &initial_route) {
                 let Some(proof) = runtime
                     .block_on(bridge.probe(true))
-                    .filter(|p| p.turn() == peek.turn())
+                    .filter(|p| p.turn() == initial_route.turn())
                 else {
                     active = Err("The OpenCode conversation changed before the switch. The CLI remains open.");
                     return false;
@@ -755,6 +785,37 @@ pub(crate) async fn agent_chat_open(
     .await
     .map_err(|_| refused(UNVERIFIED))?
     .map_err(refused)?;
+    Ok((generation, verified))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_chat_open(
+    consent: State<'_, Arc<dyn ChatTrust>>,
+    key: AgentKeyView,
+    agents: State<'_, AgentsState>,
+    sessions: State<'_, Arc<SessionManager>>,
+    projects: State<'_, ProjectsState>,
+    on_event: Channel<ChatEvent>,
+) -> Result<ChatOpened, CommandError> {
+    let key = key.try_into()?;
+    let slot = agents.chats.slot(&key)?;
+    let mut view = slot
+        .view
+        .try_lock()
+        .map_err(|_| refused("Another view switch is in progress."))?;
+    if !matches!(*view, View::Raw) || !raw_is_current(&agents, &key, &slot) {
+        return Err(refused("This raw CLI is no longer active."));
+    }
+    let (generation, mut verified) = confirm_raw_handoff(
+        &slot,
+        &key,
+        &agents,
+        &sessions,
+        &projects,
+        consent.inner().as_ref(),
+    )
+    .await?;
     #[cfg(target_os = "linux")]
     let opencode = match &verified {
         Verified::OpenCode(loaded) => Some(OpenCodeChat {
@@ -884,6 +945,63 @@ pub(crate) async fn agent_chat_close(
     Ok(())
 }
 
+async fn launch_resumed_raw(
+    shells: LocalShells,
+    process: LocalShell,
+    size: TerminalSize,
+    chats: &Registry,
+    key: &SessionKey,
+    slot: &Slot,
+    #[cfg(target_os = "linux")] restore: Option<(&opencode::Bridge, opencode::Turn)>,
+) -> Result<tauminus_app::ports::TerminalStream, CommandError> {
+    let stream = tauri::async_runtime::spawn_blocking(move || shells.launch_agent(&process, size))
+        .await
+        .map_err(|_| {
+            chats.forget(key);
+            refused("The raw CLI launch did not confirm whether a process started.")
+        })?
+        .inspect_err(|error| {
+            // An adapter I/O failure can occur after spawn, before it returns a child receipt.
+            if matches!(
+                error,
+                tauminus_app::SessionError::Launch(tauminus_app::ports::LaunchError::Io(_))
+            ) {
+                chats.forget(key);
+            }
+        })?;
+    if slot.live.has_changed().is_err() {
+        stream.terminator.terminate();
+        return Err(refused("The chat was closed."));
+    }
+    // If enrolment fails after the child starts, the next attempt must wait
+    // for this child's receipt, even when the previous raw process is long gone.
+    let Some(reaped) = stream.terminator.child_reaped() else {
+        stream.terminator.terminate();
+        chats.forget(key);
+        return Err(refused("The resumed process cannot confirm its exit."));
+    };
+    *slot.raw_exit.lock().unwrap_or_else(PoisonError::into_inner) = reaped.clone();
+    #[cfg(target_os = "linux")]
+    let mut stream = stream;
+    #[cfg(target_os = "linux")]
+    if let Some((bridge, expected)) = restore {
+        let Some(child) = stream.terminator.handoff_child() else {
+            stream.terminator.terminate();
+            return Err(refused(opencode::UNCONFIRMED));
+        };
+        if !bridge
+            .resumed(&slot.context, &expected, child, reaped, &mut stream.events)
+            .await
+        {
+            stream.terminator.terminate();
+            return Err(refused(
+                "The resumed OpenCode CLI could not confirm the selected conversation and completed turn.",
+            ));
+        }
+    }
+    Ok(stream)
+}
+
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -932,38 +1050,11 @@ pub(crate) async fn agent_chat_resume_raw(
     let request = context.request.clone();
     let id = AgentRef::parse(&conversation)
         .map_err(|_| refused("The conversation reference is invalid."))?;
-    let args = if context.request.cli == AgentCli::OpenCode {
-        vec!["--session".into(), conversation]
-    } else {
-        vec![
-            "--permission-mode".into(),
-            "default".into(),
-            "--resume".into(),
-            conversation,
-        ]
-    };
-    let mut process = LocalShell {
-        program: Some(context.program().to_string_lossy().into_owned()),
-        args,
-        cwd: Some(context.directory()),
-        env: vec![
-            ("TAUMINUS_AGENT".into(), token.to_string()),
-            ("SSH_AUTH_SOCK".into(), String::new()),
-            ("SSH_AGENT_PID".into(), String::new()),
-        ],
-    };
+    let mut process = context.resume_shell(conversation, token.to_string());
 
     raw_stopped(&slot).await?;
     #[cfg(target_os = "linux")]
-    let restore = if let Some(bridge) = &context.opencode {
-        let chat = opencode
-            .as_ref()
-            .ok_or_else(|| refused(opencode::UNCONFIRMED))?;
-        bridge.attach(&mut process);
-        Some((bridge, chat.completed.borrow().clone()))
-    } else {
-        None
-    };
+    let restore = context.attach_resume_bridge(&mut process, opencode.as_ref())?;
     if let Some(peer) = peer {
         peer.stop().await.map_err(refused)?;
     }
@@ -971,49 +1062,17 @@ pub(crate) async fn agent_chat_resume_raw(
     let result = async {
         slot.check_owner(&projects)?;
         let proof = RawProof::install(&mut process, context, Some(&id));
-        let shells = shells.inner().clone();
-        let stream = tauri::async_runtime::spawn_blocking(move || shells.launch_agent(&process, size))
-            .await
-            .map_err(|_| {
-                agents.chats.forget(&key);
-                refused("The raw CLI launch did not confirm whether a process started.")
-            })?
-            .inspect_err(|error| {
-                // An adapter I/O failure can occur after spawn, before it returns a child receipt.
-                if matches!(error, tauminus_app::SessionError::Launch(tauminus_app::ports::LaunchError::Io(_))) {
-                    agents.chats.forget(&key);
-                }
-            })?;
-        if slot.live.has_changed().is_err() {
-            stream.terminator.terminate();
-            return Err(refused("The chat was closed."));
-        }
-        // If enrolment fails after the child starts, the next attempt must wait
-        // for this child's receipt, even when the previous raw process is long gone.
-        let Some(reaped) = stream.terminator.child_reaped() else {
-            stream.terminator.terminate();
-            agents.chats.forget(&key);
-            return Err(refused("The resumed process cannot confirm its exit."));
-        };
-        *slot.raw_exit.lock().unwrap_or_else(PoisonError::into_inner) = reaped.clone();
-        #[cfg(target_os = "linux")]
-        let mut stream = stream;
-        #[cfg(target_os = "linux")]
-        if let Some((bridge, expected)) = restore {
-            let Some(child) = stream.terminator.handoff_child() else {
-                stream.terminator.terminate();
-                return Err(refused(opencode::UNCONFIRMED));
-            };
-            if !bridge
-                .resumed(context, &expected, child, reaped, &mut stream.events)
-                .await
-            {
-                stream.terminator.terminate();
-                return Err(refused(
-                    "The resumed OpenCode CLI could not confirm the selected conversation and completed turn.",
-                ));
-            }
-        }
+        let stream = launch_resumed_raw(
+            shells.inner().clone(),
+            process,
+            size,
+            &agents.chats,
+            &key,
+            &slot,
+            #[cfg(target_os = "linux")]
+            restore,
+        )
+        .await?;
         Foreground {
             session_slot,
             agent_slot,
@@ -1037,7 +1096,8 @@ pub(crate) async fn agent_chat_resume_raw(
                 exit: on_exit,
             },
         )
-    }.await;
+    }
+    .await;
     #[cfg(target_os = "linux")]
     if let Err(mut error) = result {
         if let Some(chat) = opencode
