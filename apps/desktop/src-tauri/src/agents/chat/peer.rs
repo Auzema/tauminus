@@ -183,36 +183,7 @@ impl Peer {
         mut retired: watch::Receiver<()>,
         events: impl Fn(ChatEvent) -> bool + Send + Sync + 'static,
     ) -> Result<Self, &'static str> {
-        let mut command = context.command();
-        command
-            .current_dir(context.directory())
-            .args([
-                "--print",
-                "--verbose",
-                "--resume",
-                conversation,
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--replay-user-messages",
-                "--safe-mode",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disable-slash-commands",
-                "--permission-mode",
-                "dontAsk",
-                "--permission-prompts",
-                "none",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|_| "Claude Code could not start.")?;
+        let mut child = spawn_sdk(&context, conversation)?;
         let sdk_writer = super::delivery::capture_writer(child.id());
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -236,32 +207,13 @@ impl Peer {
             let mut frame = Vec::new();
             let mut batch_lease = None;
             let run = async {
-                let hello = json!({"type":"control_request","request_id":generation,"request":{"subtype":"initialize"}});
-                write(&mut stdin, &hello).await?;
-                tokio::time::timeout(Duration::from_secs(15), async {
-                    for _ in 0..128 {
-                        let (msg, _) = read(&mut output, &mut frame, LINE_LIMIT).await?;
-                        verify(&msg, &conversation)?;
-                        if msg["type"] == "control_response"
-                            && msg["response"]["request_id"] == generation
-                        {
-                            return if msg["response"]["subtype"] == "success" {
-                                Ok(())
-                            } else {
-                                Err("Claude Code refused the conversation.")
-                            };
-                        }
-                    }
-                    Err("Claude Code did not acknowledge the conversation.")
-                })
-                .await
-                .map_err(|_| "Claude Code did not acknowledge the conversation.")??;
+                initialize(&mut stdin, &mut output, &conversation, &generation).await?;
                 let mut pending: Option<Pending> = None;
                 let deadline = tokio::time::sleep(Duration::ZERO);
                 tokio::pin!(deadline);
                 loop {
                     let returning = *raw_requested.borrow_and_update();
-                    if returning && pending.as_ref().is_none_or(|turn| turn.answer.is_some()) {
+                    if returning && pending.is_none() {
                         return Ok(());
                     }
                     #[cfg(all(test, target_os = "linux"))]
@@ -270,7 +222,7 @@ impl Peer {
                     }
                     tokio::select! {
                         biased;
-                        _ = raw_requested.changed(), if !returning => continue,
+                        _ = raw_requested.changed(), if !returning => {},
                         message = receiver.recv(), if pending.is_none() => {
                             let Some((text, batch, answer)) = message else { return Ok(()) };
                             let (id,text,lease) = match Submission::prepare(&context, &conversation, batch, text, sdk_writer.clone()).await {
@@ -291,7 +243,7 @@ impl Peer {
                             pending = Some(Pending { id, text, answer: Some(answer), displayed: 0, emissions: 0 });
                             deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(300));
                         }
-                        _ = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
+                        () = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
                         msg = read(&mut output, &mut frame, if pending.as_ref().is_some_and(|turn| turn.answer.is_some()) { MAX_REPLAY_FRAME } else { LINE_LIMIT }) => {
                             let (msg, large) = msg?;
                             if large && !pending.as_ref().is_some_and(|p|p.permits_large_frame(&msg,&conversation)) {
@@ -358,7 +310,7 @@ impl Peer {
 
     pub(super) async fn stop_for_raw(&mut self) -> Result<(), &'static str> {
         self.returning.send_replace(true);
-        // The actor applies the existing five-minute turn deadline to an acknowledged answer.
+        // A written turn keeps its five-minute deadline while Raw waits for the result.
         self.wait_for_exit(Duration::from_secs(325)).await
     }
 
@@ -372,6 +324,68 @@ impl Peer {
     }
 }
 
+fn spawn_sdk(
+    context: &Prepared,
+    conversation: &str,
+) -> Result<tokio::process::Child, &'static str> {
+    context
+        .command()
+        .current_dir(context.directory())
+        .args([
+            "--print",
+            "--verbose",
+            "--resume",
+            conversation,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--replay-user-messages",
+            "--safe-mode",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--permission-mode",
+            "dontAsk",
+            "--permission-prompts",
+            "none",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "Claude Code could not start.")
+}
+
+async fn initialize(
+    stdin: &mut ChildStdin,
+    output: &mut (impl AsyncBufRead + Unpin),
+    conversation: &str,
+    generation: &str,
+) -> Result<(), &'static str> {
+    let hello = json!({"type":"control_request","request_id":generation,"request":{"subtype":"initialize"}});
+    write(stdin, &hello).await?;
+    let mut frame = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for _ in 0..128 {
+            let (msg, _) = read(output, &mut frame, LINE_LIMIT).await?;
+            verify(&msg, conversation)?;
+            if msg["type"] == "control_response" && msg["response"]["request_id"] == generation {
+                return if msg["response"]["subtype"] == "success" {
+                    Ok(())
+                } else {
+                    Err("Claude Code refused the conversation.")
+                };
+            }
+        }
+        Err("Claude Code did not acknowledge the conversation.")
+    })
+    .await
+    .map_err(|_| "Claude Code did not acknowledge the conversation.")?
+}
+
 fn dispatch(
     msg: &Value,
     conversation: &str,
@@ -383,10 +397,9 @@ fn dispatch(
         Some("user") if msg["isReplay"] == true && msg["session_id"] == conversation => {
             if let Some(turn) = pending.as_mut()
                 && turn.matches_replay(msg, conversation)
+                && let Some(answer) = turn.answer.take()
             {
-                if let Some(answer) = turn.answer.take() {
-                    let _ = answer.send(Ok(None));
-                }
+                let _ = answer.send(Ok(None));
             }
         }
         Some("assistant")

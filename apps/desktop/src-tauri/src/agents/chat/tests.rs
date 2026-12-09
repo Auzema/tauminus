@@ -166,9 +166,10 @@ for line in sys.stdin:
     mode=m["message"]["content"]
     assert m["session_id"]==sid
     if mode=="exit before receipt": sys.exit(2)
+    if mode in ("held","queued behind held"):
+        with open("received-held","a") as f: print(mode,file=f)
     if mode=="held":
-        open("received-held","w").close()
-        import time; time.sleep(60)
+        while not pathlib.Path("release-replay").exists(): time.sleep(0.01)
     if "review-note-marker-" in mode:
         seen=pathlib.Path("batch-wire")
         first=not seen.exists()
@@ -184,8 +185,9 @@ for line in sys.stdin:
         continue
     with open("accepted-by-peer","a") as f: print(sid, len(mode.encode()), file=f)
     emit({**m,"uuid":m["uuid"] if mode!="wrong receipt" else "wrong","isReplay":True})
-    if mode=="hold accepted answer":
-        while not pathlib.Path("release-answer").exists(): time.sleep(0.01)
+    if mode in ("hold accepted answer","held"):
+        if mode=="hold accepted answer":
+            while not pathlib.Path("release-answer").exists(): time.sleep(0.01)
         emit({"type":"assistant","session_id":sid,"message":{"role":"assistant","content":[{"type":"text","text":"final answer before raw"}]}})
         emit({"type":"result","subtype":"success","is_error":False,"session_id":sid})
         continue
@@ -679,22 +681,51 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     wait_launches(&folder, 5);
     acknowledge(&resumed["session"], "again ready");
     let third = open(&fresh).unwrap()["generation"].clone();
-    let receipt = tauri::async_runtime::block_on(async {
+    let held = matches!(scenario.as_str(), "new" | "added").then(|| {
         let agents = app.state::<AgentsState>();
         let key: AgentKeyView = serde_json::from_value(fresh.clone()).unwrap();
         let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
-        let mut view = slot.view.lock().await;
-        current(&mut view, third.as_str().unwrap())
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .send("held".to_owned(), None)
-            .unwrap()
+        tauri::async_runtime::block_on(async {
+            let mut view = slot.view.lock().await;
+            let peer = current(&mut view, third.as_str().unwrap())
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            let receipt = peer.send("held".to_owned(), None).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while fs::read_to_string(folder.join("received-held")).unwrap_or_default() != "held\n" {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "peer must read input before Raw or Close"
+                );
+                tokio::task::yield_now().await;
+            }
+            (
+                receipt,
+                peer.raw_requested(),
+                peer.send("queued behind held".to_owned(), None).unwrap(),
+            )
+        })
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !folder.join("received-held").exists() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
+    if scenario == "added" {
+        call(
+            &app,
+            "agent_chat_close",
+            json!({"key":fresh,"generation":third}),
+        )
+        .unwrap();
+        let (receipt, _, queued) = held.unwrap();
+        assert!(tauri::async_runtime::block_on(receipt).is_err());
+        assert!(tauri::async_runtime::block_on(queued).is_err());
+        assert!(!folder.join("release-replay").exists());
+        assert_eq!(
+            fs::read_to_string(folder.join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            6
+        );
+        return;
     }
     if scenario == "oversize" {
         let history = fs::OpenOptions::new()
@@ -706,7 +737,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         back["key"] = fresh.clone();
         back["generation"] = third.clone();
         let raw_only = call(&app, "agent_chat_resume_raw", back).unwrap();
-        assert!(tauri::async_runtime::block_on(receipt).is_err());
         acknowledge(&raw_only["session"], "raw after oversized chat history");
         assert_eq!(
             call(&app, "agent_chat_state", json!({"key":raw_only["key"]})).unwrap()["available"],
@@ -720,12 +750,51 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let mut early = channels.clone();
     early["key"] = fresh.clone();
     early["generation"] = third.clone();
-    let outcome = call(&app, "agent_chat_resume_raw", early.clone());
+    let outcome = std::thread::scope(|scope| {
+        if let Some((receipt, mut requested, queued)) = held {
+            let folder = &folder;
+            scope.spawn(move || {
+                tauri::async_runtime::block_on(async {
+                    drop(
+                        tokio::time::timeout(
+                            Duration::from_secs(5),
+                            requested.wait_for(|yes| *yes),
+                        )
+                        .await
+                        .expect("actor must receive Raw")
+                        .expect("Raw must keep the written turn alive"),
+                    );
+                });
+                assert_eq!(
+                    fs::read_to_string(folder.join("launches"))
+                        .unwrap()
+                        .lines()
+                        .count(),
+                    6
+                );
+                fs::write(folder.join("release-replay"), []).unwrap();
+                assert!(
+                    tauri::async_runtime::block_on(receipt)
+                        .unwrap()
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(tauri::async_runtime::block_on(queued).is_err());
+            });
+        }
+        call(&app, "agent_chat_resume_raw", early.clone())
+    });
     if let Err(error) = &outcome {
         panic!("Fast raw resume was not acknowledged: {error}");
     }
     assert!(call(&app, "agent_chat_resume_raw", early).is_err());
-    assert!(tauri::async_runtime::block_on(receipt).is_err());
+    if scenario == "new" {
+        assert_eq!(assistant_for(&third)["text"], "final answer before raw");
+        assert_eq!(
+            fs::read_to_string(folder.join("received-held")).unwrap(),
+            "held\n"
+        );
+    }
     call(
         &app,
         "agent_chat_close",
