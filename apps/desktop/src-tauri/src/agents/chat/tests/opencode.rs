@@ -269,6 +269,46 @@ fn failed_raw_resume_restores_the_same_chat_receiver() {
     chat.close();
 }
 
+#[test]
+fn undo_blocks_restored_input_until_redo_on_the_same_chat() {
+    let chat = RecoveryChat::open("opencode-undo-recovery");
+    chat.send("Second turn").unwrap();
+    chat.event("assistant", "Reply to Second turn");
+    let saved = chat.history();
+    assert_eq!(
+        saved,
+        json!([
+            ["Initial question", "Initial answer"],
+            ["Second turn", "Reply to Second turn"]
+        ])
+    );
+
+    // Like OpenCode 1.19.6, ACP still replays both saved turns under Undo.
+    let reverted = chat.folder.join("reverted");
+    fs::write(&reverted, "msg_user1").unwrap();
+    chat.refuse_route();
+    chat.event("closed", "");
+    assert!(
+        chat.events.try_iter().all(|e| e["kind"] != "restored"),
+        "Undo must keep the original Chat input closed"
+    );
+    assert!(chat.send("Must not reach the undone turn").is_err());
+    assert_eq!(chat.history(), saved);
+
+    fs::remove_file(reverted).unwrap();
+    chat.refuse_route();
+    chat.event("restored", "");
+    chat.send("After Redo").unwrap();
+    chat.event("assistant", "Reply to After Redo");
+    let mut expected = saved;
+    expected
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["After Redo", "Reply to After Redo"]));
+    assert_eq!(chat.history(), expected);
+    chat.close();
+}
+
 // No prompts are submitted. The public import format seeds completed turns for the real TUI and ACP.
 fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str, &str)]) {
     let model = json!({"modelID":"fixture","providerID":"offline"});
