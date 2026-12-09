@@ -56,16 +56,16 @@ export function FileImportForm({
 
   const receive = async (next: CsvPreview, previous?: ReviewedPreview) => {
     if (!owner.current.alive) {
-      void store.csvDiscard(next.token).catch(() => {});
+      void store.csvDiscard(next.previewId).catch(() => {});
       return;
     }
-    owner.current.token = next.token;
+    owner.current.token = next.previewId;
     setPreview(undefined);
     const listed = next.rows.some((row) => row.identity !== null)
-      ? await vault.fileImportIdentities(next.token)
+      ? await vault.fileImportIdentities(next.previewId)
       : [];
     const identities = new Map(listed.map((item) => [item.id, item]));
-    if (!owner.current.alive || owner.current.token !== next.token) return;
+    if (!owner.current.alive || owner.current.token !== next.previewId) return;
     setPreview({ ...next, identities });
     const changed = new Set(next.changedIdentities);
     const selectedItems =
@@ -131,11 +131,11 @@ export function FileImportForm({
     const fields = preview.columns.map((col, i) =>
       i === at ? field : col.field === field ? null : col.field,
     );
-    await receive(await store.csvRemap(preview.token, fields), preview);
+    await receive(await store.csvRemap(preview.previewId, fields), preview);
   };
   const apply = async () => {
     if (!preview) return;
-    await store.importSelectedFile(kind, preview.token, [...chosen.values()]);
+    await store.importSelectedFile(kind, preview.previewId, [...chosen.values()]);
     delete owner.current.token;
     if (owner.current.alive) setPreview(undefined);
   };
@@ -166,7 +166,7 @@ export function FileImportForm({
                   void run(async () => {
                     await receive(
                       await store.csvRemap(
-                        preview.token,
+                        preview.previewId,
                         preview.columns.map((column) => column.field),
                       ),
                       preview,

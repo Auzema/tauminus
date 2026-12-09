@@ -813,7 +813,7 @@ describe("File or cloud", () => {
             return (
               first &&
               client.csvRemap(
-                first.token,
+                first.previewId,
                 first.columns.map((col) => (col.name === "Machine" ? "host" : col.field)),
               )
             );
@@ -841,7 +841,7 @@ describe("File or cloud", () => {
       const account = signsAs(saved, await made.vault.identities(), login)?.user;
       expect(account).toBe("admin");
       expect(reviewed).toContain(account + "@" + address);
-      expect(read).toHaveBeenCalledWith((await picked.mock.results[0]!.value)!.token);
+      expect(read).toHaveBeenCalledWith((await picked.mock.results[0]!.value)!.previewId);
     },
   );
 
@@ -867,7 +867,7 @@ describe("File or cloud", () => {
     await page.getByRole("combobox", { name: "Column 4: Port" }).selectOptions("");
     await expect.element(selected).not.toBeChecked();
     await expect.element(selected).toHaveAccessibleName(/admin@first\.example:2222/);
-    expect(read).toHaveBeenCalledWith((await remap.mock.results[0]!.value).token);
+    expect(read).toHaveBeenCalledWith((await remap.mock.results[0]!.value).previewId);
     await expect.element(page.getByRole("checkbox", { name: /reader@db\.example/ })).toBeChecked();
     await page.getByRole("button", { name: "Import selected hosts" }).click();
     await expect.poll(() => savedHosts(made).map((host) => host.label)).toEqual(["db"]);

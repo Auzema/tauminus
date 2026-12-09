@@ -132,6 +132,7 @@ pub(crate) struct CsvRow {
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CsvPreview {
+    #[serde(rename = "previewId")]
     token: u32,
     columns: Vec<CsvColumn>,
     rows: Vec<CsvRow>,

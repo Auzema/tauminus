@@ -684,7 +684,7 @@ export const commands = {
 	durabilityWarning: string | null,
 } | null, CommandError>(__TAURI_INVOKE("hosts_import_from", { kind })),
 	csvPreview: () => typedError<{
-	token: number,
+	previewId: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
 	changedIdentities?: string[],
@@ -692,7 +692,7 @@ export const commands = {
 	omittedColumns: number,
 } | null, CommandError>(__TAURI_INVOKE("csv_preview")),
 	mobaPreview: () => typedError<{
-	token: number,
+	previewId: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
 	changedIdentities?: string[],
@@ -1733,7 +1733,7 @@ export type CsvImported = {
 export type CsvPreview = CsvPreview_Serialize | CsvPreview_Deserialize;
 
 export type CsvPreview_Deserialize = {
-	token: number,
+	previewId: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
 	changedIdentities?: string[],
@@ -1742,7 +1742,7 @@ export type CsvPreview_Deserialize = {
 };
 
 export type CsvPreview_Serialize = {
-	token: number,
+	previewId: number,
 	columns: CsvColumn[],
 	rows: CsvRow[],
 	changedIdentities?: string[],

@@ -368,7 +368,8 @@ fn csv_confirms_only_selected_identity_revisions_across_edits_remaps_and_unlock(
     .unwrap();
     assert_eq!(remapped["changedIdentities"], json!([id.as_str()]));
     assert!(accounts(first.token).is_err());
-    let token: u32 = serde_json::from_value(remapped["token"].clone()).unwrap();
+    assert!(remapped.get("token").is_none());
+    let token: u32 = serde_json::from_value(remapped["previewId"].clone()).unwrap();
     assert_eq!(accounts(token).unwrap()[0]["user"], "edited-account");
     save(Some(id.as_str()), "Build", "final-account");
     assert!(confirm(token, &[0]).is_err());

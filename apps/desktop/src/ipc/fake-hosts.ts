@@ -209,7 +209,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
             : null,
       };
     });
-    csvList = { token: ++csvToken, columns, rows, omittedColumns: 0, omittedRows: 0 };
+    csvList = { previewId: ++csvToken, columns, rows, omittedColumns: 0, omittedRows: 0 };
     return csvList;
   };
   let cloudToken = 0;
@@ -640,11 +640,11 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
                 : null,
         };
       });
-      csvList = { token: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
+      csvList = { previewId: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
       return csvList;
     },
     csvRemap: async (token, fields) => {
-      if (fileGroup !== "CSV import" || !csvList || csvList.token !== token)
+      if (fileGroup !== "CSV import" || !csvList || csvList.previewId !== token)
         throw new Error("this CSV preview has changed");
       if (fields.length !== csvList.columns.length)
         throw new Error("the mapping does not match the CSV header");
@@ -653,10 +653,10 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       return observeCsv(fields);
     },
     csvDiscard: async (token) => {
-      if (csvList?.token === token) csvList = null;
+      if (csvList?.previewId === token) csvList = null;
     },
     csvImport: async (token, chosen) => {
-      if (!csvList || csvList.token !== token) throw new Error("this CSV preview has changed");
+      if (!csvList || csvList.previewId !== token) throw new Error("this CSV preview has changed");
       const skipped: { alias: string; reason: string }[] = [];
       const wanted = new Set(chosen);
       const folderChanges: string[] = [];

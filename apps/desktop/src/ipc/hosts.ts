@@ -44,7 +44,6 @@ import { type PromptHandler, SessionCommandError, promptChannel } from "./sessio
 export type {
   CsvField,
   CsvPreview,
-  CsvImported,
   CloudAsk,
   CloudPreview,
   EncodingSpec,
