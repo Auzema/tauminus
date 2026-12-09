@@ -210,6 +210,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let scenario = std::env::var(CHILD).unwrap();
     let allow = Arc::new(AtomicBool::new(false));
     let (stdout, raw_output) = std::sync::mpsc::channel();
+    let (exit, raw_exits) = std::sync::mpsc::channel();
     let (tx, rx) = std::sync::mpsc::channel();
     let builder = tauri::test::mock_builder()
         .manage(Arc::new(Approval(allow.clone())) as Arc<dyn ChatTrust>)
@@ -218,6 +219,11 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
                 && let tauri::ipc::InvokeResponseBody::Raw(bytes) = body
             {
                 let _ = stdout.send(bytes.clone());
+            }
+            if id.0 == 13
+                && let tauri::ipc::InvokeResponseBody::Json(text) = body
+            {
+                let _ = exit.send(text.clone());
             }
             if id.0 == 14
                 && let tauri::ipc::InvokeResponseBody::Json(text) = body
@@ -283,27 +289,50 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     }
     let raw = call(&app, "agent_open_plain", start).unwrap();
     let old = raw["key"].clone();
-    let acknowledge = |session: &Value, msg: &str| {
+    let mut ready_session = None;
+    let mut acknowledge = |session: &Value, msg: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let wait_for_line = |expected: &str| {
+            let mut output = Vec::new();
+            loop {
+                let chunk = deadline
+                    .checked_duration_since(std::time::Instant::now())
+                    .ok_or(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    .and_then(|remaining| raw_output.recv_timeout(remaining))
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "{scenario}: PTY {session} waiting for {expected:?}: {error}; \
+                             received {:?}, exits so far {:?}, launches {:?}, index {}, active {:?}",
+                            String::from_utf8_lossy(&output),
+                            raw_exits.try_iter().collect::<Vec<_>>(),
+                            fs::read_to_string(folder.join("launches")).ok(),
+                            folder.join("fixture-index").is_file(),
+                            fs::read_to_string(folder.join("fixture-active")).ok(),
+                        )
+                    });
+                output.extend(chunk);
+                if String::from_utf8_lossy(&output)
+                    .split_inclusive('\n')
+                    .any(|line| {
+                        line.strip_suffix('\n')
+                            .is_some_and(|line| line.trim_end_matches('\r') == expected)
+                    })
+                {
+                    return;
+                }
+            }
+        };
+        if ready_session.as_ref() != Some(session) {
+            wait_for_line("fixture ready");
+            ready_session = Some(session.clone());
+        }
         call(
             &app,
             "session_write",
             json!({"id":session,"data":format!("{msg}\r")}),
         )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut output = Vec::new();
-        while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
-            output.extend(
-                raw_output
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "{scenario}: PTY {} did not acknowledge {msg:?}: {error}; received {:?}",
-                            session, String::from_utf8_lossy(&output)
-                        )
-                    }),
-            );
-        }
+        .unwrap_or_else(|error| panic!("{scenario}: PTY {session} rejected {msg:?}: {error}"));
+        wait_for_line(&format!("RAW-ACK:{msg}"));
     };
     acknowledge(&raw["session"], "ready");
     if matches!(scenario.as_str(), "skip" | "unproven") {
@@ -431,7 +460,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     resume["generation"] = first.clone();
     let replacement = call(&app, "agent_chat_resume_raw", resume).unwrap();
     assert_eq!(replacement["conversation"], BRANCH);
-    wait_launches(&folder, 3);
     let new_key = replacement["key"].clone();
     acknowledge(&replacement["session"], "resumed ready");
     let opened = open(&new_key).unwrap();
@@ -457,7 +485,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     reopen["generation"] = second;
     let resumed = call(&app, "agent_chat_resume_raw", reopen).unwrap();
     let fresh = resumed["key"].clone();
-    wait_launches(&folder, 5);
     acknowledge(&resumed["session"], "again ready");
     let third = open(&fresh).unwrap()["generation"].clone();
     let receipt = tauri::async_runtime::block_on(async {
