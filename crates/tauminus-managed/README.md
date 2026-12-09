@@ -3,7 +3,7 @@
 
 # Managed worktree machines
 
-The `tauminus-managed` binary provisions EC2 worktree machines using the operator's AWS CLI account. Run one worker, state directory, TLS route and bearer credential per customer account. The configured EC2 key pair must belong to that customer. The operator's AWS CLI profile needs the same EC2 operations as the desktop EC2 provider. No desktop cloud credentials or checkout files are uploaded.
+The `tauminus-managed` binary provisions EC2 worktree machines using the operator's AWS CLI account. Run one worker, state directory, TLS route and bearer credential per customer account. The configured EC2 key pair must belong to that customer. The operator's AWS CLI profile needs the desktop EC2 provider's permissions plus `ec2:DescribeImages` and `ec2:DescribeVolumes`. Managed launches require an AMI that explicitly sets `DeleteOnTermination` on every EBS mapping, including data disks. The worker verifies the exact image before requesting an instance. If a terminated or missing instance still has a volume tagged with its lease token, the lease stays unverified and occupies quota. This also protects existing leases. An operator can check and remove a retained volume before the worker releases that quota. No desktop cloud credentials or checkout files are uploaded.
 
 The worker reads these environment variables at startup.
 

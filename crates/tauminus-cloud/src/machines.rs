@@ -4,7 +4,7 @@
 //! User-initiated EC2 worktree machines. The caller records the approved request
 //! before creation, retains its client token for retries, and enforces its quota.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::net::IpAddr;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -99,6 +99,69 @@ pub enum Ec2TokenReceipt {
     Absent,
     Active(String),
     Terminated(String),
+}
+
+enum StoragePolicy {
+    AsConfigured,
+    Managed,
+}
+
+fn image_device_name(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_graphic()))
+}
+
+fn verify_managed_image(reply: &Value, expected: &str) -> Result<(), String> {
+    let invalid = || "EC2 could not verify the managed image's block devices".to_owned();
+    let Some([image]) = reply["Images"].as_array().map(Vec::as_slice) else {
+        return Err(invalid());
+    };
+    if !reply["NextToken"].is_null() || image["ImageId"].as_str() != Some(expected) {
+        return Err(invalid());
+    }
+    let root = image_device_name(&image["RootDeviceName"]).ok_or_else(invalid)?;
+    let root_is_ebs = match image["RootDeviceType"].as_str() {
+        Some("instance-store") => false,
+        Some("ebs") => true,
+        _ => return Err(invalid()),
+    };
+    let mut names = BTreeSet::new();
+    for disk in image["BlockDeviceMappings"]
+        .as_array()
+        .ok_or_else(invalid)?
+    {
+        let name = image_device_name(&disk["DeviceName"]).ok_or_else(invalid)?;
+        if !names.insert(name) {
+            return Err(invalid());
+        }
+        let is_root = name == root;
+        match (
+            disk.get("Ebs"),
+            disk.get("VirtualName"),
+            disk.get("NoDevice"),
+        ) {
+            (Some(ebs), None, None) if !is_root || root_is_ebs => {
+                if ebs["DeleteOnTermination"].as_bool() != Some(true) {
+                    return Err(
+                        "Managed EC2 images require DeleteOnTermination on every EBS disk".into(),
+                    );
+                }
+            }
+            (None, Some(virtual_name), None)
+                if (!is_root || !root_is_ebs)
+                    && virtual_name.as_str().is_some_and(|s| {
+                        s.strip_prefix("ephemeral")
+                            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                    }) => {}
+            (None, None, Some(suppressed)) if !is_root && suppressed.as_str() == Some("") => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if root_is_ebs && !names.contains(root) {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn refused(run: &tauminus_cli::Run) -> Ec2CreateError {
@@ -220,9 +283,38 @@ impl Clis {
     /// # Errors
     /// Invalid parameters, wrong account, AWS errors, or an unexpected launch receipt.
     pub async fn ec2_create(&self, launch: &Ec2Launch) -> Result<Ec2Machine, Ec2CreateError> {
+        self.ec2_create_with_storage(launch, StoragePolicy::AsConfigured)
+            .await
+    }
+
+    /// Launch a managed VM only when every EBS disk in the exact AMI is set to
+    /// disappear with its instance. Verify the image using the launch credentials.
+    ///
+    /// # Errors
+    /// An unverifiable image, invalid request, or failure to confirm an exact launch.
+    pub async fn ec2_create_managed(
+        &self,
+        launch: &Ec2Launch,
+    ) -> Result<Ec2Machine, Ec2CreateError> {
+        self.ec2_create_with_storage(launch, StoragePolicy::Managed)
+            .await
+    }
+
+    async fn ec2_create_with_storage(
+        &self,
+        launch: &Ec2Launch,
+        storage: StoragePolicy,
+    ) -> Result<Ec2Machine, Ec2CreateError> {
         use Ec2CreateError::{Rejected, Uncertain};
         launch.validate().map_err(Rejected)?;
         let session = Session::open(self, &launch.scope).await.map_err(Rejected)?;
+        if matches!(storage, StoragePolicy::Managed) {
+            let image = session
+                .json(&["ec2", "describe-images", "--image-ids", &launch.image_id])
+                .await
+                .map_err(Rejected)?;
+            verify_managed_image(&image, &launch.image_id).map_err(Rejected)?;
+        }
         let tags = format!(
             "Tags=[{{Key={OWNER_TAG},Value={OWNER}}},{{Key={WORKTREE_TAG},Value={}}},{{Key={TOKEN_TAG},Value={}}},{{Key={EXPIRY_TAG},Value={}}}]",
             launch.worktree, launch.client_token, launch.expires_at
@@ -353,6 +445,30 @@ impl Clis {
         scope: &Ec2Scope,
         token: &str,
     ) -> Result<Ec2TokenReceipt, String> {
+        self.ec2_token_receipt_with_storage(scope, token, StoragePolicy::AsConfigured)
+            .await
+    }
+
+    /// Observe a managed lease. An inactive instance is releasable only when its
+    /// originally tagged volumes are also absent, including for pre-upgrade leases.
+    ///
+    /// # Errors
+    /// The token, instance receipt, or absence of tagged EBS volumes cannot be verified.
+    pub async fn ec2_managed_token_receipt(
+        &self,
+        scope: &Ec2Scope,
+        token: &str,
+    ) -> Result<Ec2TokenReceipt, String> {
+        self.ec2_token_receipt_with_storage(scope, token, StoragePolicy::Managed)
+            .await
+    }
+
+    async fn ec2_token_receipt_with_storage(
+        &self,
+        scope: &Ec2Scope,
+        token: &str,
+        storage: StoragePolicy,
+    ) -> Result<Ec2TokenReceipt, String> {
         if !word(token, 64) {
             return Err("invalid EC2 launch token".into());
         }
@@ -383,6 +499,22 @@ impl Clis {
                     }
                     _ => return Err("EC2 returned an unknown instance state".into()),
                 };
+            }
+        }
+        if matches!(storage, StoragePolicy::Managed) && !matches!(state, Ec2TokenReceipt::Active(_))
+        {
+            // RunInstances tags every attached EBS volume with this unique lease token.
+            // Any row, pagination or missing result keeps the lease and its quota occupied.
+            let filter = format!("Name=tag:{TOKEN_TAG},Values={token}");
+            let volumes = session
+                .json(&["ec2", "describe-volumes", "--filters", &filter])
+                .await?;
+            if !volumes["NextToken"].is_null()
+                || !volumes["Volumes"].as_array().is_some_and(Vec::is_empty)
+            {
+                return Err(
+                    "EC2 could not confirm that the managed lease has no remaining volumes".into(),
+                );
             }
         }
         Ok(state)

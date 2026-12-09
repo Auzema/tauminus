@@ -119,7 +119,7 @@ impl Provider for OperatorEc2 {
             .map_err(|_| LaunchFailure::Rejected)?
             .launch(&record.tag(), &record.id, record.expires);
         self.clis
-            .ec2_create(&request)
+            .ec2_create_managed(&request)
             .await
             .map(|vm| vm.instance_id)
             .map_err(|error| match error {
@@ -132,7 +132,7 @@ impl Provider for OperatorEc2 {
         let template = Template::reserved(record)?;
         match self
             .clis
-            .ec2_token_receipt(&template.scope(), &record.id)
+            .ec2_managed_token_receipt(&template.scope(), &record.id)
             .await
             .map_err(|_| Fault::Unavailable)?
         {
@@ -260,3 +260,6 @@ esac
         assert!(!dir.join("terminated").exists());
     }
 }
+
+#[cfg(all(test, unix))]
+mod storage_tests;
