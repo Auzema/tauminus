@@ -389,6 +389,50 @@ impl SecretFlowCanaries {
             );
         }
     }
+
+    fn check_json(&self, receiver: &str, value: &Value) {
+        match value {
+            Value::String(text) => self.check(receiver, text.as_bytes()),
+            Value::Array(items) => {
+                for item in items {
+                    self.check_json(receiver, item);
+                }
+            }
+            Value::Object(entries) => {
+                for (key, item) in entries {
+                    self.check(receiver, key.as_bytes());
+                    self.check_json(receiver, item);
+                }
+            }
+            Value::Number(_) | Value::Bool(_) | Value::Null => {
+                self.check(receiver, value.to_string().as_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "secret in hosts_list")]
+fn the_reply_check_detects_an_escaped_marker_in_a_returned_host_label() {
+    const MARKER: &str = r"fixture-228\reply";
+    let (app, _scratch) = app("decoded-host-label");
+    let saved = call(
+        &app,
+        "host_save",
+        json!({"host":{"label":MARKER,"address":"example.invalid"}}),
+    )
+    .unwrap();
+    assert_eq!(saved["hosts"][0]["label"], MARKER);
+    app.manage(SecretFlowCanaries(vec![MARKER]));
+    call(&app, "hosts_list", json!({})).unwrap();
+}
+
+#[test]
+#[should_panic(expected = "secret in reply key")]
+fn the_reply_check_detects_an_escaped_marker_in_an_object_key() {
+    const MARKER: &str = "fixture-228\nkey";
+    let canaries = SecretFlowCanaries(vec![MARKER]);
+    canaries.check_json("reply key", &json!([{"nested": {(MARKER): true}}]));
 }
 
 #[cfg(target_os = "linux")]
@@ -456,7 +500,7 @@ fn call_from(
         let value = match &reply {
             Ok(value) | Err(value) => value,
         };
-        canaries.check(cmd, &serde_json::to_vec(value).unwrap());
+        canaries.check_json(cmd, value);
     }
     reply
 }
