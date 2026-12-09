@@ -9,7 +9,7 @@ import { agentKeyId, type AgentKeyView } from "@/ipc/agents.ts";
 import type { AgentChatClient, AgentChatEvent, ChatReceiver } from "@/ipc/agent-chat.ts";
 import type { ChatEvent } from "./chat/AgentChat.tsx";
 
-export interface PaneChatState {
+interface PaneChatState {
   readonly identity: string;
   readonly view: "cli" | "chat";
   readonly pending: boolean;

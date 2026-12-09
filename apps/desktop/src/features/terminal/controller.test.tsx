@@ -132,6 +132,28 @@ afterEach(() => {
 });
 
 describe("TerminalController with TerminalView", () => {
+  it("preserves queued raw keystrokes when Chat is requested during a write", async () => {
+    const { controller, sessions } = setup();
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const first = deferred();
+    sessions.session.write.mockImplementationOnce(() => first.promise);
+    controller.type("draft");
+    controller.type(" suffix");
+    try {
+      await expect(controller.setChatInputLocked(true)).rejects.toThrow(/raw input/i);
+      expect(controller.inputLocked).toBe(false);
+    } finally {
+      first.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(sessions.session.write.mock.calls).toEqual([["draft"], [" suffix"]]),
+    );
+    await controller.setChatInputLocked(true);
+    expect(controller.inputLocked).toBe(true);
+  });
+
   it("drops pending raw input and old terminal callbacks across chat handoff", async () => {
     const key = { hostId: null, instance: "plain", runtimeId: "old" };
     const conversation = { hostId: null, cli: "claude-code", id: "local-conversation" };

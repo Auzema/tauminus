@@ -27,8 +27,8 @@ export interface AgentChatProps {
   onOpenLink: (url: string) => void | Promise<void>;
 }
 
-export type AgentView = "cli" | "chat";
-export interface AgentViewChoiceProps {
+type AgentView = "cli" | "chat";
+interface AgentViewChoiceProps {
   view: AgentView;
   cliOnlyReason?: string | undefined;
   pending?: boolean;

@@ -1801,6 +1801,14 @@ export class TerminalController {
   /** Prevent queued keys and delayed confirmations crossing a process handoff. */
   async setChatInputLocked(locked: boolean): Promise<void> {
     if (this.#chatLocked === locked || this.#disposed) return;
+    if (
+      locked &&
+      (!this.#input.idle || this.#pasteQueue.length > 0 || this.#accepting || this.#guard?.pending)
+    ) {
+      throw new Error(
+        "Raw input is pending. Finish typing or resolve the confirmation before opening Chat.",
+      );
+    }
     this.#chatLocked = locked;
     this.#input.clear();
     this.#clearPasteQueue();
