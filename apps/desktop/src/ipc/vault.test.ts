@@ -39,3 +39,9 @@ it("returns each password-manager reference to its own editor slot", async () =>
   ]);
   expect(listed).toHaveBeenCalledOnce();
 });
+
+it("passes the file import preview token to the native identity lookup", async () => {
+  using listed = vi.spyOn(commands, "identitiesList").mockResolvedValue({ status: "ok", data: [] });
+  await tauriVault.identities(41);
+  expect(listed).toHaveBeenCalledWith(41);
+});
