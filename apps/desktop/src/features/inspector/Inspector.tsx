@@ -637,11 +637,14 @@ function TreePane({
       return folder?.state === "failed" ? [[failedPath, folder] as const] : [];
     });
   }, [rows, state.folders]);
+  const folderMenuOpen = menu !== undefined && !menu.row;
   const git: FilesGit =
-    gitClient && changesError && changesError !== CHECKING_GIT
-      ? notRepository
-        ? { kind: "none" }
-        : { kind: "unavailable", reason: changesError }
+    gitClient && changesError
+      ? changesError === CHECKING_GIT
+        ? { kind: "checking" }
+        : notRepository
+          ? { kind: "none" }
+          : { kind: "unavailable", reason: changesError }
       : repository
         ? {
             kind: "branch",
@@ -653,7 +656,7 @@ function TreePane({
           ? { kind: "branch", name: state.branch ?? "Detached HEAD" }
           : !gitClient && state.git === "unavailable"
             ? { kind: "unavailable", reason: state.gitReason }
-            : { kind: "checking" };
+            : { kind: state.git === "loading" ? "checking" : "idle" };
   const listingStatus =
     listing === "running" || root?.state === "loading"
       ? "Listing…"
@@ -725,13 +728,38 @@ function TreePane({
         className="inspector-panel"
       >
         {tab === "files" && (
-          <FilesHead
-            host={host}
-            path={tree.project.path}
-            git={git}
-            status={listingStatus}
-            tools={
-              <>
+          <FilesHead host={host} path={tree.project.path} git={git} status={listingStatus}>
+            <div
+              className="inspector-tools"
+              onDragOver={fileActions.dragOver}
+              onDrop={(e) => fileActions.drop(e, "")}
+            >
+              <label className="inspector-search">
+                <Search />
+                <input
+                  aria-label={`Filter files in ${tree.project.name}`}
+                  aria-keyshortcuts="ArrowDown"
+                  placeholder="Filter files"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && query) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setQuery("");
+                    } else if (e.key === "ArrowDown" && !e.nativeEvent.isComposing) {
+                      const item = list.current?.querySelector<HTMLElement>(
+                        '[role="treeitem"][tabindex="0"]',
+                      );
+                      if (item) {
+                        e.preventDefault();
+                        item.focus();
+                      }
+                    }
+                  }}
+                />
+              </label>
+              <fieldset className="inspector-head-tools" aria-label="File tree actions">
                 <IconButton
                   size="sm"
                   label="Refresh"
@@ -758,15 +786,21 @@ function TreePane({
                   label="Project folder actions"
                   data-tip="Folder actions"
                   aria-haspopup="menu"
+                  aria-expanded={folderMenuOpen}
+                  aria-controls={folderMenuOpen ? `${panelId}-folder-menu` : undefined}
                   icon={<More />}
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
-                    setMenu({ x: rect.left, y: rect.bottom, opener: e.currentTarget });
+                    setMenu(
+                      folderMenuOpen
+                        ? undefined
+                        : { x: rect.left, y: rect.bottom, opener: e.currentTarget },
+                    );
                   }}
                 />
-              </>
-            }
-          />
+              </fieldset>
+            </div>
+          </FilesHead>
         )}
         {state.notice && <output className="inspector-note">{state.notice}</output>}
         {tab === "ports" ? (
@@ -816,28 +850,6 @@ function TreePane({
           </div>
         ) : (
           <>
-            <div
-              className="inspector-tools"
-              onDragOver={fileActions.dragOver}
-              onDrop={(e) => fileActions.drop(e, "")}
-            >
-              <label className="inspector-search">
-                <Search />
-                <input
-                  aria-label={`Filter files in ${tree.project.name}`}
-                  placeholder="Filter files"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape" && query) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setQuery("");
-                    }
-                  }}
-                />
-              </label>
-            </div>
             {limited && (
               <output className="inspector-note">
                 Filter checked the first {CANDIDATE_LIMIT.toLocaleString("en-US")} listed names.
@@ -1029,7 +1041,27 @@ function TreePane({
           label={menu.row ? `Actions for ${menu.row.entry.name}` : "Project folder actions"}
           x={menu.x}
           y={menu.y}
-          items={menu.row ? actions(menu.row) : fileActions.actions("")}
+          id={`${panelId}-folder-menu`}
+          head={
+            menu.row ? undefined : (
+              <>
+                <strong>{host}</strong>
+                <span>{tree.project.path}</span>
+              </>
+            )
+          }
+          items={
+            menu.row
+              ? actions(menu.row)
+              : [
+                  ...fileActions.actions(""),
+                  "sep",
+                  {
+                    label: "Copy absolute path",
+                    run: () => shell.terminalTools.copyText(tree.project.path),
+                  },
+                ]
+          }
           opener={menu.opener}
           onClose={(refocus) => {
             if (refocus) menu.opener.focus();

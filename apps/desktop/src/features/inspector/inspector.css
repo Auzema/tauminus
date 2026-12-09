@@ -39,22 +39,22 @@
   border-color: var(--color-foreground);
   font-weight: 600;
 }
-/* Files header: breadcrumb and tools on one row, then one dim line for Git and listing. */
 .inspector-head {
-  display: grid;
-  padding: var(--tm-space-2) var(--tm-space-2) 6px var(--tm-space-3);
+  container-type: inline-size;
   flex-shrink: 0;
   min-width: 0;
 }
-.inspector-head-row {
+.inspector-location {
   display: flex;
-  align-items: center;
-  gap: var(--tm-space-1);
-  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--tm-space-2);
+  padding: var(--tm-space-1) var(--tm-space-2);
 }
 .inspector-crumbs {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
+  max-width: 100%;
   align-items: center;
   min-width: 0;
   overflow: hidden;
@@ -63,13 +63,12 @@
   font-size: var(--tm-fs-xs);
   color: var(--tm-muted);
 }
-.inspector-crumbs > span {
+.inspector-crumbs > [aria-hidden] {
   display: inline-flex;
   align-items: center;
-  flex-shrink: 1;
+  flex-shrink: 3;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 /* Text sits in its own span: ellipsis does not reach text that is a flex item. */
 .inspector-crumbs > span > span {
@@ -77,10 +76,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.inspector-crumbs > span.current {
-  flex-shrink: 0;
+.inspector-crumbs > .current {
+  flex-shrink: 1;
   color: var(--tm-text);
   font-weight: 500;
+}
+.inspector-crumbs > .inspector-crumb-host {
+  flex-shrink: 0;
+  max-width: 45%;
+}
+.inspector-crumbs > .inspector-crumb-fold {
+  flex-shrink: 0;
+}
+@container (max-width: 280px) {
+  .inspector-crumb-fold + .parent {
+    display: none;
+  }
 }
 .inspector-crumbs svg {
   width: 10px;
@@ -91,14 +102,15 @@
 }
 .inspector-head-tools {
   display: inline-flex;
+  gap: 1px;
   flex-shrink: 0;
 }
 .inspector-head-tools .tm-icon-btn:not(:hover, [aria-pressed="true"]) {
   color: var(--tm-dim);
 }
 .inspector-head-tools .tm-icon-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
 }
 @media (pointer: fine) {
   .inspector-head-tools .tm-icon-btn {
@@ -109,21 +121,24 @@
 }
 .inspector-head-meta {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--tm-space-2);
   min-width: 0;
-  margin-top: 1px;
+  max-width: 100%;
+  color: var(--tm-muted);
   font-size: var(--tm-fs-2xs);
-  color: var(--tm-dim);
+  overflow-wrap: anywhere;
 }
-.inspector-head-meta > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.inspector-git-error {
+  max-height: 30vh;
+  overflow: auto;
+  color: var(--tm-amber);
+  font-size: var(--tm-fs-xs);
 }
 .inspector-branch {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: var(--tm-space-1);
   font-family: var(--tm-font-mono);
@@ -136,7 +151,8 @@
 .inspector-tools {
   display: flex;
   align-items: center;
-  padding: 0 var(--tm-space-2) var(--tm-space-2);
+  gap: var(--tm-space-1);
+  padding: var(--tm-space-1) var(--tm-space-2);
   border-bottom: 1px solid var(--color-line);
 }
 .inspector-search {
