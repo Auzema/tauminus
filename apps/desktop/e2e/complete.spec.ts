@@ -50,6 +50,31 @@ test("opens the list under the word being completed", async ({ page }) => {
   expect(Math.abs(box.y - (cursor.y + cursor.height))).toBeLessThan(1.5);
 });
 
+test("the completion shortcut lists a project file and Enter accepts it as typed input", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.tauminusSeed = {
+      groups: [],
+      hosts: [],
+      projects: [],
+      home: "C:\\Work",
+      files: [{ project: "home", name: "notes.md", bytes: [] }],
+    };
+  });
+  await page.reload();
+  await run(page, "integrate");
+  await page.keyboard.type("cat no");
+  await expect(screen(page)).toContainText("$ cat no");
+  await expect(list(page)).toHaveCount(0);
+  await page.keyboard.press("Control+Shift+Space");
+  await expect(list(page).getByRole("button", { name: "notes.md" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(list(page)).toHaveCount(0);
+  await page.keyboard.type("x");
+  await expect(screen(page)).toContainText("$ cat notes.md x");
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

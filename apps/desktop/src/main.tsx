@@ -81,6 +81,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 const inspector = new InspectorStore(await inspectorClient(), await gitClient());
 const shell: Workbench = new Workbench({
   sessions: await sessionClient(),
+  listCompletionDirectory: inspector.client.list,
   gateInput: (await agentsClient()).gateInput,
   diffNotes: await diffNotesClient(),
   preflight: await preflightClient(),

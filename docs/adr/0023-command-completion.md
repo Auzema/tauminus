@@ -1,6 +1,6 @@
 # ADR 0023: Completing the command being typed
 
-- Status: accepted, amended 2026-11-30 (history suggestions), amended 2026-12-01 (send gate, no paths)
+- Status: accepted, amended 2026-11-30 (history suggestions), 2026-12-01 (send gate), and 2026-12-09 (project path suggestions)
 - Date: 2026-10-23
 
 ## Context
@@ -223,3 +223,27 @@ shell's own keys.
   there (it is not at a marked shell prompt) and cannot have text pushed into
   that pane by a broadcast accept elsewhere.
 - Users who expected file names in the list use the shell's Tab.
+
+## Project file and directory suggestions
+
+Amended 2026-12-09 after the owner approved project path suggestions in
+[#693](https://github.com/KKloudTarus/tauminus/issues/693). This supersedes
+the December 1 exclusion of file and directory names. Ctrl+Shift+Space reads
+one directory inside the active pane's local or saved SSH project. The lookup
+uses the passive project filesystem API and its entry and name-byte limits.
+SSH uses a live connection. No completion runs a host program or opens a file.
+
+The shell must send an OSC 7 file URI before the OSC 133 B input mark for
+each prompt. Its URI may use the machine name reported at the first marked
+prompt before any input, the SSH destination, or localhost on This computer.
+The pane still selects the project and transport. A missing report, a different host, a directory outside
+the project, or a failed listing leaves the static suggestions available.
+The app never substitutes the project's launch directory after a shell changes
+directory. It offers ordinary unquoted argument words, excluding links,
+parent traversal and names needing shell quoting. Hidden entries need a dot prefix.
+
+The menu holds at most 50 entries including the static results. Accepting a
+directory adds a slash so the user can complete the next component. Accepting
+a file adds a space. Both use the typed-input send gate without Enter and
+recheck the session, prompt, line, current directory and project. With the
+menu closed, Tab still reaches the shell.

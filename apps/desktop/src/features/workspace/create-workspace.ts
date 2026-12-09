@@ -80,6 +80,43 @@ export function createWorkspace(
             }
           : {}),
         suggestions: app.terminalTools.suggestionsFor(paneId, spec),
+        ...(options.listCompletionDirectory && {
+          paths: {
+            current: () => {
+              const tab = app.workspace.activeTab;
+              const launched = created?.spec;
+              if (
+                tab?.kind !== "terminal" ||
+                tab.focused !== paneId ||
+                (launched?.kind !== "local" && launched?.kind !== "host")
+              )
+                return undefined;
+              const host = launched.kind === "host" ? launched.hostId : null;
+              if (launched.kind === "host") {
+                const savedHost = app.hosts
+                  .getSnapshot()
+                  .view.hosts.find((item) => item.id === host);
+                if (
+                  savedHost?.protocol !== "ssh" ||
+                  JSON.stringify(savedHost.target) !== JSON.stringify(launched.target)
+                )
+                  return undefined;
+              }
+              const id = launched.project ?? (tab.host === host ? tab.project : undefined);
+              const project = app.projects
+                .getSnapshot()
+                .projects.find((p) => p.id === id && p.host === host && p.hostKnown);
+              return project
+                ? {
+                    project: project.id,
+                    root: project.path,
+                    host: launched.kind === "host" ? launched.target.destination.host : null,
+                  }
+                : undefined;
+            },
+            list: options.listCompletionDirectory,
+          },
+        }),
         onCommandEnded: () => {
           const owner = app.workspace
             .getSnapshot()

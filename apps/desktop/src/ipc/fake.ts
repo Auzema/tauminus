@@ -156,7 +156,12 @@ class FakeShell implements TerminalSession {
   #marked = false;
 
   get #prompt(): string {
-    return this.#marked ? `\u001b]133;A\u0007${PROMPT}\u001b]133;B\u0007` : PROMPT;
+    if (!this.#marked) return PROMPT;
+    const folder = this.#folder?.replaceAll("\\", "/");
+    const cwd = folder
+      ? `\u001b]7;file://${folder.startsWith("/") ? "" : "/"}${encodeURI(folder)}\u0007`
+      : "";
+    return `\u001b]133;A\u0007${cwd}${PROMPT}\u001b]133;B\u0007`;
   }
 
   /**
@@ -164,6 +169,7 @@ class FakeShell implements TerminalSession {
    * screen (the banner and the prompt) is complete.
    */
   readonly #project: string | undefined;
+  readonly #folder: string | undefined;
 
   constructor(
     id: number,
@@ -172,8 +178,10 @@ class FakeShell implements TerminalSession {
     banner = "",
     drawn = false,
     project?: string,
+    folder?: string,
   ) {
     this.#project = project;
+    this.#folder = folder;
     this.id = id;
     this.#size = size;
     this.#events = events;
@@ -593,6 +601,7 @@ export const fakeSessions: SessionClient = {
       banner,
       false,
       "project" in spec ? spec.project : undefined,
+      "folder" in spec ? spec.folder : undefined,
     );
     shell.vaultHost = spec.kind === "host" && spec.target.destination.host === "vault.test";
     return shell;
@@ -617,7 +626,10 @@ export function fakeSessionsOver(projects: FakeProjects): SessionClient {
               ? checked.problem
               : null;
         if (problem) throw fail("folder_unavailable", problem.message);
-      } else if (spec.kind === "local") projects.shellFolder(spec.project);
+      } else if (spec.kind === "local") {
+        const folder = projects.shellFolder(spec.project);
+        if (folder) return fakeSessions.open({ ...spec, folder }, size, events);
+      }
       return fakeSessions.open(spec, size, events);
     },
     localShells: () => fakeSessions.localShells?.() ?? Promise.resolve([]),

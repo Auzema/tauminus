@@ -703,7 +703,6 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 d
 | 12-R7 | Merge, push and conflict resolution need the review flow. Conflicted files show in Changes with an alert (`M7-09`, `M7-10`). | Worktrees and the task loop |
 | 14.3-R3, 14.3-R4 | Design Mode and the emulator view. | Chat view and browser |
 | 14.3-R5 (PDF part) | Images and Markdown ship in `M7-07`. PDF needs a renderer decision. | Chat view and browser |
-| 15-R4 (paths part) | The shell's Tab completes paths. [ADR 0023](../adr/0023-command-completion.md#paths-stay-out-of-completion) removed file and directory paths from Tauminus autocomplete. | Roadmap, Later |
 | 16-R4 (import and notes part) | Search, bookmarks and export ship (`M9-04`). | Hub, teams and automations |
 | 16-R5 | The sealed events exist after `M6-09`. The timeline view is part of agent-run replay. | Worktrees and the task loop |
 | 16-R6 | No team log exists before the Hub. | Hub, teams and automations |

@@ -31,6 +31,7 @@ import { ENTER_GUARD_MS } from "@/design/focus.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
 import { TerminalController } from "./controller.ts";
+import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import { mostUrgent } from "./activity.ts";
 import { OutputScheduler } from "./output-scheduler.ts";
 import type { RecordedCommand } from "./recorder.ts";
@@ -1972,6 +1973,90 @@ async function marked() {
 }
 
 describe("TerminalController completing the command being typed", () => {
+  it.each([false, true])(
+    "reads the marked working directory and types only an accepted path suffix (SSH %s)",
+    async (remote) => {
+      const list = vi.fn<PathSource["list"]>(async () => ({
+        entries: [
+          { rawName: "notes", kind: "dir" },
+          { rawName: "note.md", kind: "file" },
+          { rawName: "note;exit", kind: "file" },
+        ],
+      }));
+      const scope = { project: "project-a", root: "/work", host: remote ? "db.example" : null };
+      const { controller, sessions } = setup({
+        spec: remote ? sshTo("db.example") : { kind: "local", project: "project-a" },
+        paths: { current: () => scope, list },
+      });
+      await mount(controller);
+      sessions.resolveOpen();
+      await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+      const show = async (text: string) => {
+        sessions.events.onOutput(new TextEncoder().encode(text));
+        await new Promise<void>((done) => controller.terminal.write("", done));
+      };
+      await show(
+        `\x1b]133;A;cl=m;aid=17\x07\x1b]7;file://${remote ? "canonical.db.example" : "workstation-9"}/work/src\x1b\\\x1b]133;P;k=i\x07$ \x1b]133;B\x07cat ./no`,
+      );
+      expect(list).not.toHaveBeenCalled();
+      expect(await controller.complete()).toBe(true);
+      expect(list.mock.calls).toEqual([["project-a", "src"]]);
+      expect(controller.getCompletion()?.items.map((item) => item.name)).toEqual([
+        "./notes/",
+        "./note.md",
+      ]);
+      controller.acceptCompletion(0);
+      await expect.poll(() => writtenTo(sessions)).toBe("tes/");
+      await show("\r\n\x1b]7;file:///work/src\x07\x1b]133;A\x07$ \x1b]133;B\x07cat ./no");
+      expect(await controller.complete()).toBe(true);
+      controller.acceptCompletion(1);
+      await expect.poll(() => writtenTo(sessions)).toBe("tes/te.md ");
+      await show("\r\n\x1b]133;A\x07$ \x1b]133;B\x07cat ./no");
+      expect(await controller.complete()).toBe(false);
+      await show(
+        "\r\n\x1b]7;file://different-host/work/src\x07\x1b]133;A\x07$ \x1b]133;B\x07cat ./no",
+      );
+      expect(await controller.complete()).toBe(false);
+      expect(list).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("drops a pending SFTP listing on a target change and keeps static options on a listing failure", async () => {
+    const waiting = deferred();
+    let scope = { project: "original", host: "db.example", root: "/work" };
+    const list = vi.fn<PathSource["list"]>(async () => {
+      await waiting.promise;
+      return { entries: [{ rawName: "notes", kind: "file" }] };
+    });
+    const { sessions, controller } = setup({
+      spec: sshTo("db.example"),
+      paths: { current: () => scope, list },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const show = async (raw: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(raw));
+      await new Promise<void>((done) => controller.terminal.write("", done));
+    };
+    const prompt = "\x1b]7;file://db.example/work\x07\x1b]133;A\x07$ \x1b]133;B\x07";
+    await show(prompt + "cat no");
+    const opening = controller.complete();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    scope = { ...scope, project: "replacement" };
+    waiting.resolve();
+    expect(await opening).toBe(false);
+    expect(await controller.complete()).toBe(true);
+    scope = { ...scope, root: "/different" };
+    controller.acceptCompletion();
+    expect(writtenTo(sessions)).toBe("");
+    scope = { ...scope, root: "/work" };
+    list.mockRejectedValueOnce(new Error("link closed"));
+    await show("\r\n" + prompt + "git checkou");
+    expect(await controller.complete()).toBe(true);
+    expect(controller.getCompletion()?.items.map((item) => item.name)).toEqual(["checkout"]);
+  });
+
   it("offers what may follow at a marked prompt, and types the rest without Enter", async () => {
     const { sessions, controller, show } = await marked();
     await show("git checkou");

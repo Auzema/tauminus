@@ -933,10 +933,11 @@ runtime reports):
   Run on one or many sessions, with results kept apart per target.
 - A startup snippet is not run again on each reconnect unless asked. Snippets
   are shared through a vault according to its rights.
-- Autocomplete per shell and host from commands, arguments, history and
-  snippets; it can be turned off. It completes no file or directory path,
-  because nothing runs on a host to complete a word
-  ([ADR 0023](adr/0023-command-completion.md)).
+- Autocomplete per shell and host from commands, arguments, history, snippets
+  and literal file and directory names. At a marked prompt reporting its working
+  directory inside a local or saved SSH project, the completion shortcut lists
+  matching paths. The shell keeps Tab while the list is closed. Shell integration
+  can be turned off. [ADR 0023](adr/0023-command-completion.md)
 - On bash and sh, a suggestion from the host's history shows in dim text after
   the cursor; Right or End accepts it, Ctrl+Right one word. Shells with their
   own suggestions (fish, zsh, PowerShell) get none from Tauminus, and Tab, Up,

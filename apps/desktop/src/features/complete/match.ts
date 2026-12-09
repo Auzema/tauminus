@@ -7,7 +7,7 @@ import type { TypedLine } from "./tokenize.ts";
 export interface Suggestion {
   name: string;
   description?: string;
-  kind: "command" | "subcommand" | "option" | "value";
+  kind: "command" | "subcommand" | "option" | "value" | "file" | "directory";
 }
 
 /** A command's spec, loaded when first asked for; `undefined` if none. */

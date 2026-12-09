@@ -66,7 +66,15 @@ import {
   suggestionWord,
   type HistorySuggestionSource,
 } from "@/features/complete/history-suggestion.ts";
-import { type Suggestion, suggest } from "@/features/complete/match.ts";
+import { MAX_SUGGESTIONS, type Suggestion, suggest } from "@/features/complete/match.ts";
+import {
+  directoryReport,
+  matchesAuthority,
+  pathQuery,
+  pathSuggestions,
+  type DirectoryReport,
+  type PathSource,
+} from "@/features/complete/path-suggestions.ts";
 import { COMMANDS, loadSpec } from "@/features/complete/specs.ts";
 import { tokenize } from "@/features/complete/tokenize.ts";
 import { startUnannouncedCompositions } from "./ime.ts";
@@ -546,6 +554,15 @@ export class TerminalController {
   readonly #marks: ShellMarks;
   readonly #snippetMarks: SnippetPromptMarks;
   readonly #suggestions: HistorySuggestionSource | undefined;
+  readonly #paths: PathSource | undefined;
+  #nextDirectory: DirectoryReport | undefined;
+  #promptDirectory: DirectoryReport | undefined;
+  #initialDirectoryHost: string | undefined;
+  #firstDirectoryPrompt = true;
+  #directoryStartInput = 0;
+  #completionRequest = 0;
+  #readingDirectory = false;
+  #pathStillCurrent: (() => boolean) | undefined;
   #stopSuggestions: (() => void) | undefined;
   #suggestRevision = 0;
   #suggestCache:
@@ -671,6 +688,7 @@ export class TerminalController {
     sessions: SessionClient,
     options: {
       suggestions?: HistorySuggestionSource;
+      paths?: PathSource;
       onCommandEnded?: () => void;
       renderer?: RendererPreference;
       hostLinks?: HostLinkClient;
@@ -776,6 +794,7 @@ export class TerminalController {
     this.#specChanged = options.specChanged;
     this.#openLink = options.openLink;
     this.#suggestions = options.suggestions;
+    this.#paths = options.paths;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
       chooseRenderer(options.renderer ?? "auto", globalThis.navigator?.userAgent ?? "") === "dom";
@@ -976,6 +995,13 @@ export class TerminalController {
       }
       return false;
     });
+    this.terminal.parser.registerOscHandler(7, (data) => {
+      if (this.#config.shellIntegration && this.#parsingCurrentOutput()) {
+        this.#nextDirectory = directoryReport(data);
+        this.#promptDirectory = undefined;
+      }
+      return false;
+    });
     this.terminal.parser.registerOscHandler(633, (data) => {
       if (this.#config.shellIntegration && this.#guard && this.#parsingCurrentOutput())
         this.#snippetMarks.handle633(data);
@@ -984,7 +1010,23 @@ export class TerminalController {
     this.terminal.parser.registerOscHandler(133, (data) => {
       // Shell integration off for this session: its marks mean nothing here.
       if (!this.#config.shellIntegration) return false;
-      this.#marks.handle(data);
+      if (this.#parsingCurrentOutput()) {
+        const previous = this.#marks.promptMarker;
+        this.#marks.handle(data);
+        if (data === "C" || data.startsWith("C;")) {
+          this.#nextDirectory = undefined;
+          this.#promptDirectory = undefined;
+        } else if (this.#marks.promptMarker && this.#marks.promptMarker !== previous) {
+          this.#promptDirectory = this.#nextDirectory;
+          // The login shell may report its machine name even for a local pane
+          // or an SSH alias. Learn that spelling only from the first marked prompt
+          // before user input, never from a later shell or a nested SSH command.
+          if (this.#firstDirectoryPrompt && this.#typingRevision === this.#directoryStartInput)
+            this.#initialDirectoryHost = this.#nextDirectory?.authority;
+          this.#firstDirectoryPrompt = false;
+          this.#nextDirectory = undefined;
+        }
+      }
       if (this.#guard && this.#parsingCurrentOutput()) this.#snippetMarks.handle(data);
       this.#recorder?.shellMark(data);
       // A new prompt waits for input; a command that ended with a
@@ -1706,6 +1748,8 @@ export class TerminalController {
    * the end of the line. `false` when there is nothing to offer.
    */
   async complete(): Promise<boolean> {
+    this.#closeCompletion();
+    const request = this.#completionRequest;
     this.#clearGhost();
     const prompt = this.#marks.promptMarker;
     let line = this.#typedLine();
@@ -1722,9 +1766,69 @@ export class TerminalController {
       line = now;
       items = [];
     }
+    if (request !== this.#completionRequest) return false;
+    const dir = this.#promptDirectory;
+    const paths = this.#paths;
+    const scope = paths?.current();
+    const session = this.#session;
+    const pathLine = line;
+    let validPath: (() => boolean) | undefined;
+    if (
+      dir &&
+      paths &&
+      scope &&
+      session &&
+      pathLine !== undefined &&
+      prompt &&
+      !this.inputLocked &&
+      this.#status.kind === "running" &&
+      this.#config.shellIntegration &&
+      matchesAuthority(dir, scope, this.#initialDirectoryHost) &&
+      this.#marks.promptMarker === prompt &&
+      !this.#readingDirectory &&
+      items.length < MAX_SUGGESTIONS
+    ) {
+      const query = pathQuery(pathLine, typed, dir.path, scope.root);
+      if (query) {
+        const current = () => {
+          const now = paths.current();
+          return (
+            !this.#disposed &&
+            !this.inputLocked &&
+            this.#config.shellIntegration &&
+            this.#session === session &&
+            this.#promptDirectory === dir &&
+            this.#marks.promptMarker === prompt &&
+            this.#typedLine() === pathLine &&
+            now?.project === scope.project &&
+            now.root === scope.root &&
+            now.host === scope.host
+          );
+        };
+        this.#readingDirectory = true;
+        try {
+          const result = await paths.list(scope.project, query.folder);
+          if (current()) {
+            const names = new Set(items.map((item) => item.name));
+            items.push(
+              ...pathSuggestions(query, result.entries, MAX_SUGGESTIONS - items.length).filter(
+                (item) => !names.has(item.name),
+              ),
+            );
+            validPath = current;
+          }
+        } catch {
+          // A closed SFTP link, revoked scope or oversized listing leaves the static entries usable.
+        } finally {
+          this.#readingDirectory = false;
+        }
+      }
+    }
+    if (request !== this.#completionRequest) return false;
     if (
       this.#disposed ||
       this.#marks.promptMarker !== prompt ||
+      this.#typedLine() !== line ||
       line === undefined ||
       items.length === 0
     ) {
@@ -1734,6 +1838,7 @@ export class TerminalController {
     const buffer = this.terminal.buffer.active;
     this.#clearGhost();
     this.#completionPrompt = prompt;
+    this.#pathStillCurrent = validPath;
     this.#completion = {
       items,
       line,
@@ -1929,11 +2034,17 @@ export class TerminalController {
     const item = open?.items[index ?? open.selected];
     if (!open || !item || !item.name.startsWith(open.current)) return;
     // The host may have redrawn the line, or asked something else, since.
-    if (this.#marks.promptMarker !== this.#completionPrompt || this.#typedLine() !== open.line) {
+    const pathCurrent =
+      item.kind === "file" || item.kind === "directory" ? this.#pathStillCurrent : undefined;
+    if (
+      this.#marks.promptMarker !== this.#completionPrompt ||
+      this.#typedLine() !== open.line ||
+      (pathCurrent && !pathCurrent())
+    ) {
       this.#closeCompletion();
       return;
     }
-    const rest = `${item.name.slice(open.current.length)} `;
+    const rest = item.name.slice(open.current.length) + (item.kind === "directory" ? "" : " ");
     // oxlint-disable-next-line no-control-regex -- control characters are what it refuses
     if (/[\u0000-\u001f\u007f-\u009f]/u.test(rest)) return;
     // As if typed: panes typing together get it too, as they got the rest
@@ -1942,7 +2053,10 @@ export class TerminalController {
     // As for a suggestion: the prompt and the line, whatever closed the list.
     this.#acceptText(
       rest,
-      () => this.#marks.promptMarker === prompt && this.#typedLine() === open.line,
+      () =>
+        this.#marks.promptMarker === prompt &&
+        this.#typedLine() === open.line &&
+        (!pathCurrent || pathCurrent()),
       () => this.#closeCompletion(),
     );
   }
@@ -1994,6 +2108,8 @@ export class TerminalController {
   }
 
   #closeCompletion(): void {
+    this.#completionRequest++;
+    this.#pathStillCurrent = undefined;
     if (!this.#completion) return;
     this.#completion = undefined;
     this.#notify();
@@ -3230,6 +3346,11 @@ export class TerminalController {
     this.#coalescedClipboard = 0;
     this.#clipboardSkipped = undefined;
     this.#integratedShell = undefined;
+    this.#firstDirectoryPrompt = true;
+    this.#directoryStartInput = this.#typingRevision;
+    this.#initialDirectoryHost = undefined;
+    this.#nextDirectory = undefined;
+    this.#promptDirectory = undefined;
     const epoch = ++this.#openEpoch;
     const current = () => epoch === this.#openEpoch && !this.#disposed;
     /** This session already ended, perhaps before `open` returned. */
