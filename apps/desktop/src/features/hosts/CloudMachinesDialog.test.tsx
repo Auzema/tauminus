@@ -181,9 +181,14 @@ it("keeps successful scope results alongside scan failures and uses the selected
 it("counts one instance across AWS profile aliases and cleans up with its successful scope", async () => {
   const alias = { ...scope, profile: "alias" };
   const client = fixture();
+  const verified = { ...machine, worktree: "checkout-tag", checkout: "/work/docs-b" };
   client.scopes.mockResolvedValue([scope, alias]);
   client.list.mockImplementation(async (listed) => ({
-    machines: [{ ...machine, scope: listed }],
+    machines: [
+      listed.profile === scope.profile
+        ? { ...verified, projectId: null, checkout: null }
+        : { ...verified, scope: listed, address: "192.0.2.6" },
+    ],
     incomplete: false,
   }));
   client.terminate.mockRejectedValueOnce(cancelled);
@@ -192,10 +197,39 @@ it("counts one instance across AWS profile aliases and cleans up with its succes
     "1 tagged EC2 instance found. Open Worktree machines in the Hosts menu to review.",
   );
   expect(page.getByRole("listitem").elements()).toHaveLength(1);
+  const row = page.getByRole("listitem");
+  await expect.element(row.getByText("Worktree /work/docs-b", { exact: true })).toBeVisible();
+  await expect.element(row.getByText("192.0.2.5", { exact: true })).toBeVisible();
+  await button("Prepare pinned SSH").click();
+  expect(client.ssh).toHaveBeenCalledExactlyOnceWith(verified);
   await button("Review termination").click();
-  expect(client.terminate).toHaveBeenCalledExactlyOnceWith(machine);
+  expect(client.terminate).toHaveBeenCalledExactlyOnceWith(verified);
   await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
 });
+
+it.each([
+  { clientToken: "other-launch" },
+  { worktree: "other-worktree" },
+  { expiresAt: machine.expiresAt + 1 },
+])(
+  "keeps checkout labels separate when an alias reports a different receipt (%j)",
+  async (change) => {
+    const client = fixture();
+    const first = { ...machine, projectId: null, checkout: null };
+    client.scopes.mockResolvedValue([scope, { ...scope, profile: "alias" }]);
+    client.list.mockImplementation(async (listed) => ({
+      machines: [
+        listed.profile === scope.profile
+          ? first
+          : { ...machine, ...change, scope: listed, checkout: "/work/docs-b" },
+      ],
+      incomplete: false,
+    }));
+    const store = new CloudMachinesStore(client);
+    await store.refresh();
+    expect(store.getSnapshot().machines).toEqual([first]);
+  },
+);
 
 it("only displays a pinned SSH config after the selected instance's console check succeeds", async () => {
   const client = fixture();

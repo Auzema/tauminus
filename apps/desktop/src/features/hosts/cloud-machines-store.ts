@@ -119,7 +119,23 @@ export class CloudMachinesStore {
         }
         for (const row of result.machines) {
           const key = instanceKey(row);
-          if (!machines.has(key)) machines.set(key, row);
+          const first = machines.get(key);
+          if (!first) {
+            machines.set(key, row);
+          } else if (
+            !first.projectId &&
+            row.projectId &&
+            first.clientToken === row.clientToken &&
+            first.worktree === row.worktree &&
+            first.expiresAt === row.expiresAt
+          ) {
+            // A later alias can read the local ledger after the first lookup missed its labels.
+            machines.set(key, {
+              ...first,
+              projectId: row.projectId,
+              checkout: row.checkout ?? null,
+            });
+          }
         }
       } catch (error) {
         errors.push(`${scopeLabel(scope)}: ${messageOf(error)}`);
