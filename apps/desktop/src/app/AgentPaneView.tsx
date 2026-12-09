@@ -120,6 +120,15 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
               error={state.error}
               events={state.events}
               draft={state.draft}
+              previousDraft={
+                state.draftOrigin
+                  ? {
+                      origin: state.draftOrigin,
+                      use: () => shell.chat.resolvePreviousDraft(paneId, state.identity, true),
+                      discard: () => shell.chat.resolvePreviousDraft(paneId, state.identity, false),
+                    }
+                  : undefined
+              }
               onDraftChange={(value) => shell.chat.draft(paneId, value)}
               onRetry={() => void shell.chat.retry(paneId)}
               onSend={(text) => shell.chat.submit(paneId, text)}

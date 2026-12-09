@@ -17,7 +17,7 @@ export interface AgentChatClient {
   open(
     key: AgentKeyView,
     receive: (event: AgentChatEvent) => void,
-  ): Promise<{ generation: string }>;
+  ): Promise<{ generation: string; conversation: string }>;
   send(receiver: ChatReceiver, text: string): Promise<void>;
   close(receiver: ChatReceiver): Promise<void>;
 }

@@ -13,6 +13,7 @@ import { fakeAgents } from "@/ipc/fake-agents.ts";
 import type { SessionClient, TerminalSession } from "@/ipc/sessions.ts";
 import type { AgentChatClient } from "@/ipc/agent-chat.ts";
 import { plainAgentSpec } from "./agent-conversation.ts";
+import { workspaceSpecOf } from "@/features/workspace/persist.ts";
 import { Workbench } from "./workbench.ts";
 import { Root } from "./Root.tsx";
 
@@ -44,7 +45,7 @@ async function fixture(reason?: string) {
       spec.kind === "plain-agent" && spec.fromChat
         ? Object.assign(await base.open({ kind: "local", project: project.id }, size, events), {
             agentKey: spec.fromChat.key,
-            conversation: thread,
+            conversation: spec.conversation ?? thread,
           })
         : await base.open(spec, size, events);
     if (spec.kind === "plain-agent" && !spec.fromChat) rawSession = result;
@@ -67,7 +68,7 @@ async function fixture(reason?: string) {
       kind: "assistant",
       text: "Reply from the structured process.",
     });
-    return { generation: "receiver-a" };
+    return { generation: "receiver-a", conversation: thread.id };
   });
   const send = vi.fn<AgentChatClient["send"]>().mockResolvedValue(undefined);
   const state = vi
@@ -114,7 +115,21 @@ async function fixture(reason?: string) {
   const agent = controller.spec;
   if (agent.kind !== "plain-agent" || !agent.key) throw new Error("Missing opened agent session");
   const key = agent.key;
-  return { app, view, chatOpen, send, close, open, finish, rawWrites, key, pane, project, state };
+  return {
+    app,
+    view,
+    chatOpen,
+    send,
+    close,
+    open,
+    finish,
+    rawWrites,
+    key,
+    pane,
+    project,
+    state,
+    exitOriginal: () => rawSession!.close(),
+  };
 }
 
 it("routes the phone composer to chat only after choosing it and restores raw input for the same agent", async () => {
@@ -245,4 +260,169 @@ it("shows an acknowledged turn failure and sends the next message on the same re
   );
   expect(f.chatOpen).toHaveBeenCalledOnce();
   expect(f.close).not.toHaveBeenCalled();
+});
+
+it("confirms tab closure during handoff and cancels without losing the draft or the live reply", async () => {
+  const f = await fixture();
+  const tab = page.getByRole("tab", { selected: true });
+  const dialog = page.getByRole("dialog");
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  const controller = f.app.workspace.terminal(f.pane)!;
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await vi.waitFor(() => expect(f.chatOpen).toHaveBeenCalledOnce());
+  await tab.click({ button: "middle" });
+  await expect.element(cancel).toHaveFocus();
+  await cancel.click();
+  const raw = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent")!;
+  raw[2].onExit(0, false);
+  expect(controller.getStatus().kind).toBe("exited");
+  await tab.click({ button: "middle" });
+  await expect.element(cancel).toHaveFocus();
+  await cancel.click();
+  f.finish();
+  const chat = page.getByRole("region", { name: "Agent chat" });
+  const message = chat.getByRole("textbox", { name: "Message" });
+  await expect.element(chat.getByText("Reply from the structured process.")).toBeVisible();
+  let acknowledge!: () => void;
+  f.send.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    }),
+  );
+  await message.fill("first turn");
+  await chat.getByRole("button", { name: "Send", exact: true }).click();
+  await message.fill("unsent next turn");
+  await tab.click({ button: "middle" });
+  await cancel.click();
+  expect(f.close).not.toHaveBeenCalled();
+  expect(f.app.workspace.terminal(f.pane)).toBe(controller);
+  const receiver = { key: f.key, generation: "receiver-a" };
+  expect(f.send).toHaveBeenCalledExactlyOnceWith(receiver, "first turn");
+  f.chatOpen.mock.calls[0]![1]({
+    generation: receiver.generation,
+    kind: "assistant",
+    text: "Still here.",
+  });
+  acknowledge();
+  await expect.element(chat.getByText("Still here.")).toBeVisible();
+  await expect.element(chat.getByText("first turn")).toBeVisible();
+  await expect.element(message).toHaveValue("unsent next turn");
+  await tab.click({ button: "middle" });
+  await dialog.getByRole("button", { name: "End process" }).click();
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledExactlyOnceWith(receiver));
+  expect(f.app.workspace.terminal(f.pane)).toBeUndefined();
+});
+
+it("asks before closing a chat split and ends only its receiver when focus changes", async () => {
+  const f = await fixture();
+  const workspace = f.app.workspace;
+  workspace.split("row", { kind: "local", project: f.project.id });
+  const sibling = workspace.activeTab!.focused;
+  const other = workspace.terminal(sibling)!;
+  await vi.waitFor(() => expect(other.getStatus().kind).toBe("running"));
+  workspace.focusPane(f.pane);
+  f.finish();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("unfinished split draft");
+  const raw = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent")!;
+  raw[2].onExit(0, false);
+  expect(workspace.terminal(f.pane)?.getStatus().kind).toBe("exited");
+  const tabMenu = page.getByRole("tablist").getByRole("button", { name: /More actions for/ });
+  const closePane = async () => {
+    await tabMenu.click();
+    await page.getByRole("menuitem", { name: /Close pane/ }).click();
+  };
+  const dialog = page.getByRole("dialog");
+  await closePane();
+  await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(message).toHaveValue("unfinished split draft");
+  expect(f.close).not.toHaveBeenCalled();
+  await closePane();
+  workspace.focusPane(sibling);
+  await dialog.getByRole("button", { name: "End process" }).click();
+  await vi.waitFor(() =>
+    expect(f.close).toHaveBeenCalledExactlyOnceWith({ key: f.key, generation: "receiver-a" }),
+  );
+  expect(workspace.terminal(f.pane)).toBeUndefined();
+  expect(workspace.terminal(sibling)).toBe(other);
+  expect(other.getStatus().kind).toBe("running");
+});
+
+it("protects the unsent chat draft after the resumed raw CLI exits", async () => {
+  const f = await fixture();
+  f.finish();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByRole("textbox", { name: "Message" }).fill("unfinished after resume");
+  await page.getByRole("button", { name: "Raw CLI", exact: true }).click();
+  await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
+  const resumed = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent" && spec.fromChat)!;
+  resumed[2].onExit(0, false);
+  expect(f.app.workspace.terminal(f.pane)?.getStatus().kind).toBe("exited");
+  const tab = page.getByRole("tab", { selected: true });
+  const dialog = page.getByRole("dialog");
+  await tab.click({ button: "middle" });
+  await expect
+    .element(dialog.getByText("Closing this tab discards unsent chat drafts."))
+    .toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+  await tab.click({ button: "middle" });
+  await dialog.getByRole("button", { name: "Close tab" }).click();
+  expect(f.app.workspace.terminal(f.pane)).toBeUndefined();
+  expect(f.app.chat.snapshot(f.pane)).toBeUndefined();
+  expect(f.close).not.toHaveBeenCalled();
+});
+
+it("saves the verified branch and requires a choice before using an older draft there", async () => {
+  const f = await fixture();
+  const branch = "5bfe6164-6610-4fd5-86ff-9b4d4ec0f0ad";
+  let confirmBranch!: () => void;
+  const confirmed = new Promise<void>((resolve) => {
+    confirmBranch = resolve;
+  });
+  f.chatOpen.mockImplementationOnce(async () => {
+    await confirmed;
+    return { generation: "branch-generation", conversation: branch };
+  });
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await vi.waitFor(() => expect(f.chatOpen).toHaveBeenCalledOnce());
+  await page.getByRole("textbox", { name: "Message" }).fill("draft for the original conversation");
+  confirmBranch();
+  const previous = page.getByRole("textbox", { name: "Draft from the previous conversation" });
+  await expect.element(previous).toHaveValue("draft for the original conversation");
+  await expect.element(previous).toHaveAttribute("readonly");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect.element(send).toBeDisabled();
+  expect(f.send).not.toHaveBeenCalled();
+  // The inventory can still publish the launch row before the old PTY's exit arrives.
+  fakeAgents.report(f.key, {
+    cli: thread.cli,
+    conversation: thread.id,
+    source: "hook",
+    activity: "idle",
+  });
+  const workspace = f.app.workspace;
+  const saved = () =>
+    workspaceSpecOf(workspace.getSharedSnapshot(), (pane) => workspace.terminal(pane)?.spec);
+  expect(saved().tabs[0]).toMatchObject({ tree: { launch: { conversation: { id: branch } } } });
+  await f.exitOriginal();
+  await page.getByRole("button", { name: "Use draft here" }).click();
+  expect(f.send).not.toHaveBeenCalled();
+  await send.click();
+  await vi.waitFor(() =>
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(
+      { key: f.key, generation: "branch-generation" },
+      "draft for the original conversation",
+    ),
+  );
+  await page.getByRole("button", { name: "Raw CLI", exact: true }).click();
+  await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
+  const raw = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent" && spec.fromChat);
+  expect(raw?.[0]).toMatchObject({
+    conversation: { id: branch },
+    fromChat: { key: f.key, generation: "branch-generation" },
+  });
+  expect(saved().tabs[0]).toMatchObject({ tree: { launch: { conversation: { id: branch } } } });
 });

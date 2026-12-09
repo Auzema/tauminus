@@ -12,6 +12,8 @@ export interface ClosingPane {
   readonly spec: SessionSpec | undefined;
   /** Whether a session runs or starts in it. */
   readonly live: boolean;
+  /** Unsent text is kept in the pane even after the person returns to the raw CLI. */
+  readonly hasChatDraft?: boolean;
   /** A lost pane can still have screen contents worth keeping. */
   readonly cached?: boolean;
   /** A runtime pane that the person already detached: closing needs no ask. */
@@ -163,6 +165,9 @@ export function closeImpact(panes: readonly ClosingPane[], what: Closing = "tab"
     ends ||= effect.ends;
     port ||= effect.closesPort === true;
     if (!otherLines.includes(effect.line)) otherLines.push(effect.line);
+  }
+  if (panes.some((pane) => pane.hasChatDraft)) {
+    otherLines.push(`Closing this ${what} discards unsent chat drafts.`);
   }
   const detaches = runtimes.length > 0;
   // A tab mixing persistent runtime panes with plain, serial or cached panes

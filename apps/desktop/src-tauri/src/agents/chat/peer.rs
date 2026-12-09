@@ -13,7 +13,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{ChatEvent, Prepared};
 
 const LINE_LIMIT: usize = 512 * 1024;
-pub(super) const MESSAGE_LIMIT: usize = 64 * 1024;
+const ASSISTANT_LIMIT: usize = 64 * 1024;
+const MAX_REPLAY_FRAME: usize = 4 * 1024 * 1024;
+
+pub(super) fn valid_input(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= super::MAX_INPUT_BYTES
+        && serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= MAX_REPLAY_FRAME - 4096)
+}
 const IO_WAIT: Duration = Duration::from_secs(5);
 type Answer = oneshot::Sender<Result<(), &'static str>>;
 struct Pending {
@@ -25,6 +32,19 @@ struct Pending {
 }
 
 impl Pending {
+    fn matches_replay(&self, msg: &Value, conversation: &str) -> bool {
+        msg["type"] == "user"
+            && msg["isReplay"] == true
+            && msg["session_id"] == conversation
+            && msg["uuid"] == self.id
+            && msg["message"]["role"] == "user"
+            && msg["message"]["content"] == self.text
+    }
+
+    fn permits_large_frame(&self, msg: &Value, conversation: &str) -> bool {
+        self.answer.is_some() && self.matches_replay(msg, conversation)
+    }
+
     fn assistant_text(&mut self, content: &Value) -> Result<Option<String>, &'static str> {
         let blocks = content.as_array().ok_or("Invalid Claude Code message.")?;
         let mut frame = String::new();
@@ -33,7 +53,7 @@ impl Pending {
                 && let Some(text) = block["text"].as_str()
             {
                 self.displayed = self.displayed.saturating_add(text.len());
-                if self.displayed > MESSAGE_LIMIT {
+                if self.displayed > ASSISTANT_LIMIT {
                     return Err("Claude Code returned too much text.");
                 }
                 frame.push_str(text);
@@ -74,6 +94,7 @@ pub(super) struct Peer {
 impl Peer {
     pub(super) fn start(
         context: &Prepared,
+        conversation: &str,
         generation: String,
         mut retired: watch::Receiver<()>,
         events: impl Fn(ChatEvent) -> bool + Send + Sync + 'static,
@@ -85,7 +106,7 @@ impl Peer {
                 "--print",
                 "--verbose",
                 "--resume",
-                &context.conversation,
+                conversation,
                 "--input-format",
                 "stream-json",
                 "--output-format",
@@ -110,7 +131,7 @@ impl Peer {
             .map_err(|_| "Claude Code could not start.")?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
-        let conversation = context.conversation.clone();
+        let conversation = conversation.to_owned();
         let (input, mut receiver) = mpsc::channel::<(String, Answer)>(1);
         let (stop, mut stopped) = watch::channel(false);
         let (receipt, reaped) = watch::channel(false);
@@ -129,7 +150,7 @@ impl Peer {
                 write(&mut stdin, &hello).await?;
                 tokio::time::timeout(Duration::from_secs(15), async {
                     for _ in 0..128 {
-                        let msg = read(&mut output, &mut frame).await?;
+                        let (msg, _) = read(&mut output, &mut frame, LINE_LIMIT).await?;
                         verify(&msg, &conversation)?;
                         if msg["type"] == "control_response"
                             && msg["response"]["request_id"] == generation
@@ -159,8 +180,11 @@ impl Peer {
                             deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(300));
                         }
                         _ = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
-                        msg = read(&mut output, &mut frame) => {
-                            let msg = msg?;
+                        msg = read(&mut output, &mut frame, if pending.as_ref().is_some_and(|turn| turn.answer.is_some()) { MAX_REPLAY_FRAME } else { LINE_LIMIT }) => {
+                            let (msg, large) = msg?;
+                            if large && !pending.as_ref().is_some_and(|p|p.permits_large_frame(&msg,&conversation)) {
+                                return Err("The chat output exceeded its size limit.");
+                            }
                             if !dispatch(&msg, &conversation, &mut pending, &emit)? {
                                 return Ok(());
                             }
@@ -223,9 +247,7 @@ fn dispatch(
     match msg["type"].as_str() {
         Some("user") if msg["isReplay"] == true && msg["session_id"] == conversation => {
             if let Some(turn) = pending.as_mut()
-                && msg["uuid"] == turn.id
-                && msg["message"]["role"] == "user"
-                && msg["message"]["content"] == turn.text
+                && turn.matches_replay(msg, conversation)
             {
                 if let Some(answer) = turn.answer.take() {
                     let _ = answer.send(Ok(()));
@@ -296,7 +318,8 @@ fn verify(message: &Value, conversation: &str) -> Result<(), &'static str> {
 async fn read(
     input: &mut (impl AsyncBufRead + Unpin),
     frame: &mut Vec<u8>,
-) -> Result<Value, &'static str> {
+    limit: usize,
+) -> Result<(Value, bool), &'static str> {
     loop {
         let chunk = input
             .fill_buf()
@@ -307,17 +330,63 @@ async fn read(
         }
         let end = chunk.iter().position(|byte| *byte == b'\n');
         let length = end.unwrap_or(chunk.len());
-        if frame.len().saturating_add(length) > LINE_LIMIT {
+        if frame.len().saturating_add(length) > limit {
             return Err("The chat output exceeded its size limit.");
         }
         frame.extend_from_slice(&chunk[..length]);
         input.consume(length + usize::from(end.is_some()));
         if end.is_some() {
-            let msg = serde_json::from_slice(frame).map_err(|_| "Invalid Claude Code output.");
+            let msg: Value =
+                serde_json::from_slice(frame).map_err(|_| "Invalid Claude Code output.")?;
+            let large = frame.len() > LINE_LIMIT;
             frame.clear();
-            return msg;
+            return Ok((msg, large));
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn large_frames_require_the_exact_pending_replay() {
+    let text = "a".repeat(LINE_LIMIT);
+    let (answer, _) = oneshot::channel();
+    let mut turn = Pending {
+        id: "sent".into(),
+        text: text.clone(),
+        answer: Some(answer),
+        displayed: 0,
+        emissions: 0,
+    };
+    let replay = json!({"type":"user","session_id":"owned","uuid":"sent","isReplay":true,"message":{"role":"user","content":text}});
+    for (key, value, allowed) in [
+        ("type", json!("user"), true),
+        ("uuid", json!("other"), false),
+        ("session_id", json!("other"), false),
+        ("type", json!("assistant"), false),
+    ] {
+        let mut m = replay.clone();
+        m[key] = value;
+        let mut bytes = serde_json::to_vec(&m).unwrap();
+        bytes.push(b'\n');
+        assert!(
+            read(&mut &bytes[..], &mut Vec::new(), LINE_LIMIT)
+                .await
+                .is_err()
+        );
+        let (m, large) = read(&mut &bytes[..], &mut Vec::new(), MAX_REPLAY_FRAME)
+            .await
+            .unwrap();
+        assert!(large);
+        assert_eq!(turn.permits_large_frame(&m, "owned"), allowed);
+    }
+    let mut wrong = replay.clone();
+    wrong["message"]["content"] = json!("other");
+    assert!(!turn.permits_large_frame(&wrong, "owned"));
+    turn.answer.take();
+    assert!(!turn.permits_large_frame(&replay, "owned"));
+    assert!(valid_input(&"x".repeat(super::MAX_INPUT_BYTES)));
+    assert!(!valid_input(&"x".repeat(super::MAX_INPUT_BYTES + 1)));
+    assert!(!valid_input(&"\u{1}".repeat(super::MAX_INPUT_BYTES)));
 }
 
 #[cfg(test)]

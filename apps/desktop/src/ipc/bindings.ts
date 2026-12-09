@@ -1464,6 +1464,7 @@ export type ChatEvent = {
 
 export type ChatOpened = {
 	generation: string,
+	conversation: string,
 };
 
 /**  Whose folder a typed path is checked for. */

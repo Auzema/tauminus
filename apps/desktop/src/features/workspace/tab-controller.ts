@@ -462,12 +462,15 @@ export class TabController {
   closingPane(paneId: PaneId): ClosingPane {
     const terminal = this.#app.workspace.terminal(paneId);
     const status = terminal?.getStatus();
+    const chat = this.#app.chat.snapshot(paneId);
     const detached =
       this.#app.runtimeTabs.isDetached(paneId) ||
       (terminal?.spec?.kind === "runtime" && terminal.spec.detached === true);
     return {
       spec: terminal?.spec,
-      live: isLive(status?.kind),
+      // The structured process owns the pane after its raw PTY exits, including during handoff.
+      live: isLive(status?.kind) || chat?.view === "chat",
+      hasChatDraft: Boolean(chat?.draft),
       cached: status?.kind === "cached" || (status?.kind === "failed" && status.afterLoss === true),
       ...(detached ? { detached: true } : {}),
     };

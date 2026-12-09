@@ -419,7 +419,7 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
 }
 
 describe("GitDiffTab diff line notes", () => {
-  it("sends the mounted diff preview to the selected chat generation after the raw session and list row exit", async () => {
+  it("sends the complete 17-note preview above 64 KiB to the selected chat after the raw session exits", async () => {
     const open = vi.fn<AgentChatClient["open"]>();
     const send = vi.fn<AgentChatClient["send"]>();
     const harness = createHarness({
@@ -462,7 +462,7 @@ describe("GitDiffTab diff line notes", () => {
     open.mockImplementationOnce(async () => {
       await harness.sessionsById.get(rawSession)!.close();
       agents.remove(key);
-      return { generation };
+      return { generation, conversation: "review-thread" };
     });
     await view.getByRole("button", { name: "Chat", exact: true }).click();
     await vi.waitFor(() => {
@@ -475,12 +475,31 @@ describe("GitDiffTab diff line notes", () => {
       expect(shell.agentSessions?.getSnapshot().rows).toEqual([]);
     });
     expect(open.mock.calls[0]?.[0]).toEqual(key);
+    const bodies = Array.from({ length: 17 }, (_, i) =>
+      `Review item ${String(i + 1)}. `.padEnd(3900, "x"),
+    );
+    const quoted = "  if (!token) return false;";
+    await Promise.all(
+      bodies.map((body, i) =>
+        diffNotes.save({
+          id: null,
+          projectId: project.id,
+          path: "src/auth.ts",
+          side: "new",
+          startLine: i + 10,
+          endLine: i + 10,
+          quoted,
+          body,
+        }),
+      ),
+    );
     shell.workspace.openDiff(project, "src/auth.ts");
-    await view.getByRole("button", { name: "Add note on line 10" }).click();
-    await view.getByRole("textbox", { name: "Note" }).fill("Review this guard.");
-    await view.getByRole("button", { name: "Save note" }).click();
-    await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
-    const [note] = await diffNotes.list(project.id);
+    await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("17 notes");
+    const notes = await diffNotes.list(project.id);
+    const reviewed = bodies
+      .map((body, i) => `src/auth.ts:L${String(i + 10)}\n> ${quoted}\n${body}`)
+      .join("\n\n");
+    expect(new TextEncoder().encode(reviewed).length).toBeGreaterThan(64 * 1024);
     const consume = vi.spyOn(diffNotes, "consume");
     let acknowledge!: () => void;
     send.mockReturnValueOnce(
@@ -489,23 +508,26 @@ describe("GitDiffTab diff line notes", () => {
       }),
     );
     await view.getByRole("button", { name: "Send notes" }).click();
-    const dialog = view.getByRole("dialog", { name: "Send 1 note" });
-    await expect.element(dialog.getByText("Message preview (1 note)")).toBeVisible();
+    const dialog = view.getByRole("dialog", { name: "Send 17 notes" });
+    await expect.element(dialog.getByText("Message preview (17 notes)")).toBeVisible();
+    expect(dialog.getByTestId("send-notes-preview").element().textContent).toBe(reviewed);
     await dialog.getByRole("button", { name: "Send notes" }).click();
     await vi.waitFor(() =>
-      expect(send).toHaveBeenCalledExactlyOnceWith(
-        { key, generation },
-        "src/auth.ts:L10\n>   if (!token) return false;\nReview this guard.",
-      ),
+      expect(send).toHaveBeenCalledExactlyOnceWith({ key, generation }, reviewed),
     );
     expect(consume).not.toHaveBeenCalled();
-    expect(await diffNotes.list(project.id)).toEqual([note]);
+    expect(await diffNotes.list(project.id)).toEqual(notes);
+    const edited = await diffNotes.save({
+      ...notes[0]!,
+      body: "Revised while the batch was in flight.",
+    });
     acknowledge();
     await expect.element(dialog).not.toBeInTheDocument();
-    expect(consume).toHaveBeenCalledExactlyOnceWith(project.id, [
-      { id: note!.id, revision: note!.revision },
-    ]);
-    expect(await diffNotes.list(project.id)).toEqual([]);
+    expect(consume).toHaveBeenCalledExactlyOnceWith(
+      project.id,
+      notes.map(({ id, revision }) => ({ id, revision })),
+    );
+    expect(await diffNotes.list(project.id)).toEqual([edited]);
     expect([...writesBySession.values()].flat()).toEqual([]);
   });
 

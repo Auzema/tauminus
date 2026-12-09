@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod eligibility;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -32,6 +33,7 @@ fn fixture(root: &Path) -> PathBuf {
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
@@ -54,8 +56,25 @@ int main(int argc, char **argv) {
         execvp(args[0],args);return 92;
     }
     if(access("exit-on-raw", F_OK)==0) return 0;
+    if(access("record.py",R_OK)==0) {
+        int child=fork(), status=0;
+        if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
+            execlp("python3","python3","record.py",pid,argv[argc-1],(char*)0);_exit(93);}
+        if(child<0 || waitpid(child,&status,0)<0 || status!=0)return 93;
+    }
+    if(access("record.py",R_OK)==0) {
+        int current=open("fixture-active",O_RDWR|O_CREAT|O_TRUNC,0600);
+        if(current<0 || dup2(current,194)<0 || write(194,argv[argc-1],strlen(argv[argc-1]))!=(ssize_t)strlen(argv[argc-1])) return 96;
+        if(current!=194)close(current);
+    }
     puts("fixture ready");fflush(stdout);
-    for(;;)pause();
+    char input[256]; while(fgets(input,sizeof input,stdin)){
+        if(!strncmp(input,"/branch ",8)){
+            char *id=input+8; size_t len=strcspn(id,"\r\n");
+            if(len!=36 || ftruncate(194,0) || pwrite(194,id,len,0)!=(ssize_t)len) return 97;
+        }
+        printf("RAW-ACK:%s",input);fflush(stdout);
+    }
 }
 "#,
     )
@@ -88,6 +107,51 @@ fn wait_launches(folder: &Path, expected: usize) {
     }
 }
 
+const RECORD: &str = r#"
+import json,os,re,sys,pathlib
+pid=int(sys.argv[1]);sid=sys.argv[2];cwd=os.getcwd()
+cfg=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])
+key=re.sub("[^a-zA-Z0-9]","-",cwd)
+path=cfg/"projects"/key;path.mkdir(exist_ok=True,parents=True)
+(cfg/"sessions").mkdir(exist_ok=True)
+ticks=pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
+record=str(pid)+".json"
+(cfg/"sessions"/record).write_text(json.dumps(dict(pid=pid,procStart=ticks,cwd=cwd,kind="interactive",status="idle",sessionId=sid)))
+with (path/(sid+".jsonl")).open("w") as f:
+    for role in ["user","assistant"]:
+        print(json.dumps(dict(type=role,sessionId=sid,cwd=cwd,message=dict(role=role,content="fixture history"))),file=f)
+pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
+"#;
+
+fn maximum_notes() -> String {
+    use tauminus_domain::diff_notes::{
+        DiffNote, DiffNoteSide, MAX_NOTE_BYTES, MAX_NOTES_PER_PROJECT, format_notes_for_agent,
+    };
+    let notes: Vec<_> = (0..MAX_NOTES_PER_PROJECT)
+        .map(|i| DiffNote {
+            id: format!("note-{i}"),
+            project_id: "project".into(),
+            path: "\"".into(),
+            side: DiffNoteSide::Old,
+            start_line: u32::MAX - 1,
+            end_line: u32::MAX,
+            quoted: format!("{}\"", "\n".repeat(MAX_NOTE_BYTES - 3)),
+            body: "\"".into(),
+            created_ms: 1,
+            revision: 1,
+        })
+        .collect();
+    for note in &notes {
+        note.validate().unwrap();
+    }
+    let rendered = format_notes_for_agent(&notes).unwrap();
+    assert_eq!(
+        serde_json::to_string(&rendered).unwrap().len() - 2,
+        3_283_596
+    );
+    rendered
+}
+
 const PEER: &str = r#"
 import json,os,sys
 def emit(obj): print(json.dumps(obj),flush=True)
@@ -108,6 +172,7 @@ for line in sys.stdin:
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
+    with open("accepted-by-peer","a") as f: print(sid, len(mode.encode()), file=f)
     emit({**m,"uuid":m["uuid"] if mode!="wrong receipt" else "wrong","isReplay":True})
     if mode=="replay then fail":
         emit({"type":"result","subtype":"error_during_execution","is_error":True,"session_id":sid})
@@ -122,22 +187,37 @@ for line in sys.stdin:
 fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation() {
     const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let run = Command::new(std::env::current_exe().unwrap()).env(CHILD,"1")
+        for scenario in ["new", "resume", "skip", "unproven"] {
+            let private = std::env::temp_dir().join(format!(
+                "chat-config-{}",
+                tauminus_agents::runtime::plain_launch_token().unwrap()
+            ));
+            fs::create_dir(&private).unwrap();
+            let run = Command::new(std::env::current_exe().unwrap()).env(CHILD,scenario).env("CLAUDE_CONFIG_DIR",&private).env("CLAUDE_CODE_SKIP_PROMPT_HISTORY",if scenario=="skip"{"1"}else{"0"})
             .env("SSH_AUTH_SOCK","fixture-ssh-agent-socket").env("SSH_AGENT_PID","fixture-agent-pid")
             .args(["--exact","agents::chat::tests::actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation","--nocapture"]).output().unwrap();
-        assert!(
-            run.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
+            fs::remove_dir_all(&private).unwrap();
+            assert!(
+                run.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
         return;
     }
+    let scenario = std::env::var(CHILD).unwrap();
     let allow = Arc::new(AtomicBool::new(false));
+    let (stdout, raw_output) = std::sync::mpsc::channel();
     let (tx, rx) = std::sync::mpsc::channel();
     let builder = tauri::test::mock_builder()
         .manage(Arc::new(Approval(allow.clone())) as Arc<dyn ChatTrust>)
         .channel_interceptor(move |_, id, _, body| {
+            if id.0 == 12
+                && let tauri::ipc::InvokeResponseBody::Raw(bytes) = body
+            {
+                let _ = stdout.send(bytes.clone());
+            }
             if id.0 == 14
                 && let tauri::ipc::InvokeResponseBody::Json(text) = body
             {
@@ -155,7 +235,10 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let folder = root.join("project");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("peer.py"), PEER).unwrap();
-    let executable = fixture(&root);
+    fs::write(folder.join("record.py"), RECORD).unwrap();
+    let original = fixture(&root);
+    let executable = root.join("claude");
+    std::os::unix::fs::symlink(&original, &executable).unwrap();
     let added = call(
         &app,
         "project_add",
@@ -192,8 +275,48 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         json!({"size":{"cols":80,"rows":24},"onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"});
     let mut start = channels.clone();
     start["request"] = json!({"hostId":null,"cli":"claude-code","projectId":added["added"]["id"],"folder":folder,"args":[]});
+    const ORIGIN: &str = "aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1";
+    const BRANCH: &str = "bb123456-bbbb-4ccc-8ddd-eeeeeeeeeee2";
+    if scenario == "resume" {
+        start["request"]["args"] = json!(["--resume", ORIGIN]);
+    }
     let raw = call(&app, "agent_open_plain", start).unwrap();
     let old = raw["key"].clone();
+    let acknowledge = |session: &Value, msg: &str| {
+        call(
+            &app,
+            "session_write",
+            json!({"id":session,"data":format!("{msg}\r")}),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
+            output.extend(
+                raw_output
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("original child must reply"),
+            );
+        }
+    };
+    acknowledge(&raw["session"], "ready");
+    if matches!(scenario.as_str(), "skip" | "unproven") {
+        assert_eq!(
+            call(&app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
+            false
+        );
+        assert!(
+            call(
+                &app,
+                "agent_chat_open",
+                json!({"key":old,"onEvent":"__CHANNEL__:14"})
+            )
+            .is_err()
+        );
+        acknowledge(&raw["session"], "proof refused");
+        call(&app, "session_close", json!({"id":raw["session"]})).unwrap();
+        return;
+    }
     assert_eq!(
         call(&app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
         true
@@ -211,7 +334,61 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         true
     );
     allow.store(true, Ordering::SeqCst);
-    let first = open(&old).unwrap()["generation"].clone();
+    let config = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+    let index: Value =
+        serde_json::from_slice(&fs::read(folder.join("fixture-index")).unwrap()).unwrap();
+    let record = config
+        .join("sessions")
+        .join(index["record"].as_str().unwrap());
+    let transcript = config
+        .join("projects")
+        .join(index["key"].as_str().unwrap())
+        .join(format!("{}.jsonl", raw["conversation"].as_str().unwrap()));
+    let history = fs::read(&transcript).unwrap();
+    fs::remove_file(&transcript).unwrap();
+    assert!(open(&old).is_err());
+    acknowledge(&raw["session"], "missing transcript");
+    fs::write(&transcript, &history).unwrap();
+    let original_record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    for (key, value) in [
+        ("pid", json!(1)),
+        ("procStart", json!("0")),
+        ("cwd", json!("/wrong")),
+        ("status", json!("busy")),
+    ] {
+        let mut altered = original_record.clone();
+        altered[key] = value;
+        fs::write(&record, serde_json::to_vec(&altered).unwrap()).unwrap();
+        assert!(open(&old).is_err());
+        acknowledge(&raw["session"], key);
+    }
+    // The process changes branch before publishing its registry update. Both
+    // old records are still valid and the real raw process must survive.
+    acknowledge(&raw["session"], &format!("/branch {BRANCH}"));
+    assert!(open(&old).is_err());
+    acknowledge(&raw["session"], "stale active registration refused");
+    let mut branched = original_record;
+    branched["sessionId"] = json!(BRANCH);
+    fs::write(&record, serde_json::to_vec(&branched).unwrap()).unwrap();
+    let branch_file = transcript.with_file_name(format!("{BRANCH}.jsonl"));
+    assert!(open(&old).is_err());
+    acknowledge(&raw["session"], "branch pending");
+    fs::write(
+        &branch_file,
+        String::from_utf8(history)
+            .unwrap()
+            .replace(raw["conversation"].as_str().unwrap(), BRANCH),
+    )
+    .unwrap();
+    let opened = open(&old).unwrap();
+    assert_eq!(opened["conversation"], BRANCH);
+    let first = opened["generation"].clone();
+    let other = root.join("replacement");
+    fs::write(&other, "#!/bin/sh\ntouch replacement-started\nexit 95\n").unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(&executable).unwrap();
+    std::os::unix::fs::symlink(other, &executable).unwrap();
     let send = |key: &Value, generation: &Value, text: &str| {
         call(
             &app,
@@ -225,6 +402,13 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     assert_eq!(
         event,
         json!({"generation":first,"kind":"assistant","text":format!("{}!", "x".repeat(1024))})
+    );
+    let max = maximum_notes();
+    assert_eq!(max.len(), MAX_INPUT_BYTES);
+    send(&old, &first, &max).unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap()["kind"],
+        "assistant"
     );
     send(&old, &first, "replay then fail").unwrap();
     let failed_turn = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -240,23 +424,35 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     resume["key"] = old.clone();
     resume["generation"] = first.clone();
     let replacement = call(&app, "agent_chat_resume_raw", resume).unwrap();
-    assert_eq!(replacement["conversation"], raw["conversation"]);
+    assert_eq!(replacement["conversation"], BRANCH);
     wait_launches(&folder, 3);
     let new_key = replacement["key"].clone();
-    let second = open(&new_key).unwrap()["generation"].clone();
+    acknowledge(&replacement["session"], "resumed ready");
+    let opened = open(&new_key).unwrap();
+    assert_eq!(opened["conversation"], BRANCH);
+    let second = opened["generation"].clone();
     call(
         &app,
         "agent_chat_close",
         json!({"key":old,"generation":first}),
     )
     .unwrap();
-    send(&new_key, &second, "after stale close").unwrap();
+    if let Err(error) = send(&new_key, &second, "after stale close") {
+        panic!(
+            "second peer refused: {error}, events {:?}, launches {:?}, receipts {:?}",
+            rx.try_iter().collect::<Vec<_>>(),
+            fs::read_to_string(folder.join("launches")),
+            fs::read_to_string(folder.join("accepted-by-peer"))
+        );
+    }
     send(&new_key, &second, "replay then exit").unwrap();
     let mut reopen = channels.clone();
     reopen["key"] = new_key.clone();
     reopen["generation"] = second;
-    let fresh = call(&app, "agent_chat_resume_raw", reopen).unwrap()["key"].clone();
+    let resumed = call(&app, "agent_chat_resume_raw", reopen).unwrap();
+    let fresh = resumed["key"].clone();
     wait_launches(&folder, 5);
+    acknowledge(&resumed["session"], "again ready");
     let third = open(&fresh).unwrap()["generation"].clone();
     let receipt = tauri::async_runtime::block_on(async {
         let agents = app.state::<AgentsState>();
@@ -296,7 +492,16 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let lines: Vec<_> = launches.lines().collect();
     let id = raw["conversation"].as_str().unwrap();
     assert_eq!(lines.len(), 7, "{launches}");
-    assert!(lines[0].ends_with(&format!("[--session-id][{id}]")));
+    assert!(lines[0].ends_with(&format!(
+        "[{}][{id}]",
+        if scenario == "resume" {
+            "--resume"
+        } else {
+            "--session-id"
+        }
+    )));
+    let id = BRANCH;
+    assert!(!folder.join("replacement-started").exists());
     assert!(lines[1].contains(&format!("[--resume][{id}]")));
     assert_eq!(
         lines[2],

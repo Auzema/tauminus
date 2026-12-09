@@ -63,7 +63,7 @@ export function rememberPaneConversation(
 ): void {
   // A failed reattachment can share its key with a replacement. Only a live
   // attachment may supply new metadata for an existing saved runtime.
-  if (terminal.getStatus().kind !== "running") return;
+  if (terminal.getStatus().kind !== "running" || shell.chat.snapshot(pane)?.view === "chat") return;
   const row = paneAgent(shell, pane);
   if (
     row &&

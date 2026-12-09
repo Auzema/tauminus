@@ -29,6 +29,9 @@ function fixture() {
   };
   const original = {
     spec,
+    rememberConversation(conversation: NonNullable<typeof spec.conversation>) {
+      this.spec.conversation = conversation;
+    },
     setChatInputLocked: vi.fn<(locked: boolean) => Promise<void>>(async (_locked) => {}),
     resumeFromChat: vi.fn<(receiver: ChatReceiver) => Promise<void>>(async (_receiver) => {
       spec.key = { ...key, runtimeId: "second" };
@@ -41,7 +44,9 @@ function fixture() {
   };
   const client = {
     state: vi.fn<AgentChatClient["state"]>(),
-    open: vi.fn<AgentChatClient["open"]>().mockResolvedValue({ generation: "gen" }),
+    open: vi
+      .fn<AgentChatClient["open"]>()
+      .mockResolvedValue({ generation: "gen", conversation: "conversation" }),
     send: vi.fn<AgentChatClient["send"]>().mockResolvedValue(undefined),
     close: vi.fn<AgentChatClient["close"]>().mockResolvedValue(undefined),
   };
@@ -74,7 +79,7 @@ describe("agent chat ownership", () => {
   const pane = "pane";
   it("attaches the channel before open settles and admits only the negotiated generation", async () => {
     const { store, client } = fixture();
-    const opened = deferred<{ generation: string }>();
+    const opened = deferred<Awaited<ReturnType<AgentChatClient["open"]>>>();
     client.open.mockImplementation(async (_key, receive) => {
       receive({ generation: "other", kind: "assistant", text: "stale" });
       receive({ generation: "gen", kind: "assistant", text: "first" });
@@ -84,19 +89,19 @@ describe("agent chat ownership", () => {
     await store.open(pane);
     expect(client.open).toHaveBeenCalledTimes(1);
     expect(store.snapshot(pane)?.events).toEqual([]);
-    opened.resolve({ generation: "gen" });
+    opened.resolve({ generation: "gen", conversation: "conversation" });
     await opening;
     expect(store.snapshot(pane)?.events.map((e) => e.text)).toEqual(["first"]);
   });
 
   it("reaps an open that arrives after pane retirement", async () => {
     const { store, client, retire, key } = fixture();
-    const opened = deferred<{ generation: string }>();
+    const opened = deferred<Awaited<ReturnType<AgentChatClient["open"]>>>();
     client.open.mockReturnValue(opened.promise);
     const opening = store.open(pane);
     await vi.waitFor(() => expect(client.open).toHaveBeenCalledOnce());
     retire();
-    opened.resolve({ generation: "late" });
+    opened.resolve({ generation: "late", conversation: "branch" });
     await opening;
     expect(client.close).toHaveBeenCalledWith({ key, generation: "late" });
     expect(store.snapshot(pane)).toBeUndefined();
@@ -131,7 +136,7 @@ describe("agent chat ownership", () => {
     client.open.mockImplementation(async (_key, receive) => {
       receive({ generation: "gen", kind: "error", text: "Missing saved conversation" });
       receive({ generation: "gen", kind: "closed", text: "" });
-      return { generation: "gen" };
+      return { generation: "gen", conversation: "conversation" };
     });
     await store.open(pane);
     expect(store.snapshot(pane)).toMatchObject({
@@ -178,7 +183,7 @@ describe("agent chat ownership", () => {
       for (let i = 0; i < 8; ++i) {
         receive({ generation: "gen", kind: "assistant", text: String(i).repeat(64 * 1024) });
       }
-      return { generation: "gen" };
+      return { generation: "gen", conversation: "conversation" };
     });
     await store.open(pane);
     const messages = store.snapshot(pane)!.events.map((event) => event.text);
@@ -200,5 +205,63 @@ describe("agent chat ownership", () => {
     await retry;
     expect(client.open).toHaveBeenCalledTimes(2);
     expect(store.snapshot(pane)?.view).toBe("cli");
+  });
+
+  it("binds drafts, history and inspector previews to the branch the receiver verified", async () => {
+    const { store, client, original } = fixture();
+    await store.open(pane);
+    store.draft(pane, "original draft");
+    client.open.mock.calls[0]![1]({ generation: "gen", kind: "assistant", text: "original reply" });
+    const originalTarget = store.current("project", pane)!;
+    await store.raw(pane);
+    const rawPreview = store.current("project", pane)!;
+    original.rememberConversation({ ...original.spec.conversation!, id: "branch" });
+    store.reconcile();
+    expect(store.current("project", pane)?.token).not.toBe(rawPreview.token);
+    const opened = deferred<Awaited<ReturnType<AgentChatClient["open"]>>>();
+    client.open.mockImplementationOnce(async (_key, receive) => {
+      receive({ generation: "gen", kind: "assistant", text: "stale replay" });
+      receive({ generation: "branch-gen", kind: "assistant", text: "branch reply" });
+      return opened.promise;
+    });
+    const opening = store.open(pane);
+    const pendingTarget = store.current("project", pane)!;
+    opened.resolve({ generation: "branch-gen", conversation: "branch" });
+    await opening;
+    const branch = store.snapshot(pane)!;
+    expect(branch).toMatchObject({
+      identity: JSON.stringify(["project", "branch"]),
+      draft: "original draft",
+      draftOrigin: "conversation",
+    });
+    expect(branch.events.map((event) => event.text)).toEqual(["branch reply"]);
+    expect(original.spec.conversation?.id).toBe("branch");
+    expect(await store.send("project", pane, originalTarget.token, "stale notes")).toMatchObject({
+      ok: false,
+    });
+    expect(
+      await store.send("project", pane, pendingTarget.token, "unverified notes"),
+    ).toMatchObject({ ok: false });
+    await expect(store.submit(pane, "original draft")).rejects.toThrow("changed");
+    store.draft(pane, "replacement text");
+    expect(store.snapshot(pane)?.draft).toBe("original draft");
+    expect(client.send).not.toHaveBeenCalled();
+    const branchTarget = store.current("project", pane)!;
+    expect(await store.send("project", pane, branchTarget.token, "reviewed branch notes")).toEqual({
+      ok: true,
+    });
+    expect(client.send).toHaveBeenCalledExactlyOnceWith(
+      { key: original.spec.key, generation: "branch-gen" },
+      "reviewed branch notes",
+    );
+    await store.raw(pane);
+    await store.open(pane);
+    expect(store.snapshot(pane)).toMatchObject({
+      draft: "original draft",
+      draftOrigin: undefined,
+      events: [],
+    });
+    await store.submit(pane, "original draft");
+    expect(store.snapshot(pane)?.draft).toBe("");
   });
 });

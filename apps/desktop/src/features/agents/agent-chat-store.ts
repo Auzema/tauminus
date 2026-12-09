@@ -16,10 +16,15 @@ export interface PaneChatState {
   readonly status: "ready" | "failed";
   readonly error?: string | undefined;
   readonly draft: string;
+  /** An unsent draft from another branch requires an explicit decision before reuse. */
+  readonly draftOrigin?: string | undefined;
   readonly events: readonly ChatEvent[];
 }
 
-type ChatTerminal = Pick<TerminalController, "spec" | "setChatInputLocked" | "resumeFromChat">;
+type ChatTerminal = Pick<
+  TerminalController,
+  "spec" | "setChatInputLocked" | "resumeFromChat" | "rememberConversation"
+>;
 
 interface PaneContext {
   controller: ChatTerminal;
@@ -124,7 +129,7 @@ export class AgentChatStore {
       spec?.kind === "plain-agent" &&
       !!spec.key &&
       (entry.resuming || agentKeyId(spec.key) === agentKeyId(entry.key)) &&
-      spec.conversation?.id === entry.conversation
+      (!entry.receiver || spec.conversation?.id === entry.conversation)
     );
   }
 
@@ -232,7 +237,20 @@ export class AgentChatStore {
         return;
       }
       current.receiver = accepted;
-      this.#update(current, { pending: false });
+      const previous = current.conversation;
+      const draftOrigin = current.state.draftOrigin ?? previous;
+      current.conversation = reply.conversation;
+      // An inspector preview made during handoff did not yet name this verified branch.
+      if (previous !== reply.conversation) current.token = String(++this.#sequence);
+      controller.rememberConversation({ ...spec.conversation, id: reply.conversation });
+      if (!this.#live(pane, current)) return;
+      this.#update(current, {
+        pending: false,
+        identity: JSON.stringify([project, reply.conversation]),
+        events: previous === reply.conversation ? current.state.events : [],
+        draftOrigin:
+          current.state.draft && draftOrigin !== reply.conversation ? draftOrigin : undefined,
+      });
       for (const event of early) receive(event);
       early = [];
     } catch (error) {
@@ -279,16 +297,36 @@ export class AgentChatStore {
 
   draft(pane: PaneId, text: string) {
     const entry = this.#panes.get(pane);
-    if (!entry || !this.#live(pane, entry)) return;
+    if (!entry || entry.state.draftOrigin || !this.#live(pane, entry)) return;
     entry.revision++;
     this.#update(entry, { draft: text });
   }
 
+  resolvePreviousDraft(pane: PaneId, identity: string, keep: boolean) {
+    const entry = this.#panes.get(pane);
+    if (
+      !entry ||
+      entry.state.identity !== identity ||
+      !entry.state.draftOrigin ||
+      entry.state.pending ||
+      entry.state.view !== "chat" ||
+      !this.#live(pane, entry)
+    )
+      return;
+    entry.revision++;
+    this.#update(entry, { draftOrigin: undefined, draft: keep ? entry.state.draft : "" });
+  }
+
   current(project: string, pane: PaneId) {
     const entry = this.#panes.get(pane);
-    return entry?.project === project && this.#live(pane, entry)
-      ? { kind: entry.state.view, token: entry.token }
-      : undefined;
+    if (entry?.project !== project || !this.#live(pane, entry)) return undefined;
+    const kind = entry.state.view;
+    const spec = entry.controller.spec;
+    const token =
+      kind === "cli" && spec.kind === "plain-agent"
+        ? JSON.stringify([entry.token, spec.conversation?.id])
+        : entry.token;
+    return { kind, token };
   }
 
   async send(project: string, pane: PaneId, token: string, text: string): Promise<UserSendOutcome> {
@@ -304,7 +342,7 @@ export class AgentChatStore {
 
   async submit(pane: PaneId, text: string) {
     const entry = this.#panes.get(pane);
-    if (!entry || entry.state.draft !== text) throw new Error(changed);
+    if (!entry || entry.state.draftOrigin || entry.state.draft !== text) throw new Error(changed);
     const revision = entry.revision;
     await this.#send(pane, entry, text);
     if (this.#live(pane, entry) && entry.revision === revision) this.draft(pane, "");

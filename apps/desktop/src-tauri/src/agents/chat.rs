@@ -26,7 +26,10 @@ use super::{AgentKeyView, AgentsState};
 use crate::ipc::{CommandError, ErrorCode, GridSize, OutputChunk, SessionExit};
 use crate::projects::ProjectsState;
 
+mod evidence;
 mod peer;
+/// Maximum text in one legal formatted diff-note batch (200 notes, 4096 bytes each).
+pub(crate) const MAX_INPUT_BYTES: usize = 2_463_598;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 use peer::Peer;
@@ -37,11 +40,11 @@ fn refused(reason: &'static str) -> CommandError {
 }
 
 pub(super) struct Prepared {
+    #[cfg(target_os = "linux")]
+    config: evidence::Config,
     request: StartRequest,
     project: ProjectId,
-    executable: PathBuf,
     folder: PathBuf,
-    conversation: String,
     program_file: File,
     project_directory: File,
     compatible: tokio::sync::OnceCell<bool>,
@@ -58,7 +61,6 @@ impl Prepared {
         if request.host != HostRef::Local
             || request.cli != AgentCli::ClaudeCode
             || request.mode != AgentMode::Supervised
-            || !request.args.is_empty()
             || request.executable.is_some()
         {
             return None;
@@ -67,11 +69,16 @@ impl Prepared {
         if !tauminus_agents::launch::is_conversation_uuid(conversation) {
             return None;
         }
+        let selector = match request.args.as_slice() {
+            [] => "--session-id",
+            [flag, id] if flag == "--resume" && id == conversation => "--resume",
+            _ => return None,
+        };
         let executable = PathBuf::from(raw.program.as_ref()?);
         let folder = raw.cwd.clone()?;
         if !executable.is_absolute()
             || !folder.is_absolute()
-            || raw.args != ["--permission-mode", "default", "--session-id", conversation]
+            || raw.args != ["--permission-mode", "default", selector, conversation]
         {
             return None;
         }
@@ -91,14 +98,13 @@ impl Prepared {
             return None;
         }
         Some(Arc::new(Self {
+            config: evidence::Config::capture(raw)?,
             request: request.clone(),
             project: request.project.clone()?,
-            executable,
             folder,
             program_file,
             project_directory,
             compatible: tokio::sync::OnceCell::new(),
-            conversation: conversation.to_owned(),
         }))
     }
 
@@ -112,6 +118,10 @@ impl Prepared {
     }
 
     fn check(&self, projects: &ProjectsState) -> Result<(), CommandError> {
+        #[cfg(target_os = "linux")]
+        if !self.config.unchanged() {
+            return Err(refused("The Claude Code configuration directory changed."));
+        }
         let current = projects.projects()?.find(&self.project)?;
         if current.host != HostRef::Local || Path::new(current.path.as_str()) != self.folder {
             return Err(refused("The project folder changed."));
@@ -125,12 +135,8 @@ impl Prepared {
                     .zip(std::fs::metadata(path).ok())
                     .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
             };
-            if !same(&self.program_file, &self.executable)
-                || !same(&self.project_directory, &self.folder)
-            {
-                return Err(refused(
-                    "The agent executable or project directory was replaced.",
-                ));
+            if !same(&self.project_directory, &self.folder) {
+                return Err(refused("The project directory was replaced."));
             }
         }
         Ok(())
@@ -152,7 +158,7 @@ impl Prepared {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            self.executable.clone()
+            unreachable!("native chat requires Linux")
         }
     }
 
@@ -239,11 +245,13 @@ enum View {
     Raw,
     Chat {
         generation: String,
+        conversation: String,
         peer: Option<Peer>,
     },
 }
 
 struct Slot {
+    child: Arc<dyn tauminus_app::ports::HandoffChild>,
     context: Arc<Prepared>,
     session: SessionId,
     raw_exit: Mutex<watch::Receiver<bool>>,
@@ -272,9 +280,11 @@ impl Registry {
         context: Arc<Prepared>,
         raw_exit: watch::Receiver<bool>,
         from_chat: Option<&SessionKey>,
+        child: Arc<dyn tauminus_app::ports::HandoffChild>,
     ) -> bool {
         let (owner, live) = watch::channel(());
         let slot = Arc::new(Slot {
+            child,
             context,
             session,
             raw_exit: Mutex::new(raw_exit.clone()),
@@ -334,6 +344,7 @@ pub(crate) struct ChatAvailability {
 #[derive(Serialize, Type)]
 pub(crate) struct ChatOpened {
     generation: String,
+    conversation: String,
 }
 #[derive(Serialize, Type, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
@@ -361,10 +372,6 @@ fn raw_is_current(agents: &AgentsState, key: &SessionKey, slot: &Slot) -> bool {
             row.attached == Some(slot.session)
                 && row.launch_mode == Some(AgentMode::Supervised)
                 && row.project.as_ref() == Some(&slot.context.project)
-                && row
-                    .conversation
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == slot.context.conversation)
         })
 }
 
@@ -376,7 +383,7 @@ pub(crate) async fn agent_chat_state(
     projects: State<'_, ProjectsState>,
 ) -> Result<ChatAvailability, CommandError> {
     let key = key.try_into()?;
-    let available = match agents.chats.slot(&key) {
+    let eligible = match agents.chats.slot(&key) {
         Ok(slot)
             if raw_is_current(&agents, &key, &slot) && slot.context.check(&projects).is_ok() =>
         {
@@ -384,9 +391,16 @@ pub(crate) async fn agent_chat_state(
         }
         _ => false,
     };
+    let available = eligible && evidence::can_confirm_active();
     Ok(ChatAvailability {
         available,
-        reason: (!available).then(|| UNAVAILABLE.to_owned()),
+        reason: (!available).then(|| {
+            if eligible {
+                evidence::UNCONFIRMED.to_owned()
+            } else {
+                UNAVAILABLE.to_owned()
+            }
+        }),
     })
 }
 
@@ -448,6 +462,9 @@ pub(crate) async fn agent_chat_open(
             "This Claude Code executable does not support the required structured-chat options.",
         ));
     }
+    if !evidence::can_confirm_active() {
+        return Err(refused(evidence::UNCONFIRMED));
+    }
     let folder = slot
         .context
         .folder
@@ -469,9 +486,26 @@ pub(crate) async fn agent_chat_open(
     let generation = tauminus_agents::runtime::plain_launch_token()
         .map_err(AgentError::Runtime)?
         .to_string();
-    sessions.close(slot.session)?;
+    let handoff = Arc::clone(&slot);
+    let conversation = tauri::async_runtime::spawn_blocking(move || {
+        let mut active = None;
+        let ended = handoff.child.end_if(&mut |pid| {
+            active = evidence::conversation(pid, &handoff.context);
+            active.is_some() && handoff.live.has_changed().is_ok()
+        });
+        ended.then_some(active).flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| {
+        refused("The raw CLI could not confirm its current saved conversation. It remains open.")
+    })?;
+    // The verified native process has been signalled. Its natural exit can beat removal here.
+    let _ = sessions.close(slot.session);
     *view = View::Chat {
         generation: generation.clone(),
+        conversation: conversation.clone(),
         peer: None,
     };
     let started = async {
@@ -483,6 +517,7 @@ pub(crate) async fn agent_chat_open(
         let channel = on_event.clone();
         Peer::start(
             &slot.context,
+            &conversation,
             generation.clone(),
             slot.live.clone(),
             move |event| channel.send(event).is_ok(),
@@ -493,6 +528,7 @@ pub(crate) async fn agent_chat_open(
     match started {
         Ok(peer) => {
             *view = View::Chat {
+                conversation: conversation.clone(),
                 generation: generation.clone(),
                 peer: Some(peer),
             }
@@ -505,7 +541,10 @@ pub(crate) async fn agent_chat_open(
             });
         }
     }
-    Ok(ChatOpened { generation })
+    Ok(ChatOpened {
+        generation,
+        conversation,
+    })
 }
 
 fn current<'a>(view: &'a mut View, generation: &str) -> Result<&'a mut Option<Peer>, CommandError> {
@@ -513,6 +552,7 @@ fn current<'a>(view: &'a mut View, generation: &str) -> Result<&'a mut Option<Pe
         View::Chat {
             generation: active,
             peer,
+            ..
         } if active == generation => Ok(peer),
         _ => Err(refused("This chat view has been replaced.")),
     }
@@ -527,10 +567,10 @@ pub(crate) async fn agent_chat_send(
     agents: State<'_, AgentsState>,
     projects: State<'_, ProjectsState>,
 ) -> Result<(), CommandError> {
-    if text.trim().is_empty() || text.len() > peer::MESSAGE_LIMIT {
+    if !peer::valid_input(&text) {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
-            "A message must contain 1 to 65536 bytes.",
+            "This message is empty or exceeds the chat input limit.",
         ));
     }
     let slot = agents.chats.slot(&key.try_into()?)?;
@@ -590,7 +630,18 @@ pub(crate) async fn agent_chat_resume_raw(
     let key = key.try_into()?;
     let slot = agents.chats.slot(&key)?;
     let mut view = slot.view.lock().await;
-    let peer = current(&mut view, &generation)?;
+    let View::Chat {
+        generation: active,
+        conversation,
+        peer,
+    } = &mut *view
+    else {
+        return Err(refused("This chat view has been replaced."));
+    };
+    if active != &generation {
+        return Err(refused("This chat view has been replaced."));
+    }
+    let conversation = conversation.clone();
     slot.context.check(&projects)?;
     let size = TerminalSize::try_from(size)?;
     let token = tauminus_agents::runtime::plain_launch_token().map_err(AgentError::Runtime)?;
@@ -606,7 +657,7 @@ pub(crate) async fn agent_chat_resume_raw(
     }
     let context = &slot.context;
     let request = context.request.clone();
-    let id = AgentRef::parse(&context.conversation)
+    let id = AgentRef::parse(&conversation)
         .map_err(|_| refused("The conversation reference is invalid."))?;
     let process = LocalShell {
         program: Some(context.program().to_string_lossy().into_owned()),
@@ -614,7 +665,7 @@ pub(crate) async fn agent_chat_resume_raw(
             "--permission-mode".into(),
             "default".into(),
             "--resume".into(),
-            context.conversation.clone(),
+            conversation,
         ],
         cwd: Some(context.directory()),
         env: vec![

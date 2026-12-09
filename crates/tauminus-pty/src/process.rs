@@ -9,6 +9,9 @@
 //! unrelated process; because reaping and signalling exclude each other, no
 //! signal ever reaches a pid after it has been released.
 
+#[cfg(all(test, target_os = "linux"))]
+mod handoff_tests;
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use portable_pty::{Child, ChildKiller, ExitStatus};
@@ -32,6 +35,74 @@ impl ProcessGuard {
         if !*exited {
             signal();
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct Handoff {
+    pub(super) pid: i32,
+    pub(super) guard: std::sync::Arc<ProcessGuard>,
+}
+
+#[cfg(target_os = "linux")]
+impl tauminus_app::ports::HandoffChild for Handoff {
+    fn end_if(&self, verify: &mut dyn FnMut(u32) -> bool) -> bool {
+        use nix::sys::signal::{Signal, kill};
+        use nix::sys::wait::{Id, WaitPidFlag as Flag, WaitStatus, waitid};
+        use nix::unistd::Pid;
+        use std::time::{Duration, Instant};
+
+        // The guard keeps reaping from releasing this PID until the handoff ends.
+        // Failed checks and unwinding both undo our stop. waitid observes only
+        // job-control stops: the PTY waiter still owns the final exit status.
+        struct Continue(Pid);
+        impl Drop for Continue {
+            fn drop(&mut self) {
+                let _ = kill(self.0, Signal::SIGCONT);
+            }
+        }
+        let pid = Pid::from_raw(self.pid);
+        let mut ended = false;
+        self.guard.while_alive(|| {
+            let flags = Flag::WSTOPPED | Flag::WNOHANG;
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+            if state
+                .as_deref()
+                .and_then(|s| s.rsplit_once(')'))
+                .and_then(|(_, s)| s.split_ascii_whitespace().next())
+                .is_none_or(|s| matches!(s, "T" | "t" | "Z" | "X"))
+                || !matches!(
+                    waitid(Id::Pid(pid), flags | Flag::WNOWAIT),
+                    Ok(WaitStatus::StillAlive)
+                )
+                || kill(pid, Signal::SIGSTOP).is_err()
+            {
+                return;
+            }
+            let resume = Continue(pid);
+            let deadline = Instant::now() + Duration::from_millis(250);
+            loop {
+                match waitid(Id::Pid(pid), flags) {
+                    Ok(WaitStatus::Stopped(child, Signal::SIGSTOP)) if child == pid => break,
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "dedicated blocking handoff worker"
+                    )]
+                    Ok(WaitStatus::StillAlive) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
+                    _ => return,
+                }
+            }
+            if let Ok(id) = u32::try_from(self.pid)
+                && verify(id)
+                && kill(pid, Signal::SIGKILL).is_ok()
+            {
+                std::mem::forget(resume);
+                ended = true;
+            }
+        });
+        ended
     }
 }
 

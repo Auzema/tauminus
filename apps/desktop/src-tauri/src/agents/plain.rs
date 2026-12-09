@@ -329,6 +329,9 @@ impl Foreground {
         let reaped = prepared
             .as_ref()
             .and_then(|_| stream.terminator.child_reaped());
+        let child = prepared
+            .as_ref()
+            .and_then(|_| stream.terminator.handoff_child());
         let prepared = prepared.filter(|context| context.matches_child(&*stream.terminator));
         meta.agent = true;
         let (sink, handle) = agents.sessions.sink(sink);
@@ -374,12 +377,15 @@ impl Foreground {
             agents.chats.forget(previous);
             return Ok(opened);
         }
-        let enrolled = match (prepared, reaped) {
-            (Some(context), Some(reaped)) => {
-                agents
-                    .chats
-                    .register(key.clone(), session, context, reaped, from_chat.as_ref())
-            }
+        let enrolled = match (prepared, reaped, child) {
+            (Some(context), Some(reaped), Some(child)) => agents.chats.register(
+                key.clone(),
+                session,
+                context,
+                reaped,
+                from_chat.as_ref(),
+                child,
+            ),
             _ => false,
         };
         if from_chat.is_some() && !enrolled {

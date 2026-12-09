@@ -197,6 +197,14 @@ impl PtyTerminator {
 
 impl Terminator for PtyTerminator {
     #[cfg(target_os = "linux")]
+    fn handoff_child(&self) -> Option<Arc<dyn tauminus_app::ports::HandoffChild>> {
+        Some(Arc::new(process::Handoff {
+            pid: self.shell_pid?,
+            guard: Arc::clone(&self.guard),
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
     fn child_uses(&self, executable: &std::fs::File, folder: &std::fs::File) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         let Some(pid) = self.shell_pid else {

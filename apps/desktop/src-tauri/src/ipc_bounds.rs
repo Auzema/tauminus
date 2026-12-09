@@ -62,6 +62,7 @@ const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
 /// - `recording_save_checkpoints`: 64 MiB (`recordings::MAX_CHECKPOINTS`).
 fn max_string_bytes(command: &str) -> usize {
     match command {
+        "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES,
         "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES,
@@ -78,6 +79,7 @@ fn max_string_bytes(command: &str) -> usize {
 /// - `git_stage` / `git_unstage`: 8 MiB of path bytes (`git_changes`) + 64 KiB.
 fn max_total_string_bytes(command: &str) -> usize {
     match command {
+        "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES + 4096,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES + 64 * 1024,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES + 64 * 1024,
         "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES + 64 * 1024,
@@ -234,6 +236,17 @@ mod tests {
             InvokeBody::Json(json!({ "id": "host-1", "data": "hello", "nested": [1, true] }));
         assert!(check_invoke_body("session_write", &body).is_ok());
         assert!(check_invoke_body("fs_write", &InvokeBody::Raw(vec![0u8; 1024])).is_ok());
+    }
+
+    #[test]
+    fn accepts_a_complete_diff_note_batch_only_for_the_chat_sender() {
+        let limit = crate::agents::chat::MAX_INPUT_BYTES;
+        let payload =
+            InvokeBody::Json(json!({"text":"a".repeat(limit),"generation":"g","key":{"name":"k"}}));
+        assert!(check_invoke_body("agent_chat_send", &payload).is_ok());
+        assert!(check_invoke_body("session_write", &payload).is_err());
+        let over = InvokeBody::Json(json!({"text":"a".repeat(limit+1)}));
+        assert!(check_invoke_body("agent_chat_send", &over).is_err());
     }
 
     #[test]

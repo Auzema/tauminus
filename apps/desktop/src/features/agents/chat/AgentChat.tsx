@@ -17,6 +17,7 @@ export type ChatEvent = {
 export interface AgentChatProps {
   conversationKey: string;
   draft: string;
+  previousDraft?: { origin: string; use: () => void; discard: () => void } | undefined;
   onDraftChange: (text: string) => void;
   events: readonly ChatEvent[];
   status: "ready" | "pending" | "failed";
@@ -80,6 +81,7 @@ function Conversation({
   status,
   error,
   draft,
+  previousDraft,
   onDraftChange,
   onRetry,
   onSend,
@@ -95,7 +97,7 @@ function Conversation({
   const [linkError, setLinkError] = useState(false);
 
   async function send() {
-    if (inFlight.current || status !== "ready" || !draft.trim()) return;
+    if (inFlight.current || previousDraft || status !== "ready" || !draft.trim()) return;
     inFlight.current = true;
     setSending(true);
     setFailedDraft(undefined);
@@ -168,11 +170,14 @@ function Conversation({
           void send();
         }}
       >
-        <label htmlFor={field}>Message</label>
+        <label htmlFor={field}>
+          {previousDraft ? "Draft from the previous conversation" : "Message"}
+        </label>
         <Textarea
           id={field}
           rows={3}
           value={draft}
+          readOnly={!!previousDraft}
           onChange={(e) => {
             onDraftChange(e.currentTarget.value);
             setFailedDraft(undefined);
@@ -184,6 +189,17 @@ function Conversation({
             }
           }}
         />
+        {previousDraft && (
+          <div>
+            <p>This draft belongs to conversation {previousDraft.origin}.</p>
+            <Button type="button" disabled={status === "pending"} onClick={previousDraft.use}>
+              Use draft here
+            </Button>
+            <Button type="button" disabled={status === "pending"} onClick={previousDraft.discard}>
+              Discard draft
+            </Button>
+          </div>
+        )}
         {failedDraft !== undefined && (
           <p role="alert">
             {draft === failedDraft
@@ -195,7 +211,7 @@ function Conversation({
           variant="primary"
           type="submit"
           busy={sending}
-          disabled={status !== "ready" || !draft.trim()}
+          disabled={!!previousDraft || status !== "ready" || !draft.trim()}
         >
           {sending ? "Sending…" : failedDraft === draft ? "Retry send" : "Send"}
         </Button>
