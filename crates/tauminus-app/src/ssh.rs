@@ -339,7 +339,13 @@ mod tests {
         let base = login("db", "db.example");
         let draft = Draft {
             host: base.host,
-            target: base.target,
+            target: base
+                .target
+                .map_destination(|d| tauminus_domain::SavedEndpoint {
+                    user: Some(d.user),
+                    host: d.host,
+                    port: d.port,
+                }),
             identity: Some(tauminus_domain::IdentityId::parse(&id).unwrap()),
         };
         let saved = Login::for_draft(draft.clone(), &vault).await.unwrap();

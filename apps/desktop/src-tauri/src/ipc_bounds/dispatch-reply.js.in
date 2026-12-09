@@ -1,0 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+if (window.location.href === {url} && window.__TAUMINUS_REPLY__?.epoch === {epoch}
+    && window.__TAUMINUS_REPLY__.owns({id}, {ticket}))
+  window.__TAUMINUS_REPLY__.{action}({id}, {value});

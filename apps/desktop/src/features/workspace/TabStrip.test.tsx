@@ -1307,7 +1307,9 @@ describe("New tab launcher", () => {
     await otherWindow.load();
     open(app, notes, 1);
     await show(app);
+    const list = vi.spyOn(projectsClient, "list");
     await openLauncher();
+    expect(list).toHaveBeenCalledWith({ refresh: true });
     await otherWindow.setPath(notes.id, "/home/me/moved");
     expect(app.projects.getSnapshot().projects.find((p) => p.id === notes.id)?.path).toBe(
       notes.path,

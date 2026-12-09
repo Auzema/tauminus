@@ -290,17 +290,24 @@ pub(super) fn directory_identity(path: &Path) -> io::Result<DirIdentity> {
     Ok(id)
 }
 
-pub(super) fn open_pinned_file(path: &Path) -> io::Result<(std::fs::File, DirIdentity)> {
+pub(super) fn open_pinned_file(
+    path: &Path,
+    update: bool,
+) -> io::Result<(std::fs::File, DirIdentity)> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const DIRECTORY_OR_REPARSE_POINT: u32 = 0x10 | 0x400;
     let file = std::fs::OpenOptions::new()
         .read(true)
+        .write(update)
         .custom_flags(OPEN_REPARSE_POINT)
         .open(path)?;
     let (info, id) = file_identity(file.as_raw_handle())?;
     if info.attributes & DIRECTORY_OR_REPARSE_POINT != 0 || !file.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular file"));
+    }
+    if update && info.links != 1 {
+        return Err(io::Error::other("The transfer part has another name"));
     }
     Ok((file, id))
 }

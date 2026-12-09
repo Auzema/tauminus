@@ -3275,7 +3275,7 @@ mod real {
     use crate::host_access::SshHosts;
     use crate::host_links::TmuxSessionIdentity;
     use crate::ports::ControlChannel;
-    use crate::{AttachRequest, Attached, AttachedHow, LiveKey, LoginSource};
+    use crate::{AttachRequest, Attached, AttachedHow, LoginSource, SavedLiveKey};
     use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
 
     struct Local {
@@ -3521,7 +3521,7 @@ mod real {
             Box::pin(async { Err("no background login".into()) })
         }
 
-        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
             Box::pin(async { Err("no background login".into()) })
         }
     }

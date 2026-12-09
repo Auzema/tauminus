@@ -12,7 +12,7 @@ import {
 import { flushSync } from "react-dom";
 import type { GitClient, GitRefreshTriggerSpec } from "@/ipc/git.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
-import { isMovedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
+import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
 import { PhoneInput } from "./PhoneInput.tsx";
 import { onGitRefresh } from "@/ipc/git-refresh.ts";
 import type { Workbench } from "@/app/workbench.ts";
@@ -378,7 +378,7 @@ export function PhoneTerminalBody({
   const store = shell.agentSessions;
   const agents = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.getSnapshot());
   const row = active && paneAgent(shell, active.focused, "live", agents?.rows);
-  const projectId = isMovedAgentPane(terminal, row)
+  const projectId = isRelocatedAgentPane(terminal, row, active?.project)
     ? (row.projectId ?? HOME_PROJECT)
     : spec?.kind === "local"
       ? spec.project

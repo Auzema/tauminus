@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use tauminus_app::{Files, ProjectFiles, ProjectScope};
@@ -9,18 +9,38 @@ use tauminus_domain::{HostPath, HostRef, OsFamily};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
-use super::{ChangeSpec, checked, invalid};
+use super::{
+    ChangeSpec, checked,
+    grants::{TransferGrants, TransferPlan},
+    invalid,
+};
 use crate::ipc::{CommandError, ErrorCode};
 
 /// Local changes initiated in a file pane. Removing a directory requires it to be empty.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn local_change(
+    grants: State<'_, TransferGrants>,
     files: State<'_, Arc<Files>>,
+    change: ChangeSpec,
+    plan: u32,
+    operation: Option<u32>,
+) -> Result<Option<super::DirectoryWork>, CommandError> {
+    let grants = grants.plan(plan)?;
+    grants.begin_change(&change, operation)?;
+    let result = change_local(&grants, &files, change).await;
+    grants.finish_change(operation, result)
+}
+
+async fn change_local(
+    grants: &TransferPlan,
+    files: &Arc<Files>,
     change: ChangeSpec,
 ) -> Result<Option<super::DirectoryWork>, CommandError> {
     if let ChangeSpec::SealDirectory { id, children } = change {
-        files.seal_directory(u64::from(id), children.into_iter().map(u64::from).collect())?;
+        // Existing clients send their plan. Native admission recorded the dependencies.
+        drop(children);
+        grants.seal(files, id)?;
         return Ok(None);
     }
     let sources: Vec<_> = match &change {
@@ -29,31 +49,111 @@ pub(crate) async fn local_change(
         } => source_sessions.iter().copied().map(u64::from).collect(),
         _ => Vec::new(),
     };
-    match apply_change(change).await? {
+    // Resolve the parent against native authority before creating the private
+    // stage or touching an ordinary entry. Keep all anchors until I/O returns.
+    let mut held = Vec::new();
+    let mut change = change;
+    let bind = |path: &mut String,
+                held: &mut Vec<tauminus_app::ports::TransferLocalPath>|
+     -> Result<(), CommandError> {
+        let p = Path::new(checked(path)?);
+        let parent = p
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or_else(|| invalid("Missing parent folder"))?;
+        let name = p
+            .file_name()
+            .and_then(|part| part.to_str())
+            .ok_or_else(|| invalid("Missing file name"))?;
+        tauminus_domain::native_transfer_name(name, tauminus_domain::LocalOs::current())
+            .map_err(invalid)?;
+        let folder = grants.folder(files, parent)?.0;
+        let child = folder.child(name);
+        child
+            .to_str()
+            .ok_or_else(|| invalid("Invalid local path"))?
+            .clone_into(path);
+        held.push(child);
+        Ok(())
+    };
+    let mut published = None;
+    let mut parent_stage = None;
+    match &mut change {
+        ChangeSpec::TransferMkdir { parent, name, .. } => {
+            checked(name)?;
+            let (folder, directory, stage) = grants.folder(files, checked(parent)?)?;
+            parent_stage = stage;
+            published = Some((folder.child(name), directory));
+            folder
+                .to_str()
+                .ok_or_else(|| invalid("Invalid local path"))?
+                .clone_into(parent);
+            held.push(folder);
+        }
+        ChangeSpec::Mkdir { path }
+        | ChangeSpec::Chmod { path, .. }
+        | ChangeSpec::RemoveFile { path }
+        | ChangeSpec::RemoveDir { path } => bind(path, &mut held)?,
+        ChangeSpec::Rename { from, to } => {
+            checked(from)?;
+            checked(to)?;
+            let from_path = Path::new(from);
+            let parent = from_path
+                .parent()
+                .and_then(Path::to_str)
+                .ok_or_else(|| invalid("Missing source folder"))?;
+            let (_, folder, _) = grants.folder(files, parent)?;
+            return folder
+                .rename_child(from_path, Path::new(to))
+                .map(|()| None)
+                .map_err(invalid);
+        }
+        ChangeSpec::SealDirectory { .. } => unreachable!("queue handles sealed directories"),
+    }
+    match apply_change_at(change, published).await? {
         Some((path, name, handle)) => {
-            let work_path = handle
-                .unpublished()
+            let work_path = tauminus_app::ports::CopyDirectory::unpublished(handle.as_ref())
                 .ok_or_else(|| invalid("Missing private work path"))?
                 .to_owned();
-            let id = match files.directory(0, &sources, &path, &name, Arc::clone(&handle)) {
+            let directory = Arc::clone(&handle.directory);
+            let handle: Arc<dyn tauminus_app::ports::CopyDirectory> = handle;
+            let id = match files.for_destination_stage(parent_stage).directory(
+                0,
+                &sources,
+                &path,
+                &name,
+                Arc::clone(&handle),
+            ) {
                 Ok(id) => id,
                 Err(error) => {
                     handle.discard_empty().await.map_err(super::sftp_failed)?;
                     return Err(error.into());
                 }
             };
-            Ok(Some(super::DirectoryWork {
-                id: u32::try_from(id).map_err(invalid)?,
-                work_path,
-            }))
+            grants
+                .directory_work(files, id, work_path, Some(&directory))
+                .map(Some)
         }
         None => Ok(None),
     }
 }
 
-type PreparedDirectory = (String, String, Arc<dyn tauminus_app::ports::CopyDirectory>);
+type PreparedDirectory = (String, String, Arc<LocalDirectory>);
+#[cfg(test)]
 pub(super) async fn apply_change(
     change: ChangeSpec,
+) -> Result<Option<(String, String, Arc<dyn tauminus_app::ports::CopyDirectory>)>, CommandError> {
+    Ok(apply_change_at(change, None)
+        .await?
+        .map(|(path, name, handle)| (path, name, handle as _)))
+}
+
+async fn apply_change_at(
+    change: ChangeSpec,
+    published: Option<(
+        tauminus_app::ports::TransferLocalPath,
+        tauminus_pty::TransferDirectory,
+    )>,
 ) -> Result<Option<PreparedDirectory>, CommandError> {
     if let ChangeSpec::Rename { from, to } = &change {
         use tauminus_app::ports::ProjectFs as _;
@@ -89,25 +189,33 @@ pub(super) async fn apply_change(
                     tauminus_domain::local_name(&name, tauminus_domain::LocalOs::current())
                         .map_err(invalid)?;
                 }
-                let path = Path::new(checked(&parent)?).join(&name);
-                let stage = tauminus_pty::LocalCopyStage::create(Path::new(&parent), name.as_ref())
-                    .map_err(invalid)?;
+                let (path, stage) = match published {
+                    Some((path, directory)) => {
+                        (path, directory.stage(name.as_ref()).map_err(invalid)?)
+                    }
+                    None => (
+                        Path::new(&parent).join(&name).into(),
+                        tauminus_pty::LocalCopyStage::create(Path::new(&parent), name.as_ref())
+                            .map_err(invalid)?,
+                    ),
+                };
                 let work = stage
                     .path()
                     .to_str()
                     .ok_or_else(|| invalid("Invalid staging path"))?
                     .to_owned();
                 return Ok(Some((
-                    path.to_string_lossy().into_owned(),
+                    path.display().to_string(),
                     name,
                     Arc::new(LocalDirectory {
+                        directory: Arc::new(stage.selection().map_err(invalid)?),
                         stage,
                         published: std::sync::Mutex::new(false),
                         work,
                         target: path,
                         mode,
                         modified,
-                    }) as Arc<dyn tauminus_app::ports::CopyDirectory>,
+                    }),
                 )));
             }
             ChangeSpec::SealDirectory { .. } => unreachable!("handled by transfer queue"),
@@ -122,10 +230,14 @@ pub(super) async fn apply_change(
                 #[cfg(unix)]
                 {
                     use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        reason = "the 0o7777 check fits every supported native mode_t"
+                    )]
                     fchmodat(
                         None,
                         Path::new(checked(&path)?),
-                        Mode::from_bits_truncate(mode.try_into().map_err(invalid)?),
+                        Mode::from_bits_truncate(mode as _),
                         FchmodatFlags::NoFollowSymlink,
                     )
                     .map_err(std::io::Error::from)
@@ -147,7 +259,8 @@ struct LocalDirectory {
     stage: tauminus_pty::LocalCopyStage,
     published: std::sync::Mutex<bool>,
     work: String,
-    target: PathBuf,
+    directory: Arc<tauminus_pty::TransferDirectory>,
+    target: tauminus_app::ports::TransferLocalPath,
     mode: Option<u32>,
     modified: Option<u32>,
 }
@@ -238,7 +351,7 @@ impl LocalDirectory {
                         tauminus_app::ports::SftpError::Exists(
                             name.as_ref()
                                 .map_or_else(
-                                    || self.target.clone(),
+                                    || self.target.named().to_owned(),
                                     |name| self.target.with_file_name(name),
                                 )
                                 .display()
@@ -281,6 +394,9 @@ pub(crate) async fn transfer_pick<R: tauri::Runtime>(
     folder: bool,
 ) -> Result<Vec<String>, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager as _;
+        let grants = app.state::<TransferGrants>();
+        let generation = grants.picker_generation();
         let dialog = app.dialog().file();
         let paths = if folder {
             dialog.blocking_pick_folder().map(|path| vec![path])
@@ -291,11 +407,14 @@ pub(crate) async fn transfer_pick<R: tauri::Runtime>(
             .unwrap_or_default()
             .into_iter()
             .map(|p| {
-                p.into_path()
+                let name = p
+                    .into_path()
                     .map_err(invalid)?
                     .into_os_string()
                     .into_string()
-                    .map_err(|_| invalid("The selected path cannot be represented as text"))
+                    .map_err(|_| invalid("The selected path cannot be represented as text"))?;
+                grants.picked_at(&name, generation)?;
+                Ok(name)
             })
             .collect()
     })
@@ -304,25 +423,40 @@ pub(crate) async fn transfer_pick<R: tauri::Runtime>(
 }
 
 /// Queues a local file through the same anchored reader used for project downloads.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects its state and deserializes owned command arguments"
+)]
 pub(crate) fn transfer_local(
+    grants: State<'_, TransferGrants>,
     files: State<'_, Arc<Files>>,
     project_files: State<'_, Arc<ProjectFiles>>,
     path: String,
     into: String,
+    plan: u32,
+    operation: Option<u32>,
 ) -> Result<u32, CommandError> {
-    transfer_local_file(&files, &project_files, &path, &into, None)
+    let plan = grants.plan(plan)?;
+    plan.begin_enqueue(operation)?;
+    let result = transfer_local_file(&files, &project_files, &plan, &path, &into, None);
+    plan.finish_enqueue(operation, result)
 }
 
 pub(super) fn transfer_local_file(
     files: &Files,
     project_files: &Arc<ProjectFiles>,
+    grants: &TransferPlan,
     path: &str,
     into: &str,
     choice: Option<(&str, Option<tauminus_app::FileVersion>)>,
 ) -> Result<u32, CommandError> {
-    let path = Path::new(checked(path)?);
+    checked(path)?;
+    checked(into)?;
+    let (selected, reader) = grants.source(path)?;
+    let (folder, _, stage) = grants.folder(files, into)?;
+    let path = selected.named();
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Missing source folder"))?;
@@ -335,16 +469,14 @@ pub(super) fn transfer_local_file(
     let root = windows_transfer_root(parent)?;
     #[cfg(not(windows))]
     let root = HostPath::parse(OsFamily::Posix, parent).map_err(invalid)?;
-    let id = files.download_project_as(
-        Arc::clone(project_files),
-        ProjectScope {
-            host: HostRef::Local,
-            root,
-        },
-        name,
-        &PathBuf::from(checked(into)?),
-        choice,
-    )?;
+    let scope = ProjectScope {
+        host: HostRef::Local,
+        root,
+    };
+    let project_files = Arc::new(project_files.for_transfer_source(scope.clone(), reader));
+    let id = files
+        .for_destination_stage(stage)
+        .download_project_selected(project_files, scope, name, &folder, choice)?;
     u32::try_from(id).map_err(|_| CommandError::new(ErrorCode::Internal, "Too many transfers"))
 }
 

@@ -32,6 +32,8 @@ import "./sftp.css";
 
 export type PaneName = "Source" | "Destination";
 const steps = ["Source", "Destination", "Files", "Review"] as const;
+const noApproval = () => undefined;
+const noSubscribe = () => noApproval;
 function useLocation(
   client: FilesClient,
   shell: { hostActions: Pick<Workbench["hostActions"], "unlockVaultThen"> },
@@ -201,6 +203,10 @@ export function SftpPage({
   const back = pending ? () => finishConflicts() : previous ? () => setStep(previous) : undefined;
   useDialogBack(backRef, compact ? back : undefined);
   const registry = copyRegistry(client);
+  const stopWaiting = useSyncExternalStore(
+    client.approvalWait?.subscribe ?? noSubscribe,
+    client.approvalWait?.getSnapshot ?? noApproval,
+  );
   const { groups, errors, working } = useSyncExternalStore(
     registry.subscribe,
     registry.getSnapshot,
@@ -492,6 +498,12 @@ export function SftpPage({
     );
   return (
     <div className="sftp-page">
+      {stopWaiting && (
+        <div className="sftp-actions">
+          <output>Waiting for transfer approval.</output>
+          <Button onClick={stopWaiting}>Stop waiting</Button>
+        </div>
+      )}
       {compact ? (
         <>
           <ol className="sftp-steps" aria-label="Transfer steps">
@@ -632,8 +644,11 @@ export function SftpPage({
                   created,
                   recordRoots,
                 );
-                await queue.cancelGroup(group.ids);
+                // The replacement has been queued. Retrying an uncertain cancellation
+                // must never submit that copy a second time, even after reopening this page.
+                registry.restarted(group.ids[0]!);
                 setRestart(undefined);
+                await queue.cancelGroup(group.ids);
               },
               group.roots,
               [...sourcePanes.values()],

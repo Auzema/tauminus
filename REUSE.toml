@@ -39,6 +39,12 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2016 Pierre-Étienne Meunier", "2026 Tauminus contributors"]
 SPDX-License-Identifier = "Apache-2.0"
 
+[[annotations]]
+path = ["vendor/wry/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2019-2026 Tauri Programme within The Commons Conservancy"]
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # Files that cannot carry a comment header.
 [[annotations]]
 path = [

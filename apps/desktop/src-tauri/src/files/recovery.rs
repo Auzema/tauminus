@@ -179,9 +179,7 @@ pub(crate) async fn transfer_recovery(
     })
     .await
     .map_err(|e| failed(e.to_string()))?;
-    let user = crate::ssh::local_user()
-        .ok()
-        .and_then(|v| tauminus_domain::UserName::parse(&v).ok());
+    let user = crate::ssh::local_login_name();
     let mut output = Vec::new();
     for (journal, record) in current {
         let item = match record {
@@ -197,10 +195,8 @@ pub(crate) async fn transfer_recovery(
                     .host
                     .as_deref()
                     .and_then(|s| tauminus_domain::HostId::parse(s).ok());
-                let account = if let (Some(host), Some(book), Some(user)) =
-                    (id.as_ref(), available, user.as_ref())
-                {
-                    tauminus_app::saved_replacement_account(book, host, user)
+                let account = if let (Some(host), Some(book)) = (id.as_ref(), available) {
+                    tauminus_app::saved_replacement_account(book, host, user.as_ref())
                         .await
                         .as_deref()
                         == Some(swap.login.as_str())

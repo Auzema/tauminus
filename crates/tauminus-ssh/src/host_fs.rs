@@ -93,12 +93,12 @@ impl SshHostFs {
             .live_key(id)
             .await
             .map_err(FsError::Disconnected)?;
-        let connection = if let Some(live) = self
+        let (key, connection) = if let Some((key, live)) = self
             .connections
-            .authorized_live_by(&key, admitted)
+            .authorized_saved_target_by(&key, admitted)
             .map_err(|error| FsError::Disconnected(error.to_string()))?
         {
-            live
+            (key, live.connection)
         } else {
             if live_only {
                 return Err(connect_first());
@@ -110,13 +110,23 @@ impl SshHostFs {
                     FsError::Disconnected(error)
                 }
             })?;
-            self.connections
+            let user = login
+                .credentials
+                .user
+                .as_ref()
+                .map(|_| login.target.destination.user.clone());
+            let key = key
+                .with_identity_user(user)
+                .map_err(|e| FsError::Disconnected(e.to_string()))?;
+            let connection = self
+                .connections
                 .acquire_in_epoch(&login, Arc::new(NoPrompts), admitted)
                 .await
                 .map_err(|error| match error {
                     ConnectError::Cancelled => connect_first(),
                     error => FsError::Disconnected(error.to_string()),
-                })?
+                })?;
+            (key, connection)
         };
         self.open_authorized(&key, admitted, &connection).await
     }
