@@ -160,10 +160,11 @@ impl Machines {
         .await
     }
 
-    async fn create(
+    async fn create_checked(
         &self,
         ask: &CloudMachineAsk,
         folder: &Path,
+        revalidate: impl AsyncFn() -> Result<(), CommandError>,
     ) -> Result<CloudMachineView, CommandError> {
         let mut book = Book::open(&self.directory)?;
         let inventory = self.inventory(&ask.scope).await?;
@@ -185,6 +186,7 @@ impl Machines {
             async move { scope.launch_state(&clis, &token).await }
         })
         .await?;
+        revalidate().await?;
         let (request, fresh) = book.reserve(ask, folder, &rows, now()?)?;
         if let Some(existing) = rows
             .iter()
@@ -211,6 +213,12 @@ impl Machines {
             return Err(failed(
                 "A Google Cloud launch is pending. Refresh its inventory before retrying.",
             ));
+        }
+        if let Err(error) = revalidate().await {
+            if fresh {
+                book.release(&request.client_token)?;
+            }
+            return Err(error);
         }
         let result = request
             .create(&self.clis, |id| {
@@ -352,6 +360,12 @@ async fn approve<R: tauri::Runtime>(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Checkout {
+    pub(crate) folder: PathBuf,
+    pins: Vec<tauminus_app::ports::PathPin>,
+}
+
 async fn approved_create<F>(
     machines: &Machines,
     ask: &CloudMachineAsk,
@@ -360,22 +374,31 @@ async fn approved_create<F>(
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<CloudMachineView, CommandError>
 where
-    F: Future<Output = Result<PathBuf, CommandError>>,
+    F: Future<Output = Result<Checkout, CommandError>>,
 {
     ask.validate()?;
-    let folder = resolve().await?;
-    consent(ask.question(&folder)).await?;
-    if resolve().await? != folder {
-        return Err(failed("The project folder changed during confirmation."));
-    }
-    machines.create(ask, &folder).await
+    let checkout = resolve().await?;
+    consent(ask.question(&checkout.folder)).await?;
+    let revalidate = async || {
+        if resolve().await? == checkout {
+            Ok(())
+        } else {
+            Err(failed(
+                "The project folder or checkout changed during confirmation. Review the launch again.",
+            ))
+        }
+    };
+    revalidate().await?;
+    machines
+        .create_checked(ask, &checkout.folder, revalidate)
+        .await
 }
 
 pub(crate) async fn project_folder(
     projects: &ProjectsState,
     project: &str,
     checkout: Option<&str>,
-) -> Result<PathBuf, CommandError> {
+) -> Result<Checkout, CommandError> {
     let scope = crate::fs::resolve_scope(projects, project)?;
     if scope.host != tauminus_domain::HostRef::Local || scope.root.is_network() {
         return Err(invalid("Choose a local project."));
@@ -392,10 +415,22 @@ pub(crate) async fn project_folder(
         PathBuf::from(scope.root.as_str())
     };
     let folder = std::fs::canonicalize(selected).map_err(failed)?;
-    if !folder.is_dir() {
-        return Err(invalid("The project folder is unavailable."));
+    let path = folder
+        .to_str()
+        .ok_or_else(|| invalid("The project folder is unavailable."))?;
+    #[cfg(windows)]
+    let path = crate::files::local::windows_transfer_root(path)?;
+    #[cfg(not(windows))]
+    let path = tauminus_domain::HostPath::parse(scope.root.family(), path).map_err(failed)?;
+    if path.is_network() {
+        return Err(invalid("Choose a local project."));
     }
-    Ok(folder)
+    let pins = projects
+        .projects()?
+        .local_checkout_pins(&path)
+        .await
+        .map_err(failed)?;
+    Ok(Checkout { folder, pins })
 }
 
 fn registered_checkout(

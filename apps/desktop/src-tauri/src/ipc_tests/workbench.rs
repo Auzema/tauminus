@@ -139,7 +139,7 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     for checkout in [&tree, &second] {
         let selected = checkout["path"].as_str().unwrap();
         assert_eq!(
-            resolve(selected).unwrap(),
+            resolve(selected).unwrap().folder,
             Path::new(selected).canonicalize().unwrap()
         );
     }

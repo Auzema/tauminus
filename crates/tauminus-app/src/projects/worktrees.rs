@@ -97,6 +97,39 @@ fn location(root: &HostPath, name: &str) -> Option<HostPath> {
 }
 
 impl Projects {
+    /// Identify the selected local directory and the Git worktree that contains it, if any.
+    pub async fn local_checkout_pins(
+        &self,
+        folder: &HostPath,
+    ) -> Result<Vec<PathPin>, TaskWorktreeError> {
+        let bound = self
+            .exec
+            .bind(&HostRef::Local, false)
+            .await
+            .map_err(TaskWorktreeError::Execution)?;
+        let bound = bound.as_ref();
+        let mut pins = vec![directory_pin(bound, folder).await?];
+        for parent in folder.ancestors().iter().rev() {
+            if bound
+                .path_absent(git_path(parent, ".git")?.as_str())
+                .await
+                .map_err(TaskWorktreeError::Execution)?
+            {
+                continue;
+            }
+            if parent != folder {
+                pins.push(directory_pin(bound, parent).await?);
+            }
+            let repo = worktree_repository(bound, parent, &pins, None).await?;
+            pins.push(directory_pin(bound, &repo.git_dir).await?);
+            if repo.common_dir != repo.git_dir {
+                pins.push(directory_pin(bound, &repo.common_dir).await?);
+            }
+            break;
+        }
+        Ok(pins)
+    }
+
     async fn local_task_root(
         &self,
         id: &ProjectId,

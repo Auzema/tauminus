@@ -4,6 +4,24 @@
 use super::provider::Ec2Scope;
 use super::*;
 
+impl Machines {
+    // Provider-only fixtures exercise the ledger after the checkout has been approved.
+    async fn create(
+        &self,
+        ask: &CloudMachineAsk,
+        folder: &Path,
+    ) -> Result<CloudMachineView, CommandError> {
+        self.create_checked(ask, folder, async || Ok(())).await
+    }
+}
+
+fn stub_checkout(path: &str) -> Checkout {
+    Checkout {
+        folder: path.into(),
+        pins: Vec::new(),
+    }
+}
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
@@ -40,19 +58,22 @@ fn aws_scope(scope: &mut CloudMachineScope) -> &mut Ec2Scope {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn invalid_requests_never_run_and_only_a_fresh_definitive_rejection_releases_the_token() {
+fn aws_launch_fixture(dir: &Path) -> Machines {
     use std::os::unix::fs::PermissionsExt;
-    let dir = Scratch::new();
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let aws = dir.0.join("aws");
+    std::fs::create_dir_all(dir).unwrap();
+    let aws = dir.join("aws");
     std::fs::write(&aws, r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 case "$*" in
 *export-credentials*) echo '{"Version":1,"AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","SessionToken":"fixture-session"}' ;;
 *get-caller-identity*) echo '{"Account":"123456789012"}' ;;
-*describe-instances*) echo '{"Reservations":[]}' ;;
+*describe-instances*)
+  if [ -d next-checkout ]; then
+    mv project before-inventory
+    mv next-checkout project
+  fi
+  echo '{"Reservations":[]}' ;;
 *run-instances*)
   token=''
   while [ "$#" -gt 0 ]; do
@@ -69,18 +90,27 @@ case "$*" in
     success)
       expiry=${tags##*tauminus:expires,Value=}
       expiry=${expiry%%\}*}
-      printf '{"OwnerId":"123456789012","Instances":[{"InstanceId":"i-01234567","ClientToken":"%s","Tags":[{"Key":"tauminus:managed","Value":"worktree-v1"},{"Key":"tauminus:worktree","Value":"project-a"},{"Key":"tauminus:launch","Value":"%s"},{"Key":"tauminus:expires","Value":"%s"}]}]}\n' "$token" "$token" "$expiry"
+      worktree=${tags##*tauminus:worktree,Value=}
+      worktree=${worktree%%\}*}
+      printf '{"OwnerId":"123456789012","Instances":[{"InstanceId":"i-01234567","ClientToken":"%s","Tags":[{"Key":"tauminus:managed","Value":"worktree-v1"},{"Key":"tauminus:worktree","Value":"%s"},{"Key":"tauminus:launch","Value":"%s"},{"Key":"tauminus:expires","Value":"%s"}]}]}\n' "$token" "$worktree" "$token" "$expiry"
       ;;
   esac ;;
 *) exit 3 ;;
 esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let ledger = dir.0.join("book");
-    let service = Machines::new(
-        ledger.clone(),
-        Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
-    );
+    Machines::new(
+        dir.join("book"),
+        Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5)),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invalid_requests_never_run_and_only_a_fresh_definitive_rejection_releases_the_token() {
+    let dir = Scratch::new();
+    let service = aws_launch_fixture(&dir.0);
+    let ledger = &service.directory;
     let folder = Path::new("/work/a");
     let mut request = ask("project-a");
     request = setting(&request, "imageId", "ami-bad");
@@ -484,7 +514,7 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
     let result = approved_create(
         &service,
         &request,
-        || std::future::ready(Ok(PathBuf::from("/work/a"))),
+        || std::future::ready(Ok(stub_checkout("/work/a"))),
         async |question| {
             for field in [
                 "billable",
@@ -513,7 +543,7 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
         || {
             let n = calls.get();
             calls.set(n + 1);
-            std::future::ready(Ok(PathBuf::from(if n == 0 {
+            std::future::ready(Ok(stub_checkout(if n == 0 {
                 "/work/a"
             } else {
                 "/work/replacement"
@@ -529,6 +559,82 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
             .contains("changed during confirmation")
     );
     assert!(!dir.0.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_consent_follows_the_selected_checkout_across_confirmation_and_inventory() {
+    use crate::ipc_tests::{app, call};
+    use tauri::Manager as _;
+    let (app, _scratch) = app("machine-checkout-consent");
+    let dir = Scratch::new();
+    let service = aws_launch_fixture(&dir.0);
+    let folder = dir.0.join("project");
+    let init = |path: &Path| {
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    init(&folder);
+    let added = call(
+        &app,
+        "project_add",
+        serde_json::json!({"input":{"path":folder}}),
+    )
+    .unwrap();
+    let project = added["added"]["id"].as_str().unwrap();
+    let request = ask(project);
+    let projects = app.state::<ProjectsState>();
+    let resolve = || project_folder(&projects, project, None);
+    let no_launch = || {
+        assert!(!service.directory.join("reservations.json").exists());
+        assert!(!dir.0.join("launches").exists());
+    };
+    tauri::async_runtime::block_on(async {
+        let changed = approved_create(&service, &request, resolve, async |_| {
+            std::fs::rename(&folder, dir.0.join("old-project")).unwrap();
+            init(&folder);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(changed.message.contains("changed during confirmation"));
+        no_launch();
+
+        let changed = approved_create(&service, &request, resolve, async |_| {
+            std::fs::rename(folder.join(".git"), dir.0.join("old-git")).unwrap();
+            init(&folder);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(changed.message.contains("changed during confirmation"));
+        no_launch();
+        init(&dir.0.join("next-checkout"));
+        let changed = approved_create(&service, &request, resolve, async |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(dir.0.join("before-inventory").is_dir());
+        assert!(changed.message.contains("changed during confirmation"));
+        no_launch();
+        std::fs::write(dir.0.join("mode"), "success").unwrap();
+        let machine = approved_create(&service, &request, resolve, async |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(machine.worktree, project);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    });
 }
 
 #[test]
@@ -637,7 +743,7 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
     let denied = approved_create(
         &service,
         &request,
-        || std::future::ready(Ok(PathBuf::from("/work/task-a"))),
+        || std::future::ready(Ok(stub_checkout("/work/task-a"))),
         async |message| {
             for expected in [
                 "billable Google Cloud",
