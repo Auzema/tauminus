@@ -104,12 +104,12 @@ struct RecoveryChat {
 }
 
 impl RecoveryChat {
-    fn open(name: &str) -> Self {
+    fn open(name: &str, builder: tauri::Builder<tauri::test::MockRuntime>) -> Self {
         use sha2::{Digest, Sha256};
         use std::fmt::Write as _;
 
         let (events, received) = std::sync::mpsc::channel();
-        let builder = tauri::test::mock_builder()
+        let builder = builder
             .manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>)
             .channel_interceptor(move |_, id, _, body| {
                 if let (14, tauri::ipc::InvokeResponseBody::Json(text)) = (id.0, body) {
@@ -228,7 +228,7 @@ impl RecoveryChat {
 
 #[test]
 fn failed_raw_resume_restores_the_same_chat_receiver() {
-    let chat = RecoveryChat::open("opencode-recovery");
+    let chat = RecoveryChat::open("opencode-recovery", tauri::test::mock_builder());
     chat.send("Before switch").unwrap();
     chat.event("assistant", "Reply to Before switch");
     chat.refuse_route();
@@ -271,7 +271,7 @@ fn failed_raw_resume_restores_the_same_chat_receiver() {
 
 #[test]
 fn undo_blocks_restored_input_until_redo_on_the_same_chat() {
-    let chat = RecoveryChat::open("opencode-undo-recovery");
+    let chat = RecoveryChat::open("opencode-undo-recovery", tauri::test::mock_builder());
     chat.send("Second turn").unwrap();
     chat.event("assistant", "Reply to Second turn");
     let saved = chat.history();
@@ -306,6 +306,73 @@ fn undo_blocks_restored_input_until_redo_on_the_same_chat() {
         .unwrap()
         .push(json!(["After Redo", "Reply to After Redo"]));
     assert_eq!(chat.history(), expected);
+    chat.close();
+}
+
+#[test]
+fn post_spawn_writer_failure_restores_the_same_chat_after_candidate_exit() {
+    use std::sync::atomic::AtomicU32;
+    use tauminus_app::ports::{LaunchError, PtyLauncher, TerminalStream};
+    use tauminus_pty::NativePtyLauncher;
+
+    struct FailResumeWriter(Arc<AtomicU32>);
+
+    impl PtyLauncher for FailResumeWriter {
+        fn launch(
+            &self,
+            shell: &LocalShell,
+            size: TerminalSize,
+        ) -> Result<TerminalStream, LaunchError> {
+            if shell.args.first().is_none_or(|arg| arg != "--session")
+                || self.0.load(Ordering::SeqCst) != 0
+            {
+                return NativePtyLauncher.launch(shell, size);
+            }
+            let result = NativePtyLauncher.launch_with_writer_check(shell, size, |pid| {
+                let pid = pid.expect("Linux PTY candidate has a PID");
+                assert!(Path::new(&format!("/proc/{pid}")).exists());
+                self.0.store(pid, Ordering::SeqCst);
+                Err(std::io::Error::other("fixture PTY writer setup failed"))
+            });
+            let pid = self.0.load(Ordering::SeqCst);
+            assert_ne!(pid, 0, "the writer setup check must run after spawn");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "candidate still exists when the launcher returns to Chat"
+            );
+            assert!(
+                matches!(&result, Err(LaunchError::Spawn { .. })),
+                "{result:?}"
+            );
+            result
+        }
+    }
+
+    let failed_pid = Arc::new(AtomicU32::new(0));
+    let shells = LocalShells::new(
+        Arc::new(FailResumeWriter(Arc::clone(&failed_pid))),
+        Arc::new(SessionManager::new(tauminus_app::SessionConfig::default())),
+    );
+    let chat = RecoveryChat::open(
+        "opencode-pty-setup-failure",
+        tauri::test::mock_builder().manage(shells),
+    );
+    chat.send("Before writer failure").unwrap();
+    chat.event("assistant", "Reply to Before writer failure");
+    chat.resume_error();
+    assert_ne!(failed_pid.load(Ordering::SeqCst), 0);
+    chat.event("closed", "");
+    chat.event("restored", "");
+    chat.send("After writer failure").unwrap();
+    chat.event("assistant", "Reply to After writer failure");
+    assert_eq!(
+        chat.history(),
+        json!([
+            ["Initial question", "Initial answer"],
+            ["Before writer failure", "Reply to Before writer failure"],
+            ["After writer failure", "Reply to After writer failure"]
+        ])
+    );
     chat.close();
 }
 
