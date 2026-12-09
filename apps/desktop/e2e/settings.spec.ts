@@ -2,7 +2,84 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { dialogs, frame, settings } from "./pages/index.ts";
+
+test("exports saved hosts and nested groups without login or private settings", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.tauminusSeed = {
+      groups: [
+        {
+          id: "lab",
+          name: "Lab",
+          settings: { port: 2222, user: "private-login", identity: "fixture-identity" },
+        },
+        { id: "rack", name: "Rack", parent: "lab" },
+        { id: "spare", name: "Spare" },
+      ],
+      hosts: [
+        {
+          id: "build",
+          label: "Build",
+          address: "build.example",
+          group: "rack",
+          protocol: "mosh",
+          notes: "private notes",
+          settings: {
+            env: [{ name: "TOKEN", value: "fixture-token" }],
+            identityFiles: ["~/.ssh/fixture-key"],
+            identityAgent: "/private/socket",
+          },
+        },
+        {
+          id: "switch",
+          label: "Switch",
+          address: "192.0.2.4",
+          protocol: "telnet",
+          settings: { port: 2323 },
+        },
+      ],
+      projects: [],
+    };
+  });
+  await page.goto("/");
+  await settings(page).openFromAppMenu();
+  await settings(page).group("Connections & hosts");
+  const button = settings(page).dialog.getByRole("button", { name: "Export host inventory" });
+  await expect(button).toBeEnabled();
+  const file = page.waitForEvent("download");
+  await button.click();
+  const download = await file;
+  expect(download.suggestedFilename()).toBe("tauminus-host-inventory.json");
+  expect(JSON.parse(await readFile(await download.path(), "utf8"))).toEqual({
+    version: 1,
+    groups: [
+      { id: "lab", name: "Lab", parent: null, port: 2222 },
+      { id: "rack", name: "Rack", parent: "lab", port: null },
+      { id: "spare", name: "Spare", parent: null, port: null },
+    ],
+    hosts: [
+      {
+        id: "build",
+        label: "Build",
+        address: "build.example",
+        group: "rack",
+        protocol: "mosh",
+        port: null,
+      },
+      {
+        id: "switch",
+        label: "Switch",
+        address: "192.0.2.4",
+        group: null,
+        protocol: "telnet",
+        port: 2323,
+      },
+    ],
+  });
+});
 
 test("opens from Ctrl+comma, the app menu and the palette, one dialog each time", async ({
   page,

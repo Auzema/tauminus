@@ -38,6 +38,7 @@ import { HostDependenciesSection } from "@/features/updates/HostDependenciesSect
 import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
+import { HostInventoryExport } from "./HostInventoryExport.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
 import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
@@ -875,6 +876,9 @@ export function SettingsDialog({
           </div>
         ) : (
           <div className="tm-set-rows">{listed.map(row)}</div>
+        )}
+        {group === "connections" && hostId === undefined && historyShell && (
+          <HostInventoryExport hosts={historyShell.hosts} />
         )}
         {group === "connections" ? (
           hostScope ? (
