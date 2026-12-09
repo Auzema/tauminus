@@ -865,7 +865,7 @@ pub(crate) async fn agent_chat_resume_raw(
     slot.context.check(&projects)?;
     if peer.as_ref().is_some_and(Peer::busy) {
         return Err(refused(
-            "Wait for the current OpenCode reply before returning to the CLI.",
+            "Wait for the current reply before returning to the CLI.",
         ));
     }
     let size = TerminalSize::try_from(size)?;

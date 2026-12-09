@@ -143,6 +143,8 @@ impl Peer {
         let (input, mut receiver) = mpsc::channel::<(String, Answer)>(1);
         let (stop, mut stopped) = watch::channel(false);
         let (receipt, reaped) = watch::channel(false);
+        let busy = Arc::new(AtomicBool::new(false));
+        let running = Arc::clone(&busy);
         tokio::spawn(async move {
             let emit = |kind, text| {
                 events(ChatEvent {
@@ -193,7 +195,7 @@ impl Peer {
                             if large && !pending.as_ref().is_some_and(|p|p.permits_large_frame(&msg,&conversation)) {
                                 return Err("The chat output exceeded its size limit.");
                             }
-                            if !dispatch(&msg, &conversation, &mut pending, &emit)? {
+                            if !dispatch(&msg, &conversation, &mut pending, &running, &emit)? {
                                 return Ok(());
                             }
                         }
@@ -206,11 +208,13 @@ impl Peer {
                 _ = retired.changed() => Ok(()),
                 result = run => result,
             };
+            receiver.close();
             drop(stdin);
             let _ = child.start_kill();
             if child.wait().await.is_ok() {
                 receipt.send_replace(true);
             }
+            running.store(false, Ordering::Release);
             if let Err(reason) = result {
                 emit(super::EventKind::Error, reason.to_owned());
             }
@@ -220,7 +224,7 @@ impl Peer {
             input,
             stop,
             reaped,
-            busy: None,
+            busy: Some(busy),
         })
     }
 
@@ -266,6 +270,7 @@ fn dispatch(
     msg: &Value,
     conversation: &str,
     pending: &mut Option<Pending>,
+    busy: &AtomicBool,
     emit: &impl Fn(super::EventKind, String) -> bool,
 ) -> Result<bool, &'static str> {
     verify(msg, conversation)?;
@@ -297,6 +302,7 @@ fn dispatch(
                     let _ = answer.send(Err("Claude Code did not acknowledge the input."));
                     return Err("Claude Code did not acknowledge the input.");
                 }
+                busy.store(false, Ordering::Release);
                 if (msg["subtype"] != "success" || msg["is_error"] != false)
                     && !emit(
                         super::EventKind::TurnError,
@@ -425,6 +431,7 @@ fn a_result_or_mismatched_replay_cannot_acknowledge_the_submitted_text() {
         displayed: 0,
         emissions: 0,
     });
+    let busy = AtomicBool::new(true);
     let event = |_, _| true;
     for (session, id, body, role) in [
         ("other", "owned-message", "submitted notes", "user"),
@@ -434,7 +441,7 @@ fn a_result_or_mismatched_replay_cannot_acknowledge_the_submitted_text() {
     ] {
         let line = json!({"type":"user","session_id":session,"uuid":id,"isReplay":true,
             "message":{"role":role,"content":body}});
-        let _ = dispatch(&line, "owned", &mut pending, &event);
+        let _ = dispatch(&line, "owned", &mut pending, &busy, &event);
         assert!(matches!(
             receipt.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
@@ -445,6 +452,7 @@ fn a_result_or_mismatched_replay_cannot_acknowledge_the_submitted_text() {
             &json!({"type":"result","session_id":"owned","is_error":false,"subtype":"success"}),
             "owned",
             &mut pending,
+            &busy,
             &event
         )
         .is_err()
