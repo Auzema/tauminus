@@ -195,6 +195,86 @@ fn a_restart_reuses_the_exact_reservation_and_aliases_cannot_bypass_quota() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn manual_inventory_preserves_verified_receipts_when_local_labels_are_unavailable() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Scratch::new();
+    let ledger = dir.0.join("book");
+    let mut request = ask("project-a");
+    request.checkout = Some("/work/notes-task-first".into());
+    let mut book = Book::open(&ledger).unwrap();
+    let (launch, _) = book
+        .reserve(
+            &request,
+            Path::new(request.checkout.as_deref().unwrap()),
+            &[],
+            100,
+        )
+        .unwrap();
+    let id = "i-01234567";
+    let row = json!({
+        "InstanceId": id, "ClientToken": launch.client_token, "PublicIpAddress": "192.0.2.1",
+        "State": {"Name":"running"}, "Tags": [
+            {"Key":"tauminus:managed","Value":"worktree-v1"},
+            {"Key":"tauminus:worktree","Value":launch.worktree},
+            {"Key":"tauminus:launch","Value":launch.client_token},
+            {"Key":"tauminus:expires","Value":launch.expires_at.to_string()}
+        ]
+    });
+    let inventory = |rows| {
+        json!({"Reservations":[{"OwnerId":request.scope.account,"Instances":rows}]}).to_string()
+    };
+    let healthy = inventory(vec![row.clone()]);
+    std::fs::write(dir.0.join("target"), &healthy).unwrap();
+    let mut damaged = row.clone();
+    damaged["InstanceId"] = json!("i-76543210");
+    damaged["Tags"].as_array_mut().unwrap().pop();
+    let mixed = inventory(vec![damaged, row]);
+    let aws = dir.0.join("aws");
+    std::fs::write(&aws, r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+*export-credentials*) echo '{"Version":1,"AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","SessionToken":"fixture-session"}' ;;
+*get-caller-identity*) echo '{"Account":"123456789012"}' ;;
+*describe-instances*--instance-ids*i-01234567*) cat target ;;
+*describe-instances*--filters*) cat inventory ;;
+*) exit 3 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let service = Machines::new(
+        ledger.clone(),
+        Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
+    );
+    // This manual scan takes place while another operation owns the ledger.
+    for (contents, incomplete) in [(&healthy, false), (&mixed, true)] {
+        std::fs::write(dir.0.join("inventory"), contents).unwrap();
+        let listed = service.list(&request.scope).await.unwrap();
+        assert_eq!(listed.incomplete, incomplete);
+        let [receipt] = listed.machines.as_slice() else {
+            panic!("expected one usable EC2 receipt");
+        };
+        assert_eq!(receipt.project_id, None);
+        assert_eq!(receipt.checkout, None);
+        assert_eq!(receipt.scope, request.scope);
+        assert_eq!(receipt.instance_id, id);
+        assert_eq!(receipt.worktree, launch.worktree);
+        assert_eq!(receipt.client_token, launch.client_token);
+        assert_eq!(u64::from(receipt.expires_at), launch.expires_at);
+        assert_eq!(receipt.address.as_deref(), Some("192.0.2.1"));
+        assert_eq!(service.current(receipt).await.unwrap().instance_id, id);
+    }
+    drop(book);
+    let listed = service.list(&request.scope).await.unwrap();
+    assert!(listed.incomplete);
+    assert_eq!(listed.machines[0].project_id.as_deref(), Some("project-a"));
+    assert_eq!(listed.machines[0].checkout, request.checkout);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_shutdown_ack_keeps_an_expired_reservation_until_ec2_confirms_termination() {
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;

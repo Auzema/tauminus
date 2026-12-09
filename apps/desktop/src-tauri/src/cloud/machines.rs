@@ -133,13 +133,18 @@ impl Machines {
 
     async fn list(&self, scope: &CloudMachineScope) -> Result<CloudMachineInventory, CommandError> {
         let inventory = self.inventory(scope).await?;
-        let book = Book::open(&self.directory)?;
+        // The ledger supplies optional local labels for already verified EC2 receipts.
+        let book = Book::open(&self.directory).ok();
         let mut result = CloudMachineInventory {
             machines: Vec::new(),
             incomplete: inventory.incomplete,
         };
         for machine in inventory.machines {
-            match book.view(&machine) {
+            let view = match &book {
+                Some(book) => book.view(&machine),
+                None => CloudMachineView::from_provider(&machine),
+            };
+            match view {
                 Ok(view) => result.machines.push(view),
                 Err(_) => result.incomplete = true,
             }
