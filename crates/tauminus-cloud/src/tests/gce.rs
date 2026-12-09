@@ -333,15 +333,32 @@ async fn google_insert_quota_refusal_and_failed_operation_read_have_distinct_out
     put(&dir, "created", &json!([op]));
     let mut refused = op.clone();
     refused["status"] = json!("DONE");
-    refused["error"] =
-        json!({"errors":[{"code":"QUOTA_EXCEEDED","message":"Quota 'N2_CPUS' exceeded."}]});
-    put(&dir, "operation", &refused);
     let clis = dir.clis();
+    for code in [
+        "QUOTA_EXCEEDED",
+        "ZONE_RESOURCE_POOL_EXHAUSTED",
+        "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
+        "REGION_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
+    ] {
+        refused["error"] = json!({"errors":[{"code":code}]});
+        put(&dir, "operation", &refused);
+        assert!(
+            matches!(
+                clis.gce_create_recording_target(&request, |_| panic!("failed insert"))
+                    .await,
+                Err(CreateError::Rejected(_))
+            ),
+            "{code}"
+        );
+    }
+    refused["error"] =
+        json!({"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"},{"code":"INTERNAL_ERROR"}]});
+    put(&dir, "operation", &refused);
     assert!(matches!(
-        clis.gce_create_recording_target(&request, |_| panic!("failed insert"))
-            .await,
-        Err(CreateError::Rejected(_))
+        clis.gce_create(&request).await,
+        Err(CreateError::Uncertain(_))
     ));
+    refused["error"] = json!({"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"}]});
     op["targetId"] = json!("904281");
     put(&dir, "created", &json!([op]));
     refused["targetId"] = json!("904282");

@@ -828,15 +828,18 @@ cd "$(dirname "$0")"
 case "$2:$3" in
   disks:list) cat disks; exit 0 ;;
   images:list) cat images; exit 0 ;;
+  operations:describe) echo read >> operation-reads; exit 1 ;;
 esac
 case "$3" in
   list) cat inventory ;;
   describe) cat instance ;;
   get-serial-port-output) cat serial; cp after-serial instance ;;
   create)
+    name=$4
     while [ "$#" -gt 0 ]; do
       if [ "$1" = --labels ]; then printf '%s' "$2" > labels; fi
       if [ "$1" = --termination-time ]; then printf '%s' "$2" > expiry; fi
+      if [ "$1" = --zone ]; then zone=$2; fi
       shift
     done
     if [ -f deny ]; then
@@ -844,8 +847,14 @@ case "$3" in
       cat deny >&2
       exit 1
     fi
-    echo create >> writes
-    printf 'interrupted receipt' ;;
+    scope="https://www.googleapis.com/compute/v1/projects/example-project/zones/$zone"
+    if [ "$zone" = us-central1-b ]; then
+      result='"status":"DONE","error":{"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"}]}'
+    else
+      echo create >> writes
+      result='"status":"PENDING"'
+    fi
+    printf '[{"id":"517","name":"fixture-insert","operationType":"insert","zone":"%s","selfLink":"%s/operations/fixture-insert","targetLink":"%s/instances/%s",%s}]' "$scope" "$scope" "$scope" "$name" "$result" ;;
   *) exit 3 ;;
 esac
 "#,
@@ -877,9 +886,23 @@ esac
                 .unwrap();
         assert!(saved["reservations"].as_array().unwrap().is_empty());
     }
-    let denied_labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
     std::fs::remove_file(dir.0.join("deny")).unwrap();
+    let mut exhausted = request.clone();
+    let CloudMachineScope::Google(scope) = &mut exhausted.scope else {
+        unreachable!()
+    };
+    scope.zone = "us-central1-b".into();
+    let error = start().create(&exhausted, folder).await.unwrap_err();
+    assert!(error.message.contains("capacity"), "{}", error.message);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ledger.join("reservations.json")).unwrap()).unwrap();
+    assert_eq!(saved["reservations"], serde_json::json!([]));
+    let denied_labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
     assert!(start().create(&request, folder).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("operation-reads")).unwrap(),
+        "read\n"
+    );
     assert!(
         start()
             .create(&request, folder)

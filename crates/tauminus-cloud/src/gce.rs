@@ -315,6 +315,18 @@ fn rejected_create(stderr: &[u8]) -> bool {
     ) || detail.starts_with("Invalid value for field 'resource.")
 }
 
+fn is_capacity_error(error: &Value) -> bool {
+    matches!(
+        error["code"].as_str(),
+        Some(
+            "QUOTA_EXCEEDED"
+                | "ZONE_RESOURCE_POOL_EXHAUSTED"
+                | "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS"
+                | "REGION_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS"
+        )
+    )
+}
+
 // Only accept the attached zonal disk in the same project and zone as the instance.
 fn boot_path<'a>(scope: &GceScope, number: Option<&str>, row: &'a Value) -> Option<&'a str> {
     let [disk] = row["disks"].as_array()?.as_slice() else {
@@ -605,11 +617,10 @@ impl Clis {
                 if !op["error"].is_null() || !op["httpErrorStatusCode"].is_null() {
                     if op["status"] == "DONE"
                         && op["error"]["errors"].as_array().is_some_and(|errors| {
-                            !errors.is_empty()
-                                && errors.iter().all(|e| e["code"] == "QUOTA_EXCEEDED")
+                            !errors.is_empty() && errors.iter().all(is_capacity_error)
                         })
                     {
-                        return Err(Rejected("Google Cloud rejected the insert because its allocation quota was exceeded.".into()));
+                        return Err(Rejected("Google Cloud rejected the insert because its allocation quota or capacity was unavailable.".into()));
                     }
                     return Err(unknown());
                 }
