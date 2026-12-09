@@ -15,19 +15,19 @@ fn copied_diagnostics_match_the_packaged_report() {
             let address = "report-host.example.invalid";
             let config = dir.join("config");
             std::fs::create_dir_all(&config).unwrap();
-            // Opening Settings should use only this disposable profile during the clipboard check.
-            std::fs::write(
-                config.join("settings.json"),
-                serde_json::json!({"version": 1, "app": {"updates.auto": false}, "hosts": {}})
-                    .to_string(),
-            )
-            .unwrap();
             let inventory = serde_json::json!({
                 "version": tauminus_store::interchange::HOSTS_VERSION,
                 "hosts": [{"id": "report-fixture", "label": label, "address": address}],
             });
             std::fs::write(config.join("hosts.json"), inventory.to_string()).unwrap();
-            let mut app = native_app_with(dir, tauri::generate_context!(test = true), |app| {
+            let mut context = tauri::generate_context!(test = true);
+            // Settings reads updater state on startup. Keep the real plugin entirely offline.
+            context.config_mut().plugins.0.get_mut("updater").unwrap()["endpoints"] =
+                serde_json::json!([]);
+            let mut app = native_app_with(dir, context, |app| {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())
+                    .unwrap();
                 assert!(app.manage(crate::update::Updates::default()));
             });
             item(&mut app, "button", "tauminus");
