@@ -225,6 +225,38 @@ fn start_remote<'a>(
     (sshd, tmux)
 }
 
+fn connect_saved_host(
+    app: &App<MockRuntime>,
+    host: &str,
+    events: &std::sync::mpsc::Receiver<(u32, Value)>,
+    canaries: &SecretFlowCanaries,
+) {
+    let subscription = call(
+        app,
+        "link_status",
+        json!({"id": host, "onStatus": "__CHANNEL__:31"}),
+    )
+    .unwrap();
+    call(
+        app,
+        "link_reconnect",
+        json!({"id": host, "onPrompt": "__CHANNEL__:32"}),
+    )
+    .unwrap();
+    expect_delivery(events, canaries, [31], |v| {
+        v["connection"]["kind"] == "connected"
+            && v["runtimes"]
+                .as_array()
+                .is_some_and(|runtimes| runtimes.iter().any(|runtime| runtime == "tmux"))
+    });
+    call(
+        app,
+        "link_status_release",
+        json!({"id": host, "subscription": subscription}),
+    )
+    .unwrap();
+}
+
 #[test]
 fn saved_session_rescan_and_attach_publish_only_public_session_state() {
     let Some(binary) = sshd::sshd_binary() else {
@@ -263,30 +295,7 @@ fn saved_session_rescan_and_attach_publish_only_public_session_state() {
     let read = |command| call(&app, command, json!({"hostId": host})).unwrap();
     assert_eq!(read("inventory_sessions_get")["sessions"], json!([]));
 
-    let subscription = call(
-        &app,
-        "link_status",
-        json!({"id": host, "onStatus": "__CHANNEL__:31"}),
-    )
-    .unwrap();
-    call(
-        &app,
-        "link_reconnect",
-        json!({"id": host, "onPrompt": "__CHANNEL__:32"}),
-    )
-    .unwrap();
-    expect_delivery(&events, &canaries, [31], |v| {
-        v["connection"]["kind"] == "connected"
-            && v["runtimes"]
-                .as_array()
-                .is_some_and(|runtimes| runtimes.iter().any(|runtime| runtime == "tmux"))
-    });
-    call(
-        &app,
-        "link_status_release",
-        json!({"id": host, "subscription": subscription}),
-    )
-    .unwrap();
+    connect_saved_host(&app, &host, &events, &canaries);
     let scan = read("inventory_scan");
     let key = assert_session(&scan, "editor", folder);
     assert_eq!(scan["sessions"][0]["attached"], 0);
