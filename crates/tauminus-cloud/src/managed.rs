@@ -15,7 +15,14 @@ pub const ENDPOINT: &str = "/v1/managed-machines";
     deny_unknown_fields
 )]
 pub enum Request {
+    Identity,
+    CheckLegacy {
+        operator_id: String,
+        checkout_id: String,
+    },
     Create {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operator_id: Option<String>,
         checkout_id: String,
         ttl_hours: u8,
         approval_id: String,
@@ -23,6 +30,7 @@ pub enum Request {
     },
     List,
     ReconcileApproval {
+        operator_id: String,
         checkout_id: String,
         approval_id: String,
         approved_at: u64,
@@ -63,6 +71,14 @@ pub enum ManagedStatus {
     deny_unknown_fields
 )]
 pub enum Reply {
+    Identity {
+        operator_id: String,
+    },
+    Legacy {
+        operator_id: String,
+        checkout_id: String,
+        lease: Option<Lease>,
+    },
     Lease {
         lease: Lease,
     },
@@ -78,6 +94,7 @@ pub enum Reply {
     },
     Removed,
     Admission {
+        operator_id: String,
         checkout_id: String,
         approval_id: String,
         lease: Option<Lease>,

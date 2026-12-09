@@ -68,12 +68,21 @@ async fn server(
     bind: &str,
     vms: &Vms,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
+    serve_as(root, bind, "operator", TOKEN, vms).await
+}
+async fn serve_as(
+    root: &Path,
+    bind: &str,
+    account_dir: &str,
+    token: &'static str,
+    vms: &Vms,
+) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
     let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let svc = Service::open(&root.join("operator"), "fixture", vms.clone()).unwrap();
+    let svc = Service::open(&root.join(account_dir), "fixture", vms.clone()).unwrap();
     (
         url,
-        tokio::task::spawn_local(http::serve(listener, svc, TOKEN, http::unix_seconds)),
+        tokio::task::spawn_local(http::serve(listener, svc, token, http::unix_seconds)),
     )
 }
 async fn stop(task: tokio::task::JoinHandle<std::io::Result<()>>) {
@@ -93,12 +102,24 @@ fn checkout(f: &Fixture, name: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap()
 }
 async fn launch(f: &Fixture, endpoint: &str, path: &Path) -> Result<Value, CommandError> {
+    launch_as(f, endpoint, path, TOKEN).await
+}
+async fn launch_as(
+    f: &Fixture,
+    endpoint: &str,
+    path: &Path,
+    token: &str,
+) -> Result<Value, CommandError> {
     let ask: ManagedAsk =
         serde_json::from_value(json!({"projectId":"project-a","checkout":null,"ttlHours":1}))
             .unwrap();
     let clis = Clis::in_dirs(vec![f.root.path().into()], Duration::from_secs(10));
     let lease = managed::approved_create_with_clis(
-        &client(f, endpoint),
+        &Managed::fixture(
+            f.root.path().join("managed-worktree-machines"),
+            endpoint,
+            token,
+        ),
         &clis,
         &ask,
         || async { Ok(path.to_owned()) },
@@ -108,9 +129,26 @@ async fn launch(f: &Fixture, endpoint: &str, path: &Path) -> Result<Value, Comma
     Ok(serde_json::to_value(lease).unwrap())
 }
 async fn own(f: &Fixture, endpoint: &str, path: &Path, aws: bool) -> Result<(), CommandError> {
+    own_as(f, endpoint, path, aws, TOKEN).await
+}
+async fn own_as(
+    f: &Fixture,
+    endpoint: &str,
+    path: &Path,
+    aws: bool,
+    token: &str,
+) -> Result<(), CommandError> {
     let (mut ec2, mut azure) = f.clients();
-    ec2.directories.managed = client(f, endpoint);
-    azure.directories.managed = client(f, endpoint);
+    ec2.directories.managed = Managed::fixture(
+        f.root.path().join("managed-worktree-machines"),
+        endpoint,
+        token,
+    );
+    azure.directories.managed = Managed::fixture(
+        f.root.path().join("managed-worktree-machines"),
+        endpoint,
+        token,
+    );
     if aws {
         machines::approved_create(&ec2, &aws_ask(), || async { Ok(path.to_owned()) }, approved)
             .await?;
@@ -238,11 +276,16 @@ async fn definitive_refusal_releases_checkout_and_a_fenced_late_create_cannot_al
             assert_eq!(f.writes("azure-writes").len(), 1);
             let remote = client(&f, &url);
             let approved_at = http::unix_seconds();
+            let Reply::Identity { operator_id } = remote.call(&Request::Identity).await.unwrap()
+            else {
+                panic!("operator identity")
+            };
             let checkout_id = "cd".repeat(32);
             let approval_id = "ab".repeat(16);
             assert!(matches!(
                 remote
                     .call(&Request::ReconcileApproval {
+                        operator_id,
                         checkout_id: checkout_id.clone(),
                         approval_id: approval_id.clone(),
                         approved_at
@@ -254,6 +297,7 @@ async fn definitive_refusal_releases_checkout_and_a_fenced_late_create_cannot_al
             assert!(
                 remote
                     .call(&Request::Create {
+                        operator_id: None,
                         checkout_id,
                         ttl_hours: 1,
                         approval_id,
@@ -264,6 +308,113 @@ async fn definitive_refusal_releases_checkout_and_a_fenced_late_create_cannot_al
             );
             assert!(vms.0.borrow().vms.is_empty());
             stop(task).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn legacy_installation_requires_every_original_operator_before_switching_providers() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let f = Fixture::new();
+            f.mode("success");
+            let a = Vms::default();
+            let b = Vms::default();
+            let (url_a, task_a) = serve_as(f.root.path(), "127.0.0.1:0", "a", TOKEN, &a).await;
+            let (url_b, task_b) = serve_as(f.root.path(), "127.0.0.1:0", "b", TOKEN, &b).await;
+            let selected = checkout(&f, "selected");
+            let other = checkout(&f, "other");
+            let lease = launch(&f, &url_a, &selected).await.unwrap();
+            let cid = lease["checkoutId"].as_str().unwrap();
+            let id = lease["leaseId"].as_str().unwrap();
+            let dir = f.root.path().join("managed-worktree-machines");
+            // Recreate the data available to an f613573c installation: namespace
+            // only, without per-checkout admissions or an originating endpoint.
+            std::fs::remove_file(dir.join("admission.json")).unwrap();
+            std::fs::remove_file(dir.join("quota-tracked")).unwrap();
+            assert!(own(&f, &url_b, &selected, false).await.is_err());
+            assert!(launch(&f, &url_b, &selected).await.is_err());
+            assert!(b.0.borrow().vms.is_empty() && f.writes("azure-writes").is_empty());
+            let Reply::Identity { operator_id: a_id } =
+                client(&f, &url_a).call(&Request::Identity).await.unwrap()
+            else {
+                panic!("initial operator")
+            };
+            let origins = dir.join("legacy-operators.json");
+            let save = |url: &str| {
+                std::fs::write(
+                    &origins,
+                    json!([{"endpoint":url,"operatorId":a_id}]).to_string(),
+                )
+                .unwrap()
+            };
+            save(&url_b);
+            assert!(own(&f, &url_b, &selected, true).await.is_err()); // B cannot speak for A.
+            save(&url_a);
+            assert!(launch(&f, &url_b, &selected).await.is_err());
+            assert!(own(&f, &url_b, &selected, false).await.is_err());
+            launch(&f, &url_b, &other).await.unwrap(); // A has no lease on this sibling.
+            client(&f, &url_a)
+                .call(&Request::Remove {
+                    checkout_id: cid.into(),
+                    lease_id: id.into(),
+                })
+                .await
+                .unwrap();
+            assert!(own(&f, &url_b, &selected, false).await.is_err());
+            *a.0.borrow_mut().vms.get_mut(id).unwrap() = true;
+            own(&f, &url_b, &selected, false).await.unwrap();
+            // An old client's previously unseen request arrives after A attested absence.
+            let delayed = Request::Create {
+                operator_id: None,
+                checkout_id: cid.into(),
+                ttl_hours: 1,
+                approval_id: "da".repeat(16),
+                approved_at: http::unix_seconds(),
+            };
+            assert!(client(&f, &url_a).call(&delayed).await.is_err());
+            assert_eq!(a.0.borrow().vms.len(), 1);
+            assert_eq!(b.0.borrow().vms.len(), 1);
+            assert_eq!(f.writes("azure-writes").len(), 1);
+            stop(task_b).await;
+            stop(task_a).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn credential_rotation_preserves_claim_but_a_different_ledger_at_the_same_url_cannot_release_it()
+ {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            const ROTATED: &str = "another-local-fixture-token-after-rotation";
+            let f = Fixture::new();
+            f.mode("success");
+            let a = Vms::default();
+            let b = Vms::default();
+            let (url, first) = serve_as(f.root.path(), "127.0.0.1:0", "original", TOKEN, &a).await;
+            let bind = url.trim_start_matches("http://");
+            let path = checkout(&f, "rotation");
+            let receipt = launch(&f, &url, &path).await.unwrap();
+            let id = receipt["leaseId"].as_str().unwrap();
+            stop(first).await;
+            let (_, replacement) =
+                serve_as(f.root.path(), bind, "other-account", ROTATED, &b).await;
+            assert!(own_as(&f, &url, &path, false, ROTATED).await.is_err());
+            assert!(launch_as(&f, &url, &path, ROTATED).await.is_err());
+            assert!(f.writes("azure-writes").is_empty() && b.0.borrow().vms.is_empty());
+            stop(replacement).await;
+            let (_, restored) = serve_as(f.root.path(), bind, "original", ROTATED, &a).await;
+            assert_eq!(
+                launch_as(&f, &url, &path, ROTATED).await.unwrap()["leaseId"],
+                id
+            );
+            assert!(own_as(&f, &url, &path, false, ROTATED).await.is_err());
+            *a.0.borrow_mut().vms.get_mut(id).unwrap() = true;
+            own_as(&f, &url, &path, false, ROTATED).await.unwrap();
+            assert_eq!(a.0.borrow().vms.len(), 1);
+            assert_eq!(f.writes("azure-writes").len(), 1);
+            stop(restored).await;
         })
         .await;
 }

@@ -21,6 +21,7 @@ use tauminus_cloud::Clis;
 struct Claim {
     folder: PathBuf,
     route: String,
+    operator_id: String,
     checkout: String,
     approval: String,
     approved_at: u64,
@@ -28,14 +29,10 @@ struct Claim {
     lease: Option<String>,
 }
 
-// The desktop retains a fingerprint, never the account credential. Opening a
-// different authenticated account at the same URL cannot clear an old claim.
-pub(super) fn route_id(endpoint: &Url, credential: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(endpoint.as_str().as_bytes());
-    hash.update([0]);
-    hash.update(credential);
-    hex_id(&hash.finalize())
+// The URL selects the credential. The authenticated operator's durable ledger
+// identity, included in every admission request, survives token rotation.
+pub(super) fn route_id(endpoint: &Url) -> String {
+    hex_id(&Sha256::digest(endpoint.as_str().as_bytes()))
 }
 
 struct Claims {
@@ -102,6 +99,7 @@ impl Claims {
 impl Claim {
     async fn resolve(&self, managed: &Managed) -> Result<Option<Lease>, CommandError> {
         let req = Request::ReconcileApproval {
+            operator_id: self.operator_id.clone(),
             checkout_id: self.checkout.clone(),
             approval_id: self.approval.clone(),
             approved_at: self.approved_at,
@@ -109,10 +107,12 @@ impl Claim {
         let reply = managed.call_bound(&req, Some(&self.route)).await?;
         match reply {
             Reply::Admission {
+                operator_id,
                 checkout_id,
                 approval_id,
                 lease,
-            } if checkout_id == self.checkout
+            } if operator_id == self.operator_id
+                && checkout_id == self.checkout
                 && approval_id == self.approval
                 && lease.as_ref().is_none_or(|l| {
                     l.checkout_id == self.checkout && valid_id(&l.lease_id, 16)
@@ -128,6 +128,102 @@ impl Claim {
 }
 
 impl Managed {
+    async fn operator_id(&self, route: &str) -> Result<String, CommandError> {
+        match self.call_bound(&Request::Identity, Some(route)).await? {
+            Reply::Identity { operator_id } if valid_id(&operator_id, 16) => Ok(operator_id),
+            _ => Err(failed(
+                "The managed operator did not identify its account ledger.",
+            )),
+        }
+    }
+
+    fn requires_migration(&self) -> Result<bool, CommandError> {
+        Ok(self
+            .dir
+            .join("installation")
+            .try_exists()
+            .map_err(|_| failed("Cannot read managed installation identity."))?
+            && !self
+                .dir
+                .join("quota-tracked")
+                .try_exists()
+                .map_err(|_| failed("Cannot read managed admission version."))?)
+    }
+
+    async fn legacy_admission(
+        &self,
+        checkout: &str,
+        target: Option<(&str, &str)>,
+    ) -> Result<Option<String>, CommandError> {
+        if !self.requires_migration()? {
+            return Ok(None);
+        }
+        // The old desktop saved no operator outside its optional SSH pins.
+        // An empty response from today's endpoint cannot establish past ownership.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Origin {
+            endpoint: String,
+            operator_id: String,
+        }
+        let path = self.dir.join("legacy-operators.json");
+        let mut bytes = Vec::new();
+        fs::File::open(path).and_then(|f|f.take(16385).read_to_end(&mut bytes)).map_err(|_|failed("Reconcile this installation's historical managed operators in legacy-operators.json before launching a VM."))?;
+        let origins: Vec<Origin> =
+            serde_json::from_slice(&bytes).map_err(|_| failed("Invalid legacy-operators.json."))?;
+        if bytes.len() > 16384 || origins.is_empty() || origins.len() > 32 {
+            return Err(failed(
+                "Supply the original managed operators for this installation.",
+            ));
+        }
+        let mut selected = None;
+        for origin in origins {
+            if !valid_id(&origin.operator_id, 16) {
+                return Err(failed("Invalid historical operator ledger ID."));
+            }
+            let mut client = Managed::configured(self.dir.clone());
+            client.endpoint = Some(origin.endpoint);
+            #[cfg(test)]
+            {
+                client.token.clone_from(&self.token);
+            }
+            let route = route_id(&client.endpoint()?);
+            let reply = client
+                .call_bound(
+                    &Request::CheckLegacy {
+                        operator_id: origin.operator_id.clone(),
+                        checkout_id: checkout.to_owned(),
+                    },
+                    Some(&route),
+                )
+                .await?;
+            match reply {
+                Reply::Legacy {
+                    operator_id,
+                    checkout_id,
+                    lease,
+                } if operator_id == origin.operator_id && checkout_id == checkout => {
+                    if let Some(l) = lease {
+                        if l.checkout_id != checkout
+                            || !valid_id(&l.lease_id, 16)
+                            || target != Some((route.as_str(), operator_id.as_str()))
+                        {
+                            return Err(failed(
+                                "An earlier managed lease owns this checkout. Review its original operator inventory.",
+                            ));
+                        }
+                        selected = Some(l.lease_id);
+                    }
+                }
+                _ => {
+                    return Err(failed(
+                        "The original operator did not reconcile this checkout.",
+                    ));
+                }
+            }
+        }
+        Ok(selected)
+    }
     pub(in crate::cloud) async fn check_cli(
         &self,
         locks: &Books,
@@ -141,37 +237,11 @@ impl Managed {
                     "A managed VM or unresolved launch owns this checkout. Review its managed inventory.",
                 ));
             }
-            return claims.release(folder);
+            claims.release(folder)?;
         }
-        // Older installations predate the local admission journal. Their
-        // opaque checkout IDs are reproducible only with the original namespace.
-        if self
-            .dir
-            .join("installation")
-            .try_exists()
-            .map_err(|_| failed("Cannot check managed installation identity."))?
-            && !self
-                .dir
-                .join("quota-tracked")
-                .try_exists()
-                .map_err(|_| failed("Cannot check managed admission version."))?
-        {
+        if self.requires_migration()? {
             let checkout = self.checkout_id(project, folder).await?;
-            match self.call(&Request::List).await? {
-                Reply::Inventory { leases }
-                    if leases.len() <= 4
-                        && leases
-                            .iter()
-                            .all(|l| valid_id(&l.checkout_id, 32) && valid_id(&l.lease_id, 16)) =>
-                {
-                    if leases.iter().any(|l| l.checkout_id == checkout) {
-                        return Err(failed(
-                            "An earlier managed lease owns this checkout. Review its managed inventory.",
-                        ));
-                    }
-                }
-                _ => return Err(failed("Cannot verify earlier managed reservations.")),
-            }
+            self.legacy_admission(&checkout, None).await?;
         }
         Ok(())
     }
@@ -203,19 +273,23 @@ pub(super) async fn create(
         .await?;
     let mut claims = Claims::open(managed, &books)?;
     let endpoint = managed.endpoint()?;
-    let credential = managed.credential(&endpoint).await?;
-    let route = route_id(&endpoint, credential.as_slice());
+    let route = route_id(&endpoint);
+    let operator_id = managed.operator_id(&route).await?;
+    let legacy = managed
+        .legacy_admission(checkout, Some((&route, &operator_id)))
+        .await?;
     let mut claim = Claim {
         folder: folder.to_owned(),
         route,
+        operator_id,
         checkout: checkout.to_owned(),
         approval: format!("{:032x}", rand::random::<u128>()),
         approved_at: at,
         ttl,
-        lease: None,
+        lease: legacy,
     };
     if let Some(prior) = claims.get(folder) {
-        if prior.route != claim.route {
+        if prior.route != claim.route || prior.operator_id != claim.operator_id {
             return Err(failed(
                 "Restore the endpoint and account for this checkout's outstanding managed reservation.",
             ));
@@ -249,6 +323,7 @@ pub(super) async fn create(
     // connection leaves the original approval available for fenced recovery.
     claims.replace(claim.clone())?;
     let req = Request::Create {
+        operator_id: Some(claim.operator_id.clone()),
         checkout_id: claim.checkout.clone(),
         ttl_hours: claim.ttl,
         approval_id: claim.approval.clone(),

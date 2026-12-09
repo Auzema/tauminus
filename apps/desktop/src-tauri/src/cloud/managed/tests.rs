@@ -315,6 +315,7 @@ async fn definitive_refusals_free_capacity_but_an_uncertain_dispatch_survives_re
     let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
     let now = 1_800_000_000;
     let ask = |n: u128| Request::Create {
+        operator_id: None,
         checkout_id: format!("{n:064x}"),
         ttl_hours: 1,
         approval_id: format!("{n:032x}"),
@@ -402,6 +403,9 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
         // Forward the desktop request. Read the operator's full response, then close the
         // downstream socket before it receives a status line or any of the response body.
         let drop_reply = tokio::task::spawn_local(async move {
+            let (mut identity, _) = relay.accept().await.unwrap();
+            let mut service = TcpStream::connect(backend).await.unwrap();
+            tokio::io::copy_bidirectional(&mut identity,&mut service).await.unwrap();
             let (mut client, _) = relay.accept().await.unwrap();
             let upstream = TcpStream::connect(backend).await.unwrap();
             let (mut input, mut output) = upstream.into_split();
@@ -428,7 +432,7 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
         let service = Service::open(&db, "fixture-account", fake.clone()).unwrap();
         let second = tokio::task::spawn_local(http::serve(upstream, service, TOKEN, http::unix_seconds));
         let pass_replies = tokio::task::spawn_local(async move {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut client, _) = relay.accept().await.unwrap();
                 let mut upstream = TcpStream::connect(backend).await.unwrap();
                 tokio::io::copy_bidirectional(&mut client, &mut upstream).await.unwrap();
@@ -454,6 +458,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
     let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
     let now = 1_800_000_000;
     let ask = |n: u128| Request::Create {
+        operator_id: None,
         checkout_id: format!("{n:064x}"),
         ttl_hours: 1,
         approval_id: format!("{n:032x}"),
@@ -551,6 +556,7 @@ async fn interrupted_first_observation_releases_only_undispatched_capacity_on_re
     let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
     let now = 1_800_000_000;
     let ask = |n: u128| Request::Create {
+        operator_id: None,
         checkout_id: format!("{n:064x}"),
         ttl_hours: 1,
         approval_id: format!("{n:032x}"),

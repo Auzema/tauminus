@@ -119,7 +119,7 @@ impl Managed {
     ) -> Result<Reply, CommandError> {
         let endpoint = self.endpoint()?;
         let credential = self.credential(&endpoint).await?;
-        if route.is_some_and(|expected| expected != admission::route_id(&endpoint, &credential)) {
+        if route.is_some_and(|expected| expected != admission::route_id(&endpoint)) {
             return Err(failed(
                 "Use the managed endpoint and account that own this checkout.",
             ));
