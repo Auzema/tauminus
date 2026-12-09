@@ -357,6 +357,9 @@ impl OpenCodeChat {
         let loaded = peer::acp::Loaded::load(&slot.context, &turn)
             .await
             .map_err(refused)?;
+        opencode::verify_restore(&slot.context, &turn.session)
+            .await
+            .map_err(refused)?;
         slot.check_owner(projects)?;
         self.completed = loaded.turn.subscribe();
         let events = self.events.clone();

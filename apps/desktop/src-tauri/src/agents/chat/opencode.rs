@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +41,65 @@ pub(super) fn id(value: &str, prefix: &str) -> bool {
     value.strip_prefix(prefix).is_some_and(|suffix| {
         (1..=64).contains(&suffix.len()) && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
     })
+}
+
+const UNKNOWN_REVERT: &str =
+    "OpenCode could not verify the saved conversation's Undo state. Retry the connection.";
+
+// ACP session/load also replays messages hidden by Undo. Read only the current
+// session's metadata through the same pinned OpenCode executable and project.
+pub(super) async fn verify_restore(context: &Prepared, session: &str) -> Result<(), &'static str> {
+    use tokio::io::AsyncReadExt as _;
+    if !id(session, "ses_") {
+        return Err(UNKNOWN_REVERT);
+    }
+    let query = format!(
+        "SELECT id, directory, revert IS NOT NULL AS reverted FROM session WHERE id = '{session}'"
+    );
+    let mut child = context
+        .command()
+        .args(["db", &query, "--format", "json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| UNKNOWN_REVERT)?;
+    let stdout = child.stdout.take().expect("piped session metadata");
+    let read = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut bytes = Vec::new();
+        stdout.take(8193).read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() > 8192 || !child.wait().await.ok()?.success() {
+            return None;
+        }
+        Some(bytes)
+    })
+    .await;
+    let Ok(Some(bytes)) = read else {
+        let _ = child.kill().await;
+        return Err(UNKNOWN_REVERT);
+    };
+    restored_session(&bytes, session, &context.project_directory)
+}
+
+fn restored_session(bytes: &[u8], session: &str, project: &File) -> Result<(), &'static str> {
+    #[derive(Deserialize)]
+    struct Session {
+        id: String,
+        directory: PathBuf,
+        reverted: u8,
+    }
+    let [row]: [Session; 1] = serde_json::from_slice(bytes).map_err(|_| UNKNOWN_REVERT)?;
+    if row.id != session || !row.directory.is_absolute() || !same(project, &row.directory) {
+        return Err(UNKNOWN_REVERT);
+    }
+    match row.reverted {
+        0 => Ok(()),
+        1 => Err(
+            "Undo is active in this OpenCode conversation. Use Redo in OpenCode, then retry the connection.",
+        ),
+        _ => Err(UNKNOWN_REVERT),
+    }
 }
 
 pub(super) struct Bridge(tempfile::TempDir);
@@ -247,4 +307,41 @@ fn same(held: &File, path: &Path) -> bool {
         .ok()
         .zip(fs::metadata(path).ok())
         .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_exact_unreverted_session_can_restore_input() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let directory = File::open(project.path()).unwrap();
+        let check = |rows| {
+            restored_session(
+                &serde_json::to_vec(&rows).unwrap(),
+                "ses_fixture",
+                &directory,
+            )
+        };
+        let current = json!({"id": "ses_fixture", "directory": project.path(), "reverted": 0});
+        let mut undone = current.clone();
+        undone["reverted"] = json!(1);
+        assert!(check(json!([undone])).unwrap_err().contains("Redo"));
+        assert!(check(json!([current])).is_ok());
+        for invalid in [
+            json!([]),
+            json!([current, current]),
+            json!([{"id":"ses_other", "directory":project.path(), "reverted":0}]),
+            json!([{"id":"ses_fixture", "directory":other.path(), "reverted":0}]),
+            json!([{"id":"ses_fixture", "directory":".", "reverted":0}]),
+            json!([{"id":"ses_fixture", "directory":project.path()}]),
+            json!([{"id":"ses_fixture", "directory":project.path(), "reverted":false}]),
+            json!([{"id":"ses_fixture", "directory":project.path(), "reverted":2}]),
+        ] {
+            assert_eq!(check(invalid), Err(UNKNOWN_REVERT));
+        }
+    }
 }
