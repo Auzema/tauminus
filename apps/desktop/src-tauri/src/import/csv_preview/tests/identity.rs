@@ -105,6 +105,74 @@ fn a_selected_account_edited_while_the_inventory_writer_is_held_is_not_published
 }
 
 #[test]
+fn discarding_a_preview_during_its_identity_read_keeps_the_replacement_preview() {
+    let (desktop, _scratch) = app("discard-pending-file-identities");
+    call(
+        &desktop,
+        "vault_create",
+        json!({"password":"fixture passphrase"}),
+    )
+    .unwrap();
+    let id = call(
+        &desktop,
+        "identity_save",
+        json!({"identity":{"name":"Build","user":"reviewed"}}),
+    )
+    .unwrap();
+    // The spawned metadata reader can only run when this thread yields.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let hosts = desktop.state::<Hosts>();
+        let book = hosts.book().unwrap();
+        let vault = desktop.state::<Arc<Vault>>();
+        let import = desktop.state::<CsvImport>();
+        book.edit(|inventory| {
+            let mut root = group("csv", GROUP, None, None);
+            root.settings.identity = Some(IdentityId::parse(id.as_str().unwrap()).unwrap());
+            inventory.put_group(root)
+        })
+        .await
+        .unwrap();
+        let preview = async |source: &'static str| {
+            prepare(
+                &mut *import.0.lock().await,
+                book,
+                source.into(),
+                None,
+                Some(&vault),
+            )
+            .await
+            .unwrap()
+        };
+        let first = preview("Name,Host\nold,old.example\n").await;
+        let read = import.identities(first.token, &vault);
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            _ = &mut read => panic!("the vault read should still be pending"),
+            () = std::future::ready(()) => {}
+        }
+        tokio::select! {
+            biased;
+            result = csv_discard(desktop.state(), first.token) => result.unwrap(),
+            () = std::future::ready(()) => panic!("discard is waiting for vault metadata"),
+        }
+        let next = preview("Name,Host\nnew,new.example\n").await;
+        assert_ne!(first.token, next.token);
+        assert_eq!(read.await.unwrap_err().code, ErrorCode::NotFound);
+        let listed = import.identities(next.token, &vault).await.unwrap();
+        assert_eq!(listed[0].user.as_deref(), Some("reviewed"));
+        let saved = apply(&import, book, next.token, vec![0]).await.unwrap();
+        assert_eq!(saved.result.added, 1);
+        let inventory = book.snapshot().await;
+        assert_eq!(inventory.hosts().next().unwrap().label.as_str(), "new");
+    });
+}
+
+#[test]
 fn moba_requires_a_new_selection_after_the_same_vault_identity_changes() {
     let (desktop, _scratch) = app("moba-vault-revision");
     call(
