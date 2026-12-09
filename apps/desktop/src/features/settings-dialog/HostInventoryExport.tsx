@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { Button } from "@/design/index.ts";
 import type { HostsStore } from "@/features/hosts/hosts-store.ts";
 import type { HostsView } from "@/ipc/index.ts";
+import { downloadJson } from "./download-json.ts";
 
 /** Include only inventory fields. Settings, notes and resolved targets can contain private data. */
 function downloadInventory(view: HostsView) {
@@ -26,13 +27,7 @@ function downloadInventory(view: HostsView) {
       port: settings.port ?? null,
     })),
   };
-  const file = new Blob([JSON.stringify(inventory, null, 2), "\n"], { type: "application/json" });
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "tauminus-host-inventory.json";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadJson("tauminus-host-inventory.json", inventory);
 }
 
 export function HostInventoryExport({ hosts }: { hosts: HostsStore }) {
