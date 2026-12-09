@@ -44,10 +44,11 @@ impl PtySystem for ConPtySystem {
 }
 
 struct Inner {
-    con: PsuedoCon,
     readable: FileDescriptor,
     writable: Option<FileDescriptor>,
     size: PtySize,
+    // Older ClosePseudoConsole waits for final output or a cursor reply. Close our pipes first.
+    con: PsuedoCon,
 }
 
 impl Inner {

@@ -89,7 +89,7 @@ impl tauminus_app::ports::HandoffChild for Handoff {
                         reason = "dedicated blocking handoff worker"
                     )]
                     Ok(WaitStatus::StillAlive) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(1))
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     _ => return,
                 }
@@ -103,6 +103,24 @@ impl tauminus_app::ports::HandoffChild for Handoff {
             }
         });
         ended
+    }
+}
+
+/// The caller has sole ownership until startup succeeds or cleanup is confirmed.
+pub(super) fn stop_starting_child(child: &mut dyn Child) -> std::io::Result<()> {
+    loop {
+        match child.kill() {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            // The child may have already exited before the signal reached it.
+            Err(error) => return child.try_wait()?.map(|_| ()).ok_or(error),
+        }
+    }
+    loop {
+        match child.wait() {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            result => return result.map(|_| ()),
+        }
     }
 }
 

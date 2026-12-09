@@ -573,12 +573,14 @@ pub enum LaunchError {
         #[source]
         source: std::io::Error,
     },
+    /// The local PTY either started no candidate or confirmed that it was reaped.
     #[error("failed to start {program}: {source}")]
     Spawn {
         program: String,
         #[source]
         source: std::io::Error,
     },
+    /// For a local PTY launch, the candidate's exit could not be confirmed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
