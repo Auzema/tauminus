@@ -62,6 +62,8 @@ export interface PreviewClient {
    */
   navigate(id: string, address: string): Promise<void>;
   reload(id: string): Promise<void>;
+  /** Bounded JSON from a trusted click in the preview, or null on cancellation. */
+  pickElement(id: string): Promise<string | null>;
   /** Moves the view with its tab. The backend clamps it to the window. */
   place(id: string, bounds: PreviewBounds): Promise<void>;
   /**
@@ -107,5 +109,6 @@ export const tauriPreview: PreviewClient = {
   place: async (id, bounds) => {
     await unwrap(commands.previewPlace(id, bounds));
   },
+  pickElement: (id) => unwrap(commands.previewPickElement(id)),
   close: (id) => unwrap(commands.previewClose(id)),
 };

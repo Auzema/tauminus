@@ -207,10 +207,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
-            libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-daemon
+            libayatana-appindicator3-dev librsvg2-dev xvfb xauth xclip dbus-daemon
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -225,14 +225,27 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Verify the packaged main webview blocks HTTP
+      - name: Verify packaged webview CSP and diagnostics copy
         shell: bash
         run: |
-          test_name=preview::native::main_csp::packaged_main_blocks_an_http_fetch
-          args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol "$test_name" -- --ignored --exact)
-          # Cargo also succeeds when a filter matches zero tests.
+          for test_name in \
+            preview::native::main_csp::packaged_main_blocks_an_http_fetch \
+            preview::native::diagnostics::copied_diagnostics_match_the_packaged_report; do
+            args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol "$test_name" -- --ignored --exact)
+            # Cargo also succeeds when a filter matches zero tests.
+            cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
+            dbus-run-session -- cargo test "${args[@]}" --test-threads=1
+          done
+
+      - name: Check packaged updater manifest logging
+        shell: bash
+        run: |
+          test_name=update::tests::loopback::raw_manifest_stays_out_of_desktop_logs
+          args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol
+                --config 'profile.test.package.tauminus-desktop.debug-assertions=false' "$test_name" -- --exact)
           cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
-          dbus-run-session -- cargo test "${args[@]}" --test-threads=1
+          cargo test "${args[@]}" --color never |
+            awk -v receipt="test $test_name ... ok" '{ print } $0 == receipt { passes++ } END { exit (passes != 1) }'
 
   web:
     name: Frontend
@@ -252,7 +265,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -303,16 +316,21 @@ jobs:
 
   secret-flow:
     name: Secret-flow receivers
-    needs: [rust, web]
+    needs: [rust, web, packaged-main-csp]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - name: Require native, diagnostics and EPIC demo observations
+      - name: Require native, diagnostics, packaged clipboard and EPIC demo observations
         env:
           NATIVE_VERIFIED: ${{ needs.rust.outputs.native-receivers }}
           DIAGNOSTICS_VERIFIED: ${{ needs.web.outputs.diagnostics }}
           EPIC_VERIFIED: ${{ needs.web.outputs.epic-demo }}
-        run: test "$NATIVE_VERIFIED" = true && test "$DIAGNOSTICS_VERIFIED" = true && test "$EPIC_VERIFIED" = true
+          PACKAGED_RESULT: ${{ needs.packaged-main-csp.result }}
+        run: |
+          test "$NATIVE_VERIFIED" = true
+          test "$DIAGNOSTICS_VERIFIED" = true
+          test "$EPIC_VERIFIED" = true
+          test "$PACKAGED_RESULT" = success
 
   # Run the exit gate independently of the full frontend suite and its lint checks.
   m9-demo:
@@ -333,7 +351,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm

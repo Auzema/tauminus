@@ -14,6 +14,7 @@ import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
@@ -41,6 +42,7 @@ afterEach(() => {
 
 interface Setup {
   app: Workbench;
+  projectsClient: ReturnType<typeof fakeProjects>;
   home: ProjectView;
   api: ProjectView;
   inventory: FakeSessionInventory;
@@ -118,7 +120,7 @@ async function setup({
   const home = all.find((p) => p.id === "home");
   const api = all.find((p) => p.name === "api");
   if (!home || !api) throw new Error("no projects");
-  return { app, home, api, inventory };
+  return { app, home, api, inventory, projectsClient: projects };
 }
 
 /** Codex on This computer, in Home. */
@@ -1298,6 +1300,146 @@ async function openLauncher() {
 }
 
 describe("New tab launcher", () => {
+  it("reopens on the folder saved by another window and refuses its removed project", async () => {
+    const { app, projectsClient } = await setup();
+    const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const otherWindow = new ProjectsStore(projectsClient);
+    await otherWindow.load();
+    open(app, notes, 1);
+    await show(app);
+    await openLauncher();
+    await otherWindow.setPath(notes.id, "/home/me/moved");
+    expect(app.projects.getSnapshot().projects.find((p) => p.id === notes.id)?.path).toBe(
+      notes.path,
+    );
+    await userEvent.keyboard("{Escape}");
+    await openLauncher();
+    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
+    await action.click();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill("other-window");
+    await expect
+      .element(dialog.getByText("/home/me/moved-task-other-window", { exact: true }))
+      .toBeVisible();
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(await otherWindow.taskWorktrees(notes.id)).toEqual([
+      { branch: "task/other-window", path: "/home/me/moved-task-other-window" },
+    ]);
+    await otherWindow.remove(notes.id);
+    await openLauncher();
+    await expect.element(action).toHaveAttribute("aria-disabled", "true");
+    await expect
+      .poll(() => rowDescription(action.element()))
+      .toBe("The project folder changed or was removed. Reopen New tab.");
+    expect(app.projects.getSnapshot().projects.some((p) => p.id === notes.id)).toBe(false);
+    action.element().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(launcher()).not.toBeNull();
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps creation disabled during a failed refresh and retries on the next open", async () => {
+    const { app, projectsClient } = await setup();
+    const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    open(app, notes, 1);
+    await show(app);
+    let failRead!: (error: Error) => void;
+    const read = new Promise<ProjectView[]>((_resolve, reject) => {
+      failRead = reject;
+    });
+    vi.spyOn(projectsClient, "list").mockImplementationOnce(() => read);
+    await openLauncher();
+    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
+    await expect.element(action).toHaveAttribute("aria-disabled", "true");
+    expect(rowDescription(action.element())).toBe("Checking the saved project folder…");
+    failRead(new Error("Could not read saved projects"));
+    await expect
+      .poll(() => rowDescription(action.element()))
+      .toBe("Could not verify the saved folder. Reopen New tab to retry.");
+    action.element().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(launcher()).not.toBeNull();
+    expect(app.projects.getSnapshot().projects.some((project) => project.id === notes.id)).toBe(
+      true,
+    );
+    await userEvent.keyboard("{Escape}");
+    await openLauncher();
+    await action.click();
+    await expect
+      .element(page.getByRole("dialog", { name: "Task worktrees for Notes" }))
+      .toBeVisible();
+  });
+
+  it("ignores the previous launcher's reply after New tab reopens for another project", async () => {
+    const { app, projectsClient } = await setup();
+    const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const { added: archive } = await app.projects.add({
+      path: "/home/me/archive",
+      name: "Archive",
+    });
+    const [archiveTab] = open(app, archive, 1);
+    open(app, notes, 1);
+    await show(app);
+    let finishRead!: (rows: ProjectView[]) => void;
+    const oldRows = await projectsClient.list();
+    const delayed = new Promise<ProjectView[]>((resolve) => {
+      finishRead = resolve;
+    });
+    vi.spyOn(projectsClient, "list").mockImplementationOnce(() => delayed);
+    await openLauncher();
+    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
+    await expect.element(action).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    app.tabs.showTab(archiveTab!);
+    await openLauncher();
+    await expect.element(action).not.toHaveAttribute("aria-disabled", "true");
+    finishRead(oldRows);
+    await delayed;
+    await action.click();
+    await expect
+      .element(page.getByRole("dialog", { name: "Task worktrees for Archive" }))
+      .toBeVisible();
+  });
+
+  it("shows the new worktree in its phone project card after its last tab closes", async () => {
+    await page.viewport(390, 720);
+    try {
+      const { app } = await setup();
+      const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+      const [tab] = open(app, notes, 1);
+      await show(app);
+      await page.getByRole("button", { name: "New tab", exact: true }).click();
+      await page.getByRole("button", { name: "Create task worktree…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+      await dialog.getByRole("textbox", { name: "Task name" }).fill("phone");
+      await dialog.getByRole("button", { name: "Create worktree" }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(app.workspace.getSnapshot().tabs.map(({ id }) => id)).toEqual([tab]);
+      app.workspace.closeTab(tab!);
+      expect(
+        app.workspace
+          .getSnapshot()
+          .tabs.filter((entry) => app.tabs.tabPlace(entry).project === notes.id),
+      ).toHaveLength(0);
+      await page.getByRole("button", { name: "Hosts", exact: true }).click();
+      const local = page.getByRole("region", { name: "This computer", exact: true });
+      const row = local.getByRole("button", { name: "task/phone", exact: true });
+      await expect.element(row).toBeVisible();
+      await local.getByRole("button", { name: "Hide tabs and worktrees in Notes" }).click();
+      await expect.element(row).not.toBeInTheDocument();
+      await local.getByRole("button", { name: "Show tabs and worktrees in Notes" }).click();
+      await row.click();
+      await expect
+        .element(
+          page.getByRole("dialog", { name: "task/phone" }).getByText("/home/me/notes-task-phone"),
+        )
+        .toBeVisible();
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
   it("creates the task under the local project named by New tab", async () => {
     const { app } = await setup();
     const { added: notes } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });

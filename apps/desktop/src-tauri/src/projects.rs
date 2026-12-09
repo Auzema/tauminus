@@ -455,7 +455,9 @@ fn project_id(id: &str) -> Result<ProjectId, CommandError> {
 pub(crate) async fn projects_list(
     state: State<'_, ProjectsState>,
 ) -> Result<Vec<ProjectView>, CommandError> {
-    Ok(views(state.projects()?).await)
+    let projects = state.projects()?;
+    projects.refresh().await?;
+    Ok(views(projects).await)
 }
 
 /// Adds a project after checking that the folder exists and can be listed,
@@ -656,6 +658,30 @@ pub(crate) async fn project_create_worktree(
         .create_task_worktree(&project_id(&id)?, &expected_path, &name)
         .await
         .map(Into::into)
+        .map_err(invalid)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_remove_worktree(
+    state: State<'_, ProjectsState>,
+    id: String,
+    expected_path: String,
+    branch: String,
+    path: String,
+) -> Result<String, CommandError> {
+    state
+        .projects()?
+        .remove_task_worktree(
+            &project_id(&id)?,
+            &expected_path,
+            &branch,
+            &path,
+            Arc::new(tauminus_pty::LocalProjectFs::new()),
+            rand::random(),
+        )
+        .await
+        .map(|path| path.to_string())
         .map_err(invalid)
 }
 

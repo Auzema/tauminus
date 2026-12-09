@@ -32,11 +32,17 @@ import type { VaultClient } from "./vault.ts";
 import type { SettingsClient } from "./settings.ts";
 import type { UpdatesClient } from "./updates.ts";
 import type { HostsClient } from "./hosts.ts";
+import type { CloudMachinesClient } from "./cloud-machines.ts";
 import type { LinkOpener } from "./links.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import type { RecordingsClient } from "./recordings.ts";
 import type { MigrationNoticeClient } from "./migration-notice.ts";
 import type { RuntimeClient, SessionClient } from "./sessions.ts";
+
+export async function cloudMachinesClient(): Promise<CloudMachinesClient | undefined> {
+  if (import.meta.env.MODE === "e2e") return undefined;
+  return (await import("./cloud-machines.ts")).tauriCloudMachines;
+}
 
 export {
   type GroupInput,

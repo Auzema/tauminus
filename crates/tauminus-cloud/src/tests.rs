@@ -228,3 +228,5 @@ esac"#,
             .contains("--project|my-project|--format=json|--quiet|")
     );
 }
+
+mod machines;

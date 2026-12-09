@@ -392,14 +392,14 @@ export function Launcher({
       shell.hosts.notify(error instanceof Error ? error.message : String(error));
     }
   };
-  const worktreeReason = shell.tabs.launcherWorktreeReason(target);
+  const worktreeReason = shell.tabs.launcherWorktreeReason(launcher);
   const actions = {
     worktree: {
       label: "Create task worktree…",
       icon: <Folder />,
       ...(worktreeReason
         ? { reason: worktreeReason }
-        : { run: () => shell.tabs.openLauncherWorktree(target) }),
+        : { run: () => shell.tabs.openLauncherWorktree(launcher) }),
     },
     preview: {
       label: "Web preview",
