@@ -690,5 +690,5 @@ fn strip_escapes(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod tests;

@@ -1,23 +1,76 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{main_csp::wait_for_value, native_app_with, on_private_display, session_mode::item};
+use super::{
+    main_csp::wait_for_value, native_app_with, on_private_display_checked, session_mode::item,
+};
+use crate::ipc_tests::SecretFlowCanaries;
+use std::sync::Arc;
 use std::time::Duration;
+use tauminus_app::vault::{IdentityInput, Vault};
 use tauri::Manager as _;
+
+const HOST_LABEL: &str = "Report fixture host";
+const HOST_ADDRESS: &str = "report-host.example.invalid";
+const MASTER: &str = "fixture-737-diagnostics-master";
+const NAME: &str = "fixture-737-diagnostics-identity";
+const USER: &str = "fixture-737-diagnostics-user";
+const PASSWORD: &str = "fixture-737-diagnostics-password";
+const PRIVATE_KEY: &str = "fixture-737-diagnostics-private-key";
+const PASSPHRASE: &str = "fixture-737-diagnostics-passphrase";
+
+fn canaries() -> SecretFlowCanaries {
+    SecretFlowCanaries(vec![
+        HOST_LABEL,
+        HOST_ADDRESS,
+        MASTER,
+        NAME,
+        USER,
+        PASSWORD,
+        PRIVATE_KEY,
+        PASSPHRASE,
+    ])
+}
+
+fn seed_identity(vault: &Vault) {
+    tauri::async_runtime::block_on(async {
+        vault.create(MASTER.to_owned().into()).await.unwrap();
+        let id = vault
+            .save_identity(IdentityInput {
+                name: NAME.into(),
+                user: Some(USER.into()),
+                password: Some(PASSWORD.to_owned().into()),
+                private_key: Some(PRIVATE_KEY.to_owned().into()),
+                passphrase: Some(PASSPHRASE.to_owned().into()),
+                ..IdentityInput::default()
+            })
+            .await
+            .unwrap();
+        let identity = vault.peek(&id).await.unwrap().unwrap();
+        assert!(identity.name == NAME && identity.user.as_deref() == Some(USER));
+        let saved = vault.credentials(&id).await.unwrap();
+        for (slot, marker) in [
+            (saved.password, PASSWORD),
+            (saved.private_key, PRIVATE_KEY),
+            (saved.passphrase, PASSPHRASE),
+        ] {
+            assert!(slot.as_deref().map(String::as_str) == Some(marker));
+        }
+    });
+}
 
 #[test]
 #[ignore = "needs packaged assets, WebKitGTK, Xvfb and xclip"]
 fn copied_diagnostics_match_the_packaged_report() {
-    on_private_display(
+    on_private_display_checked(
         "preview::native::diagnostics::copied_diagnostics_match_the_packaged_report",
         |dir| {
-            let label = "Report fixture host";
-            let address = "report-host.example.invalid";
+            let markers = canaries();
             let config = dir.join("config");
             std::fs::create_dir_all(&config).unwrap();
             let inventory = serde_json::json!({
                 "version": tauminus_store::interchange::HOSTS_VERSION,
-                "hosts": [{"id": "report-fixture", "label": label, "address": address}],
+                "hosts": [{"id": "report-fixture", "label": HOST_LABEL, "address": HOST_ADDRESS}],
             });
             std::fs::write(config.join("hosts.json"), inventory.to_string()).unwrap();
             let mut context = tauri::generate_context!(test = true);
@@ -30,6 +83,7 @@ fn copied_diagnostics_match_the_packaged_report() {
                     .unwrap();
                 assert!(app.manage(crate::update::Updates::default()));
             });
+            seed_identity(&app.state::<Arc<Vault>>());
             item(&mut app, "button", "tauminus");
             item(&mut app, "[role=menuitem]", "Settings");
             item(
@@ -49,7 +103,11 @@ fn copied_diagnostics_match_the_packaged_report() {
                 })()"#,
             );
             let report = report.as_str().unwrap();
-            assert!(!report.contains(label) && !report.contains(address));
+            markers.check("displayed diagnostics", report.as_bytes());
+            assert!(
+                report.lines().any(|line| line == "Identities: 1"),
+                "the report must count the saved identity"
+            );
             item(&mut app, buttons, "Copy diagnostics");
             assert_eq!(
                 wait_for_value(
@@ -71,12 +129,18 @@ fn copied_diagnostics_match_the_packaged_report() {
             })
             .expect("timed out reading the private clipboard")
             .expect("xclip reads the private clipboard");
+            // xclip's stdout is the actual selection. Inspect both streams before any error replay.
+            markers.check_output(&selection);
             assert!(
                 selection.status.success(),
                 "{}",
                 String::from_utf8_lossy(&selection.stderr)
             );
-            assert_eq!(selection.stdout.as_slice(), report.as_bytes());
+            assert!(
+                selection.stdout.as_slice() == report.as_bytes(),
+                "copied diagnostics differ from the displayed report"
+            );
         },
+        |output| canaries().check_output(output),
     );
 }

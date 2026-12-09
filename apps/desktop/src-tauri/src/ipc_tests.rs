@@ -22,6 +22,7 @@ mod clipboard;
 mod diff_note_delivery;
 #[cfg(target_os = "linux")]
 mod git_sync;
+mod herdr_attach;
 mod identity_delete;
 mod identity_install;
 mod inspector_reads;
@@ -399,7 +400,7 @@ fn app_with_saved_credentials(
 }
 
 #[derive(Clone)]
-struct SecretFlowCanaries(Vec<&'static str>);
+pub(crate) struct SecretFlowCanaries(pub(crate) Vec<&'static str>);
 
 /// Check the create reply and later mock IPC replies for this fixture's vault password.
 fn create_checked_vault(app: &App<tauri::test::MockRuntime>, password: &'static str) {
@@ -451,7 +452,7 @@ impl SecretFlowCanaries {
         true
     }
 
-    fn check_output(&self, output: &std::process::Output) {
+    pub(crate) fn check_output(&self, output: &std::process::Output) {
         for (name, bytes) in [
             ("fixture stdout", &output.stdout),
             ("fixture stderr", &output.stderr),
@@ -470,7 +471,7 @@ impl SecretFlowCanaries {
         }
     }
 
-    fn check(&self, receiver: impl std::fmt::Display, bytes: &[u8]) {
+    pub(crate) fn check(&self, receiver: impl std::fmt::Display, bytes: &[u8]) {
         for marker in &self.0 {
             assert!(
                 !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),

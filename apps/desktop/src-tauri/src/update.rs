@@ -173,8 +173,8 @@ impl StartupError {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct UpdateState {
+    require_release_origin: bool,
     /// Directory where staged updates are persisted across restarts.
     pub(crate) staging_dir: Option<PathBuf>,
     /// The update the user was last told of, kept for them to download and install.
@@ -183,6 +183,18 @@ pub(crate) struct UpdateState {
     pub(crate) ready: Option<ReadyUpdate>,
     /// Startup rejection or unresolved staging read error, surfaced in Settings.
     pub(crate) startup_error: Option<StartupError>,
+}
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self {
+            require_release_origin: !cfg!(debug_assertions),
+            staging_dir: None,
+            pending: None,
+            ready: None,
+            startup_error: None,
+        }
+    }
 }
 
 /// Update workflow state shared between `update_version`, `update_check`,
@@ -256,11 +268,16 @@ fn shown(text: &str, max: usize) -> String {
     out
 }
 
-/// Whether the bundle comes from where the app's own releases are: a
-/// `latest.json` someone edited cannot point the download elsewhere.
-/// Debug builds may point at a local server to test with.
-fn trusted_source(url: &tauri::Url) -> bool {
-    cfg!(debug_assertions) || (url.scheme() == "https" && url.host_str() == Some("github.com"))
+/// Release builds accept bundles from the project's release host. The refusal is public IPC data.
+fn check_release_source(url: &tauri::Url) -> Result<(), CommandError> {
+    if url.scheme() == "https" && url.host_str() == Some("github.com") {
+        Ok(())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::ProtocolError,
+            "the update names a download outside the project's releases",
+        ))
+    }
 }
 
 fn view(update: &Update) -> UpdateView {
@@ -888,22 +905,16 @@ pub(crate) async fn update_check<R: tauri::Runtime>(
         .check()
         .await
         .map_err(|e| failed(&e))?;
-    if let Some(update) = &found
-        && !trusted_source(&update.download_url)
-    {
-        return Err(CommandError::new(
-            ErrorCode::ProtocolError,
-            format!(
-                "the update names a download outside the project's releases: {}",
-                shown(update.download_url.as_str(), 200)
-            ),
-        ));
-    }
-    let shown_update = found.as_ref().map(view);
     let mut state = updates
         .0
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.require_release_origin
+        && let Some(update) = &found
+    {
+        check_release_source(&update.download_url)?;
+    }
+    let shown_update = found.as_ref().map(view);
     state.pending = found;
     state.startup_error = None;
     Ok(UpdateCheckView {

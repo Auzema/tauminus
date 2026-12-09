@@ -306,16 +306,21 @@ jobs:
 
   secret-flow:
     name: Secret-flow receivers
-    needs: [rust, web]
+    needs: [rust, web, packaged-main-csp]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - name: Require native, diagnostics and EPIC demo observations
+      - name: Require native, diagnostics, packaged clipboard and EPIC demo observations
         env:
           NATIVE_VERIFIED: ${{ needs.rust.outputs.native-receivers }}
           DIAGNOSTICS_VERIFIED: ${{ needs.web.outputs.diagnostics }}
           EPIC_VERIFIED: ${{ needs.web.outputs.epic-demo }}
-        run: test "$NATIVE_VERIFIED" = true && test "$DIAGNOSTICS_VERIFIED" = true && test "$EPIC_VERIFIED" = true
+          PACKAGED_RESULT: ${{ needs.packaged-main-csp.result }}
+        run: |
+          test "$NATIVE_VERIFIED" = true
+          test "$DIAGNOSTICS_VERIFIED" = true
+          test "$EPIC_VERIFIED" = true
+          test "$PACKAGED_RESULT" = success
 
   # Run the exit gate independently of the full frontend suite and its lint checks.
   m9-demo:

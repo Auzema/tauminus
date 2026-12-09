@@ -15,12 +15,13 @@ fn release_text_keeps_its_lines_and_loses_what_could_mislead() {
 #[test]
 fn a_download_comes_from_the_project_s_releases() {
     let url = |s: &str| tauri::Url::parse(s).unwrap();
-    assert!(super::trusted_source(&url(
-        "https://github.com/KKloudTarus/tauminus/releases/download/v1/x.AppImage"
-    )));
-    // Debug builds test against a local server; release builds never.
-    let local = super::trusted_source(&url("http://127.0.0.1:8099/x"));
-    assert_eq!(local, cfg!(debug_assertions));
+    assert!(
+        super::check_release_source(&url(
+            "https://github.com/KKloudTarus/tauminus/releases/download/v1/x.AppImage"
+        ))
+        .is_ok()
+    );
+    assert!(super::check_release_source(&url("http://127.0.0.1:8099/x")).is_err());
 }
 
 #[test]
@@ -104,7 +105,7 @@ mod signed {
             "notes": "",
             "pub_date": "2026-10-27T00:00:00Z",
             "platforms": {
-                "tauminus-test": { "url": format!("{base}/bundle"), "signature": signature },
+                "tauminus-test": { "url": format!("{base}/bundle?token=fixture-private-update"), "signature": signature },
             },
         })
         .to_string()
@@ -133,6 +134,45 @@ mod signed {
         format!("{base}/latest.json")
     }
 
+    fn updater_app(settings: Value) -> tauri::App<MockRuntime> {
+        let mut context = mock_context(noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), settings);
+        let app = mock_builder()
+            .invoke_handler(crate::bounded_invoke_handler(crate::invoke_handler()))
+            .plugin(
+                tauri_plugin_updater::Builder::new()
+                    .target("tauminus-test")
+                    .build(),
+            )
+            .build(context)
+            .unwrap();
+        app.manage(Updates::default());
+        app
+    }
+
+    #[test]
+    fn rejected_release_source_returns_only_the_public_error() {
+        let mut settings = app_settings();
+        settings["endpoints"] = json!([serve(Vec::new(), &text("bundle-99.0.0.sig"))]);
+        let app = updater_app(settings);
+        let updates = app.state::<Updates>();
+        updates.0.lock().unwrap().require_release_origin = true;
+        let refusal = crate::ipc_tests::call(&app, "update_check", json!({})).unwrap_err();
+        assert_eq!(
+            refusal,
+            json!({
+                "code": "protocol_error",
+                "message": "the update names a download outside the project's releases",
+                "class": null
+            })
+        );
+        assert!(updates.0.lock().unwrap().pending.is_none());
+    }
+
     /// Checks for an update the way the app does, with the app's updater
     /// settings except the endpoint and, unless `app_key`, the public key,
     /// then downloads it: the bytes `update_install` would install, or why
@@ -147,21 +187,7 @@ mod signed {
         if !app_key {
             settings["pubkey"] = json!(text("signer.key.pub").trim());
         }
-        let mut context = mock_context(noop_assets());
-        context
-            .config_mut()
-            .plugins
-            .0
-            .insert("updater".into(), settings);
-        let app = mock_builder()
-            .plugin(
-                tauri_plugin_updater::Builder::new()
-                    .target("tauminus-test")
-                    .build(),
-            )
-            .build(context)
-            .unwrap();
-        app.manage(Updates::default());
+        let app = updater_app(settings);
         let found = update_check::<MockRuntime>(app.handle().clone(), app.state())
             .await
             .unwrap();
