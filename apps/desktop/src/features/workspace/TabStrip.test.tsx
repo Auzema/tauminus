@@ -875,7 +875,14 @@ describe("TabStrip", () => {
     await expect
       .element(page.getByRole("heading", { name: /New host: prompt\.test/u }))
       .toBeVisible();
-    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Trust once" }).click();
+    const password = page.getByLabelText("Password", { exact: true });
+    await expect.element(password).toHaveFocus();
+    await page.getByRole("button", { name: "Maximize", exact: true }).click();
+    await expect.element(password).toHaveFocus();
+    await userEvent.keyboard("draft");
+    await expect.element(password).toHaveValue("draft");
+    await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([tabId]);
 
