@@ -106,43 +106,106 @@ fn a_selected_account_edited_while_the_inventory_writer_is_held_is_not_published
 
 #[test]
 fn changing_the_connections_default_before_inventory_publication_requires_review() {
+    check_default_change_while_saving(ReviewedIdentity::EmptyDefault);
+}
+
+#[test]
+fn changing_the_connections_default_before_inventory_publication_from_a_to_b_requires_review() {
+    check_default_change_while_saving(ReviewedIdentity::DefaultA);
+}
+
+#[test]
+fn changing_the_connections_default_before_inventory_publication_keeps_the_group_identity() {
+    check_default_change_while_saving(ReviewedIdentity::GroupA);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReviewedIdentity {
+    EmptyDefault,
+    DefaultA,
+    GroupA,
+}
+
+fn check_default_change_while_saving(reviewed: ReviewedIdentity) {
     use tauminus_app::ports::HostStore as _;
     use tauminus_domain::settings::{Scope, Value};
 
-    let (desktop, _scratch) = app("file-default-before-publication");
+    let fixture = format!("file-default-before-publication-{reviewed:?}");
+    let (desktop, _scratch) = app(&fixture);
     call(
         &desktop,
         "vault_create",
         json!({"password":"fixture passphrase"}),
     )
     .unwrap();
-    let replacement = call(
-        &desktop,
-        "identity_save",
-        json!({"identity":{"name":"Build","user":"replacement"}}),
-    )
-    .unwrap();
+    let identity = |name: &str, user: &str| {
+        let id = call(
+            &desktop,
+            "identity_save",
+            json!({"identity":{"name":name,"user":user}}),
+        )
+        .unwrap();
+        IdentityId::parse(id.as_str().unwrap()).unwrap()
+    };
+    let a = identity("A", "account-a");
+    let b = identity("B", "account-b");
     block_on(async {
-        let dir = scratch("default-before-publication");
+        let dir = scratch(&fixture);
         let book = book_in(&dir).await;
         let settings = desktop.state::<crate::settings::Settings>();
         let crate::settings::Settings::Ready(settings) = settings.inner() else {
             panic!("the fixture needs a settings book");
         };
         assert!(book.set_link_settings(settings.clone()));
+        let set_default = async |identity: &IdentityId| {
+            settings
+                .write(
+                    &Scope::App,
+                    "connections.identity",
+                    Value::Text(identity.as_str().into()),
+                )
+                .await
+                .unwrap();
+        };
+        if reviewed != ReviewedIdentity::EmptyDefault {
+            set_default(&a).await;
+        }
+        if reviewed == ReviewedIdentity::GroupA {
+            // The group and the initial default deliberately name the same identity.
+            book.edit(|inventory| {
+                let mut root = group("csv", GROUP, None, None);
+                root.settings.identity = Some(a.clone());
+                inventory.put_group(root)
+            })
+            .await
+            .unwrap();
+        }
         let vault = desktop.state::<Arc<Vault>>();
         let import = CsvImport::default();
         let first = prepare(
             &mut *import.0.lock().await,
             &book,
-            "Name,Host,User\nbuild,build.example,reviewed\n".into(),
+            "Name,Host,User,Port\nbuild,build.example,file-user,2222\n".into(),
             None,
             Some(&vault),
         )
         .await
         .unwrap();
-        assert!(first.rows[0].identity.is_none());
-        assert_eq!(first.rows[0].user.as_deref(), Some("reviewed"));
+        let row = &first.rows[0];
+        let scoped = import.identities(first.token, &vault).await.unwrap();
+        let account = if reviewed == ReviewedIdentity::EmptyDefault {
+            assert!(row.identity.is_none());
+            assert!(scoped.is_empty());
+            assert_eq!(row.user.as_deref(), Some("file-user"));
+            "file-user"
+        } else {
+            assert_eq!(row.identity.as_deref(), Some(a.as_str()));
+            assert_eq!(scoped.len(), 1);
+            assert_eq!(scoped[0].id, a.as_str());
+            let user = scoped[0].user.as_deref().unwrap();
+            assert_eq!(user, "account-a");
+            user
+        };
         let disk = tauminus_store::JsonHostStore::new(dir.join("hosts.json"));
         let writer = disk.hold_writers().await.unwrap();
         let save = apply(&import, &book, first.token, vec![0]);
@@ -152,18 +215,37 @@ fn changing_the_connections_default_before_inventory_publication_requires_review
             _ = &mut save => panic!("the host file writer is still held"),
             () = std::future::ready(()) => {}
         }
-        settings
-            .write(
-                &Scope::App,
-                "connections.identity",
-                Value::Text(replacement.as_str().unwrap().into()),
-            )
-            .await
-            .unwrap();
+        tokio::select! {
+            biased;
+            _ = book.snapshot() => panic!("the import has not entered the inventory edit"),
+            () = std::future::ready(()) => {}
+        }
+        set_default(&b).await;
         drop(writer);
         let result = save.await;
-        assert_eq!(disk.load().await.unwrap().0.hosts().count(), 0);
-        assert!(result.is_err(), "the originally reviewed SSH account changed");
+        let reopened = book_in(&dir).await;
+        let saved = reopened.snapshot().await;
+        if reviewed == ReviewedIdentity::GroupA {
+            assert_eq!(result.unwrap().result.added, 1);
+            assert_eq!(saved.hosts().count(), 1);
+            let host = saved.hosts().next().unwrap();
+            let group = saved.group(host.group.as_ref().unwrap()).unwrap();
+            assert_eq!(group.id.as_str(), "csv");
+            assert_eq!(group.settings.identity.as_ref(), Some(&a));
+            assert!(host.settings.identity.is_none());
+            assert!(reopened.set_link_settings(settings.clone()));
+            assert_eq!(reopened.link_settings(&host.id).identity.as_ref(), Some(&b));
+            assert_saved_account(&reopened, &vault, "build", Some(&a), account).await;
+        } else {
+            assert_eq!(saved.hosts().count(), 0);
+            let failure = result
+                .err()
+                .expect("a changed default needs a fresh selection");
+            assert!(
+                failure.message.contains("changed") || failure.message.contains("refresh"),
+                "unexpected save failure: {failure:?}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     });
 }
