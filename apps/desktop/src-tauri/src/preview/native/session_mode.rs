@@ -160,7 +160,7 @@ fn command(app: &mut App<Wry>, name: &str, args: &Value) -> Value {
     reply["value"].clone()
 }
 
-fn item(app: &mut App<Wry>, selector: &str, label: &str) {
+pub(super) fn item(app: &mut App<Wry>, selector: &str, label: &str) {
     let expression = format!(
         r#"(() => {{
             const match = Array.from(document.querySelectorAll({selector:?})).find(el =>

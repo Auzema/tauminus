@@ -5600,6 +5600,7 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "glob",
+ "hmac",
  "minisign-verify",
  "nix 0.28.0",
  "open",

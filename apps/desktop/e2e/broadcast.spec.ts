@@ -59,6 +59,12 @@ test("typing in one pane of a broadcast reaches the others, and Ctrl+C at once",
 });
 
 test("authentication input stays local when both broadcast panes ask for it", async ({ page }) => {
+  await frame(page).sidebarAction("Vault");
+  const vault = dialogs(page).vault;
+  await vault.getByLabel("Master password").fill("broadcast test vault");
+  await vault.getByLabel("Repeat it").fill("broadcast test vault");
+  await vault.getByRole("button", { name: "Create vault" }).click();
+  await vault.getByRole("button", { name: "Close" }).click();
   await palette(page, "Split pane right");
   await expect(screenOf(page, 1)).toContainText("$");
   await palette(page, "Broadcast input to every pane in this tab");
@@ -84,10 +90,29 @@ test("authentication input stays local when both broadcast panes ask for it", as
   await expect(screenOf(page, 0)).toContainText("sudo: ok");
 
   await page.keyboard.type("echo after");
+  await expect(screenOf(page, 0)).toContainText("echo after");
   await page.keyboard.press("Enter");
   await Promise.all(
     [0, 1].map((index) => expect(screenOf(page, index)).toContainText("echo afterafter$")),
   );
+  // Starting the following command flushes the previous line to history.
+  await page.keyboard.type("echo done");
+  await expect(screenOf(page, 0)).toContainText("echo done");
+  await page.keyboard.press("Enter");
+  const history = dialogs(page).named("Host tools");
+  const commands = history.getByRole("list", { name: "Commands" });
+  await expect(async () => {
+    if (await history.count()) await history.getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Control+Shift+R");
+    await expect(commands).toContainText("echo after", { timeout: 1000 });
+  }).toPass();
+  const query = history.getByLabel("Search commands and output");
+  for (const password of ["hunter2", "another-test-password"]) {
+    await query.fill(password);
+    await expect(history.getByText("No commands match.")).toBeVisible();
+    await query.fill("after");
+    await expect(commands).toContainText("echo after");
+  }
 });
 
 test("a snippet runs on several saved hosts, one pane each", async ({ page }) => {
