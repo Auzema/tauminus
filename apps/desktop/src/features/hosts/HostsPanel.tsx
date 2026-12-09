@@ -42,6 +42,7 @@ import {
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { tabActions } from "@/features/workspace/TabActions.tsx";
+import { TabAgentIcon } from "@/features/workspace/AgentTabStatus.tsx";
 import { useKeymap } from "@/app/use-keymap.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type { HostView, LinkView, IdentityView, ProjectView } from "@/ipc/index.ts";
@@ -783,6 +784,15 @@ export function HostsPanel({
             activeTab={activeTabId}
             selectedProject={pickedProject ?? active?.project ?? undefined}
             localOs={shell.localOs}
+            systems={shell.hostSystems}
+            renderTabIcon={(tabId) => (
+              <TabAgentIcon
+                shell={shell}
+                tabId={tabId}
+                size={15}
+                fallback={<TerminalMark size={15} className="shrink-0" />}
+              />
+            )}
             // The names the strip shows, repeats numbered the same way.
             titleOf={(tabId) => ({
               subscribe: shell.tabNames.subscribe,

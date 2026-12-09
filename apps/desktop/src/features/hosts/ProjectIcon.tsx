@@ -10,17 +10,18 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { forgeMark } from "@/design/brand.ts";
+import { BrandMark } from "@/design/BrandMark.tsx";
 import { cx } from "@/design/cx.ts";
-import { Folder, GithubMark, GitlabMark } from "@/design/icons.tsx";
+import { Folder } from "@/design/icons.tsx";
 import type { ForgeView } from "@/ipc/index.ts";
 
 import type { AvatarStore } from "./avatar-store.ts";
 
 function ForgeMark({ forge }: { forge: ForgeView | null }) {
-  // No Bitbucket mark in the icon set: its projects keep the folder.
-  if (forge === "github") return <GithubMark className="shrink-0 text-muted" data-icon="github" />;
-  if (forge === "gitlab") return <GitlabMark className="shrink-0 text-muted" data-icon="gitlab" />;
-  return <Folder className="shrink-0 text-muted" data-icon="folder" />;
+  const mark = forgeMark(forge);
+  if (!mark || forge === null) return <Folder className="shrink-0 text-muted" data-icon="folder" />;
+  return <BrandMark mark={mark} className="text-muted" data-icon={forge} />;
 }
 
 export function ProjectIcon({

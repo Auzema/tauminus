@@ -36,6 +36,7 @@ import {
 } from "@/design/icons.tsx";
 import { Menu, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
+import { AgentIcon } from "@/design/BrandMark.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { TAB_ACTIVITY_LABEL, useTabActivity } from "./tab-activity.ts";
 import { type PaneAttention } from "@/features/terminal/activity.ts";
@@ -43,7 +44,7 @@ import type { Workbench } from "@/app/workbench.ts";
 
 import { Launcher } from "./Launcher.tsx";
 import { paneAgent } from "@/features/agents/pane-agent.ts";
-import { tabAgentStatus } from "./AgentTabStatus.tsx";
+import { tabAgentName, tabAgentStatus } from "./AgentTabStatus.tsx";
 import { AgentStatusIcon } from "@/features/agents/AgentStatusIcon.tsx";
 import { paneIds } from "./layout.ts";
 import { LIFECYCLE_LABEL, type OriginKind, tabLifecycleOf, tabOriginOf } from "./origin.ts";
@@ -498,8 +499,14 @@ function TabItem({
           {tab.kind === "preview" ? (
             <WebPage className="size-3.5 shrink-0" />
           ) : (
-            <TerminalMark
-              className={cx("size-3.5 shrink-0", selected ? "text-accent" : "text-faint")}
+            <AgentIcon
+              agent={tabAgentName(agentStatus)}
+              size={14}
+              fallback={
+                <TerminalMark
+                  className={cx("size-3.5 shrink-0", selected ? "text-accent" : "text-faint")}
+                />
+              }
             />
           )}
           <span className="min-w-0 flex-1 truncate">{name}</span>

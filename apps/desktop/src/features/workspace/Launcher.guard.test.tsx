@@ -265,10 +265,7 @@ it("disables Codex on a guarded host when an unverified version is installed", a
   const reopened = await open();
   await expect
     .element(codex(reopened))
-    .toHaveAttribute(
-      "data-reason",
-      "Guarded Codex requires Codex CLI 0.172.0 or 0.174.0.",
-    );
+    .toHaveAttribute("data-reason", "Guarded Codex requires Codex CLI 0.172.0 or 0.174.0.");
   await expect.element(codex(reopened)).toHaveAttribute("aria-disabled", "true");
 });
 

@@ -32,6 +32,7 @@ import { agentKeyId } from "@/ipc/agents.ts";
 import { HeldCalls } from "@/features/agents/held-calls.ts";
 import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
+import { HostSystems } from "@/features/hosts/host-systems.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import type { TreeState } from "@/features/hosts/tree-state.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
@@ -101,7 +102,9 @@ export class Workbench {
     this.agentContext = new AgentContext(this);
     this.serialPicker = new SerialPicker();
     this.platform = detectPlatform(options.userAgent);
-    this.preflight = options.preflight;
+    this.hostSystems = new HostSystems(options.preflight);
+    // Every inventory a check returns also tells the host rows its system.
+    this.preflight = this.hostSystems.client;
     this.agents = options.agents ?? agentsClient;
     this.guard = options.guard ?? guardClient;
     this.dependencies = options.dependencies;
@@ -384,6 +387,9 @@ export class Workbench {
   readonly runtimeTabs: RuntimeTabs;
 
   readonly preflight: PreflightClient | undefined;
+
+  /** Each saved host's operating system, as its last check found it, for the host rows' marks. */
+  readonly hostSystems: HostSystems;
 
   /** The agent client factory the tab strip reads an agent tab's live status through. */
   readonly agents: () => Promise<AgentsClient>;

@@ -18,6 +18,7 @@ import { type Workbench } from "@/app/workbench.ts";
 import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
 import { AgentMark, Folder, Settings, TerminalMark, WebPage } from "@/design/icons.tsx";
+import { AgentIcon } from "@/design/BrandMark.tsx";
 import { type HelperState, helperAction } from "@/features/hosts/GuardHelper.tsx";
 import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
@@ -142,7 +143,7 @@ export function agentRows(
       const reason = unavailable?.(group);
       installed.push({
         label,
-        icon: <AgentMark />,
+        icon: <AgentIcon agent={label} fallback={<AgentMark />} />,
         ...(probe?.data[0] ? { hint: probe.data[0].path } : {}),
         ...(launch && !reason && probe?.status === "found" && probe.data.length
           ? { run: () => launch(group) }

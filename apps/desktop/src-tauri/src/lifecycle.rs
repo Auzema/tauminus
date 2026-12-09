@@ -1519,6 +1519,40 @@ mod tests {
 
     use super::*;
 
+    /// The header draws the window buttons (spec 10-R11), so the main window
+    /// has no native frame on any desktop: one set of buttons, not two. It
+    /// stays resizable, and keeps its shadow, which on Windows also gives an
+    /// undecorated window its resize border.
+    #[test]
+    fn the_main_window_has_no_native_title_bar_and_stays_resizable() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        let main = windows
+            .iter()
+            .find(|w| w["label"] == "main")
+            .expect("the main window is configured");
+        assert_eq!(main["decorations"], serde_json::json!(false));
+        assert_ne!(main["resizable"], serde_json::json!(false));
+        assert_ne!(main["shadow"], serde_json::json!(false));
+        // A title bar style or a hidden title only means something with
+        // decorations; none is set to bring the native buttons back.
+        assert!(main.get("titleBarStyle").is_none());
+        // No platform file brings the frame back.
+        for file in [
+            "tauri.windows.conf.json",
+            "tauri.macos.conf.json",
+            "tauri.linux.conf.json",
+        ] {
+            assert!(
+                !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(file)
+                    .exists(),
+                "{file} overrides the window"
+            );
+        }
+    }
+
     #[test]
     fn demo_m4_confirmed_quit_persists_the_pending_session_before_exit() {
         use tauminus_app::workspaces::Workspaces;

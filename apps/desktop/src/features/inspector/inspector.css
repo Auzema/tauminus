@@ -39,48 +39,151 @@
   border-color: var(--color-foreground);
   font-weight: 600;
 }
+/* Files header: breadcrumb and tools on one row, then one dim line for Git and listing. */
 .inspector-head {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--color-line);
+  display: grid;
+  padding: var(--tm-space-2) var(--tm-space-2) 6px var(--tm-space-3);
   flex-shrink: 0;
+  min-width: 0;
 }
-.inspector-head nav {
+.inspector-head-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: var(--tm-space-1);
+  min-width: 0;
+}
+.inspector-crumbs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  color: var(--tm-muted);
+}
+.inspector-crumbs > span {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
-.inspector-head p {
-  opacity: 0.7;
-  margin-top: 5px;
+/* Text sits in its own span: ellipsis does not reach text that is a flex item. */
+.inspector-crumbs > span > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inspector-crumbs > span.current {
+  flex-shrink: 0;
+  color: var(--tm-text);
+  font-weight: 500;
+}
+.inspector-crumbs svg {
+  width: 10px;
+  height: 10px;
+  margin: 0 2px;
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+.inspector-head-tools {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.inspector-head-tools .tm-icon-btn:not(:hover, [aria-pressed="true"]) {
+  color: var(--tm-dim);
+}
+.inspector-head-tools .tm-icon-btn svg {
+  width: 13px;
+  height: 13px;
+}
+@media (pointer: fine) {
+  .inspector-head-tools .tm-icon-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--tm-radius-sm);
+  }
+}
+.inspector-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 1px;
+  font-size: var(--tm-fs-2xs);
+  color: var(--tm-dim);
+}
+.inspector-head-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-1);
+  font-family: var(--tm-font-mono);
+}
+.inspector-branch svg {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
 }
 .inspector-tools {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 8px;
+  align-items: center;
+  padding: 0 var(--tm-space-2) var(--tm-space-2);
+  border-bottom: 1px solid var(--color-line);
 }
-.inspector-filter,
-.inspector-path input {
-  min-width: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 4px;
-  padding: 6px;
-  background: transparent;
-}
-.inspector-filter {
-  margin: 0 8px 8px;
-}
-.inspector-path {
+.inspector-search {
   display: flex;
-  gap: 4px;
-  margin: 0 8px 8px;
-}
-.inspector-path input {
-  width: 0;
   flex: 1;
+  align-items: center;
+  gap: var(--tm-space-1);
+  min-width: 0;
+  height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-2);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-pane);
+  color: var(--tm-dim);
+}
+.inspector-search:focus-within {
+  border-color: var(--tm-muted);
+}
+/* The input draws no outline of its own, so its box shows keyboard focus,
+   also in forced colours where the border colour does not change. */
+.inspector-search:has(input:focus-visible) {
+  outline: 2px solid var(--tm-focus-border);
+  outline-offset: -1px;
+}
+@media (forced-colors: active) {
+  .inspector-search:has(input:focus-visible) {
+    outline-color: Highlight;
+  }
+}
+.inspector-search svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.inspector-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--tm-text);
+  font-size: var(--tm-fs-sm);
+}
+.inspector-search input::placeholder {
+  color: var(--tm-dim);
 }
 .inspector-tree {
   overflow: auto;

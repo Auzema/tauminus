@@ -750,9 +750,7 @@ describe("the production question in a split", () => {
     );
     await running(app);
     const [first] = paneIds(tab(app).root);
-    const header = page.getByRole("banner");
     const status = page.getByRole("contentinfo", { name: "Status bar" });
-    await expect.element(header.getByText("app on live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("app", { exact: true })).toBeVisible();
     app.workspace.split("row", {
@@ -763,7 +761,6 @@ describe("the production question in a split", () => {
     });
     await running(app);
     const second = paneIds(tab(app).root).find((id) => id !== first)!;
-    await expect.element(header.getByText("app on live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("edge", { exact: true })).toBeVisible();
     await expect.element(status.getByText("app", { exact: true })).not.toBeInTheDocument();
 

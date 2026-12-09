@@ -23,6 +23,7 @@ import {
   TerminalMark,
 } from "@/design/icons.tsx";
 import { IconButton } from "@/design/Button.tsx";
+import { AgentIcon } from "@/design/BrandMark.tsx";
 import { type MenuItem, Menu, useMenu } from "@/design/Menu.tsx";
 import { PhoneAgentRow } from "./PhoneAgentRow.tsx";
 import { useFrame } from "@/app/Frame.tsx";
@@ -530,7 +531,7 @@ function AgentRow({
         data-tip={cli}
         className="inline-flex shrink-0 text-muted"
       >
-        <AgentMark className="size-4" aria-hidden />
+        <AgentIcon agent={cli} fallback={<AgentMark className="size-4" aria-hidden />} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-1.5">

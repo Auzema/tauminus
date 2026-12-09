@@ -24,6 +24,7 @@ theme, and with neither class the system preference decides.
 | `--tm-prod-fill`, `--tm-prod-soft` | Production hosts only |
 | `--tm-red-soft`, `--tm-danger-line`, `--tm-warn-bg`, `--tm-warn-line`, `--tm-close-hover` | Error and warning banners, the close button hover |
 | `--tm-status-attention`, `--tm-status-progress`, `--tm-status-completed`, `--tm-status-idle` | Agents list headings (9.2): the attention color, the accent, aqua, grey |
+| `--tm-mark-*` | One-color vendor marks: the brand hex, or the text color on the dark theme where the hex would not read |
 | `--tm-diff-*`, `--tm-git-*`, `--tm-syn-*`, `--tm-fi-*` | Diffs, git status, syntax, file types |
 | `--tm-tooltip-bg`, `--tm-tooltip-fg`, `--tm-scrim`, `--tm-elev-1` to `--tm-elev-3`, `--tm-shadow-lg` | Tooltips, modal backdrop, elevation |
 | `--tm-radius*`, `--tm-space-*`, `--tm-font-*`, `--tm-fs-*`, `--tm-ctl-h*`, `--tm-dur*` | Scales shared by both themes |
@@ -88,6 +89,12 @@ primitives from `@/design/index.ts` or their component modules. For example,
 `Textarea` comes from `@/design/Field.tsx`. Icons come from `@/design/icons.tsx`, the only
 file that imports the icon package (`@phosphor-icons/react`, regular weight,
 16 px), enforced by oxlint and `primitives-rules.test.ts`.
+Vendor marks (agent CLIs, operating systems, Git forges) come only from
+`BrandMark` and `AgentIcon` in `@/design/BrandMark.tsx` and the registry in
+`@/design/brand.ts`, which names each file's source. The files are in
+`public/logos`. A colored mark loads as an image. A one-color mark paints
+through a CSS mask in its `--tm-mark-*` token or the text color, so it follows
+the theme. A system, CLI or forge without a mark keeps its generic icon.
 
 | Primitive | Behaviour |
 |---|---|

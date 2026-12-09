@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, test } from "vitest";
+
+import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+
+import { HostSystems, RETRY_MS, SYSTEM_REQUESTS, systemOf } from "./host-systems.ts";
+
+/** An inventory whose `os` check found `system`, failed, or never ran (`undefined`). */
+function inventory(system: string | undefined): InventoryView {
+  const probes: InventoryView["probes"] =
+    system === undefined
+      ? []
+      : [
+          {
+            group: "os",
+            status: system === "failed" ? "failed" : "found",
+            reason: system === "failed" ? "the host did not answer" : null,
+            checkedMs: 1,
+            observedMs: system === "failed" ? null : 1,
+            data:
+              system === "failed"
+                ? []
+                : [
+                    {
+                      name: system,
+                      path: "x86_64",
+                      version: "10",
+                      signedIn: "unknown",
+                      login: false,
+                      args: [],
+                      observedMs: 1,
+                    },
+                  ],
+          },
+        ];
+  const off = { enabled: false, needsUpdate: false, reason: null };
+  return { probes, defaultShell: null, tmuxControl: off, herdrBackgroundSessions: off };
+}
+
+interface Pending {
+  host: string | null;
+  resolve: (view: InventoryView) => void;
+  reject: (error: Error) => void;
+}
+
+/** A preflight client whose reads wait until the test answers them. */
+function client() {
+  const reads: Pending[] = [];
+  const runs: Pending[] = [];
+  const pending = (list: Pending[], host: string | null) =>
+    new Promise<InventoryView>((resolve, reject) => list.push({ host, resolve, reject }));
+  const fake: PreflightClient = {
+    get: (host) => pending(reads, host),
+    run: (host) => pending(runs, host),
+    setDefaultShell: () => Promise.resolve(inventory(undefined)),
+  };
+  return { fake, reads, runs };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("systemOf", () => {
+  test("reads the name the os check found", () => {
+    expect(systemOf(inventory("Windows"))).toBe("Windows");
+    expect(systemOf(inventory("Darwin"))).toBe("Darwin");
+  });
+
+  test("is undefined when the check failed, never ran or found an empty name", () => {
+    expect(systemOf(inventory("failed"))).toBeUndefined();
+    expect(systemOf(inventory(undefined))).toBeUndefined();
+    expect(systemOf(inventory(""))).toBeUndefined();
+  });
+});
+
+describe("HostSystems", () => {
+  test("reads a host's kept checks once, however many rows ask", async () => {
+    const { fake, reads } = client();
+    const systems = new HostSystems(fake);
+    let heard = 0;
+    systems.subscribe(() => heard++);
+    systems.request("web");
+    systems.request("web");
+    expect(reads.map((r) => r.host)).toEqual(["web"]);
+    expect(systems.system("web")).toBeUndefined();
+    reads[0]?.resolve(inventory("Windows"));
+    await settle();
+    expect(systems.system("web")).toBe("Windows");
+    expect(heard).toBe(1);
+    systems.request("web");
+    expect(reads).toHaveLength(1);
+  });
+
+  test("a check run through its client updates the host without a read", async () => {
+    const { fake, reads, runs } = client();
+    const systems = new HostSystems(fake);
+    const run = systems.client?.run("web");
+    runs[0]?.resolve(inventory("Darwin"));
+    // The caller gets the backend's inventory unchanged.
+    expect(run).toBeDefined();
+    expect(systemOf(await run!)).toBe("Darwin");
+    expect(systems.system("web")).toBe("Darwin");
+    systems.request("web");
+    expect(reads).toHaveLength(0);
+  });
+
+  test("drops a read that started before a newer check came in", async () => {
+    const { fake, reads, runs } = client();
+    const systems = new HostSystems(fake);
+    systems.request("web");
+    const run = systems.client?.run("web");
+    runs[0]?.resolve(inventory("Windows"));
+    await run;
+    // The read answers late with what was kept before the check.
+    reads[0]?.resolve(inventory("Linux"));
+    await settle();
+    expect(systems.system("web")).toBe("Windows");
+  });
+
+  test("a check that did not find the system keeps the one found before", async () => {
+    const { fake, runs } = client();
+    const systems = new HostSystems(fake);
+    const first = systems.client?.run("web");
+    runs[0]?.resolve(inventory("Windows"));
+    await first;
+    const second = systems.client?.run("web");
+    runs[1]?.resolve(inventory("failed"));
+    await second;
+    expect(systems.system("web")).toBe("Windows");
+  });
+
+  test("keeps no system for This computer: its mark comes from the platform", async () => {
+    const { fake, runs } = client();
+    const systems = new HostSystems(fake);
+    let heard = 0;
+    systems.subscribe(() => heard++);
+    const run = systems.client?.run(null);
+    runs[0]?.resolve(inventory("Windows"));
+    expect(run).toBeDefined();
+    expect(systemOf(await run!)).toBe("Windows");
+    expect(heard).toBe(0);
+  });
+
+  test(`runs at most ${SYSTEM_REQUESTS} reads at once and the rest in turn`, async () => {
+    const { fake, reads } = client();
+    const systems = new HostSystems(fake);
+    const hosts = Array.from({ length: SYSTEM_REQUESTS + 2 }, (_, i) => `h${i}`);
+    for (const host of hosts) systems.request(host);
+    expect(reads).toHaveLength(SYSTEM_REQUESTS);
+    reads[0]?.resolve(inventory("Linux"));
+    await settle();
+    expect(reads).toHaveLength(SYSTEM_REQUESTS + 1);
+    reads[1]?.reject(new Error("not ready"));
+    await settle();
+    expect(reads.map((r) => r.host)).toEqual(hosts);
+    expect(systems.system("h0")).toBe("Linux");
+  });
+
+  test("asks again after a failed read only once RETRY_MS has passed", async () => {
+    const { fake, reads } = client();
+    let now = 1_000;
+    const systems = new HostSystems(fake, () => now);
+    systems.request("web");
+    reads[0]?.reject(new Error("not ready"));
+    await settle();
+    systems.request("web");
+    expect(reads).toHaveLength(1);
+    now += RETRY_MS;
+    systems.request("web");
+    expect(reads).toHaveLength(2);
+    reads[1]?.resolve(inventory("Windows"));
+    await settle();
+    expect(systems.system("web")).toBe("Windows");
+  });
+
+  test("without a preflight client it asks nothing and knows nothing", () => {
+    const systems = new HostSystems(undefined);
+    expect(systems.client).toBeUndefined();
+    systems.request("web");
+    expect(systems.system("web")).toBeUndefined();
+  });
+});

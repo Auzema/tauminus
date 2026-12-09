@@ -147,7 +147,54 @@ describe("Root", () => {
     await expect.element(bar().getByText("Local shell", { exact: true })).toBeVisible();
   });
 
-  it("shows the name of the selected host in the status bar", async () => {
+  it("draws its own title bar: the header moves the window, its window buttons do not", async () => {
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    const view = await render(<Root shell={app} />);
+    const header = view.getByRole("banner");
+    await expect.element(header).toHaveAttribute("data-tauri-drag-region");
+    const controls = header.getByRole("group", { name: "Window" });
+    await expect.element(controls).toBeVisible();
+    const buttons = [...controls.element().querySelectorAll("button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Minimize",
+      "Maximize",
+      "Close to tray",
+    ]);
+    for (const button of buttons) {
+      expect(button.closest("[data-tauri-drag-region]")).toBe(header.element());
+    }
+    // Only the header and its spacer are drag regions; nothing else in the window is.
+    const regions = [...document.querySelectorAll("[data-tauri-drag-region]")];
+    expect(regions).toHaveLength(2);
+    expect(regions.every((r) => header.element().contains(r))).toBe(true);
+  });
+
+  it("keeps a title bar with the window buttons in a phone-sized window", async () => {
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    try {
+      // 683 px: half of a 1366 px screen after a Snap, under the 760 px phone threshold.
+      await page.viewport(683, 760);
+      const view = await render(<Root shell={app} />);
+      const controls = view.getByRole("group", { name: "Window" });
+      await expect.element(controls).toBeVisible();
+      const titleBar = controls.element().closest("[data-tauri-drag-region]");
+      expect(titleBar).not.toBeNull();
+      expect(titleBar!.getBoundingClientRect().top).toBe(0);
+      // The phone frame starts below the title bar and still ends at the bottom of the window.
+      const frame = document.querySelector(".tm-phone-frame")!.getBoundingClientRect();
+      expect(frame.top).toBeGreaterThanOrEqual(titleBar!.getBoundingClientRect().bottom - 0.5);
+      expect(Math.abs(frame.bottom - window.innerHeight)).toBeLessThan(1);
+      for (const button of controls.element().querySelectorAll("button")) {
+        expect(button.hasAttribute("data-tauri-drag-region")).toBe(false);
+      }
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("shows the name of the selected host in the status titleBar", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({
       label: "db-prod",

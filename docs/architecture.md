@@ -1055,6 +1055,9 @@ Keyboard shortcuts and palette actions use the command registry in
 `app/commands.ts`, which checks availability before calling a handler.
 `Root.tsx` fills the header, sidebar, work area, Inspector and status bar in
 `Frame.tsx` and mounts feature dialogs when their controllers open them.
+The main window has no native title bar (`decorations: false`): the header
+holds the window buttons and is the drag region (`data-tauri-drag-region`;
+`capabilities/window.json` grants the drag and double-click maximise commands).
 `design/primitives.css` styles the shared controls with colours from
 `design/tokens.css`.
 

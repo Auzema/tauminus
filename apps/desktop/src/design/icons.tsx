@@ -8,7 +8,6 @@
 // accessible name.
 
 import {
-  AppleLogo as PhAppleLogo,
   AppWindow as PhAppWindow,
   ArrowCounterClockwise as PhArrowCounterClockwise,
   ArrowClockwise as PhArrowClockwise,
@@ -32,13 +31,14 @@ import {
   Cube as PhCube,
   DotsThree as PhDotsThree,
   DownloadSimple as PhDownloadSimple,
+  Eye as PhEye,
+  EyeSlash as PhEyeSlash,
   File as PhFile,
   Folder as PhFolder,
   FolderOpen as PhFolderOpen,
   FolderPlus as PhFolderPlus,
   GearSix as PhGearSix,
-  GithubLogo as PhGithubLogo,
-  GitlabLogo as PhGitlabLogo,
+  GitBranch as PhGitBranch,
   Globe as PhGlobe,
   GlobeSimple as PhGlobeSimple,
   HardDrives as PhHardDrives,
@@ -67,7 +67,6 @@ import {
   Warning as PhWarning,
   WarningCircle as PhWarningCircle,
   WifiSlash as PhWifiSlash,
-  WindowsLogo as PhWindowsLogo,
   X as PhX,
   XCircle as PhXCircle,
   type Icon as PhosphorIcon,
@@ -127,6 +126,11 @@ export const TerminalMark = adapt(PhTerminal);
 export const AgentMark = adapt(PhRobot);
 /** A web page, as the launcher's Web preview. */
 export const WebPage = adapt(PhGlobe);
+/** Hidden files shown, and hidden, as the Files tab's toggle. */
+export const Eye = adapt(PhEye);
+export const EyeOff = adapt(PhEyeSlash);
+/** The Git branch a project folder is on. */
+export const GitBranch = adapt(PhGitBranch);
 export const CollapseAll = adapt(PhArrowsInLineVertical);
 export const ExpandAll = adapt(PhArrowsOutLineVertical);
 export const Reveal = adapt(PhCrosshair);
@@ -152,12 +156,8 @@ export const SerialMark = adapt(PhPlug);
 export const RemoteMark = adapt(PhGlobeSimple);
 /** A project that came from Herdr. */
 export const HerdrMark = adapt(PhCube);
-export const MacMark = adapt(PhAppleLogo);
-export const WindowsMark = adapt(PhWindowsLogo);
+/** This computer on Linux: no distribution is known, so no vendor mark (design/brand.ts). */
 export const LinuxMark = adapt(PhLinuxLogo);
-/** Forge marks of a project's Git remote. */
-export const GithubMark = adapt(PhGithubLogo);
-export const GitlabMark = adapt(PhGitlabLogo);
 /** A panel on the left edge; mirrored for the Inspector on the right. */
 export const PanelLeft = adapt(PhSidebarSimple);
 export function PanelRight(props: IconProps) {

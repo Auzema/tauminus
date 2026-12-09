@@ -234,12 +234,6 @@ export function Root({
         (place?.host === workspaceHost ? place?.hostLabel : undefined) ??
         (pickedHost?.id === workspaceHost ? pickedHost?.label : undefined) ??
         (workspaceHost ? "Saved host" : undefined));
-  const workspaceLabel =
-    !startOpen && workspaceHostLabel
-      ? project
-        ? `${project.name} on ${workspaceHostLabel}`
-        : workspaceHostLabel
-      : undefined;
   // The work area can show a project file or a preview instead of the focused pane.
   // In a split the pane can have its own project, even on the same host as the tab.
   const showingFile = editing && !suspended;
@@ -331,7 +325,6 @@ export function Root({
         editor={editor}
         git={inspector?.git}
         shell={shell}
-        workspaceLabel={workspaceLabel}
         statusProject={startOpen ? undefined : statusProject?.name}
         status={status}
         statusExtra={
@@ -444,13 +437,7 @@ export function Root({
         banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
         cover={startOpen ? <Start shell={shell} /> : undefined}
         sidebar={<HostSidebar shell={shell} inspector={inspector} editor={editor} />}
-        rail={
-          <Rail
-            shell={shell}
-            toggleChord={chord("hosts.toggle")}
-            searchChord={chord("palette.open")}
-          />
-        }
+        rail={<Rail shell={shell} searchChord={chord("palette.open")} />}
       >
         {/* The work area never scrolls sideways; only the tab strip does. */}
         <div

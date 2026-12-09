@@ -51,6 +51,13 @@ export function ResponsiveFrame({
   };
   return (
     <>
+      {phone && desktop.windowControls && (
+        // The window has no native title bar (decorations off), so a phone-sized
+        // window still needs a way to move, minimise, maximise and close it.
+        <div data-tauri-drag-region className="tm-window-bar">
+          {desktop.windowControls}
+        </div>
+      )}
       {phone ? (
         <PhoneWorkspace
           tab={phoneTab}

@@ -15,6 +15,7 @@ import { render } from "vitest-browser-react";
 import type { HostMoveTarget, HostView, ProjectForge, ProjectView } from "@/ipc/index.ts";
 
 import { AvatarStore, RECHECK_MS } from "./avatar-store.ts";
+import { HostSystems } from "./host-systems.ts";
 import type { HostNode, TabRef } from "./host-tree.ts";
 import { HostTree, type HostTreeProps, PLACE_LABEL, VIRTUAL_AT } from "./HostTree.tsx";
 import { type MoveOutcome, reorder } from "./reorder.ts";
@@ -931,6 +932,82 @@ function StatefulTree({
     </div>
   );
 }
+
+/** A preflight client whose kept checks found `system` on `web` and none on `db`. */
+const systemsWith = (system: string) =>
+  new HostSystems({
+    get: (host) =>
+      Promise.resolve({
+        probes:
+          host === "web"
+            ? [
+                {
+                  group: "os",
+                  status: "found",
+                  reason: null,
+                  checkedMs: 1,
+                  observedMs: 1,
+                  data: [
+                    {
+                      name: system,
+                      path: "x86_64",
+                      version: null,
+                      signedIn: "unknown",
+                      login: false,
+                      args: [],
+                      observedMs: 1,
+                    },
+                  ],
+                },
+              ]
+            : [],
+        defaultShell: null,
+        tmuxControl: { enabled: false, needsUpdate: false, reason: null },
+        herdrBackgroundSessions: { enabled: false, needsUpdate: false, reason: null },
+      }),
+    run: () => Promise.reject(new Error("not used")),
+    setDefaultShell: () => Promise.reject(new Error("not used")),
+  });
+const markOf = (name: string) =>
+  rowOf(name).querySelector("[data-mark]")?.getAttribute("data-mark");
+
+describe("HostTree marks", () => {
+  it("shows This computer's system mark and keeps each row's name", async () => {
+    await show({ localOs: "Windows" });
+    expect(markOf("This computer")).toBe("Windows");
+    expect(rowOf("This computer").querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "Windows",
+    );
+    expect(names()).toEqual(["This computer", "Home", "web", "api", "ui", "db", "Add project"]);
+  });
+
+  it("shows a saved host's checked system, and the server icon where none is known", async () => {
+    const systems = systemsWith("Windows");
+    await show({ systems });
+    await expect.poll(() => markOf("web")).toBe("Windows");
+    // db was never checked; This computer runs Linux, which has no mark.
+    expect(markOf("db")).toBeUndefined();
+    expect(rowOf("db").querySelector("[data-os]")?.getAttribute("data-os")).toBe("");
+    expect(markOf("This computer")).toBeUndefined();
+    expect(rowOf("This computer").querySelector("[data-os]")?.getAttribute("data-os")).toBe(
+      "Linux",
+    );
+  });
+
+  it("draws a tab row with the icon it is given, else the terminal icon", async () => {
+    const tree = new TreeState();
+    tree.setOpen(projectKey("home"), true);
+    tree.setOpen(projectKey("api"), true);
+    await show({
+      tree,
+      renderTabIcon: (id) => (id === "t2" ? <span data-testid="agent-mark" /> : undefined),
+    });
+    await expect.element(item("title t2")).toBeVisible();
+    expect(rowOf("title t2").querySelector('[data-testid="agent-mark"]')).not.toBeNull();
+    expect(rowOf("title t1").querySelector('[data-testid="agent-mark"]')).toBeNull();
+    expect(rowOf("title t1").querySelector("svg")).not.toBeNull();
+  });
+});
 
 describe("HostTree reordering", () => {
   it("drags a host below another with a 2 px drop line and announces the new position", async () => {

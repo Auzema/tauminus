@@ -70,6 +70,13 @@
   --tm-status-progress: oklch(0.5 0.14 255);
   --tm-status-completed: oklch(0.5 0.09 190);
   --tm-status-idle: oklch(0.51 0.015 250);
+  /* Vendor marks drawn in one color (design/brand.ts): the brand hex. */
+  --tm-mark-ubuntu: #e95420;
+  --tm-mark-debian: #a81d33;
+  --tm-mark-alpine: #0d597f;
+  --tm-mark-raspberrypi: #a22846;
+  --tm-mark-gitlab: #fc6d26;
+  --tm-mark-bitbucket: #0052cc;
   --tm-hover: oklch(0.25 0.02 250 / 0.055);
   --tm-pressed: oklch(0.25 0.02 250 / 0.1);
   --tm-off: oklch(0.86 0.008 250);
@@ -175,6 +182,13 @@
     --tm-status-progress: oklch(0.77 0.07 250);
     --tm-status-completed: oklch(0.8 0.08 190);
     --tm-status-idle: oklch(0.685 0.014 250);
+    /* Vendor marks: a brand hex too dark to read here takes the text color. */
+    --tm-mark-ubuntu: #e95420;
+    --tm-mark-debian: currentColor;
+    --tm-mark-alpine: currentColor;
+    --tm-mark-raspberrypi: currentColor;
+    --tm-mark-gitlab: #fc6d26;
+    --tm-mark-bitbucket: currentColor;
     --tm-hover: oklch(1 0 0 / 0.055);
     --tm-pressed: oklch(1 0 0 / 0.09);
     --tm-off: oklch(0.38 0.012 250);
@@ -280,6 +294,13 @@
   --tm-status-progress: oklch(0.77 0.07 250);
   --tm-status-completed: oklch(0.8 0.08 190);
   --tm-status-idle: oklch(0.685 0.014 250);
+  /* Vendor marks: a brand hex too dark to read here takes the text color. */
+  --tm-mark-ubuntu: #e95420;
+  --tm-mark-debian: currentColor;
+  --tm-mark-alpine: currentColor;
+  --tm-mark-raspberrypi: currentColor;
+  --tm-mark-gitlab: #fc6d26;
+  --tm-mark-bitbucket: currentColor;
   --tm-hover: oklch(1 0 0 / 0.055);
   --tm-pressed: oklch(1 0 0 / 0.09);
   --tm-off: oklch(0.38 0.012 250);
@@ -384,6 +405,13 @@
   --tm-status-progress: oklch(0.5 0.14 255);
   --tm-status-completed: oklch(0.5 0.09 190);
   --tm-status-idle: oklch(0.51 0.015 250);
+  /* Vendor marks drawn in one color (design/brand.ts): the brand hex. */
+  --tm-mark-ubuntu: #e95420;
+  --tm-mark-debian: #a81d33;
+  --tm-mark-alpine: #0d597f;
+  --tm-mark-raspberrypi: #a22846;
+  --tm-mark-gitlab: #fc6d26;
+  --tm-mark-bitbucket: #0052cc;
   --tm-hover: oklch(0.25 0.02 250 / 0.055);
   --tm-pressed: oklch(0.25 0.02 250 / 0.1);
   --tm-off: oklch(0.86 0.008 250);

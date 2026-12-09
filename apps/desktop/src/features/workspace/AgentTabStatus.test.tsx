@@ -127,3 +127,60 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
     shell.dispose();
   }
 });
+
+const markIn = (el: Element | undefined) =>
+  el?.querySelector("[data-mark]")?.getAttribute("data-mark");
+const strip = () => page.getByRole("tablist").getByRole("tab").element();
+const agentRow = () => page.getByRole("region", { name: "Agents" }).getByRole("listitem").element();
+
+it("shows the agent CLI's mark on its tab, its tree row and its Agents row", async () => {
+  fakeAgents.reset();
+  const shell = new Workbench({
+    sessions: fakeSessions,
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    agentSessions: fakeAgents,
+    userAgent: "test",
+    storage: undefined,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    const request = {
+      cli: "codex",
+      hostId: null,
+      projectId: null,
+      folder: null,
+      executable: null,
+      args: [],
+    };
+    expect(shell.tabs.openPlainAgent(request, "Codex", "This computer").ok).toBe(true);
+    shell.windowLayout.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={shell} />
+      </div>,
+    );
+    const tab = shell.workspace.activeTab!;
+    const terminal = shell.workspace.terminal(tab.focused)!;
+    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
+    await vi.waitFor(() => expect(markIn(strip())).toBe("Codex"));
+    await vi.waitFor(() => expect(markIn(agentRow())).toBe("Codex"));
+    // The Agents row keeps its name: the CLI, said once.
+    expect(agentRow().querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Codex");
+    const tree = page.getByRole("tree", { name: "Hosts and projects" });
+    // A project's tab list starts closed.
+    await tree.getByRole("button", { name: "Show tabs in Home" }).click();
+    const treeTab = () =>
+      tree
+        .getByRole("treeitem")
+        .elements()
+        .find((el) => el.getAttribute("aria-current") === "page");
+    await vi.waitFor(() => expect(markIn(treeTab())).toBe("Codex"));
+    const img = strip().querySelector<HTMLImageElement>("img[data-mark]");
+    expect(img?.getAttribute("src")).toBe("/logos/codex.svg");
+    expect(img?.getAttribute("alt")).toBe("");
+  } finally {
+    shell.dispose();
+  }
+});

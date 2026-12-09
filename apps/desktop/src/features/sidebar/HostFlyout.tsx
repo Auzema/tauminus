@@ -163,6 +163,12 @@ export interface HostFlyoutProps {
   /** What the projects are doing when they are not in, shown above the list. */
   projectsNote: string | undefined;
   titleOf: (tabId: string) => string;
+  /** The host's operating system mark, shown before its name. */
+  hostMark?: ReactNode;
+  /** A project row's icon, as the tree shows it; the folder icon without one. */
+  renderProjectIcon?: (project: ProjectView) => ReactNode;
+  /** A tab row's icon, such as its agent's mark; the terminal icon without one. */
+  renderTabIcon?: (tabId: string) => ReactNode;
   onPickProject: (project: ProjectView) => void;
   onPickTab: (tabId: string) => void;
   renderProjectMenu?: (project: ProjectView, menu: MenuPresentation) => ReactNode;
@@ -194,6 +200,9 @@ export function HostFlyout({
   selectedProject,
   projectsNote,
   titleOf,
+  hostMark,
+  renderProjectIcon,
+  renderTabIcon,
   onPickProject,
   onPickTab,
   renderProjectMenu,
@@ -218,7 +227,7 @@ export function HostFlyout({
       style={{ left: 0, top: 0, width: FLYOUT_WIDTH, visibility: "hidden" }}
     >
       <div className="tm-flyout-head">
-        {host.gone !== undefined && <Warning className="shrink-0 text-error" />}
+        {host.gone !== undefined ? <Warning className="shrink-0 text-error" /> : hostMark}
         <strong className="min-w-0 flex-1 truncate">{host.label}</strong>
         <span className="shrink-0 text-[12px] text-faint">{state}</span>
         <IconButton size="sm" label="Pin sidebar open" icon={<PanelLeft />} onClick={onPin} />
@@ -250,7 +259,9 @@ export function HostFlyout({
                       menu: (props: MenuPresentation) => renderProjectMenu(entry.project, props),
                     })}
                   >
-                    <Folder className="shrink-0 text-muted" />
+                    {renderProjectIcon?.(entry.project) ?? (
+                      <Folder className="shrink-0 text-muted" />
+                    )}
                     <span className="min-w-0 flex-1 truncate font-medium">
                       {entry.project.name}
                     </span>
@@ -282,7 +293,9 @@ export function HostFlyout({
                             onRename: (name: string) => onRenameTab(tab.id, name),
                           })}
                         >
-                          <TerminalMark className="shrink-0 text-muted" />
+                          {renderTabIcon?.(tab.id) ?? (
+                            <TerminalMark className="shrink-0 text-muted" />
+                          )}
                           <span className="min-w-0 flex-1 truncate">
                             {titleOf(tab.id) || "Terminal"}
                           </span>

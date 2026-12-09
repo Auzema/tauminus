@@ -26,6 +26,28 @@
     white-space: nowrap;
   }
 
+  /* Vendor marks (BrandMark.tsx). A one-color mark paints its file through a
+     mask, in its --tm-mark-* token or the text color, so it follows the theme. */
+  .tm-mark {
+    display: inline-block;
+    flex: none;
+    object-fit: contain;
+    vertical-align: middle;
+    user-select: none;
+  }
+  .tm-mark-mono {
+    background-color: var(--tm-mark-tone, currentColor);
+    -webkit-mask: var(--tm-mark-src) center / contain no-repeat;
+    mask: var(--tm-mark-src) center / contain no-repeat;
+  }
+  /* A forced-colors theme repaints backgrounds, which would blank the mark. */
+  @media (forced-colors: active) {
+    .tm-mark-mono {
+      forced-color-adjust: none;
+      background-color: CanvasText;
+    }
+  }
+
   :where(.tm-btn, .tm-icon-btn, .tm-select, .tm-switch):focus-visible,
   :where(.tm-checkbox, .tm-radio):focus-visible {
     outline: var(--tm-focus-ring);

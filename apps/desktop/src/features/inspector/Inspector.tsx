@@ -14,9 +14,21 @@ import {
 } from "react";
 import { useFrame } from "@/app/Frame.tsx";
 import { sharedQueue } from "@/features/files/shared-queue.ts";
-import { Button } from "@/design/Button.tsx";
+import { Button, IconButton } from "@/design/Button.tsx";
 import { Menu, type MenuEntry } from "@/design/Menu.tsx";
-import { ChevronRight, File, Folder, FolderOpen, Locked } from "@/design/icons.tsx";
+import {
+  ChevronRight,
+  CollapseAll,
+  Eye,
+  EyeOff,
+  File,
+  Folder,
+  FolderOpen,
+  Locked,
+  More,
+  Refresh,
+  Search,
+} from "@/design/icons.tsx";
 import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { PromptKind, AnswerSpec } from "@/ipc/index.ts";
@@ -33,6 +45,7 @@ import {
   type Row,
 } from "./tree.ts";
 import { useFileActions } from "./file-actions.tsx";
+import { FilesHead, type FilesGit } from "./FilesHead.tsx";
 import { ChangesPanel } from "./ChangesPanel.tsx";
 import { ProjectPorts, usePortScan } from "./ProjectPorts.tsx";
 import type { GitClient, GitStatusView } from "@/ipc/git.ts";
@@ -41,6 +54,7 @@ import "./inspector.css";
 import { gitRoot } from "./git-root.ts";
 
 export type InspectorPanel = "files" | "changes" | "ports";
+const CHECKING_GIT = "Checking Git repository...";
 interface PhonePanel {
   panel: InspectorPanel;
   showFiles: () => void;
@@ -195,8 +209,10 @@ function TreePane({
   };
   const state = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const panelId = useId();
-  const [changesError, setChangesError] = useState("Checking Git repository...");
+  const [changesError, setChangesError] = useState(CHECKING_GIT);
   const [repository, setRepository] = useState<GitStatusView>();
+  // Only a check that says so shows "Not a repository"; other failures say Git is unavailable.
+  const [notRepository, setNotRepository] = useState(false);
   const probeRevision = useRef({ revision: 0 });
   const probeRepository = useCallback(async () => {
     const revision = ++probeRevision.current.revision;
@@ -204,16 +220,21 @@ function TreePane({
       setChangesError("Git is unavailable for this folder.");
       return;
     }
-    setChangesError("Checking Git repository...");
+    setChangesError(CHECKING_GIT);
     try {
       const status = await gitClient.status(tree.project.id, "manual");
       if (revision === probeRevision.current.revision) {
         setRepository(status.stale ? undefined : status);
+        setNotRepository(false);
         setChangesError("");
       }
     } catch (error) {
-      if (revision === probeRevision.current.revision)
+      if (revision === probeRevision.current.revision) {
+        setNotRepository(
+          error instanceof Error && "code" in error && error.code === "not_a_repository",
+        );
         setChangesError(error instanceof Error ? error.message : "Git unavailable.");
+      }
     }
   }, [gitClient, tree]);
   // Changes reads its own status on open and reports availability from that request.
@@ -246,7 +267,9 @@ function TreePane({
     { row?: Row; x: number; y: number; opener: HTMLElement } | undefined
   >();
   const [preview, setPreview] = useState<{ path: string; diff: boolean } | undefined>();
-  const [path, setPath] = useState("");
+  // The listing line shows only after the person asks for a Refresh.
+  const [listing, setListing] = useState<"idle" | "running" | "done">("idle");
+  const listingRun = useRef(0);
   const [prompt, setPrompt] = useState<
     { prompt: PromptKind; answer: (a: AnswerSpec) => void } | undefined
   >();
@@ -614,6 +637,39 @@ function TreePane({
       return folder?.state === "failed" ? [[failedPath, folder] as const] : [];
     });
   }, [rows, state.folders]);
+  const git: FilesGit =
+    gitClient && changesError && changesError !== CHECKING_GIT
+      ? notRepository
+        ? { kind: "none" }
+        : { kind: "unavailable", reason: changesError }
+      : repository
+        ? {
+            kind: "branch",
+            name:
+              repository.branch.name ??
+              (repository.branch.detached ? "Detached HEAD" : "No commits yet"),
+          }
+        : state.git === "ready"
+          ? { kind: "branch", name: state.branch ?? "Detached HEAD" }
+          : !gitClient && state.git === "unavailable"
+            ? { kind: "unavailable", reason: state.gitReason }
+            : { kind: "checking" };
+  const listingStatus =
+    listing === "running" || root?.state === "loading"
+      ? "Listing…"
+      : root?.offline
+        ? "Offline; showing the last listing."
+        : listing === "done" && root?.state === "ready"
+          ? `Listed just now, ${rows.length} visible`
+          : "";
+  const refreshListing = () => {
+    const run = ++listingRun.current;
+    setListing("running");
+    void tree.refresh().finally(() => {
+      if (run === listingRun.current) setListing("done");
+    });
+    void probeRepository();
+  };
   return (
     <>
       {!phone && !screenTab && (
@@ -658,35 +714,60 @@ function TreePane({
           ))}
         </div>
       )}
+      {/* The disabled Changes tab reads its reason from here; it is not drawn. */}
+      <span id={`${panelId}-git-reason`} hidden>
+        {changesError}
+      </span>
       <div
         role={phone ? "region" : "tabpanel"}
         id={panelId}
         aria-label={tab.charAt(0).toUpperCase() + tab.slice(1)}
         className="inspector-panel"
       >
-        <header className="inspector-head">
-          <nav aria-label="Current folder" title={`${host}: ${tree.project.path}`}>
-            {host}
-            <span>{tree.project.path}</span>
-          </nav>
-          <output>
-            {root?.state === "loading"
-              ? "Listing…"
-              : root?.offline
-                ? "Offline; showing the last listing."
-                : root?.state === "ready"
-                  ? `Listed ${rows.length} visible files`
-                  : "Not listed"}
-          </output>
-          <p id={`${panelId}-git-reason`}>
-            {changesError ||
-              (state.git === "ready"
-                ? `${state.branch ?? "Detached HEAD"}, ${state.changes.length} raw-byte changes; ${state.skipped} working files not inspected`
-                : state.git === "unknown"
-                  ? "Git repository"
-                  : state.gitReason)}
-          </p>
-        </header>
+        {tab === "files" && (
+          <FilesHead
+            host={host}
+            path={tree.project.path}
+            git={git}
+            status={listingStatus}
+            tools={
+              <>
+                <IconButton
+                  size="sm"
+                  label="Refresh"
+                  data-tip="Refresh listing"
+                  icon={<Refresh />}
+                  onClick={refreshListing}
+                />
+                <IconButton
+                  size="sm"
+                  label="Collapse all folders"
+                  data-tip="Collapse all"
+                  icon={<CollapseAll />}
+                  onClick={() => tree.collapse()}
+                />
+                <IconButton
+                  size="sm"
+                  label={hidden ? "Hide hidden files" : "Show hidden files"}
+                  pressed={hidden}
+                  icon={hidden ? <Eye /> : <EyeOff />}
+                  onClick={() => setHidden(!hidden)}
+                />
+                <IconButton
+                  size="sm"
+                  label="Project folder actions"
+                  data-tip="Folder actions"
+                  aria-haspopup="menu"
+                  icon={<More />}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setMenu({ x: rect.left, y: rect.bottom, opener: e.currentTarget });
+                  }}
+                />
+              </>
+            }
+          />
+        )}
         {state.notice && <output className="inspector-note">{state.notice}</output>}
         {tab === "ports" ? (
           visible && <ProjectPorts shell={shell} tree={tree} scan={portScan} />
@@ -740,69 +821,29 @@ function TreePane({
               onDragOver={fileActions.dragOver}
               onDrop={(e) => fileActions.drop(e, "")}
             >
-              <Button
-                size="sm"
-                aria-label="Project folder actions"
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setMenu({ x: rect.left, y: rect.bottom, opener: e.currentTarget });
-                }}
-              >
-                Folder actions
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  void tree.refresh();
-                  void probeRepository();
-                }}
-              >
-                Refresh
-              </Button>
-              <Button size="sm" onClick={() => tree.collapse()}>
-                Collapse all
-              </Button>
-              <Button size="sm" aria-pressed={hidden} onClick={() => setHidden(!hidden)}>
-                {hidden ? "Hide hidden" : "Show hidden"}
-              </Button>
+              <label className="inspector-search">
+                <Search />
+                <input
+                  aria-label={`Filter files in ${tree.project.name}`}
+                  placeholder="Filter files"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && query) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setQuery("");
+                    }
+                  }}
+                />
+              </label>
             </div>
-            <input
-              className="inspector-filter"
-              aria-label="Filter listed files"
-              placeholder="Filter listed files"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && query) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-            />
             {limited && (
               <output className="inspector-note">
                 Filter checked the first {CANDIDATE_LIMIT.toLocaleString("en-US")} listed names.
                 Type more to narrow it.
               </output>
             )}
-            <form
-              className="inspector-path"
-              onSubmit={(e) => {
-                e.preventDefault();
-                openFile(path);
-              }}
-            >
-              <input
-                aria-label="Open relative path"
-                placeholder="Open relative path"
-                value={path}
-                onChange={(e) => setPath(e.target.value)}
-              />
-              <Button size="sm" type="submit" disabled={!path}>
-                Open
-              </Button>
-            </form>
             {fileActions.editAnchor &&
               !rows.slice(start, end).some((row) => row.path === fileActions.editAnchor) &&
               fileActions.editor}

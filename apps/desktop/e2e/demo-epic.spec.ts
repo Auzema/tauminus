@@ -67,13 +67,11 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   const ui = frame(page);
   const projectPlace = `demo on ${host}`;
   const expectWorkspace = async (statusHost = host) => {
-    await expect(ui.header.getByText(projectPlace, { exact: true })).toBeVisible();
     await expect(ui.statusBar.getByText(statusHost, { exact: true })).toBeVisible();
     await expect(ui.statusBar.getByText("demo", { exact: true })).toBeVisible();
   };
   await ui.connectHost(host);
   await expect(ui.focusedScreen).toContainText("Welcome to reconnect.test");
-  await expect(ui.header.getByText(host, { exact: true })).toBeVisible();
   await expect(ui.statusBar.getByText(host, { exact: true })).toBeVisible();
   await ui.project("demo").getByRole("button", { name: "Show tabs in demo" }).click();
   await ui.hostAction(host, "Rescan sessions");

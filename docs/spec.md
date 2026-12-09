@@ -572,8 +572,9 @@ rebound.
 - The sidebar takes two forms, the **full tree** or an **icon rail**, and never
   disappears. Dragging it below a threshold switches to the rail; the toggle
   shortcut (`Ctrl+Shift+H`, `⌘⇧H` on macOS) switches between the two forms.
-- The rail: expand the sidebar, frequent hosts (tooltip with name and state),
-  Agents (badge with the Needs input count), Host tools, Settings, Add host.
+- The rail: search, frequent hosts (tooltip with name and state), Agents
+  (badge with the Needs input count), Host tools, Settings, Add host. The
+  header's sidebar button is the only control that expands it.
   Choosing a host on the rail opens a flyout with its projects and tabs.
 - Separate actions: collapse one host, collapse one project, collapse the
   sidebar. **Collapse all**, **Expand all**, **Reveal active tab**.

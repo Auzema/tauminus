@@ -52,20 +52,22 @@ import {
   HerdrMark,
   Layers,
   LinuxMark,
-  MacMark,
   More,
   Plus,
   Server,
   TerminalMark,
   Warning,
-  WindowsMark,
 } from "@/design/icons.tsx";
+import { osMark } from "@/design/brand.ts";
+import { BrandMark } from "@/design/BrandMark.tsx";
 import { type MenuProps, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
 import { TabRenameField } from "@/features/workspace/TabActions.tsx";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import type { HostMoveTarget, ProjectView } from "@/ipc/index.ts";
 import type { LocalOs } from "@/app/window-state.ts";
+
+import type { HostSystems } from "./host-systems.ts";
 
 import {
   type HostNode,
@@ -144,6 +146,10 @@ export interface HostTreeProps {
   activeTab: string | undefined;
   selectedProject: string | undefined;
   localOs: LocalOs;
+  /** The saved hosts' systems, for their marks; without it a saved host shows the server icon. */
+  systems?: HostSystems;
+  /** A tab row's icon, such as its agent's mark; the terminal icon without one. */
+  renderTabIcon?: (tabId: string) => ReactNode;
   titleOf: (tabId: string) => TitleSource | undefined;
   onSelectProject: (project: ProjectView) => void;
   onActivateTab: (tabId: string) => void;
@@ -245,6 +251,8 @@ export function HostTree({
   activeTab,
   selectedProject,
   localOs,
+  systems,
+  renderTabIcon,
   titleOf,
   onSelectProject,
   onActivateTab,
@@ -636,6 +644,7 @@ export function HostTree({
               status ? statusId : undefined,
             )}
             localOs={localOs}
+            systems={systems}
             addProject={addProject}
             onAddProject={() => onAddProject(row.host)}
             menu={renderHostMenu}
@@ -707,6 +716,7 @@ export function HostTree({
             active={row.tab.id === activeTab}
             lost={lostTabs.has(row.tab.id)}
             source={titleOf(row.tab.id)}
+            icon={renderTabIcon?.(row.tab.id)}
             {...(renderTabMenu && {
               menu: (props: MenuPresentation, rename: () => void) =>
                 renderTabMenu(row.tab.id, props, rename),
@@ -1085,11 +1095,47 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-export function OsMark({ host, localOs }: { host: HostNode; localOs: LocalOs }) {
-  const props = { className: "shrink-0 text-muted", "data-os": host.id === null ? localOs : "" };
-  if (host.id !== null) return <Server {...props} />;
-  if (localOs === "macOS") return <MacMark {...props} />;
-  if (localOs === "Windows") return <WindowsMark {...props} />;
+const noSubscribe = (): (() => void) => () => {};
+
+/**
+ * A host's operating system mark (spec 7.4): This computer's from the
+ * platform the app runs on, a saved host's from its last preflight check.
+ * A system without a mark keeps the generic icon: the server for a saved
+ * host, the Linux mark for This computer.
+ */
+export function OsMark({
+  host,
+  localOs,
+  systems,
+}: {
+  host: HostNode;
+  localOs: LocalOs;
+  systems?: HostSystems | undefined;
+}) {
+  const id = host.id;
+  const checked = useSyncExternalStore(systems?.subscribe ?? noSubscribe, () =>
+    id === null ? undefined : systems?.system(id),
+  );
+  useEffect(() => {
+    if (id !== null) systems?.request(id);
+  }, [systems, id]);
+  const os = id === null ? localOs : checked;
+  const mark = osMark(os);
+  if (mark) {
+    return (
+      <span
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- the mark is an image or a masked span; the wrapper names it
+        role="img"
+        aria-label={mark.label}
+        data-os={os}
+        className="inline-flex shrink-0 text-muted"
+      >
+        <BrandMark mark={mark} />
+      </span>
+    );
+  }
+  const props = { className: "shrink-0 text-muted", "data-os": os ?? "" };
+  if (id !== null) return <Server {...props} />;
   return <LinuxMark {...props} />;
 }
 
@@ -1106,6 +1152,7 @@ function HostRow({
   row,
   description,
   localOs,
+  systems,
   addProject,
   onAddProject,
   menu,
@@ -1116,6 +1163,7 @@ function HostRow({
   row: Extract<Row, { kind: "host" }>;
   description: string | false | undefined;
   localOs: LocalOs;
+  systems: HostSystems | undefined;
   /** Whether the row offers Add project; off while the projects are not in. */
   addProject: boolean;
   onAddProject: () => void;
@@ -1153,7 +1201,7 @@ function HostRow({
       {gone ? (
         <Warning className="shrink-0 text-error" />
       ) : (
-        <OsMark host={host} localOs={localOs} />
+        <OsMark host={host} localOs={localOs} systems={systems} />
       )}
       <span className="min-w-0 truncate font-semibold text-text-2" data-tip={hostTip(host)}>
         {label}
@@ -1249,6 +1297,7 @@ function TabRow({
   active,
   lost,
   source,
+  icon,
   menu,
   onRename,
   onActivate,
@@ -1256,6 +1305,8 @@ function TabRow({
   ...rest
 }: RowProps & {
   row: Extract<Row, { kind: "tab" }>;
+  /** The row's icon; the terminal icon without one. */
+  icon: ReactNode;
   active: boolean;
   /** The host no longer lists this tab's session: the tab stays and says so. */
   lost: boolean;
@@ -1289,7 +1340,7 @@ function TabRow({
       {...(menu && { menu: (props: MenuPresentation) => menu(props, rename) })}
       className="text-[13px] text-muted"
     >
-      <TerminalMark size={15} className="shrink-0" />
+      {icon ?? <TerminalMark size={15} className="shrink-0" />}
       {renaming ? (
         <TabRenameField
           className="w-full"

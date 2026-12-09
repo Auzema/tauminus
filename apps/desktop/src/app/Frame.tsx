@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { Button, IconButton } from "@/design/Button.tsx";
+import { cx } from "@/design/cx.ts";
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
 import { PanelLeft, PanelRight, Search, TerminalMark } from "@/design/icons.tsx";
 import { Sheet } from "@/design/Sheet.tsx";
@@ -43,6 +44,12 @@ import {
   inspectorKeyTo,
   statusText,
 } from "./frame.ts";
+
+/**
+ * The header's search button sits at the header's centre, whatever the
+ * controls on either side, as in the UI reference (tau.css `.td-palette-btn`).
+ */
+const PALETTE_CENTRE = "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2";
 
 /** What the frame tells what sits in its sidebar slot. */
 interface FrameApi {
@@ -103,7 +110,6 @@ export interface FrameProps {
    */
   cover?: ReactNode;
   status: StatusHost;
-  workspaceLabel?: string | undefined;
   statusProject?: string | undefined;
   /** Quiet controls or marks shown on the right of the status bar. */
   statusExtra?: ReactNode;
@@ -132,7 +138,10 @@ export interface FrameProps {
  * The window: a header, a body with a sidebar, the work area and an
  * Inspector, and a status bar. The body's own width decides the mode (see
  * `frameMode`): what does not fit beside the work area becomes a sheet over
- * it. The OS draws the window controls. O(1) per render.
+ * it. The window has no native title bar: the header is its title bar, and
+ * its empty space moves the window and maximises it on a double click
+ * (`data-tauri-drag-region`, which Tauri honours only on the element pressed,
+ * never through a button). O(1) per render.
  */
 export function Frame({
   sidebar,
@@ -148,7 +157,6 @@ export function Frame({
   banner,
   cover,
   status,
-  workspaceLabel,
   statusProject,
   statusExtra,
   sidebarLayout,
@@ -284,11 +292,15 @@ export function Frame({
         data-frame-mode={mode}
         className="flex h-dvh min-h-0 flex-col bg-background pt-[env(safe-area-inset-top)] text-foreground"
       >
-        <header className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-background px-1.5">
+        <header
+          data-tauri-drag-region
+          className="relative flex h-10 shrink-0 items-center gap-1 border-b border-line bg-background px-1.5"
+        >
           <IconButton
             label={toggleLabel}
             icon={<PanelLeft />}
-            pressed={navShown}
+            // A narrow window's button opens and closes the hosts sheet: expanded, not pressed.
+            {...(mode === "narrow" ? { "aria-expanded": navShown } : { pressed: navShown })}
             {...(shortcuts?.sidebar ? { kbd: shortcuts.sidebar } : {})}
             onClick={() =>
               mode === "narrow"
@@ -300,15 +312,22 @@ export function Frame({
             }
           />
           <AppMenu entries={menu} />
-          <div className="min-w-0 flex-1 truncate text-center text-sm" title={workspaceLabel}>
-            {workspaceLabel}
-          </div>
+          <div data-tauri-drag-region className="min-w-0 flex-1 self-stretch" aria-hidden="true" />
           {mode === "narrow" ? (
-            <IconButton label="Search commands" icon={<Search />} onClick={onSearch} />
+            <IconButton
+              label="Search commands"
+              icon={<Search />}
+              className={PALETTE_CENTRE}
+              onClick={onSearch}
+            />
           ) : (
             <Button
               size="sm"
               icon={<Search />}
+              className={cx(
+                PALETTE_CENTRE,
+                "min-w-[220px] justify-start max-[1100px]:min-w-0 [&_kbd]:ml-auto",
+              )}
               aria-label="Search commands"
               {...(shortcuts?.palette ? { kbd: shortcuts.palette } : {})}
               onClick={onSearch}
