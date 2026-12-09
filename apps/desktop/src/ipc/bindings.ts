@@ -692,6 +692,11 @@ export const commands = {
 	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
 	cloudMachineTerminate: (machine: CloudMachineView) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
 	cloudMachineSsh: (machine: CloudMachineView) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	managedMachineSettings: () => __TAURI_INVOKE<ManagedSettings>("managed_machine_settings"),
+	managedMachineList: () => typedError<ManagedLease[], CommandError>(__TAURI_INVOKE("managed_machine_list")),
+	managedMachineCreate: (ask: ManagedAsk) => typedError<ManagedLease, CommandError>(__TAURI_INVOKE("managed_machine_create", { ask })),
+	managedMachineSsh: (leaseId: string, checkoutId: string) => typedError<ManagedSsh, CommandError>(__TAURI_INVOKE("managed_machine_ssh", { leaseId, checkoutId })),
+	managedMachineRemove: (leaseId: string, checkoutId: string) => typedError<null, CommandError>(__TAURI_INVOKE("managed_machine_remove", { leaseId, checkoutId })),
 	azureMachineScopes: () => typedError<AzureScope[], CommandError>(__TAURI_INVOKE("azure_machine_scopes")),
 	azureMachineList: (scope: AzureScope) => typedError<AzureInventory, CommandError>(__TAURI_INVOKE("azure_machine_list", { scope })),
 	azureMachineCreate: (ask: AzureAsk) => typedError<AzureMachine, CommandError>(__TAURI_INVOKE("azure_machine_create", { ask })),
@@ -3125,6 +3130,31 @@ export type LoginIdentityView = {
 	/**  The vault is locked, so what the identity holds is not known yet. */
 	locked: boolean,
 };
+
+export type ManagedAsk = {
+	projectId: string,
+	checkout: string | null,
+	ttlHours: number,
+};
+
+export type ManagedLease = {
+	leaseId: string,
+	checkoutId: string,
+	expiresAt: number,
+	status: ManagedStatus,
+};
+
+export type ManagedSettings = {
+	endpoint: string | null,
+};
+
+export type ManagedSsh = {
+	address: string,
+	hostKey: string,
+	configPath: string,
+};
+
+export type ManagedStatus = "pending" | "unverified" | "active" | "terminating";
 
 export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
 

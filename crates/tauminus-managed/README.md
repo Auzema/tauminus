@@ -1,0 +1,22 @@
+<!-- SPDX-FileCopyrightText: 2026 Tauminus contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# Managed worktree machines
+
+The `tauminus-managed` binary provisions EC2 worktree machines using the operator's AWS CLI account. Run one worker, state directory, TLS route and bearer credential per customer account. The configured EC2 key pair must belong to that customer. The operator's AWS CLI profile needs the same EC2 operations as the desktop EC2 provider. No desktop cloud credentials or checkout files are uploaded.
+
+The worker reads these environment variables at startup.
+
+| Variable | Value |
+| --- | --- |
+| `TAUMINUS_MANAGED_LISTEN` | An IP loopback address and port behind the operator's HTTPS reverse proxy. |
+| `TAUMINUS_MANAGED_ACCOUNT` | Stable operator-assigned customer identifier. A worker refuses a ledger registered to a different account. |
+| `TAUMINUS_MANAGED_STATE` | A persistent, private directory for the SQLite lease ledger. |
+| `TAUMINUS_MANAGED_EC2_TEMPLATE` | A JSON file containing `profile`, `account`, `region`, `imageId`, `instanceType`, `subnetId`, `securityGroupId`, and `keyName`. Use an AMI suitable for the existing EC2 console-key and expiry bootstrap. |
+| `TAUMINUS_MANAGED_TOKEN` | The account's randomly generated bearer credential, at least 32 characters. |
+
+Forward authenticated traffic to `POST /v1/managed-machines`. Preserve the Authorization header and exclude it and request bodies from proxy logs. Keep the ledger across restarts. Existing leases retain the original operator template and verified provider route after defaults change. Keep the original profile available through cleanup. The worker retries cleanup on startup and every 30 seconds. EC2 termination acknowledgement keeps the lease in inventory until the provider confirms completion.
+
+On the desktop, set `TAUMINUS_MANAGED_ENDPOINT` to the operator's HTTPS base URL, including any routing prefix. Store the account token in the operating system credential manager under service `io.github.kkloudtarus.tauminus` and account `managed-vm-<hash>`. The hash is lowercase SHA-256 of the fully qualified request URL, including `/v1/managed-machines`, as displayed by the managed settings command. The desktop reads the token only for this endpoint. Local fixtures may use HTTP on a literal loopback address.
+
+In **Hosts > Worktree machines**, choose the managed option and approve the operator, checkout and expiry. The service retains opaque checkout and lease identifiers, the provider receipt, expiry, and the verified console public key while the lease is open. The short-lived approval receipt prevents replay after cleanup. Guest code runs on the operator's infrastructure.

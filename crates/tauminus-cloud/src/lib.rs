@@ -18,6 +18,7 @@ use tokio::sync::Semaphore;
 
 pub mod azure;
 pub mod machines;
+pub mod managed;
 mod parse;
 
 /// How long one command may take: `az` alone starts in seconds.

@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import {
+  commands,
+  type CommandError,
+  type ManagedAsk,
+  type ManagedLease,
+  type ManagedSettings,
+  type ManagedSsh,
+} from "./bindings.ts";
+import { SessionCommandError } from "./sessions.ts";
+
+export type { ManagedLease };
+
+export interface ManagedMachinesClient {
+  settings(): Promise<ManagedSettings>;
+  list(): Promise<ManagedLease[]>;
+  create(ask: ManagedAsk): Promise<ManagedLease>;
+  ssh(leaseId: string, checkoutId: string): Promise<ManagedSsh>;
+  remove(leaseId: string, checkoutId: string): Promise<void>;
+}
+
+async function unwrap<T>(
+  pending: Promise<{ status: "ok"; data: T } | { status: "error"; error: CommandError }>,
+): Promise<T> {
+  const result = await pending;
+  if (result.status === "error") throw new SessionCommandError(result.error);
+  return result.data;
+}
+
+export const managedMachines: ManagedMachinesClient = {
+  settings: () => commands.managedMachineSettings(),
+  list: () => unwrap(commands.managedMachineList()),
+  create: (ask) => unwrap(commands.managedMachineCreate(ask)),
+  ssh: (leaseId, checkoutId) => unwrap(commands.managedMachineSsh(leaseId, checkoutId)),
+  remove: async (leaseId, checkoutId) => {
+    await unwrap(commands.managedMachineRemove(leaseId, checkoutId));
+  },
+};

@@ -18,6 +18,8 @@ import { type CloudMachinesStore, machineKey, scopeLabel } from "./cloud-machine
 import { messageOf } from "./hosts-store.ts";
 import { AzureMachinesPanel } from "./AzureMachinesPanel.tsx";
 import { azureMachines } from "@/ipc/azure-machines.ts";
+import { managedMachines } from "@/ipc/managed-machines.ts";
+import { ManagedMachinesPanel } from "./ManagedMachinesPanel.tsx";
 
 type LaunchField = keyof Omit<CloudMachineAsk, "scope" | "worktree" | "checkout" | "ttlHours">;
 const launchFields: [LaunchField, string, string][] = [
@@ -81,6 +83,7 @@ export function CloudMachinesDialog({
   const inventory = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [creating, setCreating] = useState(false);
   const [azure, setAzure] = useState(false);
+  const [managed, setManaged] = useState(false);
   const [azureBusy, setAzureBusy] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ProjectView>();
   const [checkout, setCheckout] = useState<string>();
@@ -196,10 +199,38 @@ export function CloudMachinesDialog({
       }
     >
       <div className="flex flex-col gap-3">
-        <Button disabled={locked} onClick={() => setAzure(!azure)}>
-          {azure ? "Back to EC2" : "Azure DevTest Labs"}
-        </Button>
-        {azure ? (
+        <Field label="Provisioning">
+          {(control) => (
+            <Select
+              {...control}
+              value={managed ? "managed" : "cli"}
+              disabled={locked}
+              options={[
+                { value: "cli", label: "My cloud CLI" },
+                { value: "managed", label: "Managed service" },
+              ]}
+              onChange={(mode) => {
+                setManaged(mode === "managed");
+                setError("");
+                setNotice("");
+                setPinned(undefined);
+              }}
+            />
+          )}
+        </Field>
+        {!managed && (
+          <Button disabled={locked} onClick={() => setAzure(!azure)}>
+            {azure ? "Back to EC2" : "Azure DevTest Labs"}
+          </Button>
+        )}
+        {managed ? (
+          <ManagedMachinesPanel
+            client={managedMachines}
+            projects={projects}
+            listCheckouts={listCheckouts}
+            onBusy={setAzureBusy}
+          />
+        ) : azure ? (
           <AzureMachinesPanel
             client={azureMachines}
             onBusy={setAzureBusy}

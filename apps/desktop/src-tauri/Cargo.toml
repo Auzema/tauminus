@@ -39,6 +39,9 @@ rand = "0.10"
 semver = "1"
 # Stable identifiers for registered sibling worktrees; already locked for the desktop build.
 sha2 = { version = "=0.11.3", default-features = false }
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 # tauri::generate_context! reads plugin configuration with it.
 serde_json.workspace = true
@@ -99,6 +102,7 @@ webkit2gtk = { version = "3", features = ["v2_24"] }
 arboard.workspace = true
 
 [dev-dependencies]
+tauminus-managed = { path = "../../../crates/tauminus-managed" }
 # Inspect the deflated payload of an encrypted object captured by the test bucket.
 flate2 = "1.1.10"
 # The in-memory state store the inventory tests read through.

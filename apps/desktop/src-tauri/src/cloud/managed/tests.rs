@@ -1,0 +1,597 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use tauminus_managed::{
+    Fault, Record, Service, http,
+    provider::{LaunchFailure, Observed, Provider},
+};
+
+const TOKEN: &str = "local-fixture-account-token-at-least-32-bytes";
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+fn clock() -> u64 {
+    CLOCK.load(Ordering::Relaxed)
+}
+fn public_key(fill: u8) -> String {
+    let mut wire = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    wire.extend([fill; 32]);
+    format!("ssh-ed25519 {}", STANDARD.encode(wire))
+}
+struct Machine {
+    instance: String,
+    checkout: String,
+    expiry: u64,
+    terminated: bool,
+}
+#[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "The fixture independently injects transport, observation and termination failures."
+)]
+struct FakeState {
+    machines: HashMap<String, Machine>,
+    creates: usize,
+    terminations: Vec<String>,
+    key: String,
+    lose_reply: bool,
+    refusal: Option<LaunchFailure>,
+    hide_next: bool,
+    unverified_checkout: Option<String>,
+    pause_observation: bool,
+    delayed_termination: bool,
+}
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<FakeState>>, &'static str);
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "The local provider fixture implements the asynchronous operator API."
+)]
+impl Provider for Fake {
+    fn configuration(&self) -> &str {
+        self.1
+    }
+    async fn create(&self, r: &Record) -> Result<String, LaunchFailure> {
+        let mut s = self.0.borrow_mut();
+        if let Some(failure) = s.refusal.take() {
+            return Err(failure);
+        }
+        assert!(
+            !s.machines.contains_key(&r.id),
+            "a replay allocated a second VM"
+        );
+        s.creates += 1;
+        let instance = format!("vm-{}", s.creates);
+        s.machines.insert(
+            r.id.clone(),
+            Machine {
+                instance: instance.clone(),
+                checkout: r.checkout.clone(),
+                expiry: r.expires,
+                terminated: false,
+            },
+        );
+        if std::mem::take(&mut s.lose_reply) {
+            return Err(LaunchFailure::Uncertain);
+        }
+        Ok(instance)
+    }
+    async fn observe(&self, r: &Record) -> Result<Observed, Fault> {
+        assert_eq!(r.configuration, "fixture-account/old-ami");
+        if self.0.borrow().pause_observation {
+            std::future::pending::<()>().await;
+        }
+        if self.0.borrow().unverified_checkout.as_ref() == Some(&r.checkout) {
+            return Err(Fault::Unavailable);
+        }
+        if std::mem::take(&mut self.0.borrow_mut().hide_next) {
+            return Ok(Observed::Absent);
+        }
+        let state = self.0.borrow();
+        let Some(m) = state.machines.get(&r.id) else {
+            return Ok(Observed::Absent);
+        };
+        if m.checkout != r.checkout || m.expiry != r.expires {
+            return Err(Fault::Conflict);
+        }
+        Ok(if m.terminated {
+            Observed::Terminated(m.instance.clone())
+        } else {
+            Observed::Active(m.instance.clone())
+        })
+    }
+    async fn connection(&self, r: &Record, id: &str) -> Result<(IpAddr, String), Fault> {
+        let s = self.0.borrow();
+        let vm = s.machines.get(&r.id).ok_or(Fault::NotFound)?;
+        if vm.instance != id || vm.checkout != r.checkout || vm.terminated {
+            return Err(Fault::Conflict);
+        }
+        Ok(("192.0.2.10".parse().unwrap(), s.key.clone()))
+    }
+    async fn terminate(&self, r: &Record, id: &str) -> Result<(), Fault> {
+        let mut s = self.0.borrow_mut();
+        let delayed = s.delayed_termination;
+        let vm = s.machines.get_mut(&r.id).ok_or(Fault::NotFound)?;
+        if vm.instance != id || vm.checkout != r.checkout {
+            return Err(Fault::Conflict);
+        }
+        vm.terminated = !delayed;
+        s.terminations.push(id.to_string());
+        Ok(())
+    }
+}
+async fn server(
+    path: &Path,
+    provider: &Fake,
+) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let service = Service::open(path, "fixture-account", provider.clone()).unwrap();
+    (
+        endpoint,
+        tokio::task::spawn_local(http::serve(listener, service, TOKEN, clock)),
+    )
+}
+async fn stop(server: tokio::task::JoinHandle<std::io::Result<()>>) {
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "One operator lifecycle follows the same durable lease through restarts, pinning and expiry."
+)]
+async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_receiver() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let now = now().unwrap();
+            CLOCK.store(now, Ordering::Relaxed);
+            let tmp = tempfile::tempdir().unwrap();
+            let db = tmp.path().join("operator");
+            let original = tmp.path().join("sensitive-checkout-name");
+            fs::create_dir(&original).unwrap();
+            let other = tmp.path().join("other");
+            fs::create_dir(&other).unwrap();
+            let fake = Fake(Rc::default(),"fixture-account/old-ami");
+            let (endpoint, first) = server(&db, &fake).await;
+            let mut desktop = Managed {
+                dir: tmp.path().join("desktop"),
+                endpoint: Some(endpoint.clone()),
+                token: Some(TOKEN.into()),
+            };
+            let ask = ManagedAsk {
+                project_id: "project-original".to_string(),
+                checkout: None,
+                ttl_hours: 1,
+            };
+            let resolve = || std::future::ready(Ok(original.clone()));
+            let cancelled = approved_create(&desktop, &ask, resolve, async |question| {
+                assert!(
+                    question.contains(&endpoint)
+                        && question.contains("runs your code")
+                        && question.contains("1 hours")
+                );
+                Err(CommandError::new(ErrorCode::Cancelled, "Cancelled"))
+            })
+            .await;
+            assert!(cancelled.is_err());
+            assert_eq!(fake.0.borrow().creates, 0);
+            let calls = Cell::new(0);
+            assert!(
+                approved_create(
+                    &desktop,
+                    &ask,
+                    || {
+                        let n = calls.replace(calls.get() + 1);
+                        std::future::ready(Ok(if n == 0 {
+                            original.clone()
+                        } else {
+                            other.clone()
+                        }))
+                    },
+                    async |_| Ok(())
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(fake.0.borrow().creates, 0);
+            let url=desktop.endpoint().unwrap();
+            let tls=rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions().and_then(BuilderVerifierExt::with_platform_verifier).unwrap().with_no_client_auth();
+            let raw=Client::builder().no_proxy().tls_backend_preconfigured(tls).build().unwrap();
+            let bad=raw.post(url.clone()).bearer_auth("wrong").json(&Request::List).send().await.unwrap();
+            assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
+            let extra=raw.post(url).bearer_auth(TOKEN).json(&serde_json::json!({"action":"create","checkoutId":"ab".repeat(32),"ttlHours":1,"approvalId":"cd".repeat(16),"approvedAt":now,"credentials":"synthetic"})).send().await.unwrap();
+            assert_eq!(extra.status(),reqwest::StatusCode::BAD_REQUEST);
+            assert_eq!(fake.0.borrow().creates,0);
+            fake.0.borrow_mut().lose_reply = true;
+            assert!(
+                approved_create(&desktop, &ask, resolve, async |_| Ok(()))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fake.0.borrow().creates, 1);
+            stop(first).await;
+            assert!(matches!(Service::open(&db,"another-account",fake.clone()), Err(Fault::Conflict)));
+            let (endpoint, second) = server(&db, &fake).await;
+            desktop.endpoint = Some(endpoint);
+            let lease = approved_create(&desktop, &ask, resolve, async |_| Ok(()))
+                .await
+                .unwrap();
+            assert!(valid_id(&lease.checkout_id, 32));
+            assert_eq!(fake.0.borrow().creates, 1);
+            assert_eq!(
+                fake.0.borrow().machines[&lease.lease_id].checkout,
+                lease.checkout_id
+            );
+            assert_eq!(u64::from(lease.expires_at), now + 3600);
+            let other_ask = ManagedAsk {
+                project_id: "project-sibling".into(),
+                checkout: None,
+                ttl_hours: 2,
+            };
+            let sibling = approved_create(
+                &desktop,
+                &other_ask,
+                || std::future::ready(Ok(other.clone())),
+                async |_| Ok(()),
+            )
+            .await
+            .unwrap();
+            assert_ne!(sibling.checkout_id, lease.checkout_id);
+            assert_eq!(fake.0.borrow().creates, 2);
+            assert!(
+                desktop
+                    .call(&Request::Remove {
+                        lease_id: lease.lease_id.clone(),
+                        checkout_id: sibling.checkout_id.clone()
+                    })
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fake.0.borrow().terminations.len(), 0);
+            assert!(
+                connection(&desktop, &lease.lease_id, &lease.checkout_id)
+                    .await
+                    .is_err()
+            );
+            let key = public_key(7);
+            fake.0.borrow_mut().key = key.clone();
+            let pinned = connection(&desktop, &lease.lease_id, &lease.checkout_id)
+                .await
+                .unwrap();
+            assert_eq!(pinned.host_key, key);
+            let config = fs::read_to_string(&pinned.config_path).unwrap();
+            assert!(config.contains("StrictHostKeyChecking yes") && config.contains("192.0.2.10"));
+            let known = Path::new(&pinned.config_path)
+                .parent()
+                .unwrap()
+                .join("known_hosts");
+            assert!(fs::read_to_string(&known).unwrap().contains(&key));
+            fake.0.borrow_mut().key = public_key(8);
+            assert!(
+                connection(&desktop, &lease.lease_id, &lease.checkout_id)
+                    .await
+                    .is_err()
+            );
+            assert!(fs::read_to_string(&known).unwrap().contains(&key));
+            stop(second).await;
+            CLOCK.store(now+5400,Ordering::Relaxed);
+            let replaced=Fake(Rc::clone(&fake.0),"fixture-account/new-ami");
+            let mut service=Service::open(&db,"fixture-account",replaced).unwrap();
+            fake.0.borrow_mut().delayed_termination=true;
+            service.reap(clock()).await.unwrap();
+            fake.0.borrow_mut().hide_next=true;
+            service.reap(clock()+1).await.unwrap();
+            let Reply::Inventory{leases}=service.handle(Request::List,clock()).await.unwrap() else {panic!("inventory")};
+            assert_eq!(leases.len(),2);
+            fake.0.borrow_mut().delayed_termination=false;
+            service.reap(clock()+2).await.unwrap();
+            service.reap(clock()+3).await.unwrap();
+            assert_eq!(fake.0.borrow().terminations,["vm-1","vm-1"]);
+            let Reply::Inventory { leases } = service.handle(Request::List, clock()).await.unwrap()
+            else {
+                panic!("inventory")
+            };
+            assert_eq!(leases.len(), 1);
+            assert_eq!(leases[0].lease_id, sibling.lease_id);
+            assert!(!fake.0.borrow().machines[&sibling.lease_id].terminated);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn definitive_refusals_free_capacity_but_an_uncertain_dispatch_survives_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake(Rc::default(), "fixture-account/old-ami");
+    let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
+    let now = 1_800_000_000;
+    let ask = |n: u128| Request::Create {
+        checkout_id: format!("{n:064x}"),
+        ttl_hours: 1,
+        approval_id: format!("{n:032x}"),
+        approved_at: now,
+    };
+    for n in 1..=4 {
+        fake.0.borrow_mut().refusal = Some(LaunchFailure::Rejected);
+        assert!(service.handle(ask(n), now).await.is_err());
+    }
+    fake.0.borrow_mut().refusal = Some(LaunchFailure::Uncertain);
+    assert!(service.handle(ask(5), now).await.is_err());
+    drop(service);
+    let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
+    fake.0.borrow_mut().refusal = Some(LaunchFailure::Rejected);
+    assert!(service.handle(ask(5), now).await.is_err());
+    for n in 6..=8 {
+        assert!(matches!(
+            service.handle(ask(n), now).await.unwrap(),
+            Reply::Lease { .. }
+        ));
+    }
+    assert_eq!(service.handle(ask(9), now).await, Err(Fault::Conflict));
+    let Reply::Inventory { leases } = service.handle(Request::List, now).await.unwrap() else {
+        panic!("inventory")
+    };
+    assert_eq!(leases.len(), 4);
+    assert_eq!(
+        leases
+            .iter()
+            .filter(|l| l.status == ManagedStatus::Pending)
+            .count(),
+        1
+    );
+    let external = leases
+        .iter()
+        .find(|l| l.checkout_id == format!("{:064x}", 6))
+        .unwrap();
+    fake.0
+        .borrow_mut()
+        .machines
+        .get_mut(&external.lease_id)
+        .unwrap()
+        .terminated = true;
+    assert_eq!(service.handle(ask(6), now).await, Err(Fault::Conflict));
+    let another = leases
+        .iter()
+        .find(|l| l.checkout_id == format!("{:064x}", 7))
+        .unwrap();
+    fake.0
+        .borrow_mut()
+        .machines
+        .get_mut(&another.lease_id)
+        .unwrap()
+        .terminated = true;
+    let Reply::Inventory { leases } = service.handle(Request::List, now).await.unwrap() else {
+        panic!("inventory")
+    };
+    assert_eq!(leases.len(), 2);
+    assert_eq!(fake.0.borrow().creates, 3);
+}
+
+#[tokio::test]
+async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
+    use tokio::{
+        io::AsyncReadExt as _,
+        net::{TcpListener, TcpStream},
+    };
+    tokio::task::LocalSet::new().run_until(async {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        let db = temp.path().join("operator");
+        let fake = Fake(Rc::default(), "fixture-account/old-ami");
+        let bind = || TcpListener::bind("127.0.0.1:0");
+        let upstream = bind().await.unwrap();
+        let backend = upstream.local_addr().unwrap();
+        let service = Service::open(&db, "fixture-account", fake.clone()).unwrap();
+        let first = tokio::task::spawn_local(http::serve(upstream, service, TOKEN, http::unix_seconds));
+        let relay = bind().await.unwrap();
+        let endpoint = format!("http://{}", relay.local_addr().unwrap());
+        let desktop = Managed { dir: temp.path().join("desktop"), endpoint: Some(endpoint), token: Some(TOKEN.into()) };
+        let ask = ManagedAsk { project_id: "project".into(), checkout: None, ttl_hours: 1 };
+        let resolve = || std::future::ready(Ok(checkout.clone()));
+
+        // Forward the desktop request. Read the operator's full response, then close the
+        // downstream socket before it receives a status line or any of the response body.
+        let drop_reply = tokio::task::spawn_local(async move {
+            let (mut client, _) = relay.accept().await.unwrap();
+            let upstream = TcpStream::connect(backend).await.unwrap();
+            let (mut input, mut output) = upstream.into_split();
+            let (mut downstream_input, _) = client.split();
+            let mut response = Vec::new();
+            tokio::select! {
+                sent = tokio::io::copy(&mut downstream_input, &mut output) => panic!("downstream closed before first response: {sent:?}"),
+                read = input.read_to_end(&mut response) => { read.unwrap(); }
+            }
+            drop(client);
+            let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 200"));
+            let Reply::Lease { lease } = serde_json::from_slice(&response[split+4..]).unwrap() else { panic!("lease") };
+            (relay, lease)
+        });
+        assert!(approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.is_err());
+        let (relay, committed) = drop_reply.await.unwrap();
+        assert_eq!(fake.0.borrow().creates, 1);
+        stop(first).await;
+
+        // A missing provider observation must not cause redispatch after the restart.
+        let upstream = bind().await.unwrap();
+        let backend = upstream.local_addr().unwrap();
+        let service = Service::open(&db, "fixture-account", fake.clone()).unwrap();
+        let second = tokio::task::spawn_local(http::serve(upstream, service, TOKEN, http::unix_seconds));
+        let pass_replies = tokio::task::spawn_local(async move {
+            for _ in 0..2 {
+                let (mut client, _) = relay.accept().await.unwrap();
+                let mut upstream = TcpStream::connect(backend).await.unwrap();
+                tokio::io::copy_bidirectional(&mut client, &mut upstream).await.unwrap();
+            }
+        });
+        fake.0.borrow_mut().hide_next = true;
+        assert!(approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.is_err());
+        let recovered = approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.unwrap();
+        assert_eq!(recovered.lease_id, committed.lease_id);
+        assert_eq!(recovered.checkout_id, committed.checkout_id);
+        assert_eq!(u64::from(recovered.expires_at), committed.expires_at);
+        assert_eq!(fake.0.borrow().creates, 1);
+        pass_replies.await.unwrap();
+        stop(second).await;
+    }).await;
+}
+
+#[tokio::test]
+async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow_exact_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake(Rc::default(), "fixture-account/old-ami");
+    let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
+    let now = 1_800_000_000;
+    let ask = |n: u128| Request::Create {
+        checkout_id: format!("{n:064x}"),
+        ttl_hours: 1,
+        approval_id: format!("{n:032x}"),
+        approved_at: now,
+    };
+    for n in 1..=4 {
+        fake.0.borrow_mut().unverified_checkout = Some(format!("{n:064x}"));
+        assert_eq!(service.handle(ask(n), now).await, Err(Fault::Unavailable));
+    }
+    assert_eq!(fake.0.borrow().creates, 0);
+    drop(service);
+    let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
+    let Reply::Lease { lease: healthy } = service.handle(ask(5), now).await.unwrap() else {
+        panic!("first lease")
+    };
+    let Reply::Lease { lease: unknown } = service.handle(ask(6), now).await.unwrap() else {
+        panic!("second lease")
+    };
+    fake.0.borrow_mut().unverified_checkout = Some(unknown.checkout_id.clone());
+    assert_eq!(service.handle(ask(6), now).await, Err(Fault::Unavailable));
+    fake.0.borrow_mut().unverified_checkout = None;
+    for terminated in [false, true] {
+        {
+            let mut state = fake.0.borrow_mut();
+            let vm = state.machines.get_mut(&unknown.lease_id).unwrap();
+            vm.instance = "wrong-vm".into();
+            vm.terminated = terminated;
+        }
+        let Reply::Inventory { leases } = service.handle(Request::List, now).await.unwrap() else {
+            panic!("inventory")
+        };
+        assert!(
+            leases
+                .iter()
+                .any(|l| l.lease_id == unknown.lease_id && l.status == ManagedStatus::Unverified)
+        );
+        assert!(leases.contains(&healthy));
+        assert_eq!(
+            service
+                .handle(
+                    Request::Remove {
+                        lease_id: unknown.lease_id.clone(),
+                        checkout_id: unknown.checkout_id.clone()
+                    },
+                    now
+                )
+                .await,
+            Err(Fault::Conflict)
+        );
+        assert_eq!(fake.0.borrow().terminations.len(), 0);
+    }
+    fake.0
+        .borrow_mut()
+        .machines
+        .get_mut(&unknown.lease_id)
+        .unwrap()
+        .terminated = false;
+    let Reply::Inventory { leases } = service.handle(Request::List, now).await.unwrap() else {
+        panic!("inventory")
+    };
+    assert_eq!(leases.len(), 2);
+    assert!(leases.contains(&healthy));
+    assert!(
+        leases
+            .iter()
+            .any(|l| l.lease_id == unknown.lease_id && l.status == ManagedStatus::Unverified)
+    );
+    assert_eq!(
+        service
+            .handle(
+                Request::Remove {
+                    lease_id: healthy.lease_id,
+                    checkout_id: healthy.checkout_id
+                },
+                now
+            )
+            .await
+            .unwrap(),
+        Reply::Removed
+    );
+    assert_eq!(fake.0.borrow().terminations, ["vm-1"]);
+    let Reply::Inventory { leases } = service.handle(Request::List, now).await.unwrap() else {
+        panic!("inventory")
+    };
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].lease_id, unknown.lease_id);
+    assert_eq!(leases[0].status, ManagedStatus::Unverified);
+    assert!(!fake.0.borrow().machines[&unknown.lease_id].terminated);
+}
+
+#[tokio::test]
+async fn interrupted_first_observation_releases_only_undispatched_capacity_on_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake(Rc::default(), "fixture-account/old-ami");
+    let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
+    let now = 1_800_000_000;
+    let ask = |n: u128| Request::Create {
+        checkout_id: format!("{n:064x}"),
+        ttl_hours: 1,
+        approval_id: format!("{n:032x}"),
+        approved_at: now,
+    };
+    fake.0.borrow_mut().refusal = Some(LaunchFailure::Uncertain);
+    assert_eq!(service.handle(ask(1), now).await, Err(Fault::Unavailable));
+    fake.0.borrow_mut().unverified_checkout = Some(format!("{:064x}", 1));
+    assert_eq!(service.handle(ask(1), now).await, Err(Fault::Unavailable));
+    for n in [2, 3] {
+        assert!(matches!(
+            service.handle(ask(n), now).await.unwrap(),
+            Reply::Lease { .. }
+        ));
+    }
+    fake.0.borrow_mut().pause_observation = true;
+    tokio::select! {
+        biased;
+        result = service.handle(ask(4), now) => panic!("lookup should remain pending: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    fake.0.borrow_mut().pause_observation = false;
+    assert_eq!(service.handle(ask(5), now).await, Err(Fault::Conflict));
+    drop(service);
+    let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
+    assert!(matches!(
+        service.handle(ask(5), now).await.unwrap(),
+        Reply::Lease { .. }
+    ));
+    assert_eq!(service.handle(ask(6), now).await, Err(Fault::Conflict));
+    let Reply::Inventory { leases } = service.handle(Request::List, now).await.unwrap() else {
+        panic!("inventory")
+    };
+    assert_eq!(leases.len(), 4);
+    assert!(
+        leases.iter().any(
+            |l| l.checkout_id == format!("{:064x}", 1) && l.status == ManagedStatus::Unverified
+        )
+    );
+    assert!(
+        leases
+            .iter()
+            .all(|l| l.checkout_id != format!("{:064x}", 4))
+    );
+    assert_eq!(fake.0.borrow().creates, 3);
+}

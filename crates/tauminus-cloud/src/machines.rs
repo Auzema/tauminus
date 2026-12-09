@@ -93,6 +93,14 @@ pub enum Ec2LaunchState {
     Terminated,
 }
 
+/// Exact instance observed under the immutable EC2 client token.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum Ec2TokenReceipt {
+    Absent,
+    Active(String),
+    Terminated(String),
+}
+
 fn refused(run: &tauminus_cli::Run) -> Ec2CreateError {
     // AWS CLI v2 exit 254 means the service returned an error. Only explicit
     // RunInstances rejections that cannot have allocated this request qualify.
@@ -332,6 +340,19 @@ impl Clis {
         scope: &Ec2Scope,
         token: &str,
     ) -> Result<Ec2LaunchState, String> {
+        Ok(match self.ec2_token_receipt(scope, token).await? {
+            Ec2TokenReceipt::Absent => Ec2LaunchState::Absent,
+            Ec2TokenReceipt::Active(_) => Ec2LaunchState::Active,
+            Ec2TokenReceipt::Terminated(_) => Ec2LaunchState::Terminated,
+        })
+    }
+
+    /// Recover an exact provider instance ID using its immutable launch token.
+    pub async fn ec2_token_receipt(
+        &self,
+        scope: &Ec2Scope,
+        token: &str,
+    ) -> Result<Ec2TokenReceipt, String> {
         if !word(token, 64) {
             return Err("invalid EC2 launch token".into());
         }
@@ -340,10 +361,10 @@ impl Clis {
         let response = session
             .json(&["ec2", "describe-instances", "--filters", &filter])
             .await?;
-        let mut state = Ec2LaunchState::Absent;
+        let mut state = Ec2TokenReceipt::Absent;
         for res in reservations(&response)? {
             for row in reservation(scope, res)? {
-                if state != Ec2LaunchState::Absent
+                if state != Ec2TokenReceipt::Absent
                     || row["ClientToken"].as_str() != Some(token)
                     || !row["InstanceId"]
                         .as_str()
@@ -351,10 +372,14 @@ impl Clis {
                 {
                     return Err("EC2 returned an ambiguous launch identity".into());
                 }
+                let id = row["InstanceId"]
+                    .as_str()
+                    .ok_or("EC2 omitted the instance ID")?
+                    .to_owned();
                 state = match row["State"]["Name"].as_str() {
-                    Some("terminated") => Ec2LaunchState::Terminated,
+                    Some("terminated") => Ec2TokenReceipt::Terminated(id),
                     Some("pending" | "running" | "shutting-down" | "stopping" | "stopped") => {
-                        Ec2LaunchState::Active
+                        Ec2TokenReceipt::Active(id)
                     }
                     _ => return Err("EC2 returned an unknown instance state".into()),
                 };

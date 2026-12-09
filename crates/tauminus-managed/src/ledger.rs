@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{Fault, MAX_APPROVAL_AGE, MAX_PER_ACCOUNT, Record, valid_id};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
+use std::{
+    fs::{self, File},
+    path::Path,
+};
+
+#[derive(Debug)]
+pub(super) struct Ledger {
+    db: Connection,
+    _lock: File,
+}
+fn row(r: &Row<'_>) -> rusqlite::Result<Record> {
+    Ok(Record {
+        id: r.get(0)?,
+        checkout: r.get(1)?,
+        expires: u64::from(r.get::<_, u32>(2)?),
+        ttl: r.get(3)?,
+        instance: r.get(4)?,
+        pin: r.get(5)?,
+        terminating: r.get(6)?,
+        configuration: r.get(7)?,
+        absent_since: r.get::<_, Option<u32>>(8)?.map(u64::from),
+    })
+}
+const SELECT: &str =
+    "SELECT id,checkout,expires,ttl,instance,pin,terminating,provider,absent_since FROM leases";
+impl Ledger {
+    pub(super) fn open(dir: &Path, account: &str) -> Result<Self, Fault> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        builder
+            .recursive(true)
+            .create(dir)
+            .map_err(|_| Fault::Unavailable)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("operator.lock"))
+            .map_err(|_| Fault::Unavailable)?;
+        lock.try_lock().map_err(|_| Fault::Unavailable)?;
+        let db = Connection::open(dir.join("managed.sqlite3"))?;
+        db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
+           CREATE TABLE IF NOT EXISTS operator_account(singleton INTEGER PRIMARY KEY CHECK(singleton=1), account TEXT NOT NULL);
+           CREATE TABLE IF NOT EXISTS leases(id TEXT PRIMARY KEY,checkout TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,ttl INTEGER NOT NULL,instance TEXT,pin TEXT,terminating INTEGER NOT NULL DEFAULT 0,provider TEXT NOT NULL,absent_since INTEGER,attempted INTEGER NOT NULL DEFAULT 0);
+           CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,lease TEXT NOT NULL,valid_until INTEGER NOT NULL);")?;
+        db.execute(
+            "INSERT OR IGNORE INTO operator_account(singleton,account) VALUES(1,?)",
+            [account],
+        )?;
+        let registered: String = db.query_row(
+            "SELECT account FROM operator_account WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?;
+        if registered != account {
+            return Err(Fault::Conflict);
+        }
+        // Exclusive ownership and the durable attempted flag prove these rows never dispatched.
+        db.execute(
+            "DELETE FROM leases WHERE attempted=0 AND instance IS NULL",
+            [],
+        )?;
+        db.execute(
+            "UPDATE leases SET absent_since=NULL WHERE absent_since IS NOT NULL",
+            [],
+        )?;
+        Ok(Self { db, _lock: lock })
+    }
+    pub(super) fn all(&self) -> Result<Vec<Record>, Fault> {
+        Ok(self
+            .db
+            .prepare(&format!("{SELECT} ORDER BY id"))?
+            .query_map([], row)?
+            .collect::<Result<_, _>>()?)
+    }
+    pub(super) fn exact(&self, checkout: &str, id: &str) -> Result<Record, Fault> {
+        if !valid_id(checkout, 32) || !valid_id(id, 16) {
+            return Err(Fault::Invalid);
+        }
+        self.db
+            .query_row(
+                &format!("{SELECT} WHERE checkout=? AND id=?"),
+                params![checkout, id],
+                row,
+            )
+            .optional()?
+            .ok_or(Fault::NotFound)
+    }
+    pub(super) fn reserve(
+        &mut self,
+        checkout: &str,
+        ttl: u8,
+        approval: &str,
+        approved_at: u64,
+        now: u64,
+        provider: &str,
+    ) -> Result<Record, Fault> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM approvals WHERE valid_until < ?",
+            [i64::try_from(now).map_err(|_| Fault::Invalid)?],
+        )?;
+        let old: Option<String> = tx
+            .query_row("SELECT lease FROM approvals WHERE id=?", [approval], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let existing = tx
+            .query_row(&format!("{SELECT} WHERE checkout=?"), [checkout], row)
+            .optional()?;
+        if old
+            .as_ref()
+            .is_some_and(|id| existing.as_ref().map(|l| &l.id) != Some(id))
+        {
+            return Err(Fault::Conflict);
+        }
+        let id = if let Some(r) = existing {
+            if r.ttl != ttl || r.terminating || r.expires <= now {
+                return Err(Fault::Conflict);
+            }
+            r.id
+        } else {
+            let count: u32 = tx.query_row("SELECT count(*) FROM leases", [], |r| r.get(0))?;
+            if count >= MAX_PER_ACCOUNT {
+                return Err(Fault::Conflict);
+            }
+            let id = format!("{:032x}", rand::random::<u128>());
+            let expires = now
+                .checked_add(u64::from(ttl) * 3600)
+                .ok_or(Fault::Invalid)?;
+            tx.execute(
+                "INSERT INTO leases(id,checkout,expires,ttl,provider) VALUES(?,?,?,?,?)",
+                params![
+                    id,
+                    checkout,
+                    u32::try_from(expires).map_err(|_| Fault::Invalid)?,
+                    ttl,
+                    provider
+                ],
+            )?;
+            id
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO approvals(id,lease,valid_until) VALUES(?,?,?)",
+            params![
+                approval,
+                id,
+                i64::try_from(approved_at.saturating_add(MAX_APPROVAL_AGE))
+                    .map_err(|_| Fault::Invalid)?
+            ],
+        )?;
+        tx.commit()?;
+        self.exact(checkout, &id)
+    }
+    /// Commit the uncertainty boundary before the provider can allocate.
+    pub(super) fn begin_dispatch(&self, id: &str) -> Result<bool, Fault> {
+        Ok(self.db.execute(
+            "UPDATE leases SET attempted=1 WHERE id=? AND attempted=0",
+            [id],
+        )? == 1)
+    }
+    pub(super) fn set_instance(&self, id: &str, instance: &str) -> Result<(), Fault> {
+        if self.db.execute(
+            "UPDATE leases SET instance=?1,absent_since=NULL WHERE id=?2 AND (instance IS NULL OR instance=?1)",
+            params![instance, id],
+        )? != 1
+        {
+            return Err(Fault::Conflict);
+        }
+        Ok(())
+    }
+    pub(super) fn set_pin(&self, id: &str, key: &str) -> Result<(), Fault> {
+        if self.db.execute(
+            "UPDATE leases SET pin=?1 WHERE id=?2 AND (pin IS NULL OR pin=?1)",
+            params![key, id],
+        )? != 1
+        {
+            return Err(Fault::Conflict);
+        }
+        Ok(())
+    }
+    pub(super) fn observed_absent(&self, id: &str, now: u64) -> Result<(), Fault> {
+        self.db.execute(
+            "UPDATE leases SET absent_since=COALESCE(absent_since,?) WHERE id=?",
+            params![u32::try_from(now).map_err(|_| Fault::Invalid)?, id],
+        )?;
+        Ok(())
+    }
+    pub(super) fn mark_terminating(&self, id: &str) -> Result<(), Fault> {
+        self.db
+            .execute("UPDATE leases SET terminating=1 WHERE id=?", [id])?;
+        Ok(())
+    }
+    pub(super) fn release_unattempted(&self, id: &str) -> Result<(), Fault> {
+        self.db.execute(
+            "DELETE FROM leases WHERE id=? AND attempted=0 AND instance IS NULL",
+            [id],
+        )?;
+        Ok(())
+    }
+    pub(super) fn release(&self, id: &str) -> Result<(), Fault> {
+        self.db.execute("DELETE FROM leases WHERE id=?", [id])?;
+        Ok(())
+    }
+    pub(super) fn purge_approvals(&self, now: u64) -> Result<(), Fault> {
+        self.db.execute(
+            "DELETE FROM approvals WHERE valid_until < ?",
+            [i64::try_from(now).map_err(|_| Fault::Invalid)?],
+        )?;
+        Ok(())
+    }
+}

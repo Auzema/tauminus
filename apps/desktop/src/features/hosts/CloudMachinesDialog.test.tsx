@@ -14,6 +14,7 @@ import type {
   CloudMachineView,
 } from "@/ipc/cloud-machines.ts";
 import { type ProjectView, SessionCommandError } from "@/ipc/index.ts";
+import { managedMachines, type ManagedLease } from "@/ipc/managed-machines.ts";
 import { CloudMachinesDialog } from "./CloudMachinesDialog.tsx";
 import { CloudMachinesStore } from "./cloud-machines-store.ts";
 
@@ -264,4 +265,128 @@ it("finds tagged instances in a user-specified scope with no saved scope", async
   await expect.element(page.getByText(machine.instanceId, { exact: true })).toBeVisible();
   expect(client.create).not.toHaveBeenCalled();
   expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("sends a managed launch only after the user chooses a checkout and reviews the operator disclosure", async () => {
+  const cli = fixture();
+  const lease: ManagedLease = {
+    leaseId: "lease-one",
+    checkoutId: "checkout-two",
+    expiresAt: 2_100_000_000,
+    status: "active",
+  };
+  const settings = vi
+    .spyOn(managedMachines, "settings")
+    .mockResolvedValue({ endpoint: "https://managed.example.test" });
+  const inventory = vi.spyOn(managedMachines, "list").mockResolvedValue([]);
+  const create = vi
+    .spyOn(managedMachines, "create")
+    .mockRejectedValueOnce({ code: "cancelled", message: "Cancelled" })
+    .mockResolvedValue(lease);
+  const ssh = vi.spyOn(managedMachines, "ssh").mockResolvedValue({
+    address: "192.0.2.7",
+    configPath: "/fixture/pinned",
+    hostKey: "ssh-ed25519 fixture",
+  });
+  const remove = vi.spyOn(managedMachines, "remove").mockResolvedValue(undefined);
+  try {
+    await show(cli);
+    expect(settings).not.toHaveBeenCalled();
+    await button("Provisioning").click();
+    await page.getByRole("option", { name: "Managed service", exact: true }).click();
+    await expect.element(page.getByText(/your code runs on the operator/i)).toBeVisible();
+    await expect
+      .element(page.getByText("https://managed.example.test", { exact: true }))
+      .toBeVisible();
+    expect(create).not.toHaveBeenCalled();
+    await button("Managed project").click();
+    expect(page.getByRole("option", { name: /Remote/u }).elements()).toHaveLength(0);
+    await page.getByRole("option", { name: /Docs/u }).click();
+    await button("Managed checkout").click();
+    await page.getByRole("option", { name: /task\/beta/u }).click();
+    const ttl = page.getByLabelText("Managed expiry (hours)", { exact: true });
+    await ttl.fill("25");
+    await button("Review managed launch").click();
+    expect(create).not.toHaveBeenCalled();
+    await ttl.fill("2");
+    await button("Review managed launch").click();
+    await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      projectId: local.id,
+      checkout: "/work/docs-b",
+      ttlHours: 2,
+    });
+    expect(ssh).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    await button("Review managed launch").click();
+    await expect.element(page.getByText("Managed lease lease-one is active.")).toBeVisible();
+    await button("Verify SSH host key").click();
+    await expect.element(page.getByText("ssh-ed25519 fixture")).toBeVisible();
+    expect(ssh).toHaveBeenCalledExactlyOnceWith(lease.leaseId, lease.checkoutId);
+    await button("Review lease cleanup").click();
+    await expect.element(page.getByText("Cleanup requested for lease-one.")).toBeVisible();
+    expect(remove).toHaveBeenCalledExactlyOnceWith(lease.leaseId, lease.checkoutId);
+    await expect.poll(() => inventory.mock.calls.length).toBe(2);
+    expect(cli.create).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("keeps managed provisioning unavailable until the desktop has a configured endpoint", async () => {
+  vi.spyOn(managedMachines, "settings").mockResolvedValue({ endpoint: null });
+  const inventory = vi.spyOn(managedMachines, "list");
+  const create = vi.spyOn(managedMachines, "create");
+  try {
+    await show(fixture());
+    await button("Provisioning").click();
+    await page.getByRole("option", { name: "Managed service", exact: true }).click();
+    await expect
+      .element(page.getByText("Configure a managed service endpoint to launch a machine."))
+      .toBeVisible();
+    expect(inventory).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(button("Review managed launch").elements()).toHaveLength(0);
+    await button("Provisioning").click();
+    await page.getByRole("option", { name: "My cloud CLI", exact: true }).click();
+    await expect.element(button("New EC2 machine")).toBeVisible();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("keeps healthy managed lease cleanup available when a sibling cannot be verified", async () => {
+  const healthy: ManagedLease = {
+    leaseId: "healthy",
+    checkoutId: "first",
+    expiresAt: 2_100_000_000,
+    status: "active",
+  };
+  const sibling: ManagedLease = { ...healthy, leaseId: "unverified", checkoutId: "second" };
+  const unavailable: ManagedLease = { ...sibling, status: "unverified" };
+  vi.spyOn(managedMachines, "settings").mockResolvedValue({
+    endpoint: "https://managed.example.test",
+  });
+  vi.spyOn(managedMachines, "list")
+    .mockResolvedValueOnce([healthy, sibling])
+    .mockResolvedValueOnce([healthy, unavailable])
+    .mockResolvedValue([unavailable]);
+  const remove = vi.spyOn(managedMachines, "remove").mockResolvedValue(undefined);
+  try {
+    await show(fixture());
+    await button("Provisioning").click();
+    await page.getByRole("option", { name: "Managed service", exact: true }).click();
+    const other = page.getByRole("group", { name: "Lease unverified", exact: true });
+    const ssh = other.getByRole("button", { name: "Verify SSH host key" });
+    await expect.element(ssh).toBeEnabled();
+    await button("Refresh managed machines").click();
+    await expect.element(ssh).toBeDisabled();
+    const selected = page.getByRole("group", { name: "Lease healthy", exact: true });
+    await selected.getByRole("button", { name: "Review lease cleanup" }).click();
+    await expect.element(selected).not.toBeInTheDocument();
+    await expect.element(ssh).toBeDisabled();
+    expect(remove).toHaveBeenCalledExactlyOnceWith(healthy.leaseId, healthy.checkoutId);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
