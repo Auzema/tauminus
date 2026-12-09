@@ -793,7 +793,11 @@ describe("File or cloud", () => {
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: /MobaXterm/ }).click();
     await expect
-      .element(page.getByRole("checkbox", { name: /db\.moba\.internal.*source folder shortened/ }))
+      .element(
+        page.getByRole("checkbox", {
+          name: /db\.moba\.internal.*source folder shortened.*private key omitted/,
+        }),
+      )
       .toBeChecked();
     expect(savedHosts(made)).toEqual([]);
     await page.getByRole("button", { name: "Import selected hosts" }).click();
@@ -802,6 +806,9 @@ describe("File or cloud", () => {
       .toMatch(
         /item 2 \(moba-db\): source folder shortened, saved in MobaXterm\/a{128}\/b{116}…$/u,
       );
+    await expect
+      .poll(() => page.getByRole("alert").element().textContent)
+      .toContain("Ignored fields: private key for item 2 (moba-db)");
     const host = savedHosts(made).find((h) => h.label === "moba-db");
     expect(made.app.hosts.getSnapshot().view.groups.find((g) => g.id === host?.group)?.name).toBe(
       "d".repeat(128),

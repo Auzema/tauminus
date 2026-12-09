@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::ConfigHost;
+use tauminus_app::vault::Vault;
 use tauminus_app::{ConfigState, FileImportRow, HostBook, HostBookError};
 use tauminus_import::csv;
 use tauri::State;
@@ -124,6 +125,7 @@ pub(crate) struct CsvRow {
     group: Vec<String>,
     folder_available: bool,
     folder_shortened: bool,
+    key_omitted: bool,
     problem: Option<String>,
 }
 
@@ -268,7 +270,7 @@ async fn prepare(
         Ok::<_, CommandError>((columns, parsed))
     })
     .await??;
-    preview_rows(session, book, Source::Csv(source), columns, parsed).await
+    preview_rows(session, book, Source::Csv(source), columns, parsed, None).await
 }
 
 #[tauri::command]
@@ -278,6 +280,7 @@ pub(crate) async fn moba_preview<R: tauri::Runtime>(
     hosts: State<'_, Hosts>,
     choosing: State<'_, Choosing>,
     home: State<'_, Home>,
+    vault: State<'_, Arc<Vault>>,
     import: State<'_, CsvImport>,
 ) -> Result<Option<CsvPreview>, CommandError> {
     let Some(path) = pick(app, &choosing, ImportKind::MobaXterm).await? else {
@@ -294,6 +297,7 @@ pub(crate) async fn moba_preview<R: tauri::Runtime>(
             Source::MobaXterm,
             vec![],
             parsed,
+            Some(&vault),
         )
         .await
         .map(Some)
@@ -328,10 +332,16 @@ async fn preview_rows(
     source: Source,
     columns: Vec<CsvColumn>,
     parsed: csv::Mapped,
+    vault: Option<&Vault>,
 ) -> Result<CsvPreview, CommandError> {
     let omitted_columns = parsed.omitted_columns;
     let omitted_rows = parsed.omitted_rows;
-    let states = book.file_import_rows(source.group(), &parsed.hosts).await?;
+    let mut states = book.file_import_rows(source.group(), &parsed.hosts).await?;
+    if let Some(vault) = vault {
+        for row in &mut states {
+            row.watch_identity(vault);
+        }
+    }
     let local_user = crate::ssh::local_user().ok();
     let rows: Vec<_> = parsed
         .hosts
@@ -342,11 +352,16 @@ async fn preview_rows(
             source_item: size(source_item),
             name: shown(&entry.alias),
             address: shown(&entry.hostname),
-            user: display_user(state, local_user.as_deref()),
+            user: if entry.hostname.is_empty() {
+                None
+            } else {
+                display_user(state, local_user.as_deref())
+            },
             port: state.port,
             identity: state.identity.as_ref().map(|id| id.as_str().to_owned()),
             folder_available: state.folder_available,
             folder_shortened: entry.folder_truncated,
+            key_omitted: entry.key_omitted,
             group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
             problem: match &state.state {
                 ConfigState::New => None,
@@ -461,7 +476,7 @@ async fn apply(
             if current.state != ConfigState::New {
                 continue;
             }
-            if current.identity != expected.identity {
+            if current.identity != expected.identity || expected.identity_changed() {
                 entry.problem =
                     Some("SSH identity changed since preview; review this row again".into());
             } else if current.port != expected.port || current.user != expected.user {
@@ -488,6 +503,8 @@ async fn apply(
     report.skipped.extend(skipped);
     let mut folder_changes = Vec::new();
     let mut folder_change_count = 0;
+    let mut ignored_fields = pending.ignored.clone();
+    let mut unlisted_keys = 0;
     let remaining_details = crate::hosts::MAX_SKIPPED.saturating_sub(report.skipped.len());
     for id in &report.added {
         let Some(host) = inventory.host(id) else {
@@ -496,6 +513,16 @@ async fn apply(
         let Some(row) = selected_rows.get(host.label.as_str()) else {
             continue;
         };
+        if row.key_omitted {
+            if ignored_fields.len() < crate::hosts::MAX_SKIPPED {
+                ignored_fields.push(format!(
+                    "private key for item {} ({})",
+                    row.source_item, row.name
+                ));
+            } else {
+                unlisted_keys += 1;
+            }
+        }
         let mut saved = Vec::new();
         let mut parent = host.group.as_ref().and_then(|id| inventory.group(id));
         while let Some(group) = parent {
@@ -529,11 +556,14 @@ async fn apply(
             }
         }
     }
+    if unlisted_keys > 0 {
+        ignored_fields.push(format!("private keys for {unlisted_keys} more items"));
+    }
     let result = CsvImported {
         folder_change_count,
         folder_changes,
         result: import_result(report, listed(book)),
-        ignored_fields: pending.ignored.clone(),
+        ignored_fields,
         omitted_columns: size(pending.omitted_columns),
         omitted_rows: size(pending.omitted_rows),
     };
@@ -1005,7 +1035,7 @@ mod tests {
             &path,
             format!(
                 "[Bookmarks]\nSubRep={exact}\\omitted-fixture\n\
-                 web=#109#0%web.example%22%ops\nskip=#109#0%skip.example%22%ops\n\
+                 web=#109#0%web.example%22%ops%%%%%%%%%%%omitted-fixture-web.ppk\nskip=#109#0%skip.example%22%ops%%%%%%%%%%%omitted-fixture-skip.PPK\n\
                  [Bookmarks_1]\nSubRep={exact}\nexact=#109#0%exact.example%22%ops\n"
             ),
         )
@@ -1020,6 +1050,7 @@ mod tests {
                 Source::MobaXterm,
                 vec![],
                 moba_rows(&path, &dir).unwrap(),
+                None,
             )
             .await
             .unwrap()
@@ -1028,6 +1059,8 @@ mod tests {
         assert!(preview.rows[0].folder_shortened);
         assert!(preview.rows[1].folder_shortened);
         assert!(!preview.rows[2].folder_shortened);
+        assert!(preview.rows[0].key_omitted && preview.rows[1].key_omitted);
+        assert!(!preview.rows[2].key_omitted);
         assert!(
             !serde_json::to_string(&preview)
                 .unwrap()
@@ -1039,6 +1072,12 @@ mod tests {
         assert_eq!(done.result.added, 2);
         assert_eq!(done.result.skipped_count, 1);
         assert_eq!(done.folder_change_count, 1);
+        assert_eq!(done.ignored_fields, ["private key for item 1 (web)"]);
+        assert!(
+            !serde_json::to_string(&done)
+                .unwrap()
+                .contains("omitted-fixture")
+        );
         let actual = shown(&format!("MobaXterm/{}", levels.join("/")));
         assert_eq!(
             done.folder_changes,
@@ -1063,7 +1102,7 @@ mod tests {
             &path,
             "[Bookmarks]\nSubRep=Build\nweb=#109#0%one.example%22%one\n\
              db=#109#0%db.example%22%reader\nweb=#109#0%two.example%2200%two\n\
-             desk=#109#4%desk.example\nlab=#109#0%lab.example%22%three\n\
+             desk=#109#11%https://fixture-private-destination.invalid/report%443%fixture-private-user\nlab=#109#0%lab.example%22%three\n\
              [Passwords]\nfixture-private=fixture-not-a-credential\n",
         )
         .unwrap();
@@ -1077,6 +1116,7 @@ mod tests {
                 Source::MobaXterm,
                 vec![],
                 moba_rows(&path, &dir).unwrap(),
+                None,
             )
             .await
             .unwrap();
@@ -1093,6 +1133,7 @@ mod tests {
                 Source::MobaXterm,
                 vec![],
                 moba_rows(&path, &dir).unwrap(),
+                None,
             )
             .await
             .unwrap();
@@ -1102,7 +1143,11 @@ mod tests {
         assert_eq!(next.rows.len(), 5);
         assert_eq!(next.rows[2].port, 2200);
         assert_eq!(next.rows[2].group, ["Build"]);
-        assert!(next.rows[3].problem.is_some());
+        assert_eq!(
+            next.rows[3].problem.as_deref(),
+            Some("a browser session, not SSH")
+        );
+        assert!(next.rows[3].address.is_empty() && next.rows[3].user.is_none());
         assert!(!serde_json::to_string(&next).unwrap().contains("fixture-"));
         for invalid in [vec![0, 2], vec![3], vec![9]] {
             assert!(apply(&import, &book, next.token, invalid).await.is_err());
@@ -1186,6 +1231,7 @@ mod tests {
                 Source::MobaXterm,
                 vec![],
                 moba_rows(&path, &dir).unwrap(),
+                None,
             )
             .await
             .unwrap()
@@ -1236,6 +1282,7 @@ mod tests {
                 Source::MobaXterm,
                 vec![],
                 moba_rows(&path, &dir).unwrap(),
+                None,
             )
             .await
             .unwrap()
@@ -1309,6 +1356,7 @@ mod tests {
                         Source::MobaXterm,
                         vec![],
                         moba_rows(&path, &dir).unwrap(),
+                        None,
                     )
                     .await
                 } else {

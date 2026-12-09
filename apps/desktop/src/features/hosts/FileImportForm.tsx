@@ -213,8 +213,8 @@ export function FileImportForm({
                     }}
                   />
                   <span>
-                    Item {row.sourceItem}: {row.name}, {user && `${user}@`}
-                    {row.address}:{row.port}
+                    Item {row.sourceItem}: {row.name}
+                    {row.address && `, ${user ? `${user}@` : ""}${row.address}:${row.port}`}
                     {identity && ` (vault identity ${identity.name}, ${identity.id})`}
                     {identity?.user && " (sign-in user from identity)"}
                     {identity?.user &&
@@ -227,6 +227,7 @@ export function FileImportForm({
                       ` (uses the account from vault identity ${row.identity} when set${row.user ? `, fallback ${row.user}` : ""})`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
+                    {row.keyOmitted && " (private key omitted: unsupported format)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
                     {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&

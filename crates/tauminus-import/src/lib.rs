@@ -180,6 +180,7 @@ impl Session {
                 .join(",")
         });
         let (folder, folder_truncated) = folder(self.folder);
+        let key_omitted = self.key.as_deref().is_some_and(|path| !usable_key(path));
         ConfigHost {
             // Not cut: two long names cut alike would read as one; the
             // label check reports a name too long.
@@ -194,6 +195,7 @@ impl Session {
             port: self.port.filter(|&p| p != 0),
             proxy_jump,
             identity_files: self.key.into_iter().filter(|k| usable_key(k)).collect(),
+            key_omitted,
             folder,
             folder_truncated,
             problem,

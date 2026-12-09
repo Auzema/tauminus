@@ -310,9 +310,26 @@ pub struct FileImportRow {
     pub port: u16,
     pub identity: Option<IdentityId>,
     pub folder_available: bool,
+    identity_sources: Option<[crate::connections::SignInSource; 2]>,
 }
 
 impl FileImportRow {
+    /// Keep the reviewed vault identity revision without reading its credentials.
+    pub fn watch_identity(&mut self, vault: &crate::vault::Vault) {
+        self.identity_sources = self.identity.as_ref().map(|id| {
+            vault
+                .identity_changes(id)
+                .map(crate::connections::SignInSource::approval)
+        });
+    }
+
+    #[must_use]
+    pub fn identity_changed(&self) -> bool {
+        self.identity_sources
+            .as_ref()
+            .is_some_and(|sources| crate::connections::sign_in_guards(sources).is_err())
+    }
+
     fn check_login(
         &self,
         inventory: &Inventory,
@@ -323,6 +340,7 @@ impl FileImportRow {
         if self.user != user
             || self.port != port
             || self.identity != inventory.effective_identity_for(host, fallback)
+            || self.identity_changed()
         {
             return Err(HostsError::Target(format!(
                 "the SSH login for {} changed; refresh the preview and select the host again",
@@ -1536,6 +1554,7 @@ impl HostBook {
                             identity: inventory
                                 .effective_identity_for(&host, default_identity.as_ref()),
                             folder_available: fits && missing <= free,
+                            identity_sources: None,
                         }
                     }
                     Err(reason) => FileImportRow {
@@ -1543,6 +1562,7 @@ impl HostBook {
                         user: None,
                         port: entry.port.unwrap_or(22),
                         identity: None,
+                        identity_sources: None,
                         folder_available: fits && missing <= free,
                     },
                 }

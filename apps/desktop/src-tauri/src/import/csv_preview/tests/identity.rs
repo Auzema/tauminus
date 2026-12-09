@@ -30,6 +30,81 @@ async fn assert_saved_account(
 }
 
 #[test]
+fn moba_requires_a_new_selection_after_the_same_vault_identity_changes() {
+    let (desktop, _scratch) = app("moba-vault-revision");
+    call(
+        &desktop,
+        "vault_create",
+        json!({"password":"fixture passphrase"}),
+    )
+    .unwrap();
+    let id = call(
+        &desktop,
+        "identity_save",
+        json!({"identity":{"name":"Build","user":"first-account"}}),
+    )
+    .unwrap();
+    let id = IdentityId::parse(id.as_str().unwrap()).unwrap();
+    let vault = desktop.state::<Arc<Vault>>();
+    let dir = scratch("moba-vault-revision");
+    let path = dir.join("bookmarks.ini");
+    std::fs::write(
+        &path,
+        "[Bookmarks]\nhost=#109#0%build.example%2222%fallback\n",
+    )
+    .unwrap();
+    let book = tauri::async_runtime::block_on(book_in(&dir));
+    tauri::async_runtime::block_on(book.edit(|inventory| {
+        let mut root = group("moba", "MobaXterm", None, None);
+        root.settings.identity = Some(id.clone());
+        inventory.put_group(root)
+    }))
+    .unwrap();
+    let import = CsvImport::default();
+    let preview = async || {
+        preview_rows(
+            &mut *import.0.lock().await,
+            &book,
+            Source::MobaXterm,
+            vec![],
+            moba_rows(&path, &dir).unwrap(),
+            Some(&vault),
+        )
+        .await
+        .unwrap()
+    };
+    let first = tauri::async_runtime::block_on(preview());
+    assert_eq!(first.rows[0].identity.as_deref(), Some(id.as_str()));
+    call(
+        &desktop,
+        "identity_save",
+        json!({"identity":{"id":id.as_str(),"name":"Build","user":"second-account"}}),
+    )
+    .unwrap();
+    tauri::async_runtime::block_on(async {
+        let result = apply(&import, &book, first.token, vec![0])
+            .await
+            .unwrap()
+            .result;
+        assert_eq!(result.added, 0);
+        assert_eq!(result.skipped_count, 1);
+        assert!(result.skipped[0].reason.contains("SSH identity changed"));
+        assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
+        let fresh = preview().await;
+        assert_eq!(
+            apply(&import, &book, fresh.token, vec![0])
+                .await
+                .unwrap()
+                .result
+                .added,
+            1
+        );
+        assert_saved_account(&book_in(&dir).await, &vault, "host", &id, "second-account").await;
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn remapped_and_concurrently_changed_identities_match_the_saved_login() {
     let (desktop, _scratch) = app("csv-identity-selection");
     call(

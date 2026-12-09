@@ -118,6 +118,14 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
 
 /// The numbered fields of a recognized session line.
 fn session(name: &str, kind: usize, fields: &str, home: &Path) -> Session {
+    if kind != 0 {
+        let what = TYPES.get(kind).copied().unwrap_or("another kind of");
+        return Session {
+            name: unescape(name),
+            problem: Some(format!("a {what} session, not SSH")),
+            ..Session::default()
+        };
+    }
     let fields: Vec<&str> = fields.split('%').collect();
     let field = |i: usize| fields.get(i).copied().unwrap_or_default();
     let text = |i: usize| Some(unescape(field(i))).filter(|v| !v.is_empty());
@@ -133,12 +141,6 @@ fn session(name: &str, kind: usize, fields: &str, home: &Path) -> Session {
         problem: port_problem,
         ..Session::default()
     };
-    if kind != 0 {
-        let what = TYPES.get(kind).copied().unwrap_or("another kind of");
-        session.problem = Some(format!("a {what} session, not SSH"));
-        session.port = None;
-        return session;
-    }
     session.key = key_path(field(14), home);
     // Jump hosts, ports and users: parallel lists for a chain of hops.
     let hops: Vec<&str> = field(8).split("__PIPE__").collect();

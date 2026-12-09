@@ -1953,6 +1953,8 @@ pub struct ConfigHost {
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub identity_files: Vec<std::path::PathBuf>,
+    /// A file import discarded an unsupported private key format.
+    pub key_omitted: bool,
     pub identities_only: bool,
     /// `ForwardAgent`; a socket path counts as yes.
     pub forward_agent: Option<bool>,

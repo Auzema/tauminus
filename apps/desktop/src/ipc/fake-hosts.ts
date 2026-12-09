@@ -201,6 +201,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         group,
         folderAvailable: true,
         folderShortened: false,
+        keyOmitted: false,
         problem: !address
           ? "no host name is set"
           : hosts.some((h) => h.label === name)
@@ -610,7 +611,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         ["moba-web", "web.moba.internal"],
         ["moba-db", "db.moba.internal"],
         ["moba-web", "second.moba.internal"],
-        ["desk", "rdp.moba.internal"],
+        ["desk", ""],
       ] as const;
       const rows = sessions.map(([name, address], at) => {
         const folderShortened = name === "moba-db";
@@ -630,6 +631,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           group,
           folderAvailable: true,
           folderShortened,
+          keyOmitted: name === "moba-db",
           problem:
             name === "desk"
               ? "a RDP session, not SSH"
@@ -658,6 +660,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const skipped: { alias: string; reason: string }[] = [];
       const wanted = new Set(chosen);
       const folderChanges: string[] = [];
+      const ignoredFields = csvList.columns.filter((c) => c.field === null).map((c) => c.name);
       const names = new Set(csvList.rows.filter((_, i) => wanted.has(i)).map((r) => r.name));
       let added = 0;
       const savedNames = new Set(hosts.map((host) => host.label));
@@ -715,6 +718,9 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           false,
         );
         added += 1;
+        if (row.keyOmitted) {
+          ignoredFields.push(`private key for item ${row.sourceItem} (${row.name})`);
+        }
         if (row.folderShortened) {
           const actual = [fileGroup, ...row.group].join("/");
           const displayPath = actual.length > 255 ? actual.slice(0, 255) + "…" : actual;
@@ -723,7 +729,6 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           );
         }
       }
-      const ignoredFields = csvList.columns.filter((c) => c.field === null).map((c) => c.name);
       csvList = null;
       return {
         result: {

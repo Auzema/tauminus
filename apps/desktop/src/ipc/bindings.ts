@@ -1746,6 +1746,7 @@ export type CsvRow = {
 	group: string[],
 	folderAvailable: boolean,
 	folderShortened: boolean,
+	keyOmitted: boolean,
 	problem: string | null,
 };
 
