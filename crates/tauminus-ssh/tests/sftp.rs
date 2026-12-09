@@ -1501,52 +1501,206 @@ fn assert_private_upload(path: &Path, contents: &[u8]) {
     );
 }
 
-#[tokio::test]
-async fn a_download_paused_and_resumed_through_the_queue_matches_its_source() {
-    use tauminus_app::TransferStatus;
-    let Some(setup) = setup().await else { return };
-    let size = 128 * MIB;
-    write_pattern(&setup.scratch.path("remote"), size).await;
-    std::fs::create_dir_all(setup.scratch.path("dl")).unwrap();
-    let (files, login) = queue_over_sshd(&setup);
-    let session = files
-        .open(&login, ScriptedPrompter::new(vec![]))
-        .await
+const REPORT_NAME: &str = "release-report.bin";
+const REPORT_BODY: &str = "fixture-228-sftp-report-contents";
+const REPORT_PASSPHRASE: &str = "fixture-228-sftp-key-passphrase";
+
+fn report_queue(setup: &Setup) -> (tauminus_app::Files, tauminus_app::Login) {
+    use tauminus_app::ports::{Credentials, Secret};
+
+    let (files, mut login) = queue_over_sshd(setup);
+    // Encrypt this fixture's authorized key and use only its in-memory credentials on each dial.
+    keygen(
+        &setup.scratch.0,
+        &["-p", "-q", "-P", "", "-N", REPORT_PASSPHRASE, "-f", "id"],
+    );
+    login.target.auth.identity_files.clear();
+    login.target.auth.vault_key_only = true;
+    let key = std::fs::read_to_string(setup.scratch.path("id")).unwrap();
+    login.credentials = Arc::new(Credentials {
+        private_key: Some(Secret::new(key)),
+        passphrase: Some(Secret::new(REPORT_PASSPHRASE.to_owned())),
+        ..Credentials::default()
+    });
+    (files, login)
+}
+
+async fn report_row(
+    files: &tauminus_app::Files,
+    id: u64,
+    ready: impl Fn(&tauminus_app::TransferState) -> bool,
+) -> tauminus_app::TransferState {
+    until_row(files, id, |row| {
+        for text in [
+            row.name.as_str(),
+            &row.source,
+            &row.destination,
+            row.note.as_deref().unwrap_or_default(),
+            row.cause.as_deref().unwrap_or_default(),
+            row.leftover.as_deref().unwrap_or_default(),
+        ] {
+            for marker in [
+                REPORT_BODY,
+                REPORT_PASSPHRASE,
+                "-----BEGIN OPENSSH PRIVATE KEY-----",
+            ] {
+                assert!(!text.contains(marker), "fixture marker in transfer {id}");
+            }
+        }
+        assert_eq!(row.name, REPORT_NAME);
+        assert!(matches!(row.hosts.as_slice(), [host] if host.as_str() == "test"));
+        assert_ne!(
+            row.status,
+            tauminus_app::TransferStatus::Failed,
+            "{:?}",
+            row.cause
+        );
+        ready(row)
+    })
+    .await
+}
+
+async fn upload_report(
+    setup: &Setup,
+    files: &tauminus_app::Files,
+    session: u64,
+    size: usize,
+) -> (String, Vec<u8>) {
+    use std::io::Write as _;
+
+    let source = setup.scratch.path(REPORT_NAME);
+    write_pattern(&source, size).await;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .write_all(REPORT_BODY.as_bytes())
         .unwrap();
+    let expected = sha256(&source).await;
+    let server = setup.scratch.path("server");
+    std::fs::create_dir(&server).unwrap();
+    let remote = server.join(REPORT_NAME);
     let id = files
-        .download(
+        .upload(
             session,
-            &setup.remote("remote"),
-            &setup.scratch.path("dl"),
-            true,
+            &source,
+            server.to_str().unwrap(),
+            false,
+            setup.scratch.path("state"),
         )
         .unwrap();
-    until_row(&files, id, |t| t.progress.done >= 8 * MIB as u64).await;
-    files.pause(id).unwrap();
-    let paused = until_row(&files, id, |t| {
-        t.status == TransferStatus::Paused && t.resume.is_some()
+    let row = report_row(files, id, |row| {
+        row.status == tauminus_app::TransferStatus::Completed
     })
     .await;
-    assert!(
-        matches!(paused.resume, Some(tauminus_domain::Start::Resume { offset }) if offset > 0),
-        "{paused:?}"
-    );
-    assert!(
-        setup.scratch.path("dl/remote.tauminus-part").exists(),
-        "the part file stays"
-    );
-    files.resume(id).unwrap();
-    let done = until_row(&files, id, |t| t.status == TransferStatus::Completed).await;
-    assert!(
-        done.progress.resumed_from > 0,
-        "continued, not restarted: {done:?}"
-    );
-    assert_eq!(done.progress.done, size as u64);
+    assert_eq!(row.direction, tauminus_app::Direction::Upload);
+    assert_eq!(row.session, session);
+    assert_eq!(Path::new(&row.source), source);
+    assert_eq!(Path::new(&row.destination), remote);
     assert_eq!(
-        sha256(&setup.scratch.path("dl/remote")).await,
-        sha256(&setup.scratch.path("remote")).await,
-        "the resumed file is the source, byte for byte"
+        row.progress,
+        TransferProgress {
+            done: size as u64,
+            total: size as u64,
+            resumed_from: 0,
+        }
     );
+    let sftp = files.sftp(session).unwrap();
+    let listing = sftp.list(server.to_str().unwrap()).await.unwrap();
+    let [entry] = listing.as_slice() else {
+        panic!("expected one published remote file");
+    };
+    assert_eq!(entry.name, REPORT_NAME);
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.size, size as u64);
+    let reader = sftp.open_read(&row.destination).await.unwrap();
+    let length = u32::try_from(REPORT_BODY.len()).unwrap();
+    let prefix = reader.read(0, length).await.unwrap();
+    reader.close().await;
+    assert!(
+        prefix == REPORT_BODY.as_bytes(),
+        "wrong report contents over SFTP"
+    );
+    assert_eq!(sha256(&remote).await, expected);
+    (row.destination, expected)
+}
+
+#[tokio::test]
+async fn sftp_round_trip_reports_public_progress_across_reconnect() {
+    use tauminus_app::TransferStatus;
+
+    let Some(setup) = setup().await else { return };
+    let size = 128 * MIB;
+    let (files, login) = report_queue(&setup);
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    let prompts = ScriptedPrompter::new(vec![]);
+    let session = files
+        .open_observed(
+            &login,
+            prompts.clone(),
+            Some(Box::new(move || {
+                let _ = closed_tx.send(());
+            })),
+        )
+        .await
+        .unwrap();
+    let mut notices = files.notice_events();
+    let (remote, expected) = upload_report(&setup, &files, session, size).await;
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        (Some(login.host.clone()), TransferStatus::Completed)
+    );
+
+    let into = setup.scratch.path("dl");
+    std::fs::create_dir(&into).unwrap();
+    let destination = into.join(REPORT_NAME);
+    let id = files.download(session, &remote, &into, false).unwrap();
+    let active = report_row(&files, id, |row| row.progress.done >= 8 * MIB as u64).await;
+    assert_eq!(active.direction, tauminus_app::Direction::Download);
+    assert_eq!(active.status, TransferStatus::Transferring);
+    assert_eq!(active.session, session);
+    assert_eq!(active.progress.total, size as u64);
+    assert!(active.progress.done < active.progress.total);
+    files.pause(id).unwrap();
+    let paused = report_row(&files, id, |row| {
+        row.status == TransferStatus::Paused && row.resume.is_some()
+    })
+    .await;
+    assert!(matches!(paused.resume, Some(tauminus_domain::Start::Resume { offset }) if offset > 0));
+    let part = into.join(format!("{REPORT_NAME}.tauminus-part"));
+    assert!(part.is_file());
+    assert!(!destination.exists());
+
+    files.resume(id).unwrap();
+    let before_cut = report_row(&files, id, |row| {
+        row.progress.resumed_from > 0 && row.progress.done > row.progress.resumed_from
+    })
+    .await;
+    assert_eq!(before_cut.status, TransferStatus::Transferring);
+    assert!(before_cut.progress.done < size as u64);
+    setup.sshd.kill_sessions();
+    tokio::time::timeout(Duration::from_secs(10), closed_rx)
+        .await
+        .expect("the original browse transport closed")
+        .expect("the close observer delivered its event");
+    let done = report_row(&files, id, |row| row.status == TransferStatus::Completed).await;
+    assert_eq!(done.source, remote);
+    assert_eq!(Path::new(&done.destination), destination);
+    assert!(done.progress.resumed_from >= before_cut.progress.done);
+    assert!(done.progress.resumed_from < size as u64);
+    assert_eq!(done.progress.done, size as u64);
+    assert_eq!(done.progress.total, size as u64);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        (Some(login.host), TransferStatus::Completed)
+    );
+    assert!(matches!(
+        notices.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(prompts.asked().len(), 0, "unexpected authentication prompt");
+    assert_eq!(sha256(&destination).await, expected);
+    assert!(!part.exists());
 }
 
 #[tokio::test]

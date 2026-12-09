@@ -18,6 +18,7 @@ NATIVE = (
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
     "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
     "ipc_tests::local_transfer::local_project_transfer_reports_progress_and_preserves_both_copies",
+    "sftp_round_trip_reports_public_progress_across_reconnect",
     "ipc_tests::imported_identity_exposes_only_public_metadata_over_ipc",
     "ipc_tests::history_ipc_hides_a_token_in_search_output_and_recent_commands",
     "ipc_tests::status_subscriptions::status_subscription_limit_is_per_host_and_releases_one_slot",
