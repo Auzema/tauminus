@@ -21,6 +21,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 bench-session-load = []
 # Correlates the quiet local PTY with raw Tauri dispatches in the terminal benchmark.
 bench-terminal-trace = []
+# Isolates app directories under TAUMINUS_BENCH_PROFILE for cross-platform mixed-load runs.
+bench-mixed-profile = []
 
 [build-dependencies]
 # Pin the native helper resource. RustCrypto's SHA-256 is already locked for
