@@ -21,6 +21,7 @@ mod decode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     View,
+    Use,
     Edit,
     Admin,
 }
@@ -29,6 +30,7 @@ impl Role {
     fn tag(self) -> u8 {
         match self {
             Self::View => 1,
+            Self::Use => 4,
             Self::Edit => 2,
             Self::Admin => 3,
         }
@@ -390,6 +392,25 @@ impl Log {
     pub fn role_at(&self, user: &UserId, seq: u64) -> Option<(Role, bool)> {
         self.access_at(user, seq)
             .map(|access| (access.role, access.credentials))
+    }
+
+    /// Checks the newest verified membership before a device uses a shared
+    /// resource. Using shared credentials requires a separate grant.
+    pub fn check_use(&self, device: DeviceId, credentials: bool) -> Result<(), TeamError> {
+        let (seq, _) = self.head();
+        let card = self.device_at(device, seq).ok_or(TeamError::NotAllowed(
+            "the device is not a current vault member",
+        ))?;
+        let access = self.current(&card.user).ok_or(TeamError::NotAllowed(
+            "the device is not a current vault member",
+        ))?;
+        if access.role < Role::Use {
+            return Err(TeamError::NotAllowed("the member may only view the vault"));
+        }
+        if credentials && !access.credentials {
+            return Err(TeamError::NotAllowed("the member has no credentials grant"));
+        }
+        Ok(())
     }
 
     /// The device's card, when it was in the vault once entry `seq` was

@@ -132,6 +132,129 @@ fn database_config() -> postgres::Config {
 
 #[test]
 #[ignore = "requires an isolated local PostgreSQL database named tauminus_hub_test"]
+fn use_grant_is_vault_scoped_and_independent_of_credentials() {
+    let _config = database_config();
+    ok(&invoke(&["init-db"], &[]));
+    let admin = device("fixture-admin");
+    let guest = device("fixture-member");
+    let vault = VaultId::random().unwrap();
+    let (mut log, first) = Log::create(vault, &admin).unwrap();
+    let mut entries = vec![first];
+    let pin = log.invite();
+    let ring = Keyring::open(&log, &admin).unwrap();
+    let vault_text = hex(&vault.0);
+    let guest_text = hex(&guest.id().0);
+
+    let invite = log
+        .add_member(&admin, &ring, guest.card(), Role::View, true)
+        .unwrap();
+    publish_change(&mut log, &mut entries, pin, invite);
+    let data = put_fixture(&log, &admin, &ring, KeyKind::Data, 19);
+    let secret = put_fixture(&log, &admin, &ring, KeyKind::Secrets, 20);
+    let data_version = hex(&data.digest());
+    let secret_version = hex(&secret.digest());
+    let request = [
+        "use-item",
+        vault_text.as_str(),
+        guest_text.as_str(),
+        data_version.as_str(),
+    ];
+    let credential_request = ["use-item", &vault_text, &guest_text, &secret_version];
+    refused(
+        &invoke(&request, &[]),
+        "not allowed: the member may only view the vault",
+    );
+
+    let grant = log
+        .set_access(&admin, &ring, &guest.card().user, (Role::Use, false), &[])
+        .unwrap();
+    publish_change(&mut log, &mut entries, pin, grant);
+    delivered(&invoke(&request, &[]), &data);
+    refused(
+        &invoke(&credential_request, &[]),
+        "not allowed: the member has no credentials grant",
+    );
+    let guest_ring = Keyring::open(&log, &guest).unwrap();
+    assert_eq!(
+        seal_item(
+            &log,
+            &guest_ring,
+            &guest,
+            [18; 16],
+            KeyKind::Data,
+            1,
+            b"fixture"
+        )
+        .unwrap_err(),
+        tauminus_team::TeamError::NotAllowed("the writer has no edit grant"),
+    );
+
+    let second = VaultId::random().unwrap();
+    let (other, other_first) = Log::create(second, &admin).unwrap();
+    ok(&submit(other.invite(), &[other_first]));
+    refused(
+        &invoke(
+            &["use-item", &hex(&second.0), &guest_text, &data_version],
+            &[],
+        ),
+        "not allowed: the device is not a current vault member",
+    );
+
+    let ring = Keyring::open(&log, &admin).unwrap();
+    let allowed = log
+        .set_access(&admin, &ring, &guest.card().user, (Role::Use, true), &[])
+        .unwrap();
+    publish_change(&mut log, &mut entries, pin, allowed);
+    delivered(&invoke(&credential_request, &[]), &secret);
+    let removed = log
+        .remove_member(&admin, &ring, &guest.card().user, &[])
+        .unwrap();
+    publish_change(&mut log, &mut entries, pin, removed);
+    refused(
+        &invoke(&request, &[]),
+        "not allowed: the device is not a current vault member",
+    );
+}
+
+fn publish_change(log: &mut Log, entries: &mut Vec<Entry>, pin: Invite, entry: Entry) {
+    log.extend([&entry]).unwrap();
+    entries.push(entry);
+    ok(&submit(pin, entries));
+}
+
+fn put_fixture(
+    log: &Log,
+    owner: &DeviceKeys,
+    ring: &Keyring,
+    kind: KeyKind,
+    id: u8,
+) -> tauminus_team::SealedItem {
+    let item = seal_item(
+        log,
+        ring,
+        owner,
+        [id; 16],
+        kind,
+        u64::from(id),
+        b"synthetic fixture",
+    )
+    .unwrap();
+    ok(&invoke(&["put-item"], &item.to_bytes()));
+    item
+}
+
+fn delivered(output: &Output, item: &tauminus_team::SealedItem) {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, item.to_bytes());
+    assert_eq!(output.stderr.as_slice(), b"");
+}
+
+#[test]
+#[ignore = "requires an isolated local PostgreSQL database named tauminus_hub_test"]
 fn grant_then_revoke_changes_the_receivers_actual_write_authority() {
     let config = database_config();
     let mut db = config.connect(NoTls).unwrap();

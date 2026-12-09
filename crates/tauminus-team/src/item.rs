@@ -91,6 +91,22 @@ impl SealedItem {
             .verify(&self.signed_bytes(), &self.signature)
     }
 
+    /// Checks that this stored version can still be released or opened. If
+    /// its writer lost the grant, an admin must have kept this exact version.
+    pub fn verify_stored_version(&self, log: &Log) -> Result<(), TeamError> {
+        self.verify_writer(log)?;
+        let header = &self.header;
+        let (now, _) = log.head();
+        if may_write(log, header.writer, now, header.kind).is_err()
+            && !log.kept_after(&self.digest(), header.seq)
+        {
+            return Err(TeamError::NotAllowed(
+                "the writer may no longer write, and no admin kept this version",
+            ));
+        }
+        Ok(())
+    }
+
     fn signed_bytes(&self) -> Vec<u8> {
         signed_bytes(&self.header, &self.nonce, &self.sealed)
     }
@@ -159,15 +175,7 @@ pub fn open_item(
     item: &SealedItem,
 ) -> Result<Zeroizing<Vec<u8>>, TeamError> {
     let header = &item.header;
-    item.verify_writer(log)?;
-    let (now, _) = log.head();
-    if may_write(log, header.writer, now, header.kind).is_err()
-        && !log.kept_after(&item.digest(), header.seq)
-    {
-        return Err(TeamError::NotAllowed(
-            "the writer may no longer write, and no admin kept this version",
-        ));
-    }
+    item.verify_stored_version(log)?;
     seal::open(
         ring.key(header.kind, header.epoch)?,
         &header.encode(),
@@ -190,8 +198,10 @@ pub(crate) fn may_write(
     let (role, credentials) = log
         .role_at(&card.user, seq)
         .ok_or(TeamError::NotAllowed("the writer was not a member"))?;
-    if role < Role::Edit {
-        return Err(TeamError::NotAllowed("the writer could only view"));
+    match role {
+        Role::View => return Err(TeamError::NotAllowed("the writer could only view")),
+        Role::Use => return Err(TeamError::NotAllowed("the writer has no edit grant")),
+        Role::Edit | Role::Admin => {}
     }
     if kind == KeyKind::Secrets && !credentials {
         return Err(TeamError::NotAllowed("the writer held no credentials"));

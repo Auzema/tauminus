@@ -6,7 +6,7 @@
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use tauminus_team::{Entry, Hash, Invite, Log, Op};
+use tauminus_team::{DeviceId, Entry, Hash, Invite, Log, Op, VaultId};
 
 mod receiver;
 
@@ -29,7 +29,13 @@ TAUMINUS_HUB_PGPORT and TAUMINUS_HUB_PGPASSWORD are optional.
                                   Read the framed signed membership history;
                                   commit only a verified extension.
   put-item                        Read one canonical signed ciphertext envelope;
-                                  authorize against current membership before storage.";
+                                  authorize against current membership before storage.
+  use-item VAULT_ID DEVICE_ID VERSION_HASH
+                                  Return the stored encrypted item version for
+                                  a current member with use permission. A
+                                  credential version needs the separate grant.
+                                  The local operator identifies the device.
+                                  IDs have 32 hexadecimal digits.";
 
 const EVENTS: [&str; 6] = [
     "create",
@@ -54,16 +60,19 @@ fn event(op: &Op) -> &'static str {
     }
 }
 
-fn parse_hash(text: &str) -> Result<Hash, &'static str> {
-    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("expected a 64-digit hexadecimal hash");
+fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-    let mut hash = [0; 32];
+    let mut hash = [0; N];
     for (byte, pair) in hash.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        *byte = u8::from_str_radix(std::str::from_utf8(pair).map_err(|_| "invalid hash")?, 16)
-            .map_err(|_| "invalid hash")?;
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
-    Ok(hash)
+    Some(hash)
+}
+
+fn parse_hash(text: &str) -> Result<Hash, &'static str> {
+    parse_hex(text).ok_or("expected a 64-digit hexadecimal hash")
 }
 
 fn read_entries(mut input: impl BufRead) -> Result<Vec<Entry>, &'static str> {
@@ -102,6 +111,15 @@ fn run(args: &[String], mut out: impl Write) -> Result<(), Box<dyn std::error::E
     }
     if matches!(args, [cmd] if cmd == "put-item") {
         return receiver::put();
+    }
+    if let [cmd, vault, device, version] = args
+        && cmd == "use-item"
+    {
+        let vault = VaultId(parse_hex(vault).ok_or("expected a 32-digit hexadecimal vault ID")?);
+        let member =
+            DeviceId(parse_hex(device).ok_or("expected a 32-digit hexadecimal device ID")?);
+        out.write_all(&receiver::use_item(vault, member, parse_hash(version)?)?)?;
+        return Ok(());
     }
     let [command, first, sequence, head, rest @ ..] = args else {
         return Err(HELP.into());

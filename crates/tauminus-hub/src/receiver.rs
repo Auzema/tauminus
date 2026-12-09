@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use postgres::{Client, NoTls};
-use tauminus_team::{Entry, Hash, Invite, ItemHeader, Log, SealedItem};
+use tauminus_team::{DeviceId, Entry, Hash, Invite, KeyKind, Log, SealedItem, VaultId};
 
 use super::{MAX_ENTRY, read_entries};
 
@@ -106,20 +106,20 @@ pub(super) fn membership(pin: &Invite, entries: &[Entry]) -> Result<(), Error> {
     Ok(())
 }
 
-fn current(db: &mut Client, header: &ItemHeader) -> Result<Log, Error> {
+fn current(db: &mut Client, vault: VaultId, expected: Option<(u64, Hash)>) -> Result<Log, Error> {
     let row = db
         .query_opt(
             "SELECT first_hash, sequence, head_hash, history FROM tauminus_hub.vaults WHERE id=$1",
-            &[&&header.vault.0[..]],
+            &[&&vault.0[..]],
         )?
         .ok_or("unknown team vault")?;
     let pin = checkpoint(&row)?;
-    if (header.seq, header.head) != (pin.seq, pin.head) {
+    if expected.is_some_and(|head| head != (pin.seq, pin.head)) {
         return Err("the writer has a stale membership log".into());
     }
     let history: &[u8] = row.try_get(3)?;
     let log = Log::join(&pin, &read_entries(history)?)?;
-    if log.vault() != header.vault || log.head() != (pin.seq, pin.head) {
+    if log.vault() != vault || log.head() != (pin.seq, pin.head) {
         return Err("inconsistent membership in the Hub database".into());
     }
     Ok(log)
@@ -136,7 +136,11 @@ pub(super) fn put() -> Result<(), Error> {
     }
     let item = SealedItem::from_bytes(&wire)?;
     let mut db = database()?;
-    let log = current(&mut db, &item.header)?;
+    let log = current(
+        &mut db,
+        item.header.vault,
+        Some((item.header.seq, item.header.head)),
+    )?;
     item.verify_new_write(&log)?;
     let digest = item.digest();
     // Verify signatures outside the write lock. After a queued revocation
@@ -158,4 +162,31 @@ pub(super) fn put() -> Result<(), Error> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// The trusted operator passes the device it acts for. Decide whether to
+/// release these stored bytes under the same lock as membership changes.
+pub(super) fn use_item(vault: VaultId, member: DeviceId, digest: Hash) -> Result<Vec<u8>, Error> {
+    let mut db = database()?;
+    let log = current(&mut db, vault, None)?;
+    log.check_use(member, false)?;
+    let mut tx = db.transaction()?;
+    if checkpoint(&tx.query_one(LOCK, &[&&vault.0[..]])?)? != log.invite() {
+        return Err("membership changed before this item could be released".into());
+    }
+    let row = tx
+        .query_opt(
+            "SELECT envelope FROM tauminus_hub.item_versions WHERE vault=$1 AND digest=$2",
+            &[&&vault.0[..], &&digest[..]],
+        )?
+        .ok_or("unknown item version in this vault")?;
+    let envelope: Vec<u8> = row.try_get(0)?;
+    let item = SealedItem::from_bytes(&envelope)?;
+    if item.header.vault != vault || item.digest() != digest {
+        return Err("inconsistent item version in the Hub database".into());
+    }
+    log.check_use(member, item.header.kind == KeyKind::Secrets)?;
+    item.verify_stored_version(&log)?;
+    tx.commit()?;
+    Ok(envelope)
 }

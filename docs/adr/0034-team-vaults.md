@@ -64,6 +64,11 @@ into would otherwise add keys.
 
 ### The membership log
 
+A member with the use role may use a shared resource. The separate
+credentials grant is required when that use needs a shared credential.
+Use grants confer neither item writes nor membership changes. The
+original wire values for view, edit and admin remain 1, 2 and 3; use is 4.
+
 Each vault has an append-only log. An entry names its sequence number,
 the hash of the entry before it, the device that signed it, and one
 operation: create the vault, add a member, add a device, change a

@@ -64,6 +64,7 @@ impl<'a> Decoder<'a> {
             1 => Ok(Role::View),
             2 => Ok(Role::Edit),
             3 => Ok(Role::Admin),
+            4 => Ok(Role::Use),
             _ => Err(INVALID),
         }
     }

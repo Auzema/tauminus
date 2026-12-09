@@ -23,4 +23,4 @@ mkdir "$TAUMINUS_HUB_PGHOST"
 "$bin/pg_ctl" -D "$fixture/data" -l "$fixture/server.log" \
     -o "-k $TAUMINUS_HUB_PGHOST -p $TAUMINUS_HUB_PGPORT -c listen_addresses=''" -w start
 "$bin/createdb" -h "$TAUMINUS_HUB_PGHOST" -p "$TAUMINUS_HUB_PGPORT" -U "$TAUMINUS_HUB_PGUSER" "$TAUMINUS_HUB_PGDATABASE"
-cargo test --locked -p tauminus-hub --test postgres_receiver -- --ignored --exact grant_then_revoke_changes_the_receivers_actual_write_authority
+cargo test --locked -p tauminus-hub --test postgres_receiver -- --ignored --test-threads=1
