@@ -753,14 +753,18 @@ mod tests {
                 .unwrap()
                 .contains("omitted-fixture")
         );
-        let done = apply(&import, &book, preview.token, vec![0, 2]).await.unwrap();
+        let done = apply(&import, &book, preview.token, vec![0, 2])
+            .await
+            .unwrap();
         assert_eq!(done.result.added, 2);
         assert_eq!(done.result.skipped_count, 1);
         assert_eq!(done.folder_change_count, 1);
         let actual = shown(&format!("MobaXterm/{}", levels.join("/")));
         assert_eq!(
             done.folder_changes,
-            [format!("item 1 (web): source folder shortened, saved in {actual}")]
+            [format!(
+                "item 1 (web): source folder shortened, saved in {actual}"
+            )]
         );
         let inventory = book_in(&dir).await.snapshot().await;
         assert_eq!(inventory.groups().count(), 5);

@@ -189,7 +189,12 @@ fn compound_code_columns_are_locked_without_matching_ordinary_words() {
     ] {
         assert!(sensitive(blocked), "{blocked}");
     }
-    for allowed in ["Grouping", "Shipping address", "Spindle", "CredentialUsername"] {
+    for allowed in [
+        "Grouping",
+        "Shipping address",
+        "Spindle",
+        "CredentialUsername",
+    ] {
         assert!(!sensitive(allowed), "{allowed}");
     }
 }
