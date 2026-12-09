@@ -78,7 +78,10 @@ impl ChatInput {
     /// The PTY output pump observes queries before exposing their bytes to the view.
     pub(super) fn output(&self, bytes: &[u8]) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(state.phase, Phase::ExternallyVerified | Phase::Ambiguous | Phase::Retired) {
+        if matches!(
+            state.phase,
+            Phase::ExternallyVerified | Phase::Ambiguous | Phase::Retired
+        ) {
             return;
         }
         let Input {

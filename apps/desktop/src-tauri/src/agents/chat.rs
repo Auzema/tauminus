@@ -80,7 +80,8 @@ use peer::Peer;
 
 const UNAVAILABLE: &str = "Chat needs a supported local Linux foreground agent started with its default options in this project.";
 const INPUT_REQUIREMENT: &str = "Switching to chat requires completed ordinary prompts, with each reply finished before the next prompt starts. You can continue in the raw CLI.";
-const OPENCODE_UNSUPPORTED: &str = "This OpenCode executable does not advertise ACP and exact session resume.";
+const OPENCODE_UNSUPPORTED: &str =
+    "This OpenCode executable does not advertise ACP and exact session resume.";
 
 fn refused(reason: &'static str) -> CommandError {
     CommandError::new(ErrorCode::NotAllowed, reason)
