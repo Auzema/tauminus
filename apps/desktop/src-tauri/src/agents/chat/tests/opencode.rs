@@ -128,7 +128,7 @@ impl RecoveryChat {
 
         let (builder, received) = observe_chat(builder);
         let mut root = PathBuf::new();
-        let (app, _scratch) = app_with_builder(
+        let (app, scratch) = app_with_builder(
             name,
             |config| root = config.parent().unwrap().into(),
             builder,
@@ -184,7 +184,7 @@ impl RecoveryChat {
             folder,
             resume,
             events: received,
-            _scratch,
+            _scratch: scratch,
         }
     }
 
@@ -636,17 +636,16 @@ export default {id:'test-session-picker',tui(api){
         ])
     );
     let set_revert = |action: &str| {
-        let result = Command::new("python3")
+        let status = Command::new("python3")
             .args(["-c", include_str!("opencode-revert.py")])
             .arg(&exe)
             .args([SECOND, action, &format!("msg_{:026}", 31)])
             .current_dir(&folder)
-            .output()
+            .status()
             .unwrap();
         assert!(
-            result.status.success(),
-            "{action}: {}",
-            String::from_utf8_lossy(&result.stderr)
+            status.success(),
+            "OpenCode {action} helper exited with {status}"
         );
     };
     set_revert("revert");
