@@ -748,12 +748,15 @@ function TreePane({
                       e.stopPropagation();
                       setQuery("");
                     } else if (e.key === "ArrowDown" && !e.nativeEvent.isComposing) {
-                      const item = list.current?.querySelector<HTMLElement>(
-                        '[role="treeitem"][tabindex="0"]',
+                      const needle = query.toLowerCase();
+                      const index = rows.findIndex((row) =>
+                        needle
+                          ? row.entry.name.toLowerCase().includes(needle)
+                          : row.path === tabFocusPath,
                       );
-                      if (item) {
+                      if (index >= 0) {
                         e.preventDefault();
-                        item.focus();
+                        focus(index);
                       }
                     }
                   }}
@@ -1058,7 +1061,9 @@ function TreePane({
                   "sep",
                   {
                     label: "Copy absolute path",
-                    run: () => shell.terminalTools.copyText(tree.project.path),
+                    run: () => {
+                      void shell.terminalTools.writeClipboardText(tree.project.path).catch(notify);
+                    },
                   },
                 ]
           }

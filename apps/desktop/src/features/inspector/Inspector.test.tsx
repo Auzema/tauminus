@@ -79,6 +79,7 @@ async function fixture() {
     linkTarget: async (_project, path) => ({ path, directory: false }),
     reveal: vi.fn<InspectorClient["reveal"]>(async () => {}),
   };
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
   const shell = new Workbench({
     sessions: fakeSessions,
     hosts: fakeHosts(),
@@ -87,7 +88,7 @@ async function fixture() {
     userAgent: "test",
     storage: localStorage,
     root: document.documentElement,
-    clipboard: undefined,
+    clipboard: { readText: async () => "", writeText },
   });
   shells.push(shell);
   const git = new FakeGitClient();
@@ -109,7 +110,7 @@ async function fixture() {
     };
   });
   const store = new InspectorStore(client, git);
-  return { files, client, git, gitStatus, shell, store };
+  return { files, client, git, gitStatus, shell, store, writeText };
 }
 const listed = (rawName: string, kind: "dir" | "file") => ({
   rawName,
@@ -191,6 +192,9 @@ it("keeps keyboard re-entry after filtering the last row out of a scrolled virtu
   await userEvent.keyboard("{End}");
   await vi.waitFor(() => expect(document.activeElement).toBe(row("README")));
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
+  await filter.click();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(row("README"));
   await filter.fill("f");
   expect(document.querySelectorAll('[role="treeitem"][tabindex="0"]').length).toBe(1);
   await userEvent.keyboard("{ArrowDown}");
@@ -208,6 +212,30 @@ it("keeps keyboard re-entry after filtering the last row out of a scrolled virtu
   await userEvent.keyboard("{ArrowDown}");
   expect(document.activeElement?.getAttribute("role")).toBe("treeitem");
   expect(document.activeElement?.getAttribute("data-file-path")).not.toBe(before);
+});
+
+it("focuses and opens a nested filter match after its folder was collapsed", async () => {
+  const f = await fixture();
+  const view = await render(<Inspector {...f} project={project} visible />);
+  const folder = view.getByRole("treeitem", { name: /src/ });
+  const file = view.getByRole("treeitem", { name: /a\.txt/ });
+  await folder.click();
+  await expect.element(file).toBeVisible();
+  await folder.click();
+  await expect.element(folder).toHaveAttribute("aria-expanded", "false");
+
+  const filter = view.getByRole("textbox", { name: /^Filter files in / });
+  await filter.fill("missing");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(filter).toHaveFocus();
+  await filter.fill("A.TXT");
+  await expect.element(file).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(row("src/a.txt"));
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(view.getByRole("textbox", { name: "Read-only file contents" }))
+    .toHaveValue("hello read-only preview\n");
 });
 
 it("does no hidden Inspector I/O and uses keyboard, filter Escape, menus and real read-only preview", async () => {
@@ -696,7 +724,6 @@ it("shows a pending Git recheck instead of the previous branch", async () => {
 it("reads and copies the full folder path from the keyboard", async () => {
   const f = await fixture();
   const path = String.raw`C:\Users\vinh\worktrees\customer-portal-billing-migration\release-candidate`;
-  const copy = vi.spyOn(f.shell.terminalTools, "copyText").mockImplementation(() => {});
   const view = await render(
     <div style={{ height: 600, width: 247 }}>
       <Inspector {...f} project={{ ...project, path }} visible />
@@ -711,12 +738,26 @@ it("reads and copies the full folder path from the keyboard", async () => {
   await expect.element(menu.getByText(path, { exact: true })).toBeVisible();
   await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
   await userEvent.keyboard("{End}{Enter}");
-  expect(copy).toHaveBeenCalledWith(path);
+  expect(f.writeText).toHaveBeenCalledWith(path);
   await expect.element(trigger).toHaveFocus();
   await trigger.click();
   await trigger.click();
   await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
   expect(menu.query()).toBeNull();
+});
+
+it("reports a rejected folder path copy and returns focus to the folder actions button", async () => {
+  const f = await fixture();
+  f.writeText.mockRejectedValue(new Error("Clipboard write denied."));
+  const toast = vi.fn<(message: string) => void>();
+  f.shell.onToast(toast);
+  const view = await render(<Inspector {...f} project={project} visible />);
+  const trigger = view.getByRole("button", { name: "Project folder actions" });
+  await trigger.click();
+  await view.getByRole("menuitem", { name: "Copy absolute path" }).click();
+  expect(f.writeText).toHaveBeenCalledWith(project.path);
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Clipboard write denied."));
+  await expect.element(trigger).toHaveFocus();
 });
 
 it("shows the listing line only after Refresh", async () => {
