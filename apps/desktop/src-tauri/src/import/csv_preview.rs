@@ -538,7 +538,6 @@ async fn apply(
 mod tests {
     use super::*;
     use crate::import::tests::{book_in, scratch};
-    use tauminus_import::Parsed;
 
     use tauminus_domain::{Group, GroupId, Label, MAX_GROUPS, Settings, UserName};
     use tauminus_import::Parsed;
