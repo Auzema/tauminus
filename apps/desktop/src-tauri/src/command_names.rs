@@ -311,6 +311,7 @@ const COMMANDS: &[&str] = &[
     "git_diff_notes_save",
     "git_diff_notes_delete",
     "git_diff_notes_prepare_send",
+    "git_diff_notes_set_pending",
     "git_diff_notes_consume",
     "git_stage",
     "git_unstage",

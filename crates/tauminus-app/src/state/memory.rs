@@ -38,7 +38,8 @@ struct Inner {
     mappings: BTreeMap<String, String>,
     inventory: BTreeMap<String, InventoryCacheRecord>,
     recents: BTreeMap<String, Vec<RecentRecord>>,
-    diff_notes: BTreeMap<String, BTreeMap<String, DiffNoteRecord>>,
+    // Whether the exact revision still awaits a delivery receipt.
+    diff_notes: BTreeMap<String, BTreeMap<String, (DiffNoteRecord, bool)>>,
     install_runs: BTreeMap<String, InstallRunRecord>,
     /// The order each run was first written in, which is the order open runs are read back.
     install_seq: BTreeMap<String, u64>,
@@ -861,7 +862,7 @@ impl StateStore for MemoryStateStore {
                 .get(&project_id)
                 .into_iter()
                 .flat_map(BTreeMap::values)
-                .cloned()
+                .map(|(note, _)| note.clone())
                 .collect();
             tauminus_domain::diff_notes::sort_notes(&mut notes);
             notes
@@ -876,7 +877,7 @@ impl StateStore for MemoryStateStore {
         let result = check_diff_note(&note).and_then(|()| {
             let mut inner = self.lock();
             let notes = inner.diff_notes.entry(note.project_id.clone()).or_default();
-            if let Some(old) = notes.get(&note.id) {
+            if let Some((old, _)) = notes.get(&note.id) {
                 note.created_ms = old.created_ms;
                 note.revision = old.revision.checked_add(1).ok_or(StateError::Limit {
                     what: "diff note revision",
@@ -890,7 +891,7 @@ impl StateStore for MemoryStateStore {
             } else {
                 note.revision = 1;
             }
-            notes.insert(note.id.clone(), note.clone());
+            notes.insert(note.id.clone(), (note.clone(), false));
             Ok(note)
         });
         Box::pin(async move { result })
@@ -917,6 +918,40 @@ impl StateStore for MemoryStateStore {
         Box::pin(async move { result })
     }
 
+    fn set_diff_notes_pending(
+        &self,
+        project_id: &str,
+        versions: Vec<(String, u32)>,
+        pending: bool,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        let result = (|| {
+            super::check_delivery_versions(project_id, &versions)?;
+            let mut inner = self.lock();
+            let notes = inner.diff_notes.get_mut(project_id);
+            if pending
+                && !versions.iter().all(|(id, revision)| {
+                    notes
+                        .as_ref()
+                        .and_then(|rows| rows.get(id))
+                        .is_some_and(|(note, held)| note.revision == *revision && !held)
+                })
+            {
+                return Err(super::DIFF_NOTE_DELIVERY_CONFLICT);
+            }
+            if let Some(notes) = notes {
+                for (id, revision) in versions {
+                    if let Some((note, held)) = notes.get_mut(&id)
+                        && note.revision == revision
+                    {
+                        *held = pending;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        Box::pin(async move { result })
+    }
+
     fn delete_diff_notes_matching(
         &self,
         project_id: &str,
@@ -933,7 +968,10 @@ impl StateStore for MemoryStateStore {
             };
             let mut count = 0;
             for (id, revision) in versions {
-                if notes.get(&id).is_some_and(|note| note.revision == revision) {
+                if notes
+                    .get(&id)
+                    .is_some_and(|(note, _)| note.revision == revision)
+                {
                     notes.remove(&id);
                     count += 1;
                 }

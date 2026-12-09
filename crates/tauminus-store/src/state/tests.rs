@@ -3028,9 +3028,17 @@ fn a_version_14_file_gains_project_diff_notes_and_keeps_its_settings() {
         revision: 1,
     };
     futures_block(opened.store.upsert_diff_note(note.clone())).unwrap();
+    let revisions = vec![(note.id.clone(), note.revision)];
+    futures_block(
+        opened.store.set_diff_notes_pending("project", revisions.clone(), true),
+    )
+    .unwrap();
     drop(opened);
 
     let reopened = open(&dir);
+    assert!(
+        futures_block(reopened.store.set_diff_notes_pending("project", revisions, true)).is_err()
+    );
     assert_eq!(
         futures_block(reopened.store.list_diff_notes("project".into())).unwrap(),
         [note]
@@ -3038,7 +3046,7 @@ fn a_version_14_file_gains_project_diff_notes_and_keeps_its_settings() {
     drop(reopened);
     assert_eq!(
         schema::version(&Connection::open(dir.db()).unwrap()).unwrap(),
-        15
+        schema::latest()
     );
 }
 

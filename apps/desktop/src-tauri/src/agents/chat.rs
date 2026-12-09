@@ -799,10 +799,11 @@ pub(crate) async fn agent_chat_send(
         .send(text)
         .map_err(refused)?;
     drop(view);
+    let unconfirmed = |reason: &str| CommandError::new(ErrorCode::Unconfirmed, reason);
     receipt
         .await
-        .map_err(|_| refused("The chat closed before confirming this message."))?
-        .map_err(refused)
+        .map_err(|_| unconfirmed("The chat closed before confirming this message."))?
+        .map_err(unconfirmed)
 }
 
 #[tauri::command]

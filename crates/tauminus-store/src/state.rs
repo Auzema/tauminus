@@ -84,8 +84,8 @@ use tauminus_app::state::{
     check_layout, check_lookup, check_pane_tree, check_seen, check_set, check_setting,
 };
 use tauminus_app::state::{
-    DiffNoteRecord, DiffNoteSideRecord, MAX_DIFF_NOTE_BYTES, MAX_DIFF_NOTES_PER_PROJECT,
-    check_diff_note,
+    DIFF_NOTE_DELIVERY_CONFLICT, DiffNoteRecord, DiffNoteSideRecord, MAX_DIFF_NOTE_BYTES,
+    MAX_DIFF_NOTES_PER_PROJECT, check_delivery_versions, check_diff_note,
 };
 use tauminus_app::workspaces::CURRENT_WORKSPACE;
 
@@ -2007,7 +2007,8 @@ impl StateStore for SqliteStateStore {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT (project_id, id) DO UPDATE SET path = excluded.path,
                         side = excluded.side, start_line = excluded.start_line, end_line = excluded.end_line,
-                        quoted = excluded.quoted, body = excluded.body, revision = diff_notes.revision + 1
+                        quoted = excluded.quoted, body = excluded.body, revision = diff_notes.revision + 1,
+                        delivery_pending = 0
                      WHERE diff_notes.revision < ?10
                      RETURNING created_ms, revision",
                     params![note.project_id, note.id, note.path, note.side == DiffNoteSideRecord::New,
@@ -2036,6 +2037,36 @@ impl StateStore for SqliteStateStore {
                 params![project_id, id],
             ))
             .map(|count| count != 0)
+        })
+    }
+
+    fn set_diff_notes_pending(
+        &self,
+        project_id: &str,
+        versions: Vec<(String, u32)>,
+        pending: bool,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        early!(check_delivery_versions(project_id, &versions));
+        let bytes = len(project_id)
+            + versions
+                .iter()
+                .map(|(id, _)| len(id) + size_of::<u32>())
+                .sum::<usize>();
+        let project_id = project_id.to_owned();
+        self.run_sized(bytes, move |conn| {
+            write(conn, |tx| {
+                let mut update = db(tx.prepare_cached(
+                    "UPDATE diff_notes SET delivery_pending = ?4
+                     WHERE project_id = ?1 AND id = ?2 AND revision = ?3 AND delivery_pending != ?4",
+                ))?;
+                for (id, revision) in versions {
+                    let count = db(update.execute(params![project_id, id, revision, pending]))?;
+                    if pending && count == 0 {
+                        return Err(DIFF_NOTE_DELIVERY_CONFLICT);
+                    }
+                }
+                Ok(())
+            })
         })
     }
 

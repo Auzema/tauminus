@@ -181,8 +181,13 @@ export class DiffNoteDelivery {
     ) {
       return { ok: false, reason: "Target session is not an agent in this project" };
     }
-    const outcome = await this.#chat.send(projectId, paneId, receiver.token, payload);
-    return this.#finishSend(outcome, projectId, sentNotes);
+    const chat = this.#chat;
+    return this.#sendBatch(projectId, sentNotes, async () => {
+      const changed = changedReceiver();
+      return changed
+        ? { ok: false, reason: changed }
+        : chat.send(projectId, paneId, receiver.token, payload);
+    });
   }
 
   /**
@@ -269,39 +274,68 @@ export class DiffNoteDelivery {
       return { ok: false, reason: verifyTarget() ?? "Session unavailable" };
     }
     const guards: AgentInputGuardView[] = [{ session, epoch: controller.inputEpoch, seen: null }];
-    const outcome = await this.#app.terminalInput.automaticInput.sendUser(
-      controller,
-      (sessionId) =>
-        confirmed
-          ? this.#app.agents().then((agents) => agents.gateInput(sessionId, confirmed))
-          : this.#gate(sessionId, offerConfirmation),
-      () => {
-        const pasted = defusePaste(asPaste(cleanPayload, true));
-        controller.type(pasted, { paste: true, pasteConfirmed: true });
-      },
-      () => (controller.sessionId === session ? verifyTarget() : "Session unavailable"),
-      guards,
-      confirmed,
-      offerConfirmation,
-    );
-    return this.#finishSend(outcome, projectId, sentNotes);
+    const paste = () =>
+      this.#app.terminalInput.automaticInput.sendUser(
+        controller,
+        (sessionId) =>
+          confirmed
+            ? this.#app.agents().then((agents) => agents.gateInput(sessionId, confirmed))
+            : this.#gate(sessionId, offerConfirmation),
+        () => {
+          const pasted = defusePaste(asPaste(cleanPayload, true));
+          controller.type(pasted, { paste: true, pasteConfirmed: true });
+        },
+        () => (controller.sessionId === session ? verifyTarget() : "Session unavailable"),
+        guards,
+        confirmed,
+        offerConfirmation,
+      );
+    if (sentNotes.length === 0) return paste();
+    const reason = verifyTarget();
+    if (reason) return { ok: false, reason };
+    return this.#sendBatch(projectId, sentNotes, paste);
   }
 
-  async #finishSend(
-    outcome: UserSendOutcome,
+  async #sendBatch(
     projectId: string,
     sentNotes: readonly DiffNoteVersionSpec[],
+    deliver: () => Promise<UserSendOutcome>,
   ): Promise<UserSendOutcome> {
-    if (outcome.ok && this.client && sentNotes.length > 0) {
-      try {
+    if (!this.client) return { ok: false, reason: "The saved notes are unavailable." };
+    try {
+      await this.client.setPending(projectId, sentNotes, true);
+    } catch (failure) {
+      return {
+        ok: false,
+        reason: failure instanceof Error ? failure.message : "Could not reserve the notes.",
+      };
+    }
+    let outcome: UserSendOutcome;
+    try {
+      outcome = await deliver();
+    } catch {
+      outcome = { ok: false, uncertain: true, reason: "The receiver did not confirm delivery." };
+    }
+    if (!outcome.ok && outcome.uncertain) {
+      return {
+        ...outcome,
+        reason: `${outcome.reason} The notes were kept. Check the conversation before editing or removing them.`,
+      };
+    }
+    try {
+      if (outcome.ok) {
         await this.client.consume(projectId, sentNotes);
-      } catch (failure) {
-        const detail = failure instanceof Error ? failure.message : "Could not clear sent notes.";
-        return {
-          ok: true,
-          cleanupError: `Notes were sent, but sent notes could not be cleared: ${detail}`,
-        };
+      } else {
+        await this.client.setPending(projectId, sentNotes, false);
       }
+    } catch (failure) {
+      const detail = failure instanceof Error ? failure.message : "The notes store is unavailable.";
+      return outcome.ok
+        ? {
+            ok: true,
+            cleanupError: `Notes were sent, but sent notes could not be cleared: ${detail}`,
+          }
+        : { ok: false, reason: `${outcome.reason} Could not release the saved notes: ${detail}` };
     }
     return outcome;
   }

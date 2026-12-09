@@ -8,7 +8,7 @@ use rusqlite::{Connection, TransactionBehavior};
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 const V1: &str = "
@@ -221,6 +221,11 @@ CREATE TABLE diff_notes (
 ) WITHOUT ROWID;
 CREATE INDEX diff_notes_by_project
     ON diff_notes (project_id, path, start_line, end_line, side, created_ms, id);
+";
+
+const V16: &str = "
+ALTER TABLE diff_notes ADD COLUMN delivery_pending INTEGER NOT NULL DEFAULT 0
+    CHECK (delivery_pending IN (0, 1));
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

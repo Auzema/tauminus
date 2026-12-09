@@ -462,6 +462,13 @@ pub trait StateStore: Send + Sync + 'static {
         project_id: String,
         id: String,
     ) -> BoxFuture<'_, Result<bool, StateError>>;
+    /// Claims every reviewed revision atomically before delivery, or releases them on a definite refusal.
+    fn set_diff_notes_pending(
+        &self,
+        project_id: &str,
+        versions: Vec<(String, u32)>,
+        pending: bool,
+    ) -> BoxFuture<'_, Result<(), StateError>>;
     /// Deletes the listed revisions from a project in one operation.
     fn delete_diff_notes_matching(
         &self,
@@ -570,6 +577,40 @@ pub fn check_recent_lookup(kind: &str, item: &str) -> Result<(), StateError> {
 pub fn check_key(what: &'static str, value: &str) -> Result<(), StateError> {
     id(what, value)
 }
+
+/// # Errors
+/// Rejects an invalid or repeated note revision before a delivery can be reserved.
+pub fn check_delivery_versions(project: &str, versions: &[(String, u32)]) -> Result<(), StateError> {
+    check_key("project id", project)?;
+    if versions.len() > MAX_DIFF_NOTES_PER_PROJECT {
+        return Err(StateError::Limit {
+            what: "diff notes per delivery",
+            max: MAX_DIFF_NOTES_PER_PROJECT,
+        });
+    }
+    if versions.is_empty() {
+        return Err(StateError::Invalid {
+            what: "note delivery",
+            why: "no notes were selected",
+        });
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for (id, revision) in versions {
+        check_key("diff note id", id)?;
+        if *revision == 0 || !ids.insert(id) {
+            return Err(StateError::Invalid {
+                what: "note delivery",
+                why: "invalid or repeated note revision",
+            });
+        }
+    }
+    Ok(())
+}
+
+pub const DIFF_NOTE_DELIVERY_CONFLICT: StateError = StateError::Invalid {
+    what: "note delivery",
+    why: "the notes changed or may already have reached the agent. Check the conversation before editing or removing the affected notes.",
+};
 
 impl WorkspaceRecord {
     /// # Errors

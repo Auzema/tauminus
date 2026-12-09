@@ -28,6 +28,12 @@ pub struct DiffNoteVersion {
     pub revision: u32,
 }
 
+impl From<DiffNoteVersion> for (String, u32) {
+    fn from(note: DiffNoteVersion) -> Self {
+        (note.id, note.revision)
+    }
+}
+
 #[derive(Debug)]
 pub struct PreparedDiffNotes {
     pub payload: String,
@@ -114,6 +120,34 @@ impl DiffNotes {
     }
 
     /// # Errors
+    /// The reviewed versions changed, another delivery owns them, or the store is unavailable.
+    pub async fn set_delivery_pending(
+        &self,
+        project_id: &str,
+        notes: Vec<DiffNoteVersion>,
+        pending: bool,
+    ) -> Result<(), StateError> {
+        let versions: Vec<_> = notes.into_iter().map(Into::into).collect();
+        if !pending {
+            return self
+                .store
+                .set_diff_notes_pending(project_id, versions, false)
+                .await;
+        }
+        self.store
+            .set_diff_notes_pending(project_id, versions.clone(), true)
+            .await?;
+        // The reservation must survive a power loss after the agent accepts the message.
+        if let Err(error) = self.store.make_durable().await {
+            self.store
+                .set_diff_notes_pending(project_id, versions, false)
+                .await?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// # Errors
     /// The store refuses a key or cannot delete the matching notes.
     pub async fn consume_sent(
         &self,
@@ -121,13 +155,7 @@ impl DiffNotes {
         notes: Vec<DiffNoteVersion>,
     ) -> Result<usize, StateError> {
         self.store
-            .delete_diff_notes_matching(
-                project_id,
-                notes
-                    .into_iter()
-                    .map(|note| (note.id, note.revision))
-                    .collect(),
-            )
+            .delete_diff_notes_matching(project_id, notes.into_iter().map(Into::into).collect())
             .await
     }
 }

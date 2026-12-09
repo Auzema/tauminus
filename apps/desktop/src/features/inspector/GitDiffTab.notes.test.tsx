@@ -623,6 +623,33 @@ describe("GitDiffTab diff line notes", () => {
     expect(await harness.diffNotes.list(project)).toEqual([original]);
   });
 
+  it("keeps an accepted OpenCode note revision after a lost acknowledgement without resending it", async () => {
+    const { harness, view, dialog, send, original, project, replace, writes } =
+      await previewChatNotes();
+    const accepted: string[] = [];
+    send.mockImplementation(async (_project, _pane, _token, text) => {
+      accepted.push(text);
+      return { ok: false, uncertain: true, reason: "Acknowledgement lost." };
+    });
+    const consume = vi.spyOn(harness.diffNotes, "consume");
+    const button = dialog.getByRole("button", { name: "Send notes" });
+    await button.click();
+    const alert = () => dialog.getByRole("alert").query()?.textContent;
+    await expect.poll(alert).toContain("Acknowledgement lost.");
+    await button.click();
+    expect(accepted).toHaveLength(1);
+    await expect.poll(alert).toContain("may already have reached");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    replace({ kind: "cli", token: "resumed" });
+    await view.getByRole("button", { name: "Send notes" }).click();
+    await dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect.poll(alert).toContain("may already have reached");
+    expect(accepted).toHaveLength(1);
+    expect(consume).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+    expect(await harness.diffNotes.list(project)).toEqual([original]);
+  });
+
   it.each(["Chat is busy", "Delivery could not be verified"])(
     "retains notes and the preview when chat replies %s",
     async (reason) => {
@@ -2572,6 +2599,7 @@ describe("GitDiffTab diff line notes", () => {
         reason: "only part of the input reached the terminal; notes were kept and not retried",
         confirmation: null,
         busy: false,
+        uncertain: true,
       });
     session.writeUserSend = writeUserSendSpy;
     const consumeSpy = vi.spyOn(harness.diffNotes, "consume");
@@ -2581,15 +2609,18 @@ describe("GitDiffTab diff line notes", () => {
     await dialog.getByRole("button", { name: "Send notes" }).click();
 
     await expect
-      .element(view.getByTestId("send-notes-error"))
-      .toHaveTextContent(
-        "only part of the input reached the terminal; notes were kept and not retried",
-      );
+      .poll(() => view.getByTestId("send-notes-error").query()?.textContent)
+      .toContain("only part of the input reached the terminal");
     expect(view.getByTestId("send-notes-error")).toHaveAttribute("role", "alert");
     // Must NOT auto-retry when busy is false, and must NOT consume notes!
     expect(writeUserSendSpy).toHaveBeenCalledTimes(1);
     expect(consumeSpy).not.toHaveBeenCalled();
     expect(await harness.diffNotes.list(projectId)).toHaveLength(1);
+    await dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect
+      .poll(() => view.getByTestId("send-notes-error").query()?.textContent)
+      .toContain("may already have reached");
+    expect(writeUserSendSpy).toHaveBeenCalledOnce();
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
   });
 });

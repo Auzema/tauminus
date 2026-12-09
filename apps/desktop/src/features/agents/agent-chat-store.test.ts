@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import type { AgentChatClient, ChatReceiver } from "@/ipc/agent-chat.ts";
-import type { SessionSpec } from "@/ipc/sessions.ts";
+import { SessionCommandError, type SessionSpec } from "@/ipc/sessions.ts";
 import { AgentChatStore } from "./agent-chat-store.ts";
 
 function deferred<T>() {
@@ -248,6 +248,47 @@ describe("agent chat ownership", () => {
     await store.raw(pane);
     expect(original.resumeFromChat).toHaveBeenCalledOnce();
     expect(store.snapshot(pane)).toMatchObject({ view: "cli", status: "ready" });
+  });
+
+  it("can send to the same live OpenCode chat after native refuses a Raw switch", async () => {
+    const { store, client, original } = fixture();
+    client.open.mockResolvedValue({
+      generation: "open-gen",
+      conversation: "ses_selected",
+      cli: "opencode",
+      history: [],
+    });
+    await store.open(pane);
+    const token = store.current("project", pane)!.token;
+    client.send.mockRejectedValueOnce(new Error("Lost IPC acknowledgement"));
+    expect(await store.send("project", pane, token, "reviewed notes")).toMatchObject({
+      ok: false,
+      uncertain: true,
+    });
+    client.send.mockRejectedValueOnce(
+      new SessionCommandError({ code: "not_allowed", message: "The chat is busy." }),
+    );
+    expect(await store.send("project", pane, token, "next notes")).toEqual({
+      ok: false,
+      reason: "The chat is busy.",
+    });
+    original.resumeFromChat.mockRejectedValueOnce(new Error("The current reply is unfinished."));
+    store.draft(pane, "next question");
+    await store.raw(pane);
+    expect(store.current("project", pane)?.token).toBe(token);
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "chat",
+      status: "ready",
+      pending: false,
+      draft: "next question",
+    });
+    await store.submit(pane, "next question");
+    expect(client.send).toHaveBeenLastCalledWith(
+      { key: original.spec.key, generation: "open-gen" },
+      "next question",
+    );
+    expect(client.open).toHaveBeenCalledOnce();
+    expect(client.close).not.toHaveBeenCalled();
   });
 
   it("can return to raw while a turn is waiting for its receiver", async () => {

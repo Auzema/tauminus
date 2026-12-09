@@ -395,6 +395,79 @@ impl Loaded {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn streamed_and_unconfirmed_opencode_deliveries_keep_their_ownership() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path();
+        let mut child = tokio::process::Command::new("python3")
+            .args(["-u", "-c", include_str!("../tests/acp-delivery.py")])
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let previous = Turn {
+            session: "ses_fixture".into(),
+            user: "msg_previous".into(),
+            assistant: "msg_previousAnswer".into(),
+            user_hash: text_hash("Previous question"),
+            assistant_hash: text_hash("Previous answer"),
+        };
+        let loaded = Loaded {
+            wire: Wire {
+                input: child.stdin.take().unwrap(),
+                output: BufReader::new(child.stdout.take().unwrap()),
+                child,
+                frame: Vec::new(),
+            },
+            folder: folder.into(),
+            turn: watch::Sender::new(previous.clone()),
+            history: Vec::new(),
+        };
+        let completed = loaded.turn.subscribe();
+        let (_owner, retired) = watch::channel(());
+        let peer = loaded.start("gen".into(), retired, |_| true);
+        let mut receipt = peer.send("Reviewed note".into()).unwrap();
+        let wait = async |name: &str| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !folder.join(name).exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        for (arrived, release) in [("streamed", "finish"), ("loading", "saved")] {
+            wait(arrived).await;
+            assert!(peer.busy());
+            assert!(peer.send("Duplicate".into()).is_err());
+            assert_eq!(*completed.borrow(), previous);
+            assert!(matches!(
+                receipt.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            std::fs::write(folder.join(release), []).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), receipt)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!peer.busy());
+        assert_eq!(completed.borrow().assistant_hash, text_hash("Part two"));
+        let lost = peer.send("Unconfirmed note".into()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), lost)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.is_err());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("accepted")).unwrap(),
+            "Reviewed note\nUnconfirmed note\n"
+        );
+    }
+
     #[test]
     fn a_saved_replay_has_to_match_both_live_message_ids_and_texts() {
         let mut history = History::default();

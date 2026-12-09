@@ -2157,6 +2157,9 @@ pub(crate) enum AgentInputGateView {
         /// Only the queue or the transport stood in the way: the same write
         /// may succeed once the caller has checked its target again.
         busy: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        uncertain: Option<bool>,
     },
 }
 
@@ -2293,6 +2296,8 @@ fn input_verdict(
         Ok(()) => AgentInputGateView::Allowed,
         Err(refused) => AgentInputGateView::Skipped {
             busy: refused.skip.refusal == tauminus_domain::agent_gate::Refusal::Busy,
+            uncertain: (refused.skip.refusal == tauminus_domain::agent_gate::Refusal::PartialWrite)
+                .then_some(true),
             reason: refused.skip.refusal.reason().into(),
             confirmation: refused
                 .confirmation

@@ -1098,6 +1098,7 @@ export const commands = {
 	payload: string,
 	notes: DiffNoteVersionSpec[],
 } | null, CommandError>(__TAURI_INVOKE("git_diff_notes_prepare_send", { projectId })),
+	gitDiffNotesSetPending: (projectId: string, notes: DiffNoteVersionSpec[], pending: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("git_diff_notes_set_pending", { projectId, notes, pending })),
 	gitDiffNotesConsume: (projectId: string, notes: DiffNoteVersionSpec[]) => typedError<number, CommandError>(__TAURI_INVOKE("git_diff_notes_consume", { projectId, notes })),
 	gitStage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths })),
 	gitUnstage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths })),
@@ -1209,7 +1210,7 @@ export type AgentInputGateView = { kind: "allowed" } | { kind: "skipped"; reason
  *  Only the queue or the transport stood in the way: the same write
  *  may succeed once the caller has checked its target again.
  */
-busy: boolean };
+busy: boolean; uncertain?: boolean | null };
 
 /**
  *  What the view decided an automatic write on, for one pane's session:

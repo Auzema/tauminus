@@ -50,6 +50,7 @@ macro_rules! state_store_contract_tests {
             install_runs_round_trip_and_keep_open_rows,
             recents_move_to_front_and_keep_the_newest,
             diff_notes_consume_only_the_prepared_revisions,
+            diff_note_delivery_claims_each_reviewed_revision_once,
             diff_notes_keep_project_scope_and_allow_updates_at_capacity,
             diff_notes_measure_utf8_bytes_and_refuse_invalid_anchors,
             a_fresh_store_has_no_notice,
@@ -85,6 +86,34 @@ fn note(project: &str, index: usize) -> super::DiffNoteRecord {
         created_ms: 10,
         revision: 1,
     }
+}
+
+/// # Panics
+/// If a lost receipt can duplicate a delivery, or a refusal holds unrelated notes.
+pub async fn diff_note_delivery_claims_each_reviewed_revision_once(store: Arc<dyn StateStore>) {
+    let a = store.upsert_diff_note(note("one", 0)).await.unwrap();
+    let b = store.upsert_diff_note(note("one", 1)).await.unwrap();
+    let a1 = (a.id.clone(), a.revision);
+    let b1 = (b.id.clone(), b.revision);
+    let claim = |versions| store.set_diff_notes_pending("one", versions, true);
+    let (first, racing) = tokio::join!(claim(vec![a1.clone()]), claim(vec![a1.clone()]));
+    assert_ne!(first.is_ok(), racing.is_ok());
+    assert!(claim(vec![b1.clone(), a1.clone()]).await.is_err());
+    claim(vec![b1.clone()]).await.unwrap();
+    store
+        .set_diff_notes_pending("one", vec![b1.clone()], false)
+        .await
+        .unwrap();
+    claim(vec![b1]).await.unwrap();
+    let edited = store.upsert_diff_note(a).await.unwrap();
+    let new_revision = vec![(edited.id.clone(), edited.revision)];
+    claim(new_revision.clone()).await.unwrap();
+    store
+        .set_diff_notes_pending("one", vec![a1], false)
+        .await
+        .unwrap();
+    assert!(claim(new_revision).await.is_err());
+    assert_eq!(store.list_diff_notes("one".into()).await.unwrap().len(), 2);
 }
 
 /// # Panics

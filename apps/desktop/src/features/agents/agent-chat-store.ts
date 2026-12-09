@@ -7,6 +7,7 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
 import { agentKeyId, type AgentKeyView } from "@/ipc/agents.ts";
 import type { AgentChatClient, AgentChatEvent, ChatReceiver } from "@/ipc/agent-chat.ts";
+import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { ChatEvent } from "./chat/AgentChat.tsx";
 
 interface PaneChatState {
@@ -281,7 +282,6 @@ export class AgentChatStore {
       this.#report("Wait for the current OpenCode reply before returning to the CLI.");
       return;
     }
-    entry.token = String(++this.#sequence);
     this.#update(entry, { pending: true, error: undefined });
     try {
       entry.resuming = true;
@@ -289,12 +289,17 @@ export class AgentChatStore {
       if (!this.#live(pane, entry)) return;
       const spec = entry.controller.spec;
       if (spec.kind === "plain-agent" && spec.key) entry.key = spec.key;
+      entry.token = String(++this.#sequence);
       delete entry.receiver;
       await entry.controller.setChatInputLocked(false);
       this.#update(entry, { view: "cli", status: "ready", pending: false });
     } catch (error) {
-      if (this.#live(pane, entry))
-        this.#update(entry, { status: "failed", pending: false, error: detail(error) });
+      if (this.#live(pane, entry)) {
+        // A refused handoff can leave the original receiver live. Its channel reports closure.
+        const reason = detail(error);
+        this.#update(entry, { pending: false, error: reason });
+        if (entry.state.status === "ready") this.#report(reason);
+      }
     } finally {
       entry.resuming = false;
     }
@@ -349,7 +354,9 @@ export class AgentChatStore {
       await this.#send(pane, entry, text);
       return { ok: true };
     } catch (error) {
-      return { ok: false, reason: detail(error) };
+      return error instanceof SessionCommandError && error.code === "unconfirmed"
+        ? { ok: false, reason: detail(error), uncertain: true }
+        : { ok: false, reason: detail(error) };
     }
   }
 
@@ -378,6 +385,12 @@ export class AgentChatStore {
     try {
       await this.#client.send(entry.receiver, text);
       if (this.#live(pane, entry)) this.#event(entry, "user", text, messageId);
+    } catch (error) {
+      if (error instanceof SessionCommandError && error.code) throw error;
+      throw new SessionCommandError({
+        code: "unconfirmed",
+        message: `The agent may have received the message. Check the conversation. ${detail(error)}`,
+      });
     } finally {
       entry.sending = false;
     }

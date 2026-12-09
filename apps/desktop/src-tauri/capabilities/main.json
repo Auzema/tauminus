@@ -302,6 +302,7 @@
     "allow-git-diff-notes-save",
     "allow-git-diff-notes-delete",
     "allow-git-diff-notes-prepare-send",
+    "allow-git-diff-notes-set-pending",
     "allow-git-diff-notes-consume",
     "allow-git-stage",
     "allow-git-unstage",

@@ -126,6 +126,7 @@ function validateSpec(note: SaveDiffNoteSpec, resolvedId: string): void {
 
 export function fakeDiffNotes(): DiffNotesClient {
   const byProject = new Map<string, Map<string, DiffNoteView>>();
+  const pending = new WeakSet<DiffNoteView>();
   let nextSerial = 1;
   let clockMs = 1_700_000_000_000;
 
@@ -191,6 +192,35 @@ export function fakeDiffNotes(): DiffNotesClient {
         payload,
         notes: ordered.map((note) => ({ id: note.id, revision: note.revision })),
       });
+    },
+
+    async setPending(projectId, versions, reserve) {
+      checkIdentifier("project id", projectId);
+      if (!versions.length || versions.length > MAX_DIFF_NOTES_PER_PROJECT) {
+        throw failure("invalid_argument", "Invalid note delivery size.");
+      }
+      const notes = byProject.get(projectId);
+      const ids = new Set<string>();
+      const matching: DiffNoteView[] = [];
+      for (const { id, revision } of versions) {
+        checkIdentifier("diff note id", id);
+        if (!Number.isInteger(revision) || revision < 1 || ids.has(id)) {
+          throw failure("invalid_argument", "Invalid or repeated note revision.");
+        }
+        ids.add(id);
+        const note = notes?.get(id);
+        if (reserve && (!note || note.revision !== revision || pending.has(note))) {
+          throw failure(
+            "invalid_argument",
+            "The notes changed or may already have reached the agent. Check the conversation before editing or removing the affected notes.",
+          );
+        }
+        if (note?.revision === revision) matching.push(note);
+      }
+      for (const note of matching) {
+        if (reserve) pending.add(note);
+        else pending.delete(note);
+      }
     },
 
     consume(projectId, expected: readonly DiffNoteVersionSpec[]): Promise<number> {
