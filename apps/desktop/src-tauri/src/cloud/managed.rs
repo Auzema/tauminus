@@ -3,6 +3,8 @@
 
 //! Consent and local checkout identity live on the desktop. The operator receives an opaque
 //! checkout identifier and a short-lived approval, never the directory, code, or cloud profile.
+mod admission;
+
 use super::machines::{approve, project_folder, trust};
 use crate::{
     ipc::{CommandError, ErrorCode},
@@ -52,6 +54,14 @@ impl Managed {
             token: None,
         }
     }
+    #[cfg(all(test, unix))]
+    pub(in crate::cloud) fn fixture(dir: PathBuf, endpoint: &str, token: &str) -> Self {
+        Self {
+            dir,
+            endpoint: Some(endpoint.into()),
+            token: Some(token.into()),
+        }
+    }
     fn endpoint(&self) -> Result<Url, CommandError> {
         let mut url = Url::parse(
             self.endpoint
@@ -99,9 +109,21 @@ impl Managed {
         .flatten()
         .ok_or_else(|| failed("Configure the managed account credential in the OS keychain."))
     }
-    async fn call(&self, request: &Request) -> Result<Reply, CommandError> {
+    pub(in crate::cloud) async fn call(&self, request: &Request) -> Result<Reply, CommandError> {
+        self.call_bound(request, None).await
+    }
+    async fn call_bound(
+        &self,
+        request: &Request,
+        route: Option<&str>,
+    ) -> Result<Reply, CommandError> {
         let endpoint = self.endpoint()?;
         let credential = self.credential(&endpoint).await?;
+        if route.is_some_and(|expected| expected != admission::route_id(&endpoint, &credential)) {
+            return Err(failed(
+                "Use the managed endpoint and account that own this checkout.",
+            ));
+        }
         let token = std::str::from_utf8(&credential)
             .ok()
             .filter(|s| s.len() >= 32 && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic()))
@@ -153,6 +175,8 @@ impl Managed {
             dir.recursive(true)
                 .create(&self.dir)
                 .map_err(|_| failed("Could not open the managed settings directory."))?;
+            fs::write(self.dir.join("quota-tracked"), [])
+                .map_err(|_| failed("Could not initialize managed checkout admission."))?;
             let mut stage = tempfile::NamedTempFile::new_in(&self.dir)
                 .map_err(|_| failed("Could not create the managed installation identity."))?;
             stage
@@ -289,6 +313,19 @@ async fn approved_create<F>(
 where
     F: Future<Output = Result<PathBuf, CommandError>>,
 {
+    approved_create_with_clis(managed, &tauminus_cloud::Clis::new(), ask, resolve, consent).await
+}
+
+pub(in crate::cloud) async fn approved_create_with_clis<F>(
+    managed: &Managed,
+    clis: &tauminus_cloud::Clis,
+    ask: &ManagedAsk,
+    resolve: impl Fn() -> F,
+    consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
+) -> Result<ManagedLease, CommandError>
+where
+    F: Future<Output = Result<PathBuf, CommandError>>,
+{
     if !(1..=24).contains(&ask.ttl_hours) {
         return Err(failed("Choose an expiry of 1 to 24 hours."));
     }
@@ -300,16 +337,7 @@ where
     if current != folder || managed.checkout_id(&ask.project_id, &current).await? != checkout_id {
         return Err(failed("The checkout changed during managed VM approval."));
     }
-    let request = Request::Create {
-        checkout_id: checkout_id.clone(),
-        ttl_hours: ask.ttl_hours,
-        approval_id: format!("{:032x}", rand::random::<u128>()),
-        approved_at: now()?,
-    };
-    match managed.call(&request).await? {
-        Reply::Lease { lease } if lease.checkout_id == checkout_id => lease.try_into(),
-        _ => Err(failed("The operator returned a different checkout.")),
-    }
+    admission::create(managed, clis, &folder, &checkout_id, ask.ttl_hours).await
 }
 
 #[tauri::command]

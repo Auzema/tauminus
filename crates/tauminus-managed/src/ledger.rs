@@ -162,6 +162,28 @@ impl Ledger {
         tx.commit()?;
         self.exact(checkout, &id)
     }
+    pub(super) fn fence_approval(
+        &self,
+        approval: &str,
+        lease: Option<&str>,
+        approved_at: u64,
+        now: u64,
+    ) -> Result<(), Fault> {
+        let until = approved_at.saturating_add(MAX_APPROVAL_AGE);
+        if until >= now {
+            // An empty lease ID can never match a live reservation in reserve().
+            self.db.execute(
+                "INSERT OR IGNORE INTO approvals(id,lease,valid_until) VALUES(?,?,?)",
+                params![
+                    approval,
+                    lease.unwrap_or(""),
+                    i64::try_from(until).map_err(|_| Fault::Invalid)?
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Commit the uncertainty boundary before the provider can allocate.
     pub(super) fn begin_dispatch(&self, id: &str) -> Result<bool, Fault> {
         Ok(self.db.execute(

@@ -22,6 +22,11 @@ pub enum Request {
         approved_at: u64,
     },
     List,
+    ReconcileApproval {
+        checkout_id: String,
+        approval_id: String,
+        approved_at: u64,
+    },
     Ssh {
         checkout_id: String,
         lease_id: String,
@@ -72,6 +77,11 @@ pub enum Reply {
         host_key: String,
     },
     Removed,
+    Admission {
+        checkout_id: String,
+        approval_id: String,
+        lease: Option<Lease>,
+    },
 }
 
 /// Canonical hexadecimal identifiers only; no user path or provider parameter crosses this boundary.

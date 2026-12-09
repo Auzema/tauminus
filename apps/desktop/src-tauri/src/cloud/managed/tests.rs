@@ -129,8 +129,9 @@ impl Provider for Fake {
 async fn server(
     path: &Path,
     provider: &Fake,
+    address: &str,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let service = Service::open(path, "fixture-account", provider.clone()).unwrap();
     (
@@ -160,7 +161,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             let other = tmp.path().join("other");
             fs::create_dir(&other).unwrap();
             let fake = Fake(Rc::default(),"fixture-account/old-ami");
-            let (endpoint, first) = server(&db, &fake).await;
+            let (endpoint, first) = server(&db, &fake, "127.0.0.1:0").await;
             let mut desktop = Managed {
                 dir: tmp.path().join("desktop"),
                 endpoint: Some(endpoint.clone()),
@@ -220,7 +221,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             assert_eq!(fake.0.borrow().creates, 1);
             stop(first).await;
             assert!(matches!(Service::open(&db,"another-account",fake.clone()), Err(Fault::Conflict)));
-            let (endpoint, second) = server(&db, &fake).await;
+            let (endpoint, second) = server(&db, &fake, endpoint.trim_start_matches("http://")).await;
             desktop.endpoint = Some(endpoint);
             let lease = approved_create(&desktop, &ask, resolve, async |_| Ok(()))
                 .await
@@ -434,7 +435,8 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
             }
         });
         fake.0.borrow_mut().hide_next = true;
-        assert!(approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.is_err());
+        // Reconciliation first sees the committed lease as pending. The
+        // following create rechecks the original instance before replying.
         let recovered = approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.unwrap();
         assert_eq!(recovered.lease_id, committed.lease_id);
         assert_eq!(recovered.checkout_id, committed.checkout_id);

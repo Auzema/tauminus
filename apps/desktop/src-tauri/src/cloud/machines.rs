@@ -107,7 +107,7 @@ fn now() -> Result<u32, CommandError> {
 }
 
 pub(crate) struct Machines {
-    directories: super::quota::Directories,
+    pub(super) directories: super::quota::Directories,
     clis: Clis,
 }
 impl Machines {
@@ -179,7 +179,11 @@ impl Machines {
         ask: &CloudMachineAsk,
         folder: &Path,
     ) -> Result<CloudMachineView, CommandError> {
-        let mut books = self.directories.lock()?;
+        let mut books = self.directories.lock(folder)?;
+        self.directories
+            .managed
+            .check_cli(&books, &ask.worktree)
+            .await?;
         books
             .azure
             .check_other_provider(&self.clis, folder, now()?)

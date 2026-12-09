@@ -160,6 +160,35 @@ impl<P: Provider> Service<P> {
                 })
             }
             Request::List => self.list(now).await,
+            Request::ReconcileApproval {
+                checkout_id,
+                approval_id,
+                approved_at,
+            } => {
+                if !valid_id(&checkout_id, 32)
+                    || !valid_id(&approval_id, 16)
+                    || approved_at > now.saturating_add(30)
+                {
+                    return Err(Fault::Invalid);
+                }
+                // An empty inventory alone cannot exclude a delayed Create. Fence
+                // that approval before telling its desktop it can switch providers.
+                let Reply::Inventory { leases } = self.list(now).await? else {
+                    unreachable!()
+                };
+                let lease = leases.into_iter().find(|l| l.checkout_id == checkout_id);
+                self.db.fence_approval(
+                    &approval_id,
+                    lease.as_ref().map(|l| l.lease_id.as_str()),
+                    approved_at,
+                    now,
+                )?;
+                Ok(Reply::Admission {
+                    checkout_id,
+                    approval_id,
+                    lease,
+                })
+            }
             Request::Ssh {
                 checkout_id,
                 lease_id,
