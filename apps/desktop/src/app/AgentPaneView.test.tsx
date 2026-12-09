@@ -34,7 +34,7 @@ afterEach(async () => {
   await page.viewport(1280, 720);
 });
 
-async function fixture(reason?: string) {
+async function fixture(reason?: string, retryable = false) {
   const projects = fakeProjects({ home: "/home/owner", folders: [{ host: null, path }] });
   const { added: project } = await projects.add({ host: null, name: "Conversation project", path });
   const base = fakeSessionsOver(projects);
@@ -68,12 +68,12 @@ async function fixture(reason?: string) {
       kind: "assistant",
       text: "Reply from the structured process.",
     });
-    return { generation: "receiver-a", conversation: thread.id };
+    return { generation: "receiver-a", conversation: thread.id, cli: "claude-code", history: null };
   });
   const send = vi.fn<AgentChatClient["send"]>().mockResolvedValue(undefined);
   const state = vi
     .fn<AgentChatClient["state"]>()
-    .mockResolvedValue({ available: !reason, reason: reason ?? null });
+    .mockResolvedValue({ available: !reason, reason: reason ?? null, retryable });
   const close = vi.fn<AgentChatClient["close"]>().mockResolvedValue(undefined);
   const app = new Workbench({
     sessions: { ...base, open },
@@ -165,6 +165,19 @@ it("routes the phone composer to chat only after choosing it and restores raw in
       .filter(([spec]) => spec.kind === "plain-agent" && spec.fromChat)
       .map(([spec]) => spec.kind === "plain-agent" && spec.fromChat),
   ).toEqual([{ key: f.key, generation: "receiver-a" }]);
+});
+
+it("rechecks a saved route without replacing the raw pane", async () => {
+  const f = await fixture("Open a saved OpenCode conversation.", true);
+  const original = f.app.workspace.terminal(f.pane);
+  const retry = page.getByRole("button", { name: "Check chat availability" });
+  await expect.element(retry).toBeVisible();
+  f.state.mockResolvedValue({ available: true, reason: null });
+  await retry.click();
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Chat", exact: true })).toBeEnabled();
+  expect(f.app.workspace.terminal(f.pane)).toBe(original);
+  expect(f.chatOpen).not.toHaveBeenCalled();
 });
 
 it("shows the adapter's CLI-only reason without starting structured mode or affecting ordinary shells", async () => {
@@ -384,7 +397,12 @@ it("saves the verified branch and requires a choice before using an older draft 
   });
   f.chatOpen.mockImplementationOnce(async () => {
     await confirmed;
-    return { generation: "branch-generation", conversation: branch };
+    return {
+      generation: "branch-generation",
+      conversation: branch,
+      cli: "claude-code",
+      history: null,
+    };
   });
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await vi.waitFor(() => expect(f.chatOpen).toHaveBeenCalledOnce());

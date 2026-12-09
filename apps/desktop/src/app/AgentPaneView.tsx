@@ -62,7 +62,9 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
     spec: typeof spec;
     status: typeof status;
     reason: string | null;
+    retryable?: boolean;
   }>();
+  const [refresh, setRefresh] = useState(0);
   const view = state?.view ?? "cli";
   useEffect(() => {
     if (view === "chat") return undefined;
@@ -74,6 +76,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
             spec,
             status,
             reason: result.available ? null : result.reason || "Structured resume is unavailable.",
+            retryable: result.retryable === true,
           });
       },
       () => {
@@ -88,7 +91,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
     return () => {
       active = false;
     };
-  }, [controller, shell, spec, status, view]);
+  }, [controller, shell, spec, status, view, refresh]);
   const capability = checked?.spec === spec && checked.status === status ? checked : undefined;
   const pending = state?.pending ?? false;
   return (
@@ -108,6 +111,17 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
           <output>Checking chat availability…</output>
         )}
       </Suspense>
+      {view === "cli" && capability?.retryable && (
+        <Button
+          size="sm"
+          onClick={() => {
+            setChecked(undefined);
+            setRefresh((count) => count + 1);
+          }}
+        >
+          Check chat availability
+        </Button>
+      )}
       {state?.view === "chat" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <p className="px-3 pt-2 text-xs text-muted">

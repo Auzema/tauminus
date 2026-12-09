@@ -50,7 +50,7 @@ async function restored({
   id: conversationId = ID,
 }: {
   local?: boolean;
-  cli?: "claude-code" | "codex";
+  cli?: "claude-code" | "codex" | "opencode";
   reject?: boolean;
   transient?: boolean;
   retained?: boolean;
@@ -161,6 +161,23 @@ async function restored({
   };
 }
 
+it("resumes the saved local OpenCode session by its exact ID", async () => {
+  const id = "ses_00000000000000000000000002";
+  const { resume, project } = await restored({ local: true, cli: "opencode", id });
+  expect(fakeAgents.starts).toEqual([]);
+  await resume.click();
+  await vi.waitFor(() =>
+    expect(fakeAgents.starts).toContainEqual({
+      cli: "opencode",
+      args: ["--session", id],
+      hostId: null,
+      projectId: project.id,
+      folder: FOLDER,
+      executable: null,
+    }),
+  );
+});
+
 it("reattaches only the saved runtime on restore, then sends Claude's argv to a plain agent on click", async () => {
   const { resume, opened, host, project, tab } = await restored();
   await expect.element(resume).toBeEnabled();
@@ -225,7 +242,7 @@ it("keeps the resumed CLI usable when chat cannot verify its conversation and re
   chat.open.mockImplementationOnce(async (_key, receive) => {
     exitAgent(0);
     receive({ generation, kind: "assistant", text: "Resumed conversation ready." });
-    return { generation, conversation: ID };
+    return { generation, conversation: ID, cli: "claude-code", history: null };
   });
   await view.getByRole("button", { name: "Retry chat" }).click();
   const region = view.getByRole("region", { name: "Agent chat" });

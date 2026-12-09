@@ -256,9 +256,9 @@ pub(crate) async fn agent_open_plain(
         .map_err(launch_error)?;
     // Every size limit is checked before a session slot is taken.
     let launch_mode = plan.mode;
-    let launch = start_of(plan, &host, family, request.folder.as_deref())?;
+    let mut launch = start_of(plan, &host, family, request.folder.as_deref())?;
     let conversation = conversation.reference();
-    let prepared = match &launch {
+    let prepared = match &mut launch {
         Start::Local(process, None) => {
             super::chat::Prepared::capture(&request, process, conversation.as_ref())
         }

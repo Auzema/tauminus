@@ -1483,6 +1483,7 @@ export type ChangeView = {
 
 export type ChatAvailability = {
 	available: boolean,
+	retryable: boolean,
 	reason: string | null,
 };
 
@@ -1492,7 +1493,14 @@ export type ChatEvent = {
 	text: string,
 };
 
+export type ChatLine = {
+	user: boolean,
+	text: string,
+};
+
 export type ChatOpened = {
+	cli: string,
+	history: ChatLine[] | null,
 	generation: string,
 	conversation: string,
 };

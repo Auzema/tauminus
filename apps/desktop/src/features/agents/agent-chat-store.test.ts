@@ -44,9 +44,12 @@ function fixture() {
   };
   const client = {
     state: vi.fn<AgentChatClient["state"]>(),
-    open: vi
-      .fn<AgentChatClient["open"]>()
-      .mockResolvedValue({ generation: "gen", conversation: "conversation" }),
+    open: vi.fn<AgentChatClient["open"]>().mockResolvedValue({
+      generation: "gen",
+      conversation: "conversation",
+      cli: "claude-code",
+      history: null,
+    }),
     send: vi.fn<AgentChatClient["send"]>().mockResolvedValue(undefined),
     close: vi.fn<AgentChatClient["close"]>().mockResolvedValue(undefined),
   };
@@ -77,6 +80,55 @@ function fixture() {
 
 describe("agent chat ownership", () => {
   const pane = "pane";
+  it("uses the native availability for a running local agent without a launch conversation", async () => {
+    const { store, client, original, key } = fixture();
+    delete original.spec.conversation;
+    const state = { available: false, reason: "Finish a reply in the CLI.", retryable: true };
+    client.state.mockResolvedValue(state);
+    expect(await store.availability(original)).toEqual(state);
+    expect(client.state).toHaveBeenCalledWith(key);
+  });
+
+  it("opens a verified OpenCode route after an ambiguous CLI stays interactive", async () => {
+    const { store, client, original, key } = fixture();
+    delete original.spec.conversation;
+    original.spec.label = "OpenCode";
+    client.open.mockRejectedValueOnce(new Error("Open a saved OpenCode conversation."));
+    await store.open(pane);
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "cli",
+      error: "Open a saved OpenCode conversation.",
+    });
+    expect(original.setChatInputLocked).toHaveBeenLastCalledWith(false);
+    expect(original.spec.conversation).toBeUndefined();
+
+    const reply = {
+      generation: "verified",
+      conversation: "ses_selected",
+      cli: "opencode",
+      history: [
+        { user: true, text: "Question" },
+        { user: false, text: "Saved answer" },
+      ],
+    };
+    client.open.mockResolvedValue(reply);
+    await store.open(pane);
+    expect(client.open).toHaveBeenLastCalledWith(key, expect.any(Function));
+    expect(original.spec.conversation).toEqual({
+      cli: "opencode",
+      id: reply.conversation,
+      hostId: null,
+    });
+    expect(store.snapshot(pane)?.events.map(({ kind, text }) => [kind, text])).toEqual([
+      ["user", "Question"],
+      ["assistant", "Saved answer"],
+    ]);
+    await store.raw(pane);
+    expect(original.resumeFromChat).toHaveBeenCalledWith({ key, generation: "verified" });
+    await store.open(pane);
+    expect(store.snapshot(pane)?.events).toHaveLength(2);
+  });
+
   it("attaches the channel before open settles and admits only the negotiated generation", async () => {
     const { store, client } = fixture();
     const opened = deferred<Awaited<ReturnType<AgentChatClient["open"]>>>();
@@ -89,7 +141,12 @@ describe("agent chat ownership", () => {
     await store.open(pane);
     expect(client.open).toHaveBeenCalledTimes(1);
     expect(store.snapshot(pane)?.events).toEqual([]);
-    opened.resolve({ generation: "gen", conversation: "conversation" });
+    opened.resolve({
+      generation: "gen",
+      conversation: "conversation",
+      cli: "claude-code",
+      history: null,
+    });
     await opening;
     expect(store.snapshot(pane)?.events.map((e) => e.text)).toEqual(["first"]);
   });
@@ -101,7 +158,12 @@ describe("agent chat ownership", () => {
     const opening = store.open(pane);
     await vi.waitFor(() => expect(client.open).toHaveBeenCalledOnce());
     retire();
-    opened.resolve({ generation: "late", conversation: "branch" });
+    opened.resolve({
+      generation: "late",
+      conversation: "branch",
+      cli: "claude-code",
+      history: null,
+    });
     await opening;
     expect(client.close).toHaveBeenCalledWith({ key, generation: "late" });
     expect(store.snapshot(pane)).toBeUndefined();
@@ -136,7 +198,7 @@ describe("agent chat ownership", () => {
     client.open.mockImplementation(async (_key, receive) => {
       receive({ generation: "gen", kind: "error", text: "Missing saved conversation" });
       receive({ generation: "gen", kind: "closed", text: "" });
-      return { generation: "gen", conversation: "conversation" };
+      return { generation: "gen", conversation: "conversation", cli: "claude-code", history: null };
     });
     await store.open(pane);
     expect(store.snapshot(pane)).toMatchObject({
@@ -183,7 +245,7 @@ describe("agent chat ownership", () => {
       for (let i = 0; i < 8; ++i) {
         receive({ generation: "gen", kind: "assistant", text: String(i).repeat(64 * 1024) });
       }
-      return { generation: "gen", conversation: "conversation" };
+      return { generation: "gen", conversation: "conversation", cli: "claude-code", history: null };
     });
     await store.open(pane);
     const messages = store.snapshot(pane)!.events.map((event) => event.text);
@@ -226,7 +288,12 @@ describe("agent chat ownership", () => {
     });
     const opening = store.open(pane);
     const pendingTarget = store.current("project", pane)!;
-    opened.resolve({ generation: "branch-gen", conversation: "branch" });
+    opened.resolve({
+      generation: "branch-gen",
+      conversation: "branch",
+      cli: "claude-code",
+      history: null,
+    });
     await opening;
     const branch = store.snapshot(pane)!;
     expect(branch).toMatchObject({

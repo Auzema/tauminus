@@ -467,7 +467,7 @@ describe("GitDiffTab diff line notes", () => {
     open.mockImplementationOnce(async () => {
       await harness.sessionsById.get(rawSession)!.close();
       agents.remove(key);
-      return { generation, conversation: "review-thread" };
+      return { generation, conversation: "review-thread", cli: "claude-code", history: null };
     });
     await view.getByRole("button", { name: "Chat", exact: true }).click();
     await vi.waitFor(() => {

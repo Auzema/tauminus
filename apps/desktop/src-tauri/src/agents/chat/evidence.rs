@@ -248,7 +248,8 @@ mod linux {
         let stat = std::fs::read_to_string(proc.join("stat")).ok()?;
         // comm is parenthesized and may contain spaces or ')'. Start time is field 22.
         let ticks = stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(19)?;
-        let config = context.config.current()?;
+        let config_dir = context.config.as_ref()?;
+        let config = config_dir.current()?;
         let sessions = relative(config, "sessions", true)?;
         let registration = relative(&sessions, format!("{pid}.json"), false)?;
         let mut data = Vec::new();
@@ -289,7 +290,7 @@ mod linux {
         let filename = format!("{id}.jsonl");
         let transcript = relative(&project, &filename, false)?;
         saved(&transcript, &id, &record.cwd)?;
-        let fresh = context.config.current()?;
+        let fresh = config_dir.current()?;
         let project_now = relative(&relative(fresh, "projects", true)?, key, true)?;
         let registered_now = relative(
             &relative(fresh, "sessions", true)?,

@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+const FIRST: &str = "ses_00000000000000000000000001";
+const SECOND: &str = "ses_00000000000000000000000002";
+
+// No prompts are submitted. The public import format seeds completed turns for the real TUI and ACP.
+fn seed(exe: &Path, folder: &Path, session: &str, number: u32) {
+    let user = format!("msg_{:026}", number * 10 + 1);
+    let assistant = format!("msg_{:026}", number * 10 + 2);
+    let model = json!({"modelID":"fixture","providerID":"offline"});
+    let now = 1_700_000_000_000_u64 + u64::from(number) * 100;
+    let part = |message: &str, id: u32, text: String| json!({
+        "id":format!("prt_{id:026}"),"messageID":message,"sessionID":session,"type":"text","text":text
+    });
+    let file = folder.join("import.json");
+    fs::write(&file, json!({
+        "info":{"id":session,"slug":format!("fixture-{number}"),"projectID":"global","directory":folder,
+            "version":"1.19.6","title":"Local fixture","time":{"created":now,"updated":now+2}},
+        "messages":[
+            {"info":{"id":user,"sessionID":session,"role":"user","agent":"build","model":model,"time":{"created":now}},
+             "parts":[part(&user, number*10,format!("Question {number}"))]},
+            {"info":{"id":assistant,"sessionID":session,"role":"assistant","parentID":user,"agent":"build","mode":"build",
+              "modelID":"fixture","providerID":"offline","path":{"cwd":folder,"root":folder},"cost":0,"finish":"stop",
+              "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},
+              "time":{"created":now+1,"completed":now+2}},
+             "parts":[part(&assistant, number*10+1,format!("Saved reply {number}"))]}
+        ]
+    }).to_string()).unwrap();
+    let result = Command::new(exe).args(["import"]).arg(&file).current_dir(folder).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+fn route(folder: &Path, session: &str) -> u64 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(bytes) = fs::read(folder.join("observed.json"))
+            && let Ok(row) = serde_json::from_slice::<Value>(&bytes)
+            && row["session"].as_str() == Some(session)
+            && let Some(pid) = row["pid"].as_u64() { return pid; }
+        assert!(std::time::Instant::now() < deadline, "OpenCode did not select {session}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "requires TAUMINUS_OPENCODE_BIN set to the Linux OpenCode 1.19.6 native executable"]
+fn native_opencode_handoff_preserves_the_displayed_turn() {
+    let exe = fs::canonicalize(std::env::var_os("TAUMINUS_OPENCODE_BIN").expect("supply the installed OpenCode executable")).unwrap();
+    if std::env::var_os("TAUMINUS_OPENCODE_TEST_CHILD").is_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut run = Command::new(std::env::current_exe().unwrap());
+        for key in ["XDG_DATA_HOME","XDG_CACHE_HOME","XDG_CONFIG_HOME","XDG_STATE_HOME","OPENCODE_TEST_HOME"] {
+            let path = temp.path().join(key);
+            fs::create_dir(&path).unwrap();
+            run.env(key,path);
+        }
+        let output = run.env("TAUMINUS_OPENCODE_TEST_CHILD","1").env("TAUMINUS_OPENCODE_BIN",exe)
+            .env_remove("OPENCODE_TUI_CONFIG").env_remove("OPENCODE_CONFIG").env_remove("OPENCODE_CONFIG_DIR")
+            .env("OPENCODE_DISABLE_MODELS_FETCH","true").env("OPENCODE_DISABLE_AUTOUPDATE","true")
+            .env("OPENCODE_CONFIG_CONTENT",r#"{"enabled_providers":[],"plugin":[],"mcp":{}}"#)
+            .args(["--ignored","--exact","agents::chat::tests::opencode::native_opencode_handoff_preserves_the_displayed_turn","--nocapture"]).output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let builder = tauri::test::mock_builder().manage(Arc::new(Approval(Arc::new(AtomicBool::new(true)))) as Arc<dyn ChatTrust>);
+    let mut root = PathBuf::new();
+    let (app, _scratch) = app_with_builder("opencode-handoff", |config| root = config.parent().unwrap().into(), builder);
+    let folder = root.join("project");
+    fs::create_dir(&folder).unwrap();
+    seed(&exe, &folder, FIRST, 1);
+    seed(&exe, &folder, SECOND, 2);
+    // This second, user-configured TUI plugin navigates using the real route API, like the session picker.
+    let prefs = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("opencode");
+    fs::create_dir_all(&prefs).unwrap();
+    let nav = prefs.join("navigation.mjs");
+    fs::write(&nav,r#"
+import fs from 'node:fs';
+export default {id:'test-session-picker',tui(api){
+ setInterval(()=>{
+   try {const id=fs.readFileSync('select','utf8'); fs.unlinkSync('select');api.route.navigate('session',{sessionID:id});} catch {}
+   const route=api.route.current, id=route.params?.sessionID;
+   if(route.name==='home'||(id && api.state.session.messages(id).at(-1)?.role==='assistant'))
+     fs.writeFileSync('observed.json',JSON.stringify({pid:process.pid,session:id??'home'}));
+ },40);
+}};"#).unwrap();
+    fs::write(prefs.join("tui.json"),json!({"plugin":[tauri::Url::from_file_path(&nav).unwrap().as_str()]}).to_string()).unwrap();
+    let project = call(&app,"project_add",json!({"input":{"host":null,"path":folder,"name":"Chat"}})).unwrap();
+    let store = tauminus_store::preflight::StateInventory::new(app.state::<crate::settings::StateDb>().store.clone().unwrap());
+    let inventory = HostInventory {probes:vec![ProbeResult {
+        group:"opencode".into(),status:CheckStatus::Found,reason:None,checked_ms:1,observed_ms:Some(1),
+        data:vec![Discovery{name:"opencode".into(),path:exe.to_str().unwrap().into(),version:Some("1.19.6".into()),signed_in:SignIn::Unknown,login:false,args:vec![],observed_ms:Some(1)}],
+    }],..HostInventory::default()};
+    tauri::async_runtime::block_on(store.put(&HostRef::Local,&inventory,1)).unwrap();
+    let channels=json!({"size":{"cols":80,"rows":24},"onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"});
+    let mut start=channels.clone();
+    start["request"]=json!({"hostId":null,"cli":"opencode","projectId":project["added"]["id"],"folder":folder,"args":[]});
+    let raw=call(&app,"agent_open_plain",start).unwrap();
+    let open=|key:&Value| call(&app,"agent_chat_open",json!({"key":key,"onEvent":"__CHANNEL__:14"}));
+    let pid=route(&folder,"home");
+    let state = call(&app,"agent_chat_state",json!({"key":raw["key"]})).unwrap();
+    assert_eq!(state["available"],false);
+    assert_eq!(state["retryable"],true);
+    assert!(open(&raw["key"]).is_err());
+    for session in [FIRST,SECOND] {
+        fs::write(folder.join("select"),session).unwrap();
+        assert_eq!(route(&folder,session),pid);
+    }
+    assert_eq!(call(&app,"agent_chat_state",json!({"key":raw["key"]})).unwrap()["available"],true);
+    let chat=open(&raw["key"]).unwrap();
+    let history=json!([{"user":true,"text":"Question 2"},{"user":false,"text":"Saved reply 2"}]);
+    assert_eq!(chat["conversation"],SECOND);
+    assert_eq!(chat["history"],history);
+    assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
+    fs::remove_file(folder.join("observed.json")).unwrap();
+    let mut resume=channels;
+    resume["key"]=raw["key"].clone();resume["generation"]=chat["generation"].clone();
+    let resumed=call(&app,"agent_chat_resume_raw",resume).unwrap();
+    assert_eq!(resumed["conversation"],SECOND);
+    assert_ne!(route(&folder,SECOND),pid);
+    let again=open(&resumed["key"]).unwrap();
+    assert_eq!(again["history"],history);
+    call(&app,"agent_chat_close",json!({"key":resumed["key"],"generation":again["generation"]})).unwrap();
+}

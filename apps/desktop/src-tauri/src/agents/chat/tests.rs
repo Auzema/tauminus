@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod eligibility;
+mod opencode;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -16,7 +17,7 @@ use tauri::Manager as _;
 
 struct Approval(Arc<AtomicBool>);
 impl ChatTrust for Approval {
-    fn confirm(&self, folder: String) -> BoxFuture<'_, bool> {
+    fn confirm(&self, folder: String, _: tauminus_domain::agent_launch::AgentCli) -> BoxFuture<'_, bool> {
         assert!(folder.ends_with("/project"));
         Box::pin(async { self.0.load(Ordering::SeqCst) })
     }

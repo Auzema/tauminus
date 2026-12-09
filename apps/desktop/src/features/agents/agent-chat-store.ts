@@ -58,7 +58,7 @@ interface Conversation {
   controller: ChatTerminal;
   project: string;
   folder: string | undefined;
-  conversation: string;
+  conversation: string | undefined;
   key: AgentKeyView;
   state: PaneChatState;
   receiver?: ChatReceiver;
@@ -68,7 +68,7 @@ interface Conversation {
   resuming: boolean;
 }
 
-const unavailable = (reason: string) => ({ available: false, reason });
+const unavailable = (reason: string) => ({ available: false, reason, retryable: false });
 const changed = "The selected agent session changed.";
 const detail = (err: unknown) =>
   err instanceof Error ? err.message : "The agent did not respond.";
@@ -103,14 +103,13 @@ export class AgentChatStore {
 
   snapshot = (pane: PaneId) => this.#panes.get(pane)?.state;
 
-  async availability(controller: TerminalController) {
+  async availability(controller: Pick<ChatTerminal, "spec">) {
     const spec = controller.spec;
     if (spec.kind !== "plain-agent")
       return unavailable("This runtime cannot confirm that the previous agent process stopped.");
     if (spec.hostId !== null)
       return unavailable("Remote agent handoff is unavailable on this host.");
-    if (!spec.key || !spec.conversation)
-      return unavailable("This agent has no verified conversation to resume.");
+    if (!spec.key) return unavailable("This agent has no running CLI to switch.");
     if (!this.#client) return unavailable("The native chat adapter is unavailable.");
     try {
       return await this.#client.state(spec.key);
@@ -165,8 +164,8 @@ export class AgentChatStore {
       !context ||
       !this.#client ||
       spec?.kind !== "plain-agent" ||
-      !spec.key ||
-      !spec.conversation
+      spec.hostId !== null ||
+      !spec.key
     )
       return;
     const { controller, project, folder } = context;
@@ -181,14 +180,14 @@ export class AgentChatStore {
         controller,
         project,
         folder,
-        conversation: spec.conversation.id,
+        conversation: spec.conversation?.id,
         key: spec.key,
         token: String(++this.#sequence),
         sending: false,
         resuming: false,
         revision: 0,
         state: {
-          identity: JSON.stringify([project, spec.conversation.id]),
+          identity: JSON.stringify([project, spec.conversation?.id]),
           view: "cli",
           pending: false,
           status: "ready",
@@ -238,16 +237,25 @@ export class AgentChatStore {
       }
       current.receiver = accepted;
       const previous = current.conversation;
-      const draftOrigin = current.state.draftOrigin ?? previous;
+      const draftOrigin = current.state.draftOrigin ?? previous ?? "unverified CLI session";
       current.conversation = reply.conversation;
       // An inspector preview made during handoff did not yet name this verified branch.
       if (previous !== reply.conversation) current.token = String(++this.#sequence);
-      controller.rememberConversation({ ...spec.conversation, id: reply.conversation });
+      controller.rememberConversation({
+        cli: reply.cli,
+        hostId: spec.hostId,
+        id: reply.conversation,
+      });
       if (!this.#live(pane, current)) return;
       this.#update(current, {
         pending: false,
         identity: JSON.stringify([project, reply.conversation]),
-        events: previous === reply.conversation ? current.state.events : [],
+        events:
+          reply.history?.map((line) => ({
+            id: ++this.#sequence,
+            kind: line.user ? "user" : "assistant",
+            text: line.text,
+          })) ?? (previous === reply.conversation ? current.state.events : []),
         draftOrigin:
           current.state.draft && draftOrigin !== reply.conversation ? draftOrigin : undefined,
       });

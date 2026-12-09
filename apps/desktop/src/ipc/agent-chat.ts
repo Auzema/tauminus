@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Channel } from "@tauri-apps/api/core";
-import { commands, type AgentKeyView, type ChatEvent as AgentChatEvent } from "./bindings.ts";
+import {
+  commands,
+  type AgentKeyView,
+  type ChatEvent as AgentChatEvent,
+  type ChatOpened,
+} from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 export type { AgentChatEvent };
@@ -13,11 +18,10 @@ export interface ChatReceiver {
 }
 
 export interface AgentChatClient {
-  state(key: AgentKeyView): Promise<{ available: boolean; reason: string | null }>;
-  open(
+  state(
     key: AgentKeyView,
-    receive: (event: AgentChatEvent) => void,
-  ): Promise<{ generation: string; conversation: string }>;
+  ): Promise<{ available: boolean; reason: string | null; retryable?: boolean }>;
+  open(key: AgentKeyView, receive: (event: AgentChatEvent) => void): Promise<ChatOpened>;
   send(receiver: ChatReceiver, text: string): Promise<void>;
   close(receiver: ChatReceiver): Promise<void>;
 }
