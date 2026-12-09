@@ -317,6 +317,10 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(source.getByRole("textbox", { name: "Source path" })).toHaveValue("/home/ops");
     const log = source.getByRole("row").filter({ hasText: "app.log" });
     await expect(log.getByRole("gridcell", { name: "5.0 MB" })).toBeVisible();
+    const sourceBytes = await page.evaluate(() =>
+      window.tauminusFileSize?.("remote", "/home/ops/app.log"),
+    );
+    expect(sourceBytes).toBe(5_000_000);
     await transfers.getByRole("button", { name: "Next: destination" }).tap();
     const dest = transfers.getByRole("region", { name: "Destination", exact: true });
     const destHost = dest.getByRole("combobox", { name: "Destination host" });
@@ -343,6 +347,9 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(destPath).toHaveValue("/home/me");
     await expect(received).toHaveAttribute("aria-selected", "true");
     await expect(received.getByRole("gridcell", { name: "5.0 MB" })).toBeVisible();
+    expect(await page.evaluate(() => window.tauminusFileSize?.("local", "/home/me/app.log"))).toBe(
+      sourceBytes,
+    );
     await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
     await expectWorkspace();
     await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
@@ -382,6 +389,27 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await address.press("Enter");
     await expect(address).toHaveValue(previewOrigin + "/phone-check");
     await expect(preview.getByLabel("Isolated preview view")).toBeInViewport();
+    await expect
+      .poll(() =>
+        page.evaluate((childOrigin) => {
+          const child = window
+            .tauminusPreviewViews?.()
+            .find((view) => view.project === "project-1" && view.origin === childOrigin);
+          if (!child) return null;
+          const { x, y, width, height } = child.bounds;
+          return {
+            path: child.path,
+            inViewport:
+              x !== null &&
+              y !== null &&
+              width !== null &&
+              height !== null &&
+              Math.min(innerWidth, x + width) > Math.max(0, x) &&
+              Math.min(innerHeight, y + height) > Math.max(0, y),
+          };
+        }, previewOrigin),
+      )
+      .toEqual({ path: "/phone-check", inViewport: true });
     await preview.getByRole("button", { name: "Open in external browser" }).tap();
     await expect
       .poll(() => page.evaluate(() => window.tauminusOpenedLinks))
