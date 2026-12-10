@@ -309,6 +309,7 @@ where
     }
     book.reconcile(&azure.clis, folder, at, Some((&request.scope, &list)))
         .await?;
+    revalidate().await?;
     if let Some(r) = book.rows.iter_mut().find(|r| &r.folder == folder) {
         if r.ttl_hours != ask.ttl_hours
             || r.request.scope != request.scope

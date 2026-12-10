@@ -231,4 +231,48 @@ async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     assert_eq!(f.writes("aws-writes").len(), 2); // fixture now returns an ambiguous AWS reply
 }
 
+#[tokio::test]
+async fn only_termination_of_the_original_ec2_id_allows_a_google_insert_after_restart() {
+    let f = Fixture::new();
+    let root = f.root.path();
+    let path = project(root);
+    let folder = || async { Ok(machines::Checkout::fixture(&path)) };
+    let aws = aws_ask();
+    let scope =
+        serde_json::from_value(serde_json::to_value(&aws).unwrap()["scope"].clone()).unwrap();
+    f.mode("success");
+    let (first, _) = f.clients();
+    machines::approved_create(&first, &aws, folder, approved)
+        .await
+        .unwrap();
+    drop(first);
+    let google = machines::tests::google_launch_fixture(root);
+    fs::write(root.join("first-zone-reply"), "operation").unwrap();
+    let ask = serde_json::from_value(json!({
+        "scope":{"project":"example-project","zone":"us-central1-a"},"worktree":"project-a",
+        "machineType":"n2-standard-2","subnet":"default","ttlHours":1
+    }))
+    .unwrap();
+    let ledger = root.join("worktree-machines/reservations.json");
+    let saved = fs::read(&ledger).unwrap();
+    f.mode("replacement");
+    let forget = google().forget(&scope).await.unwrap_err();
+    assert!(forget.message.contains("different instance"), "{forget:?}");
+    let denied = machines::approved_create(&google(), &ask, folder, approved)
+        .await
+        .unwrap_err();
+    assert!(denied.message.contains("different instance"), "{denied:?}");
+    assert_eq!(fs::read(&ledger).unwrap(), saved);
+    assert!(f.writes("attempted-zones").is_empty());
+    f.mode("terminated");
+    machines::approved_create(&google(), &ask, folder, approved)
+        .await
+        .unwrap();
+    assert_eq!(f.writes("attempted-zones"), ["us-central1-a"]);
+    assert_eq!(f.writes("writes"), ["create"]);
+    let aws_writes = f.writes("aws-writes");
+    assert_eq!(aws_writes.len(), 1);
+    assert_eq!(f.writes("tokens-probed"), vec![aws_writes[0].clone(); 3]);
+}
+
 mod managed;

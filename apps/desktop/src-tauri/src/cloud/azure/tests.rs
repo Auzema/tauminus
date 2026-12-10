@@ -54,6 +54,12 @@ if a[:2]==['lab','show']:
 elif a[:3]==['lab','vm','list']:
     assert '--all' in a
     name=arg('--lab-name')
+    marker=root/'replace-git-during-inventory'
+    if marker.exists():
+        marker.unlink()
+        git=root/'checkout'/'.git'
+        git.rename(root/'approved-git')
+        git.mkdir()
     if name=='lab':
         mode=(root/'old').read_text()
         if mode=='failed':sys.exit(1)
@@ -211,6 +217,31 @@ else:sys.exit(2)
             assert!(!state.directories.azure.join("reservations.json").exists());
         }
     }
+    #[tokio::test]
+    async fn git_directory_replaced_by_the_inventory_receiver_never_reserves_or_dispatches() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let state = fixture(root);
+        let folder = root.join("checkout");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        let mut form = ask();
+        form.scope.lab = "lab-b".into();
+        let result = create(
+            &state,
+            &form,
+            || async { Ok(crate::cloud::machines::Checkout::fixture(&folder)) },
+            async |_| {
+                fs::write(root.join("replace-git-during-inventory"), "").unwrap();
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().message.contains("checkout changed"));
+        assert!(root.join("approved-git").is_dir());
+        assert!(!state.directories.azure.join("reservations.json").exists());
+        assert!(!root.join("posts").exists());
+    }
+
     #[tokio::test]
     async fn checkout_replacement_after_reservation_releases_it_without_an_arm_post() {
         let temp = tempfile::tempdir().unwrap();

@@ -156,7 +156,7 @@ impl Machines {
         Ok(result)
     }
 
-    async fn forget(&self, scope: &CloudMachineScope) -> Result<(), CommandError> {
+    pub(super) async fn forget(&self, scope: &CloudMachineScope) -> Result<(), CommandError> {
         let mut book = Book::open(&self.directories.cli)?;
         if !book.scopes().contains(scope) {
             return Ok(());
