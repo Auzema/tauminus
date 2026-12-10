@@ -188,6 +188,7 @@ struct Switching {
     tmp: tempfile::TempDir,
     a: String,
     b: String,
+    backend: String,
     a_backend: Server,
     a_relay: Server,
     b_server: Server,
@@ -238,6 +239,7 @@ impl Switching {
             tmp,
             a,
             b,
+            backend,
             a_backend,
             a_relay,
             b_server,
@@ -368,9 +370,9 @@ async fn lost_create_reply_releases_only_after_authoritative_cleanup_and_expiry(
         OWNER_CLOCK.load(Ordering::SeqCst)
     }
     tokio::task::LocalSet::new().run_until(async {
-        for clean_before_expiry in [true, false] {
+        for (clean_before_expiry, rollback_before_startup) in [(true, false), (false, false), (true, true)] {
             OWNER_CLOCK.store(http::unix_seconds(), Ordering::SeqCst);
-            let f = Switching::with_create_reply(owner_clock, true).await;
+            let mut f = Switching::with_create_reply(owner_clock, true).await;
             let saved = fs::read(f.file()).unwrap();
             let rows: Vec<Value> = serde_json::from_slice(&saved).unwrap();
             let claim = &rows[0];
@@ -391,6 +393,17 @@ async fn lost_create_reply_releases_only_after_authoritative_cleanup_and_expiry(
                 assert_eq!(fs::read(f.file()).unwrap(), saved, "Create can still arrive at the exact cutoff");
             }
             OWNER_CLOCK.store(deadline + 1, Ordering::SeqCst);
+            if rollback_before_startup {
+                stop(f.a_backend).await;
+                {
+                    let mut maintenance = Service::open(&f.tmp.path().join("a"), "fixture-account", f.first.clone()).unwrap();
+                    maintenance.reap(deadline + 1).await.unwrap();
+                }
+                OWNER_CLOCK.store(deadline, Ordering::SeqCst);
+                let (_, server) = server_with_token(&f.tmp.path().join("a"), &f.first, TOKEN, owner_clock,
+                    f.backend.strip_prefix("http://").unwrap()).await;
+                f.a_backend = server;
+            }
             assert_eq!(startup(f.restart()).await["count"], 0);
             let remaining: Vec<Value> = serde_json::from_slice(&fs::read(f.file()).unwrap()).unwrap();
             let inspected = f.control.last_inspection.borrow().clone();

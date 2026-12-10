@@ -170,6 +170,7 @@
     "allow-csv-discard",
     "allow-cloud-preview",
     "allow-cloud-import",
+    "allow-cloud-machine-providers",
     "allow-cloud-machine-scopes",
     "allow-cloud-machine-list",
     "allow-cloud-machine-forget",
