@@ -73,6 +73,11 @@ class DeletionMapTest(unittest.TestCase):
                     'const entries = ["ssh.connect", "theme.cycle", "ai.settings", "ai.preview"];',
                     ["ssh.connect", "theme.cycle", "ai.settings", "ai.preview"],
                 ),
+                "apps/desktop/src/app/palette-commands.ts": (
+                    'for (const kind of ["ask", "explain"]) registry.register({ id: `ai.${kind}` });\n'
+                    'const keep = [`view.${kind}`, `ai.json`, "ai.${kind}"];',
+                    ["ai.${kind}"],
+                ),
                 "apps/desktop/src/features/terminal/controller.ts": (
                     "const MAX_RECONNECTS = 25;", ["MAX_RECONNECTS"],
                 ),
@@ -122,11 +127,16 @@ class DeletionMapTest(unittest.TestCase):
             current = workspace / "PaneTree.tsx"
             current.write_text(original, encoding="utf-8")
             (workspace / "TerminalPane.tsx").write_text(moved, encoding="utf-8")
+            handler = '  onPointerDown={() => workspace.focusPane(paneId)} active={width > 2}\n'
+            with_handler = workspace / "PaneWithHandler.tsx"
+            with_handler.write_text(original.replace(pane, pane + handler), encoding="utf-8")
             self.assertCountEqual(findings(root), [
                 "apps/desktop/src/features/workspace/PaneTree.tsx:3: retired guarded pane frame",
                 "apps/desktop/src/features/workspace/TerminalPane.tsx:1: retired guarded pane frame",
+                "apps/desktop/src/features/workspace/PaneWithHandler.tsx:4: retired guarded pane frame",
             ])
             (workspace / "TerminalPane.tsx").unlink()
+            with_handler.unlink()
             controls = [
                 pane + '  className={cx("flex bg-terminal", split && !focused && "pane-dim")} />',
                 original.replace("ring-prod", "focus-visible:ring-prod"),
@@ -136,6 +146,7 @@ class DeletionMapTest(unittest.TestCase):
                 '<button data-guarded={guarded} className={guarded && "ring-2 ring-prod"} />',
                 pane + '  className="relative">{guarded && <span className="h-0.5 bg-prod" />}</section>',
                 pane + '  className="relative"><button className={guarded && "ring-2 ring-prod"} /></section>',
+                pane + '  renderIcon={() => <i className={guarded && "ring-2 ring-prod"} />} />',
             ]
             for source in controls:
                 with self.subTest(source=source):

@@ -80,6 +80,7 @@ FILE_IDENTIFIERS = {
     ),
 }
 OLD_ACTIONS = re.compile(r"""["'`](ai\.(?!json["\x27\x60])[\w.-]+|ssh\.connect|theme\.cycle)["'`]""")
+AI_ACTION_TEMPLATES = re.compile(r"`(ai\.[\w.-]*\$\{[^`\r\n]+)`")
 # The one-time removal of the old settings file is still required.
 REMOVE_AI_FILE = re.compile(
     r'\bremove_file\(\s*\w+\.join\(\s*"ai\.json"\s*,?\s*\)\s*,?\s*\)'
@@ -92,21 +93,43 @@ GUARDED_CLASSES = re.compile(
     r"""(?P<quote>['"`])(?P<classes>.*?)(?P=quote)""",
     re.DOTALL,
 )
+JSX_TAG_START = re.compile(r"<[A-Za-z][\w.:-]*(?=[\s/>])")
+JSX_TAG_TOKEN = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"""
+    r"|[{}<>]|(?P<attribute>(?<![\w:-])(?:className|data-pane-id|data-guarded|data-broadcast)(?![\w:-]))",
+    re.DOTALL,
+)
+
+
+def pane_attributes(source):
+    # Only names at the opening tag's top level belong to this element.
+    for tag in JSX_TAG_START.finditer(source):
+        attributes = {}
+        depth = 0
+        for token in JSX_TAG_TOKEN.finditer(source, tag.end()):
+            part = token[0]
+            if part == "{":
+                depth += 1
+            elif part == "}":
+                depth -= 1
+            elif depth == 0:
+                if part in ("<", ">"):
+                    break
+                if token.lastgroup == "attribute":
+                    attributes[part] = token.start()
+        if "className" in attributes and (
+            "data-pane-id" in attributes or {"data-guarded", "data-broadcast"} <= attributes.keys()
+        ):
+            yield attributes["className"]
 
 
 def guarded_pane_frames(path, source):
-    # Keep the guard and the frame on the same JSX element. A child may have its own ring.
-    for tag in re.finditer(r"[^<>]+", source):
-        attributes = tag[0]
-        if "data-pane-id" not in attributes and not (
-            "data-guarded" in attributes and "data-broadcast" in attributes
-        ):
-            continue
-        match = GUARDED_CLASSES.search(attributes)
+    for class_name in pane_attributes(source):
+        match = GUARDED_CLASSES.match(source, class_name)
         if match:
             classes = re.findall(r"[\w:/.-]+", match["classes"])
             if "ring-prod" in classes and any(re.fullmatch(r"ring(?:-[1-9]\d*)?", item) for item in classes):
-                offset = tag.start() + match.start("classes") + match["classes"].index("ring-prod")
+                offset = match.start("classes") + match["classes"].index("ring-prod")
                 line = source.count("\n", 0, offset) + 1
                 yield f"{path.as_posix()}:{line}: retired guarded pane frame"
 
@@ -138,7 +161,7 @@ def findings(root):
             and ".test." not in path.name and ".spec." not in path.name
         )
         if desktop_code:
-            local_patterns.append(OLD_ACTIONS)
+            local_patterns.extend((OLD_ACTIONS, AI_ACTION_TEMPLATES))
         source = file.read_text(encoding="utf-8")
         if desktop_code and path.suffix == ".tsx" and "ring-prod" in source:
             yield from guarded_pane_frames(path, source)
