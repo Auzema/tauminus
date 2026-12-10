@@ -14,7 +14,7 @@ use crate::cloud::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
@@ -233,7 +233,18 @@ impl Managed {
 
     pub(super) async fn previous_leases(&self) -> Result<u32, CommandError> {
         let snapshot: Vec<Claim> = read_rows(&self.dir.join("admission.json"))?;
-        if snapshot.is_empty() {
+        let historical = if self
+            .dir
+            .join("legacy-operators.json")
+            .try_exists()
+            .map_err(|_| failed("Cannot read the historical operator list."))?
+            || self.requires_migration()?
+        {
+            self.historical_operators()?
+        } else {
+            Vec::new()
+        };
+        if snapshot.is_empty() && historical.is_empty() {
             return Ok(0);
         }
         let selected = self
@@ -242,22 +253,50 @@ impl Managed {
             .map(|base| Self::parse_endpoint(&base))
             .transpose()?;
         let route = selected.as_ref().map(route_id);
-        if let Some(endpoint) = &selected
-            && snapshot
-                .iter()
-                .any(|claim| Some(&claim.route) == route.as_ref())
+        // A different URL can reach the same account ledger. Its current inventory
+        // already includes those leases. If only the selected endpoint is down,
+        // still report the leases we can verify at their historical address.
+        let selected_ledger = match &selected {
+            Some(endpoint) => self.operator_id(endpoint).await.ok(),
+            None => None,
+        };
+        let recorded_at_selection = snapshot
+            .iter()
+            .filter(|c| Some(&c.route) == route.as_ref())
+            .map(|c| &c.operator_id)
+            .chain(
+                historical
+                    .iter()
+                    .filter(|(owner, _)| {
+                        selected
+                            .as_ref()
+                            .is_some_and(|current| owner.as_str() == current.as_str())
+                    })
+                    .map(|(_, id)| id),
+            );
+        if recorded_at_selection
+            .into_iter()
+            .any(|id| Some(id) != selected_ledger.as_ref())
         {
-            let ledger = self.operator_id(endpoint).await?;
-            if snapshot
-                .iter()
-                .any(|claim| Some(&claim.route) == route.as_ref() && claim.operator_id != ledger)
+            return Err(failed(
+                "Restore the original managed account at this endpoint to verify its outstanding reservations.",
+            ));
+        }
+        let mut live = BTreeSet::new();
+        for (owner, id) in historical {
+            if selected
+                .as_ref()
+                .is_some_and(|current| owner.as_str() == current.as_str())
             {
-                return Err(failed(
-                    "Restore the original managed account at this endpoint to verify its outstanding reservations.",
-                ));
+                continue;
+            }
+            // Legacy reconciliation fences delayed creates, just as in admission.
+            let _locks = self.directories()?.lock()?;
+            let leases = self.legacy_inventory(&owner, &id).await?;
+            if Some(&id) != selected_ledger.as_ref() {
+                live.extend(leases.into_iter().map(|lease| (id.clone(), lease.lease_id)));
             }
         }
-        let mut count = 0;
         for prior in snapshot {
             if Some(&prior.route) == route.as_ref() {
                 continue;
@@ -273,13 +312,15 @@ impl Managed {
                 continue;
             }
             let owner = claim.owner(selected.as_ref())?;
-            if claim.resolve(self, &owner).await?.is_some() {
-                count += 1;
+            if let Some(lease) = claim.resolve(self, &owner).await? {
+                if Some(&claim.operator_id) != selected_ledger.as_ref() {
+                    live.insert((claim.operator_id, lease.lease_id));
+                }
             } else {
                 claims.release(&claim.approval)?;
             }
         }
-        Ok(count)
+        u32::try_from(live.len()).map_err(|_| failed("Too many outstanding managed leases."))
     }
 
     pub(super) async fn operator_id(&self, endpoint: &Endpoint) -> Result<String, CommandError> {
@@ -304,16 +345,7 @@ impl Managed {
                 .map_err(|_| failed("Cannot read managed admission version."))?)
     }
 
-    async fn legacy_admission(
-        &self,
-        claims: &Claims,
-        directory: Option<&DirectoryId>,
-        checkout: &str,
-        target: Option<(&str, &str)>,
-    ) -> Result<Option<String>, CommandError> {
-        if !self.requires_migration()? {
-            return Ok(None);
-        }
+    fn historical_operators(&self) -> Result<Vec<(Endpoint, String)>, CommandError> {
         // The old desktop saved no operator outside its optional SSH pins.
         // An empty response from today's endpoint cannot establish past ownership.
         #[derive(Deserialize)]
@@ -332,38 +364,65 @@ impl Managed {
                 "Supply the original managed operators for this installation.",
             ));
         }
+        origins
+            .into_iter()
+            .map(|origin| {
+                if !valid_id(&origin.operator_id, 16) {
+                    return Err(failed("Invalid historical operator ledger ID."));
+                }
+                Ok((Self::parse_endpoint(&origin.endpoint)?, origin.operator_id))
+            })
+            .collect()
+    }
+
+    async fn legacy_inventory(
+        &self,
+        endpoint: &Endpoint,
+        expected: &str,
+    ) -> Result<Vec<Lease>, CommandError> {
+        let reply = self
+            .call_at(
+                endpoint,
+                &Request::ReconcileLegacyInventory {
+                    operator_id: expected.to_owned(),
+                },
+            )
+            .await?;
+        let Reply::LegacyInventory {
+            operator_id,
+            leases,
+        } = reply
+        else {
+            return Err(failed(
+                "The original operator did not reconcile its inventory.",
+            ));
+        };
+        if operator_id != expected
+            || leases.len() > 4
+            || leases
+                .iter()
+                .any(|l| !valid_id(&l.checkout_id, 32) || !valid_id(&l.lease_id, 16))
+        {
+            return Err(failed("Invalid historical operator inventory."));
+        }
+
+        Ok(leases)
+    }
+
+    async fn legacy_admission(
+        &self,
+        claims: &Claims,
+        directory: Option<&DirectoryId>,
+        checkout: &str,
+        target: Option<(&str, &str)>,
+    ) -> Result<Option<String>, CommandError> {
+        if !self.requires_migration()? {
+            return Ok(None);
+        }
         let mut selected = None;
-        for origin in origins {
-            if !valid_id(&origin.operator_id, 16) {
-                return Err(failed("Invalid historical operator ledger ID."));
-            }
-            let endpoint = Self::parse_endpoint(&origin.endpoint)?;
+        for (endpoint, operator_id) in self.historical_operators()? {
             let route = route_id(&endpoint);
-            let reply = self
-                .call_at(
-                    &endpoint,
-                    &Request::ReconcileLegacyInventory {
-                        operator_id: origin.operator_id.clone(),
-                    },
-                )
-                .await?;
-            let Reply::LegacyInventory {
-                operator_id,
-                leases,
-            } = reply
-            else {
-                return Err(failed(
-                    "The original operator did not reconcile its inventory.",
-                ));
-            };
-            if operator_id != origin.operator_id
-                || leases.len() > 4
-                || leases
-                    .iter()
-                    .any(|l| !valid_id(&l.checkout_id, 32) || !valid_id(&l.lease_id, 16))
-            {
-                return Err(failed("Invalid historical operator inventory."));
-            }
+            let leases = self.legacy_inventory(&endpoint, &operator_id).await?;
 
             // Only a locally reproduced hash can associate an old lease with a
             // folder. Retain proven associations while those leases are outstanding.

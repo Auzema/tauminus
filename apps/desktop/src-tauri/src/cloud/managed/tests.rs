@@ -1004,3 +1004,127 @@ async fn replacement_ledger_at_the_approved_address_cannot_receive_a_paid_launch
         })
         .await;
 }
+
+#[tokio::test]
+async fn startup_reports_legacy_inventory_without_admission_and_counts_overlapping_leases_once() {
+    use serde_json::{Value, json};
+    use tauri::Manager as _;
+
+    // Invoke the three startup commands through the real command dispatcher.
+    // The blocking mock webview runs separately from the two loopback servers.
+    async fn scan(managed: Managed) -> (String, Value, Result<Value, Value>) {
+        tokio::task::spawn_blocking(move || {
+            use crate::ipc_tests::call;
+            let app = tauri::test::mock_builder()
+                .manage(managed)
+                .invoke_handler(crate::bounded_invoke_handler(crate::invoke_handler()))
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let settings = call(&app, "managed_machine_settings", json!({})).unwrap();
+            let selected = settings["endpoint"].as_str().unwrap().to_owned();
+            let current =
+                call(&app, "managed_machine_list", json!({"endpoint": selected})).unwrap();
+            let previous = call(&app, "managed_machine_previous_leases", json!({}));
+            (selected, current, previous)
+        })
+        .await
+        .unwrap()
+    }
+
+    const TOKEN_B: &str = "fixture-second-account-key-of-sufficient-length";
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let first = Fake(Rc::default(), "fixture-account/old-ami");
+            let second = Fake(Rc::default(), "fixture-account/old-ami");
+            let (a, server_a) = server_with_token(
+                &tmp.path().join("a"),
+                &first,
+                TOKEN,
+                http::unix_seconds,
+                "127.0.0.1:0",
+            )
+            .await;
+            let (b, server_b) = server_with_token(
+                &tmp.path().join("b"),
+                &second,
+                TOKEN_B,
+                http::unix_seconds,
+                "127.0.0.1:0",
+            )
+            .await;
+            let dir = tmp.path().join("desktop");
+            let restart = || Managed {
+                dir: dir.clone(),
+                endpoint: None,
+                tokens: fixture_tokens(&[(&a, TOKEN), (&b, TOKEN_B)]),
+            };
+            let initial = desktop_app(restart());
+            managed_machine_set_endpoint(initial.state(), Some(a.clone())).unwrap();
+            let owner = initial.state::<Managed>();
+            let ask = ManagedAsk {
+                project_id: "project".into(),
+                checkout: None,
+                ttl_hours: 1,
+            };
+            let source = tmp.path().join("checkout");
+            fs::create_dir(&source).unwrap();
+            let lease = approved_create(
+                &owner,
+                &ask,
+                || std::future::ready(Ok(Checkout::fixture(&source))),
+                async |_| Ok(()),
+            )
+            .await
+            .unwrap();
+            let id = owner
+                .operator_id(&Managed::parse_endpoint(&a).unwrap())
+                .await
+                .unwrap();
+            let origins = serde_json::json!([{"endpoint":a,"operatorId":id}]);
+            fs::write(dir.join("legacy-operators.json"), origins.to_string()).unwrap();
+            managed_machine_set_endpoint(initial.state(), Some(b.clone())).unwrap();
+            drop(initial);
+            let file = dir.join("admission.json");
+            let tracked = fs::read(&file).unwrap();
+            fs::remove_file(dir.join("quota-tracked")).unwrap();
+            fs::remove_file(&file).unwrap();
+            for admission in [None, Some(b"[]".as_slice()), Some(tracked.as_slice())] {
+                if let Some(bytes) = admission {
+                    fs::write(&file, bytes).unwrap();
+                }
+                let (selected, current, previous) = scan(restart()).await;
+                assert_eq!(selected, b);
+                assert_eq!(current, json!([]));
+                assert_eq!(
+                    previous.unwrap(),
+                    1,
+                    "startup missed or double-counted the lease at A"
+                );
+            }
+            let app = desktop_app(restart());
+            managed_machine_set_endpoint(app.state(), Some(a.clone())).unwrap();
+            let (_, current, previous) = scan(restart()).await;
+            assert_eq!(current.as_array().unwrap().len(), 1);
+            assert_eq!(current[0]["leaseId"], lease.lease_id);
+            assert_eq!(previous.unwrap(), 0);
+            managed_machine_set_endpoint(app.state(), Some(b.clone())).unwrap();
+            fs::remove_file(&file).unwrap();
+            let mut wrong_credential = restart();
+            wrong_credential.tokens = fixture_tokens(&[(&a, TOKEN_B), (&b, TOKEN_B)]);
+            let (_, current, previous) = scan(wrong_credential).await;
+            assert_eq!(current, json!([]));
+            assert!(previous.is_err());
+            stop(server_a).await;
+            let (_, current, previous) = scan(restart()).await;
+            assert_eq!(current, json!([]));
+            assert!(
+                previous.is_err(),
+                "unreachable legacy owner must request a retry"
+            );
+            assert_eq!(first.0.borrow().creates, 1);
+            assert_eq!(second.0.borrow().creates, 0);
+            stop(server_b).await;
+        })
+        .await;
+}
