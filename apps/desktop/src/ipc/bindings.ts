@@ -709,6 +709,7 @@ export const commands = {
 	cloudPreview: (ask: CloudAsk) => typedError<CloudPreview, CommandError>(__TAURI_INVOKE("cloud_preview", { ask })),
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
+	cloudMachineProviders: () => typedError<CloudMachineProvider[], CommandError>(__TAURI_INVOKE("cloud_machine_providers")),
 	cloudMachineScopes: () => typedError<CloudMachineScope[], CommandError>(__TAURI_INVOKE("cloud_machine_scopes")),
 	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
@@ -1648,6 +1649,8 @@ export type CloudMachineInventory_Serialize = {
 	machines: CloudMachineView_Serialize[],
 	incomplete: boolean,
 };
+
+export type CloudMachineProvider = "ec2" | "google" | "digitalocean";
 
 /**  The original AWS object remains valid in saved reservations and IPC requests. */
 export type CloudMachineScope = Ec2Scope | GceScope | DigitalOceanScope;

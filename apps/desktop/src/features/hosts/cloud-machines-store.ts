@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type {
+  CloudMachineProvider,
   CloudMachineScope,
   CloudMachinesClient,
   CloudMachineView,
@@ -42,6 +43,7 @@ export function machineKey(machine: CloudMachineView): string {
 
 interface Inventory {
   loading: boolean;
+  providers?: CloudMachineProvider[];
   emptySaved: CloudMachineScope[];
   machines: CloudMachineView[];
   errors: string[];
@@ -117,14 +119,21 @@ export class CloudMachinesStore {
     const machines = new Map<string, CloudMachineView>();
     const errors: string[] = [];
     this.#publish({ ...this.#state, loading: true });
-    try {
-      for (const scope of await this.client.scopes()) {
+    const [available, remembered] = await Promise.allSettled([
+      this.client.providers(),
+      this.client.scopes(),
+    ]);
+    const providers = available.status === "fulfilled" ? available.value : [];
+    if (available.status === "rejected")
+      errors.push(`Cloud CLI availability: ${messageOf(available.reason)}`);
+    if (remembered.status === "fulfilled") {
+      for (const scope of remembered.value) {
         const label = scopeLabel(scope);
         scopes.set(label, scope);
         saved.add(label);
       }
-    } catch (error) {
-      errors.push(`Saved cloud scopes: ${messageOf(error)}`);
+    } else {
+      errors.push(`Saved cloud scopes: ${messageOf(remembered.reason)}`);
     }
     for (const scope of scopes.values()) {
       if (revision !== this.#revision) return;
@@ -163,7 +172,13 @@ export class CloudMachinesStore {
       }
     }
     if (revision === this.#revision)
-      this.#publish({ loading: false, machines: [...machines.values()], errors, emptySaved });
+      this.#publish({
+        loading: false,
+        providers,
+        machines: [...machines.values()],
+        errors,
+        emptySaved,
+      });
   }
 
   async forget(scope: CloudMachineScope): Promise<void> {

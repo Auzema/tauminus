@@ -96,6 +96,29 @@ pub(crate) struct Machines {
     pub(super) directories: super::quota::Directories,
     clis: Clis,
 }
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CloudMachineProvider {
+    Ec2,
+    Google,
+    DigitalOcean,
+}
+
+impl CloudMachineProvider {
+    fn installed(clis: &Clis) -> Vec<Self> {
+        [
+            (Self::Ec2, "aws"),
+            (Self::Google, "gcloud"),
+            (Self::DigitalOcean, "doctl"),
+        ]
+        .into_iter()
+        .filter(|(_, name)| clis.program(name).is_ok())
+        .map(|(provider, _)| provider)
+        .collect()
+    }
+}
+
 impl Machines {
     pub(crate) fn new(config: &Path, clis: Clis) -> Self {
         Self {
@@ -131,9 +154,18 @@ impl Machines {
                 continue;
             };
             let target = receipt.clone().map_scope(|_| scope.provider());
-            if clis.delete_droplet(&target).await.is_ok()
-                && let Ok(mut book) = Book::open(directory)
-            {
+            // An earlier deletion may have completed while the desktop was closed.
+            let gone = clis.delete_droplet(&target).await.is_ok()
+                || matches!(
+                    clis.droplet_state(
+                        &target.scope,
+                        &target.client_token,
+                        Some(&target.instance_id)
+                    )
+                    .await,
+                    Ok(tauminus_cloud::machines::LaunchState::Absent)
+                );
+            if gone && let Ok(mut book) = Book::open(directory) {
                 let _ = book.release(&receipt.client_token);
             }
         }
@@ -593,6 +625,17 @@ pub(crate) async fn cloud_machine_create<R: tauri::Runtime>(
         |question| approve(app, question, "Create instance"),
     )
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn cloud_machine_providers(
+    machines: State<'_, Machines>,
+) -> Result<Vec<CloudMachineProvider>, CommandError> {
+    let clis = machines.clis.clone();
+    tokio::task::spawn_blocking(move || CloudMachineProvider::installed(&clis))
+        .await
+        .map_err(failed)
 }
 
 #[tauri::command]
