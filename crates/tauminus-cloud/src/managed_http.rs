@@ -9,6 +9,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
 
 /// Canonical operator URL used for both credential lookup and dispatch.
+#[derive(Debug)]
 pub struct Endpoint(Url);
 
 impl Endpoint {
