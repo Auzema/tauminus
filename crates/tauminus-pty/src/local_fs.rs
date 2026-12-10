@@ -49,6 +49,73 @@ pub use replacement::{
     publish_recorded_local_replacement,
 };
 
+/// An export result safe to display. Only an app-generated temporary name
+/// can reach the webview, and only if the owner needs to find leftover work.
+#[derive(Debug)]
+pub struct PrivateFileError(String);
+
+impl PrivateFileError {
+    fn cleanup(saved: bool, stage: &OsStr) -> Self {
+        let outcome = if saved {
+            "The key was saved."
+        } else {
+            "The key was not saved."
+        };
+        Self(format!(
+            "{outcome} A temporary entry may remain. Look for {} on the selected volume and remove it after checking its contents.",
+            stage.to_string_lossy()
+        ))
+    }
+}
+
+impl From<FsError> for PrivateFileError {
+    fn from(error: FsError) -> Self {
+        Self(match error {
+            FsError::AlreadyExists(_) => "The filename is already in use. Choose an unused name.",
+            FsError::PermissionDenied(_) => "Could not verify private access. Choose a writable folder on a filesystem that enforces owner-only permissions.",
+            _ => "Could not save the private key. Choose an unused name in a writable local folder.",
+        }.into())
+    }
+}
+
+impl std::fmt::Display for PrivateFileError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PrivateFileError {}
+
+/// A filename from the native picker, bound to the selected directory.
+pub struct PrivateFileDestination {
+    root: Root,
+    name: std::ffi::OsString,
+}
+
+impl std::fmt::Debug for PrivateFileDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateFileDestination")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PrivateFileDestination {
+    /// Pins the parent while the native picker still owns the selection.
+    pub fn open(path: &Path) -> Result<Self, FsError> {
+        if !path.is_absolute() {
+            return Err(FsError::EscapesRoot);
+        }
+        let name = path.file_name().ok_or(FsError::EscapesRoot)?.to_owned();
+        let root = Root::open(path.parent().ok_or(FsError::EscapesRoot)?.to_owned())?;
+        Ok(Self { root, name })
+    }
+
+    /// Publishes from private storage and never replaces an existing entry.
+    pub fn write(self, bytes: &[u8]) -> Result<(), PrivateFileError> {
+        self.root.write_new_private_file(&self.name, bytes)
+    }
+}
+
 fn copy_stage_name() -> String {
     use std::hash::BuildHasher as _;
     let nonce = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
@@ -1074,6 +1141,16 @@ fn hard_links_of(_meta: &Metadata) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_export_debug_omits_the_chosen_directory_and_name() {
+        let scratch = tempfile::tempdir().unwrap();
+        let parent = scratch.path().join("synthetic-private-directory");
+        std::fs::create_dir(&parent).unwrap();
+        let destination =
+            super::PrivateFileDestination::open(&parent.join("synthetic-private-key")).unwrap();
+        assert_eq!(format!("{destination:?}"), "PrivateFileDestination { .. }");
+    }
+
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 

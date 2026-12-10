@@ -89,6 +89,27 @@ fn identity(id: &str) -> Identity {
 }
 
 #[test]
+fn a_second_writer_invalidates_a_private_export_before_the_destination_is_created() {
+    let (dir, backend) = backend(Arc::default());
+    let master = secret("disposable private export master");
+    let mut first = backend.create(&master).unwrap();
+    first.put_identity(&identity("fixture")).unwrap();
+    first.save().unwrap();
+    let destination = dir.0.join("export.key");
+    let mut second = backend.unlock(&master).unwrap();
+    assert!(second.remove_identity("fixture"));
+    second.save().unwrap();
+    assert!(matches!(
+        first.while_current(Box::new(|| {
+            std::fs::write(&destination, b"unexpected write").unwrap();
+            Ok(())
+        })),
+        Err(VaultError::Conflict)
+    ));
+    assert!(!destination.exists());
+}
+
+#[test]
 fn references_survive_the_file_beside_the_secrets_left() {
     use tauminus_domain::SecretRef;
     let (_dir, backend) = backend(Arc::default());

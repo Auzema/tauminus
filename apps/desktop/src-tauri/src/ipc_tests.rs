@@ -25,6 +25,7 @@ mod git_sync;
 mod herdr_attach;
 mod identity_delete;
 mod identity_install;
+mod identity_key_export;
 mod inspector_reads;
 mod local_transfer;
 pub(crate) mod oversized_inputs;

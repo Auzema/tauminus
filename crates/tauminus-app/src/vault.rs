@@ -7,7 +7,8 @@
 //!
 //! While locked, nothing decrypted is held. Unlocking keeps the opened vault
 //! in memory until [`Vault::lock`], or until it goes unused for the idle
-//! time. Secrets leave only through [`Vault::credentials`], for a connect;
+//! time. Explicit export writes a stored private key after fresh authentication.
+//! For connections, secrets leave through [`Vault::credentials`], for a connect;
 //! the view sees [`IdentitySummary`] values, which hold none.
 
 use std::collections::HashMap;
@@ -396,6 +397,12 @@ pub trait OpenVault: Send {
     /// One identity, decoding only its record. O(log n).
     fn identity(&self, id: &str) -> Result<Option<Identity>, VaultError>;
     fn identity_count(&self) -> usize;
+    /// Refuses a stale open snapshot and excludes other vault writers while
+    /// publishing an authenticated export.
+    fn while_current(
+        &self,
+        publish: Box<dyn FnOnce() -> Result<(), VaultError> + '_>,
+    ) -> Result<(), VaultError>;
     fn put_identity(&mut self, identity: &Identity) -> Result<(), VaultError>;
     fn remove_identity(&mut self, id: &str) -> bool;
     fn change_password(&mut self, password: &Secret) -> Result<(), VaultError>;
@@ -730,10 +737,22 @@ impl Vault {
     }
 
     pub async fn unlock(&self, password: Secret) -> Result<(), VaultError> {
-        let backend = Arc::clone(&self.backend);
         // A later explicit lock also supersedes requests still queued for Argon2.
         let locks = self.state.lock().await.locks;
         let admission = Arc::new(self.admit_derivation().await);
+        let opened = self.open_with_password(password, &admission).await?;
+        self.keep(opened, locks).await;
+        Ok(())
+    }
+
+    // Unlock and export share the retry limit. The blocking worker retains
+    // admission if its async caller is cancelled during password derivation.
+    async fn open_with_password(
+        &self,
+        password: Secret,
+        admission: &Arc<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<Box<dyn OpenVault>, VaultError> {
+        let backend = Arc::clone(&self.backend);
         {
             let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(until) = attempts.1 {
@@ -743,7 +762,7 @@ impl Vault {
                 *attempts = (0, None);
             }
         }
-        let worker = Arc::clone(&admission);
+        let worker = Arc::clone(admission);
         let opened = match blocking(move || {
             let _admission = worker;
             backend.unlock(&password)
@@ -763,8 +782,7 @@ impl Vault {
             Err(error) => return Err(error),
         };
         *self.attempts.lock().unwrap_or_else(PoisonError::into_inner) = (0, None);
-        self.keep(opened, locks).await;
-        Ok(())
+        Ok(opened)
     }
 
     /// Unlocks with the keychain's key, after the OS confirms the user is
@@ -1533,6 +1551,8 @@ fn check_identity(input: &IdentityInput) -> Result<(), VaultError> {
     Ok(())
 }
 
+mod key_export;
+pub use key_export::PrivateKeyExport;
 mod shared;
 pub use shared::Applied;
 

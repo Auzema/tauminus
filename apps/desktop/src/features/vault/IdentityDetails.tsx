@@ -8,6 +8,7 @@ import { authSettings, formFrom, withIdentity } from "@/features/hosts/add-host.
 import type { indexAssignments } from "./assignments.ts";
 import { managerName } from "./references.ts";
 import { PublicKey, type KeyTools } from "./PublicKey.tsx";
+import { ExportPrivateKey } from "./ExportPrivateKey.tsx";
 import type { VaultStore } from "./vault-store.ts";
 
 export function keyType(identity: IdentityView) {
@@ -169,6 +170,13 @@ export function IdentityDetails({
       </dl>
       {identity.publicKey && (
         <PublicKey store={store} identity={identity} publicKey={identity.publicKey} tools={tools} />
+      )}
+      {identity.hasKey && !identity.references.privateKey && (
+        <ExportPrivateKey
+          key={JSON.stringify([identity.id, identity.name, identity.publicKey])}
+          identity={identity}
+          store={store}
+        />
       )}
       <div className="flex flex-wrap gap-2">
         <button type="button" className="tm-btn" onClick={onEdit}>

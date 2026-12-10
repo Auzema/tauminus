@@ -408,6 +408,14 @@ impl Opened {
 }
 
 impl OpenPort for Opened {
+    fn while_current(
+        &self,
+        publish: Box<dyn FnOnce() -> Result<(), VaultError> + '_>,
+    ) -> Result<(), VaultError> {
+        let _lock = self.vault.lock_current(&self.file).map_err(port_error)?;
+        publish()
+    }
+
     fn identities(&self) -> Result<Vec<Identity>, VaultError> {
         self.vault
             .ids()

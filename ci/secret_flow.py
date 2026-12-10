@@ -24,6 +24,7 @@ NATIVE = (
     "update::tests::signed::a_delayed_recovery_read_preserves_the_replacement_bundle",
     "ipc_tests::the_reply_check_detects_an_escaped_marker_in_a_returned_host_label",
     "ipc_tests::identity_delete::identity_delete_checks_effective_assignments_and_requires_the_current_labels",
+    "ipc_tests::identity_key_export::private_key_export_requires_the_current_password_and_a_new_destination",
     "the_helper_never_writes_the_command_outside_the_desktop_link",
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
     "ipc_tests::recording_playback::snippet::saved_snippet_output_reaches_the_recording_export",

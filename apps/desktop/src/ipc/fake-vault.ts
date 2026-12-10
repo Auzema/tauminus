@@ -234,6 +234,20 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
       installed.push(`${host} ${found.publicKey}`);
     },
     installed: () => installed,
+    async exportPrivateKey(id, name, publicKey, current) {
+      open();
+      if (current !== password) fail("wrong_password", "The master password is wrong.");
+      const identity = identities.find((item) => item.id === id);
+      if (
+        !identity?.privateKey ||
+        identity.references.privateKey ||
+        identity.name !== name ||
+        identity.publicKey !== publicKey
+      ) {
+        fail("invalid_argument", "No matching private key in the personal vault.");
+      }
+      return true;
+    },
     async deleteIdentity(id) {
       open();
       identities = identities.filter((i) => i.id !== id);

@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "linux")]
 pub(crate) mod idle_policy;
+pub(crate) mod key_export;
 
 use std::sync::Arc;
 use std::time::Duration;

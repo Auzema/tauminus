@@ -330,6 +330,7 @@ macro_rules! registered_commands {
             vault::identities_list,
             vault::identity_save,
             vault::identity_delete::<tauri::Wry>,
+            vault::key_export::identity_export_private_key::<tauri::Wry>,
             ssh::identity_install,
             history::history_record,
             history::history_recent_commands,
@@ -1416,6 +1417,7 @@ fn open_vault<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Pa
     // managed already (by tests) stands.
     vault.set_secret_source(Arc::new(tauminus_secrets::ManagerClis::new()));
     app.manage::<secrets::Consent>(Arc::new(secrets::DialogConsent(app.handle().clone())));
+    app.manage(vault::key_export::ExportPicker::<R>::default());
     vault
 }
 

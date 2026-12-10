@@ -253,6 +253,7 @@
     "allow-identities-list",
     "allow-identity-save",
     "allow-identity-delete",
+    "allow-identity-export-private-key",
     "allow-identity-install",
     "allow-history-record",
     "allow-history-recent-commands",

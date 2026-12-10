@@ -549,6 +549,16 @@ fn open(
 }
 
 impl OpenVault {
+    /// Holds the writer lock after checking that the open snapshot still
+    /// matches the encrypted vault on disk.
+    pub(crate) fn lock_current(&self, file: &VaultFile) -> Result<std::fs::File, VaultError> {
+        let lock = lock_file(&file.path)?;
+        if read_limited(&file.path)?.as_deref().map(fingerprint) != self.seen {
+            return Err(VaultError::Conflict);
+        }
+        Ok(lock)
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -787,11 +797,7 @@ impl OpenVault {
         }
         // Another process saving between the check and the rename would be
         // lost; the lock file makes check and write one step.
-        let _lock = lock_file(&file.path)?;
-        let current = read_limited(&file.path)?.as_deref().map(fingerprint);
-        if current != self.seen {
-            return Err(VaultError::Conflict);
-        }
+        let _lock = self.lock_current(file)?;
         let mut name = [0u8; 16];
         fill(&mut name)?;
         write_atomic(&file.path, &bytes, &hex(&name))?;

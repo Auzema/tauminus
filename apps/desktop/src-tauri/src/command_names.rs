@@ -255,6 +255,7 @@ const COMMANDS: &[&str] = &[
     "identities_list",
     "identity_save",
     "identity_delete",
+    "identity_export_private_key",
     "identity_install",
     "history_record",
     "history_recent_commands",
