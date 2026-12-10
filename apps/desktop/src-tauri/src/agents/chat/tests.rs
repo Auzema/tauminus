@@ -74,16 +74,21 @@ int main(int argc, char **argv) {
     char input[256]; int multiline=0;
     for(;;){
         if(multiline){
-            size_t n=0; int byte;
+            size_t n=0; int byte, pasting=0;
+            FILE *wire=access("draft-wire",F_OK)==0 ? fopen("draft-wire","ab") : NULL;
             while((byte=getchar())!=EOF){
-                if(byte=='\r'){
+                if(wire){fputc(byte,wire);fflush(wire);}
+                if(byte=='\r' && !pasting){
                     if(!n || input[n-1]!='\\')break;
                     input[n-1]='\n';
                     continue;
                 }
                 if(n+1>=sizeof input)return 96;
-                input[n++]=(char)byte;
+                input[n++]=(byte=='\r' && pasting) ? '\n' : (char)byte;
+                const char *boundary=pasting ? "\033[201~" : "\033[200~";
+                if(n>=6 && !memcmp(input+n-6,boundary,6)){pasting=!pasting;n-=6;}
             }
+            if(wire)fclose(wire);
             if(byte==EOF)break;
             input[n]=0;
         }else if(!fgets(input,sizeof input,stdin))break;
@@ -96,6 +101,7 @@ int main(int argc, char **argv) {
         if(!strcmp(input,"enable multiline input\n")){
             if(raw_input())return 95;
             multiline=1;
+            if(access("draft-wire",F_OK)==0)fputs("\033[?2004h",stdout);
         }
         if(access("capture-pastes", F_OK)==0){
             if(raw_input())return 95;
@@ -310,7 +316,7 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
     else:
         notify(event)
         case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
-        if case=="escaped-enter":
+        if case=="escaped-enter" or case.startswith("draft-note-"):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
             if case=="conflicting-replay": event["last_assistant_message"]="different reply"
@@ -429,6 +435,8 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "first-current",
         "multiline-raw",
         "escaped-enter",
+        "draft-note-escaped",
+        "draft-note-ctrl-j",
         "replay-stop",
         "conflicting-replay",
         "overlap-complete",

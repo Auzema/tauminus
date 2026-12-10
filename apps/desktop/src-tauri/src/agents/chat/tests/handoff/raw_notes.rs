@@ -174,6 +174,69 @@ impl Handoff<'_> {
         call(&self.app, "session_close", json!({"id":session})).unwrap();
     }
 
+    pub(super) fn check_note_during_draft(&self, key: &Value, generation: &Value) {
+        let raw = self.resume_raw(key, generation).unwrap();
+        let session = &raw["session"];
+        let write = |keys: &str| {
+            call(
+                &self.app,
+                "session_write",
+                json!({"id":session,"data":keys}),
+            )
+            .unwrap();
+        };
+        let wire = self.folder.join("draft-wire");
+        fs::write(&wire, []).unwrap();
+        write("enable multiline input\r");
+        self.wait_for_raw("\x1b[?2004hRAW-ACK:enable multiline input");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        let stops = self.folder.join("stopped-prompts");
+        let before = fs::read_to_string(&stops).unwrap();
+
+        write("first line");
+        let shortcut = if self.scenario == "draft-note-escaped" {
+            write("\\");
+            write("\r");
+            "\\\r"
+        } else {
+            write("\n");
+            "\n"
+        };
+        self.save_note(None, 1, "fresh draft revision");
+        let note = self.prepare_notes();
+        let payload = note["payload"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(['\r', '\n']);
+        let paste = format!("\x1b[200~{payload}\x1b[201~");
+        let receipt = self.raw_receipt(&raw, &note);
+        if receipt.as_ref().is_ok_and(Value::is_null) {
+            assert_eq!(
+                self.write_note(&raw, &paste, &Value::Null).unwrap()["kind"],
+                "allowed"
+            );
+            assert_eq!(self.consume_notes(&note["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
+        }
+        assert_eq!(fs::read_to_string(&stops).unwrap(), before);
+        write("second line");
+        write("\r");
+        self.wait_for_ack("first line");
+        assert_eq!(
+            fs::read_to_string(&wire).unwrap(),
+            format!("first line{shortcut}{paste}second line\r"),
+            "the original PTY must receive one bracketed paste before the submitting Enter"
+        );
+        let after = fs::read_to_string(stops).unwrap();
+        let prompt = format!("first line\n{payload}second line");
+        assert_eq!(
+            after.strip_prefix(&before).unwrap(),
+            format!("{}\n", json!(prompt))
+        );
+        assert!(receipt.unwrap().is_null());
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
+    }
+
     pub(super) fn check_overlapping_turns(&self, key: &Value, generation: &Value) {
         let recorded = self.recorded_note(key, generation);
         assert_eq!(self.consume_notes(&recorded["notes"]), 1);

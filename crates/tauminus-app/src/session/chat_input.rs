@@ -42,7 +42,6 @@ struct Input {
     raw_epoch: u64,
     pending_stops: u64,
     raw_backslash: bool,
-    continued_enter: bool,
     uncertain: bool,
     touched: bool,
     parser: vte::Parser,
@@ -138,19 +137,28 @@ impl ChatInput {
             }
         } else {
             state.touched |= !data.is_empty();
+            let plain_keys = data
+                .iter()
+                .all(|b| !b.is_ascii_control() || matches!(b, b'\r' | b'\n'));
             for &byte in data {
-                // Ctrl+J inserts a newline. Backslash-Enter continues the same
-                // prompt even when the two keys arrive in different PTY writes.
-                if byte == b'\r' {
-                    state.raw_epoch = state.raw_epoch.saturating_add(1);
-                    // Fence the first Enter immediately. The final Enter in a
-                    // continued prompt uses that same outstanding completion.
-                    if !state.continued_enter {
+                if matches!(byte, b'\r' | b'\n') {
+                    let continuation = plain_keys
+                        && match byte {
+                            b'\r' => state.raw_backslash,
+                            _ => matches!(msg, TerminalInput::Text(_)), // Ctrl+J
+                        };
+                    // A draft edit expires old write approvals. Only a submission
+                    // and its Stop can establish the first verified turn.
+                    if !continuation || state.raw_epoch != 0 {
+                        state.raw_epoch = state.raw_epoch.saturating_add(1);
+                    }
+                    if continuation {
+                        state.phase = Phase::Ambiguous;
+                    } else {
                         state.pending_stops = state.pending_stops.saturating_add(1);
                     }
-                    state.continued_enter = state.raw_backslash;
                 }
-                state.raw_backslash = byte == b'\\';
+                state.raw_backslash = plain_keys && byte == b'\\';
             }
         }
         for &byte in data {
@@ -195,9 +203,6 @@ impl ChatInput {
         s.raw_epoch = s.raw_epoch.saturating_add(1);
         if let Some(pending) = s.pending_stops.checked_sub(1) {
             s.pending_stops = pending;
-            if pending == 0 {
-                s.continued_enter = false;
-            }
         } else {
             s.uncertain = true;
         }
@@ -372,6 +377,52 @@ mod tests {
             input.acknowledge();
             assert!(input.raw_turn().is_some());
         }
+    }
+
+    #[test]
+    fn raw_binary_and_control_sequences_do_not_identify_a_ctrl_j_edit() {
+        for message in [
+            TerminalInput::Data(b"first\nsecond\r".to_vec()),
+            TerminalInput::Text("\x1b[Afirst\nsecond\r".into()),
+            TerminalInput::Text("\x03first\nsecond\r".into()),
+        ] {
+            let input = ChatInput::default();
+            assert!(input.record(&message));
+            input.acknowledge();
+            assert_eq!(input.raw_turn(), None);
+        }
+    }
+
+    #[test]
+    fn a_fresh_paste_can_target_a_continued_draft_after_the_prior_stop() {
+        let input = ChatInput::default();
+        let type_keys = |s: &str| assert!(input.record(&TerminalInput::Text(s.into())));
+        type_keys("first\\\r");
+        assert_eq!(input.raw_turn(), None);
+        type_keys("line\r");
+        input.acknowledge();
+        let previous = input.raw_turn().unwrap();
+
+        type_keys("next\\");
+        type_keys("\r");
+        let continued = input.raw_turn().unwrap();
+        assert_eq!(input.with_raw_turn(previous, || ()), None);
+        type_keys("\n");
+        assert_eq!(input.with_raw_turn(continued, || ()), None);
+        type_keys("queued\rnext\\");
+        type_keys("\r");
+        assert_eq!(input.raw_turn(), None);
+        input.acknowledge();
+        let draft = input.raw_turn().unwrap();
+        assert_eq!(input.with_raw_turn(previous, || ()), None);
+        assert_eq!(input.with_raw_turn(draft, || ()), Some(()));
+        type_keys("\x1b[200~note\r\n\\\x1b[201~");
+        assert_eq!(input.raw_turn(), Some(draft));
+        type_keys("\r");
+        assert_eq!(input.raw_turn(), None);
+        input.acknowledge();
+        assert_eq!(input.with_raw_turn(draft, || ()), None);
+        assert!(input.raw_turn().is_some());
     }
 
     #[test]

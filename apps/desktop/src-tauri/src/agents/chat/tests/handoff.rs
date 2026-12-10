@@ -36,6 +36,7 @@ pub(super) fn run(scenario: &str) {
         if scenario == "conflicting-replay" {
             assert!(fixture.open(old).is_err());
             fixture.acknowledge(&raw["session"], "raw remains writable");
+            assert!(fixture.open(old).is_err());
             call(&fixture.app, "session_close", json!({"id":raw["session"]})).unwrap();
         } else {
             let chat = fixture.open(old).unwrap();
@@ -66,6 +67,10 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
+    if scenario.starts_with("draft-note-") {
+        fixture.check_note_during_draft(old, first);
+        return;
+    }
     if matches!(scenario, "multiline-raw" | "escaped-enter") {
         fixture.check_multiline_turn(old, first);
         return;
@@ -239,15 +244,19 @@ impl<'a> Handoff<'a> {
     }
 
     fn wait_for_ack(&self, msg: &str) {
+        self.wait_for_raw(&format!("RAW-ACK:{msg}"));
+    }
+
+    fn wait_for_raw(&self, marker: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
-        while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
+        while !String::from_utf8_lossy(&output).contains(marker) {
             output.extend(
                 self.raw_output
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                     .unwrap_or_else(|error| {
                         panic!(
-                            "original raw child must acknowledge {msg:?} in {}: {error}",
+                            "original raw child must emit {marker:?} in {}: {error}",
                             self.scenario
                         )
                     }),
