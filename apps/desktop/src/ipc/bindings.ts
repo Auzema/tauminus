@@ -718,6 +718,7 @@ export const commands = {
 	managedMachineSettings: () => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_settings")),
 	managedMachineSetEndpoint: (endpoint: string | null) => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_set_endpoint", { endpoint })),
 	managedMachineList: (endpoint: string) => typedError<ManagedLease[], CommandError>(__TAURI_INVOKE("managed_machine_list", { endpoint })),
+	managedMachinePreviousLeases: () => typedError<number, CommandError>(__TAURI_INVOKE("managed_machine_previous_leases")),
 	managedMachineCreate: (endpoint: string, ask: ManagedAsk) => typedError<ManagedLease, CommandError>(__TAURI_INVOKE("managed_machine_create", { endpoint, ask })),
 	managedMachineSsh: (endpoint: string, leaseId: string, checkoutId: string) => typedError<ManagedSsh, CommandError>(__TAURI_INVOKE("managed_machine_ssh", { endpoint, leaseId, checkoutId })),
 	managedMachineRemove: (endpoint: string, leaseId: string, checkoutId: string) => typedError<null, CommandError>(__TAURI_INVOKE("managed_machine_remove", { endpoint, leaseId, checkoutId })),

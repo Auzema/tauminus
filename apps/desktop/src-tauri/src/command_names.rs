@@ -187,6 +187,7 @@ const COMMANDS: &[&str] = &[
     "managed_machine_settings",
     "managed_machine_set_endpoint",
     "managed_machine_list",
+    "managed_machine_previous_leases",
     "managed_machine_create",
     "managed_machine_ssh",
     "managed_machine_remove",

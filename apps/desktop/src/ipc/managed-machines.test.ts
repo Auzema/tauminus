@@ -71,6 +71,7 @@ it("finds active and pending leases on relaunch after a lost launch reply", asyn
     }
     if (command === "managed_machine_settings") return { endpoint };
     if (command === "managed_machine_list") return leases;
+    if (command === "managed_machine_previous_leases") return 0;
     throw new Error(`Unexpected command ${command}`);
   });
   await expect(
@@ -81,6 +82,7 @@ it("finds active and pending leases on relaunch after a lost launch reply", asyn
   expect(commands).toEqual([
     "managed_machine_create",
     "managed_machine_settings",
+    "managed_machine_previous_leases",
     "managed_machine_list",
   ]);
   expect(notify).toHaveBeenCalledExactlyOnceWith(
@@ -96,7 +98,11 @@ it.each([
   async (endpoint, rows, shouldList) => {
     const list = vi.fn<ManagedMachinesClient["list"]>().mockResolvedValue([...rows]);
     const notify = vi.fn<(message: string) => void>();
-    await scanManagedMachines({ settings: async () => ({ endpoint }), list }, notify);
+    await scanManagedMachines(
+      { settings: async () => ({ endpoint }), list },
+      notify,
+      async () => 0,
+    );
     expect(list).toHaveBeenCalledTimes(shouldList ? 1 : 0);
     expect(notify).not.toHaveBeenCalled();
   },
@@ -112,11 +118,34 @@ it.each(["settings", "list"])(
     const list = vi.fn<ManagedMachinesClient["list"]>().mockRejectedValue(error);
     if (failure === "settings") settings.mockRejectedValue(error);
     const notify = vi.fn<(message: string) => void>();
-    await scanManagedMachines({ settings, list }, notify);
+    await scanManagedMachines({ settings, list }, notify, async () => 0);
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       "Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
     );
     expect(list).toHaveBeenCalledTimes(failure === "settings" ? 0 : 1);
+  },
+);
+
+it.each([false, true])(
+  "shows the previous operator result with another endpoint selected (unavailable=%s)",
+  async (unavailable) => {
+    vi.stubGlobal("window", { crypto: globalThis.crypto });
+    mockIPC((command) => {
+      if (command === "managed_machine_settings") return { endpoint: "https://b.example.test" };
+      if (command === "managed_machine_list") return [];
+      if (command === "managed_machine_previous_leases") {
+        if (unavailable) throw { code: "checkFailed", message: "private credential detail" };
+        return 1;
+      }
+      throw new Error(command);
+    });
+    const notify = vi.fn<(message: string) => void>();
+    await scanManagedMachines(managedMachines, notify);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      unavailable
+        ? "Could not verify a previous managed VM operator. Restore its endpoint and credential in Settings and retry."
+        : "1 outstanding managed VM lease at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease.",
+    );
   },
 );
 
@@ -146,11 +175,12 @@ it("shows the startup retry notice when native settings reject invalid configura
   const calls: string[] = [];
   mockIPC((command) => {
     calls.push(command);
+    if (command === "managed_machine_previous_leases") return 0;
     return Promise.reject({ code: "checkFailed", message: "private operator URL" });
   });
   const notify = vi.fn<(message: string) => void>();
   await scanManagedMachines(managedMachines, notify);
-  expect(calls).toEqual(["managed_machine_settings"]);
+  expect(calls).toEqual(["managed_machine_settings", "managed_machine_previous_leases"]);
   expect(notify).toHaveBeenCalledExactlyOnceWith(
     "Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
   );

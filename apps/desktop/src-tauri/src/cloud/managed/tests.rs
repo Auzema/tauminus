@@ -802,6 +802,45 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
                     .unwrap()
                     .is_empty()
             );
+            assert_eq!(
+                managed_machine_previous_leases(after_restart.state())
+                    .await
+                    .unwrap(),
+                1
+            );
+            let wrong_token = desktop_app(Managed {
+                dir: tmp.path().join("desktop"),
+                endpoint: None,
+                tokens: fixture_tokens(&[(&a, OTHER_TOKEN), (&b, OTHER_TOKEN)]),
+            });
+            assert!(
+                managed_machine_previous_leases(wrong_token.state())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(receiver_b.0.borrow().creates, 0);
+            managed_machine_set_endpoint(after_restart.state(), None).unwrap();
+            assert_eq!(
+                managed_machine_previous_leases(after_restart.state())
+                    .await
+                    .unwrap(),
+                1
+            );
+            managed_machine_set_endpoint(after_restart.state(), Some(b.clone())).unwrap();
+            let try_same_checkout = || async {
+                approved_create(
+                    &after_restart.state::<Managed>(),
+                    &ask,
+                    || std::future::ready(Ok(Checkout::fixture(source_a.clone()))),
+                    async |prompt| {
+                        assert!(prompt.contains(&b));
+                        Ok(())
+                    },
+                )
+                .await
+            };
+            assert!(try_same_checkout().await.is_err());
+            assert_eq!(receiver_b.0.borrow().creates, 0);
             let lease_b = approved_create(
                 &after_restart.state::<Managed>(),
                 &ask,
@@ -852,6 +891,17 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
             .unwrap();
             assert_eq!(ssh_a.host_key, public_key(42));
             let selected = after_restart.state::<Managed>();
+            // Upgrade a claim written before its canonical endpoint was retained.
+            let ledger = selected.dir.join("admission.json");
+            let mut rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+            for row in &mut rows {
+                if row["lease"] == lease_a.lease_id {
+                    row.as_object_mut().unwrap().remove("endpoint");
+                }
+            }
+            fs::write(ledger, serde_json::to_vec(&rows).unwrap()).unwrap();
+            receiver_a.0.borrow_mut().delayed_termination = true;
             approved_remove(
                 &selected,
                 &selected.displayed_endpoint(&a).unwrap(),
@@ -867,6 +917,32 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
             .unwrap();
             assert_eq!(receiver_a.0.borrow().terminations, ["vm-1"]);
             assert!(receiver_b.0.borrow().terminations.is_empty());
+            assert_eq!(
+                managed_machine_previous_leases(after_restart.state())
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert!(try_same_checkout().await.is_err());
+            assert_eq!(receiver_b.0.borrow().creates, 1);
+            receiver_a
+                .0
+                .borrow_mut()
+                .machines
+                .get_mut(&lease_a.lease_id)
+                .unwrap()
+                .terminated = true;
+            let replacement = try_same_checkout().await.unwrap();
+            assert_eq!(replacement.checkout_id, lease_a.checkout_id);
+            assert_ne!(replacement.lease_id, lease_a.lease_id);
+            assert_eq!(receiver_a.0.borrow().creates, 1);
+            assert_eq!(receiver_b.0.borrow().creates, 2);
+            assert_eq!(
+                managed_machine_previous_leases(after_restart.state())
+                    .await
+                    .unwrap(),
+                0
+            );
             stop(first).await;
             stop(second).await;
         })

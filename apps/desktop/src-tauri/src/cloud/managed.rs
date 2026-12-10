@@ -108,6 +108,7 @@ impl Managed {
         if let Some(value) = &endpoint {
             Self::parse_endpoint(value)?;
         }
+        self.remember_selected_owner()?;
         self.create_settings_dir()?;
         let mut stage = tempfile::NamedTempFile::new_in(&self.dir)
             .map_err(|_| failed("Could not save managed endpoint settings."))?;
@@ -410,6 +411,14 @@ pub(crate) async fn managed_machine_create<R: tauri::Runtime>(
     )
     .await
 }
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn managed_machine_previous_leases(
+    managed: State<'_, Managed>,
+) -> Result<u32, CommandError> {
+    managed.previous_leases().await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn managed_machine_list(

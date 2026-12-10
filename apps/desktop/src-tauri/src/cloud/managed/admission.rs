@@ -23,6 +23,8 @@ use tauminus_cloud::Clis;
 struct Claim {
     folder: PathBuf,
     route: String,
+    #[serde(default)]
+    endpoint: Option<String>,
     operator_id: String,
     checkout: String,
     approval: String,
@@ -104,6 +106,22 @@ fn save_rows(file: &Path, rows: &impl Serialize) -> Result<(), CommandError> {
 }
 
 impl Claim {
+    fn owner(&self, selected: Option<&Endpoint>) -> Result<Endpoint, CommandError> {
+        let base = self
+            .endpoint
+            .as_deref()
+            .or_else(|| selected.map(Endpoint::base));
+        if let Some(base) = base {
+            let owner = Managed::parse_endpoint(base)?;
+            if route_id(&owner) == self.route {
+                return Ok(owner);
+            }
+        }
+        Err(failed(
+            "Restore this checkout's original managed endpoint and credential in Settings to reconcile its outstanding reservation.",
+        ))
+    }
+
     async fn resolve(
         &self,
         managed: &Managed,
@@ -144,6 +162,81 @@ impl Claim {
 }
 
 impl Managed {
+    pub(super) fn remember_selected_owner(&self) -> Result<(), CommandError> {
+        let Ok(previous) = self.endpoint() else {
+            return Ok(());
+        };
+        let route = route_id(&previous);
+        let needs_url = |c: &Claim| c.endpoint.is_none() && c.route == route;
+        let snapshot: Vec<Claim> = read_rows(&self.dir.join("admission.json"))?;
+        if let Some(old) = snapshot.iter().find(|c| needs_url(c)) {
+            let locks = self.directories()?.lock(&old.folder)?;
+            let mut claims = Claims::open(self, &locks)?;
+            for c in claims.rows.iter_mut().filter(|c| needs_url(c)) {
+                c.endpoint = Some(previous.base().to_owned());
+            }
+            claims.save()?;
+        }
+        Ok(())
+    }
+
+    fn directories(&self) -> Result<Directories, CommandError> {
+        Ok(Directories::new(self.dir.parent().ok_or_else(|| {
+            failed("Invalid managed settings directory.")
+        })?))
+    }
+
+    pub(super) async fn previous_leases(&self) -> Result<u32, CommandError> {
+        let snapshot: Vec<Claim> = read_rows(&self.dir.join("admission.json"))?;
+        if snapshot.is_empty() {
+            return Ok(0);
+        }
+        let selected = self
+            .settings()?
+            .endpoint
+            .map(|base| Self::parse_endpoint(&base))
+            .transpose()?;
+        let route = selected.as_ref().map(route_id);
+        if let Some(endpoint) = &selected
+            && snapshot
+                .iter()
+                .any(|claim| Some(&claim.route) == route.as_ref())
+        {
+            let ledger = self.operator_id(endpoint).await?;
+            if snapshot
+                .iter()
+                .any(|claim| Some(&claim.route) == route.as_ref() && claim.operator_id != ledger)
+            {
+                return Err(failed(
+                    "Restore the original managed account at this endpoint to verify its outstanding reservations.",
+                ));
+            }
+        }
+        let mut count = 0;
+        for prior in snapshot {
+            if Some(&prior.route) == route.as_ref() {
+                continue;
+            }
+            // Fencing an approval must serialize with dispatch. Re-read the row
+            // under the same locks before releasing it on its owner's reply.
+            let locks = self.directories()?.lock(&prior.folder)?;
+            let mut claims = Claims::open(self, &locks)?;
+            let Some(claim) = claims.get(&prior.folder) else {
+                continue;
+            };
+            if Some(&claim.route) == route.as_ref() {
+                continue;
+            }
+            let owner = claim.owner(selected.as_ref())?;
+            if claim.resolve(self, &owner).await?.is_some() {
+                count += 1;
+            } else {
+                claims.release(&claim.folder)?;
+            }
+        }
+        Ok(count)
+    }
+
     pub(super) async fn operator_id(&self, endpoint: &Endpoint) -> Result<String, CommandError> {
         match self.call_at(endpoint, &Request::Identity).await? {
             Reply::Identity { operator_id } if valid_id(&operator_id, 16) => Ok(operator_id),
@@ -276,7 +369,8 @@ impl Managed {
         let folder = locks.folder.as_path();
         let mut claims = Claims::open(self, locks)?;
         if let Some(claim) = claims.get(folder) {
-            if claim.resolve(self, &self.endpoint()?).await?.is_some() {
+            let owner = claim.owner(self.endpoint().ok().as_ref())?;
+            if claim.resolve(self, &owner).await?.is_some() {
                 return Err(failed(
                     "A managed VM or unresolved launch owns this checkout. Review its managed inventory.",
                 ));
@@ -302,12 +396,7 @@ pub(super) async fn create(
     ttl: u8,
     revalidate: impl Future<Output = Result<(), CommandError>>,
 ) -> Result<ManagedLease, CommandError> {
-    let dirs = Directories::new(
-        managed
-            .dir
-            .parent()
-            .ok_or_else(|| failed("Invalid managed settings directory."))?,
-    );
+    let dirs = managed.directories()?;
     let mut books = dirs.lock(folder)?;
     let at = now()?;
     let native_time = u32::try_from(at).map_err(|_| failed("Invalid reservation time."))?;
@@ -327,6 +416,7 @@ pub(super) async fn create(
     let mut claim = Claim {
         folder: folder.to_owned(),
         route,
+        endpoint: Some(endpoint.base().to_owned()),
         operator_id,
         checkout: checkout.to_owned(),
         approval: format!("{:032x}", rand::random::<u128>()),
@@ -335,13 +425,11 @@ pub(super) async fn create(
         lease: legacy,
     };
     if let Some(prior) = claims.get(folder) {
-        if prior.route != claim.route || prior.operator_id != claim.operator_id {
-            return Err(failed(
-                "Restore the endpoint and account for this checkout's outstanding managed reservation.",
-            ));
-        }
-        if let Some(l) = prior.resolve(managed, endpoint).await? {
-            if prior.checkout != checkout
+        let owner = prior.owner(Some(endpoint))?;
+        if let Some(l) = prior.resolve(managed, &owner).await? {
+            if prior.route != claim.route
+                || prior.operator_id != claim.operator_id
+                || prior.checkout != checkout
                 || prior.ttl != ttl
                 || prior.lease.as_ref().is_some_and(|id| id != &l.lease_id)
             {

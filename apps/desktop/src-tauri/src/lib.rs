@@ -261,6 +261,7 @@ macro_rules! registered_commands {
             cloud::managed::managed_machine_settings,
             cloud::managed::managed_machine_set_endpoint,
             cloud::managed::managed_machine_list,
+            cloud::managed::managed_machine_previous_leases,
             cloud::managed::managed_machine_create::<tauri::Wry>,
             cloud::managed::managed_machine_ssh,
             cloud::managed::managed_machine_remove::<tauri::Wry>,

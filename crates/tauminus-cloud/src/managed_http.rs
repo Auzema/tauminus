@@ -38,6 +38,14 @@ impl Endpoint {
         Ok(Self(url))
     }
 
+    /// Canonical base URL for restoring this exact credential route after restart.
+    #[must_use]
+    pub fn base(&self) -> &str {
+        self.as_str()
+            .strip_suffix(ENDPOINT)
+            .expect("endpoint has protocol suffix")
+    }
+
     /// Exact, canonical URL for the operator credential and local trust records.
     #[must_use]
     pub fn as_str(&self) -> &str {

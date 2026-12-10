@@ -179,6 +179,7 @@
     "allow-managed-machine-settings",
     "allow-managed-machine-set-endpoint",
     "allow-managed-machine-list",
+    "allow-managed-machine-previous-leases",
     "allow-managed-machine-create",
     "allow-managed-machine-ssh",
     "allow-managed-machine-remove",
