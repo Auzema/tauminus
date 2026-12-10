@@ -56,9 +56,31 @@ pub(super) fn config(
         .join(location)
         .join(&m.instance_id)
         .join(&m.client_token);
-    state::private_dir(&identity).map_err(failed)?;
-    let known = identity.join("known_hosts");
     let alias = format!("{}.{}.{}.tauminus", &m.instance_id, location, account);
+    let path = pinned_config(&identity, &alias, &address, key, None)?;
+    Ok(CloudMachineSshView {
+        address,
+        host_key: key.into(),
+        config_path: path,
+    })
+}
+
+pub(crate) fn pinned_config(
+    identity: &Path,
+    alias: &str,
+    address: &str,
+    key: &str,
+    generation: Option<&str>,
+) -> Result<String, CommandError> {
+    state::private_dir(identity).map_err(failed)?;
+    let known = identity.join("known_hosts");
+    if let Some(id) = generation {
+        immutable(
+            &identity.join("compute-id"),
+            id.as_bytes(),
+            "The backing VM identity changed",
+        )?;
+    }
     let line = format!("{alias} {key}\n");
     immutable(
         &known,
@@ -83,12 +105,8 @@ pub(super) fn config(
         config.as_bytes(),
         "The saved SSH configuration changed.",
     )?;
-    tauminus_pty::transfer_recovery::sync_directory(&identity).map_err(failed)?;
-    Ok(CloudMachineSshView {
-        address,
-        host_key: key.into(),
-        config_path: path.to_string_lossy().into_owned(),
-    })
+    tauminus_pty::transfer_recovery::sync_directory(identity).map_err(failed)?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

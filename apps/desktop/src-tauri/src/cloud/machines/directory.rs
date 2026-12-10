@@ -5,13 +5,20 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryId {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::cloud) struct DirectoryId {
     volume: u64,
     file: [u8; 16],
 }
 
 impl DirectoryId {
+    // A path-only reservation can still own a directory that moved, even if a
+    // replacement exists at the saved path. Only distinct known IDs exclude it.
+    pub(in crate::cloud) fn may_match(saved: Option<&Self>, approved: Option<&Self>) -> bool {
+        !matches!((saved, approved), (Some(old), Some(current)) if old != current)
+    }
+
     fn new(volume: u64, file: [u8; 16]) -> io::Result<Self> {
         if volume == 0 || file == [0; 16] {
             return Err(io::Error::new(
@@ -34,7 +41,7 @@ enum DirectoryIdentity {
 pub(super) struct HeldDirectory {
     id: DirectoryIdentity,
     // Keep the ID allocated, or keep the named directory locked, for the duration of approval.
-    _handle: File,
+    handle: File,
 }
 
 impl PartialEq for HeldDirectory {
@@ -46,6 +53,54 @@ impl PartialEq for HeldDirectory {
 impl Eq for HeldDirectory {}
 
 impl HeldDirectory {
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "Only Windows has locked-path directories without a persistent ID"
+        )
+    )]
+    pub(super) fn persistent_id(&self) -> Option<DirectoryId> {
+        match &self.id {
+            DirectoryIdentity::File(id) => Some(id.clone()),
+            #[cfg(windows)]
+            DirectoryIdentity::LockedPath(_) => None,
+        }
+    }
+
+    // The established wire hash uses a 64-bit file index; the local claim
+    // uses the full native ID. Read both from the same approved directory.
+    #[cfg(unix)]
+    pub(super) fn legacy_id(&self) -> io::Result<tauminus_app::ports::DirIdentity> {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = self.handle.metadata()?;
+        Ok(tauminus_app::ports::DirIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+
+    #[cfg(windows)]
+    #[allow(
+        unsafe_code,
+        reason = "Read the original managed checkout wire identity from the held file handle"
+    )]
+    pub(super) fn legacy_id(&self) -> io::Result<tauminus_app::ports::DirIdentity> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The handle belongs to self and info is a valid output buffer.
+        if unsafe { GetFileInformationByHandle(self.handle.as_raw_handle(), &raw mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(tauminus_app::ports::DirIdentity {
+            device: u64::from(info.dwVolumeSerialNumber),
+            inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        })
+    }
+
     #[cfg(unix)]
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -57,7 +112,7 @@ impl HeldDirectory {
         let id = DirectoryId::new(metadata.dev(), u128::from(metadata.ino()).to_le_bytes())?;
         Ok(Self {
             id: DirectoryIdentity::File(id),
-            _handle: handle,
+            handle,
         })
     }
 
@@ -100,7 +155,7 @@ impl HeldDirectory {
         let handle = open(FILE_READ_ATTRIBUTES | FILE_TRAVERSE, share)?;
         Ok(Self {
             id: DirectoryIdentity::LockedPath(locked_volume_path(&handle)?),
-            _handle: handle,
+            handle,
         })
     }
 
@@ -160,7 +215,7 @@ impl HeldDirectory {
         }
         Ok(Self {
             id: DirectoryIdentity::File(id),
-            _handle: handle,
+            handle,
         })
     }
 }

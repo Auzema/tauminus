@@ -65,7 +65,7 @@ tauminus-agents.workspace = true
 tauminus-app.workspace = true
 tauminus-charset.workspace = true
 tauminus-import.workspace = true
-tauminus-cloud.workspace = true
+tauminus-cloud = { workspace = true, features = ["managed-http"] }
 tauminus-domain.workspace = true
 tauminus-pty.workspace = true
 tauminus-ssh.workspace = true
@@ -128,6 +128,7 @@ javascriptcore-rs = "2"
 arboard.workspace = true
 
 [dev-dependencies]
+tauminus-managed = { path = "../../../crates/tauminus-managed" }
 # Compile the native Wry boundary checks against the same locked platform dependencies.
 wry = { version = "=0.58.2", default-features = false, features = ["protocol-tests"] }
 # The desktop S3 fixture reuses the sync crate's SigV4 implementation.

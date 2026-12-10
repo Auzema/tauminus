@@ -709,12 +709,25 @@ export const commands = {
 	cloudPreview: (ask: CloudAsk) => typedError<CloudPreview, CommandError>(__TAURI_INVOKE("cloud_preview", { ask })),
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
+	cloudMachineProviders: () => typedError<CloudMachineProvider[], CommandError>(__TAURI_INVOKE("cloud_machine_providers")),
 	cloudMachineScopes: () => typedError<CloudMachineScope[], CommandError>(__TAURI_INVOKE("cloud_machine_scopes")),
 	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
 	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
 	cloudMachineTerminate: (machine: CloudMachineView_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
-	cloudMachineSsh: (machine: CloudMachineView_Deserialize) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	cloudMachineSsh: (machine: CloudMachineView_Deserialize, consoleLine: string | null) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine, consoleLine })),
+	managedMachineSettings: () => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_settings")),
+	managedMachineSetEndpoint: (endpoint: string | null) => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_set_endpoint", { endpoint })),
+	managedMachineList: (endpoint: string) => typedError<ManagedLease[], CommandError>(__TAURI_INVOKE("managed_machine_list", { endpoint })),
+	managedMachinePreviousLeases: () => typedError<ManagedStartupInventory, CommandError>(__TAURI_INVOKE("managed_machine_previous_leases")),
+	managedMachineCreate: (endpoint: string, ask: ManagedAsk) => typedError<ManagedLease, CommandError>(__TAURI_INVOKE("managed_machine_create", { endpoint, ask })),
+	managedMachineSsh: (endpoint: string, leaseId: string, checkoutId: string) => typedError<ManagedSsh, CommandError>(__TAURI_INVOKE("managed_machine_ssh", { endpoint, leaseId, checkoutId })),
+	managedMachineRemove: (endpoint: string, leaseId: string, checkoutId: string) => typedError<null, CommandError>(__TAURI_INVOKE("managed_machine_remove", { endpoint, leaseId, checkoutId })),
+	azureMachineScopes: () => typedError<AzureScope[], CommandError>(__TAURI_INVOKE("azure_machine_scopes")),
+	azureMachineList: (scope: AzureScope) => typedError<AzureInventory, CommandError>(__TAURI_INVOKE("azure_machine_list", { scope })),
+	azureMachineCreate: (ask: AzureAsk) => typedError<AzureMachine, CommandError>(__TAURI_INVOKE("azure_machine_create", { ask })),
+	azureMachineSsh: (machine: AzureMachine) => typedError<AzureSsh, CommandError>(__TAURI_INVOKE("azure_machine_ssh", { machine })),
+	azureMachineCleanupPage: (machine: AzureMachine) => typedError<string, CommandError>(__TAURI_INVOKE("azure_machine_cleanup_page", { machine })),
 	/**
 	 *  Returns the running application's version string and any staged update
 	 *  recovered on startup that can be retried offline. Only re-inspects the
@@ -1425,6 +1438,47 @@ export type ApprovalView = {
 
 export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
 
+export type AzureAsk = {
+	scope: AzureScope,
+	project: string,
+	checkout: string | null,
+	image: string,
+	size: string,
+	network: string,
+	subnet: string,
+	login: string,
+	publicKey: string,
+	ttlHours: number,
+};
+
+export type AzureInventory = {
+	machines: AzureMachine[],
+	incomplete: boolean,
+};
+
+/**  A provider-verified lab VM receipt. */
+export type AzureMachine = {
+	scope: AzureScope,
+	name: string,
+	identity: string,
+	launchToken: string,
+	checkout: string,
+	expiry: number,
+};
+
+/**  An existing DevTest Lab in a specific subscription. */
+export type AzureScope = {
+	subscription: string,
+	group: string,
+	lab: string,
+};
+
+export type AzureSsh = {
+	address: string,
+	configPath: string,
+	hostKey: string,
+};
+
 /**
  *  A file's identity as a save compares it: size, modification time (seconds
  *  since the epoch) and the SHA-256 of its bytes.
@@ -1596,10 +1650,12 @@ export type CloudMachineInventory_Serialize = {
 	incomplete: boolean,
 };
 
-/**  The original AWS object remains valid in saved reservations and IPC requests. */
-export type CloudMachineScope = Ec2Scope | GceScope;
+export type CloudMachineProvider = "ec2" | "google" | "digitalocean";
 
-export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { machineType?: never; subnet?: never } | ({ machineType: string; subnet: string }) & { imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; subnetId?: never };
+/**  The original AWS object remains valid in saved reservations and IPC requests. */
+export type CloudMachineScope = Ec2Scope | GceScope | DigitalOceanScope;
+
+export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { dropletSize?: never; machineType?: never; sshKeyId?: never; subnet?: never } | ({ dropletSize: string; sshKeyId: string }) & { imageId?: never; instanceType?: never; keyName?: never; machineType?: never; securityGroupId?: never; subnet?: never; subnetId?: never } | ({ machineType: string; subnet: string }) & { dropletSize?: never; imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; sshKeyId?: never; subnetId?: never };
 
 export type CloudMachineSshView = {
 	address: string,
@@ -1620,6 +1676,7 @@ export type CloudMachineView_Deserialize = {
 	address: string | null,
 	cleanupReason?: string | null,
 	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMachineView_Serialize = {
@@ -1633,6 +1690,7 @@ export type CloudMachineView_Serialize = {
 	address: string | null,
 	cleanupReason?: string | null,
 	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMoved = {
@@ -1799,6 +1857,12 @@ export type DiffNoteView = {
 	body: string,
 	createdMs: number,
 	revision: number,
+};
+
+export type DigitalOceanScope = {
+	context: string,
+	team: string,
+	region: string,
 };
 
 /**  Which way an offer's files go. */
@@ -3191,6 +3255,38 @@ export type LoginIdentityView = {
 	/**  The vault is locked, so what the identity holds is not known yet. */
 	locked: boolean,
 };
+
+export type ManagedAsk = {
+	projectId: string,
+	checkout: string | null,
+	ttlHours: number,
+};
+
+export type ManagedLease = {
+	leaseId: string,
+	checkoutId: string,
+	expiresAt: number,
+	status: ManagedStatus,
+};
+
+export type ManagedSettings = {
+	endpoint: string | null,
+};
+
+export type ManagedSsh = {
+	address: string,
+	hostKey: string,
+	configPath: string,
+};
+
+export type ManagedStartupInventory = {
+	selectedCount: number,
+	selectedIncomplete: boolean,
+	count: number,
+	incomplete: boolean,
+};
+
+export type ManagedStatus = "pending" | "unverified" | "active" | "terminating";
 
 export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
 

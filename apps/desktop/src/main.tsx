@@ -12,6 +12,7 @@ import { inspectorClient, gitClient } from "@/ipc/index.ts";
 import { Root } from "@/app/Root.tsx";
 import { phoneLayout, watchPhoneLayout } from "@/app/phone-layout.ts";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
+import { startupNotices } from "@/app/startup-notices.ts";
 import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
 import { Workbench } from "@/app/workbench.ts";
 import {
@@ -159,14 +160,26 @@ await shell.settings.load();
 // person chose a new terminal at launch, one opens instead and the kept
 // tabs wait for Restore session on Start.
 const workspaces = await workspacesClient();
+const startupNotice = startupNotices(
+  () => shell.hosts.getSnapshot().notice,
+  (text) => shell.hosts.notify(text),
+);
 void importLegacyWorkspaces(safeLocalStorage(), workspaces).then((notice) => {
-  if (notice) shell.hosts.notify(notice);
+  if (notice) startupNotice("workspace")(notice);
 });
 await shell.savedWorkspaces.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
 // The sidebar, its tree and the Inspector open as they were left, with the projects in.
 await Promise.all([shell.projects.load(), shell.windowLayout.loadDeviceTree()]);
 void shell.snippets?.load();
-void shell.cloudMachines?.startup((message) => shell.hosts.notify(message));
+void shell.cloudMachines?.startup(startupNotice("ec2"));
+if (import.meta.env.MODE !== "e2e") {
+  void import("@/ipc/azure-machines.ts").then(({ azureMachines, scanAzureLabs }) =>
+    scanAzureLabs(azureMachines, startupNotice("azure")),
+  );
+  void import("@/ipc/managed-machines.ts").then(({ scanManagedMachines }) =>
+    scanManagedMachines(startupNotice("managed")),
+  );
+}
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));
 void shell.triggers?.load();
 void shell.updates?.startup();

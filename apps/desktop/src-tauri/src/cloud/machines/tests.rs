@@ -4,6 +4,23 @@
 use super::provider::Ec2Scope;
 use super::*;
 
+pub(super) fn ledger_checkout(ledger: &Path, folder: &Path) -> Checkout {
+    use sha2::{Digest as _, Sha256};
+    if folder.is_dir() {
+        return Checkout::fixture(folder);
+    }
+    // These provider fixtures use synthetic display paths. Hold a real directory
+    // across retries and ledger reopens, including for oversized display paths.
+    let key = Sha256::digest(folder.as_os_str().as_encoded_bytes());
+    let physical = ledger
+        .join("test-checkouts")
+        .join(tauminus_cloud::managed::hex_id(&key));
+    std::fs::create_dir_all(&physical).unwrap();
+    let mut checkout = Checkout::fixture(physical);
+    checkout.folder = folder.to_owned();
+    checkout
+}
+
 impl Machines {
     // Provider-only fixtures exercise the ledger after the checkout has been approved.
     async fn create(
@@ -11,15 +28,10 @@ impl Machines {
         ask: &CloudMachineAsk,
         folder: &Path,
     ) -> Result<CloudMachineView, CommandError> {
-        self.create_checked(ask, folder, || std::future::ready(Ok(())))
-            .await
-    }
-}
-
-fn stub_checkout(path: &str) -> Checkout {
-    Checkout {
-        folder: path.into(),
-        directories: Vec::new(),
+        self.create_checked(ask, &ledger_checkout(&self.directories.cli, folder), || {
+            std::future::ready(Ok(()))
+        })
+        .await
     }
 }
 
@@ -69,7 +81,7 @@ cd "$(dirname "$0")"
 case "$*" in
 *export-credentials*) echo '{"Version":1,"AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","SessionToken":"fixture-session"}' ;;
 *get-caller-identity*)
-  if [ -d checkout-at-account-check ] && [ -f book/reservations.json ]; then
+  if [ -d checkout-at-account-check ] && [ -f worktree-machines/reservations.json ]; then
     mv project before-account-check
     mv checkout-at-account-check project
   fi
@@ -106,7 +118,7 @@ esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
     Machines::new(
-        dir.join("book"),
+        dir,
         Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5)),
     )
 }
@@ -116,7 +128,7 @@ esac
 async fn invalid_requests_never_run_and_only_a_fresh_definitive_rejection_releases_the_token() {
     let dir = Scratch::new();
     let service = aws_launch_fixture(&dir.0);
-    let ledger = &service.directory;
+    let ledger = &service.directories.cli;
     let folder = Path::new("/work/a");
     let mut request = ask("project-a");
     request = setting(&request, "imageId", "ami-bad");
@@ -163,7 +175,7 @@ fn an_oversized_ledger_save_preserves_the_readable_reservation_for_retry() {
     let mut book = Book::open(&dir.0).unwrap();
     let request = ask("original");
     let original = book
-        .reserve(&request, Path::new("/original"), &[], 10)
+        .reserve_fixture(&request, Path::new("/original"), &[], 10)
         .unwrap()
         .0;
     let before = std::fs::read(&ledger).unwrap();
@@ -172,7 +184,7 @@ fn an_oversized_ledger_save_preserves_the_readable_reservation_for_retry() {
     let size = std::fs::read_dir(&dir.0).unwrap().count();
     let too_long = PathBuf::from("x".repeat(512 * 1024));
     assert!(
-        book.reserve(&ask("large"), &too_long, &[], 20)
+        book.reserve_fixture(&ask("large"), &too_long, &[], 20)
             .unwrap_err()
             .message
             .contains("exceeds its limit")
@@ -184,14 +196,14 @@ fn an_oversized_ledger_save_preserves_the_readable_reservation_for_retry() {
     let mut restored = Book::open(&dir.0).unwrap();
     assert_eq!(
         restored
-            .reserve(&request, Path::new("/original"), &[], 30)
+            .reserve_fixture(&request, Path::new("/original"), &[], 30)
             .unwrap()
             .0,
         original
     );
     assert!(
         restored
-            .reserve(&ask("large"), Path::new("/corrected"), &[], 30)
+            .reserve_fixture(&ask("large"), Path::new("/corrected"), &[], 30)
             .unwrap()
             .1
     );
@@ -204,34 +216,115 @@ fn a_restart_reuses_the_exact_reservation_and_aliases_cannot_bypass_quota() {
     let folder = Path::new("/work/a");
     let (launch, fresh) = Book::open(&dir.0)
         .unwrap()
-        .reserve(&first, folder, &[], 10)
+        .reserve_fixture(&first, folder, &[], 10)
         .unwrap();
     assert!(fresh);
     let mut after = Book::open(&dir.0).unwrap();
     assert!(Book::open(&dir.0).is_err());
     assert_eq!(
-        after.reserve(&first, folder, &[], 20).unwrap(),
+        after.reserve_fixture(&first, folder, &[], 20).unwrap(),
         (launch, false)
     );
     assert!(
         after
-            .reserve(&first, Path::new("/replacement"), &[], 20)
+            .reserve_fixture(&first, Path::new("/replacement"), &[], 20)
             .is_err()
     );
     for i in 1..4 {
         let mut next = ask(&format!("project-{i}"));
         aws_scope(&mut next.scope).profile = "alias".into();
         after
-            .reserve(&next, &PathBuf::from(format!("/work/{i}")), &[], 20)
+            .reserve_fixture(&next, &PathBuf::from(format!("/work/{i}")), &[], 20)
             .unwrap();
     }
     assert!(
         after
-            .reserve(&ask("project-5"), Path::new("/fifth"), &[], 20)
+            .reserve_fixture(&ask("project-5"), Path::new("/fifth"), &[], 20)
             .is_err()
     );
     assert_eq!(after.scopes().len(), 2);
-    assert!(after.reserve(&first, folder, &[], 3611).is_err());
+    assert!(after.reserve_fixture(&first, folder, &[], 3611).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manual_inventory_preserves_verified_receipts_when_local_labels_are_unavailable() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Scratch::new();
+    let ledger = dir.0.join("worktree-machines");
+    let mut request = ask("project-a");
+    request.checkout = Some("/work/notes-task-first".into());
+    let mut book = Book::open(&ledger).unwrap();
+    let (launch, _) = book
+        .reserve_fixture(
+            &request,
+            Path::new(request.checkout.as_deref().unwrap()),
+            &[],
+            100,
+        )
+        .unwrap();
+    let id = "i-01234567";
+    let row = json!({
+        "InstanceId": id, "ClientToken": launch.client_token, "PublicIpAddress": "192.0.2.1",
+        "State": {"Name":"running"}, "Tags": [
+            {"Key":"tauminus:managed","Value":"worktree-v1"},
+            {"Key":"tauminus:worktree","Value":launch.worktree},
+            {"Key":"tauminus:launch","Value":launch.client_token},
+            {"Key":"tauminus:expires","Value":launch.expires_at.to_string()}
+        ]
+    });
+    let inventory = |rows| {
+        json!({"Reservations":[{"OwnerId":request.scope.location().0,"Instances":rows}]})
+            .to_string()
+    };
+    let healthy = inventory(vec![row.clone()]);
+    std::fs::write(dir.0.join("target"), &healthy).unwrap();
+    let mut damaged = row.clone();
+    damaged["InstanceId"] = json!("i-76543210");
+    damaged["Tags"].as_array_mut().unwrap().pop();
+    let mixed = inventory(vec![damaged, row]);
+    let aws = dir.0.join("aws");
+    std::fs::write(&aws, r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+*export-credentials*) echo '{"Version":1,"AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","SessionToken":"fixture-session"}' ;;
+*get-caller-identity*) echo '{"Account":"123456789012"}' ;;
+*describe-instances*--instance-ids*i-01234567*) cat target ;;
+*describe-instances*--filters*) cat inventory ;;
+*) exit 3 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let service = Machines::new(
+        &dir.0,
+        Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
+    );
+    // This manual scan takes place while another operation owns the ledger.
+    for (contents, incomplete) in [(&healthy, false), (&mixed, true)] {
+        std::fs::write(dir.0.join("inventory"), contents).unwrap();
+        let listed = service.list(&request.scope).await.unwrap();
+        assert_eq!(listed.incomplete, incomplete);
+        let [receipt] = listed.machines.as_slice() else {
+            panic!("expected one usable EC2 receipt");
+        };
+        assert_eq!(receipt.project_id, None);
+        assert_eq!(receipt.checkout, None);
+        assert_eq!(receipt.scope, request.scope);
+        assert_eq!(receipt.instance_id, id);
+        assert_eq!(receipt.worktree, launch.worktree);
+        assert_eq!(receipt.client_token, launch.client_token);
+        assert_eq!(u64::from(receipt.expires_at), launch.expires_at);
+        assert_eq!(receipt.address.as_deref(), Some("192.0.2.1"));
+        assert_eq!(service.current(receipt).await.unwrap().instance_id, id);
+    }
+    drop(book);
+    let listed = service.list(&request.scope).await.unwrap();
+    assert!(listed.incomplete);
+    assert_eq!(listed.machines[0].project_id.as_deref(), Some("project-a"));
+    assert_eq!(listed.machines[0].checkout, request.checkout);
 }
 
 #[cfg(unix)]
@@ -240,12 +333,12 @@ async fn a_shutdown_ack_keeps_an_expired_reservation_until_ec2_confirms_terminat
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
     let dir = Scratch::new();
-    let ledger = dir.0.join("book");
+    let ledger = dir.0.join("worktree-machines");
     let request = ask("project-a");
     let folder = Path::new("/work/a");
     let mut book = Book::open(&ledger).unwrap();
     let (launch, _) = book
-        .reserve(&request, folder, &[], now().unwrap() - 7200)
+        .reserve_fixture(&request, folder, &[], now().unwrap() - 7200)
         .unwrap();
     drop(book);
     let id = "i-01234567";
@@ -288,7 +381,7 @@ esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
     let service = Machines::new(
-        ledger.clone(),
+        &dir.0,
         Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
     );
     let listed = service.list(&request.scope).await.unwrap();
@@ -367,9 +460,9 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     let mut book = Book::open(&dir.0).unwrap();
     let request = ask("project-a");
     let folder = Path::new("/work/a");
-    let (launch, _) = book.reserve(&request, folder, &[], 10).unwrap();
+    let (launch, _) = book.reserve_fixture(&request, folder, &[], 10).unwrap();
     use std::future::ready;
-    book.reconcile(&request, folder, &[], 20, |scope, token| {
+    book.reconcile(&request, folder, None, &[], 20, |scope, token, _| {
         assert_eq!(scope, launch.scope);
         assert_eq!(token, launch.client_token);
         ready(Ok(Absent))
@@ -377,31 +470,37 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     .await
     .unwrap();
     assert_eq!(
-        book.reserve(&request, folder, &[], 20).unwrap(),
+        book.reserve_fixture(&request, folder, &[], 20).unwrap(),
         (launch.clone(), false)
     );
     let corrected = setting(&request, "instanceType", "t3.small");
-    assert!(book.reserve(&corrected, folder, &[], 20).is_err());
+    assert!(book.reserve_fixture(&corrected, folder, &[], 20).is_err());
     assert!(
-        book.reconcile(&request, folder, &[], 5000, |_, _| ready(Ok(Active)))
-            .await
-            .is_err()
+        book.reconcile(&request, folder, None, &[], 5000, |_, _, _| ready(Ok(
+            Active
+        )))
+        .await
+        .is_err()
     );
     assert!(
-        book.reconcile(&request, folder, &[], 5000, |_, _| ready(Err(
+        book.reconcile(&request, folder, None, &[], 5000, |_, _, _| ready(Err(
             "partial inventory".into()
         )))
         .await
         .is_err()
     );
-    book.reconcile(&request, folder, &[], 4199, |_, _| ready(Ok(Absent)))
-        .await
-        .unwrap();
-    assert!(book.reserve(&corrected, folder, &[], 4199).is_err());
-    book.reconcile(&request, folder, &[], 4210, |_, _| ready(Ok(Absent)))
-        .await
-        .unwrap();
-    let (replacement, fresh) = book.reserve(&corrected, folder, &[], 4210).unwrap();
+    book.reconcile(&request, folder, None, &[], 4199, |_, _, _| {
+        ready(Ok(Absent))
+    })
+    .await
+    .unwrap();
+    assert!(book.reserve_fixture(&corrected, folder, &[], 4199).is_err());
+    book.reconcile(&request, folder, None, &[], 4210, |_, _, _| {
+        ready(Ok(Absent))
+    })
+    .await
+    .unwrap();
+    let (replacement, fresh) = book.reserve_fixture(&corrected, folder, &[], 4210).unwrap();
     assert!(fresh);
     assert_ne!(replacement.client_token, launch.client_token);
     book.observed(
@@ -421,14 +520,18 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     drop(book);
     let mut book = Book::open(&dir.0).unwrap();
     assert!(
-        book.reconcile(&corrected, folder, &[], 4300, |_, _| ready(Ok(Absent)))
-            .await
-            .is_err()
-    );
-    book.reconcile(&corrected, folder, &[], 4300, |_, _| ready(Ok(Terminated)))
+        book.reconcile(&corrected, folder, None, &[], 4300, |_, _, _| ready(Ok(
+            Absent
+        )))
         .await
-        .unwrap();
-    assert!(book.reserve(&request, folder, &[], 4300).unwrap().1);
+        .is_err()
+    );
+    book.reconcile(&corrected, folder, None, &[], 4300, |_, _, _| {
+        ready(Ok(Terminated))
+    })
+    .await
+    .unwrap();
+    assert!(book.reserve_fixture(&request, folder, &[], 4300).unwrap().1);
 }
 
 #[test]
@@ -513,14 +616,14 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
     use std::cell::Cell;
     let dir = Scratch::new();
     let service = Machines::new(
-        dir.0.clone(),
+        &dir.0,
         Clis::in_dirs(Vec::new(), std::time::Duration::from_secs(1)),
     );
     let request = ask("project-a");
     let result = approved_create(
         &service,
         &request,
-        || std::future::ready(Ok(stub_checkout("/work/a"))),
+        || std::future::ready(Ok(Checkout::fixture("/work/a"))),
         async |question| {
             for field in [
                 "billable",
@@ -549,7 +652,7 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
         || {
             let n = calls.get();
             calls.set(n + 1);
-            std::future::ready(Ok(stub_checkout(if n == 0 {
+            std::future::ready(Ok(Checkout::fixture(if n == 0 {
                 "/work/a"
             } else {
                 "/work/replacement"
@@ -594,7 +697,7 @@ fn registered_ec2_project_without_file_ids_passes_checkout_consent() {
     let project = added["added"]["id"].as_str().unwrap();
     let projects = app.state::<ProjectsState>();
     let service = Machines::new(
-        temp.path().join("book"),
+        temp.path(),
         Clis::in_dirs(Vec::new(), std::time::Duration::from_secs(1)),
     );
     let approvals = Cell::new(0);
@@ -625,8 +728,8 @@ fn registered_ec2_project_without_file_ids_passes_checkout_consent() {
         result.unwrap_err().message,
         service.clis.program("aws").unwrap_err()
     );
-    assert!(service.directory.join("machines.lock").is_file());
-    assert!(!service.directory.join("reservations.json").exists());
+    assert!(service.directories.cli.join("machines.lock").is_file());
+    assert!(!service.directories.cli.join("reservations.json").exists());
     std::fs::rename(&folder, temp.path().join("moved")).unwrap();
 }
 
@@ -661,7 +764,7 @@ fn launch_consent_follows_the_selected_checkout_across_confirmation_and_inventor
     let projects = app.state::<ProjectsState>();
     let resolve = || project_folder(&projects, project, None);
     let no_launch = || {
-        assert!(!service.directory.join("reservations.json").exists());
+        assert!(!service.directories.cli.join("reservations.json").exists());
         assert!(!dir.0.join("launches").exists());
     };
     tauri::async_runtime::block_on(async {
@@ -699,7 +802,7 @@ fn launch_consent_follows_the_selected_checkout_across_confirmation_and_inventor
         assert!(changed.message.contains("changed during confirmation"));
         assert!(!dir.0.join("launches").exists());
         let ledger: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(service.directory.join("reservations.json")).unwrap(),
+            &std::fs::read(service.directories.cli.join("reservations.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(ledger["reservations"], serde_json::json!([]));
@@ -729,13 +832,13 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     second.checkout = Some("/work/notes-task-two".into());
     let mut book = Book::open(&dir.0).unwrap();
     let (primary, _) = book
-        .reserve(&parent, Path::new("/work/notes"), &[], 10)
+        .reserve_fixture(&parent, Path::new("/work/notes"), &[], 10)
         .unwrap();
     assert_eq!(primary.worktree, parent.worktree);
     let first_path = Path::new(first.checkout.as_deref().unwrap());
     let second_path = Path::new(second.checkout.as_deref().unwrap());
-    let (one, _) = book.reserve(&first, first_path, &[], 11).unwrap();
-    let (two, _) = book.reserve(&second, second_path, &[], 12).unwrap();
+    let (one, _) = book.reserve_fixture(&first, first_path, &[], 11).unwrap();
+    let (two, _) = book.reserve_fixture(&second, second_path, &[], 12).unwrap();
     assert_ne!(one.worktree, two.worktree);
     assert_ne!(one.client_token, two.client_token);
     assert!(!one.worktree.contains("notes-task-one"));
@@ -747,7 +850,7 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     );
     drop(book);
     let mut book = Book::open(&dir.0).unwrap();
-    let (retry, fresh) = book.reserve(&first, first_path, &[], 30).unwrap();
+    let (retry, fresh) = book.reserve_fixture(&first, first_path, &[], 30).unwrap();
     assert!(!fresh);
     assert_eq!(retry, one);
     let machine = Receipt {
@@ -773,27 +876,32 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     for i in 0..32 {
         let mut r = ask(&format!("tree-{i}"));
         aws_scope(&mut r.scope).account = format!("{i:012}");
-        let (_, fresh) = book.reserve(&r, Path::new(&r.worktree), &[], 100).unwrap();
+        let (_, fresh) = book
+            .reserve_fixture(&r, Path::new(&r.worktree), &[], 100)
+            .unwrap();
         assert!(fresh);
     }
     let mut next = ask("new");
     aws_scope(&mut next.scope).account = "999999999999".into();
-    assert!(book.reserve(&next, Path::new("new"), &[], 101).is_err());
+    assert!(
+        book.reserve_fixture(&next, Path::new("new"), &[], 101)
+            .is_err()
+    );
     let scope = book.scopes()[0].clone();
     for state in [Absent, Active] {
         assert!(
-            book.forget(&scope, 101, |_, _| ready(Ok(state)))
+            book.forget(&scope, 101, |_, _, _| ready(Ok(state)))
                 .await
                 .is_err()
         );
     }
     assert!(
-        book.forget(&scope, 101, |_, _| ready(Err("partial lookup".into())))
+        book.forget(&scope, 101, |_, _, _| ready(Err("partial lookup".into())))
             .await
             .is_err()
     );
     assert_eq!(book.scopes().len(), 32);
-    book.forget(&scope, 101, |s, token| {
+    book.forget(&scope, 101, |s, token, _| {
         assert_eq!(s, scope);
         assert!(!token.is_empty());
         ready(Ok(Terminated))
@@ -805,7 +913,7 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     assert!(!recovered.scopes().contains(&scope));
     assert!(
         recovered
-            .reserve(&next, Path::new("new"), &[], 102)
+            .reserve_fixture(&next, Path::new("new"), &[], 102)
             .unwrap()
             .1
     );
@@ -815,7 +923,7 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
 async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change() {
     let dir = Scratch::new();
     let service = Machines::new(
-        dir.0.clone(),
+        &dir.0,
         Clis::in_dirs(vec![], std::time::Duration::from_secs(1)),
     );
     let mut request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
@@ -825,7 +933,7 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
     let denied = approved_create(
         &service,
         &request,
-        || std::future::ready(Ok(stub_checkout("/work/task-a"))),
+        || std::future::ready(Ok(Checkout::fixture("/work/task-a"))),
         async |message| {
             for expected in [
                 "billable Google Cloud",
@@ -851,15 +959,15 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
     let path = Path::new("/work/task-a");
     let (first, fresh) = Book::open(&dir.0)
         .unwrap()
-        .reserve(&request, path, &[], 100)
+        .reserve_fixture(&request, path, &[], 100)
         .unwrap();
     assert!(fresh);
     let mut book = Book::open(&dir.0).unwrap();
     assert_eq!(
-        book.reserve(&request, path, &[], 101).unwrap(),
+        book.reserve_fixture(&request, path, &[], 101).unwrap(),
         (first, false)
     );
-    assert!(book.reserve(&ask("ec2"), path, &[], 101).is_err());
+    assert!(book.reserve_fixture(&ask("ec2"), path, &[], 101).is_err());
     let CloudMachineScope::Google(ref mut scope) = request.scope else {
         panic!("expected Google scope")
     };
@@ -867,7 +975,7 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
     for index in 1..=4 {
         let checkout = format!("/work/other-{index}");
         request.checkout = Some(checkout.clone());
-        let result = book.reserve(&request, Path::new(&checkout), &[], 102);
+        let result = book.reserve_fixture(&request, Path::new(&checkout), &[], 102);
         if index == 4 {
             assert_eq!(result.unwrap_err().code, ErrorCode::LimitReached);
         } else {
@@ -877,7 +985,7 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
 }
 
 #[cfg(unix)]
-fn google_launch_fixture(dir: &Path) -> impl Fn() -> Machines + '_ {
+pub(in crate::cloud) fn google_launch_fixture(dir: &Path) -> impl Fn() -> Machines + '_ {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::create_dir_all(dir).unwrap();
     let cli = dir.join("gcloud");
@@ -952,7 +1060,7 @@ esac
     std::fs::write(dir.join("inventory"), "[]").unwrap();
     move || {
         Machines::new(
-            dir.join("ledger"),
+            dir,
             Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5)),
         )
     }
@@ -1062,7 +1170,7 @@ message: A n2-standard-2 VM instance is currently unavailable in the us-central1
 async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_paid_request() {
     let dir = Scratch::new();
     let start = google_launch_fixture(&dir.0);
-    let ledger = dir.0.join("ledger");
+    let ledger = dir.0.join("worktree-machines");
     let request = google_launch_request("us-central1-a");
     let folder = Path::new("/work/task");
     for refusal in [
@@ -1256,12 +1364,12 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
         "worktree":"example","machineType":"e2-micro","subnet":"default","ttlHours":1
     }))
     .unwrap();
-    let mut book = Book::open(&dir.0).unwrap();
-    let (launch, _) = book.reserve(&request, folder, &[], 100).unwrap();
+    let mut book = Book::open(&dir.0.join("worktree-machines")).unwrap();
+    let (launch, _) = book.reserve_fixture(&request, folder, &[], 100).unwrap();
     let (ec2, _) = book
-        .reserve(&ask("legacy-ec2"), Path::new("/work/ec2"), &[], 100)
+        .reserve_fixture(&ask("legacy-ec2"), Path::new("/work/ec2"), &[], 100)
         .unwrap();
-    let ledger = dir.0.join("reservations.json");
+    let ledger = dir.0.join("worktree-machines/reservations.json");
     let mut legacy: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
     let replacement = Receipt {
@@ -1279,7 +1387,7 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
     book.record_gce_insert(&launch.client_token, "904281")
         .unwrap();
     drop(book);
-    let mut book = Book::open(&dir.0).unwrap();
+    let mut book = Book::open(&dir.0.join("worktree-machines")).unwrap();
     let listed = book.view(&replacement).unwrap();
     assert_eq!(listed.original_instance_id.as_deref(), Some("904281"));
     assert_eq!(listed.instance_id, "904282");
@@ -1289,12 +1397,12 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
             .is_err()
     );
     assert!(
-        book.reserve(&request, folder, std::slice::from_ref(&replacement), 101)
+        book.reserve_fixture(&request, folder, std::slice::from_ref(&replacement), 101)
             .is_err()
     );
     drop(book);
     let service = Machines::new(
-        dir.0.clone(),
+        &dir.0,
         Clis::in_dirs(vec![], std::time::Duration::from_secs(1)),
     );
     let cleanup = approved_termination(&service, &listed, async |_| panic!("no GCE delete"))
@@ -1316,7 +1424,7 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
         r["create_confirmed"] = serde_json::json!(true);
     }
     std::fs::write(&ledger, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let mut book = Book::open(&dir.0).unwrap();
+    let mut book = Book::open(&dir.0.join("worktree-machines")).unwrap();
     assert_eq!(
         book.original_id(&ec2.scope, &ec2.client_token),
         Some("i-01234567")
@@ -1331,3 +1439,6 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
         .unwrap_err();
     assert!(cleanup.message.contains("no recorded original instance ID"));
 }
+
+#[cfg(unix)]
+mod digitalocean;

@@ -252,12 +252,25 @@ macro_rules! registered_commands {
             import::csv_preview::csv_discard,
             cloud::cloud_preview,
             cloud::cloud_import,
+            cloud::machines::cloud_machine_providers,
             cloud::machines::cloud_machine_scopes,
             cloud::machines::cloud_machine_list,
             cloud::machines::cloud_machine_forget,
             cloud::machines::cloud_machine_create::<tauri::Wry>,
             cloud::machines::cloud_machine_terminate::<tauri::Wry>,
-            cloud::machines::cloud_machine_ssh,
+            cloud::machines::cloud_machine_ssh::<tauri::Wry>,
+            cloud::managed::managed_machine_settings,
+            cloud::managed::managed_machine_set_endpoint,
+            cloud::managed::managed_machine_list,
+            cloud::managed::managed_machine_previous_leases,
+            cloud::managed::managed_machine_create::<tauri::Wry>,
+            cloud::managed::managed_machine_ssh,
+            cloud::managed::managed_machine_remove::<tauri::Wry>,
+            cloud::azure::azure_machine_scopes,
+            cloud::azure::azure_machine_list,
+            cloud::azure::azure_machine_create::<tauri::Wry>,
+            cloud::azure::azure_machine_ssh,
+            cloud::azure::azure_machine_cleanup_page,
             update::update_version::<tauri::Wry>,
             update::update_check::<tauri::Wry>,
             update::update_install,
@@ -1231,10 +1244,16 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
     app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
-    app.manage(cloud::machines::Machines::new(
-        config_dir.join("worktree-machines"),
+    app.manage(cloud::managed::Managed::configured(
+        config_dir.join("managed-worktree-machines"),
+    ));
+    app.manage(cloud::azure::Azure::new(
+        &config_dir,
         tauminus_cloud::Clis::new(),
     ));
+    let machines = cloud::machines::Machines::new(&config_dir, tauminus_cloud::Clis::new());
+    machines.start_expiry();
+    app.manage(machines);
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))

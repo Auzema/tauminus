@@ -76,7 +76,8 @@ manifest lists. Three checks keep the manifests honest:
 - `deny.toml` bans each driver outside its adapter: `portable-pty` outside
   `tauminus-pty`, `russh` outside `tauminus-ssh`, `encoding_rs` outside
   `tauminus-charset`, `serialport` outside `tauminus-serial`, `keyring-core`
-  outside `tauminus-store`, `reqwest` outside `tauminus-sync` and the updater,
+  outside `tauminus-store`, `reqwest` outside the sync, forge and managed-cloud
+  clients and the Tauri updater,
   `arboard` outside the desktop shell, and `tauri` and `specta` outside the
   desktop shell and their plugins.
 - `cargo xtask ci` runs both, plus format, clippy, tests and the frontend
@@ -164,14 +165,16 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve and Serde entries checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
+
+The managed HTTP inventory check on 2026-12-10 passed Cargo's bans, licences and sources checks, the pnpm production audit and REUSE lint. The Cargo advisory check reported RUSTSEC-2026-0662 for `p521@0.14.0`, also present in the base branch's lockfile.
 
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (129)</summary>
+<summary>Rust packages (133)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
 | --- | --- | --- | --- | ---: |
@@ -217,6 +220,10 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `gtk-sys@0.19.0` | FFI bindings to libgtk-3 | MIT | Active · 2026-12-01 | 141,077 |
 | `gtk3-macros@0.19.0` | proc-macro crate for the GTK 3 library Rust bindings | MIT | Active · 2026-12-01 | 6,829 |
 | `html5ever@0.40.1` | High-performance browser-grade HTML5 parser | MIT OR Apache-2.0 | Active · 2026-11-17 | 86,221 |
+| `http-body-util@0.1.5` | Bounds and collects request bodies and constructs responses for the managed VM service | MIT | Active · 2026-11-13 | 18,574 |
+| `httpdate@1.0.3` | Formats HTTP response dates for Hyper's HTTP/1 server | MIT OR Apache-2.0 | Quiet · 2024-12-22 | 10,639 |
+| `hyper@1.12.0` | Serves HTTP/1 requests on the managed operator's loopback listener | MIT | Active · 2026-12-09 | 172,269 |
+| `hyper-util@0.1.21` | Adapts Tokio TCP streams to Hyper's connection interface | MIT | Active · 2026-12-09 | 126,820 |
 | `image-webp@0.2.5` | WebP encoding and decoding in pure Rust | MIT OR Apache-2.0 | Active · 2026-12-02 | 82,670 |
 | `javascriptcore-rs@2.0.0` | Rust bindings for the JavaScriptCore library | MIT | Active · 2026-12-02 | 18,948 |
 | `javascriptcore-rs-sys@2.0.0` | Sys functions for the Rust bindings of the JavaScriptCore library | MIT | Active · 2026-12-02 | 12,620 |

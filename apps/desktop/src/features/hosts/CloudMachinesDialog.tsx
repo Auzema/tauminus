@@ -1,13 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type FormEvent, useRef, useState, useSyncExternalStore } from "react";
+import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import { Select } from "@/design/Select.tsx";
-import type { CloudMachineScope, CloudMachineSshView } from "@/ipc/cloud-machines.ts";
+import type {
+  CloudMachineProvider as Provider,
+  CloudMachineScope,
+  CloudMachineSshView,
+} from "@/ipc/cloud-machines.ts";
 import { type ProjectView, SessionCommandError } from "@/ipc/index.ts";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import {
@@ -17,6 +21,10 @@ import {
   scopeLabel,
 } from "./cloud-machines-store.ts";
 import { messageOf } from "./hosts-store.ts";
+import { AzureMachinesPanel } from "./AzureMachinesPanel.tsx";
+import { azureMachines } from "@/ipc/azure-machines.ts";
+import { managedMachines } from "@/ipc/managed-machines.ts";
+import { ManagedMachinesPanel } from "./ManagedMachinesPanel.tsx";
 
 type FieldSpec = [string, string, string];
 const launchFields: FieldSpec[] = [
@@ -41,10 +49,30 @@ const scopeFields: FieldSpec[] = [
   ["region", "AWS region", "us-east-1"],
 ];
 
-function ScopeFields({ google = false }: { google?: boolean }) {
+const launchChoices = [
+  ["ec2", "aws", "New EC2 machine"],
+  ["google", "gcloud", "New Google Cloud machine"],
+  ["digitalocean", "doctl", "New DigitalOcean Droplet"],
+] as const;
+const doScopeFields: FieldSpec[] = [
+  ["context", "doctl context", "default"],
+  ["team", "DigitalOcean team UUID", ""],
+  ["region", "Droplet region", "nyc3"],
+];
+const doLaunchFields: FieldSpec[] = [
+  ["dropletSize", "Droplet size", "s-1vcpu-1gb"],
+  ["sshKeyId", "Team SSH key ID", ""],
+];
+
+function ScopeFields({ provider }: { provider: Provider }) {
   return (
     <div className="grid gap-2 sm:grid-cols-3">
-      {(google ? googleScopeFields : scopeFields).map(([name, label, placeholder]) => (
+      {(provider === "digitalocean"
+        ? doScopeFields
+        : provider === "google"
+          ? googleScopeFields
+          : scopeFields
+      ).map(([name, label, placeholder]) => (
         <Field key={name} label={label}>
           {(control) => (
             <TextInput
@@ -66,8 +94,14 @@ function value(data: FormData, name: string): string {
   return typeof input === "string" ? input.trim() : "";
 }
 
-function readScope(data: FormData, google: boolean): CloudMachineScope {
-  if (google) return { project: value(data, "project"), zone: value(data, "zone") };
+function readScope(data: FormData, provider: Provider): CloudMachineScope {
+  if (provider === "digitalocean")
+    return {
+      context: value(data, "context"),
+      team: value(data, "team"),
+      region: value(data, "region"),
+    };
+  if (provider === "google") return { project: value(data, "project"), zone: value(data, "zone") };
   return {
     profile: value(data, "profile"),
     account: value(data, "account"),
@@ -87,8 +121,16 @@ export function CloudMachinesDialog({
   onClose: () => void;
 }) {
   const inventory = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const [creating, setCreating] = useState<"ec2" | "google">();
+  useEffect(() => {
+    const current = store.getSnapshot();
+    if (!current.loading && current.providers === undefined) void store.refresh();
+  }, [store]);
+  const [creating, setCreating] = useState<Provider>();
+  const digitalOcean = creating === "digitalocean";
   const google = creating === "google";
+  const [azure, setAzure] = useState(false);
+  const [managed, setManaged] = useState(false);
+  const [azureBusy, setAzureBusy] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ProjectView>();
   const [checkout, setCheckout] = useState<string>();
   const [checkouts, setCheckouts] = useState<readonly TaskWorktreeView[]>();
@@ -132,9 +174,9 @@ export function CloudMachinesDialog({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [pinned, setPinned] = useState<{ key: string; ssh: CloudMachineSshView }>();
-  const locked = busy || inventory.loading;
+  const locked = azureBusy || busy || inventory.loading;
 
-  function switchForm(show?: "ec2" | "google") {
+  function switchForm(show?: Provider) {
     setCreating(show);
     setError("");
     setNotice("");
@@ -164,21 +206,24 @@ export function CloudMachinesDialog({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!project || !chosenCheckout) return;
+    if (!project || !chosenCheckout || !creating || !inventory.providers?.includes(creating))
+      return;
     const form = new FormData(event.currentTarget);
     const ask = {
-      scope: readScope(form, google),
+      scope: readScope(form, creating),
       worktree: project.id,
       checkout: chosenCheckout.value === project.path ? null : chosenCheckout.value,
-      ...(google
-        ? { machineType: value(form, "machineType"), subnet: value(form, "subnet") }
-        : {
-            imageId: value(form, "imageId"),
-            instanceType: value(form, "instanceType"),
-            subnetId: value(form, "subnetId"),
-            securityGroupId: value(form, "securityGroupId"),
-            keyName: value(form, "keyName"),
-          }),
+      ...(digitalOcean
+        ? { dropletSize: value(form, "dropletSize"), sshKeyId: value(form, "sshKeyId") }
+        : google
+          ? { machineType: value(form, "machineType"), subnet: value(form, "subnet") }
+          : {
+              imageId: value(form, "imageId"),
+              instanceType: value(form, "instanceType"),
+              subnetId: value(form, "subnetId"),
+              securityGroupId: value(form, "securityGroupId"),
+              keyName: value(form, "keyName"),
+            }),
       ttlHours: Number(value(form, "ttlHours")),
     };
     void run(async () => {
@@ -189,9 +234,10 @@ export function CloudMachinesDialog({
     });
   }
 
-  function find(event: FormEvent<HTMLFormElement>, googleScope: boolean) {
+  function find(event: FormEvent<HTMLFormElement>, provider: Provider) {
     event.preventDefault();
-    const scope = readScope(new FormData(event.currentTarget), googleScope);
+    if (!inventory.providers?.includes(provider)) return;
+    const scope = readScope(new FormData(event.currentTarget), provider);
     void run(() => store.refresh(scope));
   }
 
@@ -201,13 +247,60 @@ export function CloudMachinesDialog({
       size="md"
       onClose={onClose}
       dismissBlocked={
-        busy && !inventory.loading ? "Wait for the current request to finish" : undefined
+        (azureBusy || busy) && !inventory.loading
+          ? "Wait for the current request to finish"
+          : undefined
       }
     >
       <div className="flex flex-col gap-3">
-        {creating ? (
+        <Field label="Provisioning">
+          {(control) => (
+            <Select
+              {...control}
+              value={managed ? "managed" : "cli"}
+              disabled={locked}
+              options={[
+                { value: "cli", label: "My cloud CLI" },
+                { value: "managed", label: "Managed service" },
+              ]}
+              onChange={(mode) => {
+                setManaged(mode === "managed");
+                setError("");
+                setNotice("");
+                setPinned(undefined);
+              }}
+            />
+          )}
+        </Field>
+        {!managed && (
+          <Button disabled={locked} onClick={() => setAzure(!azure)}>
+            {azure ? "Back to other cloud CLIs" : "Azure DevTest Labs"}
+          </Button>
+        )}
+        {managed ? (
+          <ManagedMachinesPanel
+            client={managedMachines}
+            projects={projects}
+            listCheckouts={listCheckouts}
+            onBusy={setAzureBusy}
+          />
+        ) : azure ? (
+          <AzureMachinesPanel
+            client={azureMachines}
+            onBusy={setAzureBusy}
+            projects={projects}
+            listCheckouts={listCheckouts}
+          />
+        ) : creating ? (
           <form onSubmit={create} className="flex flex-col gap-3">
-            {google ? (
+            {digitalOcean ? (
+              <p>
+                Launch one billable Ubuntu 24.04 Droplet in the selected team. The guest powers off
+                at expiry. This desktop deletes the verified Droplet at expiry or when next opened.
+                Check for leftovers after an unconfirmed launch. DigitalOcean bills until deletion.
+                SSH setup requires the public key from its authenticated Recovery Console.
+              </p>
+            ) : google ? (
               <p>
                 Launch one billable Debian 12 VM in your Google Cloud project. Compute Engine
                 schedules deletion of the VM and its boot disk at expiry. Stopping or suspending it
@@ -268,15 +361,17 @@ export function CloudMachinesDialog({
                 </Field>
               )}
               {project && checkoutError && <p role="alert">{checkoutError}</p>}
-              <ScopeFields google={google} />
+              <ScopeFields provider={creating} />
               <div className="grid gap-2 sm:grid-cols-2">
-                {(google ? googleLaunchFields : launchFields).map(([name, label, placeholder]) => (
-                  <Field key={name} label={label}>
-                    {(control) => (
-                      <TextInput {...control} required name={name} placeholder={placeholder} />
-                    )}
-                  </Field>
-                ))}
+                {(digitalOcean ? doLaunchFields : google ? googleLaunchFields : launchFields).map(
+                  ([name, label, placeholder]) => (
+                    <Field key={name} label={label}>
+                      {(control) => (
+                        <TextInput {...control} required name={name} placeholder={placeholder} />
+                      )}
+                    </Field>
+                  ),
+                )}
                 <Field label="Expiry (hours)">
                   {(control) => (
                     <TextInput
@@ -293,7 +388,9 @@ export function CloudMachinesDialog({
               </div>
             </fieldset>
             <p className="text-xs text-muted">
-              {google ? (
+              {digitalOcean ? (
+                "The limit is one Droplet per worktree and four per team and region on this desktop."
+              ) : google ? (
                 "The limit is one instance per worktree and four per Google Cloud project on this desktop."
               ) : (
                 <>
@@ -307,7 +404,11 @@ export function CloudMachinesDialog({
               <Button onClick={() => switchForm()} disabled={locked}>
                 Back to machines
               </Button>
-              <Button type="submit" variant="primary" disabled={locked || !chosenCheckout}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={locked || !chosenCheckout || !inventory.providers?.includes(creating)}
+              >
                 Review launch
               </Button>
             </div>
@@ -315,12 +416,19 @@ export function CloudMachinesDialog({
         ) : (
           <>
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" disabled={locked} onClick={() => switchForm("ec2")}>
-                New EC2 machine
-              </Button>
-              <Button disabled={locked} onClick={() => switchForm("google")}>
-                New Google Cloud machine
-              </Button>
+              {launchChoices.map(([provider, cli, label]) => (
+                <Button
+                  key={provider}
+                  variant={provider === "ec2" ? "primary" : "secondary"}
+                  disabled={locked || !inventory.providers?.includes(provider)}
+                  {...(!inventory.providers?.includes(provider) && {
+                    reason: `Requires the ${cli} CLI`,
+                  })}
+                  onClick={() => switchForm(provider)}
+                >
+                  {label}
+                </Button>
+              ))}
               <Button disabled={locked} onClick={() => void run(() => store.refresh())}>
                 Refresh inventory
               </Button>
@@ -354,62 +462,113 @@ export function CloudMachinesDialog({
                       <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
                     </span>
                     {machine.cleanupReason && <p role="alert">{machine.cleanupReason}</p>}
-                    <span>{machine.address ?? "Waiting for an instance address"}</span>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        disabled={locked || !machine.address || Boolean(machine.cleanupReason)}
-                        onClick={() =>
-                          void run(async () =>
-                            setPinned({ key, ssh: await store.client.ssh(machine) }),
-                          )
-                        }
-                      >
-                        Prepare pinned SSH
-                      </Button>
-                      {"project" in machine.scope ? (
-                        <details>
-                          <summary>Manual cleanup in Compute Engine</summary>
-                          <p>
-                            Open VM instances in Google Cloud project{" "}
-                            <code>{machine.scope.project}</code>, zone{" "}
-                            <code>{machine.scope.zone}</code>. Find{" "}
-                            <code>tauminus-{machine.clientToken}</code> (inventory ID{" "}
-                            <code>{machine.instanceId}</code>).{" "}
-                            {machine.originalInstanceId ? (
-                              <>
-                                Compare it with the original instance ID{" "}
-                                <code>{machine.originalInstanceId}</code>. If the IDs differ, leave
-                                the current VM in place.
-                              </>
-                            ) : (
-                              <>
-                                This device has no recorded original instance ID. Verify the ID
-                                against the original launch records before deleting.
-                              </>
-                            )}{" "}
-                            Review any remaining disks and their charges.
-                          </p>
-                        </details>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={locked}
-                          onClick={() =>
-                            void run(async () => {
-                              await store.client.terminate(machine);
-                              setNotice(
-                                `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
+                    {!machine.localReceiptOnly && (
+                      <span>{machine.address ?? "Waiting for an instance address"}</span>
+                    )}
+                    {machine.localReceiptOnly && "team" in machine.scope ? (
+                      <p>
+                        Open DigitalOcean team <code>{machine.scope.team}</code> and check Droplet
+                        ID <code>{machine.instanceId}</code> in <code>{machine.scope.region}</code>.
+                        Refresh the inventory after manual cleanup.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {"team" in machine.scope ? (
+                          <form
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              const line = value(new FormData(event.currentTarget), "consoleLine");
+                              void run(async () =>
+                                setPinned({ key, ssh: await store.client.ssh(machine, line) }),
                               );
-                              await store.refresh();
-                            })
-                          }
-                        >
-                          Review termination
-                        </Button>
-                      )}
-                    </div>
+                            }}
+                          >
+                            <p>
+                              Open the authenticated Recovery Console for Droplet{" "}
+                              {machine.instanceId} in team {machine.scope.team}. If you only have an
+                              SSH key, set a local password with Reset Root in the DigitalOcean
+                              control panel. As root, run{" "}
+                              <code>cat /var/lib/tauminus-worktree/console-host-key</code> and copy
+                              the complete line.
+                            </p>
+                            <Field label="Recovery Console host-key line">
+                              {(control) => (
+                                <TextInput
+                                  {...control}
+                                  name="consoleLine"
+                                  required
+                                  maxLength={512}
+                                  disabled={locked}
+                                />
+                              )}
+                            </Field>
+                            <Button
+                              type="submit"
+                              size="sm"
+                              disabled={
+                                locked || !machine.address || Boolean(machine.cleanupReason)
+                              }
+                            >
+                              Review console pin
+                            </Button>
+                          </form>
+                        ) : (
+                          <Button
+                            size="sm"
+                            disabled={locked || !machine.address || Boolean(machine.cleanupReason)}
+                            onClick={() =>
+                              void run(async () =>
+                                setPinned({ key, ssh: await store.client.ssh(machine) }),
+                              )
+                            }
+                          >
+                            Prepare pinned SSH
+                          </Button>
+                        )}
+                        {"project" in machine.scope ? (
+                          <details>
+                            <summary>Manual cleanup in Compute Engine</summary>
+                            <p>
+                              Open VM instances in Google Cloud project{" "}
+                              <code>{machine.scope.project}</code>, zone{" "}
+                              <code>{machine.scope.zone}</code>. Find{" "}
+                              <code>tauminus-{machine.clientToken}</code> (inventory ID{" "}
+                              <code>{machine.instanceId}</code>).{" "}
+                              {machine.originalInstanceId ? (
+                                <>
+                                  Compare it with the original instance ID{" "}
+                                  <code>{machine.originalInstanceId}</code>. If the IDs differ,
+                                  leave the current VM in place.
+                                </>
+                              ) : (
+                                <>
+                                  This device has no recorded original instance ID. Verify the ID
+                                  against the original launch records before deleting.
+                                </>
+                              )}{" "}
+                              Review any remaining disks and their charges.
+                            </p>
+                          </details>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={locked}
+                            onClick={() =>
+                              void run(async () => {
+                                await store.client.terminate(machine);
+                                setNotice(
+                                  `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
+                                );
+                                await store.refresh();
+                              })
+                            }
+                          >
+                            Review termination
+                          </Button>
+                        )}
+                      </div>
+                    )}
                     {ssh && (
                       <div className="mt-1 break-all" aria-live="polite">
                         <p>SSH host key pinned from the {providerName(machine.scope)} console.</p>
@@ -461,22 +620,34 @@ export function CloudMachinesDialog({
                 ))}
               </details>
             )}
-            {[false, true].map((googleScope) => (
-              <details key={String(googleScope)}>
+            {launchChoices.map(([provider, cli]) => (
+              <details key={provider}>
                 <summary>
-                  {googleScope
-                    ? "Check another Google Cloud project"
-                    : "Check another AWS account or region"}
+                  {provider === "digitalocean"
+                    ? "Check another DigitalOcean team or region"
+                    : provider === "google"
+                      ? "Check another Google Cloud project"
+                      : "Check another AWS account or region"}
                 </summary>
                 <form
                   className="mt-2 flex flex-col items-start gap-2"
-                  onSubmit={(event) => find(event, googleScope)}
+                  onSubmit={(event) => find(event, provider)}
                 >
                   <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
-                    <ScopeFields google={googleScope} />
+                    <ScopeFields provider={provider} />
                   </fieldset>
-                  <Button type="submit" disabled={locked}>
-                    {googleScope ? "Find Google Cloud instances" : "Find tagged instances"}
+                  <Button
+                    type="submit"
+                    disabled={locked || !inventory.providers?.includes(provider)}
+                    {...(!inventory.providers?.includes(provider) && {
+                      reason: `Requires the ${cli} CLI`,
+                    })}
+                  >
+                    {provider === "digitalocean"
+                      ? "Find tagged Droplets"
+                      : provider === "google"
+                        ? "Find Google Cloud instances"
+                        : "Find tagged instances"}
                   </Button>
                 </form>
               </details>

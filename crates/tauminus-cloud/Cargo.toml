@@ -11,12 +11,18 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+managed-http = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+
 [dependencies]
 regex.workspace = true
 base64 = "0.23.1"
 tempfile = "3"
-time = { version = "0.3", features = ["formatting", "parsing"] }
 serde.workspace = true
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 serde_json = { workspace = true }
 yaml_serde = "0.10.7"
 tauminus-app.workspace = true

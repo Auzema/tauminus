@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type {
+  CloudMachineProvider,
   CloudMachineScope,
   CloudMachinesClient,
   CloudMachineView,
@@ -9,10 +10,12 @@ import type {
 import { messageOf } from "./hosts-store.ts";
 
 export function providerName(scope: CloudMachineScope): string {
+  if ("team" in scope) return "DigitalOcean";
   return "project" in scope ? "Google Cloud" : "EC2";
 }
 
 export function scopeLabel(scope: CloudMachineScope): string {
+  if ("team" in scope) return `DigitalOcean · ${scope.team} · ${scope.region} · ${scope.context}`;
   if ("project" in scope) return `Google Cloud · ${scope.project} · ${scope.zone}`;
   return `${scope.account} · ${scope.region} · ${scope.profile}`;
 }
@@ -20,6 +23,7 @@ export function scopeLabel(scope: CloudMachineScope): string {
 /** Several CLI profiles can read the same EC2 instance in an account and region. */
 function instanceKey(machine: CloudMachineView): string {
   const scope = machine.scope;
+  if ("team" in scope) return JSON.stringify(["do", scope.team, machine.instanceId]);
   return JSON.stringify(
     "project" in scope
       ? ["gce", scope.project, scope.zone, machine.instanceId]
@@ -39,6 +43,7 @@ export function machineKey(machine: CloudMachineView): string {
 
 interface Inventory {
   loading: boolean;
+  providers?: CloudMachineProvider[];
   emptySaved: CloudMachineScope[];
   machines: CloudMachineView[];
   errors: string[];
@@ -79,6 +84,11 @@ export class CloudMachinesStore {
       machines: [...this.#state.machines.filter((row) => instanceKey(row) !== key), machine],
       emptySaved: this.#state.emptySaved.filter((scope) => {
         const current = machine.scope;
+        if ("team" in scope)
+          return (
+            !("team" in current) || scope.team !== current.team || scope.region !== current.region
+          );
+        if ("team" in current) return true;
         if ("project" in scope) return !("project" in current) || scope.project !== current.project;
         return (
           "project" in current ||
@@ -93,11 +103,14 @@ export class CloudMachinesStore {
     await this.refresh();
     const { machines, errors } = this.#state;
     if (!machines.length && !errors.length) return;
-    const found = machines.length
-      ? `${machines.length} tagged cloud instance${machines.length === 1 ? "" : "s"} found. `
+    const local = machines.filter((machine) => machine.localReceiptOnly).length;
+    const tagged = machines.length - local;
+    const found = tagged ? `${tagged} tagged cloud instance${tagged === 1 ? "" : "s"} found. ` : "";
+    const manual = local
+      ? `${local} recorded Droplet${local === 1 ? "" : "s"} require${local === 1 ? "s" : ""} manual review. `
       : "";
     const failed = errors.length ? "Some cloud inventory checks failed. " : "";
-    notify(`${found}${failed}Open Worktree machines in the Hosts menu to review.`);
+    notify(`${found}${manual}${failed}Open Worktree machines in the Hosts menu to review.`);
   }
 
   async refresh(extra?: CloudMachineScope): Promise<void> {
@@ -109,14 +122,21 @@ export class CloudMachinesStore {
     const machines = new Map<string, CloudMachineView>();
     const errors: string[] = [];
     this.#publish({ ...this.#state, loading: true });
-    try {
-      for (const scope of await this.client.scopes()) {
+    const [available, remembered] = await Promise.allSettled([
+      this.client.providers(),
+      this.client.scopes(),
+    ]);
+    const providers = available.status === "fulfilled" ? available.value : [];
+    if (available.status === "rejected")
+      errors.push(`Cloud CLI availability: ${messageOf(available.reason)}`);
+    if (remembered.status === "fulfilled") {
+      for (const scope of remembered.value) {
         const label = scopeLabel(scope);
         scopes.set(label, scope);
         saved.add(label);
       }
-    } catch (error) {
-      errors.push(`Saved cloud scopes: ${messageOf(error)}`);
+    } else {
+      errors.push(`Saved cloud scopes: ${messageOf(remembered.reason)}`);
     }
     for (const scope of scopes.values()) {
       if (revision !== this.#revision) return;
@@ -132,14 +152,36 @@ export class CloudMachinesStore {
         }
         for (const row of result.machines) {
           const key = instanceKey(row);
-          if (!machines.has(key)) machines.set(key, row);
+          const first = machines.get(key);
+          if (!first || (first.localReceiptOnly && !row.cleanupReason && !row.localReceiptOnly)) {
+            machines.set(key, row);
+          } else if (
+            !first.projectId &&
+            row.projectId &&
+            first.clientToken === row.clientToken &&
+            first.worktree === row.worktree &&
+            first.expiresAt === row.expiresAt
+          ) {
+            // A later alias can read the local ledger after the first lookup missed its labels.
+            machines.set(key, {
+              ...first,
+              projectId: row.projectId,
+              checkout: row.checkout ?? null,
+            });
+          }
         }
       } catch (error) {
         errors.push(`${scopeLabel(scope)}: ${messageOf(error)}`);
       }
     }
     if (revision === this.#revision)
-      this.#publish({ loading: false, machines: [...machines.values()], errors, emptySaved });
+      this.#publish({
+        loading: false,
+        providers,
+        machines: [...machines.values()],
+        errors,
+        emptySaved,
+      });
   }
 
   async forget(scope: CloudMachineScope): Promise<void> {

@@ -135,7 +135,7 @@ pub struct Run {
     pub status: ExitStatus,
     /// What it printed, wiped when dropped: it may be a secret.
     pub stdout: Zeroizing<Vec<u8>>,
-    /// The first line of its error output, as [`shown`] keeps text.
+    /// The retained error summary. By default this is the first line, as [`shown`] keeps text.
     pub error: String,
 }
 
@@ -217,13 +217,45 @@ pub async fn run_with_env(
     max_out: usize,
     reserve: usize,
 ) -> Result<Run, String> {
-    run_with_stderr(name, program, args, env, deadline, max_out, reserve)
-        .await
-        .map(|(run, _)| run)
+    run_with_error_summary(
+        name,
+        program,
+        args,
+        env,
+        deadline,
+        (max_out, reserve),
+        display_error,
+    )
+    .await
 }
 
-/// Runs the same bounded command and returns its private stderr for classifying a provider response.
-/// An incomplete diagnostic is omitted. The bytes may contain credentials and must stay private.
+/// Runs a bounded CLI and derives its retained error summary from the captured bytes.
+/// The callback's second argument is true only when all stderr was read within the cap.
+/// Only the callback's return value escapes the zeroized buffer.
+///
+/// # Errors
+/// The child could not start, exceeded its output limit or ran past the deadline.
+pub async fn run_with_error_summary(
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    env: ChildEnv<'_>,
+    deadline: Duration,
+    (max_out, reserve): (usize, usize),
+    summarize: impl FnOnce(&[u8], bool) -> String,
+) -> Result<Run, String> {
+    let (status, stdout, err, complete) =
+        capture(name, program, args, env, deadline, max_out, reserve).await?;
+    let error = summarize(&err, complete);
+    Ok(Run {
+        status,
+        stdout,
+        error,
+    })
+}
+
+/// Returns complete private stderr for provider response classification.
+/// The bytes may contain credentials and must remain private.
 ///
 /// # Errors
 /// Returns the same launch, output-size and timeout errors as [`run_with_env`].
@@ -236,6 +268,30 @@ pub async fn run_with_stderr(
     max_out: usize,
     reserve: usize,
 ) -> Result<(Run, Option<Zeroizing<Vec<u8>>>), String> {
+    let (status, stdout, err, complete) =
+        capture(name, program, args, env, deadline, max_out, reserve).await?;
+    let error = display_error(&err, complete);
+    Ok((
+        Run {
+            status,
+            stdout,
+            error,
+        },
+        // Keep the private-diagnostic contract conservative at the capture limit.
+        // A provider that needs a bounded denial summary uses run_with_error_summary.
+        (complete && u64::try_from(err.len()).is_ok_and(|len| len < MAX_STDERR)).then_some(err),
+    ))
+}
+
+async fn capture(
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    env: ChildEnv<'_>,
+    deadline: Duration,
+    max_out: usize,
+    reserve: usize,
+) -> Result<(ExitStatus, Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>, bool), String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -268,37 +324,42 @@ pub async fn run_with_stderr(
         // It may echo what it was given, or what it read.
         let mut err = Zeroizing::new(Vec::new());
         let mut out_reader = (&mut stdout).take(max_out as u64 + 1);
-        let mut err_reader = (&mut stderr).take(MAX_STDERR);
-        let (read, diagnostic_read) = tokio::join!(
-            out_reader.read_to_end(&mut out),
-            err_reader.read_to_end(&mut err),
-        );
+        let read_error = async {
+            (&mut stderr)
+                .take(MAX_STDERR + 1)
+                .read_to_end(&mut err)
+                .await?;
+            let complete = u64::try_from(err.len()).is_ok_and(|len| len <= MAX_STDERR);
+            if !complete {
+                // Drain concurrently with stdout to let a verbose child exit.
+                // Only the bounded prefix is retained, and it is marked incomplete.
+                tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+            }
+            Ok::<_, std::io::Error>(complete)
+        };
+        let (read, stderr_read) = tokio::join!(out_reader.read_to_end(&mut out), read_error);
         read.map_err(|e| e.to_string())?;
         if out.len() > max_out {
             return Err(format!("{name} printed more than Tauminus reads"));
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        let complete = diagnostic_read.is_ok() && (err.len() as u64) < MAX_STDERR;
+        let complete = stderr_read.unwrap_or(false);
         Ok::<_, String>((status, out, err, complete))
     };
-    let (status, stdout, err, complete) = tokio::time::timeout(deadline, work)
+    tokio::time::timeout(deadline, work)
         .await
-        .map_err(|_| format!("{name} took longer than {} s", deadline.as_secs()))??;
-    let error = Zeroizing::new(String::from_utf8_lossy(&err).into_owned());
-    let error = error
+        .map_err(|_| format!("{name} took longer than {} s", deadline.as_secs()))?
+}
+
+/// The default first-line display summary. Discards controls and limits displayed text.
+pub fn display_error(bytes: &[u8], _: bool) -> String {
+    let error = Zeroizing::new(String::from_utf8_lossy(bytes).into_owned());
+    error
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| shown(l, MAX_ERROR))
-        .unwrap_or_default();
-    Ok((
-        Run {
-            status,
-            stdout,
-            error,
-        },
-        complete.then_some(err),
-    ))
+        .unwrap_or_default()
 }
 
 /// Text from a CLI as it may be shown: control characters, those that
