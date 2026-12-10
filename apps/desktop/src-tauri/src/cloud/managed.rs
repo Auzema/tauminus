@@ -40,24 +40,23 @@ pub(crate) struct Managed {
     dir: PathBuf,
     endpoint: Option<String>,
     #[cfg(test)]
-    token: Option<String>,
+    tokens: std::collections::HashMap<String, String>,
 }
 impl Managed {
     pub(crate) fn configured(dir: PathBuf) -> Self {
         Self {
             dir,
-            endpoint: std::env::var("TAUMINUS_MANAGED_ENDPOINT").ok(),
+            endpoint: std::env::var_os("TAUMINUS_MANAGED_ENDPOINT")
+                .map(|value| value.into_string().unwrap_or_default()),
             #[cfg(test)]
-            token: None,
+            tokens: std::collections::HashMap::new(),
         }
     }
-    fn endpoint(&self) -> Result<Url, CommandError> {
-        let mut url = Url::parse(
-            self.endpoint
-                .as_deref()
-                .ok_or_else(|| failed("Configure a managed service endpoint."))?,
-        )
-        .map_err(|_| failed("Invalid managed service endpoint."))?;
+    fn parse_endpoint(input: &str) -> Result<Url, CommandError> {
+        if input.len() > 2048 {
+            return Err(failed("The managed service endpoint is too long."));
+        }
+        let mut url = Url::parse(input).map_err(|_| failed("Invalid managed service endpoint."))?;
         let loopback = url
             .host_str()
             .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
@@ -77,18 +76,77 @@ impl Managed {
         url.set_path(&path);
         Ok(url)
     }
+    fn selection(&self) -> Result<Option<String>, CommandError> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        match fs::File::open(self.dir.join("endpoint.json")) {
+            Ok(f) => {
+                f.take(16_385)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| failed("Could not read managed endpoint settings."))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(self.endpoint.clone()),
+            Err(_) => return Err(failed("Could not read managed endpoint settings.")),
+        }
+        if bytes.len() > 16_384 {
+            return Err(failed("Invalid managed endpoint settings."));
+        }
+        serde_json::from_slice(&bytes).map_err(|_| failed("Invalid managed endpoint settings."))
+    }
+
+    fn settings(&self) -> Result<ManagedSettings, CommandError> {
+        let endpoint = self.selection()?;
+        if let Some(value) = &endpoint {
+            Self::parse_endpoint(value)?;
+        }
+        Ok(ManagedSettings { endpoint })
+    }
+
+    fn save_selection(&self, endpoint: Option<String>) -> Result<ManagedSettings, CommandError> {
+        let endpoint = endpoint.map(|v| v.trim().to_owned());
+        if let Some(value) = &endpoint {
+            Self::parse_endpoint(value)?;
+        }
+        self.create_settings_dir()?;
+        let mut stage = tempfile::NamedTempFile::new_in(&self.dir)
+            .map_err(|_| failed("Could not save managed endpoint settings."))?;
+        serde_json::to_writer(&mut stage, &endpoint)
+            .map_err(|_| failed("Could not write managed endpoint settings."))?;
+        stage
+            .as_file()
+            .sync_all()
+            .map_err(|_| failed("Could not sync managed endpoint settings."))?;
+        stage
+            .persist(self.dir.join("endpoint.json"))
+            .map_err(|_| failed("Could not publish managed endpoint settings."))?;
+        tauminus_pty::transfer_recovery::sync_directory(&self.dir)
+            .map_err(|_| failed("Could not sync managed endpoint settings."))?;
+        Ok(ManagedSettings { endpoint })
+    }
+    fn endpoint(&self) -> Result<Url, CommandError> {
+        Self::parse_endpoint(
+            &self
+                .selection()?
+                .ok_or_else(|| failed("Configure a managed service endpoint."))?,
+        )
+    }
+
+    fn credential_name(endpoint: &Url) -> String {
+        format!(
+            "managed-vm-{}",
+            hex_id(&Sha256::digest(endpoint.as_str().as_bytes()))
+        )
+    }
+
     async fn credential(
         &self,
         endpoint: &Url,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, CommandError> {
+        let name = Self::credential_name(endpoint);
         #[cfg(test)]
-        if let Some(token) = &self.token {
+        if let Some(token) = self.tokens.get(&name) {
             return Ok(zeroize::Zeroizing::new(token.as_bytes().to_vec()));
         }
-        let name = format!(
-            "managed-vm-{}",
-            hex_id(&Sha256::digest(endpoint.as_str().as_bytes()))
-        );
         tokio::task::spawn_blocking(move || {
             use tauminus_store::KeyStore as _;
             tauminus_store::OsKeychain::new().get(&name).ok().flatten()
@@ -99,7 +157,9 @@ impl Managed {
         .ok_or_else(|| failed("Configure the managed account credential in the OS keychain."))
     }
     async fn call(&self, request: &Request) -> Result<Reply, CommandError> {
-        let endpoint = self.endpoint()?;
+        self.call_at(self.endpoint()?, request).await
+    }
+    async fn call_at(&self, endpoint: Url, request: &Request) -> Result<Reply, CommandError> {
         let credential = self.credential(&endpoint).await?;
         let token = std::str::from_utf8(&credential)
             .ok()
@@ -140,18 +200,22 @@ impl Managed {
         }
         serde_json::from_slice(&bytes).map_err(|_| failed("Unexpected managed service reply."))
     }
+    fn create_settings_dir(&self) -> Result<(), CommandError> {
+        let mut dir = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            dir.mode(0o700);
+        }
+        dir.recursive(true)
+            .create(&self.dir)
+            .map_err(|_| failed("Could not open the managed settings directory."))
+    }
+
     fn namespace(&self) -> Result<Vec<u8>, CommandError> {
         let path = self.dir.join("installation");
         if !path.exists() {
-            let mut dir = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                dir.mode(0o700);
-            }
-            dir.recursive(true)
-                .create(&self.dir)
-                .map_err(|_| failed("Could not open the managed settings directory."))?;
+            self.create_settings_dir()?;
             let mut stage = tempfile::NamedTempFile::new_in(&self.dir)
                 .map_err(|_| failed("Could not create the managed installation identity."))?;
             stage
@@ -235,10 +299,23 @@ pub(crate) struct ManagedSsh {
     clippy::needless_pass_by_value,
     reason = "Tauri extracts command state by value."
 )]
-pub(crate) fn managed_machine_settings(managed: State<'_, Managed>) -> ManagedSettings {
-    ManagedSettings {
-        endpoint: managed.endpoint().ok().map(|url| url.to_string()),
-    }
+pub(crate) fn managed_machine_settings(
+    managed: State<'_, Managed>,
+) -> Result<ManagedSettings, CommandError> {
+    managed.settings()
+}
+
+#[tauri::command]
+#[specta::specta]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri extracts command state by value."
+)]
+pub(crate) fn managed_machine_set_endpoint(
+    managed: State<'_, Managed>,
+    endpoint: Option<String>,
+) -> Result<ManagedSettings, CommandError> {
+    managed.save_selection(endpoint)
 }
 
 async fn approved_create<F>(
@@ -267,7 +344,7 @@ where
         approval_id: format!("{:032x}", rand::random::<u128>()),
         approved_at: now()?,
     };
-    match managed.call(&request).await? {
+    match managed.call_at(endpoint, &request).await? {
         Reply::Lease { lease } if lease.checkout_id == checkout_id => lease.try_into(),
         _ => Err(failed("The operator returned a different checkout.")),
     }
@@ -318,11 +395,15 @@ async fn connection(
     if !valid_id(lease_id, 16) || !valid_id(checkout_id, 32) {
         return Err(failed("Invalid managed lease selection."));
     }
+    let endpoint = managed.endpoint()?;
     let reply = managed
-        .call(&Request::Ssh {
-            lease_id: lease_id.to_owned(),
-            checkout_id: checkout_id.to_owned(),
-        })
+        .call_at(
+            endpoint.clone(),
+            &Request::Ssh {
+                lease_id: lease_id.to_owned(),
+                checkout_id: checkout_id.to_owned(),
+            },
+        )
         .await?;
     let Reply::Connection {
         lease_id: returned,
@@ -341,7 +422,6 @@ async fn connection(
     {
         return Err(failed("Invalid managed console key or lease identity."));
     }
-    let endpoint = managed.endpoint()?;
     let scope = hex_id(&Sha256::digest(endpoint.as_str().as_bytes()));
     let dir = managed
         .dir
@@ -374,20 +454,21 @@ pub(crate) async fn managed_machine_remove<R: tauri::Runtime>(
     if !valid_id(&lease_id, 16) || !valid_id(&checkout_id, 32) {
         return Err(failed("Invalid managed lease selection."));
     }
+    let endpoint = managed.endpoint()?;
     approve(
         app,
-        format!(
-            "Terminate managed lease {lease_id} for checkout {checkout_id} at {}?",
-            managed.endpoint()?
-        ),
+        format!("Terminate managed lease {lease_id} for checkout {checkout_id} at {endpoint}?"),
         "Terminate managed VM",
     )
     .await?;
     match managed
-        .call(&Request::Remove {
-            lease_id,
-            checkout_id,
-        })
+        .call_at(
+            endpoint,
+            &Request::Remove {
+                lease_id,
+                checkout_id,
+            },
+        )
         .await?
     {
         Reply::Removed => Ok(()),

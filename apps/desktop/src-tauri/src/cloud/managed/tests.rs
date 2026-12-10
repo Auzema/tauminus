@@ -130,12 +130,20 @@ async fn server(
     path: &Path,
     provider: &Fake,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
+    server_with_token(path, provider, TOKEN, clock).await
+}
+async fn server_with_token(
+    path: &Path,
+    provider: &Fake,
+    token: &'static str,
+    time: fn() -> u64,
+) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let service = Service::open(path, "fixture-account", provider.clone()).unwrap();
     (
         endpoint,
-        tokio::task::spawn_local(http::serve(listener, service, TOKEN, clock)),
+        tokio::task::spawn_local(http::serve(listener, service, token, time)),
     )
 }
 async fn stop(server: tokio::task::JoinHandle<std::io::Result<()>>) {
@@ -164,7 +172,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             let mut desktop = Managed {
                 dir: tmp.path().join("desktop"),
                 endpoint: Some(endpoint.clone()),
-                token: Some(TOKEN.into()),
+                tokens: fixture_tokens(&[(&endpoint, TOKEN)]),
             };
             let ask = ManagedAsk {
                 project_id: "project-original".to_string(),
@@ -221,6 +229,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             stop(first).await;
             assert!(matches!(Service::open(&db,"another-account",fake.clone()), Err(Fault::Conflict)));
             let (endpoint, second) = server(&db, &fake).await;
+            desktop.tokens = fixture_tokens(&[(&endpoint, TOKEN)]);
             desktop.endpoint = Some(endpoint);
             let lease = approved_create(&desktop, &ask, resolve, async |_| Ok(()))
                 .await
@@ -394,7 +403,7 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
         let first = tokio::task::spawn_local(http::serve(upstream, service, TOKEN, http::unix_seconds));
         let relay = bind().await.unwrap();
         let endpoint = format!("http://{}", relay.local_addr().unwrap());
-        let desktop = Managed { dir: temp.path().join("desktop"), endpoint: Some(endpoint), token: Some(TOKEN.into()) };
+        let desktop = Managed { dir: temp.path().join("desktop"), tokens: fixture_tokens(&[(&endpoint, TOKEN)]), endpoint: Some(endpoint) };
         let ask = ManagedAsk { project_id: "project".into(), checkout: None, ttl_hours: 1 };
         let resolve = || std::future::ready(Ok(checkout.clone()));
 
@@ -594,4 +603,167 @@ async fn interrupted_first_observation_releases_only_undispatched_capacity_on_re
             .all(|l| l.checkout_id != format!("{:064x}", 4))
     );
     assert_eq!(fake.0.borrow().creates, 3);
+}
+
+fn fixture_tokens(endpoints: &[(&str, &str)]) -> HashMap<String, String> {
+    endpoints
+        .iter()
+        .map(|(base, token)| {
+            let url = Managed::parse_endpoint(base).unwrap();
+            (Managed::credential_name(&url), (*token).to_owned())
+        })
+        .collect()
+}
+
+fn desktop_app(managed: Managed) -> tauri::App<tauri::test::MockRuntime> {
+    tauri::test::mock_builder()
+        .manage(managed)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+#[test]
+fn native_settings_distinguish_unset_invalid_and_persisted_selections() {
+    use tauri::Manager as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = |fallback: Option<&str>| {
+        desktop_app(Managed {
+            dir: tmp.path().to_owned(),
+            endpoint: fallback.map(str::to_owned),
+            tokens: HashMap::new(),
+        })
+    };
+    let absent = app(None);
+    let no_endpoint = managed_machine_settings(absent.state()).unwrap();
+    assert!(no_endpoint.endpoint.is_none());
+    let fallback = "https://fallback.example.test/api";
+    let invalid = "http://outside.example.test";
+    let invalid_app = app(Some(invalid));
+    assert!(managed_machine_settings(invalid_app.state()).is_err());
+    let with_fallback = app(Some(fallback));
+    assert_eq!(
+        managed_machine_settings(with_fallback.state())
+            .unwrap()
+            .endpoint
+            .as_deref(),
+        Some(fallback)
+    );
+    let path = tmp.path().join("endpoint.json");
+    fs::write(&path, serde_json::to_vec(invalid).unwrap()).unwrap();
+    assert!(managed_machine_settings(with_fallback.state()).is_err());
+    fs::write(&path, b"truncated").unwrap();
+    assert!(managed_machine_settings(with_fallback.state()).is_err());
+    let saved = "https://self-hosted.example.test/base";
+    managed_machine_set_endpoint(with_fallback.state(), Some(saved.to_owned())).unwrap();
+    assert!(managed_machine_set_endpoint(with_fallback.state(), Some(invalid.to_owned())).is_err());
+    assert_eq!(
+        managed_machine_settings(app(Some(invalid)).state())
+            .unwrap()
+            .endpoint
+            .as_deref(),
+        Some(saved)
+    );
+    managed_machine_set_endpoint(with_fallback.state(), None).unwrap();
+    assert!(
+        managed_machine_settings(app(Some(fallback)).state())
+            .unwrap()
+            .endpoint
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_receivers() {
+    use tauri::Manager as _;
+    const OTHER_TOKEN: &str = "fixture-second-account-key-of-sufficient-length";
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let receiver_a = Fake(Rc::default(), "fixture-account/old-ami");
+            let receiver_b = Fake(Rc::default(), "fixture-account/old-ami");
+            let (a, first) = server_with_token(
+                &tmp.path().join("a"),
+                &receiver_a,
+                TOKEN,
+                http::unix_seconds,
+            )
+            .await;
+            let (b, second) = server_with_token(
+                &tmp.path().join("b"),
+                &receiver_b,
+                OTHER_TOKEN,
+                http::unix_seconds,
+            )
+            .await;
+            let app = || {
+                desktop_app(Managed {
+                    dir: tmp.path().join("desktop"),
+                    endpoint: None,
+                    tokens: fixture_tokens(&[(&a, TOKEN), (&b, OTHER_TOKEN)]),
+                })
+            };
+            let before_restart = app();
+            managed_machine_set_endpoint(before_restart.state(), Some(a.clone())).unwrap();
+            let ask = ManagedAsk {
+                project_id: "project".into(),
+                checkout: None,
+                ttl_hours: 1,
+            };
+            let source_a = tmp.path().join("checkout-a");
+            let source_b = tmp.path().join("checkout-b");
+            fs::create_dir(&source_a).unwrap();
+            fs::create_dir(&source_b).unwrap();
+            let lease_a = approved_create(
+                &before_restart.state::<Managed>(),
+                &ask,
+                || std::future::ready(Ok(source_a.clone())),
+                async |prompt| {
+                    assert!(prompt.contains(&a));
+                    managed_machine_set_endpoint(before_restart.state(), Some(b.clone()))?;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(receiver_a.0.borrow().creates, 1);
+            assert_eq!(receiver_b.0.borrow().creates, 0);
+            drop(before_restart);
+            let after_restart = app();
+            assert_eq!(
+                managed_machine_settings(after_restart.state())
+                    .unwrap()
+                    .endpoint
+                    .as_ref(),
+                Some(&b)
+            );
+            assert!(
+                managed_machine_list(after_restart.state())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let lease_b = approved_create(
+                &after_restart.state::<Managed>(),
+                &ask,
+                || std::future::ready(Ok(source_b.clone())),
+                async |prompt| {
+                    assert!(prompt.contains(&b));
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            assert_ne!(lease_a.checkout_id, lease_b.checkout_id);
+            assert_eq!(receiver_b.0.borrow().creates, 1);
+            let list_b = managed_machine_list(after_restart.state()).await.unwrap();
+            assert_eq!(list_b.len(), 1);
+            assert_eq!(list_b[0].lease_id, lease_b.lease_id);
+            managed_machine_set_endpoint(after_restart.state(), Some(a)).unwrap();
+            let list_a = managed_machine_list(after_restart.state()).await.unwrap();
+            assert_eq!(list_a.len(), 1);
+            assert_eq!(list_a[0].lease_id, lease_a.lease_id);
+            stop(first).await;
+            stop(second).await;
+        })
+        .await;
 }

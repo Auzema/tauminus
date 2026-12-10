@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ManagedServiceSettings } from "./ManagedServiceSettings.tsx";
 import { AboutDiagnostics } from "./AboutDiagnostics.tsx";
 import {
   HighlightSettings,
@@ -876,6 +877,7 @@ export function SettingsDialog({
         ) : (
           <div className="tm-set-rows">{listed.map(row)}</div>
         )}
+        {group === "connections" && !hostScope && <ManagedServiceSettings />}
         {group === "connections" ? (
           hostScope ? (
             <ConnectionActions

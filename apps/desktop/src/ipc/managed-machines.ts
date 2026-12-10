@@ -30,13 +30,18 @@ async function unwrap<T>(
 }
 
 export const managedMachines: ManagedMachinesClient = {
-  settings: () => commands.managedMachineSettings(),
+  settings: () => unwrap(commands.managedMachineSettings()),
   list: () => unwrap(commands.managedMachineList()),
   create: (ask) => unwrap(commands.managedMachineCreate(ask)),
   ssh: (leaseId, checkoutId) => unwrap(commands.managedMachineSsh(leaseId, checkoutId)),
   remove: async (leaseId, checkoutId) => {
     await unwrap(commands.managedMachineRemove(leaseId, checkoutId));
   },
+};
+
+export const managedServiceSettings = {
+  read: () => managedMachines.settings(),
+  save: (endpoint: string | null) => unwrap(commands.managedMachineSetEndpoint(endpoint)),
 };
 
 export async function scanManagedMachines(

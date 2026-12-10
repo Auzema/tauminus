@@ -172,6 +172,7 @@
     "allow-cloud-machine-terminate",
     "allow-cloud-machine-ssh",
     "allow-managed-machine-settings",
+    "allow-managed-machine-set-endpoint",
     "allow-managed-machine-list",
     "allow-managed-machine-create",
     "allow-managed-machine-ssh",

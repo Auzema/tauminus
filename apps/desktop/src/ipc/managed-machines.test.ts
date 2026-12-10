@@ -137,3 +137,18 @@ it("keeps concurrent startup results visible and replaces progress only for its 
   managed("Managed scan failed.");
   expect(visible).toBe("Managed scan failed.");
 });
+
+it("shows the startup retry notice when native settings reject invalid configuration", async () => {
+  vi.stubGlobal("window", { crypto: globalThis.crypto });
+  const calls: string[] = [];
+  mockIPC((command) => {
+    calls.push(command);
+    return Promise.reject({ code: "checkFailed", message: "private operator URL" });
+  });
+  const notify = vi.fn<(message: string) => void>();
+  await scanManagedMachines(managedMachines, notify);
+  expect(calls).toEqual(["managed_machine_settings"]);
+  expect(notify).toHaveBeenCalledExactlyOnceWith(
+    "Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
+  );
+});
