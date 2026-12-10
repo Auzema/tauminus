@@ -20,7 +20,7 @@ profile=$3
 trap 'jobs -p | xargs -r kill 2>/dev/null || true; wait || true' EXIT
 export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
 export XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state" XDG_RUNTIME_DIR="$profile/runtime"
-export GDK_BACKEND=x11 LC_ALL=C NO_AT_BRIDGE=0
+export GDK_BACKEND=x11 GDK_SCALE=1 LC_ALL=C NO_AT_BRIDGE=0
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 openbox --sm-disable >"$profile/openbox.log" 2>&1 &
 for ((i=0; i<100; ++i)); do
