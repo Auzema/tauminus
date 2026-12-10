@@ -66,6 +66,15 @@ pub(crate) fn app_with_builder(
 ) -> (App<tauri::test::MockRuntime>, Scratch) {
     let dir = std::env::temp_dir().join(format!("tauminus-ipc-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    app_with_builder_in(&dir, seed, builder)
+}
+
+pub(crate) fn app_with_builder_in(
+    dir: &std::path::Path,
+    seed: impl FnOnce(&std::path::Path),
+    builder: tauri::Builder<tauri::test::MockRuntime>,
+) -> (App<tauri::test::MockRuntime>, Scratch) {
+    let dir = dir.to_owned();
     // Each mock desktop gets its own SSH configuration.
     std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
     // Git and SQLite need the same physical directory when TMPDIR is a POSIX alias.
@@ -73,13 +82,6 @@ pub(crate) fn app_with_builder(
     let dir = dir.canonicalize().unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
-    (app_at(&dir, builder), Scratch(dir))
-}
-
-pub(crate) fn app_at(
-    dir: &std::path::Path,
-    builder: tauri::Builder<tauri::test::MockRuntime>,
-) -> App<tauri::test::MockRuntime> {
     let app = builder
         .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .build(mock_context(noop_assets()))
@@ -103,7 +105,7 @@ pub(crate) fn app_at(
             downloads: Some(dir.join("downloads")),
         },
     );
-    app
+    (app, Scratch(dir))
 }
 
 #[test]

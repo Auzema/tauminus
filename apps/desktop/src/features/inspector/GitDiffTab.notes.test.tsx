@@ -382,7 +382,11 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
     quoted: "  if (!token) return false;",
     body: "Original review.",
   });
-  let receiver: DiffNoteReceiver = { kind: initialKind, token: "original" };
+  let receiver: DiffNoteReceiver = {
+    kind: initialKind,
+    token: "original",
+    rawNoteConversation: initialKind === "cli" ? "preview-conversation" : undefined,
+  };
   const send = vi.fn<DiffNoteChatDelivery["send"]>();
   const rawNoteReceipt = vi
     .fn<NonNullable<DiffNoteChatDelivery["rawNoteReceipt"]>>()
@@ -498,6 +502,32 @@ async function mountedChatInspector() {
 }
 
 describe("GitDiffTab diff line notes", () => {
+  it("pins the preview conversation on every native Raw paste attempt", async () => {
+    const f = await previewChatNotes("cli");
+    const session = f.harness.sessionsById.get(
+      f.harness.shell.workspace.terminal(f.agent.paneId)!.sessionId!,
+    )!;
+    const write = vi.spyOn(session, "writeUserSend").mockResolvedValueOnce({
+      kind: "skipped",
+      reason: "Receiver busy",
+      confirmation: null,
+      busy: true,
+    });
+    await f.dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect.element(f.dialog).not.toBeInTheDocument();
+    expect(write).toHaveBeenCalledTimes(2);
+    for (const [, guards] of write.mock.calls) {
+      expect(guards).toEqual([
+        expect.objectContaining({
+          session: session.id,
+          rawNoteConversation: "preview-conversation",
+        }),
+      ]);
+    }
+    expect(f.rawNoteReceipt).toHaveBeenCalledTimes(3);
+    expect(f.writes()).toHaveLength(1);
+  });
+
   it("clears a recorded Chat batch in Raw without a paste", async () => {
     const f = await previewChatNotes("cli");
     const versions = [{ id: f.original.id, revision: f.original.revision }];

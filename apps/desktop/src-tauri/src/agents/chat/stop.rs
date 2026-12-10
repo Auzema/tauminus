@@ -22,18 +22,16 @@ pub(super) struct Receipt {
     pub assistant: [u8; 32],
 }
 
-impl Receipt {
-    pub(super) fn matches_process(&self, pid: u32, ticks: &str) -> bool {
-        self.ancestors
-            .iter()
-            .any(|(owner, born)| *owner == pid && born == ticks)
-    }
-}
-
 pub(super) struct Stop {
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
-    receipt: Arc<Mutex<Vec<Receipt>>>,
+    receipt: Arc<Mutex<Receipts>>,
+}
+
+#[derive(Default)]
+struct Receipts {
+    handoff: Vec<Receipt>,
+    latest: Option<Receipt>,
 }
 
 impl Drop for Stop {
@@ -52,6 +50,7 @@ impl Stop {
     pub(super) fn install(
         raw: &mut tauminus_domain::LocalShell,
         input: Arc<tauminus_app::ChatInput>,
+        conversation: String,
     ) -> Option<Self> {
         let curl = File::open("/usr/bin/curl").ok()?;
         let dir = tempfile::Builder::new()
@@ -69,20 +68,25 @@ impl Stop {
         let options = serde_json::json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":command,"timeout":3}]}]}});
         raw.args
             .extend(["--settings".to_owned(), options.to_string()]);
-        let receipt = Arc::new(Mutex::new(Vec::new()));
+        let receipt = Arc::new(Mutex::new(Receipts::default()));
         let store = Arc::clone(&receipt);
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 if let Ok(Some(value)) =
                     tokio::time::timeout(Duration::from_secs(2), receive(&mut stream, &curl)).await
                 {
-                    {
-                        let mut stored = store.lock().unwrap_or_else(PoisonError::into_inner);
-                        // Preserve the bounded handoff history and keep the newest turn for Raw.
-                        stored.truncate(tauminus_app::CHAT_TURN_LIMIT);
-                        stored.push(value);
+                    let mut stored = store.lock().unwrap_or_else(PoisonError::into_inner);
+                    if value.conversation != conversation {
+                        // A delayed callback for the launch UUID cannot undo an observed branch.
+                        input.invalidate_raw_turn();
                     }
+                    if stored.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
+                        stored.handoff.push(value.clone());
+                    }
+                    stored.latest = Some(value);
                     input.acknowledge();
+                } else {
+                    input.invalidate_raw_turn();
                 }
                 let _ = stream
                     .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -96,19 +100,26 @@ impl Stop {
         })
     }
 
+    pub(super) fn raw_turn(
+        &self,
+        input: &tauminus_app::ChatInput,
+        verify: impl FnOnce(&Receipt) -> bool,
+    ) -> Option<u64> {
+        let stored = self.receipt.lock().unwrap_or_else(PoisonError::into_inner);
+        let epoch = input.raw_turn()?;
+        match &stored.latest {
+            None if epoch == 0 => Some(epoch),
+            Some(receipt) if verify(receipt) => Some(epoch),
+            _ => None,
+        }
+    }
+
     pub(super) fn receipts(&self) -> Vec<Receipt> {
         self.receipt
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .handoff
             .clone()
-    }
-
-    pub(super) fn latest(&self) -> Option<Receipt> {
-        self.receipt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .last()
-            .cloned()
     }
 }
 

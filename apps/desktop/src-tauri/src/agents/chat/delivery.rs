@@ -72,6 +72,8 @@ pub(super) struct Record {
 }
 
 pub(super) struct History {
+    #[cfg(target_os = "linux")]
+    pub stamp: (i64, i64),
     pub current: bool,
     pub previous: bool,
     pub checkpoint: Checkpoint,

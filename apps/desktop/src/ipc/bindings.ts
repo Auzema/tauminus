@@ -1219,6 +1219,7 @@ busy: boolean };
  *  belongs to the line shown.
  */
 export type AgentInputGuardView = {
+	rawNoteConversation?: string | null,
 	session: SessionHandle,
 	epoch: number,
 	/**  Bytes of output parsed; a count below 2^53. */

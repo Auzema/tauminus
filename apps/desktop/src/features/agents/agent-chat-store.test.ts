@@ -172,7 +172,7 @@ describe("agent chat ownership", () => {
       { ...client, rawNoteReceipt },
     );
     const preview = restored.current("project", pane)!;
-    expect(preview.kind).toBe("cli");
+    expect(preview).toMatchObject({ kind: "cli", rawNoteConversation: "conversation" });
     expect(
       await restored.rawNoteReceipt("project", pane, preview.token, 42, "same text", versions),
     ).toEqual(versions);

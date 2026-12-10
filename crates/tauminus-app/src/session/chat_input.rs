@@ -38,11 +38,25 @@ struct Input {
     phase: Phase,
     revision: u64,
     turns: Vec<SubmittedPrompt>,
+    // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
+    raw_epoch: u64,
+    awaiting_stop: bool,
+    uncertain: bool,
+    touched: bool,
     parser: vte::Parser,
     queries: Queries,
 }
 
 impl Input {
+    fn raw_turn(&self) -> Option<u64> {
+        (!self.uncertain
+            && !self.awaiting_stop
+            && self.raw_epoch != u64::MAX
+            && (self.raw_epoch != 0 || !self.touched)
+            && !matches!(self.phase, Phase::Retired))
+        .then_some(self.raw_epoch)
+    }
+
     fn admit(&mut self) -> bool {
         if matches!(self.phase, Phase::Retired) {
             return false;
@@ -107,9 +121,25 @@ impl ChatInput {
             TerminalInput::Resize(_) => return true,
             _ => {
                 state.phase = Phase::Ambiguous;
+                state.uncertain = true;
                 return true;
             }
         };
+        // A complete, defused bracketed paste edits the draft. Its embedded newlines
+        // do not submit a turn until the user presses Enter.
+        let paste = data
+            .strip_prefix(b"\x1b[200~")
+            .and_then(|s| s.strip_suffix(b"\x1b[201~"));
+        if paste.is_none_or(|body| body.contains(&0x1b)) {
+            state.touched |= !data.is_empty();
+            for _ in data.iter().filter(|b| matches!(b, b'\r' | b'\n')) {
+                state.raw_epoch = state.raw_epoch.saturating_add(1);
+                if state.awaiting_stop {
+                    state.uncertain = true;
+                }
+                state.awaiting_stop = true;
+            }
+        }
         for &byte in data {
             if matches!(state.phase, Phase::Ambiguous) {
                 break;
@@ -149,11 +179,33 @@ impl ChatInput {
     /// The handoff additionally verifies each receipt against the saved messages.
     pub fn acknowledge(&self) {
         let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        s.raw_epoch = s.raw_epoch.saturating_add(1);
+        s.awaiting_stop = false;
         s.phase = match s.phase {
             Phase::AwaitingStop => Phase::Complete,
             Phase::Retired => Phase::Retired,
             _ => Phase::Ambiguous,
         };
+    }
+
+    /// A missing or malformed Stop cannot leave an earlier completion authoritative.
+    pub fn invalidate_raw_turn(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .uncertain = true;
+    }
+
+    /// Epoch zero denotes an untouched launch. A completed turn is independent of
+    /// whether its input could be reconstructed for a destructive Chat handoff.
+    pub fn raw_turn(&self) -> Option<u64> {
+        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        s.raw_turn()
+    }
+
+    pub(super) fn with_raw_turn<T>(&self, epoch: u64, action: impl FnOnce() -> T) -> Option<T> {
+        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (s.raw_turn() == Some(epoch)).then(action)
     }
 
     pub fn permanently_unavailable(&self) -> bool {
@@ -271,6 +323,28 @@ mod tests {
         fence.end_if(&AtomicUsize::new(0), |turns, claim| {
             verify(turns) && claim()
         })
+    }
+
+    #[test]
+    fn raw_first_write_compares_the_turn_even_after_handoff_history_fills() {
+        let input = ChatInput::default();
+        assert_eq!(input.raw_turn(), Some(0));
+        for _ in 0..=CHAT_TURN_LIMIT {
+            assert!(input.record(&TerminalInput::Text("editedX\x7f\r".into())));
+            assert_eq!(input.raw_turn(), None);
+            input.acknowledge();
+        }
+        let checked = input.raw_turn().unwrap();
+        let mut bytes = Vec::new();
+        assert_eq!(input.with_raw_turn(checked, || bytes.push(b'A')), Some(()));
+        assert!(input.record(&TerminalInput::Text("next\r".into())));
+        assert_eq!(input.with_raw_turn(checked, || bytes.push(b'B')), None);
+        input.acknowledge();
+        assert_eq!(input.with_raw_turn(checked, || bytes.push(b'B')), None);
+        let next = input.raw_turn().unwrap();
+        input.invalidate_raw_turn();
+        assert_eq!(input.with_raw_turn(next, || bytes.push(b'B')), None);
+        assert_eq!(bytes, b"A");
     }
 
     #[test]

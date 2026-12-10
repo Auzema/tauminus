@@ -51,7 +51,7 @@ impl RawProof {
             let baseline = evidence::Baseline::capture(context, id.as_str());
             let input = Arc::new(tauminus_app::ChatInput::default());
             Some(Arc::new(Self {
-                stop: stop::Stop::install(raw, Arc::clone(&input))?,
+                stop: stop::Stop::install(raw, Arc::clone(&input), id.as_str().to_owned())?,
                 input,
                 baseline,
             }))
@@ -687,6 +687,48 @@ pub(crate) struct RawNoteTarget {
     conversation: String,
 }
 
+pub(super) fn raw_write_turn(
+    agents: &AgentsState,
+    paths: &crate::Paths,
+    session: SessionId,
+    conversation: &str,
+) -> Result<Option<u64>, CommandError> {
+    let changed = || refused("The selected raw conversation changed. Reopen Send notes.");
+    let row = agents.sessions.attached_row(session).ok_or_else(changed)?;
+    if row.attached != Some(session)
+        || row
+            .conversation
+            .as_ref()
+            .is_none_or(|id| id.as_str() != conversation)
+    {
+        return Err(changed());
+    }
+    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
+        || row.key.host != HostRef::Local
+        || !delivery::has_journal(
+            &paths.local_data_dir.join("chat-note-deliveries"),
+            row.project.as_ref().ok_or_else(changed)?,
+            conversation,
+        )
+        .map_err(refused)?
+    {
+        return Ok(None);
+    }
+    let slot = agents.chats.slot(&row.key)?;
+    let mut epoch = None;
+    if slot.session == session
+        && raw_is_current(agents, &row.key, &slot)
+        && slot.child.inspect(&mut |pid| {
+            epoch = evidence::registered_turn(pid, &slot.context, &slot.proof, conversation);
+            epoch.is_some()
+        })
+    {
+        Ok(epoch)
+    } else {
+        Err(changed())
+    }
+}
+
 /// A renderer can restart in Raw without ever having opened the preceding Chat.
 #[tauri::command]
 #[specta::specta]
@@ -726,17 +768,13 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         return Ok(None);
     }
     let directory = paths.local_data_dir.join("chat-note-deliveries");
-    let has_journal =
-        delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)?;
-    let slot = match agents.chats.slot(&key) {
-        Ok(slot) => slot,
-        Err(_) if !has_journal => return Ok(None),
-        Err(_) => {
-            return Err(refused(
-                "The saved note delivery cannot be verified for this raw CLI.",
-            ));
-        }
-    };
+    if !delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)? {
+        return Ok(None);
+    }
+    let slot = agents
+        .chats
+        .slot(&key)
+        .map_err(|_| refused("The saved note delivery cannot be verified for this raw CLI."))?;
     let view = slot.view.lock().await;
     let check = || {
         check_row()?;
@@ -744,13 +782,8 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         if !matches!(*view, View::Raw)
             || !raw_is_current(&agents, &key, &slot)
             || !slot.child.inspect(&mut |pid| {
-                evidence::registered_conversation(
-                    pid,
-                    &slot.context,
-                    &slot.proof,
-                    &target.conversation,
-                    has_journal,
-                )
+                evidence::registered_turn(pid, &slot.context, &slot.proof, &target.conversation)
+                    .is_some()
             })
         {
             return Err(changed());
@@ -758,9 +791,6 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         Ok(())
     };
     check()?;
-    if !has_journal {
-        return Ok(None);
-    }
     let request = note_request(
         &project,
         &target.conversation,

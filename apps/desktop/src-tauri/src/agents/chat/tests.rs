@@ -77,9 +77,8 @@ int main(int argc, char **argv) {
             if(tcgetattr(STDIN_FILENO,&term))return 95;
             cfmakeraw(&term);
             if(tcsetattr(STDIN_FILENO,TCSANOW,&term))return 95;
-            FILE *received=fopen("raw-pastes","wb");
-            if(!received)return 95;
             printf("RAW-ACK:%s",input);fflush(stdout);
+            FILE *received=fopen("raw-pastes","wb");
             ssize_t n;
             while((n=read(STDIN_FILENO,input,sizeof input))>0){
                 fwrite(input,1,n,received);fflush(received);
@@ -263,15 +262,16 @@ cfg=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]);key=re.sub("[^a-zA-Z0-9]","-",
 path=cfg/"projects"/key;path.mkdir(exist_ok=True,parents=True);(cfg/"sessions").mkdir(exist_ok=True)
 ticks=pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
 record=str(pid)+".json"
-branch=pathlib.Path("completed-branch")
-if branch.exists(): sid=branch.read_text()
-else: (cfg/"sessions"/record).write_text(json.dumps(dict(pid=pid,procStart=ticks,cwd=cwd,kind="interactive",status="idle",sessionId=sid)))
+if not pathlib.Path("keep-registration").exists():
+    (cfg/"sessions"/record).write_text(json.dumps(dict(pid=pid,procStart=ticks,cwd=cwd,kind="interactive",status="idle",sessionId=sid)))
+else:
+    sid="bcdbefbf-4144-497f-9104-7e31fc769e8f"
 transcript=path/(sid+".jsonl");prompt=str(uuid.uuid4());uid=str(uuid.uuid4());reply="synthetic complete reply"
 with transcript.open("a") as f:
     print(json.dumps(dict(type="user",cwd=cwd,sessionId=sid,promptId=prompt,uuid=uid,message=dict(role="user",content=body))),file=f)
     print(json.dumps(dict(type="assistant",cwd=cwd,sessionId=sid,parentUuid=uid,uuid=str(uuid.uuid4()),message=dict(role="assistant",stop_reason="end_turn",content=[dict(type="text",text=reply)]))),file=f)
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
-if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven":
+if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Path("missing-stop").exists():
     cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
     subprocess.run(cmd,shell=True,check=True,input=json.dumps(dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)).encode())
 
@@ -337,7 +337,7 @@ for line in sys.stdin:
         transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
         with transcript.open("a") as f:
             print(json.dumps(dict(type="user",sessionId=sid,cwd=os.getcwd(),uuid=m["uuid"],message=m["message"])),file=f)
-        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw","stale-raw-preview"): sys.exit(8)
+        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw","stale-preview","missing-stop","cold-seed"): sys.exit(8)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
@@ -360,57 +360,52 @@ for line in sys.stdin:
 
 #[test]
 fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation() {
+    const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     const TEST: &str = concat!(
         "agents::chat::tests::",
         "actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation"
     );
 
-    run_handoff_cases(
-        TEST,
-        &[
-            "new",
-            "added",
-            "resume",
-            "skip",
-            "unproven",
-            "branch",
-            "oversize",
-            "idle-close",
-            "large-history",
-            "large-history-replaced",
-            "fresh-raw",
-        ],
-    );
-}
-
-#[test]
-fn raw_preview_rejects_a_different_completed_conversation() {
-    run_handoff_cases(
-        "agents::chat::tests::raw_preview_rejects_a_different_completed_conversation",
-        &["stale-raw-preview"],
-    );
-}
-
-fn run_handoff_cases(test: &str, scenarios: &[&str]) {
-    const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     if let Ok(scenario) = std::env::var(CHILD) {
         handoff::run(&scenario);
         return;
     }
-    for &scenario in scenarios {
+    let restart = tempfile::tempdir().unwrap();
+    for scenario in [
+        "new",
+        "added",
+        "resume",
+        "skip",
+        "unproven",
+        "branch",
+        "oversize",
+        "idle-close",
+        "large-history",
+        "large-history-replaced",
+        "fresh-raw",
+        "stale-preview",
+        "missing-stop",
+        "cold-seed",
+        "cold-read",
+    ] {
         let private = tempfile::tempdir().unwrap();
+        let config = if scenario.starts_with("cold-") {
+            restart.path()
+        } else {
+            private.path()
+        };
         let run = tauri::async_runtime::block_on(async {
             let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
             child
                 .env(CHILD, scenario)
-                .env("CLAUDE_CONFIG_DIR", private.path())
+                .env("CLAUDE_CONFIG_DIR", config)
                 .env(
                     "CLAUDE_CODE_SKIP_PROMPT_HISTORY",
                     if scenario == "skip" { "1" } else { "0" },
                 )
                 .env("SSH_AUTH_SOCK", "fixture-ssh-agent-socket")
                 .env("SSH_AGENT_PID", "fixture-agent-pid")
-                .args(["--exact", test, "--nocapture"]);
+                .args(["--exact", TEST, "--nocapture"]);
             child.output().await.unwrap()
         });
         assert!(
@@ -421,7 +416,7 @@ fn run_handoff_cases(test: &str, scenarios: &[&str]) {
         );
         assert!(
             String::from_utf8_lossy(&run.stdout).contains("1 passed; 0 failed"),
-            "child did not run {test} for {scenario}"
+            "child did not run {TEST} for {scenario}"
         );
     }
 }

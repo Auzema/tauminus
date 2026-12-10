@@ -590,6 +590,8 @@ pub struct InputConfirmation {
 /// parsed, when the write belongs to the line it showed then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputGuard {
+    /// Verified pane-owned completion epoch for an explicit Raw note paste.
+    pub raw_turn: Option<u64>,
     pub session: SessionId,
     pub epoch: u64,
     pub seen: Option<u64>,
@@ -3406,6 +3408,14 @@ impl AgentSessions {
     /// a session flags it, so no password or agent forwarding goes to it.
     pub fn is_agent(&self, key: &SessionKey) -> bool {
         self.book().records.contains_key(key)
+    }
+
+    /// The row currently attached to this exact transport.
+    #[must_use]
+    pub fn attached_row(&self, session: SessionId) -> Option<AgentRow> {
+        let book = self.book();
+        let key = book.current_stream_key(session)?;
+        Some(book.row(&key, book.records.get(&key)?))
     }
 
     /// Current row for one exact identity, including whether its result has been seen.
