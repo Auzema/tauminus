@@ -4,7 +4,8 @@
 //! Local admission for managed launches. Every access takes the same two
 //! process locks as EC2 and Azure. The operator owns the authoritative lease.
 use super::{
-    CommandError, Lease, Managed, ManagedLease, Reply, Request, Url, failed, hex_id, now, valid_id,
+    CommandError, Endpoint, Lease, Managed, ManagedLease, Reply, Request, failed, hex_id, now,
+    valid_id,
 };
 use crate::cloud::quota::{Books, Directories};
 use serde::{Deserialize, Serialize};
@@ -31,7 +32,7 @@ struct Claim {
 
 // The URL selects the credential. The authenticated operator's durable ledger
 // identity, included in every admission request, survives token rotation.
-pub(super) fn route_id(endpoint: &Url) -> String {
+pub(super) fn route_id(endpoint: &Endpoint) -> String {
     hex_id(&Sha256::digest(endpoint.as_str().as_bytes()))
 }
 

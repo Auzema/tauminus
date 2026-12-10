@@ -56,9 +56,6 @@ rand = "0.10"
 semver = "1"
 # Stable worktree identifiers and authenticated IPC fallback descriptors.
 sha2 = { version = "=0.11.3", default-features = false }
-reqwest.workspace = true
-rustls.workspace = true
-rustls-platform-verifier.workspace = true
 serde.workspace = true
 # tauri::generate_context! reads plugin configuration with it.
 serde_json.workspace = true
@@ -68,7 +65,7 @@ tauminus-agents.workspace = true
 tauminus-app.workspace = true
 tauminus-charset.workspace = true
 tauminus-import.workspace = true
-tauminus-cloud.workspace = true
+tauminus-cloud = { workspace = true, features = ["managed-http"] }
 tauminus-domain.workspace = true
 tauminus-pty.workspace = true
 tauminus-ssh.workspace = true
