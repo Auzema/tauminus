@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Azure DevTest Labs supplies the expiration date on the initial VM request.
+//! Azure `DevTest` Labs supplies the expiration date on the initial VM request.
 //! The lab deletes expired VMs within 24 hours. A lab resource's ARM path is
 //! reusable: action receipts also carry its immutable `uniqueIdentifier`.
 
@@ -16,7 +16,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{AZ, Clis};
 
-/// An existing DevTest Lab in a specific subscription.
+/// An existing `DevTest` Lab in a specific subscription.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AzureScope {
@@ -26,7 +26,7 @@ pub struct AzureScope {
 }
 
 /// The resource path authorized for the paid POST and the lab incarnation
-/// observed before approval. DevTest Labs takes no generation precondition.
+/// observed before approval. `DevTest` Labs takes no generation precondition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AzureLab {
     pub path: String,
@@ -403,7 +403,7 @@ impl Clis {
         })
     }
 
-    /// Dispatches one explicit Azure DevTest Lab creation with cloud-side expiry.
+    /// Dispatches one explicit Azure `DevTest` Lab creation with cloud-side expiry.
     ///
     /// # Errors
     /// Local fields are invalid, the lab refused, or no exact receipt is visible.
@@ -548,7 +548,7 @@ impl Clis {
         Ok(false)
     }
 
-    /// Checks for an explicit ResourceNotFound reply at the VM's exact ARM path.
+    /// Checks for an explicit `ResourceNotFound` reply at the VM's exact ARM path.
     /// A list omission alone cannot establish that a billable VM is gone.
     ///
     /// # Errors
@@ -585,7 +585,7 @@ impl Clis {
         }
     }
 
-    /// Rechecks the immutable DevTest Lab VM receipt before opening its portal
+    /// Rechecks the immutable `DevTest` Lab VM receipt before opening its portal
     /// cleanup page. The selected user confirms early deletion inside Azure.
     ///
     /// # Errors

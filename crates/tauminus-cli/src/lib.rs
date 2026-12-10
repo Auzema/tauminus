@@ -281,7 +281,7 @@ pub async fn run_with_error_summary(
                 .take(MAX_STDERR + 1)
                 .read_to_end(&mut err)
                 .await?;
-            let complete = err.len() <= MAX_STDERR as usize;
+            let complete = u64::try_from(err.len()).is_ok_and(|len| len <= MAX_STDERR);
             if !complete {
                 // Drain concurrently with stdout to let a verbose child exit.
                 // Only the bounded prefix is retained, and it is marked incomplete.
