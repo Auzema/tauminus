@@ -176,8 +176,8 @@ if (import.meta.env.MODE !== "e2e") {
   void import("@/ipc/azure-machines.ts").then(({ azureMachines, scanAzureLabs }) =>
     scanAzureLabs(azureMachines, startupNotice("azure")),
   );
-  void import("@/ipc/managed-machines.ts").then(({ managedMachines, scanManagedMachines }) =>
-    scanManagedMachines(managedMachines, startupNotice("managed")),
+  void import("@/ipc/managed-machines.ts").then(({ scanManagedMachines }) =>
+    scanManagedMachines(startupNotice("managed")),
   );
 }
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));

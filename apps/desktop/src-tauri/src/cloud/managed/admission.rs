@@ -21,7 +21,7 @@ use std::{
 };
 use tauminus_cloud::Clis;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Claim {
     folder: PathBuf,
@@ -255,20 +255,31 @@ impl Managed {
         &self,
     ) -> Result<super::ManagedStartupInventory, CommandError> {
         let mut summary = super::ManagedStartupInventory::default();
-        let selected = self.endpoint().ok();
-        let mut owners = Vec::new();
-        match read_rows::<Vec<Claim>>(&self.dir.join("admission.json")) {
-            Ok(claims) => {
-                for claim in claims {
-                    match claim.owner(selected.as_ref()) {
-                        Ok(owner) if valid_id(&claim.operator_id, 16) => {
-                            owners.push((owner, claim.operator_id))
-                        }
-                        _ => summary.incomplete = true,
-                    }
-                }
+        let selected = match self.settings().and_then(|s| {
+            s.endpoint
+                .map(|base| Self::parse_endpoint(&base))
+                .transpose()
+        }) {
+            Ok(endpoint) => endpoint,
+            Err(_) => {
+                summary.selected_incomplete = true;
+                None
             }
-            Err(_) => summary.incomplete = true,
+        };
+        let selected_route = selected.as_ref().map(route_id);
+        let claims =
+            read_rows::<Vec<Claim>>(&self.dir.join("admission.json")).unwrap_or_else(|_| {
+                summary.incomplete = true;
+                Vec::new()
+            });
+        let mut owners = Vec::new();
+        for claim in &claims {
+            match claim.owner(selected.as_ref()) {
+                Ok(owner) if valid_id(&claim.operator_id, 16) => {
+                    owners.push((owner, claim.operator_id.clone()))
+                }
+                _ => summary.incomplete = true,
+            }
         }
         match self.historical_operators() {
             Ok(origins) => {
@@ -281,23 +292,33 @@ impl Managed {
             }
             Err(_) => summary.incomplete = true,
         }
-        if owners.is_empty() {
-            return Ok(summary);
-        }
-        let selected_route = selected.as_ref().map(route_id);
-        let selected_id = match selected {
-            Some(endpoint) => self.operator_id(&endpoint).await.ok(),
-            None => None,
+
+        let selected_id = if let Some(endpoint) = selected {
+            match self.operator_id(&endpoint).await {
+                Ok(id) => {
+                    owners.insert(0, (endpoint, id.clone()));
+                    Some(id)
+                }
+                Err(_) => {
+                    summary.selected_incomplete = true;
+                    None
+                }
+            }
+        } else {
+            None
         };
-        let mut live = BTreeSet::new();
         let mut visited = BTreeSet::new();
+        let mut current = BTreeSet::new();
+        let mut historical = BTreeSet::new();
+        let mut settled = BTreeMap::new();
         for (owner, id) in owners {
             let route = route_id(&owner);
             if !visited.insert((route.clone(), id.clone())) {
                 continue;
             }
-            if Some(&route) == selected_route.as_ref() {
-                summary.incomplete |= Some(&id) != selected_id.as_ref();
+            let is_selected = Some(&route) == selected_route.as_ref();
+            if is_selected && Some(&id) != selected_id.as_ref() {
+                summary.incomplete = true;
                 continue;
             }
             let reply = self
@@ -308,21 +329,108 @@ impl Managed {
                     },
                 )
                 .await;
-            match reply {
+            let leases = match reply {
                 Ok(Reply::OperatorInventory {
                     operator_id,
                     leases,
-                }) if operator_id == id && valid_inventory(&leases) => {
-                    if Some(&id) != selected_id.as_ref() {
-                        live.extend(leases.into_iter().map(|lease| (id.clone(), lease.lease_id)));
+                }) if operator_id == id && valid_inventory(&leases) => leases,
+                _ => {
+                    if is_selected {
+                        summary.selected_incomplete = true;
+                    } else {
+                        summary.incomplete = true;
                     }
+                    continue;
                 }
-                _ => summary.incomplete = true,
+            };
+            let observed = if is_selected {
+                &mut current
+            } else {
+                &mut historical
+            };
+            observed.extend(leases.iter().map(|l| (id.clone(), l.lease_id.clone())));
+            if leases
+                .iter()
+                .any(|l| l.status == tauminus_cloud::managed::ManagedStatus::Unverified)
+            {
+                continue;
+            }
+            for claim in claims
+                .iter()
+                .filter(|c| c.route == route && c.operator_id == id)
+            {
+                let Some(lease_id) = &claim.lease else {
+                    continue;
+                };
+                if leases
+                    .iter()
+                    .any(|l| &l.lease_id == lease_id || l.checkout_id == claim.checkout)
+                {
+                    continue;
+                }
+                match self.settled_receipt(&owner, claim, lease_id).await {
+                    Ok(true) => {
+                        settled.insert(claim.approval.clone(), claim);
+                    }
+                    Ok(false) => {}
+                    Err(_) => summary.incomplete = true,
+                }
             }
         }
-        summary.count = u32::try_from(live.len())
-            .map_err(|_| failed("Too many outstanding managed leases."))?;
+        summary.selected_count =
+            u32::try_from(current.len()).map_err(|_| failed("Too many selected leases."))?;
+        summary.count = u32::try_from(historical.difference(&current).count())
+            .map_err(|_| failed("Too many historical leases."))?;
+        if !settled.is_empty() && self.retire_unchanged(&settled).is_err() {
+            summary.incomplete = true;
+        }
         Ok(summary)
+    }
+
+    async fn settled_receipt(
+        &self,
+        owner: &Endpoint,
+        claim: &Claim,
+        lease_id: &str,
+    ) -> Result<bool, CommandError> {
+        let receipt = tauminus_cloud::managed::ApprovalReceipt {
+            approval_id: claim.approval.clone(),
+            approved_at: claim.approved_at,
+            checkout_id: claim.checkout.clone(),
+            lease_id: lease_id.to_owned(),
+        };
+        let reply = self
+            .call_at(
+                owner,
+                &Request::InspectApproval {
+                    operator_id: claim.operator_id.clone(),
+                    receipt: receipt.clone(),
+                },
+            )
+            .await?;
+        match reply {
+            Reply::ApprovalStatus {
+                operator_id,
+                receipt: echoed,
+                settled,
+            } if operator_id == claim.operator_id && echoed == receipt => Ok(settled),
+            _ => Err(failed(
+                "The original operator did not verify the approval receipt.",
+            )),
+        }
+    }
+
+    fn retire_unchanged(&self, settled: &BTreeMap<String, &Claim>) -> Result<(), CommandError> {
+        let locks = self.directories()?.lock()?;
+        let mut claims = Claims::open(self, &locks)?;
+        let before = claims.rows.len();
+        claims
+            .rows
+            .retain(|row| settled.get(&row.approval).copied() != Some(row));
+        if claims.rows.len() != before {
+            claims.save()?;
+        }
+        Ok(())
     }
 
     pub(super) async fn operator_id(&self, endpoint: &Endpoint) -> Result<String, CommandError> {

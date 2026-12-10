@@ -118,6 +118,36 @@ impl<P: Provider> Service<P> {
                     leases: self.inventory(now, InventoryMode::Inspect).await?,
                 })
             }
+            Request::InspectApproval {
+                operator_id,
+                receipt,
+            } => {
+                if operator_id != self.db.identity {
+                    return Err(Fault::Conflict);
+                }
+                if !valid_id(&receipt.checkout_id, 32)
+                    || !valid_id(&receipt.lease_id, 16)
+                    || !valid_id(&receipt.approval_id, 16)
+                    || receipt.approved_at > now.saturating_add(30)
+                {
+                    return Err(Fault::Invalid);
+                }
+                let settled = self.db.approval_spent(&receipt, now)?
+                    && self
+                        .inventory(now, InventoryMode::Inspect)
+                        .await?
+                        .iter()
+                        .all(|lease| {
+                            lease.status != Status::Unverified
+                                && lease.checkout_id != receipt.checkout_id
+                                && lease.lease_id != receipt.lease_id
+                        });
+                Ok(Reply::ApprovalStatus {
+                    operator_id,
+                    receipt,
+                    settled,
+                })
+            }
             Request::ReconcileLegacyInventory { operator_id } => {
                 if operator_id != self.db.identity {
                     return Err(Fault::Conflict);

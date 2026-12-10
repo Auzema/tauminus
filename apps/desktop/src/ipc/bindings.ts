@@ -3269,6 +3269,8 @@ export type ManagedSsh = {
 };
 
 export type ManagedStartupInventory = {
+	selectedCount: number,
+	selectedIncomplete: boolean,
 	count: number,
 	incomplete: boolean,
 };

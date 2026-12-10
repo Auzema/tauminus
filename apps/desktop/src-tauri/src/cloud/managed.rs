@@ -263,6 +263,9 @@ pub(crate) struct ManagedSettings {
 #[derive(Debug, Default, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ManagedStartupInventory {
+    selected_count: u32,
+    selected_incomplete: bool,
+    // The previous-leases IPC retains its historical count and retry fields.
     count: u32,
     incomplete: bool,
 }

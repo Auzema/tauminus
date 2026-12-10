@@ -1117,7 +1117,7 @@ async fn startup_reports_legacy_inventory_without_admission_and_counts_overlappi
                 assert_eq!(current, json!([]));
                 assert_eq!(
                     previous.unwrap(),
-                    json!({"count":1,"incomplete":false}),
+                    json!({"count":1,"incomplete":false,"selectedCount":0,"selectedIncomplete":false}),
                     "startup missed or double-counted the lease at A"
                 );
             }
@@ -1131,7 +1131,7 @@ async fn startup_reports_legacy_inventory_without_admission_and_counts_overlappi
                 let (selected, current, previous) = scan(restart()).await;
                 assert_eq!(selected, b);
                 assert_eq!(current, json!([]));
-                assert_eq!(previous.unwrap(), json!({"count":1, "incomplete":true}));
+                assert_eq!(previous.unwrap(), json!({"count":1,"incomplete":true,"selectedCount":0,"selectedIncomplete":false}));
             }
             fs::write(dir.join("legacy-operators.json"), origins.to_string()).unwrap();
             let slow = bind_fixture("127.0.0.1:0").await;
@@ -1155,7 +1155,7 @@ async fn startup_reports_legacy_inventory_without_admission_and_counts_overlappi
                 drop(socket);
             };
             let ((_, _, previous), ()) = tokio::join!(scan(desktop), slow_receiver);
-            assert_eq!(previous.unwrap(), json!({"count":1, "incomplete":true}));
+            assert_eq!(previous.unwrap(), json!({"count":1,"incomplete":true,"selectedCount":0,"selectedIncomplete":false}));
             fs::write(dir.join("legacy-operators.json"), origins.to_string()).unwrap();
             fs::write(&file, &tracked).unwrap();
             let app = desktop_app(restart());
@@ -1163,14 +1163,14 @@ async fn startup_reports_legacy_inventory_without_admission_and_counts_overlappi
             let (_, current, previous) = scan(restart()).await;
             assert_eq!(current.as_array().unwrap().len(), 1);
             assert_eq!(current[0]["leaseId"], lease.lease_id);
-            assert_eq!(previous.unwrap(), json!({"count":0,"incomplete":false}));
+            assert_eq!(previous.unwrap(), json!({"count":0,"incomplete":false,"selectedCount":1,"selectedIncomplete":false}));
             managed_machine_set_endpoint(app.state(), Some(b.clone())).unwrap();
             fs::remove_file(&file).unwrap();
             let mut wrong_credential = restart();
             wrong_credential.tokens = fixture_tokens(&[(&a, TOKEN_B), (&b, TOKEN_B)]);
             let (_, current, previous) = scan(wrong_credential).await;
             assert_eq!(current, json!([]));
-            assert_eq!(previous.unwrap(), json!({"count":0,"incomplete":true}));
+            assert_eq!(previous.unwrap(), json!({"count":0,"incomplete":true,"selectedCount":0,"selectedIncomplete":false}));
             // Startup at B must not fence a separately approved old-client create at A.
             let legacy = Request::Create {
                 operator_id: None,
@@ -1191,7 +1191,7 @@ async fn startup_reports_legacy_inventory_without_admission_and_counts_overlappi
             assert_eq!(current, json!([]));
             assert_eq!(
                 previous.unwrap(),
-                json!({"count":0,"incomplete":true}),
+                json!({"count":0,"incomplete":true,"selectedCount":0,"selectedIncomplete":false}),
                 "unreachable legacy owner must request a retry"
             );
             assert_eq!(first.0.borrow().creates, 2);
@@ -1200,3 +1200,5 @@ async fn startup_reports_legacy_inventory_without_admission_and_counts_overlappi
         })
         .await;
 }
+
+mod operator_switch;

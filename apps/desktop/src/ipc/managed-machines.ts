@@ -57,35 +57,34 @@ export const managedServiceSettings = {
 };
 
 export async function scanManagedMachines(
-  client: Pick<ManagedMachinesClient, "settings" | "list">,
   notify: (message: string) => void,
-  previousLeases = () => unwrap(commands.managedMachinePreviousLeases()),
+  scan = () => unwrap(commands.managedMachinePreviousLeases()),
 ) {
-  const [current, previous] = await Promise.allSettled([
-    client
-      .settings()
-      .then(async ({ endpoint }) => (endpoint ? (await client.list(endpoint)).length : 0)),
-    previousLeases(),
-  ]);
+  const summary = await scan().catch(() => ({
+    selectedCount: 0,
+    selectedIncomplete: true,
+    count: 0,
+    incomplete: true,
+  }));
   const notices: string[] = [];
-  if (current.status === "fulfilled" && current.value) {
-    const count = current.value;
+  if (summary.selectedCount) {
+    const count = summary.selectedCount;
     notices.push(
       `${count} outstanding managed VM lease${count === 1 ? "" : "s"}. Open Worktree machines in the Hosts menu to review.`,
     );
   }
-  if (previous.status === "fulfilled" && previous.value.count) {
-    const count = previous.value.count;
+  if (summary.count) {
+    const count = summary.count;
     notices.push(
       `${count} outstanding managed VM lease${count === 1 ? "" : "s"} at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease.`,
     );
   }
-  if (previous.status === "rejected" || previous.value.incomplete) {
+  if (summary.incomplete) {
     notices.push(
       "Could not verify a previous managed VM operator. Restore its endpoint and credential in Settings and retry.",
     );
   }
-  if (current.status === "rejected") {
+  if (summary.selectedIncomplete) {
     notices.push(
       "Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
     );
