@@ -89,7 +89,7 @@ impl tauminus_app::ports::HandoffChild for Handoff {
                         reason = "dedicated blocking handoff worker"
                     )]
                     Ok(WaitStatus::StillAlive) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(1))
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     _ => return,
                 }

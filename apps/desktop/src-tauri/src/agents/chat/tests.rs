@@ -15,6 +15,14 @@ use tauminus_app::preflight::InventoryStore;
 use tauminus_domain::preflight::{CheckStatus, Discovery, HostInventory, ProbeResult, SignIn};
 use tauri::Manager as _;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the synchronous fixture captures both output streams until the child exits"
+)]
+fn fixture_output(command: &mut Command) -> std::process::Output {
+    command.output().unwrap()
+}
+
 struct Approval(Arc<AtomicBool>);
 impl ChatTrust for Approval {
     fn confirm(&self, folder: String, _: AgentCli) -> BoxFuture<'_, bool> {
@@ -183,7 +191,13 @@ for line in sys.stdin:
 "#;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one IPC scenario follows the original foreground and SDK processes through handoff and recovery"
+)]
 fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const ORIGIN: &str = "aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1";
     const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
     if std::env::var_os(CHILD).is_none() {
         for scenario in ["new", "resume", "skip", "unproven", "branch", "oversize"] {
@@ -192,9 +206,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
                 tauminus_agents::runtime::plain_launch_token().unwrap()
             ));
             fs::create_dir(&private).unwrap();
-            let run = Command::new(std::env::current_exe().unwrap()).env(CHILD,scenario).env("CLAUDE_CONFIG_DIR",&private).env("CLAUDE_CODE_SKIP_PROMPT_HISTORY",if scenario=="skip"{"1"}else{"0"})
+            let run = fixture_output(Command::new(std::env::current_exe().unwrap()).env(CHILD,scenario).env("CLAUDE_CONFIG_DIR",&private).env("CLAUDE_CODE_SKIP_PROMPT_HISTORY",if scenario=="skip"{"1"}else{"0"})
             .env("SSH_AUTH_SOCK","fixture-ssh-agent-socket").env("SSH_AGENT_PID","fixture-agent-pid")
-            .args(["--exact","agents::chat::tests::actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation","--nocapture"]).output().unwrap();
+            .args(["--exact","agents::chat::tests::actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation","--nocapture"]));
             fs::remove_dir_all(&private).unwrap();
             assert!(
                 run.status.success(),
@@ -280,7 +294,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         json!({"size":{"cols":80,"rows":24},"onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"});
     let mut start = channels.clone();
     start["request"] = json!({"hostId":null,"cli":"claude-code","projectId":added["added"]["id"],"folder":folder,"args":[]});
-    const ORIGIN: &str = "aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1";
 
     if scenario == "resume" {
         start["request"]["args"] = json!(["--resume", ORIGIN]);
@@ -415,7 +428,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let first = opened["generation"].clone();
     let other = root.join("replacement");
     fs::write(&other, "#!/bin/sh\ntouch replacement-started\nexit 95\n").unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(&executable).unwrap();
     std::os::unix::fs::symlink(other, &executable).unwrap();
@@ -441,6 +453,10 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
                 std::time::Instant::now() < deadline,
                 "Claude turn stayed busy"
             );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polling on the synchronous IPC test thread"
+            )]
             std::thread::sleep(Duration::from_millis(2));
         }
     };

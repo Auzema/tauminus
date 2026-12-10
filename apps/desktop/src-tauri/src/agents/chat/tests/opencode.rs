@@ -421,12 +421,12 @@ fn seed(exe: &Path, folder: &Path, session: &str, turns: &[(u32, &str, &str)]) {
         "messages":messages,
     });
     fs::write(&file, document.to_string()).unwrap();
-    let result = Command::new(exe)
-        .args(["import"])
-        .arg(&file)
-        .current_dir(folder)
-        .output()
-        .unwrap();
+    let result = fixture_output(
+        Command::new(exe)
+            .args(["import"])
+            .arg(&file)
+            .current_dir(folder),
+    );
     assert!(
         result.status.success(),
         "{}",
@@ -449,13 +449,22 @@ fn route(folder: &Path, session: &str, prompt: Option<&str>) -> u64 {
             std::time::Instant::now() < deadline,
             "OpenCode did not show session {session} with prompt {prompt:?}"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polling the real TUI from a synchronous test thread"
+        )]
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 #[test]
 #[ignore = "requires TAUMINUS_OPENCODE_BIN set to the Linux OpenCode 1.19.6 native executable"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one real OpenCode session is followed through repeated switches, Undo and Redo"
+)]
 fn native_opencode_handoff_preserves_the_displayed_turn() {
+    const DRAFT: &str = "Unsent local draft";
     let exe = fs::canonicalize(
         std::env::var_os("TAUMINUS_OPENCODE_BIN")
             .expect("supply the installed OpenCode executable"),
@@ -475,11 +484,11 @@ fn native_opencode_handoff_preserves_the_displayed_turn() {
             fs::create_dir(&path).unwrap();
             run.env(key, path);
         }
-        let output = run.env("TAUMINUS_OPENCODE_TEST_CHILD","1").env("TAUMINUS_OPENCODE_BIN",exe)
+        let output = fixture_output(run.env("TAUMINUS_OPENCODE_TEST_CHILD","1").env("TAUMINUS_OPENCODE_BIN",exe)
             .env_remove("OPENCODE_TUI_CONFIG").env_remove("OPENCODE_CONFIG").env_remove("OPENCODE_CONFIG_DIR")
             .env("OPENCODE_DISABLE_MODELS_FETCH","true").env("OPENCODE_DISABLE_AUTOUPDATE","true")
             .env("OPENCODE_CONFIG_CONTENT",r#"{"enabled_providers":[],"plugin":[],"mcp":{}}"#)
-            .args(["--ignored","--exact","agents::chat::tests::opencode::native_opencode_handoff_preserves_the_displayed_turn","--nocapture"]).output().unwrap();
+            .args(["--ignored","--exact","agents::chat::tests::opencode::native_opencode_handoff_preserves_the_displayed_turn","--nocapture"]));
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -503,7 +512,7 @@ fn native_opencode_handoff_preserves_the_displayed_turn() {
     let prefs = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("opencode");
     fs::create_dir_all(&prefs).unwrap();
     let nav = prefs.join("navigation.mjs");
-    fs::write(&nav,r#"
+    fs::write(&nav,r"
 import fs from 'node:fs';
 export default {id:'test-session-picker',tui(api){
  setInterval(()=>{
@@ -513,7 +522,7 @@ export default {id:'test-session-picker',tui(api){
    if(route.name==='home'||(id && api.state.session.messages(id).at(-1)?.role==='assistant'))
      fs.writeFileSync('observed.json',JSON.stringify({pid:process.pid,session:id??'home',prompt:api.renderer.currentFocusedEditor?.plainText}));
  },40);
-}};"#).unwrap();
+}};").unwrap();
     fs::write(
         prefs.join("tui.json"),
         json!({"plugin":[tauri::Url::from_file_path(&nav).unwrap().as_str()]}).to_string(),
@@ -540,7 +549,6 @@ export default {id:'test-session-picker',tui(api){
         call(&app, "agent_chat_state", json!({"key":raw["key"]})).unwrap()["available"],
         true
     );
-    const DRAFT: &str = "Unsent local draft";
     call(
         &app,
         "session_write",
@@ -591,11 +599,11 @@ export default {id:'test-session-picker',tui(api){
     });
 
     let replace_history = |turns: &[(u32, &str, &str)]| {
-        let deleted = Command::new(&exe)
-            .args(["session", "delete", SECOND])
-            .current_dir(&folder)
-            .output()
-            .unwrap();
+        let deleted = fixture_output(
+            Command::new(&exe)
+                .args(["session", "delete", SECOND])
+                .current_dir(&folder),
+        );
         assert!(
             deleted.status.success(),
             "{}",

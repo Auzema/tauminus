@@ -99,6 +99,40 @@ pub(super) struct Peer {
     busy: Arc<AtomicBool>,
 }
 
+fn spawn_claude(
+    context: &Prepared,
+    conversation: &str,
+) -> Result<tokio::process::Child, &'static str> {
+    let mut command = context.command();
+    command
+        .current_dir(context.directory())
+        .args([
+            "--print",
+            "--verbose",
+            "--resume",
+            conversation,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--replay-user-messages",
+            "--safe-mode",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--permission-mode",
+            "dontAsk",
+            "--permission-prompts",
+            "none",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command.spawn().map_err(|_| "Claude Code could not start.")
+}
+
 impl Peer {
     pub(super) fn start(
         context: &Prepared,
@@ -107,36 +141,7 @@ impl Peer {
         mut retired: watch::Receiver<()>,
         events: impl Fn(ChatEvent) -> bool + Send + Sync + 'static,
     ) -> Result<Self, &'static str> {
-        let mut command = context.command();
-        command
-            .current_dir(context.directory())
-            .args([
-                "--print",
-                "--verbose",
-                "--resume",
-                conversation,
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--replay-user-messages",
-                "--safe-mode",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disable-slash-commands",
-                "--permission-mode",
-                "dontAsk",
-                "--permission-prompts",
-                "none",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|_| "Claude Code could not start.")?;
+        let mut child = spawn_claude(context, conversation)?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let conversation = conversation.to_owned();
@@ -189,7 +194,7 @@ impl Peer {
                             pending = Some(Pending { id, text, answer: Some(answer), displayed: 0, emissions: 0 });
                             deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(300));
                         }
-                        _ = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
+                        () = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
                         msg = read(&mut output, &mut frame, if pending.as_ref().is_some_and(|turn| turn.answer.is_some()) { MAX_REPLAY_FRAME } else { LINE_LIMIT }) => {
                             let (msg, large) = msg?;
                             if large && !pending.as_ref().is_some_and(|p|p.permits_large_frame(&msg,&conversation)) {
@@ -270,10 +275,9 @@ fn dispatch(
         Some("user") if msg["isReplay"] == true && msg["session_id"] == conversation => {
             if let Some(turn) = pending.as_mut()
                 && turn.matches_replay(msg, conversation)
+                && let Some(answer) = turn.answer.take()
             {
-                if let Some(answer) = turn.answer.take() {
-                    let _ = answer.send(Ok(()));
-                }
+                let _ = answer.send(Ok(()));
             }
         }
         Some("assistant")
