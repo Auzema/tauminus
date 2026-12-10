@@ -21,6 +21,46 @@ afterEach(async () => {
   await page.viewport(1200, 760);
 });
 
+it("recovers a saved mark on unlock when the identity supplies only the key", async () => {
+  await page.viewport(1200, 760);
+  const vault = fakeVault();
+  await vault.create("fixture password");
+  const identity = await vault.saveIdentity({ name: "Build key", generate: "ed25519" });
+  await vault.lock();
+  const inventory = new FakeInventory();
+  const empty = await inventory.get("web");
+  const saved = await inventory.run("web");
+  const get = vi
+    .spyOn(inventory, "get")
+    .mockImplementation(async (id) => (id === "web" && vault.unlocked() ? saved : empty));
+  const run = vi.spyOn(inventory, "run");
+  shell = new Workbench({
+    hosts: fakeHosts(),
+    vault,
+    sessions: fakeSessions,
+    preflight: inventory,
+    userAgent: "test",
+    storage: sessionStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  await shell.vault.refresh();
+  await shell.hosts.saveHost({
+    id: "web",
+    label: "Key-only build host",
+    address: "build.example",
+    settings: { identity, user: "deploy" },
+  });
+  const screen = await render(<Root shell={shell} />);
+  const row = screen.getByRole("treeitem", { name: "Key-only build host", exact: true });
+  const mark = () => row.element().querySelector("[data-os]")?.getAttribute("data-os");
+  await expect.poll(mark).toBe("");
+  expect(get).toHaveBeenCalledWith("web");
+  await shell.vault.unlock("fixture password");
+  await expect.poll(mark).toBe("Ubuntu");
+  expect(run).not.toHaveBeenCalled();
+});
+
 it.each(["jump", "identity", "vault user"] as const)(
   "clears the host mark and discards a pending result when only the %s changes",
   async (change) => {

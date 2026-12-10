@@ -13,8 +13,8 @@
 //   2. Every inventory the app's preflight client returns (a check run from
 //      Add host, Settings or the palette, a read by the launcher) updates the
 //      host at once, so a row follows a check without asking again.
-//   3. The newest OS observation wins for the current destination. A live
-//      result wins a tie against a cached read; like requests use start order.
+//   3. A successful write retires any read already in flight. Overlapping
+//      writes use request order, independent of the desktop clock.
 //   4. A check that did not find the system keeps the one found before: a
 //      host that was offline for one check keeps its mark.
 //
@@ -37,20 +37,13 @@ export const SYSTEM_REQUESTS = 4;
 /** When a read that failed is asked again. */
 export const RETRY_MS = 60_000;
 
-function observation(inventory: InventoryView) {
+/** The system the `os` check found, or `undefined` when it found none. */
+export function systemOf(inventory: InventoryView): string | undefined {
   const probe = inventory.probes.find((p) => p.group === "os");
   if (probe?.status !== "found") return undefined;
   const os = probe.data[0];
   if (!os?.name) return undefined;
-  return {
-    system: os.name === "Linux" ? linuxSystemName(os.distroId) : os.name,
-    at: os.observedMs ?? probe.observedMs ?? -1,
-  };
-}
-
-/** The system the `os` check found, or `undefined` when it found none. */
-export function systemOf(inventory: InventoryView): string | undefined {
-  return observation(inventory)?.system;
+  return os.name === "Linux" ? linuxSystemName(os.distroId) : os.name;
 }
 
 interface StoredRead {
@@ -61,7 +54,8 @@ interface StoredRead {
 }
 
 interface HostSystem {
-  mark?: { system: string; at: number; stored: boolean; order: number };
+  system?: string;
+  lastWrite: number;
   generation: number;
   version: number;
   read?: StoredRead;
@@ -103,7 +97,13 @@ function targetKey(
   const identity = setting("identity") || defaults.identity;
   // An explicit route or jump list (including an empty list) overrides the Connections jump.
   const jump = setting("jumps") == null && setting("route") == null ? defaults.jump : "";
-  return JSON.stringify([host.protocol, target, identity, identityUsers.get(identity), jump]);
+  // An absent username field means the identity is unavailable. Null is a loaded key-only identity.
+  return JSON.stringify([
+    host.protocol,
+    target,
+    { identity, user: identityUsers.get(identity) },
+    jump,
+  ]);
 }
 
 export class HostSystems {
@@ -126,14 +126,14 @@ export class HostSystems {
   #entry(host: string | null): HostSystem {
     let entry = this.#entries.get(host);
     if (!entry) {
-      entry = { generation: 0, version: 0, nextRead: 0, listeners: new Set() };
+      entry = { generation: 0, version: 0, lastWrite: 0, nextRead: 0, listeners: new Set() };
       this.#entries.set(host, entry);
     }
     return entry;
   }
 
   system(host: string): string | undefined {
-    return this.#entries.get(host)?.mark?.system;
+    return this.#entries.get(host)?.system;
   }
 
   /** Only mounted rows keep a queued read or a retry timer alive. */
@@ -172,7 +172,7 @@ export class HostSystems {
       entry.generation++;
       entry.version++;
       entry.nextRead = 0;
-      delete entry.mark;
+      delete entry.system;
       if (!this.#targets.has(id) && !entry.listeners.size) this.#entries.delete(id);
       for (const listener of entry.listeners) listener();
       this.#schedule(id, entry);
@@ -215,7 +215,7 @@ export class HostSystems {
       cancel = () => reject(new Error("The queued inventory read is no longer current."));
       start = () =>
         resolve(
-          this.#read(host, () => this.#inner!.get(host), true).finally(() => {
+          this.#read(host, () => this.#inner!.get(host), read).finally(() => {
             if (entry.read === read) delete entry.read;
             this.#running--;
             this.#pump();
@@ -241,9 +241,8 @@ export class HostSystems {
   async #read(
     host: string | null,
     load: () => Promise<InventoryView>,
-    stored = false,
+    stored?: StoredRead,
   ): Promise<InventoryView> {
-    if (host === null || (this.#targets && !this.#targets.has(host))) return load();
     const entry = this.#entry(host);
     const generation = entry.generation;
     const version = ++entry.version;
@@ -252,23 +251,24 @@ export class HostSystems {
     entry.nextRead = Infinity;
     try {
       const view = await load();
-      const found = observation(view);
-      if (entry.generation === generation && found) {
-        const last = entry.mark;
-        if (
-          !last ||
-          found.at > last.at ||
-          (found.at === last.at && (stored === last.stored ? version > last.order : !stored))
-        ) {
-          entry.mark = { ...found, stored, order: version };
-          if (found.system !== last?.system) {
-            for (const listener of entry.listeners) listener();
-          }
-        }
+      if (entry.generation !== generation) return view;
+      if (stored) {
+        if (entry.read !== stored) return view;
+      } else {
+        // Existing callers get their original snapshot. A queued read has yet to take one.
+        if (entry.read && !this.#queue.has(entry.read)) delete entry.read;
+        if (version < entry.lastWrite) return view;
+        entry.lastWrite = version;
+      }
+      if (host === null || (this.#targets && !this.#targets.has(host))) return view;
+      const found = systemOf(view);
+      if (found && found !== entry.system) {
+        entry.system = found;
+        for (const listener of entry.listeners) listener();
       }
       return view;
     } catch (error) {
-      if (entry.version === version) {
+      if (host !== null && entry.version === version && (!stored || entry.read === stored)) {
         entry.nextRead = Date.now() + RETRY_MS;
         this.#schedule(host, entry);
       }

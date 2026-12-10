@@ -8,7 +8,7 @@ import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
 import { HostSystems, RETRY_MS, SYSTEM_REQUESTS, systemOf } from "./host-systems.ts";
 
 /** An inventory whose `os` check found `system`, failed, or never ran (`undefined`). */
-function inventory(system: string | undefined, distroId?: string): InventoryView {
+function inventory(system: string | undefined, distroId?: string, checkedMs = 1): InventoryView {
   const probes: InventoryView["probes"] =
     system === undefined
       ? []
@@ -17,8 +17,8 @@ function inventory(system: string | undefined, distroId?: string): InventoryView
             group: "os",
             status: system === "failed" ? "failed" : "found",
             reason: system === "failed" ? "the host did not answer" : null,
-            checkedMs: 1,
-            observedMs: system === "failed" ? null : 1,
+            checkedMs,
+            observedMs: system === "failed" ? null : checkedMs,
             data:
               system === "failed"
                 ? []
@@ -31,7 +31,7 @@ function inventory(system: string | undefined, distroId?: string): InventoryView
                       signedIn: "unknown",
                       login: false,
                       args: [],
-                      observedMs: 1,
+                      observedMs: checkedMs,
                     },
                   ],
           },
@@ -191,6 +191,48 @@ describe("HostSystems", () => {
     const failure = new Error("inventory unavailable");
     reads.at(-1)!.reject(failure);
     await expect(queued).rejects.toBe(failure);
+  });
+
+  test.each([
+    { host: "web", write: "run" },
+    { host: "web", write: "setDefaultShell" },
+    { host: null, write: "run" },
+    { host: null, write: "setDefaultShell" },
+  ])("a get after $write for $host reads the committed inventory", async ({ host, write }) => {
+    const { fake, reads, runs, shells } = client();
+    const systems = new HostSystems(fake);
+    const api = systems.client!;
+    if (host) systems.watch(host, () => {});
+    const before = api.get(host);
+    const empty = inventory(undefined);
+    const saved = inventory("Linux", "ubuntu");
+    saved.defaultShell = "/bin/zsh";
+    const commit = write === "run" ? api.run(host) : api.setDefaultShell(host, "/bin/zsh");
+    (write === "run" ? runs : shells)[0]!.resolve(saved);
+    expect(await commit).toBe(saved);
+    const launcher = api.get(host);
+    const settings = api.get(host);
+    expect(reads).toHaveLength(2);
+    reads[0]!.resolve(empty);
+    expect(await before).toBe(empty);
+    const another = api.get(host);
+    expect(reads).toHaveLength(2);
+    reads[1]!.resolve(saved);
+    for (const result of await Promise.all([launcher, settings, another]))
+      expect(result).toBe(saved);
+  });
+
+  test("a later live check wins when the desktop clock moves backward", async () => {
+    const { fake, runs } = client();
+    const systems = new HostSystems(fake);
+    const first = systems.client!.run("web");
+    runs[0]!.resolve(inventory("Darwin", undefined, 2000));
+    await first;
+    expect(systems.system("web")).toBe("Darwin");
+    const second = systems.client!.run("web");
+    runs[1]!.resolve(inventory("Linux", "ubuntu", 1000));
+    await second;
+    expect(systems.system("web")).toBe("Ubuntu");
   });
 
   test("keeps no system for This computer: its mark comes from the platform", async () => {
