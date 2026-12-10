@@ -39,6 +39,7 @@ export function ResponsiveFrame({
 }: ResponsiveFrameProps) {
   const phone = useSyncExternalStore(watchPhoneLayout, phoneLayout);
   const [hostSlot] = useState(slotHost);
+  const [desktopTreeVisible, setDesktopTreeVisible] = useState(false);
   const hostView = (
     <Mount
       host={hostSlot}
@@ -72,13 +73,14 @@ export function ResponsiveFrame({
           frame={desktop}
         />
       ) : (
-        <Frame {...desktop} sidebar={hostView} />
+        <Frame {...desktop} sidebar={hostView} onSidebarVisibilityChange={setDesktopTreeVisible} />
       )}
       {createPortal(
         <FrameContext
           value={{
             mode: phone ? "narrow" : shell.getState().frameMode,
             phone,
+            hostMarksVisible: phone ? desktop.navSheet && !desktop.cover : desktopTreeVisible,
             dismiss: dismissHosts,
           }}
         >

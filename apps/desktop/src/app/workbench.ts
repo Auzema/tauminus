@@ -191,6 +191,7 @@ export class Workbench {
       const { view } = this.hosts.getSnapshot();
       if (view === hostsSeen) return;
       hostsSeen = view;
+      this.hostSystems.retain(view);
       this.terminalTools.refreshHighlights();
       // A reload of the host file may have found settings this build drops.
       void this.migration?.load();

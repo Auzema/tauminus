@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
 
@@ -49,14 +49,15 @@ interface Pending {
 function client() {
   const reads: Pending[] = [];
   const runs: Pending[] = [];
+  const shells: Pending[] = [];
   const pending = (list: Pending[], host: string | null) =>
     new Promise<InventoryView>((resolve, reject) => list.push({ host, resolve, reject }));
   const fake: PreflightClient = {
     get: (host) => pending(reads, host),
     run: (host) => pending(runs, host),
-    setDefaultShell: () => Promise.resolve(inventory(undefined)),
+    setDefaultShell: (host) => pending(shells, host),
   };
-  return { fake, reads, runs };
+  return { fake, reads, runs, shells };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -79,16 +80,15 @@ describe("HostSystems", () => {
     const { fake, reads } = client();
     const systems = new HostSystems(fake);
     let heard = 0;
-    systems.subscribe(() => heard++);
-    systems.request("web");
-    systems.request("web");
+    systems.watch("web", () => heard++);
+    systems.watch("web", () => {});
     expect(reads.map((r) => r.host)).toEqual(["web"]);
     expect(systems.system("web")).toBeUndefined();
     reads[0]?.resolve(inventory("Windows"));
     await settle();
     expect(systems.system("web")).toBe("Windows");
     expect(heard).toBe(1);
-    systems.request("web");
+    systems.watch("web", () => {});
     expect(reads).toHaveLength(1);
   });
 
@@ -101,14 +101,14 @@ describe("HostSystems", () => {
     expect(run).toBeDefined();
     expect(systemOf(await run!)).toBe("Darwin");
     expect(systems.system("web")).toBe("Darwin");
-    systems.request("web");
+    systems.watch("web", () => {});
     expect(reads).toHaveLength(0);
   });
 
   test("drops a read that started before a newer check came in", async () => {
     const { fake, reads, runs } = client();
     const systems = new HostSystems(fake);
-    systems.request("web");
+    systems.watch("web", () => {});
     const run = systems.client?.run("web");
     runs[0]?.resolve(inventory("Windows"));
     await run;
@@ -131,53 +131,80 @@ describe("HostSystems", () => {
   });
 
   test("keeps no system for This computer: its mark comes from the platform", async () => {
-    const { fake, runs } = client();
+    const { fake, reads, runs } = client();
     const systems = new HostSystems(fake);
-    let heard = 0;
-    systems.subscribe(() => heard++);
     const run = systems.client?.run(null);
     runs[0]?.resolve(inventory("Windows"));
     expect(run).toBeDefined();
     expect(systemOf(await run!)).toBe("Windows");
-    expect(heard).toBe(0);
+    expect(reads).toHaveLength(0);
   });
 
   test(`runs at most ${SYSTEM_REQUESTS} reads at once and the rest in turn`, async () => {
     const { fake, reads } = client();
     const systems = new HostSystems(fake);
     const hosts = Array.from({ length: SYSTEM_REQUESTS + 2 }, (_, i) => `h${i}`);
-    for (const host of hosts) systems.request(host);
+    for (const host of hosts) systems.watch(host, () => {});
+    const unmount = systems.watch("hidden", () => {});
+    unmount();
     expect(reads).toHaveLength(SYSTEM_REQUESTS);
     reads[0]?.resolve(inventory("Linux"));
     await settle();
     expect(reads).toHaveLength(SYSTEM_REQUESTS + 1);
-    reads[1]?.reject(new Error("not ready"));
+    reads[1]?.resolve(inventory(undefined));
+    await settle();
+    reads[2]?.resolve(inventory(undefined));
     await settle();
     expect(reads.map((r) => r.host)).toEqual(hosts);
     expect(systems.system("h0")).toBe("Linux");
   });
 
-  test("asks again after a failed read only once RETRY_MS has passed", async () => {
-    const { fake, reads } = client();
-    let now = 1_000;
-    const systems = new HostSystems(fake, () => now);
-    systems.request("web");
-    reads[0]?.reject(new Error("not ready"));
-    await settle();
-    systems.request("web");
-    expect(reads).toHaveLength(1);
-    now += RETRY_MS;
-    systems.request("web");
-    expect(reads).toHaveLength(2);
-    reads[1]?.resolve(inventory("Windows"));
-    await settle();
-    expect(systems.system("web")).toBe("Windows");
+  test("resumes the cooldown on remount and cancels it on the last unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, reads } = client();
+      const systems = new HostSystems(fake);
+      const first = systems.watch("web", () => {});
+      const second = systems.watch("web", () => {});
+      reads[0]?.reject(new Error("not ready"));
+      await vi.advanceTimersByTimeAsync(RETRY_MS / 2);
+      first();
+      second();
+      await vi.advanceTimersByTimeAsync(RETRY_MS / 4);
+      const stop = systems.watch("web", () => {});
+      await vi.advanceTimersByTimeAsync(RETRY_MS / 4 - 1);
+      expect(reads).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toHaveLength(2);
+      stop();
+      reads[1]?.reject(new Error("still not ready"));
+      await vi.advanceTimersByTimeAsync(2 * RETRY_MS);
+      expect(reads).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("orders get, run and setDefaultShell by start and returns each caller its own result", async () => {
+    const { fake, reads, runs, shells } = client();
+    const systems = new HostSystems(fake);
+    const api = systems.client!;
+    const get = api.get("web");
+    const run = api.run("web");
+    const shell = api.setDefaultShell("web", "/bin/sh");
+    shells[0]?.resolve(inventory("Darwin"));
+    expect(systemOf(await shell)).toBe("Darwin");
+    runs[0]?.resolve(inventory("Linux"));
+    expect(systemOf(await run)).toBe("Linux");
+    reads[0]?.resolve(inventory("Windows"));
+    expect(systemOf(await get)).toBe("Windows");
+    expect(systems.system("web")).toBe("Darwin");
   });
 
   test("without a preflight client it asks nothing and knows nothing", () => {
     const systems = new HostSystems(undefined);
     expect(systems.client).toBeUndefined();
-    systems.request("web");
+    systems.watch("web", () => {});
     expect(systems.system("web")).toBeUndefined();
   });
 });

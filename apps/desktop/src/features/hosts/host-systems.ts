@@ -9,20 +9,25 @@
 // Rules, tested in host-systems.test.ts:
 //
 //   1. A row asks when it mounts; the store reads a host's kept checks once
-//      per window. After a failed read, a row that asks once RETRY_MS has
-//      passed reads again; until then the row keeps its generic icon.
+//      per destination. A mounted row retries a failed read after RETRY_MS.
 //   2. Every inventory the app's preflight client returns (a check run from
 //      Add host, Settings or the palette, a read by the launcher) updates the
 //      host at once, so a row follows a check without asking again.
-//   3. A read that started before a newer inventory arrived is dropped, so the
-//      system shown never goes back to an older check.
+//   3. Only the latest call started for the current destination can change its mark.
 //   4. A check that did not find the system keeps the one found before: a
 //      host that was offline for one check keeps its mark.
 //
 // Cost: a lookup is one map probe. At most SYSTEM_REQUESTS reads run at once;
-// the rest wait in a queue. Memory is one entry per host a row asked about.
+// the remaining mounted hosts wait in a queue.
 
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type {
+  GroupView,
+  HostsView,
+  HostView,
+  InventoryView,
+  PreflightClient,
+  SettingsSpec,
+} from "@/ipc/index.ts";
 
 /** Reads in flight at once. */
 export const SYSTEM_REQUESTS = 4;
@@ -36,69 +41,129 @@ export function systemOf(inventory: InventoryView): string | undefined {
   return probe.data[0]?.name || undefined;
 }
 
-export class HostSystems {
-  /** The client the app uses: the given one, with every inventory it returns kept here. */
-  readonly client: PreflightClient | undefined;
-  readonly #inner: PreflightClient | undefined;
-  readonly #now: () => number;
-  /** The system per host; `null` once a read answered without one. */
-  readonly #known = new Map<string, string | null>();
-  /** Bumped by every inventory kept for a host, so an older read is dropped. */
-  readonly #version = new Map<string, number>();
-  /** Hosts asked about and not failed; a failed one holds when it failed. */
-  readonly #asked = new Map<string, number | "asked">();
-  readonly #queue: string[] = [];
-  #running = 0;
-  readonly #listeners = new Set<() => void>();
+interface HostSystem {
+  system?: string;
+  version: number;
+  /** Infinity while reading or after success. A failure records its retry deadline. */
+  nextRead: number;
+  timer?: ReturnType<typeof setTimeout>;
+  listeners: Set<() => void>;
+}
 
-  constructor(inner: PreflightClient | undefined, now: () => number = Date.now) {
-    this.#inner = inner;
-    this.#now = now;
+/** The resolved route and account matter even when the saved host ID is unchanged. */
+function targetKey(host: HostView, groups: ReadonlyMap<string, GroupView>): string {
+  const levels = [host.settings];
+  for (let id = host.group; id && levels.length <= groups.size;) {
+    const group = groups.get(id);
+    if (!group) break;
+    levels.push(group.settings);
+    id = group.parent;
+  }
+  const setting = (key: keyof SettingsSpec) => levels.find((level) => level[key] != null)?.[key];
+  // A vault-supplied user can leave the display target unresolved.
+  const target = host.target ?? [
+    host.address,
+    setting("user"),
+    setting("port"),
+    setting("route"),
+    setting("jumps"),
+    setting("methods"),
+    setting("identityFiles"),
+    setting("identitiesOnly"),
+    setting("identityAgent"),
+  ];
+  return JSON.stringify([host.protocol, target, setting("identity")]);
+}
+
+export class HostSystems {
+  readonly client: PreflightClient | undefined;
+  readonly #entries = new Map<string, HostSystem>();
+  readonly #queue = new Set<string>();
+  #targets?: Map<string, string>;
+  #running = 0;
+
+  constructor(inner: PreflightClient | undefined) {
     this.client = inner && {
-      get: async (host) => this.#keep(host, await inner.get(host)),
-      run: async (host) => this.#keep(host, await inner.run(host)),
-      setDefaultShell: async (host, path) =>
-        this.#keep(host, await inner.setDefaultShell(host, path)),
+      get: (host) => this.#read(host, () => inner.get(host)),
+      run: (host) => this.#read(host, () => inner.run(host)),
+      setDefaultShell: (host, path) => this.#read(host, () => inner.setDefaultShell(host, path)),
     };
   }
 
-  subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  };
-
-  /** The system of a saved host, or `undefined` while it is not known. */
-  system(host: string): string | undefined {
-    return this.#known.get(host) ?? undefined;
+  #entry(host: string): HostSystem {
+    let entry = this.#entries.get(host);
+    if (!entry) {
+      entry = { version: 0, nextRead: 0, listeners: new Set() };
+      this.#entries.set(host, entry);
+    }
+    return entry;
   }
 
-  /** Reads the host's kept checks unless it was asked already (rule 1). */
-  request(host: string): void {
-    if (!this.#inner) return;
-    const asked = this.#asked.get(host);
-    if (asked === "asked" || (asked !== undefined && this.#now() - asked < RETRY_MS)) return;
-    this.#asked.set(host, "asked");
-    this.#queue.push(host);
+  system(host: string): string | undefined {
+    return this.#entries.get(host)?.system;
+  }
+
+  /** Only mounted rows keep a queued read or a retry timer alive. */
+  watch(host: string, listener: () => void): () => void {
+    if (!this.client) return () => {};
+    const entry = this.#entry(host);
+    entry.listeners.add(listener);
+    this.#schedule(host, entry);
+    return () => {
+      entry.listeners.delete(listener);
+      if (!entry.listeners.size) {
+        this.#cancel(host, entry);
+        if (this.#targets && !this.#targets.has(host)) this.#entries.delete(host);
+      }
+    };
+  }
+
+  /** A successful host list is authoritative even while its rows are unmounted. */
+  retain(view: HostsView): void {
+    if (!this.client) return;
+    const groups = new Map(view.groups.map((group) => [group.id, group]));
+    const previous = this.#targets;
+    this.#targets = new Map(view.hosts.map((host) => [host.id, targetKey(host, groups)]));
+    for (const [id, entry] of this.#entries) {
+      if (previous && previous.get(id) === this.#targets.get(id)) continue;
+      this.#cancel(id, entry);
+      entry.version++;
+      entry.nextRead = 0;
+      delete entry.system;
+      if (!this.#targets.has(id) && !entry.listeners.size) this.#entries.delete(id);
+      for (const listener of entry.listeners) listener();
+      this.#schedule(id, entry);
+    }
+  }
+
+  #cancel(host: string, entry: HostSystem): void {
+    this.#queue.delete(host);
+    clearTimeout(entry.timer);
+    delete entry.timer;
+  }
+
+  #schedule(host: string, entry: HostSystem): void {
+    if (!entry.listeners.size || entry.nextRead === Infinity) return;
+    if (this.#targets && !this.#targets.has(host)) return;
+    const delay = entry.nextRead - Date.now();
+    if (delay > 0) {
+      entry.timer ??= setTimeout(() => {
+        delete entry.timer;
+        this.#schedule(host, entry);
+      }, delay);
+      return;
+    }
+    this.#queue.add(host);
     this.#pump();
   }
 
   #pump(): void {
-    const inner = this.#inner;
-    if (!inner) return;
-    while (this.#running < SYSTEM_REQUESTS) {
-      const host = this.#queue.shift();
-      if (host === undefined) return;
+    for (const host of this.#queue) {
+      if (this.#running >= SYSTEM_REQUESTS) return;
+      this.#queue.delete(host);
       this.#running++;
-      const version = this.#version.get(host) ?? 0;
-      void inner
-        .get(host)
-        .then(
-          (view) => {
-            // Rule 3: a newer inventory came in while this read ran.
-            if ((this.#version.get(host) ?? 0) === version) this.#keep(host, view);
-          },
-          () => this.#asked.set(host, this.#now()),
-        )
+      void this.client!.get(host)
+        .catch(() => {})
         .finally(() => {
           this.#running--;
           this.#pump();
@@ -106,19 +171,26 @@ export class HostSystems {
     }
   }
 
-  #keep(host: string | null, view: InventoryView): InventoryView {
-    if (host === null) return view;
-    // A host the client answered for needs no read of its own.
-    this.#asked.set(host, "asked");
-    this.#version.set(host, (this.#version.get(host) ?? 0) + 1);
-    const found = systemOf(view);
-    const before = this.#known.get(host);
-    // Rule 4: a check without the system keeps the one found before.
-    const next = found ?? before ?? null;
-    if (next !== before) {
-      this.#known.set(host, next);
-      for (const listener of this.#listeners) listener();
+  async #read(host: string | null, load: () => Promise<InventoryView>): Promise<InventoryView> {
+    if (host === null || (this.#targets && !this.#targets.has(host))) return load();
+    const entry = this.#entry(host);
+    const version = ++entry.version;
+    this.#cancel(host, entry);
+    entry.nextRead = Infinity;
+    try {
+      const view = await load();
+      const found = systemOf(view);
+      if (entry.version === version && found && found !== entry.system) {
+        entry.system = found;
+        for (const listener of entry.listeners) listener();
+      }
+      return view;
+    } catch (error) {
+      if (entry.version === version) {
+        entry.nextRead = Date.now() + RETRY_MS;
+        this.#schedule(host, entry);
+      }
+      throw error;
     }
-    return view;
   }
 }

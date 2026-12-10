@@ -31,6 +31,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useEffectEvent,
   useId,
@@ -41,6 +42,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { useFrame } from "@/app/Frame.tsx";
 
 import { Button, IconButton, Spinner } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
@@ -1095,8 +1097,6 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-const noSubscribe = (): (() => void) => () => {};
-
 /**
  * A host's operating system mark (spec 7.4): This computer's from the
  * platform the app runs on, a saved host's from its last preflight check.
@@ -1113,12 +1113,15 @@ export function OsMark({
   systems?: HostSystems | undefined;
 }) {
   const id = host.id;
-  const checked = useSyncExternalStore(systems?.subscribe ?? noSubscribe, () =>
+  const { hostMarksVisible = true } = useFrame();
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      id === null || !systems || !hostMarksVisible ? noop : systems.watch(id, listener),
+    [id, systems, hostMarksVisible],
+  );
+  const checked = useSyncExternalStore(subscribe, () =>
     id === null ? undefined : systems?.system(id),
   );
-  useEffect(() => {
-    if (id !== null) systems?.request(id);
-  }, [systems, id]);
   const os = id === null ? localOs : checked;
   const mark = osMark(os);
   if (mark) {

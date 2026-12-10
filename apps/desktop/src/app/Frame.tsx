@@ -54,6 +54,8 @@ const PALETTE_CENTRE = "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-
 /** What the frame tells what sits in its sidebar slot. */
 interface FrameApi {
   phone?: boolean;
+  /** Host marks in a parked sidebar or covered rail do not need inventory reads. */
+  hostMarksVisible?: boolean;
   /** Synchronous visibility for read-only Inspector consumers, including covered startup. */
   inspectorVisible?: boolean;
   mode: FrameMode;
@@ -84,6 +86,7 @@ export function StatusLocation({
 }
 
 export interface FrameProps {
+  onSidebarVisibilityChange?: (visible: boolean) => void;
   /** The tree's content. It reads `useFrame()` to put a narrow window's sheet away. */
   sidebar: ReactNode;
   /** The icon rail's content, docked in place of the tree, and always in a narrow window. */
@@ -167,6 +170,7 @@ export function Frame({
   onDismiss,
   navSheet,
   onNavSheetChange,
+  onSidebarVisibilityChange,
   onModeChange,
   shortcuts,
   windowControls,
@@ -266,6 +270,10 @@ export function Frame({
   }, [overlayOpen, onCloseInspectorOverlay, onDismiss]);
 
   const navShown = mode === "narrow" ? navSheetOpen : navDocked;
+  useLayoutEffect(
+    () => onSidebarVisibilityChange?.(navShown && !cover),
+    [navShown, cover, onSidebarVisibilityChange],
+  );
   const toggleLabel =
     mode === "narrow"
       ? navSheetOpen
@@ -282,7 +290,7 @@ export function Frame({
   );
 
   const api = useMemo(
-    () => ({ mode, dismiss, inspectorVisible: inspectorShown && !cover }),
+    () => ({ mode, dismiss, inspectorVisible: inspectorShown && !cover, hostMarksVisible: !cover }),
     [mode, dismiss, inspectorShown, cover],
   );
 
