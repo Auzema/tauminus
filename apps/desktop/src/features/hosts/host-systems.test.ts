@@ -290,7 +290,33 @@ describe("HostSystems", () => {
     }
   });
 
-  test("orders get, run and setDefaultShell by start and returns each caller its own result", async () => {
+  test.each([true, false])(
+    "a shell preference save cannot mask an overlapping OS check (shell finishes first: %s)",
+    async (shellFirst) => {
+      const { fake, reads, runs, shells } = client();
+      const systems = new HostSystems(fake);
+      const api = systems.client!;
+      const ubuntu = inventory("Linux", "ubuntu");
+      const debian = inventory("Linux", "debian");
+      const initial = api.get("web");
+      reads[0]!.resolve(ubuntu);
+      await initial;
+      const check = api.run("web");
+      const preference = api.setDefaultShell("web", "/bin/zsh");
+      const saved = { ...ubuntu, defaultShell: "/bin/zsh" };
+      if (shellFirst) {
+        shells[0]!.resolve(saved);
+        await preference;
+      }
+      runs[0]!.resolve(debian);
+      expect(await check).toBe(debian);
+      if (!shellFirst) shells[0]!.resolve(saved);
+      expect(await preference).toBe(saved);
+      expect(systems.system("web")).toBe("Debian");
+    },
+  );
+
+  test("uses the OS from preflight and returns each caller its own inventory", async () => {
     const { fake, reads, runs, shells } = client();
     const systems = new HostSystems(fake);
     const api = systems.client!;
@@ -303,7 +329,7 @@ describe("HostSystems", () => {
     expect(systemOf(await run)).toBe("Linux");
     reads[0]?.resolve(inventory("Windows"));
     expect(systemOf(await get)).toBe("Windows");
-    expect(systems.system("web")).toBe("Darwin");
+    expect(systems.system("web")).toBe("Linux");
   });
 
   test("without a preflight client it asks nothing and knows nothing", () => {

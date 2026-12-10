@@ -10,11 +10,10 @@
 //
 //   1. A row asks when it mounts; the store reads a host's kept checks once
 //      per destination. A mounted row retries a failed read after RETRY_MS.
-//   2. Every inventory the app's preflight client returns (a check run from
-//      Add host, Settings or the palette, a read by the launcher) updates the
-//      host at once, so a row follows a check without asking again.
-//   3. A successful write retires any read already in flight. Overlapping
-//      writes use request order, independent of the desktop clock.
+//   2. Stored reads and live preflight checks update the row. A shell save
+//      changes the preference and carries a copy of the stored OS facts.
+//   3. A successful write makes subsequent callers read the new inventory.
+//      Overlapping live checks use request order, independent of the desktop clock.
 //   4. A check that did not find the system keeps the one found before: a
 //      host that was offline for one check keeps its mark.
 //
@@ -49,13 +48,14 @@ export function systemOf(inventory: InventoryView): string | undefined {
 interface StoredRead {
   result: Promise<InventoryView>;
   required: boolean;
+  shareable: boolean;
   start(): void;
   cancel(): void;
 }
 
 interface HostSystem {
   system?: string;
-  lastWrite: number;
+  lastCheck: number;
   generation: number;
   version: number;
   read?: StoredRead;
@@ -119,14 +119,23 @@ export class HostSystems {
     this.client = inner && {
       get: (host) => this.#stored(host, true),
       run: (host) => this.#read(host, () => inner.run(host)),
-      setDefaultShell: (host, path) => this.#read(host, () => inner.setDefaultShell(host, path)),
+      setDefaultShell: async (host, path) => {
+        const entry = this.#entry(host);
+        const generation = entry.generation;
+        const view = await inner.setDefaultShell(host, path);
+        const read = entry.read;
+        // A pending read can still supply the row's OS, but its shell preference may be stale.
+        if (entry.generation === generation && read && !this.#queue.has(read))
+          read.shareable = false;
+        return view;
+      },
     };
   }
 
   #entry(host: string | null): HostSystem {
     let entry = this.#entries.get(host);
     if (!entry) {
-      entry = { generation: 0, version: 0, lastWrite: 0, nextRead: 0, listeners: new Set() };
+      entry = { generation: 0, version: 0, lastCheck: 0, nextRead: 0, listeners: new Set() };
       this.#entries.set(host, entry);
     }
     return entry;
@@ -205,7 +214,7 @@ export class HostSystems {
   /** Rows can withdraw a queued lookup; an explicit caller still needs its result. */
   #stored(host: string | null, required: boolean): Promise<InventoryView> {
     const entry = this.#entry(host);
-    if (entry.read) {
+    if (entry.read?.shareable) {
       if (required) entry.read.required = true;
       return entry.read.result;
     }
@@ -222,7 +231,7 @@ export class HostSystems {
           }),
         );
     });
-    const read: StoredRead = { result, required, start, cancel };
+    const read: StoredRead = { result, required, shareable: true, start, cancel };
     entry.read = read;
     this.#queue.add(read);
     this.#pump();
@@ -257,8 +266,8 @@ export class HostSystems {
       } else {
         // Existing callers get their original snapshot. A queued read has yet to take one.
         if (entry.read && !this.#queue.has(entry.read)) delete entry.read;
-        if (version < entry.lastWrite) return view;
-        entry.lastWrite = version;
+        if (version < entry.lastCheck) return view;
+        entry.lastCheck = version;
       }
       if (host === null || (this.#targets && !this.#targets.has(host))) return view;
       const found = systemOf(view);
