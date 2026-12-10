@@ -5,10 +5,12 @@ use std::io::{self, Read as _};
 use std::net::IpAddr;
 use std::time::Duration;
 
+use postgres::fallible_iterator::FallibleIterator as _;
+use postgres::types::ToSql;
 use postgres::{Client, NoTls};
-use tauminus_team::{DeviceId, Entry, Hash, Invite, KeyKind, Log, SealedItem, VaultId};
+use tauminus_team::{DeviceId, Entry, Hash, Invite, KeyKind, Log, Role, SealedItem, VaultId};
 
-use super::{MAX_ENTRY, read_entries};
+use super::{AuditRow, MAX_ENTRY, audit_row, read_entries};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -78,48 +80,110 @@ fn checkpoint(row: &postgres::Row) -> Result<Invite, Error> {
 }
 
 pub(super) fn membership(pin: &Invite, entries: &[Entry]) -> Result<(), Error> {
-    let log = Log::join(pin, entries)?;
-    let history = framed(entries)?;
+    let first = entries.first().ok_or("empty membership request")?;
+    if entries
+        .windows(2)
+        .any(|pair| pair[0].seq.checked_add(1) != Some(pair[1].seq))
+    {
+        return Err("membership request must be a contiguous batch".into());
+    }
+    let id = first.vault;
+    let mut db = database()?;
+    let log = if first.seq == 0 {
+        Log::join(pin, entries)?
+    } else {
+        let mut log = current(&mut db, id, None, |_| {})?;
+        if log.invite().first != pin.first {
+            return Err("the submitted history forks the current membership".into());
+        }
+        log.extend(entries)?;
+        if !log.knows(pin.seq, &pin.head) {
+            return Err("the submitted history does not contain the trusted checkpoint".into());
+        }
+        log
+    };
     let (seq, head) = log.head();
     let seq = i64::try_from(seq)?;
-    let id = log.vault();
-    let mut db = database()?;
     let mut tx = db.transaction()?;
-    let added = tx.execute(
-        "INSERT INTO tauminus_hub.vaults (id, first_hash, sequence, head_hash, history)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING",
-        &[&&id.0[..], &&pin.first[..], &seq, &&head[..], &history],
-    )?;
-    if added == 0 {
-        let prior = checkpoint(&tx.query_one(LOCK, &[&&id.0[..]])?)?;
-        if prior.first != pin.first || !log.knows(prior.seq, &prior.head) {
-            return Err("the submitted history rolls back or forks the current membership".into());
+    if first.seq == 0 {
+        let added = tx.execute(
+            "INSERT INTO tauminus_hub.vaults (id, first_hash, sequence, head_hash, initial_history)
+             VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING",
+            &[
+                &&id.0[..],
+                &&pin.first[..],
+                &seq,
+                &&head[..],
+                &framed(entries)?,
+            ],
+        )?;
+        if added == 1 {
+            tx.commit()?;
+            return Ok(());
         }
-        if prior.head != head {
-            tx.execute(
-                "UPDATE tauminus_hub.vaults SET sequence=$2, head_hash=$3, history=$4 WHERE id=$1",
-                &[&&id.0[..], &seq, &&head[..], &history],
-            )?;
-        }
+    }
+    let prior = checkpoint(&tx.query_one(LOCK, &[&&id.0[..]])?)?;
+    if prior.first != pin.first
+        || !log.knows(prior.seq, &prior.head)
+        || entries.last().is_none_or(|entry| entry.seq < prior.seq)
+    {
+        return Err("the submitted history rolls back or forks the current membership".into());
+    }
+    let suffix = &entries[entries.partition_point(|entry| entry.seq <= prior.seq)..];
+    if let Some(next) = suffix.first() {
+        tx.execute(
+            "INSERT INTO tauminus_hub.membership_batches (vault,first_sequence,history)
+             VALUES ($1,$2,$3)",
+            &[&&id.0[..], &i64::try_from(next.seq)?, &framed(suffix)?],
+        )?;
+        tx.execute(
+            "UPDATE tauminus_hub.vaults SET sequence=$2,head_hash=$3 WHERE id=$1",
+            &[&&id.0[..], &seq, &&head[..]],
+        )?;
     }
     tx.commit()?;
     Ok(())
 }
 
-fn current(db: &mut Client, vault: VaultId, expected: Option<(u64, Hash)>) -> Result<Log, Error> {
+fn current(
+    db: &mut Client,
+    vault: VaultId,
+    expected: Option<(u64, Hash)>,
+    mut visit: impl FnMut(&[Entry]),
+) -> Result<Log, Error> {
     let row = db
         .query_opt(
-            "SELECT first_hash, sequence, head_hash, history FROM tauminus_hub.vaults WHERE id=$1",
+            "SELECT first_hash,sequence,head_hash,initial_history FROM tauminus_hub.vaults WHERE id=$1",
             &[&&vault.0[..]],
         )?
         .ok_or("unknown team vault")?;
     let pin = checkpoint(&row)?;
-    if expected.is_some_and(|head| head != (pin.seq, pin.head)) {
+    if expected.is_some_and(|expected| expected != (pin.seq, pin.head)) {
         return Err("the writer has a stale membership log".into());
     }
-    let history: &[u8] = row.try_get(3)?;
-    let log = Log::join(&pin, &read_entries(history)?)?;
-    if log.vault() != vault || log.head() != (pin.seq, pin.head) {
+    let entries = read_entries(row.try_get::<_, &[u8]>(3)?)?;
+    let mut log = Log::verify(&pin.first, &entries)?;
+    visit(&entries);
+    drop(entries);
+    drop(row);
+    let through = i64::try_from(pin.seq)?;
+    let key = &vault.0[..];
+    let params: [&(dyn ToSql + Sync); 2] = [&key, &through];
+    let mut batches = db.query_raw(
+        "SELECT first_sequence,history FROM tauminus_hub.membership_batches
+         WHERE vault=$1 AND first_sequence <= $2 ORDER BY first_sequence",
+        params,
+    )?;
+    while let Some(batch) = batches.next()? {
+        let start = u64::try_from(batch.try_get::<_, i64>(0)?)?;
+        let entries = read_entries(batch.try_get::<_, &[u8]>(1)?)?;
+        if entries.first().is_none_or(|entry| entry.seq != start) {
+            return Err("inconsistent stored membership batch".into());
+        }
+        log = log.append(&entries)?;
+        visit(&entries);
+    }
+    if log.vault() != vault || log.invite() != pin {
         return Err("inconsistent membership in the Hub database".into());
     }
     Ok(log)
@@ -140,6 +204,7 @@ pub(super) fn put() -> Result<(), Error> {
         &mut db,
         item.header.vault,
         Some((item.header.seq, item.header.head)),
+        |_| {},
     )?;
     item.verify_new_write(&log)?;
     let digest = item.digest();
@@ -168,7 +233,7 @@ pub(super) fn put() -> Result<(), Error> {
 /// release these stored bytes under the same lock as membership changes.
 pub(super) fn use_item(vault: VaultId, member: DeviceId, digest: Hash) -> Result<Vec<u8>, Error> {
     let mut db = database()?;
-    let log = current(&mut db, vault, None)?;
+    let log = current(&mut db, vault, None, |_| {})?;
     log.check_use(member, false)?;
     let mut tx = db.transaction()?;
     if checkpoint(&tx.query_one(LOCK, &[&&vault.0[..]])?)? != log.invite() {
@@ -189,4 +254,27 @@ pub(super) fn use_item(vault: VaultId, member: DeviceId, digest: Hash) -> Result
     item.verify_stored_version(&log)?;
     tx.commit()?;
     Ok(envelope)
+}
+
+/// Verify the entire history before evaluating the current role or returning
+/// any rows. Membership changes serialize with the final release decision.
+pub(super) fn audit_vault(vault: VaultId, reader: DeviceId) -> Result<Vec<AuditRow>, Error> {
+    let mut db = database()?;
+    let mut rows = Vec::new();
+    let log = current(&mut db, vault, None, |entries| {
+        rows.extend(entries.iter().map(audit_row));
+    })?;
+    let (seq, _) = log.head();
+    let access = log
+        .device_at(reader, seq)
+        .and_then(|card| log.role_at(&card.user, seq));
+    if !matches!(access, Some((Role::Admin, _))) {
+        return Err("only a current vault admin may read its membership audit".into());
+    }
+    let mut tx = db.transaction()?;
+    if checkpoint(&tx.query_one(LOCK, &[&&vault.0[..]])?)? != log.invite() {
+        return Err("membership changed before this audit could be released".into());
+    }
+    tx.commit()?;
+    Ok(rows)
 }

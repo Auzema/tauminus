@@ -124,6 +124,32 @@ Which of two valid versions of an item is newer is the sync layer's to
 say, from the stamps sealed inside each record (ADR 0030); the counter
 in the header only keeps two writes of one device apart.
 
+### Extending a persisted history
+
+The operator submits the signed creation history once. Later submissions may
+start at the next sequence or include a matching overlap. Each upload retains
+the byte and entry limits of the stream decoder. PostgreSQL keeps the first
+batch and each appended suffix as separate bounded rows. The receiver verifies
+the signed chain, then locks the vault to check the accepted prefix and commit
+the new entries and checkpoint together. Retrying the latest batch does not
+duplicate its records. A signed revocation uses the same extension path as a
+grant. Readers verify the ordered batches up to the checkpoint they observed.
+Running `init-db` upgrades the previous table in place and preserves its
+original signed history and encrypted item versions.
+
+### Reading the membership audit
+
+A trusted local operator can run
+`tauminus-hub audit-vault VAULT_ID DEVICE_ID [--event EVENT]` against the Hub's
+PostgreSQL database. The operator supplies the reader's device ID. The receiver
+verifies the stored signed history against the accepted checkpoint and checks
+that the device currently belongs to an admin of this vault. It rechecks that
+checkpoint under the vault lock before releasing any rows. Each row contains
+the sequence, operation name and signing device ID. Account labels, keys and
+credential details stay out of the output. The optional event filter uses the
+same operation names as the offline stream audit. Remote device authentication,
+delegated audit readers and session-share events require service support.
+
 ### What a revoke covers
 
 A removed member keeps every key and item it held. The app lists the

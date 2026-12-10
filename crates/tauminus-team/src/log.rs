@@ -323,6 +323,19 @@ impl Log {
         Ok(log)
     }
 
+    /// Consumes this verified state and checks a strictly contiguous suffix.
+    /// On error the partial state is dropped. Rebuilding from stored batches
+    /// can therefore extend the log without copying its complete history.
+    pub fn append<'a>(
+        mut self,
+        entries: impl IntoIterator<Item = &'a Entry>,
+    ) -> Result<Self, TeamError> {
+        for entry in entries {
+            self.apply(entry)?;
+        }
+        Ok(self)
+    }
+
     /// Adds the entries that follow the newest one this log holds; those
     /// it already holds, unchanged, are passed over. All or none: a log
     /// that fails to verify is left as it was. O(state) for the copy that

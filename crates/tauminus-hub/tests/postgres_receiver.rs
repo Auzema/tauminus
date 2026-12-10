@@ -127,7 +127,227 @@ fn database_config() -> postgres::Config {
         .user(&user)
         .dbname("tauminus_hub_test")
         .port(port);
+    if let Ok(password) = std::env::var("TAUMINUS_HUB_PGPASSWORD") {
+        config.password(password);
+    }
     config
+}
+
+#[test]
+#[ignore = "requires an isolated local PostgreSQL database named tauminus_hub_test"]
+fn admin_can_revoke_using_a_bounded_extension_of_a_long_verified_history() {
+    let config = database_config();
+    ok(&invoke(&["init-db"], &[]));
+    let mut db = config.connect(NoTls).unwrap();
+    let admin = device("fixture-admin");
+    let member = device("fixture-member");
+    let vault = VaultId::random().unwrap();
+    let (mut log, first) = Log::create(vault, &admin).unwrap();
+    let pin = log.invite();
+    let ring = Keyring::open(&log, &admin).unwrap();
+    let add = log
+        .add_member(&admin, &ring, member.card(), Role::Use, false)
+        .unwrap();
+    log = log.append([&add]).unwrap();
+    let mut prefix = vec![first, add];
+    // Model routine changes of access on the corrected receiver. The original
+    // request stays within one upload, and future changes travel as a suffix.
+    for sequence in 2..4096 {
+        let role = if sequence % 2 == 0 {
+            Role::Edit
+        } else {
+            Role::Use
+        };
+        let entry = log
+            .set_access(&admin, &ring, &member.card().user, (role, false), &[])
+            .unwrap();
+        log = log.append([&entry]).unwrap();
+        prefix.push(entry);
+    }
+    ok(&submit(pin, &prefix));
+    let data = put_fixture(&log, &admin, &ring, KeyKind::Data, 38);
+    let (vault_id, device_id, digest) = (hex(&vault.0), hex(&member.id().0), hex(&data.digest()));
+    let read = ["use-item", &vault_id, &device_id, &digest];
+    delivered(&invoke(&read, &[]), &data);
+
+    let anchor = log.invite();
+    let removal = log
+        .remove_member(&admin, &ring, &member.card().user, &[])
+        .unwrap();
+    let change = [removal];
+    ok(&submit(anchor, &change));
+    ok(&submit(anchor, &change));
+    let row = db
+        .query_one(
+            "SELECT v.sequence, count(b.first_sequence)::bigint FROM tauminus_hub.vaults v
+         JOIN tauminus_hub.membership_batches b ON b.vault=v.id WHERE v.id=$1 GROUP BY v.sequence",
+            &[&&vault.0[..]],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 4096);
+    assert_eq!(row.get::<_, i64>(1), 1);
+    refused(
+        &invoke(&read, &[]),
+        "not allowed: the device is not a current vault member",
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated local PostgreSQL database named tauminus_hub_test"]
+fn persisted_audit_checks_the_current_admin_before_emitting_filtered_rows() {
+    let config = database_config();
+    ok(&invoke(&["init-db"], &[]));
+    let mut db = config.connect(NoTls).unwrap();
+    let owner = device("fixture-owner-private-label");
+    let reader = device("fixture-reader-private-label");
+    let vault = VaultId::random().unwrap();
+    let (mut log, first) = Log::create(vault, &owner).unwrap();
+    let pin = log.invite();
+    let ring = Keyring::open(&log, &owner).unwrap();
+    let mut history = vec![first];
+    let vault_hex = hex(&vault.0);
+    let owner_hex = hex(&owner.id().0);
+    let reader_hex = hex(&reader.id().0);
+    let read = ["audit-vault", &vault_hex, &reader_hex];
+    let filtered = [
+        "audit-vault",
+        &vault_hex,
+        &reader_hex,
+        "--event",
+        "add-member",
+    ];
+    let denied = "only a current vault admin may read its membership audit";
+
+    let add = log
+        .add_member(&owner, &ring, reader.card(), Role::Edit, true)
+        .unwrap();
+    publish_change(&mut log, &mut history, pin, add);
+    refused(&invoke(&filtered, &[]), denied);
+    let grant = log
+        .set_access(&owner, &ring, &reader.card().user, (Role::Admin, true), &[])
+        .unwrap();
+    publish_change(&mut log, &mut history, pin, grant);
+    let row = |index: usize, event: &str| format!("{}\t{event}\t{owner_hex}\n", history[index].seq);
+    let expected = row(0, "create") + &row(1, "add-member") + &row(2, "set-access");
+    for (args, stdout) in [(&read[..], expected), (&filtered[..], row(1, "add-member"))] {
+        let result = invoke(args, &[]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, stdout.as_bytes());
+        assert_eq!(result.stderr.as_slice(), b"");
+    }
+    ok(&invoke(
+        &[
+            "audit-vault",
+            &vault_hex,
+            &reader_hex,
+            "--event",
+            "remove-device",
+        ],
+        &[],
+    ));
+
+    check_audit_device_scope(&mut log, &mut history, pin, &owner, &reader);
+    let ring = Keyring::open(&log, &owner).unwrap();
+    let demote = log
+        .set_access(&owner, &ring, &reader.card().user, (Role::Edit, true), &[])
+        .unwrap();
+    log.extend([&demote]).unwrap();
+    history.push(demote);
+    let mut gate = config.connect(NoTls).unwrap();
+    let gate_pid = gate
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut held = gate.transaction().unwrap();
+    held.query_one(
+        "SELECT id FROM tauminus_hub.vaults WHERE id=$1 FOR UPDATE",
+        &[&&vault.0[..]],
+    )
+    .unwrap();
+    let demotion = membership(pin, &history);
+    let demotion_pid = blocked_receiver(&mut db, gate_pid);
+    let pending_read = start(&filtered, &[]);
+    blocked_receiver(&mut db, demotion_pid);
+    held.commit().unwrap();
+    ok(&demotion.wait_with_output().unwrap());
+    refused(
+        &pending_read.wait_with_output().unwrap(),
+        "membership changed before this audit could be released",
+    );
+    refused(&invoke(&read, &[]), denied);
+
+    // Even a filter matching the first entry cannot release a prefix of a corrupt history.
+    db.execute(
+        "UPDATE tauminus_hub.membership_batches SET history=set_byte(history, octet_length(history)-1,
+         get_byte(history, octet_length(history)-1) # 1) WHERE vault=$1 AND first_sequence=(
+         SELECT max(first_sequence) FROM tauminus_hub.membership_batches WHERE vault=$1)",
+        &[&&vault.0[..]],
+    )
+    .unwrap();
+    let corrupt = invoke(
+        &["audit-vault", &vault_hex, &owner_hex, "--event", "create"],
+        &[],
+    );
+    assert_eq!(corrupt.status.code(), Some(1));
+    assert_eq!(corrupt.stdout.as_slice(), b"");
+    assert_ne!(corrupt.stderr.as_slice(), b"");
+    assert!(!String::from_utf8_lossy(&corrupt.stderr).contains("private-label"));
+}
+
+fn check_audit_device_scope(
+    log: &mut Log,
+    history: &mut Vec<Entry>,
+    pin: Invite,
+    owner: &DeviceKeys,
+    reader: &DeviceKeys,
+) {
+    let vault_hex = hex(&log.vault().0);
+    let reader_hex = hex(&reader.id().0);
+    let denied = "only a current vault admin may read its membership audit";
+    let second_device = DeviceKeys::generate(reader.card().user.clone()).unwrap();
+    let reader_ring = Keyring::open(log, reader).unwrap();
+    let added = log
+        .add_device(reader, &reader_ring, second_device.card())
+        .unwrap();
+    let added_seq = added.seq;
+    publish_change(log, history, pin, added);
+    let device_id = hex(&second_device.id().0);
+    let from_second = invoke(
+        &[
+            "audit-vault",
+            &vault_hex,
+            &device_id,
+            "--event",
+            "add-device",
+        ],
+        &[],
+    );
+    assert!(from_second.status.success());
+    assert_eq!(
+        from_second.stdout,
+        format!("{added_seq}\tadd-device\t{reader_hex}\n").as_bytes()
+    );
+    assert_eq!(from_second.stderr.as_slice(), b"");
+    let removed = log
+        .remove_device(reader, &reader_ring, second_device.id(), &[])
+        .unwrap();
+    publish_change(log, history, pin, removed);
+    refused(
+        &invoke(&["audit-vault", &vault_hex, &device_id], &[]),
+        denied,
+    );
+
+    let other = VaultId::random().unwrap();
+    let (other_log, first) = Log::create(other, owner).unwrap();
+    ok(&submit(other_log.invite(), &[first]));
+    refused(
+        &invoke(&["audit-vault", &hex(&other.0), &reader_hex], &[]),
+        denied,
+    );
 }
 
 #[test]

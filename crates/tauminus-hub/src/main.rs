@@ -26,7 +26,7 @@ TAUMINUS_HUB_PGHOST, TAUMINUS_HUB_PGUSER and TAUMINUS_HUB_PGDATABASE.
 TAUMINUS_HUB_PGPORT and TAUMINUS_HUB_PGPASSWORD are optional.
   init-db                         Create the Hub tables.
   accept-membership FIRST_HASH CHECKPOINT_SEQUENCE CHECKPOINT_HASH
-                                  Read the framed signed membership history;
+                                  Read a bounded full history or signed suffix;
                                   commit only a verified extension.
   put-item                        Read one canonical signed ciphertext envelope;
                                   authorize against current membership before storage.
@@ -35,7 +35,12 @@ TAUMINUS_HUB_PGPORT and TAUMINUS_HUB_PGPASSWORD are optional.
                                   a current member with use permission. A
                                   credential version needs the separate grant.
                                   The local operator identifies the device.
-                                  IDs have 32 hexadecimal digits.";
+                                  IDs have 32 hexadecimal digits.
+  audit-vault VAULT_ID DEVICE_ID [--event EVENT]
+                                  Read the persisted signed membership history
+                                  for a current admin of that vault. The trusted
+                                  local operator identifies the reader device.
+                                  Output fields and events match audit-membership.";
 
 const EVENTS: [&str; 6] = [
     "create",
@@ -101,6 +106,38 @@ fn read_entries(mut input: impl BufRead) -> Result<Vec<Entry>, &'static str> {
     Ok(entries)
 }
 
+fn event_filter(args: &[String]) -> Result<Option<&str>, &'static str> {
+    match args {
+        [] => Ok(None),
+        [flag, kind] if flag == "--event" && EVENTS.contains(&kind.as_str()) => Ok(Some(kind)),
+        _ => Err(HELP),
+    }
+}
+
+type AuditRow = (u64, &'static str, DeviceId);
+
+fn audit_row(entry: &Entry) -> AuditRow {
+    (entry.seq, event(&entry.op), entry.signer)
+}
+
+fn write_audit(
+    rows: impl IntoIterator<Item = AuditRow>,
+    filter: Option<&str>,
+    mut out: impl Write,
+) -> io::Result<()> {
+    for (seq, kind, signer) in rows {
+        if filter.is_some_and(|wanted| wanted != kind) {
+            continue;
+        }
+        write!(out, "{seq}\t{kind}\t")?;
+        for byte in signer.0 {
+            write!(out, "{byte:02x}")?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 fn run(args: &[String], mut out: impl Write) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(args, [help] if help == "--help" || help == "-h") {
         writeln!(out, "{HELP}")?;
@@ -121,23 +158,26 @@ fn run(args: &[String], mut out: impl Write) -> Result<(), Box<dyn std::error::E
         out.write_all(&receiver::use_item(vault, member, parse_hash(version)?)?)?;
         return Ok(());
     }
+    if let [cmd, vault, device, rest @ ..] = args
+        && cmd == "audit-vault"
+    {
+        let vault = VaultId(parse_hex(vault).ok_or("expected a 32-digit hexadecimal vault ID")?);
+        let reader =
+            DeviceId(parse_hex(device).ok_or("expected a 32-digit hexadecimal device ID")?);
+        let filter = event_filter(rest)?;
+        write_audit(receiver::audit_vault(vault, reader)?, filter, out)?;
+        return Ok(());
+    }
     let [command, first, sequence, head, rest @ ..] = args else {
         return Err(HELP.into());
     };
     if command != "audit-membership" && command != "accept-membership" {
         return Err(HELP.into());
     }
-    let filter = match rest {
-        [] => None,
-        [flag, kind]
-            if command == "audit-membership"
-                && flag == "--event"
-                && EVENTS.contains(&kind.as_str()) =>
-        {
-            Some(kind.as_str())
-        }
-        _ => return Err(HELP.into()),
-    };
+    if command == "accept-membership" && !rest.is_empty() {
+        return Err(HELP.into());
+    }
+    let filter = event_filter(rest)?;
     let invite = Invite {
         first: parse_hash(first)?,
         seq: sequence.parse()?,
@@ -148,17 +188,7 @@ fn run(args: &[String], mut out: impl Write) -> Result<(), Box<dyn std::error::E
         return receiver::membership(&invite, &entries);
     }
     Log::join(&invite, &entries)?;
-    for entry in entries {
-        let kind = event(&entry.op);
-        if filter.is_some_and(|wanted| wanted != kind) {
-            continue;
-        }
-        write!(out, "{}\t{kind}\t", entry.seq)?;
-        for byte in entry.signer.0 {
-            write!(out, "{byte:02x}")?;
-        }
-        writeln!(out)?;
-    }
+    write_audit(entries.iter().map(audit_row), filter, out)?;
     Ok(())
 }
 
