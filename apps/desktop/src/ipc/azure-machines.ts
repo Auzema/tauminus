@@ -12,7 +12,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { AzureAsk, AzureInventory, AzureMachine, AzureScope, AzureSsh };
+export type { AzureAsk, AzureMachine, AzureScope, AzureSsh };
 
 export interface AzureClient {
   scopes(): Promise<AzureScope[]>;
