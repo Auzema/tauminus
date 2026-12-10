@@ -12,10 +12,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { HostMoveTarget, HostView, ProjectForge, ProjectView } from "@/ipc/index.ts";
+import type {
+  HostMoveTarget,
+  HostView,
+  InventoryView,
+  PreflightClient,
+  ProjectForge,
+  ProjectView,
+} from "@/ipc/index.ts";
 
 import { AvatarStore, RECHECK_MS } from "./avatar-store.ts";
-import { HostSystems } from "./host-systems.ts";
+import { HostSystems, RETRY_MS } from "./host-systems.ts";
 import type { HostNode, TabRef } from "./host-tree.ts";
 import { HostTree, type HostTreeProps, PLACE_LABEL, VIRTUAL_AT } from "./HostTree.tsx";
 import { type MoveOutcome, reorder } from "./reorder.ts";
@@ -783,7 +790,7 @@ function renderTreeWithSessionInfo(initialOpen?: string) {
             <Menu
               {...props}
               items={[
-                { label: "Share session…", reason: "No relay" },
+                { label: "Share sessionâ€¦", reason: "No relay" },
                 { label: "Session info", icon: <Info />, run: () => setInfoTab(tabId) },
                 { label: "Rename tab", run: rename },
               ]}
@@ -933,41 +940,44 @@ function StatefulTree({
   );
 }
 
-/** A preflight client whose kept checks found `system` on `web` and none on `db`. */
-const systemsWith = (system: string) =>
-  new HostSystems({
-    get: (host) =>
-      Promise.resolve({
-        probes:
-          host === "web"
-            ? [
-                {
-                  group: "os",
-                  status: "found",
-                  reason: null,
-                  checkedMs: 1,
-                  observedMs: 1,
-                  data: [
-                    {
-                      name: system,
-                      path: "x86_64",
-                      version: null,
-                      signedIn: "unknown",
-                      login: false,
-                      args: [],
-                      observedMs: 1,
-                    },
-                  ],
-                },
-              ]
-            : [],
-        defaultShell: null,
-        tmuxControl: { enabled: false, needsUpdate: false, reason: null },
-        herdrBackgroundSessions: { enabled: false, needsUpdate: false, reason: null },
-      }),
+const systemInventory = (system?: string): InventoryView => {
+  const off = { enabled: false, needsUpdate: false, reason: null };
+  return {
+    defaultShell: null,
+    tmuxControl: off,
+    herdrBackgroundSessions: off,
+    probes: system
+      ? [
+          {
+            group: "os",
+            status: "found",
+            reason: null,
+            checkedMs: 1,
+            observedMs: 1,
+            data: [
+              {
+                name: system,
+                path: "x86_64",
+                version: null,
+                signedIn: "unknown",
+                login: false,
+                args: [],
+                observedMs: 1,
+              },
+            ],
+          },
+        ]
+      : [],
+  };
+};
+
+function systemsWith(get: PreflightClient["get"]) {
+  return new HostSystems({
+    get,
     run: () => Promise.reject(new Error("not used")),
     setDefaultShell: () => Promise.reject(new Error("not used")),
   });
+}
 const markOf = (name: string) =>
   rowOf(name).querySelector("[data-mark]")?.getAttribute("data-mark");
 
@@ -982,7 +992,9 @@ describe("HostTree marks", () => {
   });
 
   it("shows a saved host's checked system, and the server icon where none is known", async () => {
-    const systems = systemsWith("Windows");
+    const systems = systemsWith(async (host) =>
+      systemInventory(host === "web" ? "Windows" : undefined),
+    );
     await show({ systems });
     await expect.poll(() => markOf("web")).toBe("Windows");
     // db was never checked; This computer runs Linux, which has no mark.
@@ -992,6 +1004,31 @@ describe("HostTree marks", () => {
     expect(rowOf("This computer").querySelector("[data-os]")?.getAttribute("data-os")).toBe(
       "Linux",
     );
+  });
+
+  it("retries a failed inventory read while the same saved row stays mounted", async () => {
+    let fail!: (reason: Error) => void;
+    const pending = new Promise<InventoryView>((_, reject) => {
+      fail = reject;
+    });
+    const get = vi
+      .fn<PreflightClient["get"]>()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(systemInventory("Windows"));
+    const { screen } = await show({ systems: systemsWith(get), hosts: [WEB] });
+    expect(get).toHaveBeenCalledExactlyOnceWith("web");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      fail(new Error("Storage is temporarily unavailable"));
+      await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+      expect(get).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect.poll(() => markOf("web")).toBe("Windows");
+    await screen.unmount();
   });
 
   it("draws a tab row with the icon it is given, else the terminal icon", async () => {

@@ -8,6 +8,7 @@ import {
   guardClient,
   type FilesClient,
   type HostLinkClient,
+  type HostsView,
   type LifecycleClient,
   type InstallClient,
   type HostDependenciesClient,
@@ -185,16 +186,6 @@ export class Workbench {
     this.triggers = options.triggers
       ? new TriggersStore(options.triggers, () => this.terminalTools.refreshHighlights())
       : undefined;
-    // A host or group may name other sets now.
-    let hostsSeen = this.hosts.getSnapshot().view;
-    this.hosts.subscribe(() => {
-      const { view } = this.hosts.getSnapshot();
-      if (view === hostsSeen) return;
-      hostsSeen = view;
-      this.terminalTools.refreshHighlights();
-      // A reload of the host file may have found settings this build drops.
-      void this.migration?.load();
-    });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
     void this.updates?.loadVersion();
     this.deviceView = options.deviceView;
@@ -243,6 +234,28 @@ export class Workbench {
       },
       (text) => this.#takeKeymap(text),
     );
+    let hostsSeen: HostsView | undefined;
+    const refreshHostSystems = () => {
+      if (!this.preflight || !hostsSeen) return;
+      const users = new Map(this.vault.getSnapshot().identities.map((i) => [i.id, i.user]));
+      this.hostSystems.retain(hostsSeen, (id) => this.settings.connectionDefaults(id), users);
+    };
+    const stopHosts = this.hosts.subscribe(() => {
+      const { status, view } = this.hosts.getSnapshot();
+      if (status !== "ready" || view === hostsSeen) return;
+      hostsSeen = view;
+      refreshHostSystems();
+      this.terminalTools.refreshHighlights();
+      // A reload of the host file may have found settings this build drops.
+      void this.migration?.load();
+    });
+    const stopSettings = this.settings.onConnectionsChange(refreshHostSystems);
+    const stopVault = this.vault.subscribe(refreshHostSystems);
+    this.#stopHostSystems = () => {
+      stopHosts();
+      stopSettings();
+      stopVault();
+    };
     this.windowLifecycle.watchLifecycle(options);
     this.hostActions.watchReview();
     // Under "system" the OS can switch light and dark at any time; the
@@ -413,6 +426,7 @@ export class Workbench {
   readonly #toastsHeld: string[] = [];
 
   #stopScheme: (() => void) | undefined;
+  readonly #stopHostSystems: () => void;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -496,6 +510,7 @@ export class Workbench {
     this.terminalTools.dispose();
     this.windowLifecycle.dispose();
     this.#stopScheme?.();
+    this.#stopHostSystems();
     this.inventory?.dispose();
     this.agentActivity.dispose();
     this.heldCalls.dispose();
