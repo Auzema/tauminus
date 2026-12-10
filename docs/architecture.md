@@ -160,18 +160,18 @@ Later milestones delete more, per the
 
 ### Rebuild dependency inventory
 
-The comparison starts at `0ac58f03`, the parent of the commit introducing the rebuild plan. The tables cover the packages still present from every new external name/version pair in the Cargo and pnpm locks, including replacements of an older version, build tools and target-specific packages. The Rust table also includes existing transitive crates taken as new direct dependencies. The JavaScript table includes the existing headless terminal parser used for recording playback. A source import scan of the desktop's TypeScript, JavaScript and CSS found uses for all 34 direct production dependencies. The old `cmdk` palette and the Inter font have left the manifest and lock. A Rust source scan also found unused direct declarations of `serde` and `tracing` in the cloud adapter and `tracing` in the secrets adapter. Removing those declarations preserves the crates used by other adapters.
+The comparison starts at `0ac58f03`, the parent of the commit introducing the rebuild plan. The tables cover the packages still present from every new external name/version pair in the Cargo and pnpm locks, including replacements of an older version, build tools and target-specific packages. The Rust table also includes existing transitive crates taken as new direct dependencies. The JavaScript table includes the existing headless terminal parser used for recording playback. A source import scan of the desktop's TypeScript, JavaScript and CSS found uses for all 34 direct production dependencies. The old `cmdk` palette and the Inter font have left the manifest and lock. The cloud and secrets adapters dropped unused direct `tracing` declarations. The cloud adapter uses `serde` directly to deserialize GCE operation errors.
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML dependencies checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (120)</summary>
+<summary>Rust packages (124)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
 | --- | --- | --- | --- | ---: |
@@ -224,6 +224,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `libappindicator@0.10.0` | Rust safe bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 51,736 |
 | `libappindicator-sys@0.10.0` | Rust sys bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 10,040 |
 | `libloading@0.9.1` | Bindings around the platform's dynamic library loading primitives with greatly improved memory safety | ISC | Active · 2026-11-13 | 31,795 |
+| `libyaml-rs@0.3.0` | Parses YAML into the events `yaml_serde` uses to decode GCE operation errors | MIT | Active · 2026-03-11 | 64,160 |
 | `markup5ever@0.40.0` | Common code for xml5ever and html5ever | MIT OR Apache-2.0 | Active · 2026-11-17 | 19,195 |
 | `muda@0.22.0` | Menu Utilities for Desktop Applications | Apache-2.0 OR MIT | Active · 2026-12-05 | 142,713 |
 | `objc2-uniform-type-identifiers@0.3.2` | Bindings to the UniformTypeIdentifiers framework | Zlib OR Apache-2.0 OR MIT | Active · 2026-11-21 | 16,935 |
@@ -239,10 +240,11 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `png@0.18.1` | PNG decoding and encoding library in pure Rust | MIT OR Apache-2.0 | Active · 2026-09-23 | 125,800 |
 | `quick-error@2.0.1` | A macro which makes error types pleasant to write | MIT OR Apache-2.0 | Quiet · 2024-04-21 | 14,265 |
 | `rand@0.10.4` | Random number generators and other randomness functionality | MIT OR Apache-2.0 | Active · 2026-12-06 | 107,579 |
-| `regex@1.13.2` | An implementation of regular expressions for Rust. This implementation uses finite automata and guarantees linear time matching on all inputs | MIT OR Apache-2.0 | Active · 2026-11-18 | 162,594 |
+| `regex@1.13.2` | Matches terminal highlight rules and GCE capacity messages for the requested VM type and zone | MIT OR Apache-2.0 | Active · 2026-11-18 | 162,594 |
 | `regex-automata@0.4.19` | Automata construction and matching using regular expressions | MIT OR Apache-2.0 | Active · 2026-11-18 | 630,798 |
 | `regex-syntax@0.8.12` | A regular expression parser | MIT OR Apache-2.0 | Active · 2026-11-18 | 359,630 |
 | `rfd@0.18.0` | Rusty File Dialog | MIT | Active · 2026-11-28 | 64,282 |
+| `ryu@1.0.23` | Formats floating-point values for `yaml_serde`, the cloud adapter's YAML decoder | Apache-2.0 OR BSL-1.0 | Active · 2026-08-06 | 52,823 |
 | `selectors@0.41.0` | CSS Selectors matching for Rust | MPL-2.0 | Active · 2026-12-06 | 69,626 |
 | `semver@1.0.28` | Parser and evaluator for Cargo's flavor of Semantic Versioning | MIT OR Apache-2.0 | Active · 2026-06-24 | 33,064 |
 | `serde_json@1.0.157` | A JSON serialization file format | MIT OR Apache-2.0 | Active · 2026-12-07 | 160,492 |
@@ -293,6 +295,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active · 2026-12-06 | 235,667 |
 | `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active · 2026-11-11 | 220,549 |
 | `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active · 2026-12-01 | 15,952 |
+| `yaml_serde@0.10.7` | Decodes YAML errors from `gcloud` so the cloud adapter can recognize a refused VM launch | MIT OR Apache-2.0 | Active · 2026-08-18 | 72,752 |
 | `zeroize@1.9.2` | Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms | Apache-2.0 OR MIT | Active · 2026-12-07 | 30,529 |
 | `zune-core@0.5.4` | Core utilities for image processing in the zune family of crates | MIT OR Apache-2.0 OR Zlib | Active · 2026-12-07 | 30,963 |
 | `zune-jpeg@0.5.15` | A fast, correct and safe jpeg decoder | MIT OR Apache-2.0 OR Zlib | Active · 2026-12-07 | 88,879 |
