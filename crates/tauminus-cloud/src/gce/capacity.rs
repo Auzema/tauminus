@@ -100,7 +100,24 @@ struct OperationError {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ErrorDetail {
-    error_info: ErrorInfo,
+    #[serde(default, deserialize_with = "present_detail")]
+    error_info: Option<ErrorInfo>,
+    #[serde(default, deserialize_with = "present_detail")]
+    localized_message: Option<LocalizedMessage>,
+}
+
+// A detail may be absent, but an explicitly null detail is an incomplete response.
+fn present_detail<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalizedMessage {
+    locale: String,
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +125,7 @@ struct ErrorDetail {
 struct ErrorInfo {
     domain: String,
     reason: String,
+    #[serde(alias = "metadatas")]
     metadata: Metadata,
 }
 
@@ -129,7 +147,16 @@ pub(super) fn yaml_refusal(yaml: &str, launch: &GceLaunch) -> bool {
     };
     (error.code == code || (error.code == WITH_DETAILS && code == EXHAUSTED))
         && error.error_details.iter().all(|detail| {
-            let info = &detail.error_info;
+            if detail
+                .localized_message
+                .as_ref()
+                .is_some_and(|text| text.locale.trim().is_empty() || text.message.trim().is_empty())
+            {
+                return false;
+            }
+            let Some(info) = &detail.error_info else {
+                return detail.localized_message.is_some();
+            };
             info.domain == "compute.googleapis.com"
                 && (info.reason == error.code
                     || info

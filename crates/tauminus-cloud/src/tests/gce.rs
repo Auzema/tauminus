@@ -601,6 +601,9 @@ const SDK_YAML: &str = "\
 ---
 code: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS
 errorDetails:
+- localizedMessage:
+    locale: fr-FR
+    message: Essayez une autre zone.
 - errorInfo:
     domain: compute.googleapis.com
     metadata:
@@ -645,6 +648,8 @@ async fn initial_capacity_detailed_zone_refusals_release_the_single_zonal_create
         DETAILED_MESSAGE.to_owned(),
         format!("Could not fetch resource:\n - {VM_UNAVAILABLE}"),
         SDK_YAML.to_owned(),
+        SDK_YAML.replace("- errorInfo:", "  errorInfo:"),
+        SDK_YAML.replace("metadata:", "metadatas:"),
         format!(
             "---\ncode: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS\nmessage: >-\n  {DETAILED_MESSAGE}"
         ),
@@ -671,6 +676,10 @@ async fn ambiguous_initial_capacity_responses_remain_uncertain() {
         SDK_YAML.replace("zone: us-central1-a", "zone: us-central1-b"),
         SDK_YAML.replace("vmType: n2-standard-2", "vmType: a2-highgpu-1g"),
         SDK_YAML.replace("vmType: n2-standard-2", "projectId: other-project"),
+        SDK_YAML.replace("locale: fr-FR", "unexpected: fr-FR"),
+        SDK_YAML.replace("localizedMessage:", "anotherError:"),
+        SDK_YAML.replace("- errorInfo:", "- localizedMessage: null\n  errorInfo:"),
+        SDK_YAML.replace("message: Essayez une autre zone.", "message: ''"),
         SDK_YAML.replace(
             "reason: cpu_availability,local_ssd_availability",
             "reason: internal_error",
