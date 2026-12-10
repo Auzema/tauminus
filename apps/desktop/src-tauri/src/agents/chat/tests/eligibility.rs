@@ -52,7 +52,7 @@ fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
     let mut root = PathBuf::new();
     let (app, _scratch) = app_with_builder(
         name,
-        |config| root = config.parent().unwrap().to_owned(),
+        |config| config.parent().unwrap().clone_into(&mut root),
         builder,
     );
     let folder = root.join("project");
@@ -64,28 +64,7 @@ fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
         json!({"input":{"host":null,"path":folder,"name":"Chat"}}),
     )
     .unwrap();
-    let inventory = HostInventory {
-        probes: vec![ProbeResult {
-            group: "claude".into(),
-            status: CheckStatus::Found,
-            reason: None,
-            checked_ms: 1,
-            observed_ms: Some(1),
-            data: vec![Discovery {
-                name: "claude".into(),
-                path: program.to_str().unwrap().into(),
-                version: Some("2.1.286".into()),
-                signed_in: SignIn::Unknown,
-                login: false,
-                args: vec![],
-                observed_ms: Some(1),
-            }],
-        }],
-        ..HostInventory::default()
-    };
-    let state = app.state::<crate::settings::StateDb>();
-    let store = tauminus_store::preflight::StateInventory::new(state.store.clone().unwrap());
-    tauri::async_runtime::block_on(store.put(&HostRef::Local, &inventory, 1)).unwrap();
+    register_fixture_cli(&app, &program);
     call(
         &app,
         "agent_set_host_mode",
@@ -105,13 +84,13 @@ fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
     let key = &raw["key"];
     let session = &raw["session"];
     wait_launches(&folder, 1);
-    let argv = fs::read_to_string(folder.join("launches")).unwrap();
+    let launch = fs::read_to_string(folder.join("launches")).unwrap();
     assert!(
-        argv.contains(&format!("[--permission-mode][{permission}]")),
-        "{argv}"
+        launch.contains(&format!("[--permission-mode][{permission}]")),
+        "{launch}"
     );
     for arg in args {
-        assert!(argv.contains(&format!("[{arg}]")), "{argv}");
+        assert!(launch.contains(&format!("[{arg}]")), "{launch}");
     }
     assert!(raw["conversation"].is_string());
     let row_key: AgentKeyView = serde_json::from_value(key.clone()).unwrap();

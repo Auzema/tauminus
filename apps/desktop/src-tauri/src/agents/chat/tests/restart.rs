@@ -126,36 +126,9 @@ fn orphaned_sdk_writer_is_reconciled_before_any_absent_row_retry() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    let transcript = seed_restart_fixture(root);
+    let orphan = start_orphaned_writer(root);
     let folder = root.join("project");
-    fs::create_dir(&folder).unwrap();
-    fs::write(root.join("sdk"), SDK).unwrap();
-    fs::set_permissions(root.join("sdk"), fs::Permissions::from_mode(0o700)).unwrap();
-    let key: String = folder
-        .to_str()
-        .unwrap()
-        .encode_utf16()
-        .map(|c| match u8::try_from(c) {
-            Ok(b) if b.is_ascii_alphanumeric() => char::from(b),
-            _ => '-',
-        })
-        .collect();
-    let project = root.join("config/projects").join(key);
-    fs::create_dir_all(&project).unwrap();
-    let transcript = project.join(format!("{SID}.jsonl"));
-    fs::write(&transcript,format!("{}\n",json!({"type":"user","sessionId":SID,"cwd":folder,"uuid":"previous","message":{"role":"user","content":"earlier"}}))).unwrap();
-    fs::write(root.join("transcript-path"), transcript.to_str().unwrap()).unwrap();
-    let mut parent = Command::new(std::env::current_exe().unwrap())
-        .env(CHILD, root)
-        .args(["--exact", TEST, "--nocapture"])
-        .spawn()
-        .unwrap();
-    let original_parent = parent.id();
-    assert!(parent.wait().unwrap().success());
-    let orphan: u32 = fs::read_to_string(folder.join("first-read"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_ne!(stop::process(orphan).unwrap().0, original_parent);
     tauri::async_runtime::block_on(async {
         let context = context(root);
         let (_lifetime, live) = watch::channel(());
@@ -225,4 +198,43 @@ fn orphaned_sdk_writer_is_reconciled_before_any_absent_row_retry() {
         );
         peer.stop().await.unwrap();
     });
+}
+
+fn seed_restart_fixture(root: &Path) -> PathBuf {
+    let folder = root.join("project");
+    fs::create_dir(&folder).unwrap();
+    fs::write(root.join("sdk"), SDK).unwrap();
+    fs::set_permissions(root.join("sdk"), fs::Permissions::from_mode(0o700)).unwrap();
+    let key: String = folder
+        .to_str()
+        .unwrap()
+        .encode_utf16()
+        .map(|c| match u8::try_from(c) {
+            Ok(b) if b.is_ascii_alphanumeric() => char::from(b),
+            _ => '-',
+        })
+        .collect();
+    let project = root.join("config/projects").join(key);
+    fs::create_dir_all(&project).unwrap();
+    let transcript = project.join(format!("{SID}.jsonl"));
+    let earlier = json!({"type":"user","sessionId":SID,"cwd":folder,"uuid":"previous","message":{"role":"user","content":"earlier"}});
+    fs::write(&transcript, format!("{earlier}\n")).unwrap();
+    fs::write(root.join("transcript-path"), transcript.to_str().unwrap()).unwrap();
+    transcript
+}
+
+fn start_orphaned_writer(root: &Path) -> u32 {
+    let mut parent = Command::new(std::env::current_exe().unwrap())
+        .env(CHILD, root)
+        .args(["--exact", TEST, "--nocapture"])
+        .spawn()
+        .unwrap();
+    let original_parent = parent.id();
+    assert!(parent.wait().unwrap().success());
+    let orphan: u32 = fs::read_to_string(root.join("project/first-read"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(stop::process(orphan).unwrap().0, original_parent);
+    orphan
 }

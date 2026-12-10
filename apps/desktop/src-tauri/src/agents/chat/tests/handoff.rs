@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+mod note_batches;
+mod raw;
+
+use super::*;
+use crate::ipc_tests::Scratch;
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::mpsc::Receiver;
+
+struct Handoff<'a> {
+    scenario: &'a str,
+    app: tauri::App<tauri::test::MockRuntime>,
+    _scratch: Scratch,
+    folder: PathBuf,
+    executable: PathBuf,
+    project: Value,
+    allow: Arc<AtomicBool>,
+    raw_output: Receiver<Vec<u8>>,
+    events: Receiver<Value>,
+}
+
+pub(super) fn run(scenario: &str) {
+    let fixture = Handoff::new(scenario);
+    let raw = fixture.open_plain();
+    let old = &raw["key"];
+    fixture.acknowledge(&raw["session"], "ready");
+    if !fixture.check_eligibility(&raw) {
+        return;
+    }
+    let transcript = fixture.check_evidence(&raw);
+    fixture.acknowledge(&raw["session"], "Xin ch\u{00e0}o Vi\u{1ec7}t Nam");
+    let opened = fixture.open(old).unwrap();
+    assert_eq!(opened["conversation"], raw["conversation"]);
+    let first = &opened["generation"];
+    fixture.replace_executable();
+    fixture.check_chat_turns(old, first);
+    let notes = fixture.interrupt_delivery(old, first);
+
+    let replacement = fixture.resume_raw(old, first).unwrap();
+    assert_eq!(replacement["conversation"], raw["conversation"]);
+    wait_launches(&fixture.folder, 3);
+    let new_key = &replacement["key"];
+    fixture.acknowledge(&replacement["session"], "resumed ready");
+    let reopened = fixture.open(new_key).unwrap();
+    assert_eq!(reopened["conversation"], raw["conversation"]);
+    let second = &reopened["generation"];
+    call(
+        &fixture.app,
+        "agent_chat_close",
+        json!({"key":old,"generation":first}),
+    )
+    .unwrap();
+    if let Some(original) = notes {
+        fixture.retry_notes(new_key, second, &original);
+        fixture.check_note_transcript(&transcript, &raw["conversation"]);
+        assert!(fixture.prepare_notes().is_null());
+    }
+
+    let resumed = fixture.resume_after_replay(new_key, second);
+    wait_launches(&fixture.folder, 5);
+    fixture.acknowledge(&resumed["session"], "again ready");
+    let fresh = &resumed["key"];
+    let opened = fixture.open(fresh).unwrap();
+    let third = &opened["generation"];
+    match scenario {
+        "added" => close_during_raw(
+            &fixture.app,
+            &fixture.folder,
+            fresh,
+            third,
+            &Handoff::channels(),
+        ),
+        "idle-close" => fixture.check_idle_close(fresh, third),
+        "oversize" => fixture.check_oversized_history(fresh, third, &transcript),
+        _ => {
+            fixture.resume_before_replay(fresh, third);
+            fixture.check_launch_history(&raw["conversation"]);
+        }
+    }
+}
+
+impl<'a> Handoff<'a> {
+    fn new(scenario: &'a str) -> Self {
+        let allow = Arc::new(AtomicBool::new(false));
+        let (stdout, raw_output) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let builder = tauri::test::mock_builder()
+            .manage(Arc::new(Approval(Arc::clone(&allow))) as Arc<dyn ChatTrust>)
+            .channel_interceptor(move |_, id, _, body| {
+                if id.0 == 12
+                    && let tauri::ipc::InvokeResponseBody::Raw(bytes) = body
+                {
+                    let _ = stdout.send(bytes.clone());
+                }
+                if id.0 == 14
+                    && let tauri::ipc::InvokeResponseBody::Json(text) = body
+                {
+                    tx.send(serde_json::from_str::<Value>(text).unwrap())
+                        .unwrap();
+                }
+                true
+            });
+        let mut root = PathBuf::new();
+        let (app, scratch) = app_with_builder(
+            "native-chat-handoff",
+            |config| config.parent().unwrap().clone_into(&mut root),
+            builder,
+        );
+        let folder = root.join("project");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("peer.py"), PEER).unwrap();
+        fs::write(folder.join("record.py"), RECORD).unwrap();
+        let original = fixture(&root);
+        let executable = root.join("claude");
+        std::os::unix::fs::symlink(&original, &executable).unwrap();
+        let added = call(
+            &app,
+            "project_add",
+            json!({"input":{"host":null,"path":folder,"name":"Chat"}}),
+        )
+        .unwrap();
+        register_fixture_cli(&app, &executable);
+        Self {
+            scenario,
+            app,
+            _scratch: scratch,
+            folder,
+            executable,
+            project: added["added"]["id"].clone(),
+            allow,
+            raw_output,
+            events: rx,
+        }
+    }
+
+    fn channels() -> Value {
+        json!({"size":{"cols":80,"rows":24},"onOutput":"__CHANNEL__:12","onExit":"__CHANNEL__:13"})
+    }
+
+    fn open_plain(&self) -> Value {
+        const ORIGIN: &str = "aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1";
+        let mut start = Self::channels();
+        start["request"] = json!({"hostId":null,"cli":"claude-code","projectId":self.project,"folder":self.folder,"args":[]});
+        if self.scenario == "resume" {
+            start["request"]["args"] = json!(["--resume", ORIGIN]);
+        }
+        call(&self.app, "agent_open_plain", start).unwrap()
+    }
+
+    fn acknowledge(&self, session: &Value, msg: &str) {
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":session,"data":format!("{msg}\r")}),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
+            output.extend(
+                self.raw_output
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "original raw child must acknowledge {msg:?} in {}: {error}",
+                            self.scenario
+                        )
+                    }),
+            );
+        }
+    }
+
+    fn open(&self, key: &Value) -> Result<Value, Value> {
+        call(
+            &self.app,
+            "agent_chat_open",
+            json!({"key":key,"onEvent":"__CHANNEL__:14"}),
+        )
+    }
+
+    fn send(&self, key: &Value, generation: &Value, text: &str) -> Result<Value, Value> {
+        call(
+            &self.app,
+            "agent_chat_send",
+            json!({"key":key,"generation":generation,"text":text}),
+        )
+    }
+
+    fn resume_raw(&self, key: &Value, generation: &Value) -> Result<Value, Value> {
+        let mut back = Self::channels();
+        back["key"] = key.clone();
+        back["generation"] = generation.clone();
+        call(&self.app, "agent_chat_resume_raw", back)
+    }
+
+    fn assistant_for(&self, generation: &Value) -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if event["generation"] == *generation && event["kind"] == "assistant" {
+                break event;
+            }
+        }
+    }
+
+    fn check_eligibility(&self, raw: &Value) -> bool {
+        let old = &raw["key"];
+        let scenario = self.scenario;
+        if scenario == "skip" {
+            assert_eq!(
+                call(&self.app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
+                false
+            );
+            assert!(
+                call(
+                    &self.app,
+                    "agent_chat_open",
+                    json!({"key":old,"onEvent":"__CHANNEL__:14"})
+                )
+                .is_err()
+            );
+            self.acknowledge(&raw["session"], "proof refused");
+            call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+            return false;
+        }
+        assert_eq!(
+            call(&self.app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
+            true
+        );
+        if scenario == "unproven" {
+            assert_eq!(self.open(old).unwrap_err()["code"], "not_allowed");
+            self.acknowledge(&raw["session"], "still usable without a stop receipt");
+            call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+            return false;
+        }
+        assert_eq!(self.open(old).unwrap_err()["code"], "cancelled");
+        assert_eq!(
+            call(&self.app, "agent_chat_state", json!({"key":old})).unwrap()["available"],
+            true
+        );
+        self.allow.store(true, Ordering::SeqCst);
+        if scenario == "branch" {
+            self.acknowledge(&raw["session"], "/branch synthetic");
+            assert!(self.open(old).is_err());
+            self.acknowledge(&raw["session"], "still usable");
+            call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+            return false;
+        }
+        true
+    }
+
+    fn check_evidence(&self, raw: &Value) -> PathBuf {
+        let old = &raw["key"];
+        let config = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+        let index: Value =
+            serde_json::from_slice(&fs::read(self.folder.join("fixture-index")).unwrap()).unwrap();
+        let record = config
+            .join("sessions")
+            .join(index["record"].as_str().unwrap());
+        let transcript = config
+            .join("projects")
+            .join(index["key"].as_str().unwrap())
+            .join(format!("{}.jsonl", raw["conversation"].as_str().unwrap()));
+        let history = fs::read(&transcript).unwrap();
+        fs::remove_file(&transcript).unwrap();
+        assert!(self.open(old).is_err());
+
+        fs::write(&transcript, &history).unwrap();
+        let original_record: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        for (key, value) in [
+            ("pid", json!(1)),
+            ("procStart", json!("0")),
+            ("cwd", json!("/wrong")),
+            ("status", json!("busy")),
+        ] {
+            let mut altered = original_record.clone();
+            altered[key] = value;
+            fs::write(&record, serde_json::to_vec(&altered).unwrap()).unwrap();
+            assert!(self.open(old).is_err());
+        }
+        fs::write(&record, serde_json::to_vec(&original_record).unwrap()).unwrap();
+        transcript
+    }
+
+    fn replace_executable(&self) {
+        let other = self.executable.with_file_name("replacement");
+        fs::write(&other, "#!/bin/sh\ntouch replacement-started\nexit 95\n").unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(&self.executable).unwrap();
+        std::os::unix::fs::symlink(other, &self.executable).unwrap();
+    }
+
+    fn check_chat_turns(&self, old: &Value, first: &Value) {
+        assert!(self.send(old, &json!("stale"), "stale").is_err());
+        self.send(old, first, "hello").unwrap();
+        let event = self.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            event,
+            json!({"generation":first,"kind":"assistant","text":format!("{}!", "x".repeat(1024))})
+        );
+        let max = maximum_notes();
+        assert_eq!(max.len(), MAX_INPUT_BYTES);
+        self.send(old, first, &max).unwrap();
+        assert_eq!(
+            self.events.recv_timeout(Duration::from_secs(5)).unwrap()["kind"],
+            "assistant"
+        );
+        self.send(old, first, "replay then fail").unwrap();
+        let failed_turn = self.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(failed_turn["kind"], "turnError");
+        assert!(failed_turn["text"].as_str().unwrap().contains("accepted"));
+        self.send(old, first, "ordinary follow-up after failed reply")
+            .unwrap();
+        assert_eq!(
+            self.events.recv_timeout(Duration::from_secs(5)).unwrap()["kind"],
+            "assistant"
+        );
+    }
+}
