@@ -1175,7 +1175,7 @@ fn ensure_tray_icon<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 /// Let GTK receive edge presses on an undecorated window. A full-size
-/// WebKit view consumes them before Tao can start the native resize.
+/// `WebKit` view consumes them before Tao can start the native resize.
 #[cfg(target_os = "linux")]
 pub(crate) fn install_resize_border<R: Runtime>(main: &WebviewWindow<R>) -> tauri::Result<()> {
     use gtk::gdk::WindowState;
