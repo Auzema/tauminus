@@ -351,6 +351,7 @@ mod tests {
                     name: "codex".into(),
                     path: "/vendor/codex".into(),
                     version: Some("0.174.0".into()),
+                    distro_id: None,
                     signed_in: SignIn::Unknown,
                     login: false,
                     args: vec![],

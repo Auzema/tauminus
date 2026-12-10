@@ -84,7 +84,7 @@ it.each([
 
     stored = await new FakeInventory().run(host.id);
     await shell.preflight!.get(host.id);
-    await expect.poll(mark).toBe("Linux");
+    await expect.poll(mark).toBe("Ubuntu");
     const pending = new Promise<InventoryView>((resolve) => {
       finish = resolve;
     });
