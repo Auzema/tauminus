@@ -125,65 +125,15 @@ impl<P: Provider> Service<P> {
                 approval_id,
                 approved_at,
             } => {
-                if !valid_id(&checkout_id, 32)
-                    || !valid_id(&approval_id, 16)
-                    || !(1..=24).contains(&ttl_hours)
-                    || approved_at > now.saturating_add(30)
-                    || approved_at.saturating_add(MAX_APPROVAL_AGE) < now
-                {
-                    return Err(Fault::Invalid);
-                }
-                if let Some(id) = operator_id {
-                    if id != self.db.identity {
-                        return Err(Fault::Conflict);
-                    }
-                } else if self.db.legacy_fenced(&checkout_id, now)? {
-                    return Err(Fault::Conflict);
-                }
-                let record = self.db.reserve(
+                self.create(
+                    operator_id.as_deref(),
                     &checkout_id,
                     ttl_hours,
                     &approval_id,
                     approved_at,
                     now,
-                    self.provider.configuration(),
-                )?;
-                if record.terminating || record.expires <= now {
-                    return Err(Fault::Conflict);
-                }
-                let observed = match self.observe(&record).await {
-                    Ok(state) => state,
-                    Err(fault) => {
-                        self.db.release_unattempted(&record.id)?;
-                        return Err(fault);
-                    }
-                };
-                let id = match observed {
-                    Observed::Active(id) => id,
-                    Observed::Terminated(_) => {
-                        self.db.release(&record.id)?;
-                        return Err(Fault::Conflict);
-                    }
-                    Observed::Absent if record.instance.is_some() => {
-                        return Err(Fault::Unavailable);
-                    }
-                    Observed::Absent => {
-                        let first = self.db.begin_dispatch(&record.id)?;
-                        match self.provider.create(&record).await {
-                            Ok(id) => id,
-                            Err(failure) => {
-                                if first && failure == LaunchFailure::Rejected {
-                                    self.db.release(&record.id)?;
-                                }
-                                return Err(Fault::Unavailable);
-                            }
-                        }
-                    }
-                };
-                self.db.set_instance(&record.id, &id)?;
-                Ok(Reply::Lease {
-                    lease: self.db.exact(&checkout_id, &record.id)?.lease(),
-                })
+                )
+                .await
             }
             Request::List => self.list(now).await,
             Request::ReconcileApproval {
@@ -192,30 +142,8 @@ impl<P: Provider> Service<P> {
                 approval_id,
                 approved_at,
             } => {
-                if operator_id != self.db.identity {
-                    return Err(Fault::Conflict);
-                }
-                if !valid_id(&checkout_id, 32)
-                    || !valid_id(&approval_id, 16)
-                    || approved_at > now.saturating_add(30)
-                {
-                    return Err(Fault::Invalid);
-                }
-                // An empty inventory alone cannot exclude a delayed Create. Fence
-                // that approval before telling its desktop it can switch providers.
-                let lease = self.checkout_lease(&checkout_id, now).await?;
-                self.db.fence_approval(
-                    &approval_id,
-                    lease.as_ref().map(|l| l.lease_id.as_str()),
-                    approved_at,
-                    now,
-                )?;
-                Ok(Reply::Admission {
-                    operator_id,
-                    checkout_id,
-                    approval_id,
-                    lease,
-                })
+                self.reconcile_approval(operator_id, checkout_id, approval_id, approved_at, now)
+                    .await
             }
             Request::Ssh {
                 checkout_id,
@@ -250,6 +178,110 @@ impl<P: Provider> Service<P> {
                 Ok(Reply::Removed)
             }
         }
+    }
+
+    async fn reconcile_approval(
+        &mut self,
+        operator_id: String,
+        checkout_id: String,
+        approval_id: String,
+        approved_at: u64,
+        now: u64,
+    ) -> Result<Reply, Fault> {
+        if operator_id != self.db.identity {
+            return Err(Fault::Conflict);
+        }
+        if !valid_id(&checkout_id, 32)
+            || !valid_id(&approval_id, 16)
+            || approved_at > now.saturating_add(30)
+        {
+            return Err(Fault::Invalid);
+        }
+        // An empty inventory alone cannot exclude a delayed Create. Fence
+        // that approval before telling its desktop it can switch providers.
+        let lease = self.checkout_lease(&checkout_id, now).await?;
+        self.db.fence_approval(
+            &approval_id,
+            lease.as_ref().map(|l| l.lease_id.as_str()),
+            approved_at,
+            now,
+        )?;
+        Ok(Reply::Admission {
+            operator_id,
+            checkout_id,
+            approval_id,
+            lease,
+        })
+    }
+
+    async fn create(
+        &mut self,
+        operator_id: Option<&str>,
+        checkout_id: &str,
+        ttl_hours: u8,
+        approval_id: &str,
+        approved_at: u64,
+        now: u64,
+    ) -> Result<Reply, Fault> {
+        if !valid_id(checkout_id, 32)
+            || !valid_id(approval_id, 16)
+            || !(1..=24).contains(&ttl_hours)
+            || approved_at > now.saturating_add(30)
+            || approved_at.saturating_add(MAX_APPROVAL_AGE) < now
+        {
+            return Err(Fault::Invalid);
+        }
+        if let Some(id) = operator_id {
+            if id != self.db.identity {
+                return Err(Fault::Conflict);
+            }
+        } else if self.db.legacy_fenced(checkout_id, now)? {
+            return Err(Fault::Conflict);
+        }
+        let record = self.db.reserve(
+            checkout_id,
+            ttl_hours,
+            approval_id,
+            approved_at,
+            now,
+            self.provider.configuration(),
+        )?;
+        if record.terminating || record.expires <= now {
+            return Err(Fault::Conflict);
+        }
+        let observed = match self.observe(&record).await {
+            Ok(state) => state,
+            Err(fault) => {
+                self.db.release_unattempted(&record.id)?;
+                return Err(fault);
+            }
+        };
+        let id = match observed {
+            Observed::Active(id) => id,
+            Observed::Terminated(_) => {
+                self.db.release(&record.id)?;
+                return Err(Fault::Conflict);
+            }
+            Observed::Absent if record.instance.is_some() => {
+                return Err(Fault::Unavailable);
+            }
+            Observed::Absent => {
+                let first = self.db.begin_dispatch(&record.id)?;
+                match self.provider.create(&record).await {
+                    Ok(id) => id,
+                    Err(failure) => {
+                        if first && failure == LaunchFailure::Rejected {
+                            self.db.release(&record.id)?;
+                        }
+                        return Err(Fault::Unavailable);
+                    }
+                }
+            }
+        };
+        self.db.set_instance(&record.id, &id)?;
+        Ok(Reply::Lease {
+            lease: self.db.exact(checkout_id, &record.id)?.lease(),
+        })
     }
 
     async fn checkout_lease(&mut self, checkout: &str, now: u64) -> Result<Option<Lease>, Fault> {
