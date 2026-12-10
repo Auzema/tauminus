@@ -40,9 +40,20 @@ export const managedMachines: ManagedMachinesClient = {
   },
 };
 
+// Settings can be closed and reopened while the native save is still in progress.
+let pendingSettingsWrite: Promise<unknown> = Promise.resolve();
 export const managedServiceSettings = {
-  read: () => managedMachines.settings(),
-  save: (endpoint: string | null) => unwrap(commands.managedMachineSetEndpoint(endpoint)),
+  read: async () => {
+    await pendingSettingsWrite;
+    return managedMachines.settings();
+  },
+  save: (endpoint: string | null) => {
+    const saved = pendingSettingsWrite.then(() =>
+      unwrap(commands.managedMachineSetEndpoint(endpoint)),
+    );
+    pendingSettingsWrite = saved.catch(() => undefined);
+    return saved;
+  },
 };
 
 export async function scanManagedMachines(

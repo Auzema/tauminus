@@ -7,6 +7,7 @@ import { startupNotices } from "../app/startup-notices.ts";
 import {
   type ManagedMachinesClient,
   managedMachines,
+  managedServiceSettings,
   scanManagedMachines,
 } from "./managed-machines.ts";
 
@@ -153,4 +154,40 @@ it("shows the startup retry notice when native settings reject invalid configura
   expect(notify).toHaveBeenCalledExactlyOnceWith(
     "Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
   );
+});
+
+it("reopening Settings waits for the previous save and can recover after a refused write", async () => {
+  vi.stubGlobal("window", { crypto: globalThis.crypto });
+  const calls: string[] = [];
+  const displayed = "https://operator.example.test";
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let saved: string | null = null;
+  mockIPC(async (command) => {
+    calls.push(command);
+    if (command === "managed_machine_set_endpoint") {
+      if (saved !== null) throw { code: "checkFailed", message: "rejected" };
+      await pending;
+      saved = displayed;
+    }
+    return { endpoint: saved };
+  });
+  const write = managedServiceSettings.save(displayed);
+  const reopened = managedServiceSettings.read();
+  await vi.waitFor(() => expect(calls).toEqual(["managed_machine_set_endpoint"]));
+  release();
+  await expect(write).resolves.toEqual({ endpoint: displayed });
+  await expect(reopened).resolves.toEqual({ endpoint: displayed });
+  const refused = managedServiceSettings.save("bad endpoint");
+  const afterFailure = managedServiceSettings.read();
+  await expect(refused).rejects.toBeDefined();
+  await expect(afterFailure).resolves.toEqual({ endpoint: displayed });
+  expect(calls).toEqual([
+    "managed_machine_set_endpoint",
+    "managed_machine_settings",
+    "managed_machine_set_endpoint",
+    "managed_machine_settings",
+  ]);
 });
