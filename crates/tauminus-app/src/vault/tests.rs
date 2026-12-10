@@ -241,6 +241,43 @@ pub(crate) fn vault() -> (Arc<Memory>, Arc<Vault>) {
     (memory, vault)
 }
 
+#[tokio::test]
+async fn a_later_lock_supersedes_queued_creation_and_unlock() {
+    let (_, vault) = vault();
+    let pass = || secret("synthetic master password");
+    let bound = Duration::from_secs(5);
+    let permit = vault.admit_derivation().await;
+    let mut create = Box::pin(vault.create(pass()));
+    assert!(
+        create
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    tokio::time::timeout(bound, vault.lock()).await.unwrap();
+    drop(permit);
+    tokio::time::timeout(bound, create).await.unwrap().unwrap();
+    assert!(!vault.is_open().await);
+
+    let permit = vault.admit_derivation().await;
+    let mut unlock = Box::pin(vault.unlock(pass()));
+    assert!(
+        unlock
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    tokio::time::timeout(bound, vault.lock()).await.unwrap();
+    drop(permit);
+    tokio::time::timeout(bound, unlock).await.unwrap().unwrap();
+    assert_eq!(vault.session().await, None);
+    tokio::time::timeout(bound, vault.unlock(pass()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(vault.session().await.is_some());
+}
+
 fn input(name: &str) -> IdentityInput {
     IdentityInput {
         name: name.into(),

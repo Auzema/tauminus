@@ -1048,6 +1048,7 @@ export const commands = {
 	id: string,
 	receiptSaved: boolean,
 	flushConfirmed: boolean,
+	unmatchedHostCount?: number,
 } | null, CommandError>(__TAURI_INVOKE("profile_backup_restore", { passphrase, masterPassword })),
 	profileBackupOpen: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("profile_backup_open", { id })),
 	profileBackupReady: () => __TAURI_INVOKE<void>("profile_backup_ready"),
@@ -1055,6 +1056,7 @@ export const commands = {
 	id: string,
 	receiptSaved: boolean,
 	flushConfirmed: boolean,
+	unmatchedHostCount?: number,
 } | null, CommandError>(__TAURI_INVOKE("profile_backup_recent")),
 	/**
 	 *  Waits up to 30 s for the change that was still being saved when its
@@ -3652,6 +3654,7 @@ export type RecoveredProfile = {
 	id: string,
 	receiptSaved: boolean,
 	flushConfirmed: boolean,
+	unmatchedHostCount?: number,
 };
 
 export type RefusalView = {

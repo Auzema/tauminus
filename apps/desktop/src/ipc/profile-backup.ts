@@ -3,7 +3,8 @@
 
 import { commands } from "./bindings.ts";
 
-/** The native picker owns the file. Only completion and an opaque recovery ID return. */
+/** The native picker owns the file. A restore receipt identifies the recovery
+ * profile and counts missing host scopes without exposing their values. */
 export const profileBackup = {
   save: commands.profileBackupSave,
   restore: commands.profileBackupRestore,

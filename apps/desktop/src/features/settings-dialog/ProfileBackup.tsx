@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/design/index.ts";
-import { profileBackup } from "@/ipc/index.ts";
+import { type HostOverrides, profileBackup, type SettingsClient } from "@/ipc/index.ts";
 
 type Receipt = NonNullable<
   Extract<Awaited<ReturnType<typeof profileBackup.recent>>, { status: "ok" }>["data"]
@@ -45,7 +45,8 @@ function recentProfile(): string {
 }
 
 function parseReceipt(value: string): Receipt | null {
-  if (/^[0-9a-f]{32}$/.test(value)) return { id: value, receiptSaved: true, flushConfirmed: true };
+  if (/^[0-9a-f]{32}$/.test(value))
+    return { id: value, receiptSaved: true, flushConfirmed: true, unmatchedHostCount: 0 };
   try {
     const data = JSON.parse(value);
     return data &&
@@ -53,7 +54,12 @@ function parseReceipt(value: string): Receipt | null {
       /^[0-9a-f]{32}$/.test(data.id) &&
       typeof data.receiptSaved === "boolean" &&
       typeof data.flushConfirmed === "boolean"
-      ? data
+      ? {
+          ...data,
+          unmatchedHostCount: Number.isSafeInteger(data.unmatchedHostCount)
+            ? data.unmatchedHostCount
+            : 0,
+        }
       : null;
   } catch {
     return null;
@@ -149,9 +155,9 @@ export function ProfileBackup() {
     <section aria-label="Settings and vault backup">
       <h3>Settings and vault backup</h3>
       <p>
-        Back up shared settings, host overrides, device preferences and the personal vault. Restore
-        creates a separate profile. Keep your backup passphrase and original vault master password
-        for recovery.
+        Back up saved hosts and groups, their connection details, shared settings, host overrides,
+        device preferences and the personal vault. Restore creates a separate profile. Keep your
+        backup passphrase and original vault master password for recovery.
       </p>
       {!mode && (
         <>
@@ -241,6 +247,16 @@ export function ProfileBackup() {
               reopened the profile.
             </output>
           )}
+          {receipt && (receipt.unmatchedHostCount ?? 0) > 0 && (
+            <output className="block">
+              {receipt.unmatchedHostCount} host{" "}
+              {receipt.unmatchedHostCount === 1 ? "ID has" : "IDs have"} saved settings and no
+              matching host in this recovery. Open the recovered profile and go to Settings →
+              Security → Unmatched host settings. The recovered profile’s <code>settings.json</code>{" "}
+              also lists every original scope and value under <code>hosts</code>, including settings
+              from newer versions.
+            </output>
+          )}
           <Button size="sm" disabled={busy} onClick={() => void open()}>
             Open recovered profile
           </Button>
@@ -248,5 +264,67 @@ export function ProfileBackup() {
       )}
       {notice && <output>{notice}</output>}
     </section>
+  );
+}
+
+/** Show original scope IDs and values only in the profile that owns them. */
+export function UnmatchedHostSettings({
+  client,
+  hosts,
+}: {
+  client: SettingsClient;
+  hosts: readonly { id: string }[];
+}) {
+  const [overrides, setOverrides] = useState<HostOverrides[]>([]);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void client
+      .overrides()
+      .then((values) => {
+        if (current) {
+          setOverrides(values);
+          setFailed(false);
+        }
+      })
+      .catch(() => {
+        if (current) {
+          setOverrides([]);
+          setFailed(true);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [client]);
+  if (failed)
+    return <output>Could not read unmatched host settings. Reopen Security to try again.</output>;
+  const ids = new Set(hosts.map((host) => host.id));
+  const missing = overrides.filter((scope) => !ids.has(scope.host));
+  if (missing.length === 0) return null;
+  return (
+    <details>
+      <summary>Unmatched host settings</summary>
+      <p>
+        These settings belong to old host IDs. In Hosts, verify the intended row’s address and port
+        against your original inventory. Open More actions on that same row and choose Host
+        settings. On an inherited row, choose Override, enter the saved value and select Apply when
+        offered. For a vault identity, use Connections → Identity.
+      </p>
+      <ul>
+        {missing.map(({ host, values }) => (
+          <li key={host}>
+            <code>{host}</code>
+            <ul>
+              {values.map(({ id, value }) => (
+                <li key={id}>
+                  <code>{id}</code> = <code>{value === "" ? "(empty)" : String(value)}</code>
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

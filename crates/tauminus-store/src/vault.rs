@@ -319,16 +319,21 @@ impl VaultFile {
         password: &[u8],
         admit: impl FnOnce(Kdf) -> bool,
     ) -> Result<OpenVault, VaultError> {
-        let (file, seen) = self.read()?;
-        let costs = file.kdf.costs.check()?;
-        if !admit(costs) {
+        let prepared = self.prepare_password_unlock()?;
+        if !admit(prepared.costs()) {
             return Err(VaultError::Limit(
                 "Recovery of this higher-cost vault was cancelled.".into(),
             ));
         }
-        let salt = decode_exact::<SALT_LEN>(&file.kdf.salt, "salt")?;
-        let wrapping = derive(password, &salt, costs)?;
-        open(file, seen, SlotKind::Password, &wrapping)
+        prepared.open(password)
+    }
+
+    /// Freezes the encrypted image so consent and subsequent derivation refer
+    /// to exactly the same costs and slots, without holding a derivation permit.
+    pub fn prepare_password_unlock(&self) -> Result<PasswordUnlock, VaultError> {
+        let (file, seen) = self.read()?;
+        file.kdf.costs.check()?;
+        Ok(PasswordUnlock { file, seen })
     }
 
     /// Opens the vault with the key a keychain holds, through a keychain
@@ -431,6 +436,34 @@ impl VaultFile {
         }
         check_id(&file.id)?;
         Ok((file, fingerprint(&bytes)))
+    }
+}
+
+/// A validated encrypted image waiting for password derivation.
+pub struct PasswordUnlock {
+    file: File,
+    seen: u64,
+}
+
+impl std::fmt::Debug for PasswordUnlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordUnlock").finish_non_exhaustive()
+    }
+}
+
+impl PasswordUnlock {
+    pub fn costs(&self) -> Kdf {
+        self.file.kdf.costs
+    }
+
+    pub fn has_keychain_slot(&self) -> bool {
+        self.file.slots.iter().any(|slot| slot.kind.is_keychain())
+    }
+
+    pub fn open(self, password: &[u8]) -> Result<OpenVault, VaultError> {
+        let salt = decode_exact::<SALT_LEN>(&self.file.kdf.salt, "salt")?;
+        let wrapping = derive(password, &salt, self.costs())?;
+        open(self.file, self.seen, SlotKind::Password, &wrapping)
     }
 }
 
@@ -661,22 +694,23 @@ impl OpenVault {
         Ok(())
     }
 
-    /// Writes an independently owned recovered vault. The OS keychain is
+    /// Prepares an independently owned recovered vault. The OS keychain is
     /// indexed by vault ID. Keeping that ID would let enabling keychain unlock
     /// on the recovered profile change the original profile's keychain entry.
     /// Record IDs, secrets and the history/recording keys are preserved.
-    pub fn save_as_recovered(
-        mut self,
-        target: &VaultFile,
-        password: &[u8],
-    ) -> Result<(), VaultError> {
+    pub fn into_recovered(mut self, password: &[u8]) -> Result<Self, VaultError> {
         let mut id = [0; ID_LEN];
         fill(&mut id)?;
         self.id = hex(&id);
         self.pause_recovered_sync()?;
         self.change_password(password, DEFAULT_KDF)?;
         self.seen = None;
-        self.save(target)
+        Ok(self)
+    }
+
+    /// Prepares and persists a new, independently owned recovery vault.
+    pub fn save_as_recovered(self, target: &VaultFile, password: &[u8]) -> Result<(), VaultError> {
+        self.into_recovered(password)?.save(target)
     }
 
     fn set_slot(&mut self, kind: SlotKind, wrapping: &SecretKey) -> Result<(), VaultError> {

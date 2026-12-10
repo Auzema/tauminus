@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Restores only into a newly allocated profile. Its completion marker is
-//! published after all three receiving stores have validated and committed.
+//! published after all receiving stores have validated and committed.
 //! Startup refuses a recovery ID without that marker, including after a crash.
 
 use std::collections::BTreeSet;
@@ -11,13 +11,15 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use rand::TryRng as _;
+use tauminus_app::ports::HostStore as _;
 use tauminus_app::settings::SettingsStore;
 use tauminus_app::state::StateStore;
+use tauminus_app::vault::Vault;
 use tauminus_domain::settings::Registry;
-use tauminus_store::JsonSettingsStore;
-use tauminus_store::interchange::{settings_from_json, settings_to_json};
+use tauminus_store::interchange::{hosts_to_json, settings_from_json, settings_to_json};
 use tauminus_store::state::SqliteStateStore;
 use tauminus_store::vault::VaultFile;
+use tauminus_store::{JsonHostStore, JsonSettingsStore};
 use tauminus_sync::profile_backup::{MAX_ARCHIVE, OpenBackup, Parts};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -43,11 +45,18 @@ pub(crate) struct BackupGate {
 }
 
 impl BackupGate {
-    async fn record(&self, state: &StateDb, id: String, flush_confirmed: bool) -> RecoveredProfile {
+    async fn record(
+        &self,
+        state: &StateDb,
+        id: String,
+        flush_confirmed: bool,
+        unmatched_host_count: u32,
+    ) -> RecoveredProfile {
         let mut receipt = RecoveredProfile {
             id,
             flush_confirmed,
             receipt_saved: true,
+            unmatched_host_count,
         };
         receipt.receipt_saved = match (&state.store, serde_json::to_string(&receipt)) {
             (Ok(db), Ok(row)) => {
@@ -137,13 +146,16 @@ pub(crate) fn complete(dir: &Path) -> bool {
         .metadata()
         .is_ok_and(|info| info.is_file() && info.len() == 1)
         || file.read_exact(&mut marker).is_err()
-        || marker[0] > 1
+        || marker[0] > 3
     {
         return false;
     }
     let regular =
         |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok_and(|entry| entry.is_file());
-    regular("settings.json") && regular("state.db") && (marker == [0] || regular("vault.json"))
+    regular("settings.json")
+        && regular("state.db")
+        && (marker[0] & 1 == 0 || regular("vault.json"))
+        && (marker[0] & 2 == 0 || regular("hosts.json"))
 }
 
 pub(crate) struct BackupPicker<R: Runtime>(
@@ -176,6 +188,18 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|_| invalid("The backup operation was interrupted."))?
+}
+
+async fn deriving<T: Send + 'static>(
+    vault: &Vault,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let admission = vault.admit_derivation().await;
+    blocking(move || {
+        let _admission = admission;
+        work()
+    })
+    .await
 }
 
 async fn pick_file<R: Runtime>(app: &AppHandle<R>, save: bool) -> Result<Option<PathBuf>> {
@@ -291,6 +315,9 @@ pub(crate) async fn profile_backup_save<R: Runtime>(
         .store
         .as_ref()
         .map_err(|_| invalid("Device preferences are unavailable."))?;
+    // Identity deletion also takes the saved inventory before the settings lock.
+    let hosts = app.state::<crate::hosts::Hosts>();
+    let (inventory, host_writers) = hosts.book()?.reading_saved().await?;
     let locks = book
         .hold_saved_settings()
         .await
@@ -305,6 +332,9 @@ pub(crate) async fn profile_backup_save<R: Runtime>(
         .map_err(|_| invalid("Could not read device preferences."))?;
     rows.retain(|(id, _)| book.registry().get(id).is_some_and(|def| def.device));
     validate_device(&rows)?;
+    let host_bytes = Zeroizing::new(
+        hosts_to_json(&inventory).map_err(|_| invalid("Could not encode saved hosts."))?,
+    );
     let vault = blocking(move || {
         VaultFile::new(config.join("vault.json"))
             .portable_image()
@@ -312,7 +342,10 @@ pub(crate) async fn profile_backup_save<R: Runtime>(
     })
     .await?;
     drop(locks);
-    blocking(move || {
+    drop(inventory);
+    drop(host_writers);
+    let active = app.state::<std::sync::Arc<Vault>>();
+    let archive = deriving(&active, move || {
         let settings = Zeroizing::new(
             settings_to_json(&shared).map_err(|_| invalid("Could not encode settings."))?,
         );
@@ -320,16 +353,17 @@ pub(crate) async fn profile_backup_save<R: Runtime>(
             serde_json::to_vec(&rows)
                 .map_err(|_| invalid("Could not encode device preferences."))?,
         );
-        let archive = Parts {
+        Parts {
             settings: &settings,
             device: &device,
             vault: vault.as_deref().unwrap_or_default(),
+            hosts: Some(&host_bytes),
         }
         .seal(&passphrase)
-        .map_err(|error| invalid(&error.to_string()))?;
-        save_archive(&path, &archive, sync_directory).map(Some)
+        .map_err(|error| invalid(&error.to_string()))
     })
-    .await
+    .await?;
+    blocking(move || save_archive(&path, &archive, sync_directory).map(Some)).await
 }
 
 fn sync_directory(path: &Path) -> Result<()> {
@@ -343,15 +377,16 @@ fn sync_directory(path: &Path) -> Result<()> {
 }
 
 async fn restore(
+    active: &Vault,
     path: PathBuf,
     target: PathBuf,
     passphrase: Zeroizing<String>,
     master: Zeroizing<String>,
     admit_kdf: impl FnOnce(tauminus_store::vault::Kdf) -> bool + Send + 'static,
-) -> Result<bool> {
-    let archive = blocking(move || {
-        OpenBackup::open(&read_archive(&path)?, &passphrase)
-            .map_err(|error| invalid(&error.to_string()))
+) -> Result<(bool, u32)> {
+    let bytes = blocking(move || read_archive(&path)).await?;
+    let archive = deriving(active, move || {
+        OpenBackup::open(&bytes, &passphrase).map_err(|error| invalid(&error.to_string()))
     })
     .await?;
     let parts = archive
@@ -374,38 +409,36 @@ async fn restore(
         .tempdir_in(parent)
         .map_err(|_| invalid("Could not create a private restore folder."))?;
     let dir = temp.path().to_owned();
+    // V1 has no inventory. Never associate its overrides with a host from
+    // the importing profile, even if a name or address happens to match.
+    let hosts = dir.join("hosts.json");
+    if let Some(bytes) = parts.hosts {
+        save_new(&hosts, bytes)?;
+    } else {
+        save_new(
+            &hosts,
+            &hosts_to_json(&tauminus_domain::Inventory::default())
+                .map_err(|_| invalid("Could not initialize saved hosts."))?,
+        )?;
+    }
+    let (inventory, _) = JsonHostStore::new(hosts)
+        .load()
+        .await
+        .map_err(|_| invalid("Invalid saved host inventory in the backup."))?;
+    let unmatched_host_count = u32::try_from(
+        doc.hosts
+            .iter()
+            .filter(|(id, values)| !values.is_empty() && inventory.host(id).is_none())
+            .count(),
+    )
+    .map_err(|_| invalid("Too many host settings in the backup."))?;
     let with_vault = !parts.vault.is_empty();
     if with_vault {
         if master.is_empty() || master.len() > 1024 {
             return Err(invalid("Enter the original vault master password."));
         }
         save_new(&dir.join("incoming-vault"), parts.vault)?;
-        let incoming = dir.join("incoming-vault");
-        let vault = VaultFile::new(incoming.clone());
-        let destination = VaultFile::new(dir.join("vault.json"));
-        blocking(move || {
-            if vault
-                .has_keychain_slot()
-                .map_err(|_| invalid("Invalid vault in the backup."))?
-            {
-                return Err(invalid("The backup contains a device-bound unlock slot."));
-            }
-            let opened = vault
-                .open_password_with_budget(master.as_bytes(), admit_kdf)
-                .map_err(|error| match error {
-                    tauminus_store::vault::VaultError::Limit(reason) => invalid(&reason),
-                    _ => invalid(
-                        "The original vault master password is incorrect or the vault is damaged.",
-                    ),
-                })?;
-            opened
-                .save_as_recovered(&destination, master.as_bytes())
-                .map_err(|_| invalid("Could not write the recovered personal vault."))?;
-            std::fs::remove_file(incoming)
-                .map_err(|_| invalid("Could not finish preparing the recovered vault."))?;
-            Ok(())
-        })
-        .await?;
+        recover_vault(active, dir.clone(), master, admit_kdf).await?;
     }
     let shared = JsonSettingsStore::new(dir.join("settings.json"));
     shared
@@ -435,6 +468,68 @@ async fn restore(
         finish_restore(&dir, &target, with_vault, |path| {
             OpenOptions::new().write(true).open(path)?.sync_all()
         })
+        .map(|confirmed| (confirmed, unmatched_host_count))
+    })
+    .await
+}
+
+async fn recover_vault(
+    active: &Vault,
+    dir: PathBuf,
+    master: Zeroizing<String>,
+    admit_kdf: impl FnOnce(tauminus_store::vault::Kdf) -> bool + Send + 'static,
+) -> Result<()> {
+    let incoming = dir.join("incoming-vault");
+    let prepared = blocking(move || {
+        let vault = VaultFile::new(incoming.clone());
+        let prepared = vault
+            .prepare_password_unlock()
+            .map_err(|_| invalid("Invalid vault in the backup."))?;
+        if prepared.has_keychain_slot() {
+            return Err(invalid("The backup contains a device-bound unlock slot."));
+        }
+        std::fs::remove_file(incoming)
+            .map_err(|_| invalid("Could not finish preparing the recovered vault."))?;
+        if !admit_kdf(prepared.costs()) {
+            return Err(invalid("Recovery of this higher-cost vault was cancelled."));
+        }
+        Ok(prepared)
+    })
+    .await?;
+    let mut recovered = derive_recovered(
+        active,
+        prepared,
+        master,
+        tauminus_store::vault::OpenVault::into_recovered,
+    )
+    .await?;
+    blocking(move || {
+        recovered
+            .save(&VaultFile::new(dir.join("vault.json")))
+            .map_err(|_| invalid("Could not write the recovered personal vault."))
+    })
+    .await
+}
+
+async fn derive_recovered(
+    active: &Vault,
+    prepared: tauminus_store::vault::PasswordUnlock,
+    master: Zeroizing<String>,
+    rekey: impl FnOnce(
+        tauminus_store::vault::OpenVault,
+        &[u8],
+    ) -> std::result::Result<
+        tauminus_store::vault::OpenVault,
+        tauminus_store::vault::VaultError,
+    > + Send
+    + 'static,
+) -> Result<tauminus_store::vault::OpenVault> {
+    deriving(active, move || {
+        let opened = prepared.open(master.as_bytes()).map_err(|_| {
+            invalid("The original vault master password is incorrect or the vault is damaged.")
+        })?;
+        rekey(opened, master.as_bytes())
+            .map_err(|_| invalid("Could not prepare the recovered personal vault."))
     })
     .await
 }
@@ -471,14 +566,17 @@ fn publish(
     let publication = builder
         .tempdir_in(dir)
         .map_err(|_| invalid("Could not prepare the complete recovery profile."))?;
-    for name in ["settings.json", "state.db", "vault.json"] {
+    for name in ["settings.json", "state.db", "hosts.json", "vault.json"] {
         if name == "vault.json" && !with_vault {
             continue;
         }
         std::fs::hard_link(dir.join(name), publication.path().join(name))
             .map_err(|_| invalid("Could not prepare the recovered files."))?;
     }
-    persist_new(&publication.path().join(MARKER), &[u8::from(with_vault)])?;
+    persist_new(
+        &publication.path().join(MARKER),
+        &[2 | u8::from(with_vault)],
+    )?;
     sync_directory(publication.path())?;
     // Move the complete private directory in one no-replace operation. No
     // incomplete public name exists if preparation or the exclusive move fails.
@@ -493,6 +591,8 @@ pub(crate) struct RecoveredProfile {
     id: String,
     receipt_saved: bool,
     flush_confirmed: bool,
+    #[serde(default)]
+    unmatched_host_count: u32,
 }
 
 #[tauri::command]
@@ -522,7 +622,8 @@ pub(crate) async fn profile_backup_restore<R: Runtime>(
         .config_dir
         .with_file_name(identifier(&id)?);
     let dialog = app.clone();
-    let flush_confirmed = restore(file, target, passphrase, master, move |costs| {
+    let active = app.state::<std::sync::Arc<Vault>>();
+    let (flush_confirmed, unmatched_host_count) = restore(&active, file, target, passphrase, master, move |costs| {
         let usual = tauminus_store::vault::DEFAULT_KDF;
         if costs.memory_kib <= usual.memory_kib && costs.iterations <= usual.iterations
             && costs.parallelism <= usual.parallelism {
@@ -538,8 +639,13 @@ pub(crate) async fn profile_backup_restore<R: Runtime>(
     // Own the receipt in the source profile so a restore that outlives the
     // requesting webview is still discoverable after its renderer restarts.
     Ok(Some(
-        gate.record(&app.state::<StateDb>(), id, flush_confirmed)
-            .await,
+        gate.record(
+            &app.state::<StateDb>(),
+            id,
+            flush_confirmed,
+            unmatched_host_count,
+        )
+        .await,
     ))
 }
 
@@ -578,6 +684,7 @@ pub(crate) async fn profile_backup_recent(
             id: row,
             receipt_saved: true,
             flush_confirmed: false,
+            unmatched_host_count: 0,
         }));
     }
     let receipt: RecoveredProfile =
@@ -735,6 +842,185 @@ fn launch_ready(request: &Path, exited: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tauminus_store::{FileVaultBackend, OsKeychain, vault::Kdf};
+
+    fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+        future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    const WAIT: Duration = Duration::from_secs(15);
+    const COSTS: Kdf = Kdf {
+        memory_kib: 19 * 1024,
+        iterations: 2,
+        parallelism: 1,
+    };
+
+    fn password() -> Zeroizing<String> {
+        Zeroizing::new("fixture derivation password".into())
+    }
+
+    fn active_vault(file: VaultFile) -> Arc<Vault> {
+        file.create(password().as_bytes(), COSTS).unwrap();
+        Vault::new(
+            Arc::new(FileVaultBackend::new(file, Arc::new(OsKeychain::new()))),
+            Duration::from_mins(15),
+        )
+    }
+
+    #[test]
+    fn recovery_queues_behind_ordinary_unlock_before_deriving() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join("original");
+                let active = active_vault(VaultFile::new(path.clone()));
+                let image = VaultFile::new(path).prepare_password_unlock().unwrap();
+                let (release, resume) = std::sync::mpsc::channel();
+                let occupied =
+                    tokio::task::spawn_blocking(move || resume.recv_timeout(WAIT).unwrap());
+                let mut unlock = Box::pin(active.unlock(password()));
+                assert!(poll_once(unlock.as_mut()).is_pending());
+                let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let observed = Arc::clone(&ran);
+                let mut cancelled = Box::pin(deriving(&active, move || {
+                    observed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }));
+                assert!(poll_once(cancelled.as_mut()).is_pending());
+                drop(cancelled);
+                let (rekeyed, at_rekey) = tokio::sync::oneshot::channel();
+                let (release_rekey, hold_rekey) = std::sync::mpsc::channel();
+                let mut recovering = Box::pin(derive_recovered(
+                    &active,
+                    image,
+                    password(),
+                    move |opened, pass| {
+                        let recovered = opened.into_recovered(pass)?;
+                        rekeyed.send(()).unwrap();
+                        hold_rekey.recv_timeout(WAIT).unwrap();
+                        Ok(recovered)
+                    },
+                ));
+                assert!(poll_once(recovering.as_mut()).is_pending());
+                // This third waiter pins the order. Once unlock returns, the mutex
+                // must be reserved for recovery even before we poll recovery again.
+                let mut next = Box::pin(active.admit_derivation());
+                assert!(poll_once(next.as_mut()).is_pending());
+                release.send(()).unwrap();
+                occupied.await.unwrap();
+                tokio::time::timeout(WAIT, unlock).await.unwrap().unwrap();
+                assert!(poll_once(next.as_mut()).is_pending());
+                drop(next);
+                // The real second rekey has succeeded but has not returned from
+                // the worker. An ordinary unlock must still wait for its permit.
+                let check_second = async {
+                    tokio::time::timeout(WAIT, at_rekey).await.unwrap().unwrap();
+                    let mut later = Box::pin(active.unlock(password()));
+                    assert!(poll_once(later.as_mut()).is_pending());
+                    tokio::time::timeout(WAIT, tokio::task::spawn_blocking(|| ()))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(poll_once(later.as_mut()).is_pending());
+                    release_rekey.send(()).unwrap();
+                    tokio::time::timeout(WAIT, later).await.unwrap().unwrap();
+                };
+                let (recovered, ()) =
+                    tokio::join!(tokio::time::timeout(WAIT, recovering), check_second);
+                let mut recovered = recovered.unwrap().unwrap();
+                assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+                let dest = VaultFile::new(root.path().join("rekeyed"));
+                recovered.save(&dest).unwrap();
+                let reopened = dest.open_with_password(password().as_bytes()).unwrap();
+                assert_ne!(
+                    reopened.id(),
+                    VaultFile::new(root.path().join("original"))
+                        .vault_id()
+                        .unwrap()
+                );
+            });
+    }
+
+    #[tokio::test]
+    async fn waiting_for_recovery_consent_leaves_ordinary_unlock_available() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("original");
+        let active = active_vault(VaultFile::new(path.clone()));
+        std::fs::copy(path, root.path().join("incoming-vault")).unwrap();
+        let (entered, asked) = tokio::sync::oneshot::channel();
+        let (release, answer) = std::sync::mpsc::channel();
+        let stage = root.path().to_owned();
+        let checking = Arc::clone(&active);
+        let recovery = tokio::spawn(async move {
+            recover_vault(&checking, stage, password(), move |costs| {
+                assert_eq!(costs, COSTS);
+                entered.send(()).unwrap();
+                answer.recv_timeout(WAIT).unwrap()
+            })
+            .await
+        });
+        tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+        tokio::time::timeout(WAIT, active.unlock(password()))
+            .await
+            .unwrap()
+            .unwrap();
+        release.send(false).unwrap();
+        assert!(
+            tokio::time::timeout(WAIT, recovery)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert!(!root.path().join("vault.json").exists());
+    }
+
+    #[test]
+    fn ordinary_unlock_waits_even_if_the_recovery_caller_is_cancelled() {
+        // A single FIFO blocking lane gives us a fence after any backend
+        // unlock that was dispatched. Recovery runs on Tauri's own runtime.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let incoming = VaultFile::new(root.path().join("incoming-vault"));
+            let active = active_vault(incoming);
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, resume) = std::sync::mpsc::channel();
+            let recovering = Arc::clone(&active);
+            let restore = tokio::spawn(async move {
+                deriving(&recovering, move || {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(WAIT).unwrap();
+                    Ok(())
+                })
+                .await
+            });
+            tokio::time::timeout(WAIT, started).await.unwrap().unwrap();
+            restore.abort();
+            assert!(restore.await.unwrap_err().is_cancelled());
+            let mut unlock = Box::pin(active.unlock(password()));
+            assert!(poll_once(unlock.as_mut()).is_pending());
+            tokio::time::timeout(WAIT, tokio::task::spawn_blocking(|| ()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(poll_once(unlock.as_mut()).is_pending());
+            release.send(()).unwrap();
+            tokio::time::timeout(WAIT, unlock).await.unwrap().unwrap();
+            assert!(active.is_open().await);
+            assert!(!root.path().join("vault.json").exists());
+        });
+    }
 
     #[test]
     fn an_exited_child_cannot_confirm_with_a_stale_ready_marker() {
@@ -803,6 +1089,7 @@ mod tests {
         assert!(!complete(&target));
         std::fs::write(target.join("settings.json"), b"newer destination").unwrap();
         std::fs::write(staged.join("state.db"), b"db").unwrap();
+        std::fs::write(staged.join("hosts.json"), b"hosts").unwrap();
         assert!(publish(&staged, &target, false, sync_directory).is_err());
         assert_eq!(
             std::fs::read(target.join("settings.json")).unwrap(),
@@ -818,6 +1105,9 @@ mod tests {
         .unwrap();
         assert!(!confirmed);
         assert!(complete(&second));
+        std::fs::remove_file(second.join("hosts.json")).unwrap();
+        assert!(!complete(&second));
+        std::fs::write(second.join("hosts.json"), b"hosts").unwrap();
         std::fs::remove_file(second.join("state.db")).unwrap();
         assert!(
             !complete(&second),

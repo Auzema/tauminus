@@ -577,7 +577,7 @@ pub struct Vault {
     state: Arc<Mutex<State>>,
     /// One Argon2id run at a time: each takes the file's memory cost (64 MiB
     /// by default), so parallel unlocks must not add up.
-    kdf: Mutex<()>,
+    kdf: Arc<Mutex<()>>,
     /// Failed master-password unlocks and the end of their cooldown, shared by all windows.
     attempts: StdMutex<(u8, Option<Instant>)>,
     secrets: std::sync::OnceLock<Arc<dyn SecretSource>>,
@@ -632,7 +632,7 @@ impl Vault {
                 locks: 0,
                 sessions: 0,
             })),
-            kdf: Mutex::new(()),
+            kdf: Arc::default(),
             attempts: StdMutex::new((0, None)),
             secrets: std::sync::OnceLock::new(),
             authorization,
@@ -647,6 +647,13 @@ impl Vault {
     /// a lock, an idle lock, or a save that locked it.
     pub async fn watch(&self) -> watch::Receiver<bool> {
         self.state.lock().await.unlocked.subscribe()
+    }
+
+    /// Admits one password derivation across this vault's callers, including
+    /// protected backups. Move the guard into blocking work so cancelling its
+    /// async caller cannot admit another derivation before the worker exits.
+    pub async fn admit_derivation(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.kdf).lock_owned().await
     }
 
     pub fn sign_in_changes(&self) -> watch::Receiver<u64> {
@@ -710,17 +717,23 @@ impl Vault {
     pub async fn create(&self, password: Secret) -> Result<(), VaultError> {
         check_password(&password)?;
         let backend = Arc::clone(&self.backend);
-        let _kdf = self.kdf.lock().await;
         let locks = self.state.lock().await.locks;
-        let opened = blocking(move || backend.create(&password)).await?;
+        let admission = Arc::new(self.admit_derivation().await);
+        let worker = Arc::clone(&admission);
+        let opened = blocking(move || {
+            let _admission = worker;
+            backend.create(&password)
+        })
+        .await?;
         self.keep(opened, locks).await;
         Ok(())
     }
 
     pub async fn unlock(&self, password: Secret) -> Result<(), VaultError> {
         let backend = Arc::clone(&self.backend);
-        let _kdf = self.kdf.lock().await;
+        // A later explicit lock also supersedes requests still queued for Argon2.
         let locks = self.state.lock().await.locks;
+        let admission = Arc::new(self.admit_derivation().await);
         {
             let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(until) = attempts.1 {
@@ -730,7 +743,13 @@ impl Vault {
                 *attempts = (0, None);
             }
         }
-        let opened = match blocking(move || backend.unlock(&password)).await {
+        let worker = Arc::clone(&admission);
+        let opened = match blocking(move || {
+            let _admission = worker;
+            backend.unlock(&password)
+        })
+        .await
+        {
             Ok(opened) => opened,
             Err(VaultError::WrongKey) => {
                 let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -971,12 +990,19 @@ impl Vault {
     ) -> Result<Option<String>, VaultError> {
         check_password(&next)?;
         let backend = Arc::clone(&self.backend);
-        let _kdf = self.kdf.lock().await;
+        let admission = Arc::new(self.admit_derivation().await);
         // Proves the user knows the current password, not only that the
         // vault was left unlocked.
-        blocking(move || backend.unlock(&current).map(drop)).await?;
+        let worker = Arc::clone(&admission);
+        blocking(move || {
+            let _admission = worker;
+            backend.unlock(&current).map(drop)
+        })
+        .await?;
+        let worker = Arc::clone(&admission);
         let changed = self
             .with_open(move |vault| {
+                let _admission = worker;
                 // A step that fails partway leaves the open copy half changed.
                 vault.change_password(&next).map_err(|error| Failed {
                     error,
@@ -1010,8 +1036,12 @@ impl Vault {
                 VaultError::Invalid("the master password is needed to turn this on".into())
             })?;
             let backend = Arc::clone(&self.backend);
-            let _kdf = self.kdf.lock().await;
-            blocking(move || backend.unlock(&current).map(drop)).await?;
+            let admission = self.admit_derivation().await;
+            blocking(move || {
+                let _admission = admission;
+                backend.unlock(&current).map(drop)
+            })
+            .await?;
         }
         self.with_open(move |vault| {
             vault.set_keychain(on)?;

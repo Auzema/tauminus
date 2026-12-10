@@ -93,7 +93,14 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
     select();
     assert_eq!(save().unwrap()["flushConfirmed"], cfg!(unix));
     let bytes = std::fs::read(&file).unwrap();
-    for secret in [PASS, MASTER, SECRET, "never exported", "appearance.theme"] {
+    for secret in [
+        PASS,
+        MASTER,
+        SECRET,
+        "never exported",
+        "appearance.theme",
+        "database.test",
+    ] {
         assert!(
             !bytes
                 .windows(secret.len())
@@ -123,6 +130,7 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
     assert_eq!(roots(), 0);
     select();
     let id = restore(PASS, MASTER).unwrap();
+    assert_eq!(id["unmatchedHostCount"], 0);
     assert_eq!(id["flushConfirmed"], cfg!(unix));
     let id = id["id"].as_str().unwrap();
     assert_eq!(roots(), 1);
@@ -180,18 +188,16 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
         setting(&settings, "appearance.uiFont")["value"],
         json!({"text":"system-ui"})
     );
-    let shared = tauri::async_runtime::block_on(
-        recovered
-            .state::<crate::settings::Settings>()
-            .book()
-            .unwrap()
-            .saved_snapshot(),
-    )
-    .unwrap();
-    let host = tauminus_domain::HostId::parse("database").unwrap();
+    let inventory = call(&recovered, "hosts_list", json!({})).unwrap();
+    let host = &inventory["hosts"][0];
+    assert_eq!(host["id"], "database");
+    assert_eq!(host["label"], "Database");
+    assert_eq!(host["address"], "database.test");
+    let view = call(&recovered, "settings_list", json!({"host":host["id"]})).unwrap();
+    assert_eq!(setting(&view, "connections.identity")["source"], "host");
     assert_eq!(
-        shared.hosts[&host]["connections.identity"].to_plain(),
-        identity.as_str().unwrap()
+        setting(&view, "connections.identity")["value"],
+        json!({"text":identity})
     );
     let restored = recovered.state::<crate::settings::StateDb>();
     assert!(
@@ -209,6 +215,29 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
     let identities = call(&recovered, "identities_list", json!({})).unwrap();
     assert_eq!(identities[0]["id"], identity);
     assert_eq!(identities[0]["hasPassword"], true);
+    let login = || call(&recovered, "host_login", json!({"host":host})).unwrap();
+    assert_eq!(login()["identity"]["id"], identity);
+    let apply = |value: &str| {
+        call(
+            &recovered,
+            "settings_override",
+            json!({
+                "host":host["id"],"id":"connections.identity","value":{"text":value}
+            }),
+        )
+        .unwrap()
+    };
+    apply("");
+    assert!(login()["identity"].is_null());
+    apply(identity.as_str().unwrap());
+    assert_eq!(login()["identity"]["id"], identity);
+    assert_eq!(
+        setting(
+            &call(&recovered, "settings_list", json!({})).unwrap(),
+            "connections.identity"
+        )["value"],
+        json!({"text":""})
+    );
     for profile in [&app, &recovered] {
         let vault = profile.state::<std::sync::Arc<tauminus_app::vault::Vault>>();
         let credentials =
@@ -228,6 +257,123 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
             Err(tauminus_app::history::HistoryError::Locked)
         ));
     }
+}
+
+#[test]
+fn a_legacy_host_override_stays_unassigned_across_restore_and_resave() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    const PASS: &str = "synthetic legacy archive passphrase";
+    let (source, scratch) = app_with_builder(
+        "backup-v1-host-scope",
+        |_| {},
+        mock_builder().manage(BackupPicker(pick)),
+    );
+    let file = scratch.0.join("legacy.taubackup");
+    // Written and reopened with the V1 writer at c82f30a5. Its settings
+    // refer to archived-db; the V1 format has no field for its inventory.
+    let bytes = STANDARD
+        .decode(concat!(
+            "VGF1bWludXMgYmFja3VwAAFUTUsxAAEAAAAAAAMWcg1CF/mB4Uzlh0MR6EkXR74RmkBQgotq",
+            "Z2EIIOdzSxA7aG5YB8DYcmZy3/7TEiMIeQeSrjBmxXBFk1Eyxt4ekf4TbAD9t1ClmW6PIjoz",
+            "n8SqKjWBQ6HDVE1MMQscl6G3Fu49V4CMhw5UFagci1bzHiW2rJ1VWWFbFW5GyBzvEzOWbrtO",
+            "RLqN4I7uAsK23icyZjcqqeaOq1wchdYliv1WvhWn5TLPqVFz/0fVZ7u5JeGznqLMIYV9UZiA",
+            "us9EAZ6VBOzZ2OrrfkdU3ycrEJ7f1N1UkcJwo0BWZWDVtqB5IGFDQ5an5m0b",
+        ))
+        .unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    let (old_profile, _old_dir) = super::app("legacy-archive-source");
+    let old_inventory = call(&old_profile, "host_save", json!({"host":{"id":"archived-db","label":"Database","address":"original.invalid","settings":{"user":"fixture"}}})).unwrap();
+    call(
+        &old_profile,
+        "settings_override",
+        json!({"host":"archived-db","id":"connections.identity","value":{"text":"legacy-login"}}),
+    )
+    .unwrap();
+    source.manage(Selection(Mutex::new(Some(file))));
+    let add_database = |app: &tauri::App<MockRuntime>| {
+        call(app, "host_save", json!({"host":{"label":"Database","address":"different.invalid","settings":{"user":"fixture"}}})).unwrap()["hosts"][0].clone()
+    };
+    let existing = add_database(&source);
+    assert_eq!(existing["label"], old_inventory["hosts"][0]["label"]);
+    assert_ne!(existing["id"], old_inventory["hosts"][0]["id"]);
+    assert_ne!(existing["address"], old_inventory["hosts"][0]["address"]);
+    let restore = |app: &tauri::App<MockRuntime>| {
+        call(
+            app,
+            "profile_backup_restore",
+            json!({"passphrase":PASS,"masterPassword":""}),
+        )
+        .unwrap()
+    };
+    let receipt = restore(&source);
+    assert_eq!(receipt["unmatchedHostCount"], 1);
+    assert_eq!(
+        call(&source, "profile_backup_recent", json!({})).unwrap(),
+        receipt
+    );
+    assert!(call(&source, "host_login", json!({"host":existing})).unwrap()["identity"].is_null());
+
+    let open_profile = |receipt: &serde_json::Value| {
+        let id = receipt["id"].as_str().unwrap();
+        let mut context = mock_context(noop_assets());
+        crate::profile_backup::configure_recovery(&mut context, id).unwrap();
+        let mut paths = source.state::<crate::Paths>().inner().clone();
+        paths.config_dir = scratch.0.join(&context.config().identifier);
+        paths.cache_dir = scratch.0.join(format!("legacy-cache-{id}"));
+        paths.local_data_dir = scratch.0.join(format!("legacy-local-{id}"));
+        let profile = mock_builder()
+            .manage(BackupPicker(pick))
+            .invoke_handler(crate::bounded_invoke_handler(crate::invoke_handler()))
+            .build(context)
+            .unwrap();
+        crate::install(&profile, paths);
+        profile
+    };
+    let recovered = open_profile(&receipt);
+    let listed = call(&recovered, "hosts_list", json!({})).unwrap();
+    assert_eq!(listed["hosts"], json!([]));
+    let replacement = add_database(&recovered);
+    assert_ne!(replacement["id"], "archived-db");
+    call(&recovered, "host_save", json!({"host":{"label":"Database","address":"original.invalid","settings":{"user":"fixture"}}})).unwrap();
+    let scopes = call(&recovered, "settings_overrides", json!({})).unwrap();
+    assert_eq!(
+        scopes,
+        json!([{"host":"archived-db","values":[{"id":"connections.identity","value":{"text":"legacy-login"}}]}])
+    );
+    let login = || call(&recovered, "host_login", json!({"host":replacement})).unwrap();
+    assert!(login()["identity"].is_null());
+
+    let new_file = scratch.0.join("v2-resave.taubackup");
+    recovered.manage(Selection(Mutex::new(Some(new_file.clone()))));
+    call(
+        &recovered,
+        "profile_backup_save",
+        json!({"passphrase":PASS}),
+    )
+    .unwrap();
+    assert!(
+        std::fs::read(&new_file)
+            .unwrap()
+            .starts_with(b"Tauminus backup\0\x02")
+    );
+    *recovered.state::<Selection>().0.lock().unwrap() = Some(new_file);
+    let second_receipt = restore(&recovered);
+    assert_eq!(second_receipt["unmatchedHostCount"], 1);
+    let second = open_profile(&second_receipt);
+    assert_eq!(
+        call(&second, "settings_overrides", json!({})).unwrap(),
+        scopes
+    );
+    let inventory = call(&second, "hosts_list", json!({})).unwrap();
+    let namesakes = inventory["hosts"].as_array().unwrap();
+    assert_eq!(namesakes.len(), 2);
+    for host in namesakes {
+        assert_eq!(host["label"], "Database");
+        assert!(call(&second, "host_login", json!({"host":host})).unwrap()["identity"].is_null());
+    }
+    assert!(login()["identity"].is_null());
+    call(&recovered, "settings_override", json!({"host":replacement["id"],"id":"connections.identity","value":{"text":"legacy-login"}})).unwrap();
+    assert_eq!(login()["identity"]["id"], "legacy-login");
 }
 
 #[test]
