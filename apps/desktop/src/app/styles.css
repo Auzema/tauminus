@@ -6,7 +6,8 @@
 @import "tailwindcss";
 @import "../design/tokens.css";
 @import "../design/primitives.css";
-@import "../design/phone.css";
+/* Match phone-layout.ts so desktop redraws skip phone portal selectors. */
+@import "../design/phone.css" (width < 760px), (height < 500px) and (pointer: coarse);
 @import "@xterm/xterm/css/xterm.css";
 /* Bundled, so the app looks the same on every OS and never fetches a font. */
 @import "@fontsource-variable/geist/wght.css";

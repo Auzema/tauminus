@@ -31,6 +31,7 @@ import { ENTER_GUARD_MS } from "@/design/focus.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
 import { TerminalController } from "./controller.ts";
+import { windowsAdapterName } from "./renderer.ts";
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import { mostUrgent } from "./activity.ts";
 import { OutputScheduler } from "./output-scheduler.ts";
@@ -1394,14 +1395,20 @@ describe("TerminalController with TerminalView", () => {
     "keeps rendering on the DOM renderer after the WebGL context is lost",
     { timeout: 10_000 },
     async () => {
-      const { sessions, controller } = setup();
+      const { sessions, controller } = setup({ renderer: "webgl" });
       const screen = await mount(controller);
       sessions.resolveOpen();
       // The addon loads on demand; headless Chromium provides WebGL2 via SwiftShader.
       await expect.poll(() => controller.rendererKind).toBe("webgl");
-      const loseContext = [...screen.container.querySelectorAll("canvas")]
-        .map((canvas) => canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context"))
-        .find((extension) => extension);
+      const gl = [...screen.container.querySelectorAll("canvas")]
+        .map((canvas) => canvas.getContext("webgl2"))
+        .find((context) => context !== null);
+      expect(gl).toBeDefined();
+      const info = gl?.getExtension("WEBGL_debug_renderer_info");
+      const adapter: unknown = info && gl?.getParameter(info.UNMASKED_RENDERER_WEBGL);
+      expect(typeof adapter).toBe("string");
+      expect(windowsAdapterName(controller.terminal.element)).toBe(adapter);
+      const loseContext = gl?.getExtension("WEBGL_lose_context");
       expect(loseContext).toBeDefined();
       loseContext?.loseContext();
       // The addon waits 3 s for the context to come back before giving it up.

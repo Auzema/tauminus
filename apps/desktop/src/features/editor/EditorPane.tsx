@@ -122,12 +122,14 @@ function DocumentView({
     const parent = body.current;
     const position = caret.current;
     if (!ready || !parent || !position) return undefined;
+    // Replacing this text node invalidates the shell's :has() styles on each cursor move.
+    const caretText = position.firstChild ?? position.appendChild(document.createTextNode(""));
     return store.attach(
       projectId,
       parent,
       ({ line, column }) => {
         const label = `Ln ${line}, Col ${column}`;
-        if (position.textContent !== label) position.textContent = label;
+        if (caretText.nodeValue !== label) caretText.nodeValue = label;
       },
       preview.current ?? undefined,
       phoneFiles,

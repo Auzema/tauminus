@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { chooseRenderer, isWebKitGtk } from "./renderer.ts";
 
@@ -35,6 +35,19 @@ describe("isWebKitGtk", () => {
 });
 
 describe("chooseRenderer", () => {
+  it("starts a Windows terminal before it has a graphics context", () => {
+    const createElement = vi.fn<() => never>(() => {
+      throw new Error("Renderer selection allocated a probe canvas");
+    });
+    vi.stubGlobal("document", { createElement });
+    try {
+      expect(chooseRenderer("auto", agents.webView2)).toBe("webgl");
+      expect(createElement).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("uses the DOM renderer on WebKitGTK and WebGL elsewhere", () => {
     expect(chooseRenderer("auto", agents.webkitGtk)).toBe("dom");
     expect(chooseRenderer("auto", agents.macWkWebView)).toBe("webgl");
@@ -44,5 +57,22 @@ describe("chooseRenderer", () => {
   it("honours an explicit preference", () => {
     expect(chooseRenderer("webgl", agents.webkitGtk)).toBe("webgl");
     expect(chooseRenderer("dom", agents.webView2)).toBe("dom");
+  });
+
+  it("uses DOM for automatic Windows terminals on the Basic Render Driver", () => {
+    const basicDriver = vi.fn<() => string>(
+      () => "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11)",
+    );
+    expect(chooseRenderer("webgl", agents.webView2, basicDriver)).toBe("webgl");
+    expect(chooseRenderer("dom", agents.webView2, basicDriver)).toBe("dom");
+    expect(chooseRenderer("auto", agents.macWkWebView, basicDriver)).toBe("webgl");
+    expect(chooseRenderer("auto", agents.webkitGtk, basicDriver)).toBe("dom");
+    expect(basicDriver).not.toHaveBeenCalled();
+    expect(chooseRenderer("auto", agents.webView2, basicDriver)).toBe("dom");
+    expect(basicDriver).toHaveBeenCalledOnce();
+    expect(chooseRenderer("auto", agents.webView2, () => "ANGLE (Intel, Intel UHD Graphics)")).toBe(
+      "webgl",
+    );
+    expect(chooseRenderer("auto", agents.webView2, () => null)).toBe("webgl");
   });
 });

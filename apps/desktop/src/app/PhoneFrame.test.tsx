@@ -3,6 +3,7 @@
 
 import "@/app/styles.css";
 import { expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
@@ -13,7 +14,12 @@ function Notice() {
   return <button onClick={() => toast("Save failed", { kind: "error" })}>Show notice</button>;
 }
 
-it("announces the Needs input count and keeps a toast above a growing status bar", async () => {
+it("announces the Needs input count and keeps a toast above a growing status bar", async ({
+  onTestFinished,
+}) => {
+  const { innerWidth, innerHeight } = window;
+  onTestFinished(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(390, 844);
   const pick = vi.fn<(tab: PhoneTab) => void>();
   const frame = (count: number, actions: string[]) => (
     <ToastProvider>
@@ -53,4 +59,11 @@ it("announces the Needs input count and keeps a toast above a growing status bar
     .element(view.getByRole("button", { name: "Agents", exact: true }))
     .toHaveTextContent("Agents");
   expect(document.querySelector(".tm-phone-count")).toBeNull();
+  const touchTarget = () =>
+    getComputedStyle(footer.ownerDocument.documentElement)
+      .getPropertyValue("--tm-touch-target")
+      .trim();
+  expect(touchTarget()).toBe("44px");
+  await page.viewport(760, 844);
+  expect(touchTarget()).toBe("40px");
 });

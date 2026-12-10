@@ -35,6 +35,7 @@ it("opens a file over the work area with its language and facts in the status ba
   await expect.element(crumbs).toHaveTextContent("This computerWorksrcapp.ts");
   const status = editor.getByLabelText("Editor status");
   await expect.element(status).toHaveTextContent("TypeScriptLn 1, Col 1Spaces: 2UTF-8LF");
+  const position = status.getByText("Ln 1, Col 1", { exact: true }).element().firstChild;
   await expect.element(editor.getByText("Saved", { exact: true })).toBeVisible();
   // The grammar arrived: a keyword is coloured apart from plain text.
   await expect
@@ -51,6 +52,8 @@ it("opens a file over the work area with its language and facts in the status ba
   const cm = await viewOf("src/app.ts");
   cm.dispatch({ selection: { anchor: SOURCE.indexOf("c();") + 2 } });
   await expect.element(status).toMatchTextContent("Ln 3, Col 7");
+  expect(position?.textContent).toBe("Ln 3, Col 7");
+  expect(position?.isConnected).toBe(true);
 });
 
 it("updates the cursor position without recomputing document actions on each input", async () => {

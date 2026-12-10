@@ -86,15 +86,358 @@ terminal pane's rectangle. The other pane receives `xtask flood text 100 editor`
 through its local shell. Each platform
 writes its measurements and budget verdicts to `bench-out/editor.md`.
 
+During typing and the PTY flood, the benchmark requests a redraw of the
+neighbouring xterm pane's top visible row on each display refresh. It keeps
+at most one request outstanding and counts an `onRender` completion that
+includes that row. The workload's start and finish, and each completion,
+use the webview's monotonic clock. A stall at the end counts against the
+budget even if the renderer catches up afterward. The PTY transfer must
+also finish and deliver data to xterm. The editor gate requires these
+renderer measurements for both the 57 fps minimum and 5% drop limit.
+
 For a diagnostic build, set `VITE_TAUMINUS_BENCH_EDITOR_FRAMES=1` alongside
 `VITE_TAUMINUS_BENCH=1` when building the frontend. After the gated workloads
 finish, the benchmark reopens the 50,000-line document, observes 100 fresh
 insertions and times 100 updates to a visible span at the same cadence.
+Both controls drive the neighbouring terminal between updates, as the gated
+typing workload does.
 `bench-out/report.json` records the readiness counts, matched message p95,
 span p95, and callback times from the diagnostic edit at p95 under
 `editor.frameControl`. A diagnostic failure appears there as an error.
-The key budget uses the original 100 inputs in `editor.keys`. Callback times
-measure when JavaScript observed the update. Physical display timing is unmeasured.
+Compare the span p95 with the original 100 inputs in `editor.keys`. Both use
+the same post-frame timer. The diagnostic edit at p95 also schedules microtask
+and message callbacks to locate the delay within that edit. These times show
+when JavaScript observed the update. The display's presentation time is unmeasured.
+
+### Native xterm redraws for #224
+
+The Windows WebView2, macOS arm64 WKWebView and Ubuntu WebKitGTK release
+runs at `f81d508f` measured completed redraws in the adjacent xterm pane.
+Ubuntu exceeded the 200 ms file-open limit. Windows and macOS exceeded
+the 16 ms key p95 limit.
+Each row includes 100 key inputs, both 5,000-line diffs and the full
+100 MiB PTY transfer.
+
+| Platform and revision | 50,000-line open (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | PTY fps / dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ubuntu 22.04, `f81d508f` | 216 | 14 | 248 / 273 | 102.13 / 0.31% | 61.68 / 1.68% |
+| Windows, `f81d508f` | 62.1 | 18.8 | 91.3 / 52.4 | 63.95 / 0.00% | 63.92 / 0.16% |
+| macOS arm64 auto, `f81d508f` | 179 | 24 | 138 / 131 | 59.92 / 0.55% | 59.93 / 0.52% |
+| macOS arm64 DOM, `f81d508f` | 199 | 23 | 178 / 153 | 59.97 / 0.56% | 52.98 / 13.64% |
+| Ubuntu 22.04, `91923103` with first-open timing | 196 | 12 | 220 / 235 | 103.55 / 0.32% | 61.73 / 2.72% |
+
+[Ubuntu report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/artifacts/16298672354)
+· [Windows report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/artifacts/16302341869)
+· [macOS arm64 auto report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/artifacts/16305569149)
+· [macOS arm64 DOM report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/artifacts/16309507034)
+· [Ubuntu report and first-open timings](https://github.com/pho-veteran/tauminus/actions/runs/48334254748/artifacts/16303475971)
+
+At `f81d508f` the cold editor measured 109,847 gzip bytes on macOS and
+Ubuntu, and 109,846 on Windows. Markdown with embedded JavaScript was
+the largest language download on each platform, at 74,312 bytes on
+macOS and Ubuntu and 74,314 on Windows.
+[Native bundle checks](https://github.com/pho-veteran/tauminus/actions/runs/48326161259)
+
+On macOS the auto and DOM runs used separate arm64 runners with 35×13
+and 31×13 terminal grids respectively. Both sustained about 60 fps when
+typing. During the 100 MiB flood, auto completed 381 redraws in 6.357 s
+and left zero refresh slots empty. DOM completed 512 in 9.664 s and left
+79 of 579 slots empty. The diagnostic span p95 was 19 ms in both runs.
+
+A second arm64 macOS run at `86b957c3` compared the original phone-frame
+CSS selector with a scoped replacement, using the DOM terminal renderer.
+Each trial used 31×13 grids in both panes, recorded 100 keys, and parsed
+105,724,356 bytes in the neighbouring terminal. The pairs below give the
+original and replacement results in that order.
+
+| Trials, original / replacement | Key p95 (ms) | PTY fps | PTY frames dropped (%) |
+| --- | ---: | ---: | ---: |
+| 1 / 2 | 23 / 24 | 59.915 / 59.837 | 0.920 / 0.615 |
+| 4 / 3 | 22 / 23 | 59.358 / 59.827 | 2.292 / 0.984 |
+
+The replacement reduced dropped frames during both floods. During typing,
+the dropped-frame share rose by 0.273 and 0.283 percentage points and key
+p95 rose by 1 ms in both pairs. All four trials passed the other seven
+editor gates. The replacement remains experimental.
+[macOS trial reports and binary hashes](https://github.com/pho-veteran/tauminus/actions/runs/48361165804/artifacts/16320029270)
+
+One Windows WebView2 runner at `3373a99b` compared CodeMirror's selection
+overlay with a native caret for a single collapsed selection. Each trial
+missed the strict 16 ms key p95 limit over 100 inputs and passed the other
+editor gates. A separate diagnostic pass traced 100 editor insertions and
+100 visible-span updates.
+
+| Trial | Official key p95 (ms) | Glyph presentation p95 (ms) | Span presentation p95 (ms) |
+| --- | ---: | ---: | ---: |
+| 1, overlay | 19.7 | 24.173 | 21.332 |
+| 2, native caret | 18.7 | 32.901 | 20.626 |
+| 3, native caret | 18.4 | 33.539 | 21.376 |
+| 4, overlay | 19.0 | 24.230 | 21.156 |
+
+Requiring presentation on the commit's refresh sequence matched 99 of 100
+glyphs in each overlay trial and one of 100 in each native-caret trial.
+Following the invalidated text node and editor paint through the activated
+commit and submitted surface to WebView2's display report matched 99 of 100
+glyphs and all 100 span updates in every trial. The first insertion in each
+trial lacked a matching text-node invalidation. In each native-caret trial,
+98 of the 99 glyphs reached full presentation one refresh after a partial
+frame. The native caret reduced the official key p95 by 1.0 and 0.6 ms in
+the two pairs, while glyph presentation p95 rose by 8.728 and 9.309 ms.
+
+All 396 matched glyphs and 400 span updates reached their first animation
+frame callback within 16 ms of input. For each update, the trace recorded
+time spent in the renderer's `Layerize` and `Commit` events before the timer
+fired. Their combined duration at p95 ranged from 3.689 to 3.972 ms across
+the four trials' editor and span measurements. The p95 delay from the end
+of the commit to the timer firing was at most 0.205 ms. Every matched
+commit performed one GPU readback (`GLES2::ReadPixels`) during its layer
+update. Readback p95 ranged from 1.823 to 2.164 ms across those measurements.
+The trace leaves the source canvas unidentified.
+[Windows trial reports, binary hashes and traces](https://github.com/pho-veteran/tauminus/actions/runs/48333750866/artifacts/16309067584)
+
+Windows run `48380738172` used one release executable at `61a50f94` and
+the product selection overlay. The automatic renderer selected WebGL in
+both trials. Each trial recorded 100 official keys, then traced another
+100 glyphs and 100 visible-span updates. The first diagnostic key lacked
+a matching text-node invalidation in each trial. The bounds give the
+possible p95 over all 100 glyphs for any duration of that missing key.
+
+| Trial | Grid | Official key p95 (ms) | Matched glyph p95 (ms) | All-glyph p95 bounds (ms) | Span p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1, WebGL | 35×16 | 19.5 | 22.053 | 21.723–22.053 | 19.200 |
+| 2, DOM | 32×16 | 18.6 | 22.148 | 22.070–22.148 | 19.794 |
+| 3, DOM | 32×16 | 18.2 | 21.091 | 21.050–21.091 | 18.615 |
+| 4, WebGL | 35×16 | 19.2 | 22.739 | 22.707–22.739 | 20.654 |
+
+| Trial | Typing redraws / fps | PTY redraws / fps | PTY bytes parsed |
+| --- | ---: | ---: | ---: |
+| 1, WebGL | 366 / 63.94 | 1,038 / 63.96 | 134,348,637 |
+| 2, DOM | 367 / 64.23 | 958 / 63.85 | 158,554,909 |
+| 3, DOM | 364 / 63.96 | 1,131 / 63.96 | 158,547,825 |
+| 4, WebGL | 364 / 63.95 | 969 / 63.89 | 134,348,373 |
+
+All 198 matched WebGL glyph commits and all 200 WebGL span commits
+contained a GPU readback. The WebGL glyph readback p95 was 1.331 and
+1.576 ms. The two DOM trials had zero readbacks across 398 matched
+commits. DOM lowered official key p95 by 0.9 and 1.0 ms. Matched glyph
+presentation was 0.095 ms slower with DOM in the first pair and 1.648 ms
+faster in the second. The comparison failed its equal-grid check.
+
+All four native terminal reports and the other seven editor gates passed.
+The cold editor measured 109,846 gzip bytes. Markdown with embedded
+JavaScript was the largest language download at 74,314 gzip bytes.
+[Windows reports and raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48380738172/artifacts/16328968540)
+· [Bundle checks](https://github.com/pho-veteran/tauminus/actions/runs/48380738172/job/148577729037)
+
+One later Windows run fixed all four xterm and PTY grids at 32×16 on one
+1,028×749 viewport. The same executable ran the product selection overlay
+six times on the Microsoft Basic Render Driver. Each trial used 100 official
+keys, presented 99 of 100 diagnostic glyphs and all 100 visible-span updates,
+and parsed at least 158,498,545 bytes during the 100 MiB PTY workload. The
+first diagnostic key lacked a matching text-node invalidation in each trial.
+
+| Trial | Official key p95 (ms) | Glyph p95 (ms) | Span p95 (ms) | Typing / PTY redraws |
+| --- | ---: | ---: | ---: | ---: |
+| 1, WebGL | 19.5 | 33.291 | 20.964 | 362 / 1,981 |
+| 2, DOM | 19.6 | 24.602 | 29.883 | 375 / 2,716 |
+| 3, DOM, scoped selectors | 17.9 | 21.966 | 18.950 | 352 / 1,797 |
+| 4, DOM, scoped selectors | 17.7 | 21.257 | 31.668 | 352 / 1,795 |
+| 5, DOM | 18.7 | 22.597 | 19.616 | 364 / 1,820 |
+| 6, WebGL | 19.3 | 33.331 | 20.833 | 365 / 1,911 |
+
+Within the two DOM pairs, scoping the five phone-frame selectors reduced
+official key p95 by 1.7 and 1.0 ms and glyph presentation p95 by 2.636 and
+1.340 ms. The median number of elements restyled after the first frame
+callback fell from 144 to six. The original DOM trials also exceeded the
+50 ms terminal input p99 during the three-pane flood, at 59.5 ms in round
+one and 50.9 ms in round three. Both scoped trials and both WebGL trials
+passed all native terminal gates. All six missed the editor's 16 ms key
+gate and passed the seven other editor gates. The cold editor measured
+109,846 gzip bytes and the largest language download measured 74,314.
+
+Both WebGL trials read back GPU pixels on all 99 matched glyph commits.
+WebView2 reported the full glyph one refresh later on 98 and 77 of those
+commits. Both scoped DOM trials presented all matched glyphs on the commit's
+refresh. Their first frame callback still arrived at 15.761 and 15.683 ms
+p95. Measured per input, the interval from that callback to the benchmark
+timer took 3.616 and 3.319 ms p95. The interval to glyph presentation took
+7.178 and 6.522 ms p95.
+[Fixed-grid Windows reports and raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48398696973/artifacts/16343285080)
+· [Bundle checks](https://github.com/pho-veteran/tauminus/actions/runs/48398696973/job/148642099768)
+
+In the 196 ms trial, bytes were ready at 1 ms and the editor module at
+40 ms. UTF-8 decoding took 1 ms. Creating the plain-text document took
+11 ms and mounting its view took 17 ms. From the end of mount, 46 ms
+elapsed before a frame callback saw the first visible line, then 60 ms
+before the post-frame task ran. The two Ubuntu observations came from
+separate runners. The 216 ms trial recorded only the total for that open.
+
+### Packaged automatic rendering on Windows, 10 December 2026
+
+One Windows machine ran two release executables in control–candidate–candidate–control order
+on each adapter. Both requested automatic rendering, used four 32×16 PTYs, processed at
+least 100 MiB in the neighbouring pane and recorded 100 official keys. A separate 100-key
+trace identified when WebView2 presented the changed glyph. The control used the renderer,
+controller and phone CSS at `5846a7cf`. The candidate used those files at `b284fab9`. Both
+used the same instrumentation, isolated application state and a fresh WebView2 profile for
+each trial. [Comparison
+source](https://github.com/pho-veteran/tauminus/commit/b284fab97ce67c9a1d4d3eb984614d0e1ac9c27f)
+
+The control executable SHA-256 starts with `6fca551aabe4ab70` and the candidate with
+`f92e37d9714efcd4`. Cold start measures launch to first shell output. The glyph column gives
+its matched count out of 100. Typing and PTY columns give neighbouring xterm fps and dropped
+refresh slots.
+
+**Physical RTX 5070, WebGL in every trial**
+
+| Trial | UTC start–finish | Cold start (ms) | Open (ms) | Key p95 (ms) | Glyph p95 (ms), matched | Unified / split (ms) | Typing fps / drops | PTY fps / drops |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1-control | 03:51:49–04:02:21 | 1122 | 99.5 | 21.6 | 34.685, 98/100 | 121.1 / 89 | 58.16 / 5.05% | 57.66 / 4.97% |
+| 2-candidate | 04:02:49–04:13:27 | 1588 | 86.8 | 20.1 | 35.102, 99/100 | 92.3 / 48.2 | 57.22 / 4.55% | 57.19 / 4.77% |
+| 3-candidate | 04:13:45–04:23:56 | 1151 | 74 | 21.1 | 52.258, 99/100 | 123.1 / 84.6 | 57.68 / 3.74% | 57.88 / 4.40% |
+| 4-control | 04:24:35–04:35:10 | 1640 | 53.6 | 20.3 | 34.689, 99/100 | 47.8 / 48.2 | 57.35 / 4.32% | 57.34 / 4.52% |
+
+All four physical runs overlapped other host activity. Trial 1 overlapped the end of the
+#689 Windows build and test at 03:52:57 UTC. During trial 2 the host reclaimed clean WSL
+cache from 04:04:31 to 04:04:45. Windows available RAM rose from 2.949 GiB to 9.482 GiB by
+04:05:42. A Windows Rust compiler of unknown project ownership used 9,128 MiB at 04:12. #691
+native verification started at 04:17:55 during trial 3. During trial 4 its admission log
+recorded reclaim and recovery around 04:28:28–04:28:55, 04:31:17–04:31:36 and
+04:33:34–04:33:44. These physical timings establish renderer choice and budget verdicts. The
+overlapping loads prevent an isolated speed comparison.
+
+**Microsoft Basic Render Driver (WARP), control WebGL and candidate DOM**
+
+| Trial | UTC start–finish | Cold start (ms) | Open (ms) | Key p95 (ms) | Glyph p95 (ms), matched | Unified / split (ms) | Typing fps / drops | PTY fps / drops |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1-control | 04:35:37–04:45:56 | 920 | 85.2 | 21.6 | 36.611, 99/100 | 58.5 / 63.5 | 63.50 / 1.49% | 62.94 / 2.10% |
+| 2-candidate | 04:46:27–04:56:34 | 764 | 87.8 | 19.4 | 22.17, 98/100 | 69.6 / 69.7 | 63.63 / 1.02% | 62.90 / 2.23% |
+| 3-candidate | 04:57:16–05:06:53 | 799 | 66.4 | 19.4 | 34.124, 99/100 | 42 / 36.6 | 62.45 / 2.74% | 63.85 / 0.85% |
+| 4-control | 05:07:22–05:17:02 | 838 | 53.3 | 19.6 | 25.275, 99/100 | 57.2 / 78.7 | 62.87 / 1.64% | 63.68 / 1.27% |
+
+The first WARP control started before per-trial memory admission. Trials 2–4 started with
+7,753, 7,947 and 8,457 MiB of available Windows RAM respectively after two readings above
+the 6,144 MiB admission threshold and checks for concurrent compilers. The #429
+single-worker Node Vitest log windows were 05:07:18.874–05:07:51.363 UTC (tests active for
+2.26 s from 05:07:49) and 05:08:13.859–05:08:14.700 UTC (tests active for 0.229 s from
+05:08:14). These intervals overlapped the final control. The controls lack a fully
+uncontended paired comparison. The WARP timings apply to software rendering.
+
+**Remaining budgets**
+
+The RTX 5070 candidates measured 20.1 and 21.1 ms at official key p95, 4.1 and 5.1 ms above
+the 16 ms boundary. Both passed the seven other editor checks.
+
+The WARP candidates measured 19.4 and 19.4 ms at official key p95, 3.4 and 3.4 ms above the
+16 ms boundary. Both passed the seven other editor checks.
+
+The independent terminal gate also recorded these misses. The RTX 5070 and WARP samples used
+the same binary hashes.
+
+| Adapter / trial | Terminal budget miss |
+| --- | --- |
+| RTX 5070, 1-control | three-pane flood, round 3: WebView RSS change +68.29 MiB from the previous round (limit 50 MiB) |
+| RTX 5070, 2-candidate | three-pane flood, round 2: WebView RSS change +71.43 MiB from the previous round (limit 50 MiB) |
+| RTX 5070, 4-control | text 500 MiB in one pane: input p99 59.30 ms (limit <50 ms) |
+| WARP, 1-control | three-pane flood, round 2: WebView RSS change +70.89 MiB from the previous round (limit 50 MiB) |
+| WARP, 2-candidate | three-pane flood, round 2: WebView RSS change +76.14 MiB from the previous round (limit 50 MiB) |
+
+The local release bundle check at b284fab9 measured 109,801 gzip bytes for the cold editor.
+Markdown with embedded JavaScript was the largest language download at 74,294 bytes. The
+limits are 110,000 and 75,000 bytes.
+
+### Optimization attempts for the editor budgets
+
+Seven distinct changes were tried. Reversing trial order, changing the grid, adding trace
+instrumentation and retrying builds do not add variants.
+
+1. Update the caret status text in place. On hosted Windows the two candidate trials restyled a median of two elements per input, down from 143 in each control. Key p95 fell from 17.9/17.5 to 17.1/17.2 ms.
+2. Attach the editor in a React layout effect. In eight local Chromium pairs each hook won four opens. Median time from document publication to attachment was 2.5 ms with either hook.
+3. Use the browser’s primary caret for a collapsed selection. The two hosted Windows candidates improved official key p95 by 1.0/0.6 ms, while full glyph presentation took 8.728/9.309 ms longer.
+4. Suppress blinking on the native caret. A reversed-order local Chromium control measured glyph presentation p95 of 19.563/19.713 ms with a steady caret and 19.751/19.521 ms with blinking. The effect changed direction across the two pairs.
+5. Promote the existing xterm WebGL canvas with `will-change: transform`. In local Chromium all 99 matched glyph commits performed GPU readback in each of the four trials, including both promoted-canvas trials.
+6. Use the DOM terminal renderer on the Microsoft software adapter. The fixed-grid WebGL trials read back pixels on all 99 matched glyph commits. The DOM trials avoided those readbacks. The packaged comparison above verifies automatic selection on both the physical and software adapters.
+7. Limit phone-frame selectors to the responsive frame’s viewport conditions. In the fixed-grid hosted DOM trials, the median number of elements restyled after the first frame callback fell from 144 to six. Official key p95 fell by 1.7 and 1.0 ms.
+
+The file and diff workloads and runtime thresholds stay in the native Bench workflow. The
+measurements still exceed the strict key budget on Windows and arm64 macOS. The two Ubuntu
+first-open observations straddle 200 ms. A follow-up can track those gaps separately from
+renderer correctness and bundle size.
+
+### Earlier native comparisons for #224
+
+The historical runs in this section used window animation callbacks for
+their typing and PTY frame rates. They predate the terminal redraw gate.
+
+Windows WebView2 and macOS arm64 WKWebView ran the full release workload
+with the automatic renderer at product revision `3bd981b3`. Each passed the
+file-open, diff and neighbouring terminal budgets. Both exceeded the 16 ms
+key p95 limit over 100 inputs. The Windows bundle measured 109,846 gzip
+bytes for the cold editor and 74,314 for Markdown with embedded JavaScript.
+On macOS the same downloads measured 109,847 and 74,312 bytes.
+[Windows release and trace](https://github.com/pho-veteran/tauminus/actions/runs/48303561670)
+· [macOS release and frame controls](https://github.com/pho-veteran/tauminus/actions/runs/48299291328)
+
+| Platform | File open (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | PTY fps / dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 60.3 | 19.7 | 61.0 / 107.3 | 64.00 / 0.00% | 64.00 / 0.00% |
+| macOS arm64 | 189 | 23 | 239 / 220 | 59.94 / 1.10% | 59.72 / 3.43% |
+
+On macOS, all 100 diagnostic edits reached CodeMirror and the visible line's
+DOM text by the first microtask. With a frame counter running between inputs,
+the editor and visible span measured 23 and 18 ms p95. When the diagnostic
+requested frames only for each update, they measured 17 and 13 ms. Both
+passes ran after the original gate, in that order. In the continuous pass,
+the edit at p95 returned at 1 ms, matched at the microtask at 3 ms, and
+reached its first frame callback at 17 ms and its timer at 23 ms.
+[macOS raw samples](https://github.com/pho-veteran/tauminus/actions/runs/48299291328/artifacts/16286355236)
+
+The separate Windows trace matched 99 of 100 editor inputs and all 100 span
+updates to WebView2's presentation reports. Their matched presentation p95s
+were 22.01 and 17.86 ms. For the editor input at the post-frame timer's p95,
+the first frame callback ran at 17.59 ms, paint completed at 18.68 ms,
+the timer ran at 19.99 ms, and WebView2 reported presentation at 21.78 ms.
+Updating the status bar's line and column replaced its text node. The trace
+linked that write to a root-level CSS `:has()` invalidation. Before the first
+frame callback, WebView2 recalculated styles for a median of 140 elements per
+edit, taking 2.42 ms. The span control kept its text node and recorded no
+such style pass.
+[Windows raw trace and frame matches](https://github.com/pho-veteran/tauminus/actions/runs/48303561670/artifacts/16287688215)
+
+One Windows runner then compared the original caret status update with an
+in-place text update. Each trial started with fresh application state and ran
+the complete release workload. The official latency gate uses 100 keys.
+The diagnostic callback and presentation columns come from a separate 100
+edits after the gate. Presentation p95 uses the edits WebView2 matched to
+the visible glyph. [Benchmark and four raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48314514824/artifacts/16296003914)
+
+| Trial | Official key p95 (ms) | Diagnostic callback p95 (ms) | Matched presentation p95 (ms) | Glyph matches | Elements restyled per key, median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1, original | 17.9 | 18.461 | 20.512 | 98/100 | 143 |
+| 2, in place | 17.1 | 17.480 | 18.737 | 99/100 | 2 |
+| 3, in place | 17.2 | 16.659 | 18.277 | 99/100 | 2 |
+| 4, original | 17.5 | 18.947 | 20.329 | 99/100 | 143 |
+
+The caret update invalidated root-level styles on all 100 edits in each
+original trial and on zero edits in either in-place trial. Each in-place
+trial recorded one root invalidation from a separate React update. Median
+style work fell from 1.822 and 1.799 ms to 0.346 and 0.375 ms. The two
+in-place trials still missed the strict 16 ms key limit. All other editor
+rows, the native terminal workloads and all four trace checks passed under
+the gates in use for this comparison. [Windows comparison run](https://github.com/pho-veteran/tauminus/actions/runs/48314514824)
+
+Ubuntu 22.04 ran both release binaries on one WebKitGTK runner with the
+automatic renderer. Each trial opened the 50,000-line file, inserted 100
+characters, opened both 5,000-line diffs and sent 100 MiB through the
+neighbouring terminal's PTY. All four trials passed the eight editor checks.
+[Raw reports and binary hashes](https://github.com/hofang42/tauminus/actions/runs/48169025061)
+
+| Trial | File open (ms) | Key p95 (ms) | Unified / split diff (ms) | Typing fps / dropped | PTY fps / dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before #648, `142b50ee` | 167 | 9 | 180 / 204 | 107.23 / 0.00% | 62.00 / 0.72% |
+| After #648, `62564105` | 176 | 9 | 191 / 207 | 106.16 / 0.32% | 61.94 / 0.47% |
+| After #648, `62564105` | 176 | 10 | 185 / 208 | 104.98 / 0.00% | 61.80 / 0.70% |
+| Before #648, `142b50ee` | 172 | 10 | 185 / 297 | 104.49 / 0.00% | 61.95 / 1.63% |
 
 ### 8 December 2026 at `7d7bbf30`
 
