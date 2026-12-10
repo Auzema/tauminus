@@ -1,13 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type FormEvent, useRef, useState, useSyncExternalStore } from "react";
+import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import { Select } from "@/design/Select.tsx";
-import type { CloudMachineScope, CloudMachineSshView } from "@/ipc/cloud-machines.ts";
+import type {
+  CloudMachineProvider as Provider,
+  CloudMachineScope,
+  CloudMachineSshView,
+} from "@/ipc/cloud-machines.ts";
 import { type ProjectView, SessionCommandError } from "@/ipc/index.ts";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import {
@@ -45,7 +49,11 @@ const scopeFields: FieldSpec[] = [
   ["region", "AWS region", "us-east-1"],
 ];
 
-type Provider = "ec2" | "google" | "digitalocean";
+const launchChoices = [
+  ["ec2", "aws", "New EC2 machine"],
+  ["google", "gcloud", "New Google Cloud machine"],
+  ["digitalocean", "doctl", "New DigitalOcean Droplet"],
+] as const;
 const doScopeFields: FieldSpec[] = [
   ["context", "doctl context", "default"],
   ["team", "DigitalOcean team UUID", ""],
@@ -113,6 +121,10 @@ export function CloudMachinesDialog({
   onClose: () => void;
 }) {
   const inventory = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useEffect(() => {
+    const current = store.getSnapshot();
+    if (!current.loading && current.providers === undefined) void store.refresh();
+  }, [store]);
   const [creating, setCreating] = useState<Provider>();
   const digitalOcean = creating === "digitalocean";
   const google = creating === "google";
@@ -194,7 +206,8 @@ export function CloudMachinesDialog({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!project || !chosenCheckout || !creating) return;
+    if (!project || !chosenCheckout || !creating || !inventory.providers?.includes(creating))
+      return;
     const form = new FormData(event.currentTarget);
     const ask = {
       scope: readScope(form, creating),
@@ -223,6 +236,7 @@ export function CloudMachinesDialog({
 
   function find(event: FormEvent<HTMLFormElement>, provider: Provider) {
     event.preventDefault();
+    if (!inventory.providers?.includes(provider)) return;
     const scope = readScope(new FormData(event.currentTarget), provider);
     void run(() => store.refresh(scope));
   }
@@ -260,7 +274,7 @@ export function CloudMachinesDialog({
         </Field>
         {!managed && (
           <Button disabled={locked} onClick={() => setAzure(!azure)}>
-            {azure ? "Back to EC2 and Google Cloud" : "Azure DevTest Labs"}
+            {azure ? "Back to other cloud CLIs" : "Azure DevTest Labs"}
           </Button>
         )}
         {managed ? (
@@ -390,7 +404,11 @@ export function CloudMachinesDialog({
               <Button onClick={() => switchForm()} disabled={locked}>
                 Back to machines
               </Button>
-              <Button type="submit" variant="primary" disabled={locked || !chosenCheckout}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={locked || !chosenCheckout || !inventory.providers?.includes(creating)}
+              >
                 Review launch
               </Button>
             </div>
@@ -398,15 +416,19 @@ export function CloudMachinesDialog({
         ) : (
           <>
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" disabled={locked} onClick={() => switchForm("ec2")}>
-                New EC2 machine
-              </Button>
-              <Button disabled={locked} onClick={() => switchForm("google")}>
-                New Google Cloud machine
-              </Button>
-              <Button disabled={locked} onClick={() => switchForm("digitalocean")}>
-                New DigitalOcean Droplet
-              </Button>
+              {launchChoices.map(([provider, cli, label]) => (
+                <Button
+                  key={provider}
+                  variant={provider === "ec2" ? "primary" : "secondary"}
+                  disabled={locked || !inventory.providers?.includes(provider)}
+                  {...(!inventory.providers?.includes(provider) && {
+                    reason: `Requires the ${cli} CLI`,
+                  })}
+                  onClick={() => switchForm(provider)}
+                >
+                  {label}
+                </Button>
+              ))}
               <Button disabled={locked} onClick={() => void run(() => store.refresh())}>
                 Refresh inventory
               </Button>
@@ -585,7 +607,7 @@ export function CloudMachinesDialog({
                 ))}
               </details>
             )}
-            {(["ec2", "google", "digitalocean"] as const).map((provider) => (
+            {launchChoices.map(([provider, cli]) => (
               <details key={provider}>
                 <summary>
                   {provider === "digitalocean"
@@ -601,7 +623,13 @@ export function CloudMachinesDialog({
                   <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
                     <ScopeFields provider={provider} />
                   </fieldset>
-                  <Button type="submit" disabled={locked}>
+                  <Button
+                    type="submit"
+                    disabled={locked || !inventory.providers?.includes(provider)}
+                    {...(!inventory.providers?.includes(provider) && {
+                      reason: `Requires the ${cli} CLI`,
+                    })}
+                  >
                     {provider === "digitalocean"
                       ? "Find tagged Droplets"
                       : provider === "google"

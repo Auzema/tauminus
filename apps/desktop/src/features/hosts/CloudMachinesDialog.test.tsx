@@ -48,6 +48,11 @@ const cancelled = new SessionCommandError({ code: "cancelled", message: "Cancell
 
 function fixture() {
   return {
+    providers: vi.fn<CloudMachinesClient["providers"]>(async () => [
+      "ec2",
+      "google",
+      "digitalocean",
+    ]),
     scopes: vi.fn<CloudMachinesClient["scopes"]>(async (): Promise<CloudMachineScope[]> => [scope]),
     list: vi.fn<CloudMachinesClient["list"]>(async () => ({ machines: [], incomplete: false })),
     forget: vi.fn<CloudMachinesClient["forget"]>(async () => {}),
@@ -75,6 +80,32 @@ async function show(client: CloudMachinesClient) {
   return notify;
 }
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+it("gates each launch on its own installed CLI and rechecks on refresh", async () => {
+  const client = fixture();
+  client.providers.mockResolvedValueOnce(["ec2", "google"]).mockResolvedValue(["digitalocean"]);
+  await show(client);
+  await expect.element(button("New DigitalOcean Droplet")).toBeDisabled();
+  await expect.element(button("New EC2 machine")).toBeEnabled();
+  await expect.element(button("New Google Cloud machine")).toBeEnabled();
+  const droplet = {
+    ...machine,
+    scope: { team: "a".repeat(40), region: "nyc3", context: "review" },
+    instanceId: "8001",
+  };
+  client.scopes.mockResolvedValue([scope, droplet.scope]);
+  client.list.mockImplementation(async (saved) => {
+    if (!("team" in saved)) throw new Error("aws is not installed");
+    return { machines: [droplet], incomplete: false };
+  });
+  await button("Refresh inventory").click();
+  await expect.element(button("New DigitalOcean Droplet")).toBeEnabled();
+  await expect.element(button("New EC2 machine")).toBeDisabled();
+  await expect.element(button("New Google Cloud machine")).toBeDisabled();
+  await expect.element(page.getByText(/aws is not installed/u)).toBeVisible();
+  await expect.element(page.getByText("8001", { exact: true })).toBeVisible();
+  expect(client.create).not.toHaveBeenCalled();
+});
 
 it("reviews a billable launch for the selected local project and keeps the form after cancellation", async () => {
   const client = fixture();

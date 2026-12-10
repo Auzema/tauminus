@@ -870,6 +870,7 @@ describe("HostsPanel", () => {
 
   it("opens the EC2 worktree machine inventory from the Hosts menu", async () => {
     const client = {
+      providers: vi.fn<CloudMachinesClient["providers"]>(async () => ["ec2"]),
       scopes: vi.fn<CloudMachinesClient["scopes"]>(async () => []),
       forget: vi.fn<CloudMachinesClient["forget"]>(),
       list: vi.fn<CloudMachinesClient["list"]>(async () => ({ machines: [], incomplete: false })),

@@ -33,6 +33,69 @@ fn request() -> CloudMachineAsk {
     .unwrap()
 }
 
+#[test]
+fn installed_cloud_machine_providers_are_independent() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let clis = Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5));
+    let app = tauri::test::mock_builder()
+        .manage(Machines::new(dir, clis))
+        .invoke_handler(crate::invoke_handler())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let providers = || crate::ipc_tests::call(&app, "cloud_machine_providers", json!({})).unwrap();
+    let install = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, []).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    assert_eq!(providers(), json!([]));
+    install("doctl");
+    assert_eq!(providers(), json!(["digitalocean"]));
+    install("aws");
+    install("gcloud");
+    assert_eq!(providers(), json!(["ec2", "google", "digitalocean"]));
+    std::fs::remove_file(dir.join("doctl")).unwrap();
+    assert_eq!(providers(), json!(["ec2", "google"]));
+}
+
+#[tokio::test]
+async fn digitalocean_lost_create_follows_the_approved_directory_after_a_move() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let service = fixture(dir);
+    let original = dir.join("checkout");
+    let moved = dir.join("moved");
+    std::fs::create_dir(&original).unwrap();
+    std::fs::write(dir.join("do-mode"), "lost").unwrap();
+    assert!(service.create(&request(), &original).await.is_err());
+    std::fs::rename(&original, &moved).unwrap();
+    std::fs::create_dir(&original).unwrap();
+
+    let restarted = Machines::new(dir, service.clis.clone());
+    assert!(restarted.create(&request(), &original).await.is_err());
+    let mut retry = request();
+    retry.worktree = "renamed-project".into();
+    let receipt = restarted.create(&retry, &moved).await.unwrap();
+    assert_eq!(receipt.instance_id, "8001");
+    assert!(receipt.cleanup_reason.is_some());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("droplet-creates"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    approved_termination(&restarted, &receipt, async |_| Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(
+        restarted.list(&retry.scope).await.unwrap().machines.len(),
+        0
+    );
+}
+
 #[tokio::test]
 async fn digitalocean_pins_only_the_confirmed_console_line_and_can_clean_up_without_ssh() {
     let tmp = tempfile::tempdir().unwrap();
@@ -153,6 +216,7 @@ async fn digitalocean_rejects_wrong_team_and_preserves_the_slot_after_a_lost_ack
     let dir = tmp.path();
     let machines = fixture(dir);
     let folder = dir.join("checkout");
+    std::fs::create_dir(&folder).unwrap();
     let wrong = dir.join("context-token");
     std::fs::write(&wrong, "fixture-replaced").unwrap();
     assert!(
@@ -200,8 +264,9 @@ async fn digitalocean_rejects_wrong_team_and_preserves_the_slot_after_a_lost_ack
     // Even after seeing a matching inventory row and waiting past the grace period,
     // absence cannot settle a create for which DigitalOcean never returned an ID.
     let mut book = Book::open(&reopened.directories.cli).unwrap();
+    let directory = Checkout::fixture(&folder).persistent_directory().unwrap();
     assert!(
-        book.check_other_provider(&reopened.clis, &folder, u32::MAX)
+        book.check_other_provider(&reopened.clis, Some(&directory), u32::MAX)
             .await
             .is_err()
     );
@@ -259,6 +324,58 @@ async fn digitalocean_create_keeps_verified_token_even_if_the_context_changes_be
             .create_droplet(&r, async { Ok(()) })
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn digitalocean_expiry_finishes_a_previously_accepted_deletion_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let folder = dir.join("checkout");
+    let machines = fixture(dir);
+    let original = machines.create(&request(), &folder).await.unwrap();
+    std::fs::write(dir.join("do-mode"), "deleting").unwrap();
+    Machines::expire_droplets(&machines.directories.cli, &machines.clis, u32::MAX).await;
+    assert_eq!(
+        machines
+            .list(&request().scope)
+            .await
+            .unwrap()
+            .machines
+            .len(),
+        1
+    );
+
+    // The provider finishes the accepted deletion while the desktop is closed.
+    std::fs::write(dir.join("droplets.json"), "[]").unwrap();
+    std::fs::write(dir.join("do-mode"), "ok").unwrap();
+    let reopened = Machines::new(dir, machines.clis.clone());
+    std::fs::write(dir.join("context-token"), "fixture-replaced").unwrap();
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    assert_eq!(
+        Book::open(&reopened.directories.cli)
+            .unwrap()
+            .expired_droplets(u32::MAX)
+            .len(),
+        1
+    );
+    std::fs::write(dir.join("context-token"), "fixture-approved").unwrap();
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    assert_eq!(
+        Book::open(&reopened.directories.cli)
+            .unwrap()
+            .expired_droplets(u32::MAX)
+            .len(),
+        0
+    );
+    let next = reopened.create(&request(), &folder).await.unwrap();
+    assert_ne!(original.client_token, next.client_token);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("droplet-creates"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
     );
 }
 

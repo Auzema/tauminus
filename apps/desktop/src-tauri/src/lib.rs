@@ -252,6 +252,7 @@ macro_rules! registered_commands {
             import::csv_preview::csv_discard,
             cloud::cloud_preview,
             cloud::cloud_import,
+            cloud::machines::cloud_machine_providers,
             cloud::machines::cloud_machine_scopes,
             cloud::machines::cloud_machine_list,
             cloud::machines::cloud_machine_forget,
