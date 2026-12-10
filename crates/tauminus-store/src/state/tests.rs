@@ -3010,10 +3010,9 @@ fn a_version_14_file_gains_project_diff_notes_and_keeps_its_settings() {
             .as_deref(),
         Some("dark")
     );
-    assert!(
-        futures_block(opened.store.list_diff_notes("project".into()))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        futures_block(opened.store.list_diff_notes("project".into())).unwrap(),
+        Vec::<DiffNoteRecord>::new()
     );
     let note = DiffNoteRecord {
         id: "note".into(),

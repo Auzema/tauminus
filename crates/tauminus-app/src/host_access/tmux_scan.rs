@@ -5988,9 +5988,10 @@ mod tests {
         let id = identity.key.runtime_id.as_str().to_owned();
 
         let dump = real.dir.join("dump.sh");
+        // A reader that sees the final name must see the complete environment receipt.
         std::fs::write(
             &dump,
-            "#!/bin/sh\nprintf 'AUTH=[%s] PID=[%s] GPG=[%s]' \"$SSH_AUTH_SOCK\" \"$SSH_AGENT_PID\" \"$GPG_AGENT_INFO\" > \"$1\"\n",
+            "#!/bin/sh\nprintf 'AUTH=[%s] PID=[%s] GPG=[%s]' \"$SSH_AUTH_SOCK\" \"$SSH_AGENT_PID\" \"$GPG_AGENT_INFO\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&dump, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6195,22 +6196,10 @@ mod tests {
     #[cfg(unix)]
     async fn a_real_tmux_runs_the_launch_argv_as_words_with_both_tokens() {
         use std::os::unix::fs::PermissionsExt;
-        let version = tokio::process::Command::new("tmux")
-            .arg("-V")
-            .output()
-            .await;
-        let Ok(version) = version else { return };
-        let text = String::from_utf8_lossy(&version.stdout).into_owned();
-        let usable = text
-            .strip_prefix("tmux ")
-            .and_then(|v| TmuxVersion::parse(v.trim_end()))
-            .is_some_and(|v| v >= TmuxVersion::MIN);
-        if !usable {
+        let Some(real) = RealTmux::new("launch-argv").await else {
             return;
-        }
-        let dir = std::env::temp_dir().join(format!("tauminus-real-tmux-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        };
+        let dir = &real.dir;
         let bin = dir.join("my agent");
         std::fs::create_dir(&bin).unwrap();
         let agent = bin.join("custom runner.sh");
@@ -6276,7 +6265,7 @@ mod tests {
             let out = dir.join(format!("out{n}"));
             let run = tokio::process::Command::new("sh")
                 .args(["-c", &command])
-                .env("TMUX_TMPDIR", &dir)
+                .env("TMUX_TMPDIR", dir)
                 .env("TAUMINUS_TEST_OUT", &out)
                 .env_remove("TMUX")
                 .output()
@@ -6308,7 +6297,6 @@ mod tests {
             );
         }
         assert!(!dir.join("pwned").exists() && !std::path::Path::new("pwned").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

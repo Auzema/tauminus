@@ -1683,27 +1683,18 @@ impl HostBook {
         .await
     }
 
-    async fn add_entries(
+    async fn import_ids(
         &self,
-        group: &str,
-        entries: Vec<ConfigHost>,
-        repeats: Repeats,
-        deadline: Option<ImportDeadline>,
-        expected: Option<&[FileImportRow]>,
-        checked_version: Option<StoreVersion>,
-    ) -> Result<(ImportReport, Inventory), HostBookError> {
+        entries: &[ConfigHost],
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(Vec<HostId>, Vec<GroupId>), HostBookError> {
         let mut ids = Vec::with_capacity(entries.len() + 1);
         for _ in 0..=entries.len() {
             ids.push(self.new_host_id()?);
         }
         // One id for the import's group and each folder it might make, no
         // more than the group list has room for.
-        let free_groups = MAX_GROUPS.saturating_sub(
-            self.lock_by(deadline.as_ref().map(|d| d.at))
-                .await?
-                .groups()
-                .count(),
-        );
+        let free_groups = MAX_GROUPS.saturating_sub(self.lock_by(deadline).await?.groups().count());
         let folders: usize = entries
             .iter()
             .map(|e| e.folder.len().min(MAX_FOLDERS))
@@ -1713,9 +1704,23 @@ impl HostBook {
         for _ in 0..=folders {
             group_ids.push(self.new_group_id()?);
         }
+        Ok((ids, group_ids))
+    }
+
+    async fn add_entries(
+        &self,
+        group: &str,
+        entries: Vec<ConfigHost>,
+        repeats: Repeats,
+        deadline: Option<ImportDeadline>,
+        expected: Option<&[FileImportRow]>,
+        checked_version: Option<StoreVersion>,
+    ) -> Result<(ImportReport, Inventory), HostBookError> {
+        let lock_deadline = deadline.as_ref().map(|d| d.at);
+        let (ids, group_ids) = self.import_ids(&entries, lock_deadline).await?;
         let name = group.to_owned();
         let mut report = ImportReport::default();
-        let mut current = self.lock_by(deadline.as_ref().map(|d| d.at)).await?;
+        let mut current = self.lock_by(lock_deadline).await?;
         if checked_version.is_some_and(|version| version != self.version()) {
             // A preview can read a file whose policy revisions still require reconciliation.
             self.reload_by(&mut current, deadline.as_ref()).await?;
@@ -1745,28 +1750,14 @@ impl HostBook {
                 let saved = (repeats == Repeats::NameOrAddress).then(|| Saved::of(inventory));
                 for (at, (mut entry, id)) in entries.into_iter().zip(ids).enumerate() {
                     let alias = entry.alias.clone();
-                    if let Some(problem) = entry.problem {
-                        report.skipped.push((alias, problem));
-                        continue;
-                    }
                     let folder = std::mem::take(&mut entry.folder);
-                    let mut host = match host_from_config(id, entry) {
+                    let mut host = match host_to_import(id, entry, &labels, saved.as_ref()) {
                         Ok(host) => host,
                         Err(reason) => {
-                            report.skipped.push((alias, reason.to_string()));
+                            report.skipped.push((alias, reason));
                             continue;
                         }
                     };
-                    if labels.contains(host.label.as_str()) {
-                        report.skipped.push((alias, "already saved".into()));
-                        continue;
-                    }
-                    if let Some(label) = saved.as_ref().and_then(|saved| saved.find(&host)) {
-                        report
-                            .skipped
-                            .push((alias, format!("already added as {label}")));
-                        continue;
-                    }
                     labels.insert(host.label.as_str().to_owned());
                     // Groups are made for a host that is saved, not before.
                     if inventory.hosts().count() >= MAX_HOSTS {
@@ -1965,6 +1956,25 @@ fn folder_group(
         made.insert(path.to_vec(), group.clone());
     }
     Ok(group)
+}
+
+fn host_to_import(
+    id: HostId,
+    entry: ConfigHost,
+    labels: &std::collections::HashSet<String>,
+    saved: Option<&Saved>,
+) -> Result<Host, String> {
+    if let Some(problem) = entry.problem {
+        return Err(problem);
+    }
+    let host = host_from_config(id, entry).map_err(|reason| reason.to_string())?;
+    if labels.contains(host.label.as_str()) {
+        return Err("already saved".into());
+    }
+    if let Some(label) = saved.and_then(|saved| saved.find(&host)) {
+        return Err(format!("already added as {label}"));
+    }
+    Ok(host)
 }
 
 /// A host from an entry, in no group yet.

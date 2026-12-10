@@ -234,7 +234,7 @@ async fn personal_import_requires_at_least_two_columns_in_headers_and_resizes() 
             recordings.import_cast(cast.as_bytes()).await,
             Err(RecordingError::InvalidCast(message)) if message == reason
         ));
-        assert!(store.list().unwrap().is_empty());
+        assert_eq!(store.list().unwrap(), []);
         assert!(lock(&store.written).is_empty());
     }
     let supported = "{\"version\":2,\"width\":2,\"height\":3}\n[1,\"r\",\"2x4\"]";
@@ -245,6 +245,8 @@ async fn personal_import_requires_at_least_two_columns_in_headers_and_resizes() 
 
 #[tokio::test]
 async fn a_recording_is_the_output_as_asciicast_until_stopped() {
+    const LOGIN: &str = "fixture-228-recording-input";
+
     let (_, vault) = vault();
     vault.create(secret("correct horse")).await.unwrap();
     let store = Arc::new(MemoryStore::default());
@@ -266,7 +268,6 @@ async fn a_recording_is_the_output_as_asciicast_until_stopped() {
         .await
         .unwrap();
     // The real fill path sends this input to the writer while the output tap is active.
-    const LOGIN: &str = "fixture-228-recording-input";
     sessions.write_secret(id, secret(LOGIN)).await.unwrap();
     let (input, _delivered) = input_rx.recv().await.unwrap().at_writer().unwrap();
     assert!(matches!(input, TerminalInput::Secret(value) if value.as_str() == LOGIN));

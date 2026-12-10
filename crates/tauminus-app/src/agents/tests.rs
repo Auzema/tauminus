@@ -2417,18 +2417,18 @@ async fn cancel_publishes_the_first_new_confirmation_even_if_the_status_repeats(
 async fn attention_edges_travel_with_the_published_row_and_never_replay_on_subscribe() {
     use tauminus_domain::agent_status::Outcome;
 
-    let world = world();
-    let web = host("web");
-    let key = idle_agent(&world, &web, 1).await;
-    let mut stream = world.agents.subscribe();
-    assert!(matches!(stream.next().await, Some(ListEvent::Rows(_))));
-
     async fn next_edge(stream: &mut AgentList) -> Option<Notice> {
         let Some(ListEvent::Change(AgentChange::Row(_, edge))) = stream.next().await else {
             panic!("expected a live row");
         };
         edge
     }
+
+    let world = world();
+    let web = host("web");
+    let key = idle_agent(&world, &web, 1).await;
+    let mut stream = world.agents.subscribe();
+    assert!(matches!(stream.next().await, Some(ListEvent::Rows(_))));
 
     world.agents.journal(&web, hook(1, 2, HookReport::Working));
     assert_eq!(next_edge(&mut stream).await, None);

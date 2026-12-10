@@ -132,18 +132,17 @@ async fn a_running_forward_reports_its_transport_after_an_approved_rule_rename()
     after.hosts.put_host(saved).unwrap();
     f.sync(after).await;
     let shown = f.review("theirs").await;
-    assert!(
-        f.trust
-            .accept(
-                &f.hosts,
-                Some(&f.snippets),
-                &Prints::new(),
-                &[(sid("theirs"), shown.fingerprint)]
-            )
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let remaining = f
+        .trust
+        .accept(
+            &f.hosts,
+            Some(&f.snippets),
+            &Prints::new(),
+            &[(sid("theirs"), shown.fingerprint)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(remaining, []);
     let connector = Arc::new(FakeConnector::default());
     let connections = Arc::new(Connections::new(connector.clone()));
     let forwards = Forwards::new(connections.clone(), Arc::new(FakePorts::default()));

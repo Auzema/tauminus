@@ -1713,6 +1713,7 @@ mod tests {
 
     use super::*;
     use crate::ports::ExecRequest;
+    use std::collections::BTreeSet;
     use std::fmt::Write as _;
 
     type Chosen = Result<(PackageManager, Privilege), Refusal>;
@@ -1758,13 +1759,49 @@ mod tests {
         }
     }
 
+    fn write_in_probe(script: &str) -> Option<&str> {
+        for line in script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+        {
+            // An installed status and a read-only list-updates query are data the probe reads.
+            let mut words = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            if let Some(word) = words.find(|word| {
+                matches!(*word, "add" | "tee")
+                    || ["install", "update", "upgrade"]
+                        .iter()
+                        .any(|verb| word.ends_with(verb))
+            }) {
+                return Some(word);
+            }
+            if let Some(write) = ["rm -f", "> /", ">>"]
+                .into_iter()
+                .find(|s| line.contains(s))
+            {
+                return Some(write);
+            }
+        }
+        None
+    }
+
     #[test]
     fn the_script_holds_no_host_text_and_changes_nothing() {
         let text = script();
-        for banned in [
-            "install", "update", "upgrade", " add ", "rm -f", "> /", ">>", "tee",
+        assert_eq!(write_in_probe(&text), None);
+        assert_eq!(
+            write_in_probe(
+                "# update the cache\ninstalled=$(query --installed)\nmanager list-updates"
+            ),
+            None
+        );
+        for (command, word) in [
+            ("apt-get install tmux", "install"),
+            ("/usr/bin/install file /usr/bin/file", "install"),
+            ("apt-get dist-upgrade", "upgrade"),
+            ("port selfupdate", "selfupdate"),
+            ("/usr/bin/tee log", "tee"),
         ] {
-            assert!(!text.contains(banned), "{banned}");
+            assert_eq!(write_in_probe(command), Some(word), "{command}");
         }
         // The one command that asks the host to act is the sudo check, in the form the steps run,
         // `sudo -n <env> -i PATH=<fixed> <true>`, which runs nothing.
@@ -4080,15 +4117,132 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
     /// builtin, a keyword, a function the script defines, an assignment, an absolute path or a
     /// variable. Single quotes and comments are skipped; a command substitution inside double quotes
     /// is read as the commands it holds. Coarse by design: it reads the shapes these scripts use.
-    fn bare_commands(script: &str, functions: &[&str]) -> Vec<String> {
-        let chars: Vec<char> = script.chars().collect();
-        let mut found = Vec::new();
-        scan_commands(&chars, 0, false, functions, &mut found);
-        found
+    fn bare_commands(script: &str) -> Vec<String> {
+        let mut commands = Vec::new();
+        let mut names = ShellNames::default();
+        scan_commands(
+            &script.chars().collect::<Vec<_>>(),
+            0,
+            None,
+            &mut commands,
+            &mut names,
+        );
+        // Keep checking names in unused bodies, too. A never-declared word is always bare.
+        let mut bare = names.called;
+        bare.retain(|word| !names.declared.contains(word));
+        check_shell_calls(
+            &commands,
+            [BTreeMap::new()].into(),
+            &mut Vec::new(),
+            &mut bare,
+        );
+        bare.into_iter().collect()
     }
 
-    /// Reads commands from `i` to the end, or (`in_subst`) to the `)` that closes a substitution.
-    /// Answers where it stopped.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum ShellCommand {
+        Define(String, Vec<Self>),
+        Call(String),
+        Substitution(Vec<Self>),
+        If,
+        Then,
+        NextArm,
+        Fi,
+    }
+
+    type Definitions<'a> = BTreeMap<&'a str, &'a [ShellCommand]>;
+    type Paths<'a> = BTreeSet<Definitions<'a>>;
+
+    #[derive(Default)]
+    struct Conditional<'a> {
+        unmatched: Paths<'a>,
+        finished: Paths<'a>,
+    }
+
+    /// Check both outcomes of each condition. A path is the set of helper bodies available for
+    /// calls on that path; identical definitions rejoin at fi. No shell values are evaluated.
+    fn check_shell_calls<'a>(
+        commands: &'a [ShellCommand],
+        mut paths: Paths<'a>,
+        active: &mut Vec<&'a str>,
+        bare: &mut BTreeSet<String>,
+    ) -> Paths<'a> {
+        let mut conditions = Vec::new();
+        for command in commands {
+            match command {
+                ShellCommand::Define(name, body) => {
+                    paths = paths
+                        .into_iter()
+                        .map(|mut defined| {
+                            defined.insert(name, body);
+                            defined
+                        })
+                        .collect();
+                }
+                ShellCommand::Call(name) => {
+                    if active.contains(&name.as_str()) {
+                        continue;
+                    }
+                    active.push(name);
+                    paths = paths
+                        .into_iter()
+                        .flat_map(|defined| {
+                            if let Some(&body) = defined.get(name.as_str()) {
+                                check_shell_calls(body, [defined].into(), active, bare)
+                            } else {
+                                bare.insert(name.clone());
+                                [defined].into()
+                            }
+                        })
+                        .collect();
+                    active.pop();
+                }
+                ShellCommand::If => conditions.push(Conditional::default()),
+                ShellCommand::Substitution(body) => {
+                    check_shell_calls(body, paths.clone(), active, bare);
+                }
+                ShellCommand::Then => {
+                    conditions
+                        .last_mut()
+                        .expect("then without if")
+                        .unmatched
+                        .clone_from(&paths);
+                }
+                ShellCommand::NextArm => {
+                    let condition = conditions.last_mut().expect("elif or else without if");
+                    condition.finished.append(&mut paths);
+                    paths = std::mem::take(&mut condition.unmatched);
+                }
+                ShellCommand::Fi => {
+                    let condition = conditions.pop().expect("fi without if");
+                    paths.extend(condition.finished);
+                    paths.extend(condition.unmatched);
+                }
+            }
+        }
+        assert!(conditions.is_empty(), "unterminated if");
+        paths
+    }
+
+    #[derive(Default)]
+    struct ShellNames {
+        declared: BTreeSet<String>,
+        called: BTreeSet<String>,
+    }
+
+    fn scan_substitution(
+        chars: &[char],
+        start: usize,
+        commands: &mut Vec<ShellCommand>,
+        names: &mut ShellNames,
+    ) -> usize {
+        let mut body = Vec::new();
+        let end = scan_commands(chars, start, Some(')'), &mut body, names);
+        commands.push(ShellCommand::Substitution(body));
+        end
+    }
+
+    /// Reads to the end of a script, command substitution or brace group and returns its end.
     #[expect(
         clippy::too_many_lines,
         reason = "one match over the shapes of shell text"
@@ -4096,9 +4250,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
     fn scan_commands(
         chars: &[char],
         mut i: usize,
-        in_subst: bool,
-        functions: &[&str],
-        found: &mut Vec<String>,
+        end: Option<char>,
+        commands: &mut Vec<ShellCommand>,
+        names: &mut ShellNames,
     ) -> usize {
         const ALLOWED: [&str; 41] = [
             "export", "unset", "set", "eval", "shift", "printf", "read", "exit", "if", "then",
@@ -4135,7 +4289,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                             i += 2;
                             continue;
                         } else if chars[i] == '$' && chars.get(i + 1) == Some(&'(') {
-                            i = scan_commands(chars, i + 2, true, functions, found);
+                            i = scan_substitution(chars, i + 2, commands, names);
                             continue;
                         }
                         i += 1;
@@ -4148,7 +4302,12 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                         i += 1;
                     }
                 }
-                ')' if in_subst => return i + 1,
+                ')' if end == Some(')') => return i + 1,
+                '}' if end == Some('}') && command => return i + 1,
+                '{' if end == Some('}') => {
+                    i = scan_commands(chars, i + 1, end, commands, names);
+                    command = false;
+                }
                 '\n' | ';' | '|' | '&' | '(' | '{' => {
                     command = true;
                     i += 1;
@@ -4162,7 +4321,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     command = false;
                 }
                 '$' if chars.get(i + 1) == Some(&'(') => {
-                    i = scan_commands(chars, i + 2, true, functions, found);
+                    i = scan_substitution(chars, i + 2, commands, names);
                     command = false;
                 }
                 c if c.is_whitespace() => i += 1,
@@ -4170,6 +4329,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     let start = i;
                     while i < chars.len()
                         && !chars[i].is_whitespace()
+                        && !chars[i..].starts_with(&['$', '('])
                         && !matches!(chars[i], ';' | '|' | '&' | ')' | '"' | '\'' | '`')
                         // `$((` is arithmetic, kept in the word.
                         && (chars[i] != '('
@@ -4180,27 +4340,53 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     }
                     let word: String = chars[start..i].iter().collect();
                     if command {
+                        if chars[i..].starts_with(&['(', ')']) {
+                            let body = i
+                                + 2
+                                + chars[i + 2..]
+                                    .iter()
+                                    .take_while(|c| c.is_whitespace())
+                                    .count();
+                            if chars.get(body) == Some(&'{') {
+                                names.declared.insert(word.clone());
+                                let mut calls = Vec::new();
+                                i = scan_commands(chars, body + 1, Some('}'), &mut calls, names);
+                                commands.push(ShellCommand::Define(word, calls));
+                                command = false;
+                                continue;
+                            }
+                        }
                         let assignment = word.split_once('=').is_some_and(|(n, _)| {
                             !n.is_empty()
                                 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                         });
                         // A case pattern ends at `|` or `)` with no space before it.
-                        let pattern = matches!(chars.get(i), Some('|' | ')'));
+                        let pattern = chars.get(i) == Some(&'|')
+                            || (end != Some(')') && chars.get(i) == Some(&')'));
+                        if !pattern {
+                            match word.as_str() {
+                                "if" => commands.push(ShellCommand::If),
+                                "then" => commands.push(ShellCommand::Then),
+                                "elif" | "else" => commands.push(ShellCommand::NextArm),
+                                "fi" => commands.push(ShellCommand::Fi),
+                                _ => {}
+                            }
+                        }
                         let fine = assignment
                             || pattern
                             || ALLOWED.contains(&word.as_str())
-                            || functions.contains(&word.as_str())
                             || word.starts_with(['/', '$', '}', ')', '-', '2', '>', '<'])
                             || word.ends_with(')')
                             || word.chars().all(|c| !c.is_ascii_alphabetic());
                         if !fine {
-                            found.push(word.clone());
+                            names.called.insert(word.clone());
+                            commands.push(ShellCommand::Call(word.clone()));
                         }
                     }
                     command = keywords_before_command.contains(&word.as_str());
                 }
             }
-            if i < chars.len() && chars[i] == ')' && !in_subst {
+            if i < chars.len() && chars[i] == ')' && end != Some(')') {
                 // A case arm: what follows is a command or an operator.
                 command = true;
                 i += 1;
@@ -4279,33 +4465,6 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
 
     #[test]
     fn no_script_of_the_read_the_guard_the_check_the_loader_or_the_step_names_a_bare_program() {
-        // Every function the scripts define, and the names the scanner may meet that are not
-        // programs. A shell builtin is allowed by the scanner; nothing else is.
-        let functions = [
-            "say",
-            "rec",
-            "canon",
-            "chain",
-            "closed",
-            "lschain",
-            "lsclosed",
-            "bt",
-            "tl",
-            "bootstrap_ok",
-            "classify",
-            "first_spelling",
-            "verdict",
-            "tool",
-            "tm_ps",
-            "tm_awk",
-            "tm_id",
-            "tm_stop",
-            "pathdirs_ok",
-            "approved_ok",
-            "resolve",
-            "pathalias_ok",
-            "consider",
-        ];
         let guard = guarded_step_script();
         for (name, text) in [
             ("the facts read", script()),
@@ -4319,7 +4478,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                 super::super::commands::STEP_SCRIPT.to_owned(),
             ),
         ] {
-            let bare = bare_commands(&text, &functions);
+            let bare = bare_commands(&text);
             assert!(bare.is_empty(), "{name}: {bare:?}");
         }
         // The scanner finds a bare name where there is one, in a command substitution too.
@@ -4327,10 +4486,94 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
             "{}\nawk 'x' /dev/null\nps -A\nx=\"$(readlink -f y)\"\n",
             idle_script(true)
         );
-        let seen = bare_commands(&planted, &functions);
+        let seen = bare_commands(&planted);
         for name in ["awk", "ps", "readlink"] {
             assert!(seen.contains(&name.to_owned()), "{name}: {seen:?}");
         }
+        assert_eq!(
+            bare_commands("read_version() { query_version; }\nread_version\n# query_version() {"),
+            ["query_version"]
+        );
+        assert_eq!(bare_commands("read_version"), ["read_version"]);
+    }
+
+    #[test]
+    fn shell_helpers_must_exist_when_the_caller_runs() {
+        assert_eq!(
+            bare_commands("query() { read_version; }\nquery\nread_version() { :; }"),
+            ["read_version"]
+        );
+        assert_eq!(
+            bare_commands("query() { read_version; }\nread_version() { :; }\nquery"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            bare_commands("read_version\nread_version() { :; }"),
+            ["read_version"]
+        );
+        assert_eq!(
+            bare_commands(
+                "read_version() { leaf; }\nquery() { read_version; }\nquery\nleaf() { :; }"
+            ),
+            ["leaf"]
+        );
+        assert_eq!(bare_commands("unused() { missing; }"), ["missing"]);
+    }
+
+    #[test]
+    fn shell_helpers_belong_to_the_selected_package_branch() {
+        let probe = r#"query() {
+  if [ "$1" = first ]; then
+    read_first() { :; }
+    read_first
+  elif [ "$1" = second ]; then
+    read_second() { :; }
+    result=$(read_second)
+  fi
+}
+query "$1""#;
+        assert_eq!(bare_commands(probe), Vec::<String>::new());
+        assert_eq!(
+            bare_commands(&probe.replace("$(read_second)", "$(read_first)")),
+            ["read_first"]
+        );
+        assert_eq!(
+            bare_commands("if [ \"$1\" = first ]; then saved() { :; }; elif saved; then :; fi"),
+            ["saved"]
+        );
+        assert_eq!(
+            bare_commands("result=$(local_read() { :; }; local_read)\nlocal_read"),
+            ["local_read"]
+        );
+    }
+
+    #[test]
+    fn shell_helper_calls_after_fi_use_the_definitions_from_each_path() {
+        let script = r#"if [ "$1" = first ]; then
+  left() { :; }
+  query() { left; }
+elif [ "$1" = second ]; then
+  if [ "$2" = nested ]; then query() { :; }; else query() { :; }; fi
+else
+  right() { :; }
+  query() { right; }
+fi
+query"#;
+        assert_eq!(bare_commands(script), Vec::<String>::new());
+        assert_eq!(
+            bare_commands(&script.replace("query() { right; }", "query() { left; }")),
+            ["left"]
+        );
+        assert_eq!(
+            bare_commands("if [ -n \"$1\" ]; then query() { :; }; fi\nquery"),
+            ["query"]
+        );
+        assert_eq!(
+            bare_commands(
+                "if [ -n \"$1\" ]; then q() { leaf; }; else q() { :; }; fi\nq\nleaf() { :; }"
+            ),
+            ["leaf"]
+        );
     }
 
     #[cfg(unix)]
@@ -5993,6 +6236,22 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         }
     }
 
+    fn awk_uses_variable_pattern(line: &str) -> bool {
+        line.match_indices('~').any(|(at, _)| {
+            let after = &line[at + 1..];
+            // A literal character in a shell version glob such as *[!0-9:~_-]*.
+            let in_glob = line[..at]
+                .rsplit_once("*[!")
+                .zip(after.split_once("]*"))
+                .is_some_and(|((_, left), (right, _))| {
+                    left.chars()
+                        .chain(right.chars())
+                        .all(|c| c.is_ascii_alphanumeric() || ".+:~_-".contains(c))
+                });
+            !in_glob && !after.trim_start().starts_with('/')
+        })
+    }
+
     /// No value that was recorded or came from the host is used as a pattern: no `grep` with a
     /// pattern from a variable, no `=~`, no `sed` over a variable, and no awk `~` against anything
     /// but a literal pattern.
@@ -6023,16 +6282,19 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     "sed over a variable: {line}"
                 );
                 // awk `~` or `!~` must be followed by a literal /pattern/.
-                let mut rest = line;
-                while let Some(at) = rest.find('~') {
-                    let after = rest[at + 1..].trim_start();
-                    assert!(
-                        after.starts_with('/'),
-                        "awk matches against a variable: {line}"
-                    );
-                    rest = &rest[at + 1..];
-                }
+                assert!(
+                    !awk_uses_variable_pattern(line),
+                    "awk matches against a variable: {line}"
+                );
             }
         }
+        assert!(!awk_uses_variable_pattern(
+            r#"case "$v" in *[!0-9:~_-]*) return;; esac"#
+        ));
+        assert!(!awk_uses_variable_pattern("tl awk '$1 !~ /^[0-9]+$/'"));
+        assert!(awk_uses_variable_pattern("tl awk '$1 ~ name'"));
+        assert!(awk_uses_variable_pattern(
+            "case v in *[!0-9~]*) tl awk '$1!~name';; esac"
+        ));
     }
 }

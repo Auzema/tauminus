@@ -668,7 +668,7 @@ async fn retirement_while_staging_never_discards_on_the_original_or_replacement_
             .unwrap();
         reply.add_permits(1);
         assert!(pending.await.is_err());
-        assert!(files.transfers().is_empty());
+        assert_eq!(files.transfers(), []);
         for connection in connector.made.lock().unwrap().iter() {
             assert!(
                 connection
