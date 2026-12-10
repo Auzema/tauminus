@@ -11,8 +11,10 @@ impl Machines {
         ask: &CloudMachineAsk,
         folder: &Path,
     ) -> Result<CloudMachineView, CommandError> {
-        self.create_checked(ask, folder, || std::future::ready(Ok(())))
-            .await
+        self.create_checked(ask, &Checkout::fixture(folder), || {
+            std::future::ready(Ok(()))
+        })
+        .await
     }
 }
 

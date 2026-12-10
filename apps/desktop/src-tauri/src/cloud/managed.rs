@@ -221,17 +221,36 @@ impl Managed {
         }
         Ok(bytes)
     }
+    #[cfg(test)]
     pub(in crate::cloud) async fn checkout_id(
         &self,
         project: &str,
         folder: &Path,
+    ) -> Result<String, CommandError> {
+        self.hash_checkout(project, folder, None).await
+    }
+
+    async fn approved_checkout_id(
+        &self,
+        project: &str,
+        current: &Checkout,
+    ) -> Result<String, CommandError> {
+        self.hash_checkout(project, &current.folder, Some(current.legacy_directory()?))
+            .await
+    }
+
+    async fn hash_checkout(
+        &self,
+        project: &str,
+        folder: &Path,
+        root: Option<tauminus_app::ports::DirIdentity>,
     ) -> Result<String, CommandError> {
         let mut hash = Sha256::new();
         hash.update(self.namespace()?);
         hash.update(project.as_bytes());
         hash.update([0]);
         hash.update(folder.as_os_str().as_encoded_bytes());
-        super::checkout::hash_identity(folder, &mut hash).await?;
+        super::checkout::hash_identity(folder, &mut hash, root).await?;
         Ok(hex_id(&hash.finalize()))
     }
 }
@@ -363,14 +382,16 @@ where
     }
     let checkout = resolve().await?;
     let folder = &checkout.folder;
-    let checkout_id = managed.checkout_id(&ask.project_id, folder).await?;
+    let checkout_id = managed
+        .approved_checkout_id(&ask.project_id, &checkout)
+        .await?;
     let operator_id = managed.operator_id(endpoint).await?;
     consent(format!("Create a managed VM at {endpoint} for {} for {} hours? The operator runs your code on its machines. It keeps opaque checkout, lease and VM IDs, expiry and the console public key until cleanup is confirmed. A short-lived approval receipt prevents duplicate launches.",folder.display(),ask.ttl_hours)).await?;
     let revalidate = || async {
         let current = resolve().await?;
         if current != checkout
             || managed
-                .checkout_id(&ask.project_id, &current.folder)
+                .approved_checkout_id(&ask.project_id, &current)
                 .await?
                 != checkout_id
         {
@@ -384,7 +405,7 @@ where
         clis,
         endpoint,
         operator_id,
-        folder,
+        &checkout,
         &checkout_id,
         ask.ttl_hours,
         revalidate(),

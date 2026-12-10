@@ -282,11 +282,11 @@ where
         Ok(())
     };
     revalidate().await?;
-    let mut books = azure.directories.lock(folder)?;
+    let mut books = azure.directories.lock()?;
     azure
         .directories
         .managed
-        .check_cli(&books, &ask.project)
+        .check_cli(&books, &ask.project, &checkout)
         .await?;
     books
         .cli

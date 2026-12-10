@@ -7,7 +7,10 @@ use super::{
     CommandError, Endpoint, Lease, Managed, ManagedLease, Reply, Request, failed, hex_id, now,
     valid_id,
 };
-use crate::cloud::quota::{Books, Directories};
+use crate::cloud::{
+    machines::{Checkout, DirectoryId},
+    quota::{Books, Directories},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -22,6 +25,8 @@ use tauminus_cloud::Clis;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Claim {
     folder: PathBuf,
+    #[serde(default)]
+    directory: Option<DirectoryId>,
     route: String,
     #[serde(default)]
     endpoint: Option<String>,
@@ -54,17 +59,54 @@ impl Claims {
         save_rows(&self.file, &self.rows)
     }
 
-    fn get(&self, folder: &Path) -> Option<Claim> {
-        self.rows.iter().find(|r| r.folder == folder).cloned()
+    fn get(&self, approval: &str) -> Option<Claim> {
+        self.rows.iter().find(|r| r.approval == approval).cloned()
     }
-    fn replace(&mut self, claim: Claim) -> Result<(), CommandError> {
-        self.rows.retain(|r| r.folder != claim.folder);
+    fn replace(&mut self, claim: Claim, previous: Option<&str>) -> Result<(), CommandError> {
+        self.rows
+            .retain(|r| r.approval != claim.approval && Some(r.approval.as_str()) != previous);
         self.rows.push(claim);
         self.save()
     }
-    fn release(&mut self, folder: &Path) -> Result<(), CommandError> {
-        self.rows.retain(|r| r.folder != folder);
+    fn release(&mut self, approval: &str) -> Result<(), CommandError> {
+        self.rows.retain(|r| r.approval != approval);
         self.save()
+    }
+
+    async fn occupying(
+        &mut self,
+        managed: &Managed,
+        endpoint: Option<&Endpoint>,
+        directory: Option<&DirectoryId>,
+        checkout: Option<&str>,
+    ) -> Result<Option<(Claim, Lease)>, CommandError> {
+        // A path-only row may have moved even if its old pathname still exists.
+        // Only two known, different directory IDs establish a different checkout.
+        let candidates: Vec<_> = self.rows.iter().filter(|r| {
+            !matches!((r.directory.as_ref(), directory), (Some(old), Some(current)) if old != current)
+        }).cloned().collect();
+        let mut occupying = None;
+        for mut row in candidates {
+            let owner = row.owner(endpoint)?;
+            if let Some(lease) = row.resolve(managed, &owner).await? {
+                if row.directory.is_none()
+                    && checkout == Some(row.checkout.as_str())
+                    && directory.is_some()
+                {
+                    row.directory = directory.cloned();
+                    self.replace(row.clone(), None)?;
+                }
+                if occupying.is_some() {
+                    return Err(failed(
+                        "Multiple outstanding managed reservations may own this checkout. Review their original operators.",
+                    ));
+                }
+                occupying = Some((row, lease));
+            } else {
+                self.release(&row.approval)?;
+            }
+        }
+        Ok(occupying)
     }
 }
 
@@ -169,8 +211,8 @@ impl Managed {
         let route = route_id(&previous);
         let needs_url = |c: &Claim| c.endpoint.is_none() && c.route == route;
         let snapshot: Vec<Claim> = read_rows(&self.dir.join("admission.json"))?;
-        if let Some(old) = snapshot.iter().find(|c| needs_url(c)) {
-            let locks = self.directories()?.lock(&old.folder)?;
+        if snapshot.iter().any(needs_url) {
+            let locks = self.directories()?.lock()?;
             let mut claims = Claims::open(self, &locks)?;
             for c in claims.rows.iter_mut().filter(|c| needs_url(c)) {
                 c.endpoint = Some(previous.base().to_owned());
@@ -219,9 +261,9 @@ impl Managed {
             }
             // Fencing an approval must serialize with dispatch. Re-read the row
             // under the same locks before releasing it on its owner's reply.
-            let locks = self.directories()?.lock(&prior.folder)?;
+            let locks = self.directories()?.lock()?;
             let mut claims = Claims::open(self, &locks)?;
-            let Some(claim) = claims.get(&prior.folder) else {
+            let Some(claim) = claims.get(&prior.approval) else {
                 continue;
             };
             if Some(&claim.route) == route.as_ref() {
@@ -231,7 +273,7 @@ impl Managed {
             if claim.resolve(self, &owner).await?.is_some() {
                 count += 1;
             } else {
-                claims.release(&claim.folder)?;
+                claims.release(&claim.approval)?;
             }
         }
         Ok(count)
@@ -262,7 +304,7 @@ impl Managed {
     async fn legacy_admission(
         &self,
         claims: &Claims,
-        folder: &Path,
+        directory: Option<&DirectoryId>,
         checkout: &str,
         target: Option<(&str, &str)>,
     ) -> Result<Option<String>, CommandError> {
@@ -323,31 +365,46 @@ impl Managed {
             // Only a locally reproduced hash can associate an old lease with a
             // folder. Retain proven associations while those leases are outstanding.
             let path = self.dir.join(format!("legacy-folders-{operator_id}.json"));
-            let known: BTreeMap<String, PathBuf> = read_rows(&path)?;
+            #[derive(Deserialize, Serialize, PartialEq)]
+            #[serde(untagged)]
+            enum HistoricalFolder {
+                Identified(DirectoryId),
+                PathOnly(PathBuf),
+            }
+            let known: BTreeMap<String, HistoricalFolder> = read_rows(&path)?;
             let mut live = BTreeMap::new();
             for l in &leases {
-                let owner = if l.checkout_id == checkout {
-                    Some(folder)
-                } else if let Some(claim) = claims.rows.iter().find(|c| {
-                    c.route == route && c.operator_id == operator_id && c.checkout == l.checkout_id
-                }) {
-                    Some(claim.folder.as_path())
-                } else {
-                    known.get(&l.checkout_id).map(PathBuf::as_path)
+                let from_claim = claims
+                    .rows
+                    .iter()
+                    .find(|c| {
+                        c.route == route
+                            && c.operator_id == operator_id
+                            && c.checkout == l.checkout_id
+                    })
+                    .and_then(|c| c.directory.as_ref());
+                let from_prior = match known.get(&l.checkout_id) {
+                    Some(HistoricalFolder::Identified(id)) => Some(id),
+                    _ => None,
                 };
-                if let Some(owner) = owner {
-                    live.insert(l.checkout_id.clone(), owner.to_owned());
+                let from_current = (l.checkout_id == checkout).then_some(directory).flatten();
+                if let Some(owner) = from_current.or(from_claim).or(from_prior) {
+                    live.insert(
+                        l.checkout_id.clone(),
+                        HistoricalFolder::Identified(owner.clone()),
+                    );
                 }
             }
             if live != known {
                 save_rows(&path, &live)?;
             }
             for l in leases {
-                match live.get(&l.checkout_id) {
-                    Some(owner) if owner != folder => continue,
-                    Some(_)
-                        if l.checkout_id == checkout
-                            && target == Some((route.as_str(), operator_id.as_str())) =>
+                match (live.get(&l.checkout_id), directory) {
+                    (Some(HistoricalFolder::Identified(old)), Some(current)) if old != current => {
+                        continue;
+                    }
+                    _ if l.checkout_id == checkout
+                        && target == Some((route.as_str(), operator_id.as_str())) =>
                     {
                         selected = Some(l.lease_id);
                     }
@@ -365,21 +422,35 @@ impl Managed {
         &self,
         locks: &Books,
         project: &str,
+        current: &Checkout,
     ) -> Result<(), CommandError> {
-        let folder = locks.folder.as_path();
         let mut claims = Claims::open(self, locks)?;
-        if let Some(claim) = claims.get(folder) {
-            let owner = claim.owner(self.endpoint().ok().as_ref())?;
-            if claim.resolve(self, &owner).await?.is_some() {
-                return Err(failed(
-                    "A managed VM or unresolved launch owns this checkout. Review its managed inventory.",
-                ));
-            }
-            claims.release(folder)?;
+        let migration = self.requires_migration()?;
+        if claims.rows.is_empty() && !migration {
+            return Ok(());
         }
-        if self.requires_migration()? {
-            let checkout = self.checkout_id(project, folder).await?;
-            self.legacy_admission(&claims, folder, &checkout, None)
+        let directory = current.persistent_directory();
+        let checkout = if migration || claims.rows.iter().any(|row| row.directory.is_none()) {
+            Some(self.approved_checkout_id(project, current).await?)
+        } else {
+            None
+        };
+        if claims
+            .occupying(
+                self,
+                self.endpoint().ok().as_ref(),
+                directory.as_ref(),
+                checkout.as_deref(),
+            )
+            .await?
+            .is_some()
+        {
+            return Err(failed(
+                "A managed VM or unresolved launch owns this checkout. Review its managed inventory.",
+            ));
+        }
+        if migration && let Some(checkout) = checkout {
+            self.legacy_admission(&claims, directory.as_ref(), &checkout, None)
                 .await?;
         }
         Ok(())
@@ -391,13 +462,15 @@ pub(super) async fn create(
     clis: &Clis,
     endpoint: &Endpoint,
     operator_id: String,
-    folder: &Path,
+    current: &Checkout,
     checkout: &str,
     ttl: u8,
     revalidate: impl Future<Output = Result<(), CommandError>>,
 ) -> Result<ManagedLease, CommandError> {
+    let folder = current.folder.as_path();
+    let directory = current.persistent_directory();
     let dirs = managed.directories()?;
-    let mut books = dirs.lock(folder)?;
+    let mut books = dirs.lock()?;
     let at = now()?;
     let native_time = u32::try_from(at).map_err(|_| failed("Invalid reservation time."))?;
     books
@@ -411,10 +484,16 @@ pub(super) async fn create(
     let mut claims = Claims::open(managed, &books)?;
     let route = route_id(endpoint);
     let legacy = managed
-        .legacy_admission(&claims, folder, checkout, Some((&route, &operator_id)))
+        .legacy_admission(
+            &claims,
+            directory.as_ref(),
+            checkout,
+            Some((&route, &operator_id)),
+        )
         .await?;
     let mut claim = Claim {
         folder: folder.to_owned(),
+        directory,
         route,
         endpoint: Some(endpoint.base().to_owned()),
         operator_id,
@@ -424,39 +503,51 @@ pub(super) async fn create(
         ttl,
         lease: legacy,
     };
-    if let Some(prior) = claims.get(folder) {
-        let owner = prior.owner(Some(endpoint))?;
-        if let Some(l) = prior.resolve(managed, &owner).await? {
-            if prior.route != claim.route
-                || prior.operator_id != claim.operator_id
-                || prior.checkout != checkout
-                || prior.ttl != ttl
-                || prior.lease.as_ref().is_some_and(|id| id != &l.lease_id)
-            {
-                return Err(failed("A different managed lease owns this checkout."));
-            }
-            match l.status {
-                tauminus_cloud::managed::ManagedStatus::Active => {
-                    let view = ManagedLease::try_from(l)?;
-                    claims.replace(Claim {
+    let mut previous_approval = None;
+    if let Some((prior, l)) = claims
+        .occupying(
+            managed,
+            Some(endpoint),
+            claim.directory.as_ref(),
+            Some(checkout),
+        )
+        .await?
+    {
+        if prior.route != claim.route
+            || prior.operator_id != claim.operator_id
+            || prior.checkout != checkout
+            || prior.ttl != ttl
+            || prior.lease.as_ref().is_some_and(|id| id != &l.lease_id)
+        {
+            return Err(failed("A different managed lease owns this checkout."));
+        }
+        match l.status {
+            tauminus_cloud::managed::ManagedStatus::Active => {
+                let view = ManagedLease::try_from(l)?;
+                claims.replace(
+                    Claim {
                         lease: Some(view.lease_id.clone()),
                         ..prior
-                    })?;
-                    return Ok(view);
-                }
-                tauminus_cloud::managed::ManagedStatus::Pending => claim.lease = Some(l.lease_id),
-                _ => {
-                    return Err(failed(
-                        "The prior managed lease is terminating or could not be verified.",
-                    ));
-                }
+                    },
+                    None,
+                )?;
+                return Ok(view);
+            }
+            tauminus_cloud::managed::ManagedStatus::Pending => {
+                claim.lease = Some(l.lease_id);
+                previous_approval = Some(prior.approval);
+            }
+            _ => {
+                return Err(failed(
+                    "The prior managed lease is terminating or could not be verified.",
+                ));
             }
         }
     }
     // Durability precedes the only request which can allocate. A broken
     // connection leaves the original approval available for fenced recovery.
     revalidate.await?;
-    claims.replace(claim.clone())?;
+    claims.replace(claim.clone(), previous_approval.as_deref())?;
     let req = Request::Create {
         operator_id: Some(claim.operator_id.clone()),
         checkout_id: claim.checkout.clone(),
@@ -471,7 +562,7 @@ pub(super) async fn create(
         {
             let view = ManagedLease::try_from(lease)?;
             claim.lease = Some(view.lease_id.clone());
-            claims.replace(claim)?;
+            claims.replace(claim, None)?;
             Ok(view)
         }
         _ => Err(failed("The operator returned a different managed lease.")),

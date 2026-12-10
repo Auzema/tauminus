@@ -4,6 +4,7 @@
 //! Desktop cloud-machine lifecycle. A reservation is durable before the first paid request.
 
 mod directory;
+pub(super) use directory::DirectoryId;
 mod provider;
 pub(super) mod state;
 #[cfg(test)]
@@ -182,16 +183,17 @@ impl Machines {
     async fn create_checked<F>(
         &self,
         ask: &CloudMachineAsk,
-        folder: &Path,
+        checkout: &Checkout,
         revalidate: impl Fn() -> F,
     ) -> Result<CloudMachineView, CommandError>
     where
         F: Future<Output = Result<(), CommandError>>,
     {
-        let mut books = self.directories.lock(folder)?;
+        let folder = checkout.folder.as_path();
+        let mut books = self.directories.lock()?;
         self.directories
             .managed
-            .check_cli(&books, &ask.worktree)
+            .check_cli(&books, &ask.worktree, checkout)
             .await?;
         books
             .azure
@@ -402,14 +404,33 @@ pub(super) async fn approve<R: tauri::Runtime>(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Checkout {
     pub(crate) folder: PathBuf,
+    root: Option<directory::HeldDirectory>,
     directories: Vec<(tauminus_domain::HostPath, directory::HeldDirectory)>,
+}
+
+impl Checkout {
+    pub(super) fn persistent_directory(&self) -> Option<DirectoryId> {
+        self.root.as_ref()?.persistent_id()
+    }
+
+    pub(super) fn legacy_directory(
+        &self,
+    ) -> Result<tauminus_app::ports::DirIdentity, CommandError> {
+        self.root
+            .as_ref()
+            .ok_or_else(|| failed("Cannot identify the approved checkout directory."))?
+            .legacy_id()
+            .map_err(failed)
+    }
 }
 
 #[cfg(test)]
 impl Checkout {
     pub(super) fn fixture(folder: impl Into<PathBuf>) -> Self {
+        let folder = folder.into();
         Self {
-            folder: folder.into(),
+            root: directory::HeldDirectory::open(&folder).ok(),
+            folder,
             directories: Vec::new(),
         }
     }
@@ -438,9 +459,7 @@ where
         }
     };
     revalidate().await?;
-    machines
-        .create_checked(ask, &checkout.folder, revalidate)
-        .await
+    machines.create_checked(ask, &checkout, revalidate).await
 }
 
 pub(crate) async fn project_folder(
@@ -484,7 +503,7 @@ async fn project_folder_with(
         return Err(invalid("Choose a local project."));
     }
     let selected = open(&folder).map_err(failed)?;
-    let mut directories = vec![(path.clone(), selected)];
+    let mut directories = Vec::new();
     for git_path in projects
         .projects()?
         .local_worktree_directories(&path)
@@ -496,6 +515,7 @@ async fn project_folder_with(
     }
     Ok(Checkout {
         folder,
+        root: Some(selected),
         directories,
     })
 }

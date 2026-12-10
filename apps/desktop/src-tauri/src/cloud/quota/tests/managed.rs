@@ -312,6 +312,42 @@ async fn definitive_refusal_releases_checkout_and_a_fenced_late_create_cannot_al
         .await;
 }
 
+async fn pre_upgrade_lease(
+    f: &Fixture,
+    desktop: &Managed,
+    url: &str,
+    project: &str,
+    folder: &Path,
+) -> tauminus_cloud::managed::Lease {
+    // A pre-admission desktop retained only its installation namespace.
+    let dir = f.root.path().join("managed-worktree-machines");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("installation"), [7; 16]).unwrap();
+    let cid = desktop.checkout_id(project, folder).await.unwrap();
+    let Reply::Lease { lease } = desktop
+        .call(&Request::Create {
+            operator_id: None,
+            checkout_id: cid.clone(),
+            ttl_hours: 1,
+            approval_id: "ab".repeat(16),
+            approved_at: http::unix_seconds(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("legacy launch")
+    };
+    let Reply::Identity { operator_id } = desktop.call(&Request::Identity).await.unwrap() else {
+        panic!("historical ledger identity")
+    };
+    fs::write(
+        dir.join("legacy-operators.json"),
+        json!([{"endpoint":url,"operatorId":operator_id}]).to_string(),
+    )
+    .unwrap();
+    lease
+}
+
 #[test]
 fn re_registered_project_cannot_launch_azure_until_legacy_operator_confirms_cleanup() {
     use crate::ipc_tests::{app, call};
@@ -330,33 +366,8 @@ fn re_registered_project_cannot_launch_azure_until_legacy_operator_confirms_clea
         let vms = Vms::default();
         let (url, first) = server(f.root.path(), "127.0.0.1:0", &vms).await;
         let desktop = client(&f, &url);
-        // A pre-admission desktop retained only its installation namespace.
-        let dir = f.root.path().join("managed-worktree-machines");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("installation"), [7; 16]).unwrap();
-        let cid = desktop.checkout_id(original, &folder).await.unwrap();
-        let Reply::Lease { lease } = desktop
-            .call(&Request::Create {
-                operator_id: None,
-                checkout_id: cid.clone(),
-                ttl_hours: 1,
-                approval_id: "ab".repeat(16),
-                approved_at: http::unix_seconds(),
-            })
-            .await
-            .unwrap()
-        else {
-            panic!("legacy launch")
-        };
-        let Reply::Identity { operator_id } = desktop.call(&Request::Identity).await.unwrap()
-        else {
-            panic!("historical ledger identity")
-        };
-        fs::write(
-            dir.join("legacy-operators.json"),
-            json!([{"endpoint":url,"operatorId":operator_id}]).to_string(),
-        )
-        .unwrap();
+        let lease = pre_upgrade_lease(&f, &desktop, &url, original, &folder).await;
+        let cid = lease.checkout_id.clone();
         project_remove(app.state(), app.state(), original.into())
             .await
             .unwrap();
@@ -402,6 +413,147 @@ fn re_registered_project_cannot_launch_azure_until_legacy_operator_confirms_clea
         assert_eq!(f.writes("azure-writes").len(), 1);
         stop(second).await;
     }));
+}
+
+#[derive(Clone, Copy)]
+enum SavedLease {
+    Historical,
+    Tracked,
+    PathOnlyHistorical,
+    PathOnlyClaim,
+}
+
+#[test]
+fn moved_checkout_keeps_its_managed_quota_through_replacement_restart_and_cleanup() {
+    use crate::ipc_tests::{app, call};
+    use crate::projects::{ProjectsState, project_set_path};
+    use tauri::Manager as _;
+
+    for saved in [
+        SavedLease::Historical,
+        SavedLease::Tracked,
+        SavedLease::PathOnlyHistorical,
+        SavedLease::PathOnlyClaim,
+    ] {
+        let f = Fixture::new();
+        f.mode("success");
+        let original = checkout(&f, "original");
+        let moved = original.with_file_name("moved");
+        let (app, _scratch) = app("managed-moved-checkout");
+        let added = call(&app, "project_add", json!({"input":{"path": original}})).unwrap();
+        let project = added["added"]["id"].as_str().unwrap();
+        let projects = app.state::<ProjectsState>();
+        tauri::async_runtime::block_on(tokio::task::LocalSet::new().run_until(async {
+            let vms = Vms::default();
+            let (url, first) = server(f.root.path(), "127.0.0.1:0", &vms).await;
+            let desktop = client(&f, &url);
+            let (cid, id) = match saved {
+                SavedLease::Historical | SavedLease::PathOnlyHistorical => {
+                    let lease = pre_upgrade_lease(&f, &desktop, &url, project, &original).await;
+                    (lease.checkout_id, lease.lease_id)
+                }
+                SavedLease::Tracked | SavedLease::PathOnlyClaim => {
+                    let ask = serde_json::from_value(
+                        json!({"projectId":project,"checkout":null,"ttlHours":1}),
+                    )
+                    .unwrap();
+                    let clis =
+                        Clis::in_dirs(vec![f.root.path().to_owned()], Duration::from_secs(10));
+                    let lease = managed::approved_create_with_clis(
+                        &desktop,
+                        &clis,
+                        &tauminus_cloud::managed_http::Endpoint::parse(&url).unwrap(),
+                        &ask,
+                        || machines::project_folder(&projects, project, None),
+                        approved,
+                    )
+                    .await
+                    .unwrap();
+                    let lease = serde_json::to_value(lease).unwrap();
+                    (
+                        lease["checkoutId"].as_str().unwrap().to_owned(),
+                        lease["leaseId"].as_str().unwrap().to_owned(),
+                    )
+                }
+            };
+            let azure_launch = || async {
+                let (_, mut azure) = f.clients();
+                azure.directories.managed = client(&f, &url);
+                azure::create(
+                    &azure,
+                    &super::azure_project_ask(project, None),
+                    || machines::project_folder(&projects, project, None),
+                    approved,
+                )
+                .await
+            };
+            assert!(azure_launch().await.is_err()); // recognizes the original before it moves
+            assert!(f.writes("azure-writes").is_empty());
+            let dir = f.root.path().join("managed-worktree-machines");
+            match saved {
+                SavedLease::PathOnlyHistorical => {
+                    let Reply::Identity { operator_id } =
+                        desktop.call(&Request::Identity).await.unwrap()
+                    else {
+                        panic!("operator")
+                    };
+                    fs::write(
+                        dir.join(format!("legacy-folders-{operator_id}.json")),
+                        json!({(cid.as_str()): original}).to_string(),
+                    )
+                    .unwrap();
+                }
+                SavedLease::PathOnlyClaim => {
+                    let path = dir.join("admission.json");
+                    let mut rows: Vec<Value> =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    rows[0].as_object_mut().unwrap().remove("directory");
+                    fs::write(path, serde_json::to_vec(&rows).unwrap()).unwrap();
+                }
+                _ => {}
+            }
+            fs::rename(&original, &moved).unwrap();
+            fs::create_dir(&original).unwrap();
+            project_set_path(app.state(), project.into(), moved.to_str().unwrap().into())
+                .await
+                .unwrap();
+            stop(first).await;
+            let (_, restarted) =
+                server(f.root.path(), url.trim_start_matches("http://"), &vms).await;
+            let result = azure_launch().await;
+            assert!(
+                f.writes("azure-writes").is_empty(),
+                "ARM received a launch for the moved checkout"
+            );
+            assert!(result.is_err());
+
+            let replacement = launch(&f, &url, &original).await;
+            if matches!(saved, SavedLease::Historical | SavedLease::Tracked) {
+                assert_ne!(replacement.unwrap()["leaseId"], id);
+                assert_eq!(vms.0.borrow().vms.len(), 2);
+            } else {
+                assert!(
+                    replacement.is_err(),
+                    "the old pathname alone cannot identify its new occupant"
+                );
+                assert_eq!(vms.0.borrow().vms.len(), 1);
+            }
+            assert!(azure_launch().await.is_err());
+            desktop
+                .call(&Request::Remove {
+                    checkout_id: cid,
+                    lease_id: id.clone(),
+                })
+                .await
+                .unwrap();
+            assert!(azure_launch().await.is_err());
+            assert!(f.writes("azure-writes").is_empty());
+            *vms.0.borrow_mut().vms.get_mut(&id).unwrap() = true;
+            azure_launch().await.unwrap();
+            assert_eq!(f.writes("azure-writes").len(), 1);
+            stop(restarted).await;
+        }));
+    }
 }
 
 #[tokio::test]

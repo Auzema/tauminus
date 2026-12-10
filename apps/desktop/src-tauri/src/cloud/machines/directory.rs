@@ -5,8 +5,9 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryId {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::cloud) struct DirectoryId {
     volume: u64,
     file: [u8; 16],
 }
@@ -34,7 +35,7 @@ enum DirectoryIdentity {
 pub(super) struct HeldDirectory {
     id: DirectoryIdentity,
     // Keep the ID allocated, or keep the named directory locked, for the duration of approval.
-    _handle: File,
+    handle: File,
 }
 
 impl PartialEq for HeldDirectory {
@@ -46,6 +47,47 @@ impl PartialEq for HeldDirectory {
 impl Eq for HeldDirectory {}
 
 impl HeldDirectory {
+    pub(super) fn persistent_id(&self) -> Option<DirectoryId> {
+        match &self.id {
+            DirectoryIdentity::File(id) => Some(id.clone()),
+            #[cfg(windows)]
+            DirectoryIdentity::LockedPath(_) => None,
+        }
+    }
+
+    // The established wire hash uses a 64-bit file index; the local claim
+    // uses the full native ID. Read both from the same approved directory.
+    #[cfg(unix)]
+    pub(super) fn legacy_id(&self) -> io::Result<tauminus_app::ports::DirIdentity> {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = self.handle.metadata()?;
+        Ok(tauminus_app::ports::DirIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+
+    #[cfg(windows)]
+    #[allow(
+        unsafe_code,
+        reason = "Read the original managed checkout wire identity from the held file handle"
+    )]
+    pub(super) fn legacy_id(&self) -> io::Result<tauminus_app::ports::DirIdentity> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The handle belongs to self and info is a valid output buffer.
+        if unsafe { GetFileInformationByHandle(self.handle.as_raw_handle(), &raw mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(tauminus_app::ports::DirIdentity {
+            device: u64::from(info.dwVolumeSerialNumber),
+            inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        })
+    }
+
     #[cfg(unix)]
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -57,7 +99,7 @@ impl HeldDirectory {
         let id = DirectoryId::new(metadata.dev(), u128::from(metadata.ino()).to_le_bytes())?;
         Ok(Self {
             id: DirectoryIdentity::File(id),
-            _handle: handle,
+            handle,
         })
     }
 
@@ -100,7 +142,7 @@ impl HeldDirectory {
         let handle = open(FILE_READ_ATTRIBUTES | FILE_TRAVERSE, share)?;
         Ok(Self {
             id: DirectoryIdentity::LockedPath(locked_volume_path(&handle)?),
-            _handle: handle,
+            handle,
         })
     }
 
@@ -160,7 +202,7 @@ impl HeldDirectory {
         }
         Ok(Self {
             id: DirectoryIdentity::File(id),
-            _handle: handle,
+            handle,
         })
     }
 }

@@ -16,7 +16,6 @@ pub(super) struct Directories {
 }
 
 pub(super) struct Books {
-    pub(super) folder: PathBuf,
     pub(super) cli: machines::state::Book,
     pub(super) azure: azure::Book,
 }
@@ -32,9 +31,8 @@ impl Directories {
 
     /// All create paths take both process-wide file locks in this order,
     /// after consent and checkout revalidation, before any paid dispatch.
-    pub(super) fn lock(&self, folder: &Path) -> Result<Books, CommandError> {
+    pub(super) fn lock(&self) -> Result<Books, CommandError> {
         Ok(Books {
-            folder: folder.into(),
             cli: machines::state::Book::open(&self.cli)?,
             azure: azure::Book::open(&self.azure)?,
         })
