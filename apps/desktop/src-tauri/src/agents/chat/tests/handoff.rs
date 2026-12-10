@@ -44,13 +44,17 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
+    if scenario == "overlapping-raw" {
+        fixture.check_overlapping_raw_notes(old, first, &opened["conversation"]);
+        return;
+    }
     if scenario == "cold-seed" {
         fixture.seed_cold_resume(old, first, &raw["conversation"], &transcript);
         // The next test process reopens this same application data and project.
         std::mem::forget(fixture._scratch);
         return;
     }
-    if matches!(scenario, "stale-preview" | "missing-stop") {
+    if matches!(scenario, "stale-preview" | "missing-stop" | "first-note") {
         fixture.check_old_preview(old, first);
         return;
     }
@@ -195,22 +199,30 @@ impl<'a> Handoff<'a> {
         call(&self.app, "agent_open_plain", start).unwrap()
     }
 
-    fn acknowledge(&self, session: &Value, msg: &str) {
+    fn submit_raw_prompt(&self, session: &Value, msg: &str) {
         call(
             &self.app,
             "session_write",
             json!({"id":session,"data":format!("{msg}\r")}),
         )
         .unwrap();
+    }
+
+    fn acknowledge(&self, session: &Value, msg: &str) {
+        self.submit_raw_prompt(session, msg);
+        self.wait_for_raw_output(&format!("RAW-ACK:{msg}"));
+    }
+
+    fn wait_for_raw_output(&self, marker: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
-        while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
+        while !String::from_utf8_lossy(&output).contains(marker) {
             output.extend(
                 self.raw_output
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                     .unwrap_or_else(|error| {
                         panic!(
-                            "original raw child must acknowledge {msg:?} in {}: {error}",
+                            "foreground fixture did not emit {marker:?} in {}: {error}",
                             self.scenario
                         )
                     }),

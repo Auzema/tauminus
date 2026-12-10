@@ -705,16 +705,25 @@ pub(super) fn raw_write_turn(
     }
     if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
         || row.key.host != HostRef::Local
-        || !delivery::has_journal(
-            &paths.local_data_dir.join("chat-note-deliveries"),
-            row.project.as_ref().ok_or_else(changed)?,
-            conversation,
-        )
-        .map_err(refused)?
     {
         return Ok(None);
     }
-    let slot = agents.chats.slot(&row.key)?;
+    let slot = match agents.chats.slot(&row.key) {
+        Ok(slot) => slot,
+        Err(error) => {
+            let directory = paths.local_data_dir.join("chat-note-deliveries");
+            if delivery::has_journal(
+                &directory,
+                row.project.as_ref().ok_or_else(changed)?,
+                conversation,
+            )
+            .map_err(refused)?
+            {
+                return Err(error);
+            }
+            return Ok(None);
+        }
+    };
     let mut epoch = None;
     if slot.session == session
         && raw_is_current(agents, &row.key, &slot)
@@ -768,13 +777,17 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         return Ok(None);
     }
     let directory = paths.local_data_dir.join("chat-note-deliveries");
-    if !delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)? {
-        return Ok(None);
-    }
-    let slot = agents
-        .chats
-        .slot(&key)
-        .map_err(|_| refused("The saved note delivery cannot be verified for this raw CLI."))?;
+    let journal =
+        delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)?;
+    let slot = match agents.chats.slot(&key) {
+        Ok(slot) => slot,
+        Err(_) if !journal => return Ok(None),
+        Err(_) => {
+            return Err(refused(
+                "The saved note delivery cannot be verified for this raw CLI.",
+            ));
+        }
+    };
     let view = slot.view.lock().await;
     let check = || {
         check_row()?;
@@ -791,6 +804,9 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         Ok(())
     };
     check()?;
+    if !journal {
+        return Ok(None);
+    }
     let request = note_request(
         &project,
         &target.conversation,

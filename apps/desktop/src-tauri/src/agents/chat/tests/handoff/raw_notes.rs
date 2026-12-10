@@ -45,8 +45,15 @@ impl Handoff<'_> {
     }
 
     pub(super) fn check_old_preview(&self, key: &Value, generation: &Value) {
-        let recorded = self.recorded_note(key, generation);
-        assert_eq!(self.consume_notes(&recorded["notes"]), 1);
+        let recorded = if self.scenario == "first-note" {
+            self.send(key, generation, "ordinary Chat message").unwrap();
+            self.assistant_for(generation);
+            None
+        } else {
+            let note = self.recorded_note(key, generation);
+            assert_eq!(self.consume_notes(&note["notes"]), 1);
+            Some(note)
+        };
         let raw = self.resume_raw(key, generation).unwrap();
         self.acknowledge(&raw["session"], "turn A");
         self.report_prompt(&raw, 1, HookReport::Idle);
@@ -75,7 +82,9 @@ impl Handoff<'_> {
         for _ in 0..2 {
             assert!(self.write_note(&raw, &paste, &Value::Null).is_err());
             assert!(self.raw_receipt(&raw, &preview).is_err());
-            assert!(self.raw_receipt(&raw, &recorded).is_err());
+            if let Some(recorded) = &recorded {
+                assert!(self.raw_receipt(&raw, recorded).is_err());
+            }
         }
         assert!(
             fs::read(self.folder.join("raw-pastes"))
@@ -84,6 +93,70 @@ impl Handoff<'_> {
         );
         assert_eq!(self.prepare_notes(), preview);
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+    }
+
+    pub(super) fn check_overlapping_raw_notes(
+        &self,
+        key: &Value,
+        generation: &Value,
+        conversation: &Value,
+    ) {
+        let recorded = self.recorded_note(key, generation);
+        assert_eq!(self.consume_notes(&recorded["notes"]), 1);
+        let raw = self.resume_raw(key, generation).unwrap();
+        assert_eq!(&raw["conversation"], conversation);
+        let session = &raw["session"];
+        self.acknowledge(session, "ready after returning to Raw");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        self.save_note(None, 2, "Fresh note after both Raw turns");
+        let note = self.prepare_notes();
+        assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
+        let paste = format!(
+            "\x1b[200~{}\x1b[201~",
+            note["payload"].as_str().unwrap().trim_end()
+        );
+        let check_blocked = || {
+            assert_eq!(
+                self.raw_receipt(&raw, &note).unwrap_err()["code"],
+                "not_allowed"
+            );
+            assert_eq!(
+                self.write_note(&raw, &paste, &Value::Null).unwrap_err()["code"],
+                "not_allowed"
+            );
+            assert_eq!(self.prepare_notes(), note);
+        };
+
+        self.submit_raw_prompt(session, "overlap-first");
+        self.wait_for_raw_output("HOLD-STOP:overlap-first");
+        self.submit_raw_prompt(session, "overlap-second");
+        check_blocked();
+        fs::write(self.folder.join("overlap-first.release"), []).unwrap();
+        // The foreground child finishes the first hook before it reads the second prompt.
+        self.wait_for_raw_output("HOLD-STOP:overlap-second");
+        check_blocked();
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        fs::write(self.folder.join("overlap-second.release"), []).unwrap();
+        self.wait_for_raw_output("RAW-ACK:overlap-second");
+
+        assert_eq!(
+            self.raw_receipt(&raw, &note),
+            Ok(Value::Null),
+            "both completed Raw turns must release the fresh note"
+        );
+        assert_eq!(
+            self.raw_receipt(&raw, &recorded).unwrap(),
+            recorded["notes"]
+        );
+        self.report_prompt(&raw, 2, HookReport::Idle);
+        self.verify_guarded_paste(&raw, &note, &mut String::new(), &Value::Null);
+        assert_eq!(self.consume_notes(&note["notes"]), 1);
+        assert!(self.prepare_notes().is_null());
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
+        assert_eq!(
+            fs::read(self.folder.join("raw-pastes")).unwrap(),
+            paste.as_bytes()
+        );
     }
 
     pub(super) fn seed_cold_resume(
