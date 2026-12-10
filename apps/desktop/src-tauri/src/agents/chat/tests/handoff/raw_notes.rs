@@ -141,7 +141,27 @@ impl Handoff<'_> {
         let raw = self.resume_raw(key, generation).unwrap();
         let session = &raw["session"];
         self.acknowledge(session, "enable multiline input");
-        self.acknowledge(session, "first line\nsecond line");
+        let multiline = "first line\nsecond line";
+        if self.scenario == "escaped-enter" {
+            let stops = self.folder.join("stopped-prompts");
+            let before = fs::read_to_string(&stops).unwrap();
+            for keys in ["first line", "\\", "\r", "second line", "\r"] {
+                call(
+                    &self.app,
+                    "session_write",
+                    json!({"id":session,"data":keys}),
+                )
+                .unwrap();
+            }
+            self.wait_for_ack(multiline);
+            let after = fs::read_to_string(stops).unwrap();
+            assert_eq!(
+                after.strip_prefix(&before).unwrap(),
+                format!("{}\n", json!(multiline))
+            );
+        } else {
+            self.acknowledge(session, multiline);
+        }
         fs::write(self.folder.join("capture-pastes"), []).unwrap();
         self.acknowledge(session, "subsequent ordinary turn");
         self.report_prompt(&raw, 1, HookReport::Idle);

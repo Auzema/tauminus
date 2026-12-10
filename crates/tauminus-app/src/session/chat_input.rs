@@ -41,6 +41,8 @@ struct Input {
     // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
     raw_epoch: u64,
     pending_stops: u64,
+    raw_backslash: bool,
+    continued_enter: bool,
     uncertain: bool,
     touched: bool,
     parser: vte::Parser,
@@ -130,13 +132,25 @@ impl ChatInput {
         let paste = data
             .strip_prefix(b"\x1b[200~")
             .and_then(|s| s.strip_suffix(b"\x1b[201~"));
-        if paste.is_none_or(|body| body.contains(&0x1b)) {
+        if let Some(body) = paste.filter(|body| !body.contains(&0x1b)) {
+            if !body.is_empty() {
+                state.raw_backslash = false;
+            }
+        } else {
             state.touched |= !data.is_empty();
-            // Claude's Raw editor submits on Enter (CR). Ctrl+J (LF) edits
-            // the current draft and produces no separate Stop callback.
-            for _ in data.iter().filter(|&&byte| byte == b'\r') {
-                state.raw_epoch = state.raw_epoch.saturating_add(1);
-                state.pending_stops = state.pending_stops.saturating_add(1);
+            for &byte in data {
+                // Ctrl+J inserts a newline. Backslash-Enter continues the same
+                // prompt even when the two keys arrive in different PTY writes.
+                if byte == b'\r' {
+                    state.raw_epoch = state.raw_epoch.saturating_add(1);
+                    // Fence the first Enter immediately. The final Enter in a
+                    // continued prompt uses that same outstanding completion.
+                    if !state.continued_enter {
+                        state.pending_stops = state.pending_stops.saturating_add(1);
+                    }
+                    state.continued_enter = state.raw_backslash;
+                }
+                state.raw_backslash = byte == b'\\';
             }
         }
         for &byte in data {
@@ -181,6 +195,9 @@ impl ChatInput {
         s.raw_epoch = s.raw_epoch.saturating_add(1);
         if let Some(pending) = s.pending_stops.checked_sub(1) {
             s.pending_stops = pending;
+            if pending == 0 {
+                s.continued_enter = false;
+            }
         } else {
             s.uncertain = true;
         }
@@ -336,6 +353,25 @@ mod tests {
         fence.end_if(&AtomicUsize::new(0), |turns, claim| {
             verify(turns) && claim()
         })
+    }
+
+    #[test]
+    fn continued_raw_input_shares_one_stop_across_packets_and_overlapping_turns() {
+        let keys = b"one\\\rtwo\\\rthree\r";
+        for split in 0..=keys.len() {
+            let input = ChatInput::default();
+            assert!(input.record(&TerminalInput::Text("prior\r".into())));
+            assert!(input.record(&TerminalInput::Data(keys[..split].to_vec())));
+            assert!(input.record(&TerminalInput::Data(keys[split..].to_vec())));
+            input.acknowledge();
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+            assert!(input.record(&TerminalInput::Text("next\r".into())));
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+        }
     }
 
     #[test]

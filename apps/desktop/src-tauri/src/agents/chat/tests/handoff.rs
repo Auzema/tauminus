@@ -66,7 +66,7 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
-    if scenario == "multiline-raw" {
+    if matches!(scenario, "multiline-raw" | "escaped-enter") {
         fixture.check_multiline_turn(old, first);
         return;
     }
@@ -235,6 +235,10 @@ impl<'a> Handoff<'a> {
             json!({"id":session,"data":format!("{msg}\r")}),
         )
         .unwrap();
+        self.wait_for_ack(msg);
+    }
+
+    fn wait_for_ack(&self, msg: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
         while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
