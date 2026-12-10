@@ -312,6 +312,98 @@ async fn definitive_refusal_releases_checkout_and_a_fenced_late_create_cannot_al
         .await;
 }
 
+#[test]
+fn re_registered_project_cannot_launch_azure_until_legacy_operator_confirms_cleanup() {
+    use crate::ipc_tests::{app, call};
+    use crate::projects::{ProjectsState, project_add, project_remove};
+    use tauri::Manager as _;
+
+    let f = Fixture::new();
+    f.mode("success");
+    let folder = checkout(&f, "registered");
+    let (app, _scratch) = app("managed-legacy-registration");
+    let input = json!({"path": folder});
+    let original = call(&app, "project_add", json!({"input": input})).unwrap();
+    let original = original["added"]["id"].as_str().unwrap();
+    let projects = app.state::<ProjectsState>();
+    tauri::async_runtime::block_on(tokio::task::LocalSet::new().run_until(async {
+        let vms = Vms::default();
+        let (url, first) = server(f.root.path(), "127.0.0.1:0", &vms).await;
+        let desktop = client(&f, &url);
+        // A pre-admission desktop retained only its installation namespace.
+        let dir = f.root.path().join("managed-worktree-machines");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("installation"), [7; 16]).unwrap();
+        let cid = desktop.checkout_id(original, &folder).await.unwrap();
+        let Reply::Lease { lease } = desktop
+            .call(&Request::Create {
+                operator_id: None,
+                checkout_id: cid.clone(),
+                ttl_hours: 1,
+                approval_id: "ab".repeat(16),
+                approved_at: http::unix_seconds(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("legacy launch")
+        };
+        let Reply::Identity { operator_id } = desktop.call(&Request::Identity).await.unwrap()
+        else {
+            panic!("historical ledger identity")
+        };
+        fs::write(
+            dir.join("legacy-operators.json"),
+            json!([{"endpoint":url,"operatorId":operator_id}]).to_string(),
+        )
+        .unwrap();
+        project_remove(app.state(), app.state(), original.into())
+            .await
+            .unwrap();
+        let added = project_add(app.state(), serde_json::from_value(input).unwrap())
+            .await
+            .unwrap();
+        let added = serde_json::to_value(added).unwrap();
+        let current = added["added"]["id"].as_str().unwrap();
+        assert_ne!(original, current);
+        assert_ne!(cid, desktop.checkout_id(current, &folder).await.unwrap());
+        let ask = super::azure_project_ask(current, None);
+        let launch = || async {
+            let (_, mut azure) = f.clients();
+            azure.directories.managed = client(&f, &url);
+            azure::create(
+                &azure,
+                &ask,
+                || machines::project_folder(&projects, current, None),
+                approved,
+            )
+            .await
+        };
+        let result = launch().await;
+        assert!(
+            f.writes("azure-writes").is_empty(),
+            "ARM received a launch for a live legacy lease"
+        );
+        assert!(result.is_err());
+        stop(first).await;
+        let (_, second) = server(f.root.path(), url.trim_start_matches("http://"), &vms).await;
+        assert!(launch().await.is_err());
+        desktop
+            .call(&Request::Remove {
+                checkout_id: cid,
+                lease_id: lease.lease_id.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(launch().await.is_err());
+        assert!(f.writes("azure-writes").is_empty());
+        *vms.0.borrow_mut().vms.get_mut(&lease.lease_id).unwrap() = true;
+        launch().await.unwrap();
+        assert_eq!(f.writes("azure-writes").len(), 1);
+        stop(second).await;
+    }));
+}
+
 #[tokio::test]
 async fn legacy_installation_requires_every_original_operator_before_switching_providers() {
     tokio::task::LocalSet::new()

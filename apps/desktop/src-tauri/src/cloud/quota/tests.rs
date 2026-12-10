@@ -111,7 +111,10 @@ fn aws_ask() -> CloudMachineAsk {
     serde_json::from_value(json!({"scope":{"profile":"dev","account":"123456789012","region":"eu-west-1"},"worktree":"project-a","checkout":null,"imageId":"ami-01234567","instanceType":"t3.micro","subnetId":"subnet-01234567","securityGroupId":"sg-01234567","keyName":"dev","ttlHours":1})).unwrap()
 }
 fn azure_ask(checkout: Option<&str>) -> AzureAsk {
-    serde_json::from_value(json!({"scope":{"subscription":"11111111-2222-3333-4444-555555555555","group":"rg","lab":"lab"},"project":"project-a","checkout":checkout,"image":"Canonical:ubuntu:server:latest","size":"Standard_B2s","network":"labnet","subnet":"workers","login":"worker","publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9","ttlHours":1})).unwrap()
+    azure_project_ask("project-a", checkout)
+}
+fn azure_project_ask(project: &str, checkout: Option<&str>) -> AzureAsk {
+    serde_json::from_value(json!({"scope":{"subscription":"11111111-2222-3333-4444-555555555555","group":"rg","lab":"lab"},"project":project,"checkout":checkout,"image":"Canonical:ubuntu:server:latest","size":"Standard_B2s","network":"labnet","subnet":"workers","login":"worker","publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9","ttlHours":1})).unwrap()
 }
 fn project(root: &Path) -> PathBuf {
     let path = root.join("work/project");

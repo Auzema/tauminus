@@ -103,6 +103,18 @@ impl<P: Provider> Service<P> {
             Request::Identity => Ok(Reply::Identity {
                 operator_id: self.db.identity.clone(),
             }),
+            Request::ReconcileLegacyInventory { operator_id } => {
+                if operator_id != self.db.identity {
+                    return Err(Fault::Conflict);
+                }
+                // Unknown historical checkout hashes can also have delayed approvals.
+                self.db.fence_legacy("*", now)?;
+                let leases = self.inventory(now).await?;
+                Ok(Reply::LegacyInventory {
+                    operator_id,
+                    leases,
+                })
+            }
             Request::CheckLegacy {
                 operator_id,
                 checkout_id,
@@ -135,7 +147,9 @@ impl<P: Provider> Service<P> {
                 )
                 .await
             }
-            Request::List => self.list(now).await,
+            Request::List => Ok(Reply::Inventory {
+                leases: self.inventory(now).await?,
+            }),
             Request::ReconcileApproval {
                 operator_id,
                 checkout_id,
@@ -285,13 +299,11 @@ impl<P: Provider> Service<P> {
     }
 
     async fn checkout_lease(&mut self, checkout: &str, now: u64) -> Result<Option<Lease>, Fault> {
-        let Reply::Inventory { leases } = self.list(now).await? else {
-            unreachable!()
-        };
+        let leases = self.inventory(now).await?;
         Ok(leases.into_iter().find(|l| l.checkout_id == checkout))
     }
 
-    async fn list(&mut self, now: u64) -> Result<Reply, Fault> {
+    async fn inventory(&mut self, now: u64) -> Result<Vec<Lease>, Fault> {
         let mut leases = Vec::new();
         for record in self.db.all()? {
             let mut lease = record.lease();
@@ -316,7 +328,7 @@ impl<P: Provider> Service<P> {
             }
             leases.push(lease);
         }
-        Ok(Reply::Inventory { leases })
+        Ok(leases)
     }
 
     async fn observe(&self, record: &Record) -> Result<Observed, Fault> {

@@ -16,6 +16,9 @@ pub const ENDPOINT: &str = "/v1/managed-machines";
 )]
 pub enum Request {
     Identity,
+    ReconcileLegacyInventory {
+        operator_id: String,
+    },
     CheckLegacy {
         operator_id: String,
         checkout_id: String,
@@ -73,6 +76,10 @@ pub enum ManagedStatus {
 pub enum Reply {
     Identity {
         operator_id: String,
+    },
+    LegacyInventory {
+        operator_id: String,
+        leases: Vec<Lease>,
     },
     Legacy {
         operator_id: String,

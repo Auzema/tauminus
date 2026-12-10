@@ -11,6 +11,7 @@ use crate::cloud::quota::{Books, Directories};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
@@ -43,44 +44,12 @@ struct Claims {
 impl Claims {
     fn open(managed: &Managed, _locks: &Books) -> Result<Self, CommandError> {
         let file = managed.dir.join("admission.json");
-        let rows = match fs::File::open(&file) {
-            Ok(input) => {
-                let mut bytes = Vec::new();
-                input
-                    .take(1024 * 1024 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| failed("Could not read managed reservations."))?;
-                if bytes.len() > 1024 * 1024 {
-                    return Err(failed("Managed reservations exceed their size limit."));
-                }
-                serde_json::from_slice(&bytes)
-                    .map_err(|_| failed("Invalid managed reservation file."))?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(_) => return Err(failed("Cannot open managed checkout reservations.")),
-        };
+        let rows = read_rows(&file)?;
         Ok(Self { file, rows })
     }
 
     fn save(&self) -> Result<(), CommandError> {
-        let dir = self
-            .file
-            .parent()
-            .ok_or_else(|| failed("Invalid managed reservation directory."))?;
-        let bytes = serde_json::to_vec(&self.rows)
-            .map_err(|_| failed("Cannot encode managed reservations."))?;
-        if bytes.len() > 1024 * 1024 {
-            return Err(failed("Managed reservations exceed their size limit."));
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)
-            .map_err(|_| failed("Cannot stage managed reservations."))?;
-        tmp.write_all(&bytes)
-            .and_then(|()| tmp.as_file().sync_all())
-            .map_err(|_| failed("Cannot save managed reservations."))?;
-        tmp.persist(&self.file)
-            .map_err(|_| failed("Cannot publish managed reservations."))?;
-        tauminus_pty::transfer_recovery::sync_directory(dir)
-            .map_err(|_| failed("Cannot sync managed reservations."))
+        save_rows(&self.file, &self.rows)
     }
 
     fn get(&self, folder: &Path) -> Option<Claim> {
@@ -95,6 +64,43 @@ impl Claims {
         self.rows.retain(|r| r.folder != folder);
         self.save()
     }
+}
+
+fn read_rows<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T, CommandError> {
+    let input = match fs::File::open(file) {
+        Ok(input) => input,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(_) => return Err(failed("Cannot open managed checkout reservations.")),
+    };
+    let mut bytes = Vec::new();
+    input
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failed("Could not read managed reservations."))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(failed("Managed reservations exceed their size limit."));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| failed("Invalid managed reservation file."))
+}
+
+fn save_rows(file: &Path, rows: &impl Serialize) -> Result<(), CommandError> {
+    let dir = file
+        .parent()
+        .ok_or_else(|| failed("Invalid managed reservation directory."))?;
+    let bytes =
+        serde_json::to_vec(rows).map_err(|_| failed("Cannot encode managed reservations."))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(failed("Managed reservations exceed their size limit."));
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|_| failed("Cannot stage managed reservations."))?;
+    tmp.write_all(&bytes)
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(|_| failed("Cannot save managed reservations."))?;
+    tmp.persist(file)
+        .map_err(|_| failed("Cannot publish managed reservations."))?;
+    tauminus_pty::transfer_recovery::sync_directory(dir)
+        .map_err(|_| failed("Cannot sync managed reservations."))
 }
 
 impl Claim {
@@ -162,6 +168,8 @@ impl Managed {
 
     async fn legacy_admission(
         &self,
+        claims: &Claims,
+        folder: &Path,
         checkout: &str,
         target: Option<(&str, &str)>,
     ) -> Result<Option<String>, CommandError> {
@@ -196,34 +204,65 @@ impl Managed {
             let reply = self
                 .call_at(
                     &endpoint,
-                    &Request::CheckLegacy {
+                    &Request::ReconcileLegacyInventory {
                         operator_id: origin.operator_id.clone(),
-                        checkout_id: checkout.to_owned(),
                     },
                 )
                 .await?;
-            match reply {
-                Reply::Legacy {
-                    operator_id,
-                    checkout_id,
-                    lease,
-                } if operator_id == origin.operator_id && checkout_id == checkout => {
-                    if let Some(l) = lease {
-                        if l.checkout_id != checkout
-                            || !valid_id(&l.lease_id, 16)
-                            || target != Some((route.as_str(), operator_id.as_str()))
-                        {
-                            return Err(failed(
-                                "An earlier managed lease owns this checkout. Review its original operator inventory.",
-                            ));
-                        }
+            let Reply::LegacyInventory {
+                operator_id,
+                leases,
+            } = reply
+            else {
+                return Err(failed(
+                    "The original operator did not reconcile its inventory.",
+                ));
+            };
+            if operator_id != origin.operator_id
+                || leases.len() > 4
+                || leases
+                    .iter()
+                    .any(|l| !valid_id(&l.checkout_id, 32) || !valid_id(&l.lease_id, 16))
+            {
+                return Err(failed("Invalid historical operator inventory."));
+            }
+
+            // Only a locally reproduced hash can associate an old lease with a
+            // folder. Retain proven associations while those leases are outstanding.
+            let path = self.dir.join(format!("legacy-folders-{operator_id}.json"));
+            let known: BTreeMap<String, PathBuf> = read_rows(&path)?;
+            let mut live = BTreeMap::new();
+            for l in &leases {
+                let owner = if l.checkout_id == checkout {
+                    Some(folder)
+                } else if let Some(claim) = claims.rows.iter().find(|c| {
+                    c.route == route && c.operator_id == operator_id && c.checkout == l.checkout_id
+                }) {
+                    Some(claim.folder.as_path())
+                } else {
+                    known.get(&l.checkout_id).map(PathBuf::as_path)
+                };
+                if let Some(owner) = owner {
+                    live.insert(l.checkout_id.clone(), owner.to_owned());
+                }
+            }
+            if live != known {
+                save_rows(&path, &live)?;
+            }
+            for l in leases {
+                match live.get(&l.checkout_id) {
+                    Some(owner) if owner != folder => continue,
+                    Some(_)
+                        if l.checkout_id == checkout
+                            && target == Some((route.as_str(), operator_id.as_str())) =>
+                    {
                         selected = Some(l.lease_id);
                     }
-                }
-                _ => {
-                    return Err(failed(
-                        "The original operator did not reconcile this checkout.",
-                    ));
+                    _ => {
+                        return Err(failed(
+                            "An outstanding historical managed lease may own this checkout. Review and clean up the lease at its original operator, then retry.",
+                        ));
+                    }
                 }
             }
         }
@@ -246,7 +285,8 @@ impl Managed {
         }
         if self.requires_migration()? {
             let checkout = self.checkout_id(project, folder).await?;
-            self.legacy_admission(&checkout, None).await?;
+            self.legacy_admission(&claims, folder, &checkout, None)
+                .await?;
         }
         Ok(())
     }
@@ -282,7 +322,7 @@ pub(super) async fn create(
     let mut claims = Claims::open(managed, &books)?;
     let route = route_id(endpoint);
     let legacy = managed
-        .legacy_admission(checkout, Some((&route, &operator_id)))
+        .legacy_admission(&claims, folder, checkout, Some((&route, &operator_id)))
         .await?;
     let mut claim = Claim {
         folder: folder.to_owned(),

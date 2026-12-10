@@ -220,7 +220,11 @@ impl Managed {
         }
         Ok(bytes)
     }
-    async fn checkout_id(&self, project: &str, folder: &Path) -> Result<String, CommandError> {
+    pub(in crate::cloud) async fn checkout_id(
+        &self,
+        project: &str,
+        folder: &Path,
+    ) -> Result<String, CommandError> {
         let mut hash = Sha256::new();
         hash.update(self.namespace()?);
         hash.update(project.as_bytes());

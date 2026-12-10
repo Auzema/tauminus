@@ -201,7 +201,7 @@ impl Ledger {
         Ok(())
     }
     pub(super) fn legacy_fenced(&self, checkout: &str, now: u64) -> Result<bool, Fault> {
-        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM legacy_approval_fences WHERE checkout=? AND valid_until>=?)", params![checkout,i64::try_from(now).map_err(|_|Fault::Invalid)?],|r|r.get(0))?)
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM legacy_approval_fences WHERE checkout IN (?, '*') AND valid_until>=?)", params![checkout,i64::try_from(now).map_err(|_|Fault::Invalid)?],|r|r.get(0))?)
     }
     pub(super) fn fence_approval(
         &self,
