@@ -30,6 +30,7 @@ mod local_transfer;
 pub(crate) mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
+mod profile_backup;
 mod recording_playback;
 mod s3_sync;
 mod saved_host_status;

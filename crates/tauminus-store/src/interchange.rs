@@ -102,6 +102,11 @@ pub fn settings_to_json(doc: &tauminus_domain::settings::SettingsDoc) -> Result<
     crate::settings::to_json(doc).map_err(|error| error.to_string())
 }
 
+/// Reads a settings snapshot with the on-disk format's size and schema checks.
+pub fn settings_from_json(bytes: &[u8]) -> Result<tauminus_domain::settings::SettingsDoc, String> {
+    crate::settings::from_json(bytes)
+}
+
 /// The newest `hosts.json` version this build reads and writes on disk.
 pub const HOSTS_VERSION: u32 = crate::format::VERSION;
 /// The hosts version written to other devices: the last one a build from

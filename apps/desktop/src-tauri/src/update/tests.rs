@@ -1123,6 +1123,7 @@ mod signed {
         let (nsis_prog, nsis_args) = windows_installer_command(
             &nsis_manifest,
             std::path::Path::new("C:\\Temp\\tauminus.exe"),
+            None,
         );
         assert_eq!(nsis_prog, "C:\\Temp\\tauminus.exe");
         assert_eq!(nsis_args, vec!["/P", "/UPDATE", "/R"]);
@@ -1135,6 +1136,7 @@ mod signed {
         let (msi_prog, msi_args) = windows_installer_command(
             &msi_manifest,
             std::path::Path::new("C:\\Temp\\tauminus.msi"),
+            None,
         );
         assert_eq!(msi_prog, "msiexec.exe");
         assert_eq!(
@@ -1147,6 +1149,49 @@ mod signed {
                 "AUTOLAUNCHAPP=True",
             ]
         );
+        let id = "00000000000000000000000000000042";
+        let path = std::path::Path::new("installer");
+        let (_, nsis) = windows_installer_command(
+            &StagedManifest {
+                installer_kind: InstallerKind::Exe,
+                ..msi_manifest.clone()
+            },
+            path,
+            Some(id),
+        );
+        assert_eq!(&nsis[3..], ["/ARGS", "--recovery-profile", id]);
+        let (_, msi) = windows_installer_command(&msi_manifest, path, Some(id));
+        assert_eq!(
+            msi.last().unwrap(),
+            &format!("LAUNCHAPPARGS=--recovery-profile {id}")
+        );
+        for relaunch in [
+            nsis[4..].to_vec(),
+            msi.last()
+                .unwrap()
+                .strip_prefix("LAUNCHAPPARGS=")
+                .unwrap()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        ] {
+            let received =
+                crate::profile_backup::requested_profile_from(relaunch.into_iter().map(Into::into))
+                    .unwrap()
+                    .unwrap();
+            let mut context = mock_context(noop_assets());
+            crate::profile_backup::configure_recovery(&mut context, &received).unwrap();
+            let app = mock_builder().build(context).unwrap();
+            assert_eq!(
+                crate::resolve_paths(&app)
+                    .unwrap()
+                    .config_dir
+                    .file_name()
+                    .unwrap()
+                    .to_str(),
+                Some("io.github.kkloudtarus.tauminus.recovery-00000000000000000000000000000042")
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

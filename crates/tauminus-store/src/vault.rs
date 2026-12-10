@@ -310,8 +310,22 @@ impl VaultFile {
 
     /// Opens the vault with the master password. Runs Argon2id.
     pub fn open_with_password(&self, password: &[u8]) -> Result<OpenVault, VaultError> {
+        self.open_password_with_budget(password, |_| true)
+    }
+
+    /// Admit the validated costs before deriving the key from this same image.
+    pub fn open_password_with_budget(
+        &self,
+        password: &[u8],
+        admit: impl FnOnce(Kdf) -> bool,
+    ) -> Result<OpenVault, VaultError> {
         let (file, seen) = self.read()?;
         let costs = file.kdf.costs.check()?;
+        if !admit(costs) {
+            return Err(VaultError::Limit(
+                "Recovery of this higher-cost vault was cancelled.".into(),
+            ));
+        }
         let salt = decode_exact::<SALT_LEN>(&file.kdf.salt, "salt")?;
         let wrapping = derive(password, &salt, costs)?;
         open(file, seen, SlotKind::Password, &wrapping)
@@ -325,6 +339,25 @@ impl VaultFile {
         }
         let (file, seen) = self.read()?;
         open(file, seen, kind, key)
+    }
+
+    /// Exports the existing encrypted records and master-password slot. The
+    /// backup never contains the OS keychain slot or its device-bound key.
+    pub fn portable_image(&self) -> Result<Option<Vec<u8>>, VaultError> {
+        let mut file = match self.read_image(true) {
+            Ok((file, _)) => file,
+            Err(VaultError::Missing) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        file.slots.retain(|slot| slot.kind == SlotKind::Password);
+        if file.slots.len() != 1 {
+            return Err(VaultError::Corrupt(
+                "expected one master-password slot".into(),
+            ));
+        }
+        let bytes = serde_json::to_vec(&file)
+            .map_err(|error| VaultError::Io(std::io::Error::other(error)))?;
+        Ok(Some(bytes))
     }
 
     /// The vault's id, without unlocking.
@@ -371,7 +404,11 @@ impl VaultFile {
 
     /// The parsed file and the fingerprint of its bytes.
     fn read(&self) -> Result<(File, u64), VaultError> {
-        let bytes = read_limited(&self.path)?.ok_or(VaultError::Missing)?;
+        self.read_image(false)
+    }
+
+    fn read_image(&self, strict: bool) -> Result<(File, u64), VaultError> {
+        let bytes = crate::read_with(&self.path, strict)?.ok_or(VaultError::Missing)?;
         let file: File =
             serde_json::from_slice(&bytes).map_err(|e| VaultError::Corrupt(e.to_string()))?;
         if file.format != FORMAT {
@@ -622,6 +659,24 @@ impl OpenVault {
         self.data_key = data_key;
         self.slots = vec![slot];
         Ok(())
+    }
+
+    /// Writes an independently owned recovered vault. The OS keychain is
+    /// indexed by vault ID. Keeping that ID would let enabling keychain unlock
+    /// on the recovered profile change the original profile's keychain entry.
+    /// Record IDs, secrets and the history/recording keys are preserved.
+    pub fn save_as_recovered(
+        mut self,
+        target: &VaultFile,
+        password: &[u8],
+    ) -> Result<(), VaultError> {
+        let mut id = [0; ID_LEN];
+        fill(&mut id)?;
+        self.id = hex(&id);
+        self.pause_recovered_sync()?;
+        self.change_password(password, DEFAULT_KDF)?;
+        self.seen = None;
+        self.save(target)
     }
 
     fn set_slot(&mut self, kind: SlotKind, wrapping: &SecretKey) -> Result<(), VaultError> {

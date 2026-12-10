@@ -20,6 +20,28 @@ use crate::vault::{
     DEFAULT_KDF, Kdf, OpenVault, SecretKey, SlotKind, VaultError as FileError, VaultFile,
 };
 
+impl OpenVault {
+    /// Keep saved sync credentials available, but let the user inspect a
+    /// recovered snapshot before it can write back to its original target.
+    pub(crate) fn pause_recovered_sync(&mut self) -> Result<(), FileError> {
+        if self.get(SYNC).is_none() {
+            return Ok(());
+        }
+        let mut prefs: serde_json::Map<String, serde_json::Value> = self
+            .get("sync-preferences")
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|_| FileError::Corrupt("invalid sync preferences".into()))?
+            .unwrap_or_default();
+        prefs.insert("automatic".into(), serde_json::Value::Bool(false));
+        self.put(
+            "sync-preferences",
+            serde_json::to_vec(&prefs)
+                .map_err(|_| FileError::Corrupt("invalid sync preferences".into()))?,
+        )
+    }
+}
+
 /// Where the OS keeps secrets for this user: Keychain on macOS, Credential
 /// Manager on Windows, the Secret Service on Linux.
 pub trait KeyStore: Send + Sync + 'static {

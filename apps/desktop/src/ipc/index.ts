@@ -638,3 +638,4 @@ export async function inspectorClient(): Promise<InspectorClient> {
     },
   };
 }
+export { profileBackup } from "./profile-backup.ts";

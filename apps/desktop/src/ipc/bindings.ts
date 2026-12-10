@@ -1038,6 +1038,21 @@ export const commands = {
 	 *  in `delete`, after this returns.
 	 */
 	settingsImportLegacy: (entries: LegacyEntryInput[]) => typedError<LegacyReportView, CommandError>(__TAURI_INVOKE("settings_import_legacy", { entries })),
+	profileBackupSave: (passphrase: string) => typedError<{
+	flushConfirmed: boolean,
+} | null, CommandError>(__TAURI_INVOKE("profile_backup_save", { passphrase })),
+	profileBackupRestore: (passphrase: string, masterPassword: string) => typedError<{
+	id: string,
+	receiptSaved: boolean,
+	flushConfirmed: boolean,
+} | null, CommandError>(__TAURI_INVOKE("profile_backup_restore", { passphrase, masterPassword })),
+	profileBackupOpen: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("profile_backup_open", { id })),
+	profileBackupReady: () => __TAURI_INVOKE<void>("profile_backup_ready"),
+	profileBackupRecent: () => typedError<{
+	id: string,
+	receiptSaved: boolean,
+	flushConfirmed: boolean,
+} | null, CommandError>(__TAURI_INVOKE("profile_backup_recent")),
 	/**
 	 *  Waits up to 30 s for the change that was still being saved when its
 	 *  command answered Busy, then returns whether one is still pending and the
@@ -1427,6 +1442,10 @@ export type ApprovalView = {
 };
 
 export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
+
+export type BackupReceipt = {
+	flushConfirmed: boolean,
+};
 
 /**
  *  A file's identity as a save compares it: size, modification time (seconds
@@ -3609,6 +3628,12 @@ export type RecordingView = {
 	truncated: boolean,
 	/**  Ended cleanly; `false` after a crash, or while still recording. */
 	complete: boolean,
+};
+
+export type RecoveredProfile = {
+	id: string,
+	receiptSaved: boolean,
+	flushConfirmed: boolean,
 };
 
 export type RefusalView = {

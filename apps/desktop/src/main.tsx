@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { editorPolicy } from "@/features/editor/policy.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
-import { inspectorClient, gitClient } from "@/ipc/index.ts";
+import { inspectorClient, gitClient, profileBackup } from "@/ipc/index.ts";
 
 import { Root } from "@/app/Root.tsx";
 import { phoneLayout, watchPhoneLayout } from "@/app/phone-layout.ts";
@@ -175,9 +175,17 @@ if (import.meta.env.VITE_TAUMINUS_BENCH === "1") {
   void import("@/bench/run.ts").then(({ runBenchmark }) => runBenchmark(shell));
 }
 
+function RecoveryReady() {
+  useEffect(() => {
+    if ("__TAURI_INTERNALS__" in window) void profileBackup.ready().catch(() => {});
+  }, []);
+  return null;
+}
+
 createRoot(root).render(
   <StrictMode>
     <Root shell={shell} inspector={inspector} editor={editor} />
+    <RecoveryReady />
   </StrictMode>,
 );
 

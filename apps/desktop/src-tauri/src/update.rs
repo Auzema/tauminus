@@ -541,9 +541,10 @@ pub(crate) fn is_newer_version(candidate: &str, running: &str) -> Result<bool, S
 pub(crate) fn windows_installer_command(
     manifest: &StagedManifest,
     installer_path: &Path,
+    recovery_id: Option<&str>,
 ) -> (String, Vec<String>) {
     let path = installer_path.to_string_lossy().into_owned();
-    if manifest.installer_kind == InstallerKind::Msi {
+    let (program, mut args) = if manifest.installer_kind == InstallerKind::Msi {
         (
             "msiexec.exe".to_owned(),
             vec![
@@ -559,7 +560,19 @@ pub(crate) fn windows_installer_command(
             path,
             vec!["/P".to_owned(), "/UPDATE".to_owned(), "/R".to_owned()],
         )
+    };
+    if let Some(id) = recovery_id {
+        if manifest.installer_kind == InstallerKind::Msi {
+            args.push(format!("LAUNCHAPPARGS=--recovery-profile {id}"));
+        } else {
+            args.extend([
+                "/ARGS".to_owned(),
+                "--recovery-profile".to_owned(),
+                id.to_owned(),
+            ]);
+        }
     }
+    (program, args)
 }
 
 /// Checks `staging_dir` for a staged update on startup, reverifies its
@@ -761,7 +774,8 @@ fn launch_postponed_installer(manifest: &StagedManifest, bytes: &[u8]) -> Result
     ));
     std::fs::write(&temp_path, bytes)
         .map_err(|e| format!("failed to write staged installer: {e}"))?;
-    let (program, args) = windows_installer_command(manifest, &temp_path);
+    let recovery = crate::profile_backup::requested_profile().map_err(|e| e.to_string())?;
+    let (program, args) = windows_installer_command(manifest, &temp_path, recovery.as_deref());
     std::process::Command::new(&program)
         .args(&args)
         .spawn()

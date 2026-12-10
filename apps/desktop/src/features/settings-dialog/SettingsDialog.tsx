@@ -39,6 +39,7 @@ import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { HostInventoryExport } from "./HostInventoryExport.tsx";
+import { ProfileBackup } from "./ProfileBackup.tsx";
 import { SavedItemExport } from "./SavedItemExport.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
 import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
@@ -759,6 +760,7 @@ export function SettingsDialog({
         {group === "security" && historyShell && (
           <section aria-label="Vault tools">
             <VaultIdlePolicy shell={historyShell} />
+            <ProfileBackup />
             <h3>Secret sources</h3>
             <p>
               Identities can store secrets in the local vault or refer to a password manager. Manage

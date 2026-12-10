@@ -12,6 +12,7 @@ pub mod engine;
 pub mod flat;
 pub mod git;
 mod identities;
+pub mod profile_backup;
 pub mod s3;
 pub mod seal;
 pub mod stamp;

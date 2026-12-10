@@ -38,6 +38,7 @@ mod mosh;
 mod notices;
 mod preflight;
 mod preview;
+mod profile_backup;
 mod projects;
 mod recents;
 mod recordings;
@@ -357,6 +358,11 @@ macro_rules! registered_commands {
             settings::settings_clear_override,
             settings::settings_reset_group,
             settings::settings_import_legacy,
+            profile_backup::profile_backup_save::<tauri::Wry>,
+            profile_backup::profile_backup_restore::<tauri::Wry>,
+            profile_backup::profile_backup_open::<tauri::Wry>,
+            profile_backup::profile_backup_ready::<tauri::Wry>,
+            profile_backup::profile_backup_recent,
             settings::settings_settled,
             inspector::inspector_context,
             inspector::ports::inspector_scan_ports,
@@ -1218,6 +1224,8 @@ fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<S
 /// app does not manage.
 pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(paths.clone());
+    app.manage(profile_backup::BackupGate::default());
+    app.manage(profile_backup::BackupPicker(profile_backup::pick::<R>));
     let Paths {
         config_dir,
         local_data_dir,
@@ -1553,6 +1561,8 @@ fn init_logging() {
 pub fn run() -> anyhow::Result<()> {
     init_logging();
 
+    let recovery = profile_backup::requested_profile()?;
+    let recovering = recovery.is_some();
     let app = ipc_bounds::configure(tauri::Builder::default());
     #[cfg(feature = "bench-terminal-trace")]
     let app = bench_echo::configure(app);
@@ -1566,14 +1576,23 @@ pub fn run() -> anyhow::Result<()> {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Updates::default())
         .invoke_handler(bounded_invoke_handler(invoke_handler()))
-        .setup(|app| {
+        .setup(move |app| {
             ipc_bounds::attach(app.handle());
             let paths = resolve_paths(app)?;
+            if recovering {
+                if !profile_backup::complete(&paths.config_dir) {
+                    return Err("This recovery profile is incomplete or unavailable.".into());
+                }
+                app.manage(profile_backup::RecoveryWindow::claim(&paths.config_dir)?);
+            }
             let update_staging = paths.local_data_dir.join("updates");
             let updates = app.state::<update::Updates>();
             updates.set_staging_dir(update_staging.clone());
             let _ = update::apply_postponed_on_startup(app.handle(), &updates, &update_staging);
             install(app, paths);
+            if recovering && app.state::<settings::StateDb>().store.is_err() {
+                return Err("The recovered workspace database is unavailable.".into());
+            }
             lifecycle::setup_tray(app);
             notices::agents::listen(app.handle())?;
             notices::agents::watch(app.handle().clone());
@@ -1622,6 +1641,11 @@ pub fn run() -> anyhow::Result<()> {
         // A reload or navigation destroys every view, and nothing can attach
         // to the old sessions again. End them instead of leaking shells.
         .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && let Some(owner) = webview.try_state::<profile_backup::RecoveryWindow>()
+            {
+                owner.page_event(payload.event() == PageLoadEvent::Finished);
+            }
             if ends_sessions(webview.label(), payload.event() == PageLoadEvent::Started) {
                 // The main page's tabs are gone with it, and their previews.
                 let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
@@ -1638,7 +1662,10 @@ pub fn run() -> anyhow::Result<()> {
                 host_opens::page_reloaded(webview);
             }
         });
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    if let Some(id) = recovery {
+        profile_backup::configure_recovery(&mut context, &id)?;
+    }
     #[cfg(feature = "bench-mixed-profile")]
     let context = {
         let mut context = context;
@@ -1660,7 +1687,12 @@ pub fn run() -> anyhow::Result<()> {
 fn resolve_paths<R: tauri::Runtime>(app: &tauri::App<R>) -> anyhow::Result<Paths> {
     #[cfg(feature = "bench-mixed-profile")]
     if let Some(root) = std::env::var_os("TAUMINUS_BENCH_PROFILE") {
-        return bench_profile_paths(std::path::Path::new(&root));
+        let mut paths = bench_profile_paths(std::path::Path::new(&root))?;
+        let identifier = &app.config().identifier;
+        paths.config_dir.set_file_name(identifier);
+        paths.local_data_dir.set_file_name(identifier);
+        paths.cache_dir.set_file_name(identifier);
+        return Ok(paths);
     }
 
     Ok(Paths {

@@ -58,6 +58,78 @@ fn records_round_trip_through_the_file() {
 }
 
 #[test]
+fn recovery_admits_the_parsed_costs_before_password_authentication() {
+    let dir = Dir::new("recovery-budget");
+    let file = sample(&dir);
+    let called = std::cell::Cell::new(false);
+    let denied = file.open_password_with_budget(b"unrelated fixture password", |costs| {
+        called.set(true);
+        costs.memory_kib <= 1
+    });
+    assert!(called.get());
+    assert!(matches!(denied, Err(VaultError::Limit(_))));
+    assert!(
+        file.open_password_with_budget(b"correct horse", |_| true)
+            .is_ok()
+    );
+}
+
+#[test]
+fn portable_recovery_retains_records_and_preserves_the_source_keychain_binding() {
+    let source_dir = Dir::new("portable-source");
+    let source = sample(&source_dir);
+    let password = b"correct horse";
+    let os_key = SecretKey::random().unwrap();
+    let mut unlocked = source.open_with_password(password).unwrap();
+    unlocked
+        .set_keychain_key(&os_key, SlotKind::KeychainPresence)
+        .unwrap();
+    unlocked
+        .put("sync", b"synthetic sync setup".to_vec())
+        .unwrap();
+    unlocked
+        .put(
+            "sync-preferences",
+            br#"{"automatic":true,"hosts":false,"future":7}"#.to_vec(),
+        )
+        .unwrap();
+    unlocked.set_history_public([7; 32]);
+    unlocked.set_recordings_public([3; 32]);
+    unlocked.save(&source).unwrap();
+    let original = std::fs::read(source.path()).unwrap();
+    let dest_dir = Dir::new("portable-dest");
+    std::fs::create_dir(&dest_dir.0).unwrap();
+    let packed = VaultFile::new(dest_dir.0.join("incoming"));
+    std::fs::write(packed.path(), source.portable_image().unwrap().unwrap()).unwrap();
+    assert!(packed.keychain_slot().unwrap().is_none());
+    let dest = dest_dir.file();
+    packed
+        .open_with_password(password)
+        .unwrap()
+        .save_as_recovered(&dest, password)
+        .unwrap();
+    let restored = dest.open_with_password(password).unwrap();
+    assert_ne!(restored.id(), unlocked.id());
+    assert_eq!(restored.get("sync"), unlocked.get("sync"));
+    let prefs: serde_json::Value =
+        serde_json::from_slice(restored.get("sync-preferences").unwrap()).unwrap();
+    assert_eq!(
+        prefs,
+        serde_json::json!({"automatic":false, "hosts":false, "future":7})
+    );
+    assert_eq!(restored.get("id1"), unlocked.get("id1"));
+    assert_eq!(restored.history_public(), unlocked.history_public());
+    assert_eq!(restored.recordings_public(), unlocked.recordings_public());
+    assert!(dest.keychain_slot().unwrap().is_none());
+    assert!(
+        source
+            .open_with_key(&os_key, SlotKind::KeychainPresence)
+            .is_ok()
+    );
+    assert_eq!(std::fs::read(source.path()).unwrap(), original);
+}
+
+#[test]
 fn a_wrong_password_is_refused() {
     let dir = Dir::new("wrong");
     let file = sample(&dir);

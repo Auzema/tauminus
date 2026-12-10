@@ -21,6 +21,18 @@ mod s3_bucket;
 mod sign;
 use s3_bucket::{Bucket, KEY_ID};
 
+/// A loopback-only target. The log includes every request received,
+/// including reads and refused requests.
+pub(super) fn recovery_receiver() -> (Value, impl Fn() -> Vec<(String, String, bool)>) {
+    let bucket = Arc::new(Bucket::default());
+    let endpoint = Arc::clone(&bucket).serve();
+    let target = json!({"kind":"s3","s3":{
+        "endpoint":endpoint,"region":"us-east-1","bucket":"bucket","prefix":"recovery-fixture",
+        "keyId":KEY_ID,"secret":"synthetic-backup-receiver-signing-secret"
+    }});
+    (target, move || bucket.seen.lock().unwrap().clone())
+}
+
 const MASTER: &str = "fixture-228-s3-vault-password";
 const PASSWORD: &str = r"fixture-228\s3-local-login";
 const SIGNING_SECRET: &str = "fixture-228-s3-signing-secret";
@@ -28,7 +40,7 @@ const PASSPHRASE: &str = "fixture-228-s3-sync-passphrase";
 const LABEL: &str = "Quarterly local report";
 const BODY: &str = "echo public-s3-report-228";
 
-fn completed(status: &Value, setup: &Value) -> bool {
+pub(super) fn completed(status: &Value, setup: &Value) -> bool {
     status.get("setup") == Some(setup)
         && status["running"] == false
         && status["pending"] == false
