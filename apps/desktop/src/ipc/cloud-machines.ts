@@ -20,7 +20,7 @@ export interface CloudMachinesClient {
   list(scope: CloudMachineScope): Promise<CloudMachineInventory>;
   create(ask: CloudMachineAsk): Promise<CloudMachineView>;
   terminate(machine: CloudMachineView): Promise<void>;
-  ssh(machine: CloudMachineView): Promise<CloudMachineSshView>;
+  ssh(machine: CloudMachineView, consoleLine?: string): Promise<CloudMachineSshView>;
 }
 
 async function unwrap<T>(
@@ -41,5 +41,5 @@ export const tauriCloudMachines: CloudMachinesClient = {
   terminate: async (machine) => {
     await unwrap(commands.cloudMachineTerminate(machine));
   },
-  ssh: (machine) => unwrap(commands.cloudMachineSsh(machine)),
+  ssh: (machine, consoleLine) => unwrap(commands.cloudMachineSsh(machine, consoleLine ?? null)),
 };

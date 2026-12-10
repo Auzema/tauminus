@@ -146,7 +146,7 @@ it("keeps successful scope results alongside scan failures and uses the selected
   let terminating = false;
   client.scopes.mockResolvedValue([scope, denied, other]);
   client.list.mockImplementation(async (checked) => {
-    if ("project" in checked) throw new Error("Unexpected Google scope");
+    if (!("account" in checked)) throw new Error("Expected an EC2 scope");
     if (checked.account === denied.account) throw new Error("Account unavailable");
     return {
       machines: checked.region === scope.region ? [machine] : terminating ? [] : [target],
@@ -542,4 +542,55 @@ it("asks for original launch records when this device only has the inventory ID"
   await expect.element(page.getByText(/no recorded original instance ID/u)).toBeVisible();
   await expect.element(page.getByText(/against the original launch records/u)).toBeVisible();
   expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("launches a DigitalOcean Droplet and keeps cleanup available when console pinning is cancelled", async () => {
+  const client = fixture();
+  const ocean = { team: "a".repeat(40), context: "review", region: "nyc3" };
+  const row = { ...machine, scope: ocean, instanceId: "8001", clientToken: "1".repeat(32) };
+  client.create.mockResolvedValue(row);
+  client.list.mockResolvedValue({ machines: [row], incomplete: false });
+  client.ssh.mockRejectedValueOnce(
+    new SessionCommandError({ code: "cancelled", message: "Cancelled" }),
+  );
+  await show(client);
+  await button("New DigitalOcean Droplet").click();
+  await button("Local project").click();
+  await page.getByRole("option", { name: /Docs/u }).click();
+  await button("Checkout").click();
+  await page.getByRole("option", { name: /task\/alpha/u }).click();
+  await page.getByLabelText("doctl context", { exact: true }).fill(ocean.context);
+  await page.getByLabelText("DigitalOcean team UUID", { exact: true }).fill(ocean.team);
+  await page.getByLabelText("Droplet region", { exact: true }).fill(ocean.region);
+  await page.getByLabelText("Droplet size", { exact: true }).fill("s-1vcpu-1gb");
+  await page.getByLabelText("Team SSH key ID", { exact: true }).fill("77");
+  await button("Review launch").click();
+  expect(client.create).toHaveBeenCalledExactlyOnceWith({
+    scope: ocean,
+    worktree: local.id,
+    checkout: "/work/docs-a",
+    dropletSize: "s-1vcpu-1gb",
+    sshKeyId: "77",
+    ttlHours: 1,
+  });
+  const input = page.getByLabelText("Recovery Console host-key line");
+  await expect.element(input).toBeVisible();
+  await button("Review console pin").click();
+  expect(client.ssh).not.toHaveBeenCalled();
+  const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const line = "TAUMINUS_DO_HOST_KEY_V1 " + ocean.team + " 8001 " + row.clientToken + " " + key;
+  await input.fill(line);
+  await button("Review console pin").click();
+  await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+  expect(client.ssh).toHaveBeenCalledWith(row, line);
+  expect(page.getByText("Config path").query()).toBeNull();
+  client.ssh.mockResolvedValueOnce({
+    address: "192.0.2.8",
+    hostKey: key,
+    configPath: "/fixture/droplet.conf",
+  });
+  await button("Review console pin").click();
+  await expect.element(page.getByText("/fixture/droplet.conf")).toBeVisible();
+  await button("Review termination").click();
+  expect(client.terminate).toHaveBeenCalledWith(row);
 });

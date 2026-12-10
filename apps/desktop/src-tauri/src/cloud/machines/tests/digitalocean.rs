@@ -1,0 +1,317 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use std::os::unix::fs::PermissionsExt as _;
+use tauminus_cloud::digitalocean::{DropletLaunch, DropletScope};
+
+const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn fixture(dir: &Path) -> Machines {
+    let machines = aws_launch_fixture(dir);
+    let program = dir.join("doctl");
+    std::fs::write(&program, include_str!("doctl.py")).unwrap();
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, value) in [
+        ("do-mode", "ok"),
+        ("context-token", "fixture-approved"),
+        ("droplets.json", "[]"),
+        ("mode", "success"),
+    ] {
+        std::fs::write(dir.join(name), value).unwrap();
+    }
+    machines
+}
+
+fn request() -> CloudMachineAsk {
+    serde_json::from_value(serde_json::json!({
+        "scope":{"team": TEAM, "context":"review", "region":"nyc3"}, "worktree":"project-do",
+        "dropletSize":"s-1vcpu-1gb","sshKeyId":"77","ttlHours":1
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn digitalocean_pins_only_the_confirmed_console_line_and_can_clean_up_without_ssh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let machines = fixture(dir);
+    let scope = request().scope;
+    let folder = dir.join("checkout");
+    let m = machines.create(&request(), &folder).await.unwrap();
+    assert!(m.expires_at > now().unwrap());
+    assert_eq!(m.instance_id, "8001");
+    assert_eq!(m.original_instance_id.as_deref(), Some("8001"));
+    let line = format!(
+        "TAUMINUS_DO_HOST_KEY_V1 {TEAM} {} {} {KEY}",
+        m.instance_id, m.client_token
+    );
+    let yes = async |_: String| Ok(());
+    let no = async |_: String| Err(CommandError::new(ErrorCode::Cancelled, "Cancelled"));
+    // Mutable expiry tags cannot extend the deadline approved on this desktop.
+    let path = dir.join("droplets.json");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let later = saved.replace(
+        &format!("tauminus-expires:{}", m.expires_at),
+        &format!("tauminus-expires:{}", m.expires_at + 3600),
+    );
+    assert_ne!(later, saved);
+    std::fs::write(&path, later).unwrap();
+    let edited = machines.list(&scope).await.unwrap().machines.pop().unwrap();
+    assert!(edited.cleanup_reason.is_some());
+    assert!(
+        import_droplet_pin(&machines, &edited, Some(&line), async |_| panic!(
+            "expiry differs"
+        ))
+        .await
+        .is_err()
+    );
+    std::fs::write(&path, &saved).unwrap();
+    for invalid in [
+        None,
+        Some(KEY),
+        Some(&line.replace("8001", "8002")),
+        Some(&line.replace("ssh-ed25519", "ssh-rsa")),
+        Some(&line.replace(&m.client_token, "other")),
+    ] {
+        assert!(
+            import_droplet_pin(&machines, &m, invalid, yes)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        import_droplet_pin(&machines, &m, Some(&line), no)
+            .await
+            .is_err()
+    );
+    assert!(!machines.directories.cli.join("pins").exists());
+    let credential = dir.join("context-token");
+    assert!(
+        import_droplet_pin(&machines, &m, Some(&line), async |_| {
+            std::fs::write(&credential, "fixture-replaced").unwrap();
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert!(!machines.directories.cli.join("pins").exists());
+    std::fs::write(&credential, "fixture-approved").unwrap();
+    let accepted = import_droplet_pin(&machines, &m, Some(&line), async |question| {
+        assert!(
+            question.contains(TEAM)
+                && question.contains("8001")
+                && question.contains(&m.client_token)
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let config = std::fs::read_to_string(accepted.config_path).unwrap();
+    assert!(config.contains("StrictHostKeyChecking yes") && config.contains("192.0.2.8"));
+    let changed = line.replace("AAAAIAAAAA", "AAAAIBAAAA");
+    assert_ne!(line, changed);
+    assert!(
+        import_droplet_pin(&machines, &m, Some(&changed), yes)
+            .await
+            .is_err()
+    );
+    let reopened = Machines::new(dir, machines.clis.clone());
+    assert_eq!(reopened.list(&scope).await.unwrap().machines.len(), 1);
+    assert!(
+        reopened
+            .create(&ask("other-project"), &folder)
+            .await
+            .is_err()
+    );
+    approved_termination(&reopened, &m, no).await.unwrap_err();
+    assert_eq!(reopened.list(&scope).await.unwrap().machines.len(), 1);
+    std::fs::write(dir.join("do-mode"), "deleting").unwrap();
+    approved_termination(&reopened, &m, yes).await.unwrap_err();
+    assert!(
+        reopened
+            .create(&ask("other-project"), &folder)
+            .await
+            .is_err()
+    );
+    std::fs::write(dir.join("do-mode"), "ok").unwrap();
+    approved_termination(&reopened, &m, yes).await.unwrap();
+    assert!(reopened.list(&scope).await.unwrap().machines.is_empty());
+    assert!(
+        reopened
+            .create(&ask("other-project"), &folder)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn digitalocean_rejects_wrong_team_and_preserves_the_slot_after_a_lost_ack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let machines = fixture(dir);
+    let folder = dir.join("checkout");
+    let wrong = dir.join("context-token");
+    std::fs::write(&wrong, "fixture-replaced").unwrap();
+    assert!(
+        machines
+            .create(&request(), &folder)
+            .await
+            .unwrap_err()
+            .message
+            .contains("team")
+    );
+    assert!(!dir.join("droplet-creates").exists());
+    std::fs::write(wrong, "fixture-approved").unwrap();
+    std::fs::write(dir.join("do-mode"), "lost").unwrap();
+    assert!(machines.create(&request(), &folder).await.is_err());
+    let reopened = Machines::new(dir, machines.clis.clone());
+    let found = reopened.create(&request(), &folder).await.unwrap();
+    assert!(found.cleanup_reason.is_some());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("droplet-creates"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(
+        reopened
+            .create(&ask("other-project"), &folder)
+            .await
+            .is_err()
+    );
+    let line = format!(
+        "TAUMINUS_DO_HOST_KEY_V1 {TEAM} {} {} {KEY}",
+        found.instance_id, found.client_token
+    );
+    assert!(
+        import_droplet_pin(&reopened, &found, Some(&line), async |_| panic!(
+            "unconfirmed launch"
+        ))
+        .await
+        .is_err()
+    );
+    let path = dir.join("droplets.json");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "[]").unwrap();
+    // Even after seeing a matching inventory row and waiting past the grace period,
+    // absence cannot settle a create for which DigitalOcean never returned an ID.
+    let mut book = Book::open(&reopened.directories.cli).unwrap();
+    assert!(
+        book.check_other_provider(&reopened.clis, &folder, u32::MAX)
+            .await
+            .is_err()
+    );
+    drop(book);
+    // Only this checkout and one quota slot stay occupied.
+    std::fs::write(dir.join("do-mode"), "ok").unwrap();
+    let mut sibling = request();
+    sibling.worktree = "sibling".into();
+    let other = reopened
+        .create(&sibling, &dir.join("sibling"))
+        .await
+        .unwrap();
+    approved_termination(&reopened, &other, async |_| Ok(()))
+        .await
+        .unwrap();
+    std::fs::write(&path, &saved).unwrap();
+    approved_termination(&reopened, &found, async |question| {
+        assert!(question.contains("no original create receipt"));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn digitalocean_create_keeps_verified_token_even_if_the_context_changes_before_dispatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let machines = fixture(dir);
+    std::fs::write(dir.join("do-mode"), "switch").unwrap();
+    let r = DropletLaunch {
+        scope: DropletScope {
+            team: TEAM.into(),
+            context: "review".into(),
+            region: "nyc3".into(),
+        },
+        size: "s-1vcpu-1gb".into(),
+        ssh_key_id: "77".into(),
+        worktree: "task-a".into(),
+        client_token: "0".repeat(32),
+        expires_at: 1_900_000_000,
+    };
+    machines
+        .clis
+        .create_droplet(&r, async { Ok(()) })
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("context-token")).unwrap(),
+        "fixture-replaced"
+    );
+    assert!(
+        machines
+            .clis
+            .create_droplet(&r, async { Ok(()) })
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn digitalocean_shares_ec2_checkouts_and_deletes_only_verified_expired_droplets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let directory = tmp.path();
+    let service = fixture(directory);
+    let shared = directory.join("same");
+    service.create(&ask("ec2-project"), &shared).await.unwrap();
+    assert!(service.create(&request(), &shared).await.is_err());
+    assert!(!directory.join("droplet-creates").exists());
+
+    let mut rows = Vec::new();
+    for index in 0..4 {
+        let mut r = request();
+        r.worktree = format!("do-{index}");
+        rows.push(
+            service
+                .create(&r, &directory.join(&r.worktree))
+                .await
+                .unwrap(),
+        );
+    }
+    let restarted = Machines::new(directory, service.clis.clone());
+    assert!(
+        restarted
+            .create(&request(), &directory.join("fifth"))
+            .await
+            .is_err()
+    );
+    let scope = request().scope;
+    Machines::expire_droplets(&restarted.directories.cli, &restarted.clis, 0).await;
+    assert_eq!(restarted.list(&scope).await.unwrap().machines.len(), 4);
+    // A changed launch token and a different team must both survive an expiry pass.
+    let path = directory.join("droplets.json");
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    data[0]["name"] = "different-launch".into();
+    std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    std::fs::write(directory.join("context-token"), "fixture-replaced").unwrap();
+    Machines::expire_droplets(&restarted.directories.cli, &restarted.clis, u32::MAX).await;
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        serde_json::to_vec(&data).unwrap()
+    );
+    std::fs::write(directory.join("context-token"), "fixture-approved").unwrap();
+    Machines::expire_droplets(&restarted.directories.cli, &restarted.clis, u32::MAX).await;
+    let remaining: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(
+        remaining[0]["id"].as_u64().unwrap().to_string(),
+        rows[0].instance_id
+    );
+}

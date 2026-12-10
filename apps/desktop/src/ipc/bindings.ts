@@ -714,7 +714,7 @@ export const commands = {
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
 	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
 	cloudMachineTerminate: (machine: CloudMachineView_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
-	cloudMachineSsh: (machine: CloudMachineView_Deserialize) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	cloudMachineSsh: (machine: CloudMachineView_Deserialize, consoleLine: string | null) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine, consoleLine })),
 	managedMachineSettings: () => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_settings")),
 	managedMachineSetEndpoint: (endpoint: string | null) => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_set_endpoint", { endpoint })),
 	managedMachineList: (endpoint: string) => typedError<ManagedLease[], CommandError>(__TAURI_INVOKE("managed_machine_list", { endpoint })),
@@ -1650,9 +1650,9 @@ export type CloudMachineInventory_Serialize = {
 };
 
 /**  The original AWS object remains valid in saved reservations and IPC requests. */
-export type CloudMachineScope = Ec2Scope | GceScope;
+export type CloudMachineScope = Ec2Scope | GceScope | DigitalOceanScope;
 
-export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { machineType?: never; subnet?: never } | ({ machineType: string; subnet: string }) & { imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; subnetId?: never };
+export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { dropletSize?: never; machineType?: never; sshKeyId?: never; subnet?: never } | ({ dropletSize: string; sshKeyId: string }) & { imageId?: never; instanceType?: never; keyName?: never; machineType?: never; securityGroupId?: never; subnet?: never; subnetId?: never } | ({ machineType: string; subnet: string }) & { dropletSize?: never; imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; sshKeyId?: never; subnetId?: never };
 
 export type CloudMachineSshView = {
 	address: string,
@@ -1852,6 +1852,12 @@ export type DiffNoteView = {
 	body: string,
 	createdMs: number,
 	revision: number,
+};
+
+export type DigitalOceanScope = {
+	context: string,
+	team: string,
+	region: string,
 };
 
 /**  Which way an offer's files go. */

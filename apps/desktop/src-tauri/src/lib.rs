@@ -257,7 +257,7 @@ macro_rules! registered_commands {
             cloud::machines::cloud_machine_forget,
             cloud::machines::cloud_machine_create::<tauri::Wry>,
             cloud::machines::cloud_machine_terminate::<tauri::Wry>,
-            cloud::machines::cloud_machine_ssh,
+            cloud::machines::cloud_machine_ssh::<tauri::Wry>,
             cloud::managed::managed_machine_settings,
             cloud::managed::managed_machine_set_endpoint,
             cloud::managed::managed_machine_list,
@@ -1250,10 +1250,9 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         &config_dir,
         tauminus_cloud::Clis::new(),
     ));
-    app.manage(cloud::machines::Machines::new(
-        &config_dir,
-        tauminus_cloud::Clis::new(),
-    ));
+    let machines = cloud::machines::Machines::new(&config_dir, tauminus_cloud::Clis::new());
+    machines.start_expiry();
+    app.manage(machines);
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))
