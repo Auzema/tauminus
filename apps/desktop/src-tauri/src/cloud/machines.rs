@@ -55,6 +55,8 @@ pub(crate) struct CloudMachineView {
     cleanup_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    local_receipt_only: bool,
 }
 
 impl CloudMachineView {
@@ -73,6 +75,7 @@ impl CloudMachineView {
             address: m.address.clone(),
             cleanup_reason: None,
             original_instance_id: None,
+            local_receipt_only: false,
         })
     }
 }
@@ -148,14 +151,20 @@ impl Machines {
             return;
         };
         let due = book.expired_droplets(time);
+        let manual = book.manual_droplet_cleanups();
         drop(book);
-        for receipt in due {
+        // A manual cleanup approval permits rechecking absence, never another DELETE.
+        for (receipt, auto_delete) in due
+            .into_iter()
+            .map(|r| (r, true))
+            .chain(manual.into_iter().map(|r| (r, false)))
+        {
             let CloudMachineScope::DigitalOcean(scope) = &receipt.scope else {
                 continue;
             };
             let target = receipt.clone().map_scope(|_| scope.provider());
             // An earlier deletion may have completed while the desktop was closed.
-            let gone = clis.delete_droplet(&target).await.is_ok()
+            let gone = (auto_delete && clis.delete_droplet(&target).await.is_ok())
                 || matches!(
                     clis.droplet_state(
                         &target.scope,
@@ -179,6 +188,11 @@ impl Machines {
     }
 
     async fn current(&self, receipt: &CloudMachineView) -> Result<Receipt, CommandError> {
+        if receipt.local_receipt_only {
+            return Err(failed(
+                "Refresh the inventory to verify this local Droplet receipt.",
+            ));
+        }
         let expected = Receipt {
             scope: receipt.scope.clone(),
             instance_id: receipt.instance_id.clone(),
@@ -200,12 +214,26 @@ impl Machines {
     }
 
     async fn list(&self, scope: &CloudMachineScope) -> Result<CloudMachineInventory, CommandError> {
-        let inventory = self.inventory(scope).await?;
+        let inventory = self.inventory(scope).await;
         // The ledger supplies optional local labels for already verified EC2 receipts.
         let book = match Book::open(&self.directories.cli) {
             Ok(book) => Some(book),
             Err(error) if !matches!(scope, CloudMachineScope::Ec2(_)) => return Err(error),
             Err(_) => None,
+        };
+        let local = match (&book, scope) {
+            (Some(book), CloudMachineScope::DigitalOcean(_)) => book.local_droplets(scope)?,
+            _ => Vec::new(),
+        };
+        let inventory = match inventory {
+            Ok(inventory) => inventory,
+            Err(_) if !local.is_empty() => {
+                return Ok(CloudMachineInventory {
+                    machines: local,
+                    incomplete: true,
+                });
+            }
+            Err(error) => return Err(error),
         };
         let mut result = CloudMachineInventory {
             machines: Vec::new(),
@@ -219,6 +247,35 @@ impl Machines {
             match view {
                 Ok(view) => result.machines.push(view),
                 Err(_) => result.incomplete = true,
+            }
+        }
+        drop(book);
+        for local in local {
+            if let Some(row) = result
+                .machines
+                .iter_mut()
+                .find(|m| m.instance_id == local.instance_id)
+            {
+                if row.client_token != local.client_token
+                    || row.worktree != local.worktree
+                    || row.expires_at != local.expires_at
+                {
+                    *row = local;
+                    result.incomplete = true;
+                }
+                continue;
+            }
+            // A tagged inventory omits a Droplet whose tags have changed. Check the
+            // immutable ID in the approved team, without holding the desktop ledger.
+            match scope
+                .launch_state(&self.clis, &local.client_token, Some(&local.instance_id))
+                .await
+            {
+                Ok(tauminus_cloud::machines::LaunchState::Absent) => {}
+                _ => {
+                    result.incomplete = true;
+                    result.machines.push(local);
+                }
             }
         }
         Ok(result)
@@ -677,7 +734,7 @@ pub(crate) async fn cloud_machine_terminate<R: tauri::Runtime>(
     .await
 }
 
-async fn approved_termination(
+pub(super) async fn approved_termination(
     machines: &Machines,
     machine: &CloudMachineView,
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
@@ -696,7 +753,7 @@ async fn approved_termination(
             consent(format!("Permanently delete DigitalOcean Droplet {} in team {}, region {} for worktree {}? This destroys the boot disk.{check}",
                 target.instance_id, s.team, s.region, target.worktree)).await?;
             let mut book = Book::open(&machines.directories.cli)?;
-            book.observed(&target, now()?, ReceiptSource::Inventory)?;
+            book.observed(&target, now()?, ReceiptSource::ManualDropletCleanup)?;
             machines
                 .clis
                 .delete_droplet(&target.map_scope(|_| s.provider()))

@@ -103,11 +103,14 @@ export class CloudMachinesStore {
     await this.refresh();
     const { machines, errors } = this.#state;
     if (!machines.length && !errors.length) return;
-    const found = machines.length
-      ? `${machines.length} tagged cloud instance${machines.length === 1 ? "" : "s"} found. `
+    const local = machines.filter((machine) => machine.localReceiptOnly).length;
+    const tagged = machines.length - local;
+    const found = tagged ? `${tagged} tagged cloud instance${tagged === 1 ? "" : "s"} found. ` : "";
+    const manual = local
+      ? `${local} recorded Droplet${local === 1 ? "" : "s"} require${local === 1 ? "s" : ""} manual review. `
       : "";
     const failed = errors.length ? "Some cloud inventory checks failed. " : "";
-    notify(`${found}${failed}Open Worktree machines in the Hosts menu to review.`);
+    notify(`${found}${manual}${failed}Open Worktree machines in the Hosts menu to review.`);
   }
 
   async refresh(extra?: CloudMachineScope): Promise<void> {
@@ -150,7 +153,7 @@ export class CloudMachinesStore {
         for (const row of result.machines) {
           const key = instanceKey(row);
           const first = machines.get(key);
-          if (!first) {
+          if (!first || (first.localReceiptOnly && !row.cleanupReason && !row.localReceiptOnly)) {
             machines.set(key, row);
           } else if (
             !first.projectId &&

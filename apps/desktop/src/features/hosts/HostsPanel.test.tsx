@@ -2113,6 +2113,53 @@ it("renders the verified historical managed lease alongside the retry notice on 
     .toBeVisible();
 });
 
+it("shows the recorded Droplet on startup and leaves cleanup to the approved team", async () => {
+  const scope = { team: "a".repeat(40), region: "nyc3", context: "review" };
+  const client = {
+    providers: vi.fn<CloudMachinesClient["providers"]>(async () => ["digitalocean"]),
+    scopes: vi.fn<CloudMachinesClient["scopes"]>(async () => [scope]),
+    list: vi.fn<CloudMachinesClient["list"]>(async () => ({
+      incomplete: true,
+      machines: [
+        {
+          scope,
+          instanceId: "8001",
+          worktree: "docs",
+          clientToken: "a".repeat(32),
+          expiresAt: 1_800_000_000,
+          address: null,
+          originalInstanceId: "8001",
+          localReceiptOnly: true,
+          cleanupReason: "Ownership tags could not be verified.",
+        },
+      ],
+    })),
+    forget: vi.fn<CloudMachinesClient["forget"]>(),
+    create: vi.fn<CloudMachinesClient["create"]>(),
+    terminate: vi.fn<CloudMachinesClient["terminate"]>(),
+    ssh: vi.fn<CloudMachinesClient["ssh"]>(),
+  } satisfies CloudMachinesClient;
+  const { app } = await setup({ cloudMachines: client });
+  await render(<Root shell={app} />);
+  const notice = startupNotices(
+    () => app.hosts.getSnapshot().notice,
+    (text) => app.hosts.notify(text),
+  );
+  await app.cloudMachines!.startup(notice("ec2"));
+  await expect.element(page.getByText(/1 recorded Droplet requires manual review/)).toBeVisible();
+  await page.getByRole("button", { name: "More host actions" }).click();
+  await page.getByRole("menuitem", { name: "Worktree machines" }).click();
+  const row = page
+    .getByRole("listitem")
+    .filter({ hasText: "Ownership tags could not be verified." });
+  await expect.element(row.getByText(scope.team, { exact: true })).toBeVisible();
+  await expect.element(row.getByText("8001", { exact: true }).first()).toBeVisible();
+  expect(row.getByRole("button").query()).toBeNull();
+  expect(row.getByRole("textbox").query()).toBeNull();
+  expect(client.terminate).not.toHaveBeenCalled();
+  expect(client.ssh).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
   "renders one verified alias lease when the selected inventory succeeds or fails (%s)",
   async (failed) => {

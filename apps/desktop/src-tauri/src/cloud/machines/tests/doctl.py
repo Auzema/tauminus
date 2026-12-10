@@ -36,7 +36,12 @@ assert credential == "fixture-approved"
 assert args[:2] == ["compute", "droplet"]
 rows = load()
 if args[2] == "list":
-    emit([r for r in rows if "--tag-name" not in args or flag("--tag-name") in r["tags"]])
+    gpu = "--gpus" in args
+    assert not (gpu and "--tag-name" in args)
+    if gpu and mode == "gpu-list-failed":
+        sys.exit(1)
+    emit([r for r in rows if bool(r.get("gpu")) == gpu and
+          ("--tag-name" not in args or flag("--tag-name") in r["tags"])])
 elif args[2] == "create":
     with Path("droplet-creates").open("a") as f:
         f.write(args[3] + "\n")
@@ -60,7 +65,11 @@ elif args[2] == "get":
     emit([r for r in rows if str(r["id"]) == args[3]])
 elif args[2] == "delete":
     assert "--force" in args
+    with Path("droplet-deletes").open("a") as f:
+        f.write(args[3] + "\n")
     if mode != "deleting":
         save([r for r in rows if str(r["id"]) != args[3]])
+    if mode == "lost-delete-proof":
+        Path("do-mode").write_text("gpu-list-failed")
 else:
     raise AssertionError(args)

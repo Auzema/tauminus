@@ -211,16 +211,17 @@ impl Session {
         token: &str,
         original: Option<&str>,
     ) -> Result<LaunchState, String> {
-        let data = self.json(&["compute", "droplet", "list"]).await?;
-        let rows = data
-            .as_array()
-            .filter(|r| r.len() <= MAX_INSTANCES)
-            .ok_or(UNVERIFIED)?;
         let name = format!("tauminus-{token}");
-        for v in rows {
-            let id = v["id"].as_u64().ok_or(UNVERIFIED)?.to_string();
-            if original == Some(id.as_str()) || v["name"] == name {
-                return Ok(LaunchState::Active);
+        for gpu in [false, true] {
+            for v in self.list(gpu, false).await? {
+                let id = v["id"]
+                    .as_u64()
+                    .filter(|id| *id > 0)
+                    .ok_or(UNVERIFIED)?
+                    .to_string();
+                if original == Some(id.as_str()) || v["name"] == name {
+                    return Ok(LaunchState::Active);
+                }
             }
         }
         // A Droplet's name and tags can change. Only its original ID can establish absence.
@@ -229,6 +230,20 @@ impl Session {
         } else {
             LaunchState::Unresolved
         })
+    }
+
+    async fn list(&self, gpu: bool, tagged: bool) -> Result<Vec<Value>, String> {
+        let mut args = vec!["compute", "droplet", "list"];
+        // doctl's default list excludes GPUs, and --gpus cannot accompany --tag-name.
+        if gpu {
+            args.push("--gpus");
+        } else if tagged {
+            args.extend(["--tag-name", OWNER]);
+        }
+        match self.json(&args).await? {
+            Value::Array(rows) if rows.len() <= MAX_INSTANCES => Ok(rows),
+            _ => Err(UNVERIFIED.into()),
+        }
     }
 }
 
@@ -291,19 +306,20 @@ impl Clis {
     /// The team or complete inventory cannot be verified.
     pub async fn droplets(&self, scope: &DropletScope) -> Result<Inventory<DropletScope>, String> {
         let s = Session::open(self, scope).await?;
-        let data = s
-            .json(&["compute", "droplet", "list", "--tag-name", OWNER])
-            .await?;
-        let rows = data
-            .as_array()
-            .filter(|a| a.len() <= MAX_INSTANCES)
-            .ok_or(UNVERIFIED)?;
         let mut result = Inventory {
             machines: Vec::new(),
             incomplete: false,
         };
         let mut launches = std::collections::BTreeSet::new();
-        for v in rows {
+        let mut rows = s.list(false, true).await?;
+        for gpu in s.list(true, false).await? {
+            match gpu["tags"].as_array() {
+                Some(tags) if tags.iter().any(|tag| tag.as_str() == Some(OWNER)) => rows.push(gpu),
+                Some(tags) if tags.iter().all(Value::is_string) => {}
+                _ => result.incomplete = true,
+            }
+        }
+        for v in &rows {
             if v.pointer("/region/slug")
                 .and_then(Value::as_str)
                 .is_some_and(|r| r != scope.region)
