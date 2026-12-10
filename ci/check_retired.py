@@ -80,7 +80,7 @@ FILE_IDENTIFIERS = {
     ),
 }
 OLD_ACTIONS = re.compile(r"""["'`](ai\.(?!json["\x27\x60])[\w.-]+|ssh\.connect|theme\.cycle)["'`]""")
-AI_ACTION_TEMPLATES = re.compile(r"`(ai\.[\w.-]*\$\{[^`\r\n]+)`")
+AI_ACTION_TEMPLATES = re.compile(r"`(ai\.[\w.-]*\$\{[^`]*)`")
 # The one-time removal of the old settings file is still required.
 REMOVE_AI_FILE = re.compile(
     r'\bremove_file\(\s*\w+\.join\(\s*"ai\.json"\s*,?\s*\)\s*,?\s*\)'
@@ -160,9 +160,13 @@ def findings(root):
             path.is_relative_to("apps/desktop/src")
             and ".test." not in path.name and ".spec." not in path.name
         )
-        if desktop_code:
-            local_patterns.extend((OLD_ACTIONS, AI_ACTION_TEMPLATES))
         source = file.read_text(encoding="utf-8")
+        if desktop_code:
+            local_patterns.append(OLD_ACTIONS)
+            for match in AI_ACTION_TEMPLATES.finditer(source):
+                line_no = source.count("\n", 0, match.start()) + 1
+                identifier = " ".join(match[1].split())
+                yield f"{path.as_posix()}:{line_no}: retired identifier {identifier}"
         if desktop_code and path.suffix == ".tsx" and "ring-prod" in source:
             yield from guarded_pane_frames(path, source)
         if path.suffix == ".rs" and '"ai.json"' in source:

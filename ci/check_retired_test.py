@@ -113,6 +113,26 @@ class DeletionMapTest(unittest.TestCase):
             expected.append(f"{serial}: retired path is present")
             self.assertCountEqual(findings(root), expected)
 
+    def test_multiline_action_template_reports_its_opening_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            name = "apps/desktop/src/app/palette-commands.ts"
+            commands = root / name
+            commands.parent.mkdir(parents=True)
+            commands.write_text(
+                'registry.register({\n'
+                '  id: `ai.${\n'
+                '    kind === "ask" ? "ask" : "explain"\n'
+                '  }`,\n'
+                '});\n'
+                'const keep = `view.${\n  kind\n}`;\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(list(findings(root)), [
+                name + ':2: retired identifier ai.${ kind === "ask" ? "ask" : "explain" }',
+            ])
+
     def test_guarded_pane_frame(self):
         # The original guarded branch from 0ac58f0, with both focused and unfocused widths.
         branch = 'guarded\n    ? `ring-inset ring-prod ${focused ? "ring-2" : "ring-1"}`\n    : ""'
