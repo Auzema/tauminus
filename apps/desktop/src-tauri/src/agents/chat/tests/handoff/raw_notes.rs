@@ -44,10 +44,9 @@ impl Handoff<'_> {
         note
     }
 
-    fn assert_paste_bytes(&self, raw: &Value, expected: &str) {
-        // A subsequent ordinary write proves the fixture read through all preceding writes.
+    fn assert_no_note_bytes(&self, raw: &Value) {
+        // A subsequent ordinary write proves the fixture read through the refused paste.
         const MARKER: &str = "RAW-READ-BARRIER";
-        let expected = format!("{expected}{MARKER}");
         call(
             &self.app,
             "session_write",
@@ -58,11 +57,7 @@ impl Handoff<'_> {
         loop {
             let bytes = fs::read(self.folder.join("raw-pastes")).unwrap_or_default();
             if bytes.ends_with(MARKER.as_bytes()) {
-                assert_eq!(
-                    bytes,
-                    expected.as_bytes(),
-                    "unexpected bytes reached the PTY"
-                );
+                assert_eq!(bytes, MARKER.as_bytes(), "a refused write reached the PTY");
                 return;
             }
             assert!(
@@ -132,7 +127,7 @@ impl Handoff<'_> {
         );
         let write = self.write_note(&raw, &paste, &Value::Null);
         let receipt = self.raw_receipt(&raw, &preview);
-        self.assert_paste_bytes(&raw, "");
+        self.assert_no_note_bytes(&raw);
         assert!(write.is_err(), "stale preview was accepted: {write:?}");
         assert!(receipt.is_err(), "stale receipt was accepted: {receipt:?}");
         if let Some(recorded) = &recorded {
@@ -140,6 +135,106 @@ impl Handoff<'_> {
         }
         assert_eq!(self.prepare_notes(), preview);
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+    }
+
+    pub(super) fn check_multiline_turn(&self, key: &Value, generation: &Value) {
+        let raw = self.resume_raw(key, generation).unwrap();
+        let session = &raw["session"];
+        self.acknowledge(session, "enable multiline input");
+        let multiline = "first line\nsecond line";
+        if self.scenario == "escaped-enter" {
+            let stops = self.folder.join("stopped-prompts");
+            let before = fs::read_to_string(&stops).unwrap();
+            for keys in ["first line", "\\", "\r", "second line", "\r"] {
+                call(
+                    &self.app,
+                    "session_write",
+                    json!({"id":session,"data":keys}),
+                )
+                .unwrap();
+            }
+            self.wait_for_ack(multiline);
+            let after = fs::read_to_string(stops).unwrap();
+            assert_eq!(
+                after.strip_prefix(&before).unwrap(),
+                format!("{}\n", json!(multiline))
+            );
+        } else {
+            self.acknowledge(session, multiline);
+        }
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        self.acknowledge(session, "subsequent ordinary turn");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        self.save_note(None, 1, "fresh note after multiline turn");
+        let note = self.prepare_notes();
+        assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
+        self.verify_guarded_paste(&raw, &note, &mut String::new(), &Value::Null);
+        assert_eq!(self.consume_notes(&note["notes"]), 1);
+        assert!(self.prepare_notes().is_null());
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
+    }
+
+    pub(super) fn check_note_during_draft(&self, key: &Value, generation: &Value) {
+        let raw = self.resume_raw(key, generation).unwrap();
+        let session = &raw["session"];
+        let write = |keys: &str| {
+            call(
+                &self.app,
+                "session_write",
+                json!({"id":session,"data":keys}),
+            )
+            .unwrap();
+        };
+        let wire = self.folder.join("draft-wire");
+        fs::write(&wire, []).unwrap();
+        write("enable multiline input\r");
+        self.wait_for_raw("\x1b[?2004hRAW-ACK:enable multiline input");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        let stops = self.folder.join("stopped-prompts");
+        let before = fs::read_to_string(&stops).unwrap();
+
+        write("first line");
+        let shortcut = if self.scenario == "draft-note-escaped" {
+            write("\\");
+            write("\r");
+            "\\\r"
+        } else {
+            write("\n");
+            "\n"
+        };
+        self.save_note(None, 1, "fresh draft revision");
+        let note = self.prepare_notes();
+        let payload = note["payload"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(['\r', '\n']);
+        let paste = format!("\x1b[200~{payload}\x1b[201~");
+        let receipt = self.raw_receipt(&raw, &note);
+        if receipt.as_ref().is_ok_and(Value::is_null) {
+            assert_eq!(
+                self.write_note(&raw, &paste, &Value::Null).unwrap()["kind"],
+                "allowed"
+            );
+            assert_eq!(self.consume_notes(&note["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
+        }
+        assert_eq!(fs::read_to_string(&stops).unwrap(), before);
+        write("second line");
+        write("\r");
+        self.wait_for_ack("first line");
+        assert_eq!(
+            fs::read_to_string(&wire).unwrap(),
+            format!("first line{shortcut}{paste}second line\r"),
+            "the original PTY must receive one bracketed paste before the submitting Enter"
+        );
+        let after = fs::read_to_string(stops).unwrap();
+        let prompt = format!("first line\n{payload}second line");
+        assert_eq!(
+            after.strip_prefix(&before).unwrap(),
+            format!("{}\n", json!(prompt))
+        );
+        assert!(receipt.unwrap().is_null());
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
     }
 
     pub(super) fn check_overlapping_turns(&self, key: &Value, generation: &Value) {
@@ -167,62 +262,11 @@ impl Handoff<'_> {
         } else {
             assert!(self.raw_receipt(&raw, &preview).is_err());
             let write = self.write_note(&raw, "unexpected", &Value::Null);
-            self.assert_paste_bytes(&raw, "");
+            self.assert_no_note_bytes(&raw);
             assert!(write.is_err());
             assert_eq!(self.prepare_notes(), preview);
         }
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
-    }
-
-    pub(super) fn check_multiline_prompt(&self, raw: &Value) {
-        let session = &raw["session"];
-        fs::write(self.folder.join("multiline-raw"), []).unwrap();
-        self.acknowledge(session, "ready");
-        self.report_prompt(raw, 1, HookReport::Idle);
-        self.save_note(None, 1, "fresh multiline revision");
-        let note = self.prepare_notes();
-        assert!(self.raw_receipt(raw, &note).unwrap().is_null());
-        fs::write(self.folder.join("capture-pastes"), []).unwrap();
-
-        let paste = format!(
-            "\x1b[200~{}\x1b[201~",
-            note["payload"].as_str().unwrap().trim_end()
-        );
-        let assert_pending = || {
-            assert!(self.raw_receipt(raw, &note).is_err());
-            assert!(self.write_note(raw, &paste, &Value::Null).is_err());
-            assert_eq!(self.prepare_notes(), note);
-        };
-        let write = |keys: &str| {
-            call(
-                &self.app,
-                "session_write",
-                json!({"id":session,"data":keys}),
-            )
-            .unwrap();
-        };
-        for keys in ["first line", "\n", "second line"] {
-            write(keys);
-        }
-        assert_pending();
-        write("\r");
-        self.wait_for_raw("RAW-SUBMIT:first line\nsecond line\r");
-        assert_pending();
-
-        fs::write(self.folder.join("release-multiline"), []).unwrap();
-        self.wait_for_raw("RAW-ACK:first line\nsecond line\r");
-        self.report_prompt(raw, 2, HookReport::Idle);
-        assert!(
-            self.raw_receipt(raw, &note)
-                .expect("one Stop must settle the submitted multiline prompt")
-                .is_null()
-        );
-        let mut expected = String::new();
-        self.verify_guarded_paste(raw, &note, &mut expected, &Value::Null);
-        self.assert_paste_bytes(raw, &expected);
-        assert_eq!(self.consume_notes(&note["notes"]), 1);
-        assert!(self.prepare_notes().is_null());
-        call(&self.app, "session_close", json!({"id":session})).unwrap();
     }
 
     pub(super) fn seed_cold_resume(

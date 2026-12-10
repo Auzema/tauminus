@@ -29,25 +29,20 @@ pub(super) fn run(scenario: &str) {
         return;
     }
     let raw = fixture.open_plain();
-    if scenario == "multiline-raw" {
-        fixture.check_multiline_prompt(&raw);
-        return;
-    }
     let old = &raw["key"];
     fixture.acknowledge(&raw["session"], "ready");
-    if scenario.starts_with("replayed-stop") {
+    if matches!(scenario, "replay-stop" | "conflicting-replay") {
         fixture.allow.store(true, Ordering::SeqCst);
-        let opened = fixture.open(old);
-        if scenario == "replayed-stop-conflict" {
-            assert!(opened.is_err(), "conflicting Stop authorized a handoff");
-            fixture.acknowledge(&raw["session"], "still in Raw");
+        if scenario == "conflicting-replay" {
+            assert!(fixture.open(old).is_err());
+            fixture.acknowledge(&raw["session"], "raw remains writable");
             assert!(fixture.open(old).is_err());
             call(&fixture.app, "session_close", json!({"id":raw["session"]})).unwrap();
         } else {
-            let chat = opened.expect("one ordinary prompt with an identical replay can switch");
+            let chat = fixture.open(old).unwrap();
             assert_eq!(chat["conversation"], raw["conversation"]);
             fixture
-                .send(old, &chat["generation"], "after verified replay")
+                .send(old, &chat["generation"], "after replay")
                 .unwrap();
             fixture.assistant_for(&chat["generation"]);
             call(
@@ -72,6 +67,14 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
+    if scenario.starts_with("draft-note-") {
+        fixture.check_note_during_draft(old, first);
+        return;
+    }
+    if matches!(scenario, "multiline-raw" | "escaped-enter") {
+        fixture.check_multiline_turn(old, first);
+        return;
+    }
     if scenario == "cold-seed" {
         fixture.seed_cold_resume(old, first, &raw["conversation"], &transcript);
         // The next test process reopens this same application data and project.
@@ -237,6 +240,10 @@ impl<'a> Handoff<'a> {
             json!({"id":session,"data":format!("{msg}\r")}),
         )
         .unwrap();
+        self.wait_for_ack(msg);
+    }
+
+    fn wait_for_ack(&self, msg: &str) {
         self.wait_for_raw(&format!("RAW-ACK:{msg}"));
     }
 

@@ -41,7 +41,7 @@ struct Input {
     // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
     raw_epoch: u64,
     pending_stops: u64,
-    multiline_draft: bool,
+    raw_backslash: bool,
     uncertain: bool,
     touched: bool,
     parser: vte::Parser,
@@ -52,7 +52,6 @@ impl Input {
     fn raw_turn(&self) -> Option<u64> {
         (!self.uncertain
             && self.pending_stops == 0
-            && !self.multiline_draft
             && self.raw_epoch != u64::MAX
             && (self.raw_epoch != 0 || !self.touched)
             && !matches!(self.phase, Phase::Retired))
@@ -132,24 +131,34 @@ impl ChatInput {
         let paste = data
             .strip_prefix(b"\x1b[200~")
             .and_then(|s| s.strip_suffix(b"\x1b[201~"));
-        if paste.is_none_or(|body| body.contains(&0x1b)) {
+        if let Some(body) = paste.filter(|body| !body.contains(&0x1b)) {
+            if !body.is_empty() {
+                state.raw_backslash = false;
+            }
+        } else {
             state.touched |= !data.is_empty();
-            let text_keys = matches!(msg, TerminalInput::Text(_))
-                && data
-                    .iter()
-                    .all(|key| !key.is_ascii_control() || matches!(key, b'\r' | b'\n'));
-            for &key in data.iter().filter(|b| matches!(b, b'\r' | b'\n')) {
-                state.raw_epoch = state.raw_epoch.saturating_add(1);
-                match key {
-                    // Ctrl+J edits the Claude prompt. Guard the draft until Enter submits it.
-                    b'\n' if text_keys => {
-                        state.multiline_draft = true;
-                        continue;
+            let plain_keys = data
+                .iter()
+                .all(|b| !b.is_ascii_control() || matches!(b, b'\r' | b'\n'));
+            for &byte in data {
+                if matches!(byte, b'\r' | b'\n') {
+                    let continuation = plain_keys
+                        && match byte {
+                            b'\r' => state.raw_backslash,
+                            _ => matches!(msg, TerminalInput::Text(_)), // Ctrl+J
+                        };
+                    // A draft edit expires old write approvals. Only a submission
+                    // and its Stop can establish the first verified turn.
+                    if !continuation || state.raw_epoch != 0 {
+                        state.raw_epoch = state.raw_epoch.saturating_add(1);
                     }
-                    b'\r' => state.multiline_draft = false,
-                    _ => {}
+                    if continuation {
+                        state.phase = Phase::Ambiguous;
+                    } else {
+                        state.pending_stops = state.pending_stops.saturating_add(1);
+                    }
                 }
-                state.pending_stops = state.pending_stops.saturating_add(1);
+                state.raw_backslash = plain_keys && byte == b'\\';
             }
         }
         for &byte in data {
@@ -204,16 +213,17 @@ impl ChatInput {
         };
     }
 
-    /// A missing or malformed Stop cannot leave an earlier completion authoritative.
+    /// Conflicting or malformed evidence cannot authorize a paste or a handoff.
     pub fn invalidate_raw_turn(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .uncertain = true;
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.uncertain = true;
+        if !matches!(state.phase, Phase::Retired) {
+            state.phase = Phase::Ambiguous;
+        }
     }
 
-    /// Recheck Raw writes and in-flight handoffs after a replay narrows the evidence.
-    /// A replay supplies no credit for another pending submission.
+    /// Revalidate any lease obtained before a repeated Stop narrowed the known
+    /// process ancestry. It supplies no credit for another pending submission.
     pub fn replay_stop(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if state.admit() {
@@ -351,6 +361,71 @@ mod tests {
     }
 
     #[test]
+    fn continued_raw_input_shares_one_stop_across_packets_and_overlapping_turns() {
+        let keys = b"one\\\rtwo\\\rthree\r";
+        for split in 0..=keys.len() {
+            let input = ChatInput::default();
+            assert!(input.record(&TerminalInput::Text("prior\r".into())));
+            assert!(input.record(&TerminalInput::Data(keys[..split].to_vec())));
+            assert!(input.record(&TerminalInput::Data(keys[split..].to_vec())));
+            input.acknowledge();
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+            assert!(input.record(&TerminalInput::Text("next\r".into())));
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+        }
+    }
+
+    #[test]
+    fn raw_binary_and_control_sequences_do_not_identify_a_ctrl_j_edit() {
+        for message in [
+            TerminalInput::Data(b"first\nsecond\r".to_vec()),
+            TerminalInput::Text("\x1b[Afirst\nsecond\r".into()),
+            TerminalInput::Text("\x03first\nsecond\r".into()),
+        ] {
+            let input = ChatInput::default();
+            assert!(input.record(&message));
+            input.acknowledge();
+            assert_eq!(input.raw_turn(), None);
+        }
+    }
+
+    #[test]
+    fn a_fresh_paste_can_target_a_continued_draft_after_the_prior_stop() {
+        let input = ChatInput::default();
+        let type_keys = |s: &str| assert!(input.record(&TerminalInput::Text(s.into())));
+        type_keys("first\\\r");
+        assert_eq!(input.raw_turn(), None);
+        type_keys("line\r");
+        input.acknowledge();
+        let previous = input.raw_turn().unwrap();
+
+        type_keys("next\\");
+        type_keys("\r");
+        let continued = input.raw_turn().unwrap();
+        assert_eq!(input.with_raw_turn(previous, || ()), None);
+        type_keys("\n");
+        assert_eq!(input.with_raw_turn(continued, || ()), None);
+        type_keys("queued\rnext\\");
+        type_keys("\r");
+        assert_eq!(input.raw_turn(), None);
+        input.acknowledge();
+        let draft = input.raw_turn().unwrap();
+        assert_eq!(input.with_raw_turn(previous, || ()), None);
+        assert_eq!(input.with_raw_turn(draft, || ()), Some(()));
+        type_keys("\x1b[200~note\r\n\\\x1b[201~");
+        assert_eq!(input.raw_turn(), Some(draft));
+        type_keys("\r");
+        assert_eq!(input.raw_turn(), None);
+        input.acknowledge();
+        assert_eq!(input.with_raw_turn(draft, || ()), None);
+        assert!(input.raw_turn().is_some());
+    }
+
+    #[test]
     fn raw_first_write_compares_the_turn_even_after_handoff_history_fills() {
         let input = ChatInput::default();
         assert_eq!(input.raw_turn(), Some(0));
@@ -370,34 +445,6 @@ mod tests {
         input.invalidate_raw_turn();
         assert_eq!(input.with_raw_turn(next, || bytes.push(b'B')), None);
         assert_eq!(bytes, b"A");
-    }
-
-    #[test]
-    fn raw_multiline_draft_stays_guarded_when_an_earlier_prompt_completes() {
-        let input = ChatInput::default();
-        // The input queue may coalesce keystrokes while a write is in flight.
-        assert!(input.record(&TerminalInput::Text("earlier\rfirst\nsecond".into())));
-        input.acknowledge();
-        assert_eq!(input.raw_turn(), None);
-        assert!(input.record(&TerminalInput::Text("\r".into())));
-        assert_eq!(input.raw_turn(), None);
-        input.acknowledge();
-        assert!(input.raw_turn().is_some());
-        assert!(input.permanently_unavailable());
-    }
-
-    #[test]
-    fn raw_binary_and_control_sequences_do_not_identify_a_ctrl_j_edit() {
-        for message in [
-            TerminalInput::Data(b"first\nsecond\r".to_vec()),
-            TerminalInput::Text("\x1b[Afirst\nsecond\r".into()),
-            TerminalInput::Text("\x03first\nsecond\r".into()),
-        ] {
-            let input = ChatInput::default();
-            assert!(input.record(&message));
-            input.acknowledge();
-            assert_eq!(input.raw_turn(), None);
-        }
     }
 
     #[test]
@@ -487,16 +534,16 @@ mod tests {
         assert!(fence.record(&TerminalInput::Text("Saved\r".into())));
         fence.acknowledge();
         assert!(!fence.end_if(&pending, |_, claim| {
+            fence.replay_stop();
+            claim()
+        }));
+        assert!(!fence.end_if(&pending, |_, claim| {
             pending.store(1, Ordering::Release);
             claim()
         }));
         pending.store(0, Ordering::Release);
         assert!(!fence.end_if(&pending, |_, claim| {
             assert!(fence.record(&TerminalInput::Text(String::new())));
-            claim()
-        }));
-        assert!(!fence.end_if(&pending, |_, claim| {
-            fence.replay_stop();
             claim()
         }));
         fence.output(b"\x1b[6n");

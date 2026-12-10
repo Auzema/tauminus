@@ -40,6 +40,12 @@ fn fixture(root: &Path) -> PathBuf {
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
+static int raw_input(void) {
+    struct termios term;
+    if(tcgetattr(STDIN_FILENO,&term))return -1;
+    cfmakeraw(&term);
+    return tcsetattr(STDIN_FILENO,TCSANOW,&term);
+}
 int main(int argc, char **argv) {
     if ((getenv("SSH_AUTH_SOCK") && *getenv("SSH_AUTH_SOCK")) || (getenv("SSH_AGENT_PID") && *getenv("SSH_AGENT_PID"))) return 94;
     if(argc==2 && !strcmp(argv[1],"--help")) {
@@ -65,39 +71,50 @@ int main(int argc, char **argv) {
         if(!strcmp(argv[i],"--settings"))settings=argv[i+1];
     }
     puts("fixture ready");fflush(stdout);
-    int enter='\n';
-    char *input=NULL;
-    size_t capacity=0;
-    while(getdelim(&input,&capacity,enter,stdin)>0){
-        if(enter=='\r'){
-            printf("RAW-SUBMIT:%s",input);fflush(stdout);
-            while(access("release-multiline",F_OK))usleep(10000);
-        }
+    char input[256]; int multiline=0;
+    for(;;){
+        if(multiline){
+            size_t n=0; int byte, pasting=0;
+            FILE *wire=access("draft-wire",F_OK)==0 ? fopen("draft-wire","ab") : NULL;
+            while((byte=getchar())!=EOF){
+                if(wire){fputc(byte,wire);fflush(wire);}
+                if(byte=='\r' && !pasting){
+                    if(!n || input[n-1]!='\\')break;
+                    input[n-1]='\n';
+                    continue;
+                }
+                if(n+1>=sizeof input)return 96;
+                input[n++]=(byte=='\r' && pasting) ? '\n' : (char)byte;
+                const char *boundary=pasting ? "\033[201~" : "\033[200~";
+                if(n>=6 && !memcmp(input+n-6,boundary,6)){pasting=!pasting;n-=6;}
+            }
+            if(wire)fclose(wire);
+            if(byte==EOF)break;
+            input[n]=0;
+        }else if(!fgets(input,sizeof input,stdin))break;
         if(settings && sid && access("record.py",R_OK)==0){
             int child=fork(),status=0;
             if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
                 execlp("python3","python3","record.py",pid,sid,settings,input,(char*)0);_exit(93);}
             if(child<0||waitpid(child,&status,0)<0||status!=0)return 93;
         }
-        int capture=access("capture-pastes",F_OK)==0;
-        if(capture || access("multiline-raw",F_OK)==0){
-            struct termios term;
-            if(tcgetattr(STDIN_FILENO,&term))return 95;
-            cfmakeraw(&term);
-            if(tcsetattr(STDIN_FILENO,TCSANOW,&term))return 95;
-            enter='\r';
+        if(!strcmp(input,"enable multiline input\n")){
+            if(raw_input())return 95;
+            multiline=1;
+            if(access("draft-wire",F_OK)==0)fputs("\033[?2004h",stdout);
         }
-        printf("RAW-ACK:%s",input);fflush(stdout);
-        if(capture){
+        if(access("capture-pastes", F_OK)==0){
+            if(raw_input())return 95;
+            printf("RAW-ACK:%s",input);fflush(stdout);
             FILE *received=fopen("raw-pastes","wb");
             ssize_t n;
-            while((n=read(STDIN_FILENO,input,capacity))>0){
+            while((n=read(STDIN_FILENO,input,sizeof input))>0){
                 fwrite(input,1,n,received);fflush(received);
             }
-            fclose(received);break;
+            fclose(received);return 0;
         }
+        printf("RAW-ACK:%s",input);fflush(stdout);
     }
-    free(input);
 }
 "#,
     )
@@ -286,12 +303,7 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
     cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
     event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
     def notify(e): subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
-    if body=="ready" and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"].startswith("replayed-stop"):
-        notify(event)
-        if os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]=="replayed-stop-conflict":
-            event["last_assistant_message"]+=" changed"
-        notify(event)
-    elif body=="hold first Stop":
+    if body=="hold first Stop":
         pathlib.Path("held-stop.json").write_text(json.dumps(event))
     elif body=="release overlapping Stops":
         held=json.loads(pathlib.Path("held-stop.json").read_text())
@@ -301,7 +313,14 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         notify(event)
         notify(event)
         if case!="overlap-missing": notify(held)
-    else: notify(event)
+    else:
+        notify(event)
+        case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
+        if case=="escaped-enter" or case.startswith("draft-note-"):
+            with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
+        if body=="ready" and case in ("replay-stop","conflicting-replay"):
+            if case=="conflicting-replay": event["last_assistant_message"]="different reply"
+            notify(event)
 
 "#;
 
@@ -408,15 +427,18 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "branch",
         "oversize",
         "idle-close",
-        "replayed-stop",
-        "replayed-stop-conflict",
-        "multiline-raw",
         "large-history",
         "large-history-replaced",
         "fresh-raw",
         "stale-preview",
         "first-stale",
         "first-current",
+        "multiline-raw",
+        "escaped-enter",
+        "draft-note-escaped",
+        "draft-note-ctrl-j",
+        "replay-stop",
+        "conflicting-replay",
         "overlap-complete",
         "overlap-missing",
         "overlap-mismatch",
