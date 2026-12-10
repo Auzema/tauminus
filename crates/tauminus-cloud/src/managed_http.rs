@@ -5,7 +5,7 @@
 //! endpoint and reads only the credential associated with that endpoint.
 use crate::managed::{ENDPOINT, Reply, Request};
 use reqwest::{Client, Url, redirect::Policy};
-use rustls_platform_verifier::BuilderVerifierExt as _;
+use rustls_platform_verifier::BuilderVerifierExt;
 use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
 
 /// Canonical operator URL used for both credential lookup and dispatch.
