@@ -65,28 +65,39 @@ int main(int argc, char **argv) {
         if(!strcmp(argv[i],"--settings"))settings=argv[i+1];
     }
     puts("fixture ready");fflush(stdout);
-    char input[256]; while(fgets(input,sizeof input,stdin)){
+    int enter='\n';
+    char *input=NULL;
+    size_t capacity=0;
+    while(getdelim(&input,&capacity,enter,stdin)>0){
+        if(enter=='\r'){
+            printf("RAW-SUBMIT:%s",input);fflush(stdout);
+            while(access("release-multiline",F_OK))usleep(10000);
+        }
         if(settings && sid && access("record.py",R_OK)==0){
             int child=fork(),status=0;
             if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
                 execlp("python3","python3","record.py",pid,sid,settings,input,(char*)0);_exit(93);}
             if(child<0||waitpid(child,&status,0)<0||status!=0)return 93;
         }
-        if(access("capture-pastes", F_OK)==0){
+        int capture=access("capture-pastes",F_OK)==0;
+        if(capture || access("multiline-raw",F_OK)==0){
             struct termios term;
             if(tcgetattr(STDIN_FILENO,&term))return 95;
             cfmakeraw(&term);
             if(tcsetattr(STDIN_FILENO,TCSANOW,&term))return 95;
-            printf("RAW-ACK:%s",input);fflush(stdout);
-            FILE *received=fopen("raw-pastes","wb");
-            ssize_t n;
-            while((n=read(STDIN_FILENO,input,sizeof input))>0){
-                fwrite(input,1,n,received);fflush(received);
-            }
-            fclose(received);return 0;
+            enter='\r';
         }
         printf("RAW-ACK:%s",input);fflush(stdout);
+        if(capture){
+            FILE *received=fopen("raw-pastes","wb");
+            ssize_t n;
+            while((n=read(STDIN_FILENO,input,capacity))>0){
+                fwrite(input,1,n,received);fflush(received);
+            }
+            fclose(received);break;
+        }
     }
+    free(input);
 }
 "#,
     )
@@ -399,6 +410,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-close",
         "replayed-stop",
         "replayed-stop-conflict",
+        "multiline-raw",
         "large-history",
         "large-history-replaced",
         "fresh-raw",

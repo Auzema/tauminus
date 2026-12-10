@@ -29,6 +29,10 @@ pub(super) fn run(scenario: &str) {
         return;
     }
     let raw = fixture.open_plain();
+    if scenario == "multiline-raw" {
+        fixture.check_multiline_prompt(&raw);
+        return;
+    }
     let old = &raw["key"];
     fixture.acknowledge(&raw["session"], "ready");
     if scenario.starts_with("replayed-stop") {
@@ -233,15 +237,19 @@ impl<'a> Handoff<'a> {
             json!({"id":session,"data":format!("{msg}\r")}),
         )
         .unwrap();
+        self.wait_for_raw(&format!("RAW-ACK:{msg}"));
+    }
+
+    fn wait_for_raw(&self, marker: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
-        while !String::from_utf8_lossy(&output).contains(&format!("RAW-ACK:{msg}")) {
+        while !String::from_utf8_lossy(&output).contains(marker) {
             output.extend(
                 self.raw_output
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                     .unwrap_or_else(|error| {
                         panic!(
-                            "original raw child must acknowledge {msg:?} in {}: {error}",
+                            "original raw child must emit {marker:?} in {}: {error}",
                             self.scenario
                         )
                     }),

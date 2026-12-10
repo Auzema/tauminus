@@ -41,6 +41,7 @@ struct Input {
     // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
     raw_epoch: u64,
     pending_stops: u64,
+    multiline_draft: bool,
     uncertain: bool,
     touched: bool,
     parser: vte::Parser,
@@ -51,6 +52,7 @@ impl Input {
     fn raw_turn(&self) -> Option<u64> {
         (!self.uncertain
             && self.pending_stops == 0
+            && !self.multiline_draft
             && self.raw_epoch != u64::MAX
             && (self.raw_epoch != 0 || !self.touched)
             && !matches!(self.phase, Phase::Retired))
@@ -132,8 +134,21 @@ impl ChatInput {
             .and_then(|s| s.strip_suffix(b"\x1b[201~"));
         if paste.is_none_or(|body| body.contains(&0x1b)) {
             state.touched |= !data.is_empty();
-            for _ in data.iter().filter(|b| matches!(b, b'\r' | b'\n')) {
+            let text_keys = matches!(msg, TerminalInput::Text(_))
+                && data
+                    .iter()
+                    .all(|key| !key.is_ascii_control() || matches!(key, b'\r' | b'\n'));
+            for &key in data.iter().filter(|b| matches!(b, b'\r' | b'\n')) {
                 state.raw_epoch = state.raw_epoch.saturating_add(1);
+                match key {
+                    // Ctrl+J edits the Claude prompt. Guard the draft until Enter submits it.
+                    b'\n' if text_keys => {
+                        state.multiline_draft = true;
+                        continue;
+                    }
+                    b'\r' => state.multiline_draft = false,
+                    _ => {}
+                }
                 state.pending_stops = state.pending_stops.saturating_add(1);
             }
         }
@@ -355,6 +370,34 @@ mod tests {
         input.invalidate_raw_turn();
         assert_eq!(input.with_raw_turn(next, || bytes.push(b'B')), None);
         assert_eq!(bytes, b"A");
+    }
+
+    #[test]
+    fn raw_multiline_draft_stays_guarded_when_an_earlier_prompt_completes() {
+        let input = ChatInput::default();
+        // The input queue may coalesce keystrokes while a write is in flight.
+        assert!(input.record(&TerminalInput::Text("earlier\rfirst\nsecond".into())));
+        input.acknowledge();
+        assert_eq!(input.raw_turn(), None);
+        assert!(input.record(&TerminalInput::Text("\r".into())));
+        assert_eq!(input.raw_turn(), None);
+        input.acknowledge();
+        assert!(input.raw_turn().is_some());
+        assert!(input.permanently_unavailable());
+    }
+
+    #[test]
+    fn raw_binary_and_control_sequences_do_not_identify_a_ctrl_j_edit() {
+        for message in [
+            TerminalInput::Data(b"first\nsecond\r".to_vec()),
+            TerminalInput::Text("\x1b[Afirst\nsecond\r".into()),
+            TerminalInput::Text("\x03first\nsecond\r".into()),
+        ] {
+            let input = ChatInput::default();
+            assert!(input.record(&message));
+            input.acknowledge();
+            assert_eq!(input.raw_turn(), None);
+        }
     }
 
     #[test]
