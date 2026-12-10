@@ -15,10 +15,10 @@ export type { ManagedLease };
 
 export interface ManagedMachinesClient {
   settings(): Promise<ManagedSettings>;
-  list(): Promise<ManagedLease[]>;
-  create(ask: ManagedAsk): Promise<ManagedLease>;
-  ssh(leaseId: string, checkoutId: string): Promise<ManagedSsh>;
-  remove(leaseId: string, checkoutId: string): Promise<void>;
+  list(endpoint: string): Promise<ManagedLease[]>;
+  create(ask: ManagedAsk, endpoint: string): Promise<ManagedLease>;
+  ssh(leaseId: string, checkoutId: string, endpoint: string): Promise<ManagedSsh>;
+  remove(leaseId: string, checkoutId: string, endpoint: string): Promise<void>;
 }
 
 async function unwrap<T>(
@@ -31,11 +31,12 @@ async function unwrap<T>(
 
 export const managedMachines: ManagedMachinesClient = {
   settings: () => unwrap(commands.managedMachineSettings()),
-  list: () => unwrap(commands.managedMachineList()),
-  create: (ask) => unwrap(commands.managedMachineCreate(ask)),
-  ssh: (leaseId, checkoutId) => unwrap(commands.managedMachineSsh(leaseId, checkoutId)),
-  remove: async (leaseId, checkoutId) => {
-    await unwrap(commands.managedMachineRemove(leaseId, checkoutId));
+  list: (endpoint) => unwrap(commands.managedMachineList(endpoint)),
+  create: (ask, endpoint) => unwrap(commands.managedMachineCreate(endpoint, ask)),
+  ssh: (leaseId, checkoutId, endpoint) =>
+    unwrap(commands.managedMachineSsh(endpoint, leaseId, checkoutId)),
+  remove: async (leaseId, checkoutId, endpoint) => {
+    await unwrap(commands.managedMachineRemove(endpoint, leaseId, checkoutId));
   },
 };
 
@@ -51,7 +52,7 @@ export async function scanManagedMachines(
   try {
     const { endpoint } = await client.settings();
     if (!endpoint) return;
-    const leases = await client.list();
+    const leases = await client.list(endpoint);
     if (leases.length) {
       notify(
         `${leases.length} outstanding managed VM lease${leases.length === 1 ? "" : "s"}. Open Worktree machines in the Hosts menu to review.`,

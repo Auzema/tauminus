@@ -3,27 +3,26 @@
 
 //! Consent and local checkout identity live on the desktop. The operator receives an opaque
 //! checkout identifier and a short-lived approval, never the directory, code, or cloud profile.
+mod admission;
+
 use super::machines::{approve, project_folder, trust};
 use crate::{
     ipc::{CommandError, ErrorCode},
     projects::ProjectsState,
 };
-use reqwest::{Client, Url, redirect::Policy};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use specta::Type;
 use std::{
     fs,
     io::Write as _,
-    net::IpAddr,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauminus_cloud::managed::{
-    ENDPOINT, Lease, ManagedStatus, Reply, Request, hex_id, valid_console_key, valid_id,
+    Lease, ManagedStatus as WireStatus, Reply, Request, hex_id, valid_console_key, valid_id,
 };
+use tauminus_cloud::managed_http::Endpoint;
 use tauri::State;
 
 fn failed(msg: impl Into<String>) -> CommandError {
@@ -52,29 +51,31 @@ impl Managed {
             tokens: std::collections::HashMap::new(),
         }
     }
-    fn parse_endpoint(input: &str) -> Result<Url, CommandError> {
+    #[cfg(all(test, unix))]
+    pub(in crate::cloud) fn fixture(
+        dir: PathBuf,
+        endpoint: &str,
+        credentials: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        Self {
+            dir,
+            endpoint: Some(endpoint.into()),
+            tokens: credentials
+                .iter()
+                .map(|(base, token)| {
+                    (
+                        Self::credential_name(&Self::parse_endpoint(base).unwrap()),
+                        token.clone(),
+                    )
+                })
+                .collect(),
+        }
+    }
+    fn parse_endpoint(input: &str) -> Result<Endpoint, CommandError> {
         if input.len() > 2048 {
             return Err(failed("The managed service endpoint is too long."));
         }
-        let mut url = Url::parse(input).map_err(|_| failed("Invalid managed service endpoint."))?;
-        let loopback = url
-            .host_str()
-            .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !url.has_host()
-            || (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(failed(
-                "Use an HTTPS operator endpoint or an HTTP loopback fixture.",
-            ));
-        }
-        let path = format!("{}{}", url.path().trim_end_matches('/'), ENDPOINT);
-        url.set_path(&path);
-        Ok(url)
+        Endpoint::parse(input).map_err(failed)
     }
     fn selection(&self) -> Result<Option<String>, CommandError> {
         use std::io::Read as _;
@@ -123,7 +124,7 @@ impl Managed {
             .map_err(|_| failed("Could not sync managed endpoint settings."))?;
         Ok(ManagedSettings { endpoint })
     }
-    fn endpoint(&self) -> Result<Url, CommandError> {
+    fn endpoint(&self) -> Result<Endpoint, CommandError> {
         Self::parse_endpoint(
             &self
                 .selection()?
@@ -131,7 +132,17 @@ impl Managed {
         )
     }
 
-    fn credential_name(endpoint: &Url) -> String {
+    fn displayed_endpoint(&self, displayed: &str) -> Result<Endpoint, CommandError> {
+        let selected = self.endpoint()?;
+        if selected.as_str() != Self::parse_endpoint(displayed)?.as_str() {
+            return Err(failed(
+                "The managed service endpoint changed. Refresh the managed inventory.",
+            ));
+        }
+        Ok(selected)
+    }
+
+    fn credential_name(endpoint: &Endpoint) -> String {
         format!(
             "managed-vm-{}",
             hex_id(&Sha256::digest(endpoint.as_str().as_bytes()))
@@ -140,7 +151,7 @@ impl Managed {
 
     async fn credential(
         &self,
-        endpoint: &Url,
+        endpoint: &Endpoint,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, CommandError> {
         let name = Self::credential_name(endpoint);
         #[cfg(test)]
@@ -156,49 +167,19 @@ impl Managed {
         .flatten()
         .ok_or_else(|| failed("Configure the managed account credential in the OS keychain."))
     }
-    async fn call(&self, request: &Request) -> Result<Reply, CommandError> {
-        self.call_at(self.endpoint()?, request).await
+    #[cfg(test)]
+    pub(in crate::cloud) async fn call(&self, request: &Request) -> Result<Reply, CommandError> {
+        self.call_at(&self.endpoint()?, request).await
     }
-    async fn call_at(&self, endpoint: Url, request: &Request) -> Result<Reply, CommandError> {
-        let credential = self.credential(&endpoint).await?;
-        let token = std::str::from_utf8(&credential)
-            .ok()
-            .filter(|s| s.len() >= 32 && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or_else(|| failed("Invalid managed account credential."))?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .and_then(BuilderVerifierExt::with_platform_verifier)
-            .map_err(|_| failed("Could not configure operator TLS."))?
-            .with_no_client_auth();
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .tls_backend_preconfigured(tls)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .build()
-            .map_err(|_| failed("Could not configure the managed service client."))?;
-        let mut response=client.post(endpoint).bearer_auth(token).json(request).send().await.map_err(|_|failed("The managed service did not confirm the request. Check its inventory before retrying."))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(failed(format!(
-                "The managed service refused or could not confirm the request (HTTP {}).",
-                status.as_u16()
-            )));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+    pub(in crate::cloud) async fn call_at(
+        &self,
+        endpoint: &Endpoint,
+        request: &Request,
+    ) -> Result<Reply, CommandError> {
+        let credential = self.credential(endpoint).await?;
+        tauminus_cloud::managed_http::call(endpoint, &credential, request)
             .await
-            .map_err(|_| failed("Incomplete managed service reply."))?
-        {
-            if chunk.len() > 32768 - bytes.len() {
-                return Err(failed("The managed service reply is too large."));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| failed("Unexpected managed service reply."))
+            .map_err(failed)
     }
     fn create_settings_dir(&self) -> Result<(), CommandError> {
         let mut dir = fs::DirBuilder::new();
@@ -216,6 +197,8 @@ impl Managed {
         let path = self.dir.join("installation");
         if !path.exists() {
             self.create_settings_dir()?;
+            fs::write(self.dir.join("quota-tracked"), [])
+                .map_err(|_| failed("Could not initialize managed checkout admission."))?;
             let mut stage = tempfile::NamedTempFile::new_in(&self.dir)
                 .map_err(|_| failed("Could not create the managed installation identity."))?;
             stage
@@ -262,6 +245,26 @@ pub(crate) struct ManagedAsk {
 }
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub(crate) enum ManagedStatus {
+    Pending,
+    Unverified,
+    Active,
+    Terminating,
+}
+
+impl From<WireStatus> for ManagedStatus {
+    fn from(status: WireStatus) -> Self {
+        match status {
+            WireStatus::Pending => Self::Pending,
+            WireStatus::Unverified => Self::Unverified,
+            WireStatus::Active => Self::Active,
+            WireStatus::Terminating => Self::Terminating,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ManagedLease {
     lease_id: String,
     checkout_id: String,
@@ -281,7 +284,7 @@ impl TryFrom<Lease> for ManagedLease {
                 .expires_at
                 .try_into()
                 .map_err(|_| failed("Invalid managed expiry."))?,
-            status: lease.status,
+            status: lease.status.into(),
         })
     }
 }
@@ -318,8 +321,31 @@ pub(crate) fn managed_machine_set_endpoint(
     managed.save_selection(endpoint)
 }
 
+#[cfg(test)]
 async fn approved_create<F>(
     managed: &Managed,
+    ask: &ManagedAsk,
+    resolve: impl Fn() -> F,
+    consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
+) -> Result<ManagedLease, CommandError>
+where
+    F: Future<Output = Result<PathBuf, CommandError>>,
+{
+    approved_create_with_clis(
+        managed,
+        &tauminus_cloud::Clis::new(),
+        &managed.endpoint()?,
+        ask,
+        resolve,
+        consent,
+    )
+    .await
+}
+
+pub(in crate::cloud) async fn approved_create_with_clis<F>(
+    managed: &Managed,
+    clis: &tauminus_cloud::Clis,
+    endpoint: &Endpoint,
     ask: &ManagedAsk,
     resolve: impl Fn() -> F,
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
@@ -330,24 +356,24 @@ where
     if !(1..=24).contains(&ask.ttl_hours) {
         return Err(failed("Choose an expiry of 1 to 24 hours."));
     }
-    let endpoint = managed.endpoint()?;
     let folder = resolve().await?;
     let checkout_id = managed.checkout_id(&ask.project_id, &folder).await?;
+    let operator_id = managed.operator_id(endpoint).await?;
     consent(format!("Create a managed VM at {endpoint} for {} for {} hours? The operator runs your code on its machines. It keeps opaque checkout, lease and VM IDs, expiry and the console public key until cleanup is confirmed. A short-lived approval receipt prevents duplicate launches.",folder.display(),ask.ttl_hours)).await?;
     let current = resolve().await?;
     if current != folder || managed.checkout_id(&ask.project_id, &current).await? != checkout_id {
         return Err(failed("The checkout changed during managed VM approval."));
     }
-    let request = Request::Create {
-        checkout_id: checkout_id.clone(),
-        ttl_hours: ask.ttl_hours,
-        approval_id: format!("{:032x}", rand::random::<u128>()),
-        approved_at: now()?,
-    };
-    match managed.call_at(endpoint, &request).await? {
-        Reply::Lease { lease } if lease.checkout_id == checkout_id => lease.try_into(),
-        _ => Err(failed("The operator returned a different checkout.")),
-    }
+    admission::create(
+        managed,
+        clis,
+        endpoint,
+        operator_id,
+        &folder,
+        &checkout_id,
+        ask.ttl_hours,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -356,10 +382,13 @@ pub(crate) async fn managed_machine_create<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     managed: State<'_, Managed>,
     projects: State<'_, ProjectsState>,
+    endpoint: String,
     ask: ManagedAsk,
 ) -> Result<ManagedLease, CommandError> {
-    approved_create(
+    approved_create_with_clis(
         &managed,
+        &tauminus_cloud::Clis::new(),
+        &managed.displayed_endpoint(&endpoint)?,
         &ask,
         || project_folder(&projects, &ask.project_id, ask.checkout.as_deref()),
         async |message| approve(app, message, "Create managed VM").await,
@@ -370,8 +399,12 @@ pub(crate) async fn managed_machine_create<R: tauri::Runtime>(
 #[specta::specta]
 pub(crate) async fn managed_machine_list(
     managed: State<'_, Managed>,
+    endpoint: String,
 ) -> Result<Vec<ManagedLease>, CommandError> {
-    match managed.call(&Request::List).await? {
+    match managed
+        .call_at(&managed.displayed_endpoint(&endpoint)?, &Request::List)
+        .await?
+    {
         Reply::Inventory { leases } if leases.len() <= 4 => {
             leases.into_iter().map(TryInto::try_into).collect()
         }
@@ -382,23 +415,30 @@ pub(crate) async fn managed_machine_list(
 #[specta::specta]
 pub(crate) async fn managed_machine_ssh(
     managed: State<'_, Managed>,
+    endpoint: String,
     lease_id: String,
     checkout_id: String,
 ) -> Result<ManagedSsh, CommandError> {
-    connection(&managed, &lease_id, &checkout_id).await
+    connection(
+        &managed,
+        &managed.displayed_endpoint(&endpoint)?,
+        &lease_id,
+        &checkout_id,
+    )
+    .await
 }
 async fn connection(
     managed: &Managed,
+    endpoint: &Endpoint,
     lease_id: &str,
     checkout_id: &str,
 ) -> Result<ManagedSsh, CommandError> {
     if !valid_id(lease_id, 16) || !valid_id(checkout_id, 32) {
         return Err(failed("Invalid managed lease selection."));
     }
-    let endpoint = managed.endpoint()?;
     let reply = managed
         .call_at(
-            endpoint.clone(),
+            endpoint,
             &Request::Ssh {
                 lease_id: lease_id.to_owned(),
                 checkout_id: checkout_id.to_owned(),
@@ -448,18 +488,33 @@ async fn connection(
 pub(crate) async fn managed_machine_remove<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     managed: State<'_, Managed>,
+    endpoint: String,
     lease_id: String,
     checkout_id: String,
+) -> Result<(), CommandError> {
+    approved_remove(
+        &managed,
+        &managed.displayed_endpoint(&endpoint)?,
+        lease_id,
+        checkout_id,
+        async |question| approve(app, question, "Terminate managed VM").await,
+    )
+    .await
+}
+
+async fn approved_remove(
+    managed: &Managed,
+    endpoint: &Endpoint,
+    lease_id: String,
+    checkout_id: String,
+    consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
     if !valid_id(&lease_id, 16) || !valid_id(&checkout_id, 32) {
         return Err(failed("Invalid managed lease selection."));
     }
-    let endpoint = managed.endpoint()?;
-    approve(
-        app,
-        format!("Terminate managed lease {lease_id} for checkout {checkout_id} at {endpoint}?"),
-        "Terminate managed VM",
-    )
+    consent(format!(
+        "Terminate managed lease {lease_id} for checkout {checkout_id} at {endpoint}?"
+    ))
     .await?;
     match managed
         .call_at(

@@ -77,7 +77,7 @@ export function ManagedMachinesPanel({
     async function load() {
       const settings = await client.settings();
       if (!current) return;
-      const rows = settings.endpoint ? await client.list() : [];
+      const rows = settings.endpoint ? await client.list(settings.endpoint) : [];
       if (current) setInventory({ client, revision, endpoint: settings.endpoint, leases: rows });
     }
     void load().catch((cause: unknown) => {
@@ -138,12 +138,12 @@ export function ManagedMachinesPanel({
   }
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!project || !checkout) return;
+    if (!project || !checkout || !endpoint) return;
     const ttlHours = Number(new FormData(event.currentTarget).get("ttlHours"));
     if (!Number.isSafeInteger(ttlHours) || ttlHours < 1 || ttlHours > 24) return;
     const ask = { projectId: project.id, checkout: path === project.path ? null : path, ttlHours };
     void act(async () => {
-      const lease = await client.create(ask);
+      const lease = await client.create(ask, endpoint);
       setInventory((old) =>
         old?.client === client && old.revision === revision
           ? { ...old, leases: [...old.leases.filter((r) => r.leaseId !== lease.leaseId), lease] }
@@ -226,7 +226,7 @@ export function ManagedMachinesPanel({
                 disabled={locked || lease.status !== "active"}
                 onClick={() =>
                   void act(async () => {
-                    const ssh = await client.ssh(lease.leaseId, lease.checkoutId);
+                    const ssh = await client.ssh(lease.leaseId, lease.checkoutId, endpoint);
                     setPin({ ...ssh, leaseId: lease.leaseId, checkoutId: lease.checkoutId });
                   })
                 }
@@ -237,7 +237,7 @@ export function ManagedMachinesPanel({
                 disabled={locked}
                 onClick={() =>
                   void act(async () => {
-                    await client.remove(lease.leaseId, lease.checkoutId);
+                    await client.remove(lease.leaseId, lease.checkoutId, endpoint);
                     setNotice("Cleanup requested for " + lease.leaseId + ".");
                     refresh();
                   })

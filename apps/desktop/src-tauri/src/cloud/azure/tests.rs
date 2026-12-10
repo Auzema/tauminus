@@ -4,7 +4,7 @@ use super::*;
 
 fn ask() -> AzureAsk {
     AzureAsk {
-        scope: AzureScope {
+        scope: ipc::AzureScope {
             subscription: "11111111-2222-3333-4444-555555555555".into(),
             group: "rg".into(),
             lab: "lab".into(),
@@ -140,7 +140,7 @@ else:sys.exit(2)
         })
         .await
         .unwrap();
-        assert_eq!(vm.scope, next.scope);
+        assert_eq!(vm.scope, AzureScope::from(next.scope));
         assert_ne!(vm.token, old.token);
         let posts = fs::read_to_string(root.join("posts")).unwrap();
         assert_eq!(posts.lines().count(), 1);

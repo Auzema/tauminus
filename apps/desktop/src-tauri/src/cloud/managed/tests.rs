@@ -6,6 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    net::IpAddr,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -126,19 +127,46 @@ impl Provider for Fake {
         Ok(())
     }
 }
+// Send malformed wire messages directly to the loopback HTTP receiver.
+async fn raw_status(endpoint: &Endpoint, token: &str, body: &[u8]) -> u16 {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let url = tauri::Url::parse(endpoint.as_str()).unwrap();
+    let port = url.port().unwrap();
+    let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let headers = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        url.path(),
+        body.len()
+    );
+    socket.write_all(headers.as_bytes()).await.unwrap();
+    socket.write_all(body).await.unwrap();
+    let mut first = String::new();
+    BufReader::new(socket).read_line(&mut first).await.unwrap();
+    first
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 async fn server(
     path: &Path,
     provider: &Fake,
+    address: &str,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
-    server_with_token(path, provider, TOKEN, clock).await
+    server_with_token(path, provider, TOKEN, clock, address).await
 }
 async fn server_with_token(
     path: &Path,
     provider: &Fake,
     token: &'static str,
     time: fn() -> u64,
+    address: &str,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let service = Service::open(path, "fixture-account", provider.clone()).unwrap();
     (
@@ -168,7 +196,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             let other = tmp.path().join("other");
             fs::create_dir(&other).unwrap();
             let fake = Fake(Rc::default(),"fixture-account/old-ami");
-            let (endpoint, first) = server(&db, &fake).await;
+            let (endpoint, first) = server(&db, &fake, "127.0.0.1:0").await;
             let mut desktop = Managed {
                 dir: tmp.path().join("desktop"),
                 endpoint: Some(endpoint.clone()),
@@ -211,13 +239,10 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             );
             assert_eq!(fake.0.borrow().creates, 0);
             let url=desktop.endpoint().unwrap();
-            let tls=rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions().and_then(BuilderVerifierExt::with_platform_verifier).unwrap().with_no_client_auth();
-            let raw=Client::builder().no_proxy().tls_backend_preconfigured(tls).build().unwrap();
-            let bad=raw.post(url.clone()).bearer_auth("wrong").json(&Request::List).send().await.unwrap();
-            assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
-            let extra=raw.post(url).bearer_auth(TOKEN).json(&serde_json::json!({"action":"create","checkoutId":"ab".repeat(32),"ttlHours":1,"approvalId":"cd".repeat(16),"approvedAt":now,"credentials":"synthetic"})).send().await.unwrap();
-            assert_eq!(extra.status(),reqwest::StatusCode::BAD_REQUEST);
+            let bad = raw_status(&url, "wrong", &serde_json::to_vec(&Request::List).unwrap()).await;
+            assert_eq!(bad, 401);
+            let extra = serde_json::json!({"action":"create","checkoutId":"ab".repeat(32),"ttlHours":1,"approvalId":"cd".repeat(16),"approvedAt":now,"credentials":"synthetic"});
+            assert_eq!(raw_status(&url, TOKEN, &serde_json::to_vec(&extra).unwrap()).await, 400);
             assert_eq!(fake.0.borrow().creates,0);
             fake.0.borrow_mut().lose_reply = true;
             assert!(
@@ -228,8 +253,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             assert_eq!(fake.0.borrow().creates, 1);
             stop(first).await;
             assert!(matches!(Service::open(&db,"another-account",fake.clone()), Err(Fault::Conflict)));
-            let (endpoint, second) = server(&db, &fake).await;
-            desktop.tokens = fixture_tokens(&[(&endpoint, TOKEN)]);
+            let (endpoint, second) = server(&db, &fake, endpoint.trim_start_matches("http://")).await;
             desktop.endpoint = Some(endpoint);
             let lease = approved_create(&desktop, &ask, resolve, async |_| Ok(()))
                 .await
@@ -267,13 +291,13 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             );
             assert_eq!(fake.0.borrow().terminations.len(), 0);
             assert!(
-                connection(&desktop, &lease.lease_id, &lease.checkout_id)
+                connection(&desktop, &desktop.endpoint().unwrap(), &lease.lease_id, &lease.checkout_id)
                     .await
                     .is_err()
             );
             let key = public_key(7);
             fake.0.borrow_mut().key = key.clone();
-            let pinned = connection(&desktop, &lease.lease_id, &lease.checkout_id)
+            let pinned = connection(&desktop, &desktop.endpoint().unwrap(), &lease.lease_id, &lease.checkout_id)
                 .await
                 .unwrap();
             assert_eq!(pinned.host_key, key);
@@ -286,7 +310,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             assert!(fs::read_to_string(&known).unwrap().contains(&key));
             fake.0.borrow_mut().key = public_key(8);
             assert!(
-                connection(&desktop, &lease.lease_id, &lease.checkout_id)
+                connection(&desktop, &desktop.endpoint().unwrap(), &lease.lease_id, &lease.checkout_id)
                     .await
                     .is_err()
             );
@@ -323,6 +347,7 @@ async fn definitive_refusals_free_capacity_but_an_uncertain_dispatch_survives_re
     let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
     let now = 1_800_000_000;
     let ask = |n: u128| Request::Create {
+        operator_id: None,
         checkout_id: format!("{n:064x}"),
         ttl_hours: 1,
         approval_id: format!("{n:032x}"),
@@ -352,7 +377,7 @@ async fn definitive_refusals_free_capacity_but_an_uncertain_dispatch_survives_re
     assert_eq!(
         leases
             .iter()
-            .filter(|l| l.status == ManagedStatus::Pending)
+            .filter(|l| l.status == WireStatus::Pending)
             .count(),
         1
     );
@@ -410,6 +435,9 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
         // Forward the desktop request. Read the operator's full response, then close the
         // downstream socket before it receives a status line or any of the response body.
         let drop_reply = tokio::task::spawn_local(async move {
+            let (mut identity, _) = relay.accept().await.unwrap();
+            let mut service = TcpStream::connect(backend).await.unwrap();
+            tokio::io::copy_bidirectional(&mut identity,&mut service).await.unwrap();
             let (mut client, _) = relay.accept().await.unwrap();
             let upstream = TcpStream::connect(backend).await.unwrap();
             let (mut input, mut output) = upstream.into_split();
@@ -436,14 +464,15 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
         let service = Service::open(&db, "fixture-account", fake.clone()).unwrap();
         let second = tokio::task::spawn_local(http::serve(upstream, service, TOKEN, http::unix_seconds));
         let pass_replies = tokio::task::spawn_local(async move {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut client, _) = relay.accept().await.unwrap();
                 let mut upstream = TcpStream::connect(backend).await.unwrap();
                 tokio::io::copy_bidirectional(&mut client, &mut upstream).await.unwrap();
             }
         });
         fake.0.borrow_mut().hide_next = true;
-        assert!(approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.is_err());
+        // Reconciliation first sees the committed lease as pending. The
+        // following create rechecks the original instance before replying.
         let recovered = approved_create(&desktop, &ask, resolve, async |_| Ok(())).await.unwrap();
         assert_eq!(recovered.lease_id, committed.lease_id);
         assert_eq!(recovered.checkout_id, committed.checkout_id);
@@ -461,6 +490,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
     let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
     let now = 1_800_000_000;
     let ask = |n: u128| Request::Create {
+        operator_id: None,
         checkout_id: format!("{n:064x}"),
         ttl_hours: 1,
         approval_id: format!("{n:032x}"),
@@ -495,7 +525,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
         assert!(
             leases
                 .iter()
-                .any(|l| l.lease_id == unknown.lease_id && l.status == ManagedStatus::Unverified)
+                .any(|l| l.lease_id == unknown.lease_id && l.status == WireStatus::Unverified)
         );
         assert!(leases.contains(&healthy));
         assert_eq!(
@@ -526,7 +556,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
     assert!(
         leases
             .iter()
-            .any(|l| l.lease_id == unknown.lease_id && l.status == ManagedStatus::Unverified)
+            .any(|l| l.lease_id == unknown.lease_id && l.status == WireStatus::Unverified)
     );
     assert_eq!(
         service
@@ -547,7 +577,7 @@ async fn failed_initial_observations_free_capacity_and_unverified_siblings_allow
     };
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].lease_id, unknown.lease_id);
-    assert_eq!(leases[0].status, ManagedStatus::Unverified);
+    assert_eq!(leases[0].status, WireStatus::Unverified);
     assert!(!fake.0.borrow().machines[&unknown.lease_id].terminated);
 }
 
@@ -558,6 +588,7 @@ async fn interrupted_first_observation_releases_only_undispatched_capacity_on_re
     let mut service = Service::open(temp.path(), "fixture-account", fake.clone()).unwrap();
     let now = 1_800_000_000;
     let ask = |n: u128| Request::Create {
+        operator_id: None,
         checkout_id: format!("{n:064x}"),
         ttl_hours: 1,
         approval_id: format!("{n:032x}"),
@@ -593,9 +624,9 @@ async fn interrupted_first_observation_releases_only_undispatched_capacity_on_re
     };
     assert_eq!(leases.len(), 4);
     assert!(
-        leases.iter().any(
-            |l| l.checkout_id == format!("{:064x}", 1) && l.status == ManagedStatus::Unverified
-        )
+        leases
+            .iter()
+            .any(|l| l.checkout_id == format!("{:064x}", 1) && l.status == WireStatus::Unverified)
     );
     assert!(
         leases
@@ -686,6 +717,7 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
                 &receiver_a,
                 TOKEN,
                 http::unix_seconds,
+                "127.0.0.1:0",
             )
             .await;
             let (b, second) = server_with_token(
@@ -693,6 +725,7 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
                 &receiver_b,
                 OTHER_TOKEN,
                 http::unix_seconds,
+                "127.0.0.1:0",
             )
             .await;
             let app = || {
@@ -737,7 +770,7 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
                 Some(&b)
             );
             assert!(
-                managed_machine_list(after_restart.state())
+                managed_machine_list(after_restart.state(), b.clone())
                     .await
                     .unwrap()
                     .is_empty()
@@ -755,15 +788,116 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
             .unwrap();
             assert_ne!(lease_a.checkout_id, lease_b.checkout_id);
             assert_eq!(receiver_b.0.borrow().creates, 1);
-            let list_b = managed_machine_list(after_restart.state()).await.unwrap();
+            let list_b = managed_machine_list(after_restart.state(), b.clone())
+                .await
+                .unwrap();
             assert_eq!(list_b.len(), 1);
             assert_eq!(list_b[0].lease_id, lease_b.lease_id);
-            managed_machine_set_endpoint(after_restart.state(), Some(a)).unwrap();
-            let list_a = managed_machine_list(after_restart.state()).await.unwrap();
+            managed_machine_set_endpoint(after_restart.state(), Some(a.clone())).unwrap();
+            let list_a = managed_machine_list(after_restart.state(), a.clone())
+                .await
+                .unwrap();
             assert_eq!(list_a.len(), 1);
             assert_eq!(list_a[0].lease_id, lease_a.lease_id);
+            assert!(
+                managed_machine_list(after_restart.state(), b.clone())
+                    .await
+                    .is_err()
+            );
+            assert!(
+                managed_machine_ssh(
+                    after_restart.state(),
+                    b.clone(),
+                    lease_b.lease_id.clone(),
+                    lease_b.checkout_id.clone()
+                )
+                .await
+                .is_err()
+            );
+            receiver_a.0.borrow_mut().key = public_key(42);
+            let ssh_a = managed_machine_ssh(
+                after_restart.state(),
+                a.clone(),
+                lease_a.lease_id.clone(),
+                lease_a.checkout_id.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(ssh_a.host_key, public_key(42));
+            let selected = after_restart.state::<Managed>();
+            approved_remove(
+                &selected,
+                &selected.displayed_endpoint(&a).unwrap(),
+                lease_a.lease_id.clone(),
+                lease_a.checkout_id.clone(),
+                async |prompt| {
+                    assert!(prompt.contains(&a));
+                    managed_machine_set_endpoint(after_restart.state(), Some(b.clone()))?;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(receiver_a.0.borrow().terminations, ["vm-1"]);
+            assert!(receiver_b.0.borrow().terminations.is_empty());
             stop(first).await;
             stop(second).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn replacement_ledger_at_the_approved_address_cannot_receive_a_paid_launch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let original = Fake(Rc::default(), "fixture-account/old-ami");
+            let replacement = Fake(Rc::default(), "fixture-account/old-ami");
+            let (address, first) = server_with_token(
+                &tmp.path().join("original"),
+                &original,
+                TOKEN,
+                http::unix_seconds,
+                "127.0.0.1:0",
+            )
+            .await;
+            let managed = Managed {
+                dir: tmp.path().join("desktop"),
+                endpoint: Some(address.clone()),
+                tokens: fixture_tokens(&[(&address, TOKEN)]),
+            };
+            let folder = tmp.path().join("checkout");
+            fs::create_dir(&folder).unwrap();
+            let ask = ManagedAsk {
+                project_id: "project".into(),
+                checkout: None,
+                ttl_hours: 1,
+            };
+            let replacement_server = RefCell::new(None);
+            let result = approved_create(
+                &managed,
+                &ask,
+                || std::future::ready(Ok(folder.clone())),
+                async |prompt| {
+                    assert!(prompt.contains(&address));
+                    stop(first).await;
+                    let (_, next) = server_with_token(
+                        &tmp.path().join("replacement"),
+                        &replacement,
+                        TOKEN,
+                        http::unix_seconds,
+                        address.trim_start_matches("http://"),
+                    )
+                    .await;
+                    replacement_server.replace(Some(next));
+                    Ok(())
+                },
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(original.0.borrow().creates, 0);
+            assert_eq!(replacement.0.borrow().creates, 0);
+            stop(replacement_server.into_inner().unwrap()).await;
         })
         .await;
 }

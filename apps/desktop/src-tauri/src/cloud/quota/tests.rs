@@ -73,6 +73,7 @@ else:
 
 struct Fixture {
     root: tempfile::TempDir,
+    managed_credentials: std::cell::RefCell<std::collections::HashMap<String, String>>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -82,7 +83,10 @@ impl Fixture {
             fs::write(&path, FIXTURE).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        Self { root }
+        Self {
+            root,
+            managed_credentials: Default::default(),
+        }
     }
     fn mode(&self, value: &str) {
         fs::write(self.root.path().join("mode"), value).unwrap();
@@ -226,3 +230,5 @@ async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     );
     assert_eq!(f.writes("aws-writes").len(), 2); // fixture now returns an ambiguous AWS reply
 }
+
+mod managed;

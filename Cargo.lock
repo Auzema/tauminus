@@ -5647,9 +5647,11 @@ name = "tauminus-cloud"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
- "specta",
  "tauminus-app",
  "tauminus-cli",
  "tauminus-domain",
@@ -5675,10 +5677,7 @@ dependencies = [
  "open",
  "prost",
  "rand",
- "reqwest",
  "ring",
- "rustls",
- "rustls-platform-verifier",
  "semver",
  "serde",
  "serde_json",

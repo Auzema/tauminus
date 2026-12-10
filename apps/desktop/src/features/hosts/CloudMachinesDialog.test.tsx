@@ -345,21 +345,32 @@ it("sends a managed launch only after the user chooses a checkout and reviews th
     await ttl.fill("2");
     await button("Review managed launch").click();
     await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
-    expect(create).toHaveBeenCalledExactlyOnceWith({
-      projectId: local.id,
-      checkout: "/work/docs-b",
-      ttlHours: 2,
-    });
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      {
+        projectId: local.id,
+        checkout: "/work/docs-b",
+        ttlHours: 2,
+      },
+      "https://managed.example.test",
+    );
     expect(ssh).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
     await button("Review managed launch").click();
     await expect.element(page.getByText("Managed lease lease-one is active.")).toBeVisible();
     await button("Verify SSH host key").click();
     await expect.element(page.getByText("ssh-ed25519 fixture")).toBeVisible();
-    expect(ssh).toHaveBeenCalledExactlyOnceWith(lease.leaseId, lease.checkoutId);
+    expect(ssh).toHaveBeenCalledExactlyOnceWith(
+      lease.leaseId,
+      lease.checkoutId,
+      "https://managed.example.test",
+    );
     await button("Review lease cleanup").click();
     await expect.element(page.getByText("Cleanup requested for lease-one.")).toBeVisible();
-    expect(remove).toHaveBeenCalledExactlyOnceWith(lease.leaseId, lease.checkoutId);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(
+      lease.leaseId,
+      lease.checkoutId,
+      "https://managed.example.test",
+    );
     await expect.poll(() => inventory.mock.calls.length).toBe(2);
     expect(cli.create).not.toHaveBeenCalled();
   } finally {
@@ -419,7 +430,11 @@ it("keeps healthy managed lease cleanup available when a sibling cannot be verif
     await selected.getByRole("button", { name: "Review lease cleanup" }).click();
     await expect.element(selected).not.toBeInTheDocument();
     await expect.element(ssh).toBeDisabled();
-    expect(remove).toHaveBeenCalledExactlyOnceWith(healthy.leaseId, healthy.checkoutId);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(
+      healthy.leaseId,
+      healthy.checkoutId,
+      "https://managed.example.test",
+    );
   } finally {
     vi.restoreAllMocks();
   }

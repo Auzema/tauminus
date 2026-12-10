@@ -40,18 +40,20 @@ it("keeps the selected checkout and lease identities on the desktop command boun
   });
 
   await expect(managedMachines.settings()).resolves.toEqual(settings);
-  await expect(managedMachines.create(ask)).resolves.toEqual(lease);
-  await expect(managedMachines.list()).resolves.toEqual([lease]);
-  await expect(managedMachines.ssh(leaseId, checkoutId)).resolves.toEqual(ssh);
-  await expect(managedMachines.remove(leaseId, checkoutId)).rejects.toMatchObject({
+  await expect(managedMachines.create(ask, settings.endpoint)).resolves.toEqual(lease);
+  await expect(managedMachines.list(settings.endpoint)).resolves.toEqual([lease]);
+  await expect(managedMachines.ssh(leaseId, checkoutId, settings.endpoint)).resolves.toEqual(ssh);
+  await expect(
+    managedMachines.remove(leaseId, checkoutId, settings.endpoint),
+  ).rejects.toMatchObject({
     code: "cancelled",
   });
   expect(calls).toEqual([
     ["managed_machine_settings", {}],
-    ["managed_machine_create", { ask }],
-    ["managed_machine_list", {}],
-    ["managed_machine_ssh", { leaseId, checkoutId }],
-    ["managed_machine_remove", { leaseId, checkoutId }],
+    ["managed_machine_create", { endpoint: settings.endpoint, ask }],
+    ["managed_machine_list", { endpoint: settings.endpoint }],
+    ["managed_machine_ssh", { endpoint: settings.endpoint, leaseId, checkoutId }],
+    ["managed_machine_remove", { endpoint: settings.endpoint, leaseId, checkoutId }],
   ]);
 });
 
@@ -71,7 +73,7 @@ it("finds active and pending leases on relaunch after a lost launch reply", asyn
     throw new Error(`Unexpected command ${command}`);
   });
   await expect(
-    managedMachines.create({ projectId: "private-project", checkout: null, ttlHours: 1 }),
+    managedMachines.create({ projectId: "private-project", checkout: null, ttlHours: 1 }, endpoint),
   ).rejects.toBeDefined();
   const notify = vi.fn<(message: string) => void>();
   await scanManagedMachines(managedMachines, notify);

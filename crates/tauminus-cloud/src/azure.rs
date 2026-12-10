@@ -12,13 +12,12 @@ use std::path::PathBuf;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use specta::Type;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{AZ, Clis};
 
 /// An existing DevTest Lab in a specific subscription.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AzureScope {
     pub subscription: String,
@@ -51,7 +50,7 @@ pub struct AzureLaunch {
 }
 
 /// A provider-verified lab VM receipt.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AzureMachine {
     pub scope: AzureScope,
@@ -62,7 +61,7 @@ pub struct AzureMachine {
     pub expiry: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzureInventory {
     pub machines: Vec<AzureMachine>,

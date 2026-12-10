@@ -76,7 +76,8 @@ manifest lists. Three checks keep the manifests honest:
 - `deny.toml` bans each driver outside its adapter: `portable-pty` outside
   `tauminus-pty`, `russh` outside `tauminus-ssh`, `encoding_rs` outside
   `tauminus-charset`, `serialport` outside `tauminus-serial`, `keyring-core`
-  outside `tauminus-store`, `reqwest` outside `tauminus-sync` and the updater,
+  outside `tauminus-store`, `reqwest` outside the sync, forge and managed-cloud
+  clients and the Tauri updater,
   `arboard` outside the desktop shell, and `tauri` and `specta` outside the
   desktop shell and their plugins.
 - `cargo xtask ci` runs both, plus format, clippy, tests and the frontend
