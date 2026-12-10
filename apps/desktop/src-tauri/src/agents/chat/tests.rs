@@ -40,6 +40,12 @@ fn fixture(root: &Path) -> PathBuf {
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
+static int raw_input(void) {
+    struct termios term;
+    if(tcgetattr(STDIN_FILENO,&term))return -1;
+    cfmakeraw(&term);
+    return tcsetattr(STDIN_FILENO,TCSANOW,&term);
+}
 int main(int argc, char **argv) {
     if ((getenv("SSH_AUTH_SOCK") && *getenv("SSH_AUTH_SOCK")) || (getenv("SSH_AGENT_PID") && *getenv("SSH_AGENT_PID"))) return 94;
     if(argc==2 && !strcmp(argv[1],"--help")) {
@@ -65,18 +71,29 @@ int main(int argc, char **argv) {
         if(!strcmp(argv[i],"--settings"))settings=argv[i+1];
     }
     puts("fixture ready");fflush(stdout);
-    char input[256]; while(fgets(input,sizeof input,stdin)){
+    char input[256]; int multiline=0;
+    for(;;){
+        if(multiline){
+            size_t n=0; int byte;
+            while((byte=getchar())!=EOF && byte!='\r'){
+                if(n+1>=sizeof input)return 96;
+                input[n++]=(char)byte;
+            }
+            if(byte==EOF)break;
+            input[n]=0;
+        }else if(!fgets(input,sizeof input,stdin))break;
         if(settings && sid && access("record.py",R_OK)==0){
             int child=fork(),status=0;
             if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
                 execlp("python3","python3","record.py",pid,sid,settings,input,(char*)0);_exit(93);}
             if(child<0||waitpid(child,&status,0)<0||status!=0)return 93;
         }
+        if(!strcmp(input,"enable multiline input\n")){
+            if(raw_input())return 95;
+            multiline=1;
+        }
         if(access("capture-pastes", F_OK)==0){
-            struct termios term;
-            if(tcgetattr(STDIN_FILENO,&term))return 95;
-            cfmakeraw(&term);
-            if(tcsetattr(STDIN_FILENO,TCSANOW,&term))return 95;
+            if(raw_input())return 95;
             printf("RAW-ACK:%s",input);fflush(stdout);
             FILE *received=fopen("raw-pastes","wb");
             ssize_t n;
@@ -285,7 +302,12 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         notify(event)
         notify(event)
         if case!="overlap-missing": notify(held)
-    else: notify(event)
+    else:
+        notify(event)
+        case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
+        if body=="ready" and case in ("replay-stop","conflicting-replay"):
+            if case=="conflicting-replay": event["last_assistant_message"]="different reply"
+            notify(event)
 
 "#;
 
@@ -398,6 +420,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "stale-preview",
         "first-stale",
         "first-current",
+        "multiline-raw",
+        "replay-stop",
+        "conflicting-replay",
         "overlap-complete",
         "overlap-missing",
         "overlap-mismatch",

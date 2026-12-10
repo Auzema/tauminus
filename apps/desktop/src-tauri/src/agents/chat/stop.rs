@@ -42,9 +42,6 @@ impl Receipts {
         if value.conversation != expected {
             input.invalidate_raw_turn();
         }
-        if self.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
-            self.handoff.push(value.clone());
-        }
         if let Some(previous) = &self.latest {
             if previous.cwd != value.cwd || previous.transcript != value.transcript {
                 input.invalidate_raw_turn();
@@ -59,6 +56,12 @@ impl Receipts {
             if assistant != &value.assistant {
                 input.invalidate_raw_turn();
             }
+            // A replay contributes provenance, but no extra submitted prompt.
+            if let Some(original) = self.handoff.iter_mut().find(|r| r.prompt == value.prompt) {
+                original
+                    .ancestors
+                    .retain(|owner| value.ancestors.contains(owner));
+            }
             self.latest = Some(value);
             input.replay_stop();
             return;
@@ -69,6 +72,9 @@ impl Receipts {
             return;
         }
         self.seen.insert(value.prompt.clone(), value.assistant);
+        if self.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
+            self.handoff.push(value.clone());
+        }
         self.latest = Some(value);
         input.acknowledge();
     }

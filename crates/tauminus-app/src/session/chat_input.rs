@@ -132,7 +132,9 @@ impl ChatInput {
             .and_then(|s| s.strip_suffix(b"\x1b[201~"));
         if paste.is_none_or(|body| body.contains(&0x1b)) {
             state.touched |= !data.is_empty();
-            for _ in data.iter().filter(|b| matches!(b, b'\r' | b'\n')) {
+            // Claude's Raw editor submits on Enter (CR). Ctrl+J (LF) edits
+            // the current draft and produces no separate Stop callback.
+            for _ in data.iter().filter(|&&byte| byte == b'\r') {
                 state.raw_epoch = state.raw_epoch.saturating_add(1);
                 state.pending_stops = state.pending_stops.saturating_add(1);
             }
@@ -189,19 +191,22 @@ impl ChatInput {
         };
     }
 
-    /// A missing or malformed Stop cannot leave an earlier completion authoritative.
+    /// Conflicting or malformed evidence cannot authorize a paste or a handoff.
     pub fn invalidate_raw_turn(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .uncertain = true;
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.uncertain = true;
+        if !matches!(state.phase, Phase::Retired) {
+            state.phase = Phase::Ambiguous;
+        }
     }
 
     /// Revalidate any lease obtained before a repeated Stop narrowed the known
     /// process ancestry. It supplies no credit for another pending submission.
     pub fn replay_stop(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.raw_epoch = state.raw_epoch.saturating_add(1);
+        if state.admit() {
+            state.raw_epoch = state.raw_epoch.saturating_add(1);
+        }
     }
 
     /// Epoch zero denotes an untouched launch. A completed turn is independent of
@@ -441,6 +446,10 @@ mod tests {
         let pending = AtomicUsize::new(0);
         assert!(fence.record(&TerminalInput::Text("Saved\r".into())));
         fence.acknowledge();
+        assert!(!fence.end_if(&pending, |_, claim| {
+            fence.replay_stop();
+            claim()
+        }));
         assert!(!fence.end_if(&pending, |_, claim| {
             pending.store(1, Ordering::Release);
             claim()

@@ -137,6 +137,23 @@ impl Handoff<'_> {
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 
+    pub(super) fn check_multiline_turn(&self, key: &Value, generation: &Value) {
+        let raw = self.resume_raw(key, generation).unwrap();
+        let session = &raw["session"];
+        self.acknowledge(session, "enable multiline input");
+        self.acknowledge(session, "first line\nsecond line");
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        self.acknowledge(session, "subsequent ordinary turn");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        self.save_note(None, 1, "fresh note after multiline turn");
+        let note = self.prepare_notes();
+        assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
+        self.verify_guarded_paste(&raw, &note, &mut String::new(), &Value::Null);
+        assert_eq!(self.consume_notes(&note["notes"]), 1);
+        assert!(self.prepare_notes().is_null());
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
+    }
+
     pub(super) fn check_overlapping_turns(&self, key: &Value, generation: &Value) {
         let recorded = self.recorded_note(key, generation);
         assert_eq!(self.consume_notes(&recorded["notes"]), 1);

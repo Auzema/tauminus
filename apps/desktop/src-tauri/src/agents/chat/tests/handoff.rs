@@ -31,6 +31,28 @@ pub(super) fn run(scenario: &str) {
     let raw = fixture.open_plain();
     let old = &raw["key"];
     fixture.acknowledge(&raw["session"], "ready");
+    if matches!(scenario, "replay-stop" | "conflicting-replay") {
+        fixture.allow.store(true, Ordering::SeqCst);
+        if scenario == "conflicting-replay" {
+            assert!(fixture.open(old).is_err());
+            fixture.acknowledge(&raw["session"], "raw remains writable");
+            call(&fixture.app, "session_close", json!({"id":raw["session"]})).unwrap();
+        } else {
+            let chat = fixture.open(old).unwrap();
+            assert_eq!(chat["conversation"], raw["conversation"]);
+            fixture
+                .send(old, &chat["generation"], "after replay")
+                .unwrap();
+            fixture.assistant_for(&chat["generation"]);
+            call(
+                &fixture.app,
+                "agent_chat_close",
+                json!({"key":old,"generation":chat["generation"]}),
+            )
+            .unwrap();
+        }
+        return;
+    }
     if !fixture.check_eligibility(&raw) {
         return;
     }
@@ -44,6 +66,10 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
+    if scenario == "multiline-raw" {
+        fixture.check_multiline_turn(old, first);
+        return;
+    }
     if scenario == "cold-seed" {
         fixture.seed_cold_resume(old, first, &raw["conversation"], &transcript);
         // The next test process reopens this same application data and project.
