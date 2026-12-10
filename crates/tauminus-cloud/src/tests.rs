@@ -229,4 +229,5 @@ esac"#,
     );
 }
 
+mod gce;
 mod machines;

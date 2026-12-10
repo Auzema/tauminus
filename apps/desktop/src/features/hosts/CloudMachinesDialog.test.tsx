@@ -145,6 +145,7 @@ it("keeps successful scope results alongside scan failures and uses the selected
   let terminating = false;
   client.scopes.mockResolvedValue([scope, denied, other]);
   client.list.mockImplementation(async (checked) => {
+    if ("project" in checked) throw new Error("Unexpected Google scope");
     if (checked.account === denied.account) throw new Error("Account unavailable");
     return {
       machines: checked.region === scope.region ? [machine] : terminating ? [] : [target],
@@ -156,7 +157,7 @@ it("keeps successful scope results alongside scan failures and uses the selected
   });
   const notify = await show(client);
   expect(notify).toHaveBeenCalledExactlyOnceWith(
-    "2 tagged EC2 instances found. Some AWS inventory checks failed. Open Worktree machines in the Hosts menu to review.",
+    "2 tagged cloud instances found. Some cloud inventory checks failed. Open Worktree machines in the Hosts menu to review.",
   );
   await expect
     .element(page.getByRole("alert").filter({ hasText: "Account unavailable" }))
@@ -188,7 +189,7 @@ it("counts one instance across AWS profile aliases and cleans up with its succes
   client.terminate.mockRejectedValueOnce(cancelled);
   const notify = await show(client);
   expect(notify).toHaveBeenCalledExactlyOnceWith(
-    "1 tagged EC2 instance found. Open Worktree machines in the Hosts menu to review.",
+    "1 tagged cloud instance found. Open Worktree machines in the Hosts menu to review.",
   );
   expect(page.getByRole("listitem").elements()).toHaveLength(1);
   await button("Review termination").click();
@@ -227,8 +228,8 @@ it("forgets only a verified-empty saved scope and shows a refusal without droppi
     forgotten ? [scope, incomplete] : [scope, empty, incomplete],
   );
   client.list.mockImplementation(async (listed) => ({
-    machines: listed.region === scope.region ? [machine] : [],
-    incomplete: listed.region === incomplete.region,
+    machines: "region" in listed && listed.region === scope.region ? [machine] : [],
+    incomplete: "region" in listed && listed.region === incomplete.region,
   }));
   client.forget
     .mockRejectedValueOnce(new Error("An unresolved reservation remains"))
@@ -236,7 +237,7 @@ it("forgets only a verified-empty saved scope and shows a refusal without droppi
       forgotten = true;
     });
   await show(client);
-  await page.getByText("Saved AWS scopes with no tagged instances").click();
+  await page.getByText("Saved cloud scopes with no tagged instances").click();
   const actions = page.getByRole("button", { name: /^Forget /u });
   expect(actions.elements()).toHaveLength(1);
   const forget = button("Forget 012345678901 · eu-west-1 · fixture");
@@ -263,5 +264,108 @@ it("finds tagged instances in a user-specified scope with no saved scope", async
   expect(client.list).toHaveBeenCalledExactlyOnceWith(scope);
   await expect.element(page.getByText(machine.instanceId, { exact: true })).toBeVisible();
   expect(client.create).not.toHaveBeenCalled();
+  expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("reviews a Google VM for a registered checkout and uses its receipt for SSH and cleanup", async () => {
+  const client = fixture();
+  const google = { project: "example-project", zone: "us-central1-a" };
+  const target = {
+    ...machine,
+    scope: google,
+    instanceId: "12345",
+    originalInstanceId: "12345",
+    checkout: "/work/docs-b",
+  };
+  client.scopes.mockResolvedValue([google]);
+  client.list.mockResolvedValue({ machines: [target], incomplete: false });
+  client.create.mockResolvedValue(target);
+  const notify = await show(client);
+  expect(notify).toHaveBeenCalledOnce();
+  expect(client.list).toHaveBeenCalledWith(google);
+  await button("New Google Cloud machine").click();
+  await expect
+    .element(page.getByText(/Stopping or suspending it early clears the termination time/u))
+    .toBeVisible();
+  await expect
+    .element(page.getByText(/Disk charges continue until the disks are deleted/u))
+    .toBeVisible();
+  await expect
+    .element(page.getByText(/manually clean up any remaining VM and disks/u))
+    .toBeVisible();
+  await button("Local project").click();
+  await page.getByRole("option", { name: /Docs/u }).click();
+  await button("Checkout").click();
+  await page.getByRole("option", { name: /task\/beta/u }).click();
+  await page
+    .getByLabelText("Google Cloud project ID", { exact: true })
+    .first()
+    .fill(google.project);
+  await page.getByLabelText("Compute Engine zone", { exact: true }).first().fill(google.zone);
+  await page.getByLabelText("Machine type", { exact: true }).fill("e2-micro");
+  await page.getByLabelText("Subnet", { exact: true }).fill("default");
+  await button("Review launch").click();
+  expect(client.create).toHaveBeenCalledExactlyOnceWith({
+    scope: google,
+    worktree: local.id,
+    checkout: "/work/docs-b",
+    machineType: "e2-micro",
+    subnet: "default",
+    ttlHours: 1,
+  });
+  await button("Prepare pinned SSH").click();
+  expect(client.ssh).toHaveBeenCalledWith(target);
+  await expect
+    .element(page.getByText("SSH host key pinned from the Google Cloud console."))
+    .toBeVisible();
+  await page.getByText("Manual cleanup in Compute Engine").click();
+  await expect.element(page.getByText(google.project, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(google.zone, { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("tauminus-" + target.clientToken, { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText(target.instanceId, { exact: true }).last()).toBeVisible();
+  expect(button("Review termination").query()).toBeNull();
+  expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("keeps a Google VM with changed terms visible for manual cleanup and prevents SSH", async () => {
+  const client = fixture();
+  const google = { project: "example-project", zone: "us-central1-a" };
+  const reason = "The name now identifies a different VM. Review both IDs in Compute Engine.";
+  const changed = {
+    ...machine,
+    scope: google,
+    instanceId: "54321",
+    originalInstanceId: "12345",
+    cleanupReason: reason,
+  };
+  client.scopes.mockResolvedValue([google]);
+  client.list.mockResolvedValue({ machines: [changed], incomplete: false });
+  await show(client);
+  await expect.element(page.getByText(reason)).toBeVisible();
+  await expect.element(button("Prepare pinned SSH")).toHaveAttribute("aria-disabled", "true");
+  await page.getByText("Manual cleanup in Compute Engine").click();
+  await expect.element(page.getByText(changed.originalInstanceId, { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText(/If the IDs differ, leave the current VM in place/u))
+    .toBeVisible();
+  expect(button("Review termination").query()).toBeNull();
+  expect(client.ssh).not.toHaveBeenCalled();
+  expect(client.terminate).not.toHaveBeenCalled();
+});
+
+it("asks for original launch records when this device only has the inventory ID", async () => {
+  const client = fixture();
+  const google = { project: "example-project", zone: "us-central1-a" };
+  client.scopes.mockResolvedValue([google]);
+  client.list.mockResolvedValue({
+    machines: [{ ...machine, scope: google, instanceId: "54321" }],
+    incomplete: false,
+  });
+  await show(client);
+  await page.getByText("Manual cleanup in Compute Engine").click();
+  await expect.element(page.getByText(/no recorded original instance ID/u)).toBeVisible();
+  await expect.element(page.getByText(/against the original launch records/u)).toBeVisible();
   expect(client.terminate).not.toHaveBeenCalled();
 });

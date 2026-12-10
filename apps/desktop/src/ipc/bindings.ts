@@ -710,11 +710,11 @@ export const commands = {
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
 	cloudMachineScopes: () => typedError<CloudMachineScope[], CommandError>(__TAURI_INVOKE("cloud_machine_scopes")),
-	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
+	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
-	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
-	cloudMachineTerminate: (machine: CloudMachineView) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
-	cloudMachineSsh: (machine: CloudMachineView) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
+	cloudMachineTerminate: (machine: CloudMachineView_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
+	cloudMachineSsh: (machine: CloudMachineView_Deserialize) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
 	/**
 	 *  Returns the running application's version string and any staged update
 	 *  recovered on startup that can be retried offline. Only re-inspects the
@@ -1574,36 +1574,32 @@ export type CloudMachineAsk_Deserialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	checkout?: string | null,
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
 	ttlHours: number,
-};
+} & CloudMachineSettings;
 
 export type CloudMachineAsk_Serialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	checkout?: string | null,
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
 	ttlHours: number,
-};
+} & CloudMachineSettings;
 
-export type CloudMachineInventory = {
-	machines: CloudMachineView[],
+export type CloudMachineInventory = CloudMachineInventory_Serialize | CloudMachineInventory_Deserialize;
+
+export type CloudMachineInventory_Deserialize = {
+	machines: CloudMachineView_Deserialize[],
 	incomplete: boolean,
 };
 
-export type CloudMachineScope = {
-	profile: string,
-	account: string,
-	region: string,
+export type CloudMachineInventory_Serialize = {
+	machines: CloudMachineView_Serialize[],
+	incomplete: boolean,
 };
+
+/**  The original AWS object remains valid in saved reservations and IPC requests. */
+export type CloudMachineScope = Ec2Scope | GceScope;
+
+export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { machineType?: never; subnet?: never } | ({ machineType: string; subnet: string }) & { imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; subnetId?: never };
 
 export type CloudMachineSshView = {
 	address: string,
@@ -1611,7 +1607,9 @@ export type CloudMachineSshView = {
 	configPath: string,
 };
 
-export type CloudMachineView = {
+export type CloudMachineView = CloudMachineView_Serialize | CloudMachineView_Deserialize;
+
+export type CloudMachineView_Deserialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	projectId?: string | null,
@@ -1620,6 +1618,21 @@ export type CloudMachineView = {
 	clientToken: string,
 	expiresAt: number,
 	address: string | null,
+	cleanupReason?: string | null,
+	originalInstanceId?: string | null,
+};
+
+export type CloudMachineView_Serialize = {
+	scope: CloudMachineScope,
+	worktree: string,
+	projectId: string | null,
+	checkout: string | null,
+	instanceId: string,
+	clientToken: string,
+	expiresAt: number,
+	address: string | null,
+	cleanupReason?: string | null,
+	originalInstanceId?: string | null,
 };
 
 export type CloudMoved = {
@@ -1831,6 +1844,12 @@ export type DroppedFiles_Serialize = {
 	/**  Where they were dropped, in CSS pixels from the window's top left. */
 	x: number | null,
 	y: number | null,
+};
+
+export type Ec2Scope = {
+	profile: string,
+	account: string,
+	region: string,
 };
 
 /**  A character set a host's shell may speak, by its WHATWG name. */
@@ -2243,6 +2262,11 @@ export type FsWriteView = {
 	entry: FsEntryView,
 	sha256: string,
 	bytesWritten: number | null,
+};
+
+export type GceScope = {
+	project: string,
+	zone: string,
 };
 
 export type GitBranchView = {

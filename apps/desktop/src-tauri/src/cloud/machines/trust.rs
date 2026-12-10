@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{CloudMachineSshView, CommandError, Ec2Machine, failed, safe_word, state};
+use super::{CloudMachineSshView, CommandError, Receipt, failed, safe_word, state};
 use std::fs;
 use std::io::{self, Write as _};
 use std::net::IpAddr;
@@ -32,35 +32,33 @@ fn immutable(path: &Path, expected: &[u8], mismatch: &str) -> Result<(), Command
 
 pub(super) fn config(
     dir: &Path,
-    m: &Ec2Machine,
+    m: &Receipt,
     address: &str,
     key: &str,
 ) -> Result<CloudMachineSshView, CommandError> {
     let address = address.parse::<IpAddr>().map_err(failed)?.to_string();
+    let (account, location) = m.scope.location();
     if ![
-        &m.scope.account,
-        &m.scope.region,
-        &m.instance_id,
-        &m.client_token,
+        account,
+        location,
+        m.instance_id.as_str(),
+        m.client_token.as_str(),
     ]
     .iter()
-    .all(|part| safe_word(part, 128) && part.as_str() != "." && part.as_str() != "..")
+    .all(|part| safe_word(part, 128) && *part != "." && *part != "..")
     {
-        return Err(failed("Invalid EC2 identity"));
+        return Err(failed("Invalid instance identity"));
     }
     let _book = state::Book::open(dir)?;
     let identity = dir
         .join("pins")
-        .join(&m.scope.account)
-        .join(&m.scope.region)
+        .join(account)
+        .join(location)
         .join(&m.instance_id)
         .join(&m.client_token);
     state::private_dir(&identity).map_err(failed)?;
     let known = identity.join("known_hosts");
-    let alias = format!(
-        "{}.{}.{}.tauminus",
-        &m.instance_id, &m.scope.region, &m.scope.account
-    );
+    let alias = format!("{}.{}.{}.tauminus", &m.instance_id, location, account);
     let line = format!("{alias} {key}\n");
     immutable(
         &known,

@@ -1,7 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::provider::Ec2Scope;
 use super::*;
+
+impl Machines {
+    // Provider-only fixtures exercise the ledger after the checkout has been approved.
+    async fn create(
+        &self,
+        ask: &CloudMachineAsk,
+        folder: &Path,
+    ) -> Result<CloudMachineView, CommandError> {
+        self.create_checked(ask, folder, || std::future::ready(Ok(())))
+            .await
+    }
+}
+
+fn stub_checkout(path: &str) -> Checkout {
+    Checkout {
+        folder: path.into(),
+        directories: Vec::new(),
+    }
+}
 
 struct Scratch(PathBuf);
 impl Scratch {
@@ -16,37 +36,50 @@ impl Drop for Scratch {
 }
 
 fn ask(id: &str) -> CloudMachineAsk {
-    CloudMachineAsk {
-        scope: CloudMachineScope {
-            profile: "dev".into(),
-            account: "123456789012".into(),
-            region: "eu-west-1".into(),
-        },
-        worktree: id.into(),
-        checkout: None,
-        image_id: "ami-01234567".into(),
-        instance_type: "t3.micro".into(),
-        subnet_id: "subnet-01234567".into(),
-        security_group_id: "sg-01234567".into(),
-        key_name: "dev".into(),
-        ttl_hours: 1,
-    }
+    serde_json::from_value(serde_json::json!({
+        "scope": { "profile": "dev", "account": "123456789012", "region": "eu-west-1" },
+        "worktree": id, "imageId": "ami-01234567", "instanceType": "t3.micro",
+        "subnetId": "subnet-01234567", "securityGroupId": "sg-01234567",
+        "keyName": "dev", "ttlHours": 1
+    }))
+    .unwrap()
+}
+
+fn setting(ask: &CloudMachineAsk, field: &str, value: &str) -> CloudMachineAsk {
+    let mut json = serde_json::to_value(ask).unwrap();
+    json[field] = serde_json::json!(value);
+    serde_json::from_value(json).unwrap()
+}
+
+fn aws_scope(scope: &mut CloudMachineScope) -> &mut Ec2Scope {
+    let CloudMachineScope::Ec2(s) = scope else {
+        panic!("expected EC2 scope")
+    };
+    s
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn invalid_requests_never_run_and_only_a_fresh_definitive_rejection_releases_the_token() {
+fn aws_launch_fixture(dir: &Path) -> Machines {
     use std::os::unix::fs::PermissionsExt;
-    let dir = Scratch::new();
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let aws = dir.0.join("aws");
+    std::fs::create_dir_all(dir).unwrap();
+    let aws = dir.join("aws");
     std::fs::write(&aws, r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 case "$*" in
 *export-credentials*) echo '{"Version":1,"AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","SessionToken":"fixture-session"}' ;;
-*get-caller-identity*) echo '{"Account":"123456789012"}' ;;
-*describe-instances*) echo '{"Reservations":[]}' ;;
+*get-caller-identity*)
+  if [ -d checkout-at-account-check ] && [ -f book/reservations.json ]; then
+    mv project before-account-check
+    mv checkout-at-account-check project
+  fi
+  echo '{"Account":"123456789012"}' ;;
+*describe-instances*)
+  if [ -d next-checkout ]; then
+    mv project before-inventory
+    mv next-checkout project
+  fi
+  echo '{"Reservations":[]}' ;;
 *run-instances*)
   token=''
   while [ "$#" -gt 0 ]; do
@@ -63,21 +96,30 @@ case "$*" in
     success)
       expiry=${tags##*tauminus:expires,Value=}
       expiry=${expiry%%\}*}
-      printf '{"OwnerId":"123456789012","Instances":[{"InstanceId":"i-01234567","ClientToken":"%s","Tags":[{"Key":"tauminus:managed","Value":"worktree-v1"},{"Key":"tauminus:worktree","Value":"project-a"},{"Key":"tauminus:launch","Value":"%s"},{"Key":"tauminus:expires","Value":"%s"}]}]}\n' "$token" "$token" "$expiry"
+      worktree=${tags##*tauminus:worktree,Value=}
+      worktree=${worktree%%\}*}
+      printf '{"OwnerId":"123456789012","Instances":[{"InstanceId":"i-01234567","ClientToken":"%s","Tags":[{"Key":"tauminus:managed","Value":"worktree-v1"},{"Key":"tauminus:worktree","Value":"%s"},{"Key":"tauminus:launch","Value":"%s"},{"Key":"tauminus:expires","Value":"%s"}]}]}\n' "$token" "$worktree" "$token" "$expiry"
       ;;
   esac ;;
 *) exit 3 ;;
 esac
 "#).unwrap();
     std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let ledger = dir.0.join("book");
-    let service = Machines::new(
-        ledger.clone(),
-        Clis::in_dirs(vec![dir.0.clone()], std::time::Duration::from_secs(5)),
-    );
+    Machines::new(
+        dir.join("book"),
+        Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5)),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invalid_requests_never_run_and_only_a_fresh_definitive_rejection_releases_the_token() {
+    let dir = Scratch::new();
+    let service = aws_launch_fixture(&dir.0);
+    let ledger = &service.directory;
     let folder = Path::new("/work/a");
     let mut request = ask("project-a");
-    request.image_id = "ami-bad".into();
+    request = setting(&request, "imageId", "ami-bad");
     assert!(
         service
             .create(&request, folder)
@@ -88,7 +130,7 @@ esac
     );
     assert!(!ledger.join("reservations.json").exists());
     assert!(!dir.0.join("launches").exists());
-    request.image_id = "ami-01234567".into();
+    request = setting(&request, "imageId", "ami-01234567");
     std::fs::write(dir.0.join("mode"), "reject").unwrap();
     assert!(
         service
@@ -98,13 +140,12 @@ esac
             .message
             .contains("InsufficientInstanceCapacity")
     );
-    request.image_id = "ami-76543210".into();
+    request = setting(&request, "imageId", "ami-76543210");
     std::fs::write(dir.0.join("mode"), "ambiguous").unwrap();
     assert!(service.create(&request, folder).await.is_err());
     std::fs::write(dir.0.join("mode"), "reject").unwrap();
     assert!(service.create(&request, folder).await.is_err());
-    let mut changed = request.clone();
-    changed.subnet_id = "subnet-76543210".into();
+    let changed = setting(&request, "subnetId", "subnet-76543210");
     assert!(service.create(&changed, folder).await.is_err());
     std::fs::write(dir.0.join("mode"), "success").unwrap();
     let receipt = service.create(&request, folder).await.unwrap();
@@ -179,7 +220,7 @@ fn a_restart_reuses_the_exact_reservation_and_aliases_cannot_bypass_quota() {
     );
     for i in 1..4 {
         let mut next = ask(&format!("project-{i}"));
-        next.scope.profile = "alias".into();
+        aws_scope(&mut next.scope).profile = "alias".into();
         after
             .reserve(&next, &PathBuf::from(format!("/work/{i}")), &[], 20)
             .unwrap();
@@ -216,7 +257,8 @@ async fn a_shutdown_ack_keeps_an_expired_reservation_until_ec2_confirms_terminat
                 {"Key":"tauminus:expires","Value":launch.expires_at.to_string()}]
     });
     let inventory = |rows: Vec<serde_json::Value>| {
-        json!({"Reservations":[{"OwnerId":request.scope.account,"Instances":rows}]}).to_string()
+        json!({"Reservations":[{"OwnerId":request.scope.location().0,"Instances":rows}]})
+            .to_string()
     };
     let empty = inventory(vec![]);
     let write = |name, value| std::fs::write(dir.0.join(name), value).unwrap();
@@ -292,7 +334,7 @@ esac
             .await
             .unwrap_err()
             .message
-            .contains("EC2 still has this launch")
+            .contains("provider still has this launch")
     );
     write("token", empty);
     assert!(
@@ -338,8 +380,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
         book.reserve(&request, folder, &[], 20).unwrap(),
         (launch.clone(), false)
     );
-    let mut corrected = request.clone();
-    corrected.instance_type = "t3.small".into();
+    let corrected = setting(&request, "instanceType", "t3.small");
     assert!(book.reserve(&corrected, folder, &[], 20).is_err());
     assert!(
         book.reconcile(&request, folder, &[], 5000, |_, _| ready(Ok(Active)))
@@ -364,7 +405,8 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     assert!(fresh);
     assert_ne!(replacement.client_token, launch.client_token);
     book.observed(
-        &Ec2Machine {
+        &Receipt {
+            gce_settings: None,
             scope: replacement.scope.clone(),
             worktree: corrected.worktree.clone(),
             expires_at: replacement.expires_at,
@@ -373,6 +415,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
             client_token: replacement.client_token.clone(),
         },
         4210,
+        ReceiptSource::Inventory,
     )
     .unwrap();
     drop(book);
@@ -391,8 +434,9 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
 #[test]
 fn console_pin_is_immutable_and_the_config_requires_it() {
     let dir = Scratch::new();
-    let m = Ec2Machine {
-        scope: (&ask("a").scope).into(),
+    let m = Receipt {
+        gce_settings: None,
+        scope: ask("a").scope,
         instance_id: "i-01234567".into(),
         client_token: "approved".into(),
         worktree: "a".into(),
@@ -418,8 +462,9 @@ fn console_pin_is_immutable_and_the_config_requires_it() {
 #[cfg(target_os = "linux")]
 fn openssh_resolves_the_generated_config_and_finds_the_console_key() {
     let dir = Scratch::new();
-    let m = Ec2Machine {
-        scope: (&ask("a").scope).into(),
+    let m = Receipt {
+        gce_settings: None,
+        scope: ask("a").scope,
         instance_id: "i-01234567".into(),
         client_token: "fixture".into(),
         worktree: "a".into(),
@@ -475,7 +520,7 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
     let result = approved_create(
         &service,
         &request,
-        || std::future::ready(Ok(PathBuf::from("/work/a"))),
+        || std::future::ready(Ok(stub_checkout("/work/a"))),
         async |question| {
             for field in [
                 "billable",
@@ -504,7 +549,7 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
         || {
             let n = calls.get();
             calls.set(n + 1);
-            std::future::ready(Ok(PathBuf::from(if n == 0 {
+            std::future::ready(Ok(stub_checkout(if n == 0 {
                 "/work/a"
             } else {
                 "/work/replacement"
@@ -520,6 +565,158 @@ async fn declining_or_changing_the_project_during_native_confirmation_never_rese
             .contains("changed during confirmation")
     );
     assert!(!dir.0.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn registered_ec2_project_without_file_ids_passes_checkout_consent() {
+    use crate::ipc_tests::{app, call};
+    use std::cell::Cell;
+    use tauri::Manager as _;
+
+    let (app, _app_dir) = app("machine-checkout-without-file-ids");
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("project");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&folder)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let added = call(
+        &app,
+        "project_add",
+        serde_json::json!({"input":{"path":folder}}),
+    )
+    .unwrap();
+    let project = added["added"]["id"].as_str().unwrap();
+    let projects = app.state::<ProjectsState>();
+    let service = Machines::new(
+        temp.path().join("book"),
+        Clis::in_dirs(Vec::new(), std::time::Duration::from_secs(1)),
+    );
+    let approvals = Cell::new(0);
+    let result = tauri::async_runtime::block_on(approved_create(
+        &service,
+        &ask(project),
+        || {
+            project_folder_with(
+                &projects,
+                project,
+                None,
+                directory::HeldDirectory::open_without_file_ids,
+            )
+        },
+        |question| {
+            assert!(question.contains(&folder.canonicalize().unwrap().display().to_string()));
+            for path in [&folder, &folder.join(".git")] {
+                let error = std::fs::rename(path, temp.path().join("moved")).unwrap_err();
+                assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error}");
+            }
+            approvals.set(approvals.get() + 1);
+            std::future::ready(Ok(()))
+        },
+    ));
+    assert_eq!(approvals.get(), 1);
+    // The empty provider search path stops this request at inventory after revalidation.
+    assert_eq!(
+        result.unwrap_err().message,
+        service.clis.program("aws").unwrap_err()
+    );
+    assert!(service.directory.join("machines.lock").is_file());
+    assert!(!service.directory.join("reservations.json").exists());
+    std::fs::rename(&folder, temp.path().join("moved")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_consent_follows_the_selected_checkout_across_confirmation_and_inventory() {
+    use crate::ipc_tests::{app, call};
+    use tauri::Manager as _;
+    let (app, _scratch) = app("machine-checkout-consent");
+    let dir = Scratch::new();
+    let service = aws_launch_fixture(&dir.0);
+    let folder = dir.0.join("project");
+    let init = |path: &Path| {
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    init(&folder);
+    let added = call(
+        &app,
+        "project_add",
+        serde_json::json!({"input":{"path":folder}}),
+    )
+    .unwrap();
+    let project = added["added"]["id"].as_str().unwrap();
+    let request = ask(project);
+    let projects = app.state::<ProjectsState>();
+    let resolve = || project_folder(&projects, project, None);
+    let no_launch = || {
+        assert!(!service.directory.join("reservations.json").exists());
+        assert!(!dir.0.join("launches").exists());
+    };
+    tauri::async_runtime::block_on(async {
+        let changed = approved_create(&service, &request, resolve, async |_| {
+            std::fs::rename(&folder, dir.0.join("old-project")).unwrap();
+            init(&folder);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(changed.message.contains("changed during confirmation"));
+        no_launch();
+
+        let changed = approved_create(&service, &request, resolve, async |_| {
+            std::fs::rename(folder.join(".git"), dir.0.join("old-git")).unwrap();
+            init(&folder);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(changed.message.contains("changed during confirmation"));
+        no_launch();
+        init(&dir.0.join("next-checkout"));
+        let changed = approved_create(&service, &request, resolve, async |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(dir.0.join("before-inventory").is_dir());
+        assert!(changed.message.contains("changed during confirmation"));
+        no_launch();
+        init(&dir.0.join("checkout-at-account-check"));
+        let changed = approved_create(&service, &request, resolve, async |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(dir.0.join("before-account-check").is_dir());
+        assert!(changed.message.contains("changed during confirmation"));
+        assert!(!dir.0.join("launches").exists());
+        let ledger: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(service.directory.join("reservations.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["reservations"], serde_json::json!([]));
+
+        std::fs::write(dir.0.join("mode"), "success").unwrap();
+        let machine = approved_create(&service, &request, resolve, async |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(machine.worktree, project);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    });
 }
 
 #[test]
@@ -553,7 +750,8 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     let (retry, fresh) = book.reserve(&first, first_path, &[], 30).unwrap();
     assert!(!fresh);
     assert_eq!(retry, one);
-    let machine = Ec2Machine {
+    let machine = Receipt {
+        gce_settings: None,
         scope: one.scope,
         worktree: one.worktree,
         instance_id: "i-01234567".into(),
@@ -574,12 +772,12 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     let mut book = Book::open(&dir.0).unwrap();
     for i in 0..32 {
         let mut r = ask(&format!("tree-{i}"));
-        r.scope.account = format!("{i:012}");
+        aws_scope(&mut r.scope).account = format!("{i:012}");
         let (_, fresh) = book.reserve(&r, Path::new(&r.worktree), &[], 100).unwrap();
         assert!(fresh);
     }
     let mut next = ask("new");
-    next.scope.account = "999999999999".into();
+    aws_scope(&mut next.scope).account = "999999999999".into();
     assert!(book.reserve(&next, Path::new("new"), &[], 101).is_err());
     let scope = book.scopes()[0].clone();
     for state in [Absent, Active] {
@@ -596,7 +794,7 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     );
     assert_eq!(book.scopes().len(), 32);
     book.forget(&scope, 101, |s, token| {
-        assert_eq!(s, (&scope).into());
+        assert_eq!(s, scope);
         assert!(!token.is_empty());
         ready(Ok(Terminated))
     })
@@ -611,4 +809,525 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
             .unwrap()
             .1
     );
+}
+
+#[tokio::test]
+async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change() {
+    let dir = Scratch::new();
+    let service = Machines::new(
+        dir.0.clone(),
+        Clis::in_dirs(vec![], std::time::Duration::from_secs(1)),
+    );
+    let mut request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":"us-central1-a"},
+        "worktree":"example","checkout":"/work/task-a","machineType":"e2-micro","subnet":"default","ttlHours":1
+    })).unwrap();
+    let denied = approved_create(
+        &service,
+        &request,
+        || std::future::ready(Ok(stub_checkout("/work/task-a"))),
+        async |message| {
+            for expected in [
+                "billable Google Cloud",
+                "example-project",
+                "us-central1-a",
+                "e2-micro",
+                "default",
+                "/work/task-a",
+                "1 hours",
+                "Stopping or suspending the VM early clears the termination time",
+                "Disk charges continue",
+                "manually",
+            ] {
+                assert!(message.contains(expected), "{message}");
+            }
+            Err(CommandError::new(ErrorCode::Cancelled, "Cancelled"))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Cancelled);
+    assert!(!dir.0.exists());
+    let path = Path::new("/work/task-a");
+    let (first, fresh) = Book::open(&dir.0)
+        .unwrap()
+        .reserve(&request, path, &[], 100)
+        .unwrap();
+    assert!(fresh);
+    let mut book = Book::open(&dir.0).unwrap();
+    assert_eq!(
+        book.reserve(&request, path, &[], 101).unwrap(),
+        (first, false)
+    );
+    assert!(book.reserve(&ask("ec2"), path, &[], 101).is_err());
+    let CloudMachineScope::Google(ref mut scope) = request.scope else {
+        panic!("expected Google scope")
+    };
+    scope.zone = "us-central1-b".into();
+    for index in 1..=4 {
+        let checkout = format!("/work/other-{index}");
+        request.checkout = Some(checkout.clone());
+        let result = book.reserve(&request, Path::new(&checkout), &[], 102);
+        if index == 4 {
+            assert_eq!(result.unwrap_err().code, ErrorCode::LimitReached);
+        } else {
+            assert!(result.unwrap().1);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn google_launch_fixture(dir: &Path) -> impl Fn() -> Machines + '_ {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(dir).unwrap();
+    let cli = dir.join("gcloud");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+operation() {
+  printf '{"id":"517","name":"fixture-insert","operationType":"insert","zone":"%s","selfLink":"%s/operations/fixture-insert","targetLink":"%s/instances/%s",%s}' "$scope" "$scope" "$scope" "$name" "$1"
+}
+case "$2:$3" in
+  disks:list) cat disks; exit 0 ;;
+  images:list) cat images; exit 0 ;;
+  operations:describe) echo read >> operation-reads; cat operation; exit 0 ;;
+esac
+case "$3" in
+  list) cat inventory ;;
+  describe) cat instance ;;
+  get-serial-port-output) cat serial; cp after-serial instance ;;
+  create)
+    name=$4
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = --labels ]; then printf '%s' "$2" > labels; fi
+      if [ "$1" = --termination-time ]; then expiry=$2; fi
+      if [ "$1" = --zone ]; then zone=$2; fi
+      shift
+    done
+    echo "$zone" >> attempted-zones
+    if [ -f deny ]; then
+      echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource:" >&2
+      cat deny >&2
+      exit 1
+    fi
+    project="https://www.googleapis.com/compute/v1/projects/example-project"
+    scope="$project/zones/$zone"
+    result='"status":"PENDING"'
+    if [ "$zone" = us-central1-b ]; then
+      reply=$(cat first-zone-reply)
+      case "$reply" in
+        operation) operation '"status":"DONE","error":{"errors":[{"code":"POOL_CAPACITY_INSUFFICIENT"}]}' > operation ;;
+        unreadable) printf '{' > operation ;;
+        unreadable-insert) printf '{'; exit 0 ;;
+        *) printf 'ERROR: (gcloud.compute.instances.create) %s\n' "$reply" >&2; exit 1 ;;
+      esac
+    else
+      echo create >> writes
+      image="https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/debian-12-fixture"
+      disk="$scope/disks/worktree-boot"
+      printf '[{"selfLink":"%s","sourceImage":"%s","sourceImageId":"302"}]' "$disk" "$image" > disks
+      printf '[{"selfLink":"%s","family":"debian-12","id":"302"}]' "$image" > images
+      labels=$(sed 's/=/":"/g;s/,/","/g' labels)
+      cat > candidate <<EOF
+{"id":"123456","name":"$name","zone":"$scope","selfLink":"$scope/instances/$name","labels":{"$labels"},
+ "scheduling":{"terminationTime":"$expiry","instanceTerminationAction":"DELETE"},
+ "disks":[{"boot":true,"autoDelete":true,"source":"$disk"}],"serviceAccounts":[],
+ "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},"machineType":"$scope/machineTypes/n2-standard-2",
+ "networkInterfaces":[{"subnetwork":"$project/regions/us-central1/subnetworks/default","accessConfigs":[{"natIP":"192.0.2.9"}]}]}
+EOF
+      if [ -f first-zone-reply ]; then
+        cp candidate instance
+        result='"status":"DONE","targetId":"123456"'
+      fi
+    fi
+    printf '[%s]\n' "$(operation "$result")" ;;
+  *) exit 3 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("inventory"), "[]").unwrap();
+    move || {
+        Machines::new(
+            dir.join("ledger"),
+            Clis::in_dirs(vec![dir.to_owned()], std::time::Duration::from_secs(5)),
+        )
+    }
+}
+
+#[cfg(unix)]
+fn google_launch_request(zone: &str) -> CloudMachineAsk {
+    serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":zone},
+        "worktree":"notes","checkout":"/work/task","machineType":"n2-standard-2","subnet":"default","ttlHours":1
+    })).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn google_zone_retry_requires_a_definitive_capacity_refusal() {
+    let folder = Path::new("/work/task");
+    let first = google_launch_request("us-central1-b");
+    let retry = google_launch_request("us-central1-a");
+    let exhausted = "The zone 'projects/example-project/zones/us-central1-b' does not have enough \
+        resources available to fulfill the request. Try a different zone, or try again later.";
+    let exhausted_with_details = "\
+---
+code: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS
+errorDetails:
+- errorInfo:
+    domain: compute.googleapis.com
+    metadata:
+      vmType: n2-standard-2
+      zone: us-central1-b
+      zonesAvailable: us-central1-a
+    reason: cpu_availability
+message: A n2-standard-2 VM instance is currently unavailable in the us-central1-b
+  zone, because of cpu_availability root cause(s). Consider trying your request in
+  the us-central1-a zone(s), which currently has capacity to accommodate your request.";
+    let localized = exhausted_with_details.replace(
+        "- errorInfo:",
+        "- localizedMessage:
+    locale: en-US
+    message: A n2-standard-2 VM instance is currently unavailable in the us-central1-b zone.
+- errorInfo:",
+    );
+    let wrong_zone = localized.replace("zone: us-central1-b", "zone: us-central1-a");
+    let pool_capacity = "The system can't create 1 instance(s) because there is not enough \
+        resource(s) in the selected us-central1-b zone. Request fewer resources, select a \
+        different machine type or zone, or use a reservation to secure the required capacity.";
+    let mixed = format!("{pool_capacity}, Operation status unknown");
+    for (reply, definitive) in [
+        (exhausted, true),
+        (exhausted_with_details, true),
+        (pool_capacity, true),
+        (mixed.as_str(), false),
+        ("operation", true),
+        ("unreadable", false),
+        ("unreadable-insert", false),
+        ("Connection reset", false),
+        (wrong_zone.as_str(), false),
+        (localized.as_str(), true),
+    ] {
+        let dir = Scratch::new();
+        let start = google_launch_fixture(&dir.0);
+        std::fs::write(dir.0.join("first-zone-reply"), reply).unwrap();
+        let error = start().create(&first, folder).await.unwrap_err();
+        assert_eq!(
+            dir.0.join("operation-reads").exists(),
+            matches!(reply, "operation" | "unreadable"),
+            "{reply}"
+        );
+        let dispatched_token = || {
+            std::fs::read_to_string(dir.0.join("labels"))
+                .unwrap()
+                .split(',')
+                .find_map(|label| label.strip_prefix("tauminus-launch="))
+                .filter(|token| !token.is_empty())
+                .expect("gcloud create must receive a launch token")
+                .to_owned()
+        };
+        let previous = dispatched_token();
+        let next = start().create(&retry, folder).await;
+        let attempts = std::fs::read_to_string(dir.0.join("attempted-zones")).unwrap();
+        if definitive {
+            assert_eq!(attempts, "us-central1-b\nus-central1-a\n", "{reply}");
+            let machine = next.unwrap();
+            assert_eq!(machine.scope, retry.scope);
+            assert_eq!(machine.checkout.as_deref(), Some("/work/task"));
+            assert_eq!(machine.original_instance_id.as_deref(), Some("123456"));
+            assert_eq!(dispatched_token(), machine.client_token, "{reply}");
+            assert_ne!(previous, machine.client_token, "{reply}");
+        } else {
+            assert!(
+                next.unwrap_err().message.contains("already reserved"),
+                "{reply}"
+            );
+            assert_eq!(attempts, "us-central1-b\n", "{reply}");
+        }
+        assert_eq!(
+            error.message.contains("rejected"),
+            definitive,
+            "{reply}: {}",
+            error.message
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lost_google_create_response_recovers_the_owned_vm_without_a_second_paid_request() {
+    let dir = Scratch::new();
+    let start = google_launch_fixture(&dir.0);
+    let ledger = dir.0.join("ledger");
+    let request = google_launch_request("us-central1-a");
+    let folder = Path::new("/work/task");
+    for refusal in [
+        " - Required 'compute.subnetworks.use' permission for the selected subnet",
+        " - Quota 'N2_CPUS' exceeded. Limit: 4 in region us-central1.",
+    ] {
+        std::fs::write(dir.0.join("deny"), refusal).unwrap();
+        let denied = start().create(&request, folder).await.unwrap_err();
+        assert!(denied.message.contains("rejected"), "{}", denied.message);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ledger.join("reservations.json")).unwrap())
+                .unwrap();
+        assert!(saved["reservations"].as_array().unwrap().is_empty());
+    }
+    std::fs::remove_file(dir.0.join("deny")).unwrap();
+    let denied_labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+    assert!(start().create(&request, folder).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("operation-reads")).unwrap(),
+        "read\n"
+    );
+    assert!(
+        start()
+            .create(&request, folder)
+            .await
+            .unwrap_err()
+            .message
+            .contains("pending")
+    );
+    let labels = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+    assert_ne!(denied_labels, labels);
+    let row: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("candidate")).unwrap()).unwrap();
+    let token = row["labels"]["tauminus-launch"].as_str().unwrap();
+    let name = row["name"].as_str().unwrap();
+    let zone = row["zone"].as_str().unwrap();
+    let subnet = row["networkInterfaces"][0]["subnetwork"].as_str().unwrap();
+    let publish = |vm: &serde_json::Value| {
+        std::fs::write(dir.0.join("instance"), serde_json::to_vec(vm).unwrap()).unwrap();
+        std::fs::write(dir.0.join("inventory"), serde_json::to_vec(&[vm]).unwrap()).unwrap();
+    };
+    for (path, changed) in [
+        ("/scheduling/terminationTime", serde_json::Value::Null),
+        (
+            "/scheduling/terminationTime",
+            serde_json::json!("2020-01-01T00:00:00Z"),
+        ),
+        (
+            "/scheduling/instanceTerminationAction",
+            serde_json::json!("STOP"),
+        ),
+        (
+            "/serviceAccounts",
+            serde_json::json!([{"email":"synthetic@example.invalid"}]),
+        ),
+        ("/disks/0/autoDelete", serde_json::json!(false)),
+        (
+            "/disks/0/source",
+            serde_json::json!(format!("{zone}/disks/replacement-boot")),
+        ),
+        (
+            "/machineType",
+            serde_json::json!(format!("{zone}/machineTypes/e2-standard-8")),
+        ),
+        (
+            "/networkInterfaces/0/subnetwork",
+            serde_json::json!(subnet.replace("default", "other")),
+        ),
+        ("/metadata/items/0/key", serde_json::json!("other")),
+        ("/metadata/items/0/value", serde_json::json!("FALSE")),
+    ] {
+        let mut vm = row.clone();
+        *vm.pointer_mut(path).unwrap() = changed;
+        publish(&vm);
+        assert!(start().create(&request, folder).await.is_err(), "{path}");
+        let inventory = start().list(&request.scope).await.unwrap();
+        let [listed] = inventory.machines.as_slice() else {
+            panic!("missing cleanup row for {path}")
+        };
+        assert_eq!(listed.instance_id, "123456");
+        assert_eq!(listed.original_instance_id, None);
+        assert!(
+            listed.cleanup_reason.is_some()
+                && listed.checkout.is_none()
+                && listed.project_id.is_none()
+        );
+        assert!(prepare_ssh(&start(), listed).await.is_err(), "{path}");
+        assert!(!ledger.join("pins").exists());
+    }
+    publish(&row);
+    let mut changed_after_listing = row.clone();
+    changed_after_listing["scheduling"]["instanceTerminationAction"] = serde_json::json!("STOP");
+    std::fs::write(
+        dir.0.join("instance"),
+        serde_json::to_vec(&changed_after_listing).unwrap(),
+    )
+    .unwrap();
+    assert!(start().create(&request, folder).await.is_err());
+    publish(&row);
+    let pending = start()
+        .list(&request.scope)
+        .await
+        .unwrap()
+        .machines
+        .pop()
+        .unwrap();
+    let cleanup = approved_termination(&start(), &pending, async |_| panic!("no cloud delete"))
+        .await
+        .unwrap_err();
+    assert!(
+        cleanup.message.contains("no recorded original instance ID"),
+        "{}",
+        cleanup.message
+    );
+    let recovered = start().create(&request, folder).await.unwrap();
+    assert_eq!(recovered.instance_id, "123456");
+    assert_eq!(recovered.client_token, token);
+    assert_eq!(recovered.checkout.as_deref(), Some("/work/task"));
+    assert!(recovered.cleanup_reason.is_none());
+    assert_eq!(recovered.original_instance_id, None);
+    let cleanup = approved_termination(&start(), &recovered, async |_| {
+        panic!("GCE must never ask to dispatch a delete")
+    })
+    .await
+    .unwrap_err();
+    for value in [
+        "Compute Engine",
+        "example-project",
+        "us-central1-a",
+        name,
+        "123456",
+    ] {
+        assert!(cleanup.message.contains(value), "{}", cleanup.message);
+    }
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9";
+    std::fs::write(
+        dir.0.join("serial"),
+        format!("TAUMINUS_GCE_HOST_KEY_V1 123456 {token} {key}\n"),
+    )
+    .unwrap();
+    let mut moved = row.clone();
+    moved["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = serde_json::json!("192.0.2.18");
+    std::fs::write(
+        dir.0.join("after-serial"),
+        serde_json::to_vec(&moved).unwrap(),
+    )
+    .unwrap();
+    let ssh = prepare_ssh(&start(), &recovered).await.unwrap();
+    assert_eq!(ssh.address, "192.0.2.18");
+    assert_eq!(ssh.host_key, key);
+    let mut replacement = row.clone();
+    replacement["id"] = serde_json::json!("654321");
+    publish(&replacement);
+    let listed = start()
+        .list(&request.scope)
+        .await
+        .unwrap()
+        .machines
+        .pop()
+        .unwrap();
+    assert!(
+        listed
+            .cleanup_reason
+            .as_deref()
+            .unwrap()
+            .contains("different VM")
+    );
+    assert_eq!(listed.original_instance_id, None);
+    assert!(start().current(&listed).await.is_err());
+    let cleanup = approved_termination(&start(), &listed, async |_| panic!("no cloud delete"))
+        .await
+        .unwrap_err();
+    assert!(
+        cleanup.message.contains("no recorded original instance ID"),
+        "{}",
+        cleanup.message
+    );
+    assert!(start().create(&request, folder).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("writes")).unwrap(),
+        "create\n"
+    );
+}
+
+#[tokio::test]
+async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipts() {
+    let dir = Scratch::new();
+    let folder = Path::new("/work/google");
+    let request: CloudMachineAsk = serde_json::from_value(serde_json::json!({
+        "scope":{"project":"example-project","zone":"us-central1-a"},
+        "worktree":"example","machineType":"e2-micro","subnet":"default","ttlHours":1
+    }))
+    .unwrap();
+    let mut book = Book::open(&dir.0).unwrap();
+    let (launch, _) = book.reserve(&request, folder, &[], 100).unwrap();
+    let (ec2, _) = book
+        .reserve(&ask("legacy-ec2"), Path::new("/work/ec2"), &[], 100)
+        .unwrap();
+    let ledger = dir.0.join("reservations.json");
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let replacement = Receipt {
+        scope: request.scope.clone(),
+        worktree: launch.worktree.clone(),
+        client_token: launch.client_token.clone(),
+        expires_at: launch.expires_at,
+        instance_id: "904282".into(),
+        address: None,
+        gce_settings: Some(tauminus_cloud::gce::GceSettings {
+            machine_type: "e2-micro".into(),
+            subnet: "default".into(),
+        }),
+    };
+    book.record_gce_insert(&launch.client_token, "904281")
+        .unwrap();
+    drop(book);
+    let mut book = Book::open(&dir.0).unwrap();
+    let listed = book.view(&replacement).unwrap();
+    assert_eq!(listed.original_instance_id.as_deref(), Some("904281"));
+    assert_eq!(listed.instance_id, "904282");
+    assert!(listed.project_id.is_none() && listed.cleanup_reason.is_some());
+    assert!(
+        book.observed(&replacement, 101, ReceiptSource::Inventory)
+            .is_err()
+    );
+    assert!(
+        book.reserve(&request, folder, std::slice::from_ref(&replacement), 101)
+            .is_err()
+    );
+    drop(book);
+    let service = Machines::new(
+        dir.0.clone(),
+        Clis::in_dirs(vec![], std::time::Duration::from_secs(1)),
+    );
+    let cleanup = approved_termination(&service, &listed, async |_| panic!("no GCE delete"))
+        .await
+        .unwrap_err();
+    assert!(
+        cleanup.message.contains("inventory ID 904282")
+            && cleanup.message.contains("original instance ID 904281")
+    );
+
+    for (r, id) in legacy["reservations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(["904282", "i-01234567"])
+    {
+        r.as_object_mut().unwrap().remove("gce_insert_confirmed");
+        r["instance_id"] = serde_json::json!(id);
+        r["create_confirmed"] = serde_json::json!(true);
+    }
+    std::fs::write(&ledger, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut book = Book::open(&dir.0).unwrap();
+    assert_eq!(
+        book.original_id(&ec2.scope, &ec2.client_token),
+        Some("i-01234567")
+    );
+    book.observed(&replacement, 102, ReceiptSource::Inventory)
+        .unwrap();
+    let listed = book.view(&replacement).unwrap();
+    assert_eq!(listed.original_instance_id, None);
+    drop(book);
+    let cleanup = approved_termination(&service, &listed, async |_| panic!("no GCE delete"))
+        .await
+        .unwrap_err();
+    assert!(cleanup.message.contains("no recorded original instance ID"));
 }

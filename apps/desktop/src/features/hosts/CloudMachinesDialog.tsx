@@ -7,18 +7,19 @@ import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import { Select } from "@/design/Select.tsx";
-import type {
-  CloudMachineAsk,
-  CloudMachineScope,
-  CloudMachineSshView,
-} from "@/ipc/cloud-machines.ts";
+import type { CloudMachineScope, CloudMachineSshView } from "@/ipc/cloud-machines.ts";
 import { type ProjectView, SessionCommandError } from "@/ipc/index.ts";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
-import { type CloudMachinesStore, machineKey, scopeLabel } from "./cloud-machines-store.ts";
+import {
+  type CloudMachinesStore,
+  machineKey,
+  providerName,
+  scopeLabel,
+} from "./cloud-machines-store.ts";
 import { messageOf } from "./hosts-store.ts";
 
-type LaunchField = keyof Omit<CloudMachineAsk, "scope" | "worktree" | "checkout" | "ttlHours">;
-const launchFields: [LaunchField, string, string][] = [
+type FieldSpec = [string, string, string];
+const launchFields: FieldSpec[] = [
   ["imageId", "Linux AMI ID", "ami-…"],
   ["instanceType", "Instance type", "t3.micro"],
   ["subnetId", "Subnet ID", "subnet-…"],
@@ -26,16 +27,24 @@ const launchFields: [LaunchField, string, string][] = [
   ["keyName", "Existing EC2 key pair name", ""],
 ];
 
-const scopeFields: [keyof CloudMachineScope, string, string][] = [
+const googleLaunchFields: FieldSpec[] = [
+  ["machineType", "Machine type", "e2-micro"],
+  ["subnet", "Subnet", "default"],
+];
+const googleScopeFields: FieldSpec[] = [
+  ["project", "Google Cloud project ID", "my-project"],
+  ["zone", "Compute Engine zone", "us-central1-a"],
+];
+const scopeFields: FieldSpec[] = [
   ["profile", "AWS CLI profile", "default"],
   ["account", "AWS account ID", "12-digit account ID"],
   ["region", "AWS region", "us-east-1"],
 ];
 
-function ScopeFields() {
+function ScopeFields({ google = false }: { google?: boolean }) {
   return (
     <div className="grid gap-2 sm:grid-cols-3">
-      {scopeFields.map(([name, label, placeholder]) => (
+      {(google ? googleScopeFields : scopeFields).map(([name, label, placeholder]) => (
         <Field key={name} label={label}>
           {(control) => (
             <TextInput
@@ -57,7 +66,8 @@ function value(data: FormData, name: string): string {
   return typeof input === "string" ? input.trim() : "";
 }
 
-function readScope(data: FormData): CloudMachineScope {
+function readScope(data: FormData, google: boolean): CloudMachineScope {
+  if (google) return { project: value(data, "project"), zone: value(data, "zone") };
   return {
     profile: value(data, "profile"),
     account: value(data, "account"),
@@ -77,7 +87,8 @@ export function CloudMachinesDialog({
   onClose: () => void;
 }) {
   const inventory = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"ec2" | "google">();
+  const google = creating === "google";
   const [selectedProject, setSelectedProject] = useState<ProjectView>();
   const [checkout, setCheckout] = useState<string>();
   const [checkouts, setCheckouts] = useState<readonly TaskWorktreeView[]>();
@@ -123,7 +134,7 @@ export function CloudMachinesDialog({
   const [pinned, setPinned] = useState<{ key: string; ssh: CloudMachineSshView }>();
   const locked = busy || inventory.loading;
 
-  function switchForm(show: boolean) {
+  function switchForm(show?: "ec2" | "google") {
     setCreating(show);
     setError("");
     setNotice("");
@@ -156,27 +167,31 @@ export function CloudMachinesDialog({
     if (!project || !chosenCheckout) return;
     const form = new FormData(event.currentTarget);
     const ask = {
-      scope: readScope(form),
+      scope: readScope(form, google),
       worktree: project.id,
       checkout: chosenCheckout.value === project.path ? null : chosenCheckout.value,
-      imageId: value(form, "imageId"),
-      instanceType: value(form, "instanceType"),
-      subnetId: value(form, "subnetId"),
-      securityGroupId: value(form, "securityGroupId"),
-      keyName: value(form, "keyName"),
+      ...(google
+        ? { machineType: value(form, "machineType"), subnet: value(form, "subnet") }
+        : {
+            imageId: value(form, "imageId"),
+            instanceType: value(form, "instanceType"),
+            subnetId: value(form, "subnetId"),
+            securityGroupId: value(form, "securityGroupId"),
+            keyName: value(form, "keyName"),
+          }),
       ttlHours: Number(value(form, "ttlHours")),
     };
     void run(async () => {
       const machine = await store.client.create(ask);
       store.remember(machine);
-      setCreating(false);
-      setNotice(`EC2 acknowledged instance ${machine.instanceId}.`);
+      setCreating(undefined);
+      setNotice(`${providerName(machine.scope)} acknowledged instance ${machine.instanceId}.`);
     });
   }
 
-  function find(event: FormEvent<HTMLFormElement>) {
+  function find(event: FormEvent<HTMLFormElement>, googleScope: boolean) {
     event.preventDefault();
-    const scope = readScope(new FormData(event.currentTarget));
+    const scope = readScope(new FormData(event.currentTarget), googleScope);
     void run(() => store.refresh(scope));
   }
 
@@ -192,16 +207,28 @@ export function CloudMachinesDialog({
       <div className="flex flex-col gap-3">
         {creating ? (
           <form onSubmit={create} className="flex flex-col gap-3">
-            <p>
-              Launch one billable EC2 instance in your AWS account. The expiry timer runs inside the
-              guest. Charges can continue if the instance is stopped or fails to boot. Check the
-              inventory after expiry and terminate any leftover instance.
-            </p>
-            <p>
-              Your AMI can retain EBS volumes after termination, and AWS continues to charge for
-              them. In EC2 Volumes, select this account and region and filter by the{" "}
-              <code>tauminus:worktree</code> tag. Verify the data before deleting a volume.
-            </p>
+            {google ? (
+              <p>
+                Launch one billable Debian 12 VM in your Google Cloud project. Compute Engine
+                schedules deletion of the VM and its boot disk at expiry. Stopping or suspending it
+                early clears the termination time. Disk charges continue until the disks are
+                deleted. Check Compute Engine and manually clean up any remaining VM and disks. Use
+                a subnet with SSH access and an existing OS Login account and SSH public key.
+              </p>
+            ) : (
+              <>
+                <p>
+                  Launch one billable EC2 instance in your AWS account. The expiry timer runs inside
+                  the guest. Charges can continue if the instance is stopped or fails to boot. Check
+                  the inventory after expiry and terminate any leftover instance.
+                </p>
+                <p>
+                  Your AMI can retain EBS volumes after termination, and AWS continues to charge for
+                  them. In EC2 Volumes, select this account and region and filter by the{" "}
+                  <code>tauminus:worktree</code> tag. Verify the data before deleting a volume.
+                </p>
+              </>
+            )}
             <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
               <Field
                 label="Local project"
@@ -241,9 +268,9 @@ export function CloudMachinesDialog({
                 </Field>
               )}
               {project && checkoutError && <p role="alert">{checkoutError}</p>}
-              <ScopeFields />
+              <ScopeFields google={google} />
               <div className="grid gap-2 sm:grid-cols-2">
-                {launchFields.map(([name, label, placeholder]) => (
+                {(google ? googleLaunchFields : launchFields).map(([name, label, placeholder]) => (
                   <Field key={name} label={label}>
                     {(control) => (
                       <TextInput {...control} required name={name} placeholder={placeholder} />
@@ -266,12 +293,18 @@ export function CloudMachinesDialog({
               </div>
             </fieldset>
             <p className="text-xs text-muted">
-              Choose a Nitro instance and a Linux AMI with cloud-init, systemd and an Ed25519 SSH
-              host key. The limit is one instance per worktree and four per account and region on
-              this desktop.
+              {google ? (
+                "The limit is one instance per worktree and four per Google Cloud project on this desktop."
+              ) : (
+                <>
+                  Choose a Nitro instance and a Linux AMI with cloud-init, systemd and an Ed25519
+                  SSH host key. The limit is one instance per worktree and four per account and
+                  region on this desktop.
+                </>
+              )}
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => switchForm(false)} disabled={locked}>
+              <Button onClick={() => switchForm()} disabled={locked}>
                 Back to machines
               </Button>
               <Button type="submit" variant="primary" disabled={locked || !chosenCheckout}>
@@ -282,16 +315,19 @@ export function CloudMachinesDialog({
         ) : (
           <>
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" disabled={locked} onClick={() => switchForm(true)}>
+              <Button variant="primary" disabled={locked} onClick={() => switchForm("ec2")}>
                 New EC2 machine
+              </Button>
+              <Button disabled={locked} onClick={() => switchForm("google")}>
+                New Google Cloud machine
               </Button>
               <Button disabled={locked} onClick={() => void run(() => store.refresh())}>
                 Refresh inventory
               </Button>
             </div>
-            {inventory.loading && <output>Checking tagged EC2 instances…</output>}
+            {inventory.loading && <output>Checking tagged instances…</output>}
             {!inventory.loading && !inventory.errors.length && !inventory.machines.length && (
-              <p>No tagged EC2 instances found in the checked accounts and regions.</p>
+              <p>No tagged instances found in the checked cloud scopes.</p>
             )}
             {inventory.errors.map((failure) => (
               <p key={failure} role="alert">
@@ -302,7 +338,7 @@ export function CloudMachinesDialog({
               {inventory.machines.map((machine) => {
                 const key = machineKey(machine);
                 const worktree = projects.find((entry) => entry.id === machine.projectId);
-                const ssh = pinned?.key === key ? pinned.ssh : undefined;
+                const ssh = !machine.cleanupReason && pinned?.key === key ? pinned.ssh : undefined;
                 const expiry = new Date(machine.expiresAt * 1000);
                 return (
                   <li key={key} className="flex flex-col gap-1 rounded-md border border-line p-2">
@@ -314,13 +350,15 @@ export function CloudMachinesDialog({
                         (worktree ? `${worktree.name} — ${worktree.path}` : machine.worktree)}
                     </span>
                     <span>
-                      Expiry <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
+                      {machine.cleanupReason ? "Requested expiry" : "Expiry"}{" "}
+                      <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
                     </span>
-                    <span>{machine.address ?? "Waiting for an EC2 address"}</span>
+                    {machine.cleanupReason && <p role="alert">{machine.cleanupReason}</p>}
+                    <span>{machine.address ?? "Waiting for an instance address"}</span>
                     <div className="flex flex-wrap gap-2">
                       <Button
                         size="sm"
-                        disabled={locked || !machine.address}
+                        disabled={locked || !machine.address || Boolean(machine.cleanupReason)}
                         onClick={() =>
                           void run(async () =>
                             setPinned({ key, ssh: await store.client.ssh(machine) }),
@@ -329,28 +367,56 @@ export function CloudMachinesDialog({
                       >
                         Prepare pinned SSH
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={locked}
-                        onClick={() =>
-                          void run(async () => {
-                            await store.client.terminate(machine);
-                            setNotice(`EC2 accepted termination for ${machine.instanceId}.`);
-                            await store.refresh();
-                          })
-                        }
-                      >
-                        Review termination
-                      </Button>
+                      {"project" in machine.scope ? (
+                        <details>
+                          <summary>Manual cleanup in Compute Engine</summary>
+                          <p>
+                            Open VM instances in Google Cloud project{" "}
+                            <code>{machine.scope.project}</code>, zone{" "}
+                            <code>{machine.scope.zone}</code>. Find{" "}
+                            <code>tauminus-{machine.clientToken}</code> (inventory ID{" "}
+                            <code>{machine.instanceId}</code>).{" "}
+                            {machine.originalInstanceId ? (
+                              <>
+                                Compare it with the original instance ID{" "}
+                                <code>{machine.originalInstanceId}</code>. If the IDs differ, leave
+                                the current VM in place.
+                              </>
+                            ) : (
+                              <>
+                                This device has no recorded original instance ID. Verify the ID
+                                against the original launch records before deleting.
+                              </>
+                            )}{" "}
+                            Review any remaining disks and their charges.
+                          </p>
+                        </details>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={locked}
+                          onClick={() =>
+                            void run(async () => {
+                              await store.client.terminate(machine);
+                              setNotice(
+                                `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
+                              );
+                              await store.refresh();
+                            })
+                          }
+                        >
+                          Review termination
+                        </Button>
+                      )}
                     </div>
                     {ssh && (
                       <div className="mt-1 break-all" aria-live="polite">
-                        <p>SSH host key pinned from the EC2 console.</p>
+                        <p>SSH host key pinned from the {providerName(machine.scope)} console.</p>
                         <p>
                           Run <code>ssh -F &quot;CONFIG_PATH&quot; -l LOGIN ADDRESS</code> with your
-                          AMI login and the values below. If needed, add{" "}
-                          <code>-i &quot;KEY_PATH&quot;</code> for your EC2 key pair.
+                          instance login and the values below. If needed, add{" "}
+                          <code>-i &quot;KEY_PATH&quot;</code> for your SSH key.
                         </p>
                         <dl>
                           <dt>Config path</dt>
@@ -374,7 +440,7 @@ export function CloudMachinesDialog({
             </ul>
             {inventory.emptySaved.length > 0 && (
               <details>
-                <summary>Saved AWS scopes with no tagged instances</summary>
+                <summary>Saved cloud scopes with no tagged instances</summary>
                 {inventory.emptySaved.map((scope) => (
                   <div key={scopeLabel(scope)} className="flex flex-wrap items-center gap-2 py-1">
                     <span>{scopeLabel(scope)}</span>
@@ -395,17 +461,26 @@ export function CloudMachinesDialog({
                 ))}
               </details>
             )}
-            <details>
-              <summary>Check another AWS account or region</summary>
-              <form className="mt-2 flex flex-col items-start gap-2" onSubmit={find}>
-                <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
-                  <ScopeFields />
-                </fieldset>
-                <Button type="submit" disabled={locked}>
-                  Find tagged instances
-                </Button>
-              </form>
-            </details>
+            {[false, true].map((googleScope) => (
+              <details key={String(googleScope)}>
+                <summary>
+                  {googleScope
+                    ? "Check another Google Cloud project"
+                    : "Check another AWS account or region"}
+                </summary>
+                <form
+                  className="mt-2 flex flex-col items-start gap-2"
+                  onSubmit={(event) => find(event, googleScope)}
+                >
+                  <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
+                    <ScopeFields google={googleScope} />
+                  </fieldset>
+                  <Button type="submit" disabled={locked}>
+                    {googleScope ? "Find Google Cloud instances" : "Find tagged instances"}
+                  </Button>
+                </form>
+              </details>
+            ))}
           </>
         )}
         {error && (
