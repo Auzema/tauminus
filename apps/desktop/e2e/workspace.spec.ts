@@ -206,7 +206,11 @@ test("opens the launcher under New tab and starts the shell picked there", async
   expect(box!.y).toBeGreaterThanOrEqual(below!.y + below!.height);
   await expect(launcher.getByRole("group", { name: "Terminal" })).toBeVisible();
   const agents = launcher.getByRole("group", { name: "Coding agents" });
-  await expect(agents.getByRole("menuitem")).toHaveCount(4);
+  await expect(
+    agents.getByRole("menuitem", { name: "Create task worktree…", exact: true, disabled: true }),
+  ).toHaveAccessibleDescription(
+    "Select a saved local project other than Home to create a task worktree.",
+  );
   await Promise.all(
     ["Claude Code", "Codex", "OpenCode", "Gemini CLI"].map((name) =>
       expect(
@@ -341,7 +345,7 @@ test("keeps a keyboard resize of the panes across a reload", async ({ page }) =>
 });
 
 test("scrolls the strip sideways under a vertical wheel, and never the page", async ({ page }) => {
-  await page.setViewportSize({ width: 700, height: 600 });
+  await page.setViewportSize({ width: 900, height: 600 });
   for (let i = 0; i < 12; i += 1) {
     // oxlint-disable-next-line no-await-in-loop -- one tab after another
     await frame(page).newTab();
