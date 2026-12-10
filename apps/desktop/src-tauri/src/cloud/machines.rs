@@ -218,6 +218,7 @@ impl Machines {
         book.reconcile(
             ask,
             folder,
+            directory.as_ref(),
             &rows,
             time,
             move |scope, token, instance_id| {

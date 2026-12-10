@@ -255,6 +255,7 @@ impl Book {
         &mut self,
         ask: &CloudMachineAsk,
         folder: &Path,
+        directory: Option<&DirectoryId>,
         rows: &[Receipt],
         now: u32,
         probe: impl Fn(CloudMachineScope, String, Option<String>) -> F + Send,
@@ -266,7 +267,9 @@ impl Book {
         let mut released = Vec::new();
         for r in &self.ledger.reservations {
             let same_scope = ask.scope.same_quota(&r.ask.scope);
-            let same_worktree = r.ask.tag() == tag || r.folder == folder;
+            let same_worktree = r.ask.tag() == tag
+                || r.folder == folder
+                || DirectoryId::may_match(r.directory.as_ref(), directory);
             if !(same_scope || same_worktree)
                 || (same_scope && rows.iter().any(|m| m.client_token == r.token))
             {
@@ -354,6 +357,18 @@ impl Book {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn reserve_fixture(
+        &mut self,
+        ask: &CloudMachineAsk,
+        folder: &Path,
+        rows: &[Receipt],
+        now: u32,
+    ) -> Result<(Launch, bool), CommandError> {
+        let checkout = super::tests::ledger_checkout(&self.directory, folder);
+        self.reserve(ask, folder, checkout.persistent_directory(), rows, now)
+    }
+
     pub(super) fn reserve(
         &mut self,
         ask: &CloudMachineAsk,
@@ -369,17 +384,27 @@ impl Book {
             .reservations
             .iter()
             .filter(|r| r.ask.scope.same_quota(&ask.scope));
-        let prior = self
-            .ledger
-            .reservations
-            .iter()
-            .find(|r| r.ask.tag() == tag || r.folder == folder);
-        if let Some(r) = prior {
-            if r.ask != *ask || r.folder != folder || r.expiry <= now {
+        let mut candidates = self.ledger.reservations.iter().filter(|r| {
+            r.ask.tag() == tag
+                || r.folder == folder
+                || DirectoryId::may_match(r.directory.as_ref(), directory.as_ref())
+        });
+        if let Some(r) = candidates.next() {
+            if r.directory.is_none() || r.directory != directory || candidates.next().is_some() {
+                return Err(failed(
+                    "A different or unresolved checkout owns this reservation. Review the original provider inventory.",
+                ));
+            }
+            if r.ask.scope != ask.scope
+                || r.ask.settings != ask.settings
+                || r.ask.ttl_hours != ask.ttl_hours
+                || r.expiry <= now
+            {
                 return Err(failed(
                     "A different or expired launch is already reserved for this worktree. Check the inventory.",
                 ));
             }
+            let tag = r.ask.tag();
             if rows
                 .iter()
                 .any(|m| m.worktree == tag && m.client_token != r.token)

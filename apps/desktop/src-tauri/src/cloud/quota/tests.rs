@@ -37,7 +37,9 @@ if pathlib.Path(__file__).name=='aws':
                 row=dict(ClientToken=token,InstanceId='i-00000002' if mode()=='replacement' else 'i-00000001',State={'Name':'running' if mode()=='active' else ('shutting-down' if mode()=='shutting-down' else 'terminated')})
                 out(dict(Reservations=[dict(OwnerId='123456789012',Instances=[row])]))
                 sys.exit()
-        out(dict(Reservations=[]))
+        if mode()=='visible' and 'Name=client-token,Values=' not in filters:
+            out(dict(Reservations=[dict(OwnerId='123456789012',Instances=[json.loads((root/'aws-vm').read_text())])]))
+        else:out(dict(Reservations=[]))
     elif 'run-instances' in args:
         token=arg('--client-token')
         record('aws-writes',token)
@@ -49,6 +51,8 @@ if pathlib.Path(__file__).name=='aws':
             tags=arg('--tag-specifications')
             expiry=tags.split('Key=tauminus:expires,Value=')[1].split('}')[0]
             row=dict(InstanceId='i-00000001',ClientToken=token,Tags=[dict(Key='tauminus:'+k,Value=v) for k,v in [('managed','worktree-v1'),('worktree',tags.split('Key=tauminus:worktree,Value=')[1].split('}')[0]),('launch',token),('expires',expiry)]])
+            row['State']={'Name':'running'}
+            (root/'aws-vm').write_text(json.dumps(row))
             out(dict(OwnerId='123456789012',Instances=[row]))
         else:out({})
     else:sys.exit(3)
@@ -392,4 +396,80 @@ fn azure_retry_recovers_only_the_original_receipt_after_move_and_registration() 
         assert_eq!(legacy, fs::read(&ledger).unwrap());
         assert_eq!(f.writes("azure-writes"), [first.name]);
     });
+}
+
+#[tokio::test]
+async fn moved_and_replaced_checkouts_retry_only_the_original_ec2_or_google_instance() {
+    let mut observed = Vec::new();
+    for google in [false, true] {
+        let f = Fixture::new();
+        let original = project(f.root.path());
+        let moved = original.with_file_name("moved");
+        if google {
+            let _client = machines::tests::google_launch_fixture(f.root.path());
+            fs::write(f.root.path().join("first-zone-reply"), "operation").unwrap();
+        }
+        let launch = async |folder: &Path, project: &str| {
+            let mut value = if google {
+                json!({"scope":{"project":"example-project","zone":"us-central1-a"},"machineType":"n2-standard-2","subnet":"default","ttlHours":1})
+            } else {
+                serde_json::to_value(aws_ask()).unwrap()
+            };
+            value["worktree"] = project.into();
+            let (client, _) = f.clients();
+            let vm = machines::approved_create(
+                &client,
+                &serde_json::from_value(value).unwrap(),
+                || std::future::ready(Ok(machines::Checkout::fixture(folder))),
+                approved,
+            )
+            .await?;
+            Ok::<_, CommandError>(serde_json::to_value(vm).unwrap())
+        };
+        f.mode("success");
+        let first = launch(&original, "project-a").await.unwrap();
+        if google {
+            let row: serde_json::Value =
+                serde_json::from_slice(&fs::read(f.root.path().join("candidate")).unwrap())
+                    .unwrap();
+            fs::write(f.root.path().join("inventory"), json!([row]).to_string()).unwrap();
+        }
+        fs::rename(&original, &moved).unwrap();
+        fs::create_dir(&original).unwrap();
+        f.mode("visible");
+        let replacement_received_first = launch(&original, "project-a")
+            .await
+            .is_ok_and(|vm| vm["clientToken"] == first["clientToken"]);
+        let retry_received_first = launch(&moved, "project-b").await.is_ok_and(|vm| {
+            vm["clientToken"] == first["clientToken"] && vm["instanceId"] == first["instanceId"]
+        });
+        let writes = f.writes(if google { "writes" } else { "aws-writes" }).len();
+        let ledger = f.root.path().join("worktree-machines/reservations.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+        saved["reservations"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("directory");
+        let legacy = serde_json::to_vec(&saved).unwrap();
+        fs::write(&ledger, &legacy).unwrap();
+        assert!(launch(&moved, "project-b").await.is_err());
+        assert!(launch(&original, "project-a").await.is_err());
+        assert_eq!(fs::read(&ledger).unwrap(), legacy);
+        assert_eq!(
+            f.writes(if google { "writes" } else { "aws-writes" }).len(),
+            writes
+        );
+        observed.push((
+            google,
+            replacement_received_first,
+            retry_received_first,
+            writes,
+        ));
+    }
+    assert_eq!(
+        observed,
+        [(false, false, true, 1), (true, false, true, 1)],
+        "(Google, replacement got original VM, moved checkout recovered original VM, provider creates)"
+    );
 }
