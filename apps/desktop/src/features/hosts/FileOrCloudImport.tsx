@@ -21,7 +21,7 @@ import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import { Warning } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
-import type { CloudAsk, CloudPreview, ImportKind } from "@/ipc/index.ts";
+import type { CloudAsk, CloudPreview } from "@/ipc/index.ts";
 
 import { FileImportForm } from "./FileImportForm.tsx";
 import { IMPORT_SOURCES, importNotice, messageOf } from "./hosts-store.ts";
@@ -36,13 +36,6 @@ const PROVIDERS: readonly { value: Provider; label: string; cli: string; scope: 
   { value: "digitalOcean", label: "DigitalOcean", cli: "doctl", scope: "Context" },
   { value: "azure", label: "Azure", cli: "az", scope: "Subscription" },
   { value: "gcp", label: "Google Cloud", cli: "gcloud", scope: "Project" },
-];
-
-/** The other clients' files, in the order the mode lists them. */
-const FILE_SOURCES: readonly { kind: Exclude<ImportKind, "csv" | "mobaXterm">; label: string }[] = [
-  { kind: "putty", label: "PuTTY on this computer" },
-  { kind: "puttyExport", label: "A PuTTY .reg export…" },
-  { kind: "secureCrt", label: "SecureCRT's session folder…" },
 ];
 
 type FileOutcome =
@@ -95,18 +88,18 @@ export function useFileOrCloudImport({
     setPreview(undefined);
   };
 
-  const fromFile = async (kind: Exclude<ImportKind, "csv" | "mobaXterm">) => {
+  const fromPutty = async () => {
     if (busy !== undefined) return;
-    setBusy(`Importing from ${IMPORT_SOURCES[kind]}…`);
+    setBusy(`Importing from ${IMPORT_SOURCES.putty}…`);
     setFile(undefined);
     try {
       // Detached: Done, Close and Escape work while it runs (#130).
-      const result = await store.importFrom(kind, true);
+      const result = await store.importFrom("putty", true);
       // Picking nothing changes nothing.
       if (result && alive.current) {
         setFile({
           kind: "report",
-          text: importNotice(result, IMPORT_SOURCES[kind]),
+          text: importNotice(result, IMPORT_SOURCES.putty),
           partial: result.skippedCount > 0,
         });
       }
@@ -184,16 +177,9 @@ export function useFileOrCloudImport({
           is not an SSH host is skipped and listed.
         </p>
         <div className="flex flex-wrap gap-1">
-          {FILE_SOURCES.map((source) => (
-            <Button
-              key={source.kind}
-              size="sm"
-              disabled={busy !== undefined}
-              onClick={() => void fromFile(source.kind)}
-            >
-              {source.label}
-            </Button>
-          ))}
+          <Button size="sm" disabled={busy !== undefined} onClick={() => void fromPutty()}>
+            PuTTY on this computer
+          </Button>
         </div>
         <FileImportForm store={store} busy={busy !== undefined} vault={shell.vault} />
         {file?.kind === "report" && (

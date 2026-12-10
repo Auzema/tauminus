@@ -660,12 +660,7 @@ export const commands = {
 	preview: SshConfigPreview,
 	durabilityWarning: string | null,
 } | null, CommandError>(__TAURI_INVOKE("hosts_import_ssh_config_chosen", { token, chosen, onSettled })),
-	/**
-	 *  Imports hosts from `kind`: from the file or folder the user picks, or
-	 *  for [`ImportKind::Putty`] from PuTTY's own store. `None` when the user
-	 *  picked nothing. The read and the save after the pick take at most
-	 *  [`IMPORT_LIMIT`] (see [`import_read`]).
-	 */
+	/**  Imports the local PuTTY store. Picked files require an explicit preview token. */
 	hostsImportFrom: (kind: ImportKind) => typedError<{
 	added: number,
 	/**
@@ -686,7 +681,7 @@ export const commands = {
 	csvPreview: () => typedError<{
 	previewId: number,
 	columns: CsvColumn[],
-	rows: CsvRow[],
+	rows: CsvRow_Serialize[],
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
@@ -694,11 +689,19 @@ export const commands = {
 	mobaPreview: () => typedError<{
 	previewId: number,
 	columns: CsvColumn[],
-	rows: CsvRow[],
+	rows: CsvRow_Serialize[],
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
 } | null, CommandError>(__TAURI_INVOKE("moba_preview")),
+	sessionsPreview: (kind: ImportKind) => typedError<{
+	previewId: number,
+	columns: CsvColumn[],
+	rows: CsvRow_Serialize[],
+	changedIdentities?: string[],
+	omittedRows: number,
+	omittedColumns: number,
+} | null, CommandError>(__TAURI_INVOKE("sessions_preview", { kind })),
 	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
 	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
 	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),
@@ -1748,7 +1751,7 @@ export type CsvPreview = CsvPreview_Serialize | CsvPreview_Deserialize;
 export type CsvPreview_Deserialize = {
 	previewId: number,
 	columns: CsvColumn[],
-	rows: CsvRow[],
+	rows: CsvRow_Deserialize[],
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
@@ -1757,13 +1760,15 @@ export type CsvPreview_Deserialize = {
 export type CsvPreview_Serialize = {
 	previewId: number,
 	columns: CsvColumn[],
-	rows: CsvRow[],
+	rows: CsvRow_Serialize[],
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
 };
 
-export type CsvRow = {
+export type CsvRow = CsvRow_Serialize | CsvRow_Deserialize;
+
+export type CsvRow_Deserialize = {
 	sourceItem: number,
 	name: string,
 	address: string,
@@ -1774,6 +1779,24 @@ export type CsvRow = {
 	folderAvailable: boolean,
 	folderShortened: boolean,
 	keyOmitted: boolean,
+	jumpRoute: string | null,
+	keyReference: number | null,
+	problem: string | null,
+};
+
+export type CsvRow_Serialize = {
+	sourceItem: number,
+	name: string,
+	address: string,
+	user: string | null,
+	identity: string | null,
+	port: number,
+	group: string[],
+	folderAvailable: boolean,
+	folderShortened: boolean,
+	keyOmitted: boolean,
+	jumpRoute?: string | null,
+	keyReference?: number | null,
 	problem: string | null,
 };
 

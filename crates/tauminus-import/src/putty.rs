@@ -164,7 +164,14 @@ fn proxy_method(number: &impl Fn(&str) -> Option<u32>) -> u32 {
 /// [`decode`] first. O(n).
 #[must_use]
 pub fn registry_export(text: &str) -> Vec<ConfigHost> {
+    registry_export_with_omissions(text).0
+}
+
+/// Returns the preview candidates and the number beyond the session limit.
+#[must_use]
+pub fn registry_export_with_omissions(text: &str) -> (Vec<ConfigHost>, usize) {
     let mut sessions: Vec<(String, HashMap<String, Value>)> = Vec::new();
+    let mut omitted = 0;
     // Whether the key read now is a session; another key's values are not
     // one's.
     let mut in_session = false;
@@ -177,12 +184,14 @@ pub fn registry_export(text: &str) -> Vec<ConfigHost> {
                 .rfind("\\sessions\\")
                 .map(|at| &key[at + "\\sessions\\".len()..])
                 .filter(|name| !name.is_empty() && !name.contains('\\'));
-            in_session = session.is_some();
-            if let Some(name) = session {
+            in_session = false;
+            if let Some(name) = session.map(unescape).filter(|n| n != "Default Settings") {
                 if sessions.len() >= MAX_SESSIONS {
-                    break;
+                    omitted += 1;
+                } else {
+                    in_session = true;
+                    sessions.push((name, HashMap::new()));
                 }
-                sessions.push((unescape(name), HashMap::new()));
             }
             continue;
         }
@@ -208,10 +217,11 @@ pub fn registry_export(text: &str) -> Vec<ConfigHost> {
             values.insert(name, parsed);
         }
     }
-    sessions
+    let hosts = sessions
         .into_iter()
         .filter_map(|(name, values)| session(&name, &values))
-        .collect()
+        .collect();
+    (hosts, omitted)
 }
 
 /// `Name"=value` after the opening quote, with `\\` and `\"` read.

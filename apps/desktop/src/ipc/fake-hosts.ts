@@ -604,6 +604,38 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       };
     },
     csvPreview: async () => observeCsv(["name", null, "user", "port", "group", null]),
+    sessionsPreview: async (kind) => {
+      fileGroup = IMPORT_GROUPS[kind];
+      fileSettings = [];
+      const sessions = [
+        ["web", "web.example", "east.example", 1],
+        ["db", "db.example", "east.example", 1],
+        ["web", "web.example", "west.example", 1],
+        ["web", "web.example", "west.example", 2],
+      ] as const;
+      const rows = sessions.map(([name, address, jumpRoute, keyReference], at) => {
+        const settings = { jumps: [jumpRoute], identityFiles: ["/fixture/key-" + keyReference] };
+        fileSettings.push(settings);
+        const { identity, user, port } = fileLogin([], settings);
+        return {
+          sourceItem: at + 1,
+          name,
+          address,
+          identity,
+          user,
+          port,
+          group: [],
+          folderAvailable: true,
+          folderShortened: false,
+          keyOmitted: false,
+          jumpRoute,
+          keyReference,
+          problem: hosts.some((h) => h.label === name) ? "already saved" : null,
+        };
+      });
+      csvList = { previewId: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
+      return csvList;
+    },
     mobaPreview: async () => {
       fileGroup = "MobaXterm";
       fileSettings = [];

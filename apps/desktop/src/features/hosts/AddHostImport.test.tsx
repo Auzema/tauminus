@@ -919,6 +919,72 @@ describe("File or cloud", () => {
     );
   });
 
+  it.each([
+    { format: "PuTTY", source: /A PuTTY .reg export/ },
+    { format: "SecureCRT", source: /SecureCRT.s session folder/ },
+  ])("cancels and confirms selected $format sessions", async ({ format, source }) => {
+    const made = await setup();
+    await open(made, { mode: "fileOrCloud" });
+    const pick = page.getByRole("button", { name: source });
+    await pick.click();
+    const preview = page.getByRole("region", { name: format + " import preview" });
+    const first = preview.getByRole("checkbox", {
+      name: /web.example.*via east.example, key reference 1/,
+    });
+    const alternateRoute = preview.getByRole("checkbox", {
+      name: /web.example.*via west.example, key reference 1/,
+    });
+    const alternateKey = preview.getByRole("checkbox", {
+      name: /web.example.*via west.example, key reference 2/,
+    });
+    await expect.element(first).toBeChecked();
+    await expect.element(preview.getByRole("checkbox", { name: /db.example/ })).toBeChecked();
+    await alternateRoute.click();
+    await preview.getByRole("button", { name: "Cancel preview" }).click();
+    expect(savedHosts(made)).toEqual([]);
+    expect(made.app.hosts.getSnapshot().view.groups).toEqual([]);
+    await pick.click();
+    await expect.element(first).toBeChecked();
+    await alternateKey.click();
+    await expect.element(first).not.toBeChecked();
+    await expect.element(alternateRoute).not.toBeChecked();
+    expect(preview.element().textContent).not.toContain("/fixture/");
+    await preview.getByRole("checkbox", { name: /db.example/ }).click();
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => savedHosts(made).map((host) => host.address)).toEqual(["web.example"]);
+    expect(savedHosts(made)[0]?.settings).toMatchObject({
+      jumps: ["west.example"],
+      identityFiles: ["/fixture/key-2"],
+    });
+    expect(made.app.hosts.getSnapshot().view.groups.map((group) => group.name)).toEqual([format]);
+  });
+
+  it.each([
+    { format: "PuTTY", source: /A PuTTY .reg export/ },
+    { format: "SecureCRT", source: /SecureCRT.s session folder/ },
+  ])("reports omitted $format items before and after saving", async ({ format, source }) => {
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async sessionsPreview(kind) {
+          const preview = await client.sessionsPreview(kind);
+          return preview && { ...preview, omittedRows: 2 };
+        },
+        async csvImport(token, chosen) {
+          return { ...(await client.csvImport(token, chosen)), omittedRows: 2 };
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: source }).click();
+    const preview = page.getByRole("region", { name: format + " import preview" });
+    await expect.element(preview.getByText("2 additional rows omitted.")).toBeVisible();
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .element(page.getByRole("alert").filter({ hasText: "2 further rows omitted" }))
+      .toBeVisible();
+  });
+
   it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });

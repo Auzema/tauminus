@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import type { VaultStore } from "@/features/vault/vault-store.ts";
-import type { CsvField, CsvPreview, IdentityView } from "@/ipc/index.ts";
+import type { CsvField, CsvPreview, IdentityView, ImportKind } from "@/ipc/index.ts";
 
 import { type HostsStore, messageOf } from "./hosts-store.ts";
 
@@ -25,6 +25,13 @@ function isField(value: string): value is CsvField {
 }
 
 const PAGE = 50;
+type FileSource = Exclude<ImportKind, "putty">;
+const SOURCE_NAMES: Record<FileSource, string> = {
+  csv: "CSV",
+  mobaXterm: "MobaXterm",
+  puttyExport: "PuTTY",
+  secureCrt: "SecureCRT",
+};
 
 type ReviewedPreview = CsvPreview & { identities: Map<string, IdentityView> };
 
@@ -37,7 +44,7 @@ export function FileImportForm({
   busy: boolean;
   vault: VaultStore;
 }) {
-  const [kind, setKind] = useState<"csv" | "mobaXterm">("csv");
+  const [kind, setKind] = useState<FileSource>("csv");
   const [preview, setPreview] = useState<ReviewedPreview>();
   const [chosen, setChosen] = useState(new Map<string, number>());
   const [page, setPage] = useState(0);
@@ -119,7 +126,7 @@ export function FileImportForm({
     selectionStarted.current = false;
     if (owner.current.alive) setPreview(undefined);
   };
-  const choose = async (source: "csv" | "mobaXterm") => {
+  const choose = async (source: FileSource) => {
     await discard();
     if (!owner.current.alive) return;
     setKind(source);
@@ -143,6 +150,12 @@ export function FileImportForm({
   return (
     <div className="mt-2 space-y-2">
       <div className="flex flex-wrap gap-1">
+        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("puttyExport"))}>
+          A PuTTY .reg export…
+        </Button>
+        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("secureCrt"))}>
+          SecureCRT's session folder…
+        </Button>
         <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("mobaXterm"))}>
           MobaXterm (.ini, .mxtsessions)…
         </Button>
@@ -152,10 +165,7 @@ export function FileImportForm({
       </div>
       {error && <p role="alert">{error}</p>}
       {preview && (
-        <section
-          aria-label={kind === "csv" ? "CSV import preview" : "MobaXterm import preview"}
-          className="space-y-2 text-sm"
-        >
+        <section aria-label={`${SOURCE_NAMES[kind]} import preview`} className="space-y-2 text-sm">
           {kind === "csv" && (
             <fieldset className="grid gap-1">
               <legend>Map CSV columns</legend>
@@ -241,6 +251,8 @@ export function FileImportForm({
                       ` (uses the account from vault identity ${row.identity} when set${row.user ? `, fallback ${row.user}` : ""})`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
+                    {row.jumpRoute && ", via " + row.jumpRoute}
+                    {row.keyReference && ", key reference " + row.keyReference}
                     {row.keyOmitted && " (private key omitted: unsupported format)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
                     {row.problem && ` (${row.problem})`}

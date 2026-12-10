@@ -165,6 +165,7 @@
     "allow-hosts-import-from",
     "allow-csv-preview",
     "allow-moba-preview",
+    "allow-sessions-preview",
     "allow-csv-remap",
     "allow-csv-import-chosen",
     "allow-csv-discard",

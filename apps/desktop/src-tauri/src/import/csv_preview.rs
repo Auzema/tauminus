@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Picked files stay in this process. CSV mappings and fixed-format MobaXterm
-//! bookmarks share one selection and one inventory-checked save.
+//! Picked files stay in this process. CSV mappings and SSH client sessions
+//! share one selection and one inventory-checked save.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -85,6 +85,8 @@ struct Session {
 enum Source {
     Csv(Arc<str>),
     MobaXterm,
+    PuttyExport,
+    SecureCrt,
 }
 
 impl Source {
@@ -92,6 +94,8 @@ impl Source {
         match self {
             Self::Csv(_) => GROUP,
             Self::MobaXterm => "MobaXterm",
+            Self::PuttyExport => "PuTTY",
+            Self::SecureCrt => "SecureCRT",
         }
     }
 }
@@ -126,6 +130,10 @@ pub(crate) struct CsvRow {
     folder_available: bool,
     folder_shortened: bool,
     key_omitted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jump_route: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_reference: Option<u32>,
     problem: Option<String>,
 }
 
@@ -327,18 +335,47 @@ pub(crate) async fn moba_preview<R: tauri::Runtime>(
     vault: State<'_, Arc<Vault>>,
     import: State<'_, CsvImport>,
 ) -> Result<Option<CsvPreview>, CommandError> {
-    let Some(path) = pick(app, &choosing, ImportKind::MobaXterm).await? else {
+    sessions_preview(
+        app,
+        hosts,
+        choosing,
+        home,
+        vault,
+        import,
+        ImportKind::MobaXterm,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn sessions_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    hosts: State<'_, Hosts>,
+    choosing: State<'_, Choosing>,
+    home: State<'_, Home>,
+    vault: State<'_, Arc<Vault>>,
+    import: State<'_, CsvImport>,
+    kind: ImportKind,
+) -> Result<Option<CsvPreview>, CommandError> {
+    let source = match kind {
+        ImportKind::MobaXterm => Source::MobaXterm,
+        ImportKind::PuttyExport => Source::PuttyExport,
+        ImportKind::SecureCrt => Source::SecureCrt,
+        _ => return Err(invalid("choose a supported session file or folder")),
+    };
+    let Some(path) = pick(app, &choosing, kind).await? else {
         return Ok(None);
     };
     let home = home.0.clone().unwrap_or_default();
     timeout_at(Instant::now() + IMPORT_LIMIT, async {
         let mut session = import.0.lock().await;
         session.pending = None;
-        let parsed = blocking(move || moba_rows(&path, &home)).await??;
+        let parsed = blocking(move || session_rows(kind, &path, &home)).await??;
         preview_rows(
             &mut session,
             hosts.book()?,
-            Source::MobaXterm,
+            source,
             vec![],
             parsed,
             Some(&vault),
@@ -348,6 +385,34 @@ pub(crate) async fn moba_preview<R: tauri::Runtime>(
     })
     .await
     .map_err(|_| timed_out())?
+}
+
+pub(super) fn session_rows(
+    kind: ImportKind,
+    path: &Path,
+    home: &Path,
+) -> Result<csv::Mapped, CommandError> {
+    let (hosts, omitted_rows) = match kind {
+        ImportKind::MobaXterm => return moba_rows(path, home),
+        ImportKind::PuttyExport => {
+            let bytes = read_capped(path, super::MAX_TREE)?;
+            tauminus_import::putty::registry_export_with_omissions(&decode(&bytes))
+        }
+        ImportKind::SecureCrt => {
+            let (config, files, omitted) = super::session_tree(path)?;
+            (
+                tauminus_import::securecrt::sessions(files, &config),
+                omitted,
+            )
+        }
+        _ => return Err(invalid("choose a supported session file or folder")),
+    };
+    Ok(csv::Mapped {
+        source_items: (1..=hosts.len()).collect(),
+        hosts,
+        omitted_rows,
+        omitted_columns: 0,
+    })
 }
 
 fn moba_rows(path: &Path, home: &Path) -> Result<csv::Mapped, CommandError> {
@@ -387,6 +452,9 @@ async fn preview_rows(
         }
     }
     let local_user = crate::ssh::local_user().ok();
+    // Number distinct key references within the preview without opening files
+    // or disclosing local paths to distinguish candidate sessions.
+    let mut keys = HashMap::new();
     let rows: Vec<_> = parsed
         .hosts
         .iter()
@@ -406,6 +474,14 @@ async fn preview_rows(
             folder_available: state.folder_available,
             folder_shortened: entry.folder_truncated,
             key_omitted: entry.key_omitted,
+            jump_route: entry
+                .proxy_jump
+                .clone()
+                .filter(|_| state.state == ConfigState::New),
+            key_reference: entry.identity_files.first().map(|path| {
+                let next = size(keys.len() + 1);
+                *keys.entry(path).or_insert(next)
+            }),
             group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
             problem: match &state.state {
                 ConfigState::New => None,
@@ -518,7 +594,9 @@ async fn apply(
         }
     }
     let group = pending.source.group();
-    let checked_version = if matches!(pending.source, Source::MobaXterm) {
+    let checked_version = if matches!(pending.source, Source::Csv(_)) {
+        None
+    } else {
         let (live, version) = timeout_at(
             deadline,
             book.versioned_file_import_rows(group, picked.iter().map(|(entry, _)| entry)),
@@ -538,8 +616,6 @@ async fn apply(
             }
         }
         Some(version)
-    } else {
-        None
     };
     let (mut report, inventory) = book
         .import_file_rows_by(group, picked, checked_version, deadline)
@@ -594,7 +670,7 @@ async fn apply(
                     .collect::<Vec<_>>()
                     .join("/");
                 let actual = match pending.source {
-                    Source::MobaXterm => shown(&actual),
+                    Source::MobaXterm | Source::PuttyExport | Source::SecureCrt => shown(&actual),
                     Source::Csv(_) => actual,
                 };
                 let requested = if row.folder_shortened {
@@ -1167,6 +1243,210 @@ mod tests {
             assert_eq!(group.name.as_str(), levels[3]);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_limits_report_unread_items_before_and_after_saving() {
+        for (kind, source) in [
+            (ImportKind::PuttyExport, Source::PuttyExport),
+            (ImportKind::SecureCrt, Source::SecureCrt),
+        ] {
+            let dir = scratch(&format!("{}-limit", source.group()));
+            let path = if kind == ImportKind::PuttyExport {
+                let path = dir.join("many.reg");
+                let record = "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\web]\n\"HostName\"=\"web.example\"\n";
+                std::fs::write(&path, record.repeat(20_002)).unwrap();
+                path
+            } else {
+                let path = dir.join("Sessions");
+                std::fs::create_dir(&path).unwrap();
+                // Empty session files are reviewable problem rows. Only the
+                // first needs a hostname for the selected-row save below.
+                for n in 0..20_002 {
+                    std::fs::write(
+                        path.join(format!("{n:05}.ini")),
+                        if n == 0 {
+                            "S:\"Hostname\"=web.example\n"
+                        } else {
+                            ""
+                        },
+                    )
+                    .unwrap();
+                }
+                path
+            };
+            let book = book_in(&dir).await;
+            let import = CsvImport::default();
+            let parsed = session_rows(kind, &path, &dir).unwrap();
+            let preview = {
+                let mut session = import.0.lock().await;
+                preview_rows(&mut session, &book, source, vec![], parsed, None)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(preview.rows.len(), 20_000);
+            assert_eq!(preview.omitted_rows, 2);
+            let result = apply(&import, &book, preview.token, vec![0]).await.unwrap();
+            assert_eq!(result.omitted_rows, 2);
+            assert_eq!(result.result.added, 1);
+            assert_eq!(result.result.skipped_count, 19_999);
+            assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 1);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    fn write_session_fixture(kind: ImportKind, dir: &Path) -> std::path::PathBuf {
+        if kind == ImportKind::PuttyExport {
+            let path = dir.join("sessions.reg");
+            let mut reg = String::from("Windows Registry Editor Version 5.00\r\n");
+            for (label, address, jump, key) in [
+                ("web", "web.example", "east.example", "fixture-east"),
+                ("db", "db.example", "east.example", "fixture-east"),
+                ("web", "web.example", "west.example", "fixture-east"),
+                ("web", "web.example", "west.example", "fixture-west"),
+            ] {
+                use std::fmt::Write as _;
+                writeln!(reg, "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\{label}]\r\n\"HostName\"=\"{address}\"\r\n\"ProxyMethod\"=dword:00000006\r\n\"ProxyHost\"=\"{jump}\"\r\n\"PublicKeyFile\"=\"/{key}/id\"\r\n\"ProxyPassword\"=\"fixture-password\"\r\n").unwrap();
+            }
+            let bytes: Vec<u8> = [0xff, 0xfe]
+                .into_iter()
+                .chain(reg.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect();
+            std::fs::write(&path, bytes).unwrap();
+            path
+        } else {
+            let path = dir.join("Sessions");
+            for (folder, name, address, jump, key) in [
+                ("", "east", "east.example", "", ""),
+                ("", "west", "west.example", "", ""),
+                ("First", "web", "web.example", "east", "fixture-east"),
+                ("Second", "web", "web.example", "west", "fixture-east"),
+                ("Third", "web", "web.example", "west", "fixture-west"),
+            ] {
+                std::fs::create_dir_all(path.join(folder)).unwrap();
+                let mut text =
+                    format!("S:\"Hostname\"={address}\nS:\"Password\"=fixture-password\n");
+                if !jump.is_empty() {
+                    use std::fmt::Write as _;
+                    writeln!(text, "S:\"Firewall Name\"=Session:{jump}\nD:\"Use Global Public Key\"=00000000\nS:\"Identity Filename\"=/{key}/id.pub").unwrap();
+                }
+                std::fs::write(path.join(folder).join(format!("{name}.ini")), text).unwrap();
+            }
+            path
+        }
+    }
+
+    fn alternate_session(preview: &CsvPreview) -> (u32, Vec<u32>) {
+        let web: Vec<_> = preview
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.name == "web")
+            .collect();
+        assert_eq!(web.len(), 3);
+        let east = web
+            .iter()
+            .find(|(_, r)| r.jump_route.as_deref() == Some("east.example"))
+            .unwrap()
+            .1;
+        assert!(east.key_reference.is_some());
+        let west: Vec<_> = web
+            .iter()
+            .filter(|(_, r)| r.jump_route.as_deref() == Some("west.example"))
+            .collect();
+        assert_eq!(west.len(), 2);
+        assert!(
+            west.iter()
+                .any(|(_, r)| r.key_reference == east.key_reference)
+        );
+        let chosen = west
+            .iter()
+            .find(|(_, r)| r.key_reference.is_some() && r.key_reference != east.key_reference)
+            .unwrap()
+            .0;
+        (size(chosen), web.iter().map(|(i, _)| size(*i)).collect())
+    }
+
+    #[tokio::test]
+    async fn putty_and_securecrt_confirm_the_chosen_session_and_leave_cancelled_inventory_untouched()
+     {
+        for (kind, group) in [
+            (ImportKind::PuttyExport, "PuTTY"),
+            (ImportKind::SecureCrt, "SecureCRT"),
+        ] {
+            let dir = scratch(group);
+            let source_path = write_session_fixture(kind, &dir);
+            let book = book_in(&dir).await;
+            let import = CsvImport::default();
+            for cancelled in [true, false] {
+                let mut session = import.0.lock().await;
+                let source = if kind == ImportKind::PuttyExport {
+                    Source::PuttyExport
+                } else {
+                    Source::SecureCrt
+                };
+                let preview = preview_rows(
+                    &mut session,
+                    &book,
+                    source,
+                    vec![],
+                    session_rows(kind, &source_path, &dir).unwrap(),
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(preview.rows.iter().all(|r| r.problem.is_none()));
+                let (chosen, duplicates) = alternate_session(&preview);
+                let serialized = serde_json::to_string(&preview).unwrap();
+                for private in ["fixture-east", "fixture-west", "fixture-password"] {
+                    assert!(!serialized.contains(private));
+                }
+                if cancelled {
+                    session.discard(preview.token);
+                }
+                drop(session);
+                assert!(
+                    apply(&import, &book, preview.token, duplicates)
+                        .await
+                        .is_err()
+                );
+                assert!(!dir.join("hosts.json").exists());
+                let result = apply(&import, &book, preview.token, vec![chosen]).await;
+                if cancelled {
+                    assert!(result.is_err());
+                    assert!(!dir.join("hosts.json").exists());
+                } else {
+                    let checked = result.unwrap();
+                    assert_eq!(checked.result.added, 1);
+                    let inventory = book_in(&dir).await.snapshot().await;
+                    let hosts: Vec<_> = inventory.hosts().collect();
+                    assert_eq!(hosts.len(), 1);
+                    assert_eq!(hosts[0].address.as_str(), "web.example");
+                    let settings = &hosts[0].settings;
+                    let jumps = settings.jumps.as_ref().unwrap();
+                    assert_eq!(jumps.len(), 1);
+                    assert_eq!(jumps[0].to_string(), "west.example");
+                    assert_eq!(
+                        settings.identity_files.as_ref().unwrap().as_slice(),
+                        &[std::path::PathBuf::from("/fixture-west/id")]
+                    );
+                    assert!(
+                        !std::fs::read_to_string(dir.join("hosts.json"))
+                            .unwrap()
+                            .contains("fixture-password")
+                    );
+                    assert_eq!(hosts[0].label.as_str(), "web");
+                    let leaf = inventory.group(hosts[0].group.as_ref().unwrap()).unwrap();
+                    let root = leaf
+                        .parent
+                        .as_ref()
+                        .and_then(|id| inventory.group(id))
+                        .unwrap_or(leaf);
+                    assert_eq!(root.name.as_str(), group);
+                }
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test]

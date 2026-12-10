@@ -3,6 +3,31 @@
 
 use super::*;
 
+fn read(kind: ImportKind, path: &Path, home: &Path) -> Result<Parsed, CommandError> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    if kind == ImportKind::Csv {
+        let bytes = read_capped(path, MAX_FILE)?;
+        return Ok(Parsed::new(
+            "CSV import",
+            name,
+            tauminus_import::csv::hosts(&decode(&bytes)),
+        ));
+    }
+    let group = match kind {
+        ImportKind::MobaXterm => "MobaXterm",
+        ImportKind::PuttyExport => "PuTTY",
+        ImportKind::SecureCrt => "SecureCRT",
+        _ => unreachable!(),
+    };
+    Ok(Parsed::new(
+        group,
+        name,
+        csv_preview::session_rows(kind, path, home)?.hosts,
+    ))
+}
+
 pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tauminus-import-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

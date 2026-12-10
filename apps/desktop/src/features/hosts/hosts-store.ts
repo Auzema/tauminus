@@ -436,10 +436,7 @@ export class HostsStore {
    * Add host can close while it runs: a file on a stalled mount must not
    * keep the dialog open, and the backend ends the import by its deadline.
    */
-  async importFrom(
-    kind: Exclude<ImportKind, "csv" | "mobaXterm">,
-    detached = false,
-  ): Promise<ImportResult | null> {
+  async importFrom(kind: "putty", detached = false): Promise<ImportResult | null> {
     const from = IMPORT_SOURCES[kind] ?? kind;
     return this.#importOther(
       from,
@@ -451,12 +448,14 @@ export class HostsStore {
     );
   }
 
-  async filePreview(kind: "csv" | "mobaXterm"): Promise<CsvPreview | null> {
+  async filePreview(kind: Exclude<ImportKind, "putty">): Promise<CsvPreview | null> {
     let preview: CsvPreview | null = null;
     await this.#importOther(
       IMPORT_SOURCES[kind],
       async () => {
-        preview = await (kind === "csv" ? this.#client.csvPreview() : this.#client.mobaPreview());
+        if (kind === "csv") preview = await this.#client.csvPreview();
+        else if (kind === "mobaXterm") preview = await this.#client.mobaPreview();
+        else preview = await this.#client.sessionsPreview(kind);
         return null;
       },
       true,
@@ -473,7 +472,7 @@ export class HostsStore {
   }
 
   async importSelectedFile(
-    kind: "csv" | "mobaXterm",
+    kind: Exclude<ImportKind, "putty">,
     token: number,
     chosen: number[],
   ): Promise<void> {

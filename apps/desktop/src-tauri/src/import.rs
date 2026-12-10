@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::{HostBook, HostBookError};
 use tauminus_import::securecrt::File as CrtFile;
-use tauminus_import::{Parsed, csv, decode, mobaxterm, putty, securecrt};
+use tauminus_import::{Parsed, decode, putty, securecrt};
 use tauri::State;
 
 use crate::files::Home;
@@ -51,43 +51,23 @@ const MAX_DEPTH: usize = 16;
 /// after its preview is accepted, takes the same limit.
 pub(crate) const IMPORT_LIMIT: Duration = Duration::from_secs(30);
 
-/// Imports hosts from `kind`: from the file or folder the user picks, or
-/// for [`ImportKind::Putty`] from PuTTY's own store. `None` when the user
-/// picked nothing. The read and the save after the pick take at most
-/// [`IMPORT_LIMIT`] (see [`import_read`]).
+/// Imports the local PuTTY store. Picked files require an explicit preview token.
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn hosts_import_from<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub(crate) async fn hosts_import_from(
     hosts: State<'_, Hosts>,
-    choosing: State<'_, Choosing>,
     home: State<'_, Home>,
     kind: ImportKind,
 ) -> Result<Option<ImportResult>, CommandError> {
-    if kind == ImportKind::Csv {
+    if kind != ImportKind::Putty {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
-            "preview the CSV and choose hosts before importing",
-        ));
-    }
-    if kind == ImportKind::MobaXterm {
-        return Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            "preview the MobaXterm file and choose sessions before importing",
+            "preview the source and choose sessions before importing",
         ));
     }
     let home = home.0.clone().unwrap_or_default();
-    let reading: Box<dyn FnOnce() -> Result<Parsed, CommandError> + Send> =
-        if kind == ImportKind::Putty {
-            Box::new(move || putty_here(&home))
-        } else {
-            let Some(path) = pick(app, &choosing, kind).await? else {
-                return Ok(None);
-            };
-            Box::new(move || read(kind, &path, &home))
-        };
     let deadline = tokio::time::Instant::now() + IMPORT_LIMIT;
-    import_read(hosts.book()?, reading, deadline)
+    import_read(hosts.book()?, move || putty_here(&home), deadline)
         .await
         .map(Some)
 }
@@ -174,31 +154,6 @@ async fn pick<R: tauri::Runtime>(
     Ok(picked
         .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
         .and_then(|path| path.into_path().ok()))
-}
-
-fn read(kind: ImportKind, path: &Path, home: &Path) -> Result<Parsed, CommandError> {
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    // A `.reg` export is UTF-16: twice the bytes of the same text.
-    let limit = if kind == ImportKind::PuttyExport {
-        MAX_TREE
-    } else {
-        MAX_FILE
-    };
-    let file = || read_capped(path, limit).map(|bytes| decode(&bytes));
-    Ok(match kind {
-        ImportKind::Csv => Parsed::new("CSV import", name, csv::hosts(&file()?)),
-        ImportKind::PuttyExport => Parsed::new("PuTTY", name, putty::registry_export(&file()?)),
-        ImportKind::MobaXterm => {
-            Parsed::new("MobaXterm", name, mobaxterm::bookmarks(&file()?, home))
-        }
-        ImportKind::SecureCrt => {
-            let (config, files) = session_tree(path)?;
-            Parsed::new("SecureCRT", name, securecrt::sessions(files, &config))
-        }
-        ImportKind::Putty => putty_here(home)?,
-    })
 }
 
 /// PuTTY's and KiTTY's sessions in the registry.
@@ -311,7 +266,7 @@ fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, CommandError> {
 /// SecureCRT's session files below `picked`, its `Config` folder or the
 /// `Sessions` folder in it, with the `Config` folder key paths name.
 /// Links are not followed; at most 20 000 files, 16 levels and 64 MiB.
-fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>), CommandError> {
+fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>, usize), CommandError> {
     // `Sessions` counts only as a folder of its own, not a link elsewhere.
     let sessions_dir =
         std::fs::symlink_metadata(picked.join("Sessions")).is_ok_and(|m| m.file_type().is_dir());
@@ -325,6 +280,7 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>), CommandError> 
     };
     let mut files = Vec::new();
     let mut total = 0u64;
+    let mut omitted = 0;
     let mut stack = vec![(root, Vec::<String>::new())];
     while let Some((dir, folder)) = stack.pop() {
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
@@ -344,7 +300,8 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>), CommandError> 
                 stack.push((entry.path(), inner));
             } else if kind.is_file() && securecrt::is_session_file(&name) {
                 if files.len() >= MAX_FILES {
-                    return Ok((config, files));
+                    omitted += 1;
+                    continue;
                 }
                 let bytes = read_capped(&entry.path(), MAX_FILE)?;
                 total += bytes.len() as u64;
@@ -359,7 +316,7 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>), CommandError> 
             }
         }
     }
-    Ok((config, files))
+    Ok((config, files, omitted))
 }
 
 #[cfg(test)]
