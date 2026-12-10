@@ -952,6 +952,7 @@ export class TerminalController {
           this.#acknowledge(ready);
         }
       },
+      () => this.#mac && this.rendererKind === "dom",
     );
     this.terminal.loadAddon(this.#fit);
     this.terminal.loadAddon(this.#search);
@@ -1219,6 +1220,7 @@ export class TerminalController {
         if (raw.includes("\u0003")) this.cancelZmodem();
         return;
       }
+      if (fromUser && this.#mac && this.rendererKind === "dom") this.#output.yieldForInput();
       const data = defusePaste(raw);
       if (!this.#accepting || data === "\u0003") {
         this.#clearGhost();
