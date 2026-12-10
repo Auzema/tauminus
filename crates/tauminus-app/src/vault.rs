@@ -7,8 +7,8 @@
 //!
 //! While locked, nothing decrypted is held. Unlocking keeps the opened vault
 //! in memory until [`Vault::lock`], or until it goes unused for the idle
-//! time. Secrets leave only through [`Vault::credentials`], for a connect;
-//! the view sees [`IdentitySummary`] values, which hold none.
+//! time. The view receives identity summaries. Connections and an authenticated
+//! private-key export consume the stored credentials natively.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, Weak};
@@ -730,10 +730,22 @@ impl Vault {
     }
 
     pub async fn unlock(&self, password: Secret) -> Result<(), VaultError> {
-        let backend = Arc::clone(&self.backend);
         // A later explicit lock also supersedes requests still queued for Argon2.
         let locks = self.state.lock().await.locks;
         let admission = Arc::new(self.admit_derivation().await);
+        let opened = self
+            .open_with_password(password, Arc::clone(&admission))
+            .await?;
+        self.keep(opened, locks).await;
+        Ok(())
+    }
+
+    async fn open_with_password(
+        &self,
+        password: Secret,
+        admission: Arc<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<Box<dyn OpenVault>, VaultError> {
+        let backend = Arc::clone(&self.backend);
         {
             let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(until) = attempts.1 {
@@ -743,9 +755,8 @@ impl Vault {
                 *attempts = (0, None);
             }
         }
-        let worker = Arc::clone(&admission);
         let opened = match blocking(move || {
-            let _admission = worker;
+            let _admission = admission;
             backend.unlock(&password)
         })
         .await
@@ -763,8 +774,7 @@ impl Vault {
             Err(error) => return Err(error),
         };
         *self.attempts.lock().unwrap_or_else(PoisonError::into_inner) = (0, None);
-        self.keep(opened, locks).await;
-        Ok(())
+        Ok(opened)
     }
 
     /// Unlocks with the keychain's key, after the OS confirms the user is
@@ -911,6 +921,50 @@ impl Vault {
                 .identity(&id)?
                 .ok_or(VaultError::NoSuchIdentity(id))?
                 .public_key)
+        })
+        .await
+    }
+
+    /// Publishes the selected personal key only while the same vault session
+    /// still holds the key opened by the freshly supplied master password.
+    pub async fn export_private_key(
+        &self,
+        session: u64,
+        id: String,
+        password: Secret,
+        write: impl FnOnce(&[u8]) -> Result<(), VaultError> + Send + 'static,
+    ) -> Result<(), VaultError> {
+        let admission = Arc::new(self.admit_derivation().await);
+        let authenticated = self
+            .open_with_password(password, Arc::clone(&admission))
+            .await?;
+        let mut state = Arc::clone(&self.state).lock_owned().await;
+        blocking(move || {
+            state.expire();
+            let live = state
+                .open
+                .as_ref()
+                .filter(|_| state.sessions == session)
+                .ok_or(VaultError::Locked)?;
+            let key = authenticated
+                .identity(&id)?
+                .ok_or_else(|| VaultError::NoSuchIdentity(id.clone()))?
+                .private_key
+                .ok_or_else(|| {
+                    VaultError::Invalid(
+                        "This identity has no private key stored in the personal vault.".into(),
+                    )
+                })?;
+            if live
+                .vault
+                .identity(&id)?
+                .and_then(|identity| identity.private_key)
+                .as_ref()
+                != Some(&key)
+            {
+                return Err(VaultError::Conflict);
+            }
+            write(key.as_bytes())
         })
         .await
     }

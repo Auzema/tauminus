@@ -330,6 +330,7 @@ macro_rules! registered_commands {
             vault::identities_list,
             vault::identity_save,
             vault::identity_delete::<tauri::Wry>,
+            vault::key_export::identity_export_private_key::<tauri::Wry>,
             ssh::identity_install,
             history::history_record,
             history::history_recent_commands,
@@ -1226,6 +1227,9 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(paths.clone());
     app.manage(profile_backup::BackupGate::default());
     app.manage(profile_backup::BackupPicker(profile_backup::pick::<R>));
+    app.manage(vault::key_export::KeyExportPicker(
+        vault::key_export::pick::<R>,
+    ));
     let Paths {
         config_dir,
         local_data_dir,

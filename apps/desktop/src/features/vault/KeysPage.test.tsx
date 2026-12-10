@@ -123,3 +123,51 @@ it("keeps a new identity draft on compact Back until the user discards it", asyn
     await page.viewport(1280, 900);
   }
 });
+
+it("asks for the vault password before opening a native private-key export", async () => {
+  const vault = fakeVault();
+  await vault.create("synthetic master");
+  const id = await vault.saveIdentity({ name: "Export fixture", generate: "ed25519" });
+  await vault.saveIdentity({ name: "Login only", user: "demo" });
+  const save = vi
+    .spyOn(vault, "exportPrivateKey")
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const shell = new Workbench({
+    hosts: fakeHosts(),
+    sessions: fakeSessions,
+    vault,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    await render(<KeysPage shell={shell} host={undefined} />);
+    await page.getByRole("button", { name: /Login only/u }).click();
+    const start = page.getByRole("button", { name: "Export private key" });
+    expect(start.elements()).toHaveLength(0);
+    await page.getByRole("button", { name: "Back to vaults" }).click();
+    await page.getByRole("button", { name: /Export fixture/u }).click();
+    await start.click();
+    await page.getByLabelText("Vault master password").fill("discard this password");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(save).not.toHaveBeenCalled();
+    const authenticate = async (outcome: string) => {
+      await start.click();
+      const password = page.getByLabelText("Vault master password");
+      await expect.element(password).toHaveValue("");
+      await password.fill("synthetic master");
+      await page.getByRole("button", { name: "Choose file" }).click();
+      await expect.element(page.getByText(outcome, { exact: true })).toBeVisible();
+    };
+    await authenticate("Export cancelled.");
+    await authenticate("Private key exported.");
+    expect(save.mock.calls).toEqual([
+      [id, "synthetic master"],
+      [id, "synthetic master"],
+    ]);
+  } finally {
+    shell.dispose();
+  }
+});

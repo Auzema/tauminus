@@ -65,6 +65,7 @@ export function IdentityDetails({
   onEdit: () => void;
 }) {
   const [confirm, setConfirm] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const names = assignments?.labelsByIdentity.get(identity.id) ?? [];
@@ -170,6 +171,54 @@ export function IdentityDetails({
       {identity.publicKey && (
         <PublicKey store={store} identity={identity} publicKey={identity.publicKey} tools={tools} />
       )}
+      {identity.hasKey &&
+        !identity.references.privateKey &&
+        (exporting ? (
+          <form
+            aria-label="Export private key"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const password = new FormData(event.currentTarget).get("masterPassword");
+              if (typeof password !== "string" || !password) return;
+              event.currentTarget.reset();
+              setExporting(false);
+              void run(async () => {
+                const saved = await store.exportPrivateKey(identity.id, password);
+                setMessage(saved ? "Private key exported." : "Export cancelled.");
+              });
+            }}
+          >
+            <p>Enter your vault master password, then choose a new file for this private key.</p>
+            <label>
+              Vault master password
+              <input
+                className="tm-input"
+                name="masterPassword"
+                type="password"
+                autoComplete="current-password"
+                required
+              />
+            </label>
+            <button type="submit" className="tm-btn" disabled={busy}>
+              Choose file
+            </button>
+            <button type="button" className="tm-btn" onClick={() => setExporting(false)}>
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <button
+            type="button"
+            className="tm-btn"
+            disabled={busy}
+            onClick={() => {
+              setMessage("");
+              setExporting(true);
+            }}
+          >
+            Export private key
+          </button>
+        ))}
       <div className="flex flex-wrap gap-2">
         <button type="button" className="tm-btn" onClick={onEdit}>
           Rename or edit

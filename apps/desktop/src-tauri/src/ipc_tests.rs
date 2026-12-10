@@ -24,6 +24,7 @@ mod diff_note_delivery;
 mod git_sync;
 mod herdr_attach;
 mod identity_delete;
+mod identity_export;
 mod identity_install;
 mod inspector_reads;
 mod local_transfer;

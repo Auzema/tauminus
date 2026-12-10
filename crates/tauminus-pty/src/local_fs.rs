@@ -666,12 +666,40 @@ fn make_stage_private(file: &File, path: &Path) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Writes a new owner-private file, publishing it only after the bytes and
+/// permissions are in place. Existing destinations are preserved.
+///
+/// # Errors
+/// Returns the staging or publication error from the local filesystem.
+pub fn write_new_private_file(destination: &Path, bytes: &[u8], nonce: u64) -> Result<(), FsError> {
+    let parent = destination.parent().ok_or(FsError::EscapesRoot)?;
+    let root = Arc::new(Root::open(parent.to_owned())?);
+    let name = tauminus_domain::project_files::staged_file_name("private", nonce);
+    let path = parent.join(name);
+    let staged = root.locate(&path)?;
+    let mut stage = stage_local_file(&root, &staged, Some(0o600), |file| {
+        file.write_all(bytes).map_err(|error| map_io(error, &path))
+    })?;
+    stage.publish_to(destination, RenameMode::NoReplace)?;
+    stage.finished = true;
+    Ok(())
+}
+
 fn write_staged_file(
     root: &Arc<Root>,
     staged: &Located,
     mode: Option<u32>,
     write: impl FnOnce(&mut File) -> Result<(), FsError>,
 ) -> Result<Box<dyn ProjectStage>, FsError> {
+    Ok(Box::new(stage_local_file(root, staged, mode, write)?))
+}
+
+fn stage_local_file(
+    root: &Arc<Root>,
+    staged: &Located,
+    mode: Option<u32>,
+    write: impl FnOnce(&mut File) -> Result<(), FsError>,
+) -> Result<LocalStage, FsError> {
     #[cfg(not(unix))]
     let _ = mode;
     #[cfg(target_os = "macos")]
@@ -695,7 +723,7 @@ fn write_staged_file(
         meta_to_stat(staged.path(), &meta)
     })();
     match result {
-        Ok(stat) => Ok(Box::new(LocalStage {
+        Ok(stat) => Ok(LocalStage {
             root: Arc::clone(root),
             path: staged.path().to_owned(),
             file,
@@ -705,7 +733,7 @@ fn write_staged_file(
             desired_mode: mode,
             stat,
             finished: false,
-        })),
+        }),
         Err(primary) => {
             #[cfg(unix)]
             let cleanup = staged.discard_stage(&file, identity);

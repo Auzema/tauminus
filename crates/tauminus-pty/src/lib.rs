@@ -61,7 +61,7 @@ pub use local_fs::{
     LocalCopyStage, LocalProjectFs, TransferDirectory, create_download_stage,
     local_replacement_supported, move_local_exclusive, publish_download_replacement,
     publish_local_replacement, publish_new_local_file, publish_recorded_local_replacement,
-    transfer_recovery,
+    transfer_recovery, write_new_private_file,
 };
 pub use local_host::{
     LocalHost, open_pinned_file, open_regular_transfer_file, open_single_link_file_for_update,
