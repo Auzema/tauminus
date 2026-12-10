@@ -107,12 +107,14 @@ impl std::error::Error for CreateError {}
 
 pub use CreateError as Ec2CreateError;
 
-/// EC2's current observation for one launch token. Listings are eventually consistent.
+/// The provider's current observation for one launch. Listings are eventually consistent.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum LaunchState {
     Absent,
     Active,
     Terminated,
+    /// Mutable inventory cannot establish the fate of a launch without a create receipt.
+    Unresolved,
 }
 
 /// Exact instance observed under the immutable EC2 client token.

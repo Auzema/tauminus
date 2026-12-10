@@ -77,7 +77,7 @@ it("passes the confirmed launch request and exact cleanup receipt through the ge
     ["cloud_machine_forget", { scope }],
     ["cloud_machine_list", { scope }],
     ["cloud_machine_create", { ask }],
-    ["cloud_machine_ssh", { machine }],
+    ["cloud_machine_ssh", { machine, consoleLine: null }],
     ["cloud_machine_terminate", { machine }],
   ]);
 });

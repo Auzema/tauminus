@@ -1409,3 +1409,6 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
         .unwrap_err();
     assert!(cleanup.message.contains("no recorded original instance ID"));
 }
+
+#[cfg(unix)]
+mod digitalocean;

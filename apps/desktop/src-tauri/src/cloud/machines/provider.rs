@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use tauminus_cloud::digitalocean::{DropletLaunch, DropletScope};
 use tauminus_cloud::gce::{GceLaunch, GceScope as ProviderGceScope};
 use tauminus_cloud::machines::{
     Ec2Launch, Ec2Scope as ProviderEc2Scope, Inventory, LaunchState, Machine,
@@ -60,12 +61,41 @@ impl From<ProviderGceScope> for CloudMachineScope {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DigitalOceanScope {
+    pub(super) context: String,
+    pub(super) team: String,
+    pub(super) region: String,
+}
+
+impl DigitalOceanScope {
+    pub(super) fn provider(&self) -> DropletScope {
+        DropletScope {
+            context: self.context.clone(),
+            team: self.team.clone(),
+            region: self.region.clone(),
+        }
+    }
+}
+
+impl From<DropletScope> for CloudMachineScope {
+    fn from(s: DropletScope) -> Self {
+        Self::DigitalOcean(DigitalOceanScope {
+            context: s.context,
+            team: s.team,
+            region: s.region,
+        })
+    }
+}
+
 /// The original AWS object remains valid in saved reservations and IPC requests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
 pub(crate) enum CloudMachineScope {
     Ec2(Ec2Scope),
     Google(GceScope),
+    DigitalOcean(DigitalOceanScope),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -77,6 +107,10 @@ pub(crate) enum CloudMachineSettings {
         subnet_id: String,
         security_group_id: String,
         key_name: String,
+    },
+    DigitalOcean {
+        droplet_size: String,
+        ssh_key_id: String,
     },
     Google {
         machine_type: String,
@@ -91,6 +125,7 @@ impl CloudMachineScope {
         match self {
             Self::Ec2(_) => "EC2",
             Self::Google(_) => "Google Cloud",
+            Self::DigitalOcean(_) => "DigitalOcean",
         }
     }
 
@@ -98,6 +133,7 @@ impl CloudMachineScope {
         match self {
             Self::Ec2(s) => (&s.account, &s.region),
             Self::Google(s) => (&s.project, &s.zone),
+            Self::DigitalOcean(s) => (&s.team, &s.region),
         }
     }
 
@@ -117,6 +153,17 @@ impl CloudMachineScope {
         Ok(match self {
             Self::Ec2(scope) => {
                 let rows = clis.ec2_machines(&scope.provider()).await?;
+                Inventory {
+                    machines: rows
+                        .machines
+                        .into_iter()
+                        .map(|m| m.map_scope(Self::from))
+                        .collect(),
+                    incomplete: rows.incomplete,
+                }
+            }
+            Self::DigitalOcean(scope) => {
+                let rows = clis.droplets(&scope.provider()).await?;
                 Inventory {
                     machines: rows
                         .machines
@@ -160,6 +207,7 @@ impl CloudMachineScope {
                     Ec2TokenReceipt::Terminated(_) => Ok(LaunchState::Terminated),
                 }
             }
+            Self::DigitalOcean(s) => clis.droplet_state(&s.provider(), token, instance_id).await,
             Self::Google(s) => clis.gce_launch_state(&s.provider(), token).await,
         }
     }
@@ -177,6 +225,7 @@ pub(super) struct Launch {
 enum Request {
     Ec2(Ec2Launch),
     Google(GceLaunch),
+    DigitalOcean(DropletLaunch),
 }
 
 impl Launch {
@@ -227,6 +276,24 @@ impl Launch {
                 launch.validate()?;
                 Request::Google(launch)
             }
+            (
+                CloudMachineScope::DigitalOcean(s),
+                CloudMachineSettings::DigitalOcean {
+                    droplet_size,
+                    ssh_key_id,
+                },
+            ) => {
+                let launch = DropletLaunch {
+                    scope: s.provider(),
+                    size: droplet_size.clone(),
+                    ssh_key_id: ssh_key_id.clone(),
+                    worktree: self.worktree.clone(),
+                    client_token: self.client_token.clone(),
+                    expires_at: self.expires_at,
+                };
+                launch.validate()?;
+                Request::DigitalOcean(launch)
+            }
             _ => return Err("Launch settings do not match the selected cloud provider.".into()),
         };
         Ok(request)
@@ -247,6 +314,10 @@ impl Launch {
                 .ec2_create_checked(&r, before_dispatch)
                 .await
                 .map(|m| m.map_scope(CloudMachineScope::from)),
+            Request::DigitalOcean(r) => clis
+                .create_droplet(&r, before_dispatch)
+                .await
+                .map(|m| m.map_scope(CloudMachineScope::from)),
             Request::Google(r) => {
                 before_dispatch.await.map_err(CreateError::Rejected)?;
                 clis.gce_create_recording_target(&r, record_gce_target)
@@ -265,6 +336,11 @@ impl Machines {
                 .ec2_machine(&expected.clone().map_scope(|_| s.provider()))
                 .await
                 .map(|m| m.map_scope(CloudMachineScope::from)),
+            CloudMachineScope::DigitalOcean(s) => self
+                .clis
+                .droplet(&expected.clone().map_scope(|_| s.provider()))
+                .await
+                .map(|m| m.map_scope(CloudMachineScope::from)),
             CloudMachineScope::Google(s) => self
                 .clis
                 .gce_machine(&expected.clone().map_scope(|_| s.provider()))
@@ -280,6 +356,10 @@ impl Machines {
                 .ec2_host_key(&expected.clone().map_scope(|_| s.provider()))
                 .await
                 .map(|key| (expected.clone(), key)),
+            CloudMachineScope::DigitalOcean(_) => Err(
+                "Import the host key from the authenticated DigitalOcean Recovery Console first."
+                    .into(),
+            ),
             CloudMachineScope::Google(s) => self
                 .clis
                 .gce_host_key(&expected.clone().map_scope(|_| s.provider()))

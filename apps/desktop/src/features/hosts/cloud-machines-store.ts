@@ -9,10 +9,12 @@ import type {
 import { messageOf } from "./hosts-store.ts";
 
 export function providerName(scope: CloudMachineScope): string {
+  if ("team" in scope) return "DigitalOcean";
   return "project" in scope ? "Google Cloud" : "EC2";
 }
 
 export function scopeLabel(scope: CloudMachineScope): string {
+  if ("team" in scope) return `DigitalOcean · ${scope.team} · ${scope.region} · ${scope.context}`;
   if ("project" in scope) return `Google Cloud · ${scope.project} · ${scope.zone}`;
   return `${scope.account} · ${scope.region} · ${scope.profile}`;
 }
@@ -20,6 +22,7 @@ export function scopeLabel(scope: CloudMachineScope): string {
 /** Several CLI profiles can read the same EC2 instance in an account and region. */
 function instanceKey(machine: CloudMachineView): string {
   const scope = machine.scope;
+  if ("team" in scope) return JSON.stringify(["do", scope.team, machine.instanceId]);
   return JSON.stringify(
     "project" in scope
       ? ["gce", scope.project, scope.zone, machine.instanceId]
@@ -79,6 +82,11 @@ export class CloudMachinesStore {
       machines: [...this.#state.machines.filter((row) => instanceKey(row) !== key), machine],
       emptySaved: this.#state.emptySaved.filter((scope) => {
         const current = machine.scope;
+        if ("team" in scope)
+          return (
+            !("team" in current) || scope.team !== current.team || scope.region !== current.region
+          );
+        if ("team" in current) return true;
         if ("project" in scope) return !("project" in current) || scope.project !== current.project;
         return (
           "project" in current ||
