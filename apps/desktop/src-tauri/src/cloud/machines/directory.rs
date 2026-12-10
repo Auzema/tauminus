@@ -13,6 +13,12 @@ pub(in crate::cloud) struct DirectoryId {
 }
 
 impl DirectoryId {
+    // A path-only reservation can still own a directory that moved, even if a
+    // replacement exists at the saved path. Only distinct known IDs exclude it.
+    pub(in crate::cloud) fn may_match(saved: Option<&Self>, approved: Option<&Self>) -> bool {
+        !matches!((saved, approved), (Some(old), Some(current)) if old != current)
+    }
+
     fn new(volume: u64, file: [u8; 16]) -> io::Result<Self> {
         if volume == 0 || file == [0; 16] {
             return Err(io::Error::new(

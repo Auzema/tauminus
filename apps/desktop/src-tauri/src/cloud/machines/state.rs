@@ -10,7 +10,7 @@ use tauminus_cloud::machines::LaunchState;
 
 use super::{
     CloudMachineAsk, CloudMachineScope, CloudMachineSettings, CloudMachineView, CommandError,
-    ErrorCode, Launch, Receipt, failed,
+    DirectoryId, ErrorCode, Launch, Receipt, failed,
 };
 
 const LIMIT: usize = 4;
@@ -29,6 +29,8 @@ pub(super) enum ReceiptSource {
 pub(super) struct Reservation {
     ask: CloudMachineAsk,
     folder: PathBuf,
+    #[serde(default)]
+    directory: Option<DirectoryId>,
     token: String,
     expiry: u32,
     #[serde(default)]
@@ -313,7 +315,7 @@ impl Book {
     pub(in crate::cloud) async fn check_other_provider(
         &mut self,
         clis: &tauminus_cloud::Clis,
-        folder: &Path,
+        directory: Option<&DirectoryId>,
         at: u32,
     ) -> Result<(), CommandError> {
         let mut released = Vec::new();
@@ -321,7 +323,7 @@ impl Book {
             .ledger
             .reservations
             .iter()
-            .filter(|r| r.folder == folder)
+            .filter(|r| DirectoryId::may_match(r.directory.as_ref(), directory))
         {
             let observation = r
                 .ask
@@ -356,6 +358,7 @@ impl Book {
         &mut self,
         ask: &CloudMachineAsk,
         folder: &Path,
+        directory: Option<DirectoryId>,
         rows: &[Receipt],
         now: u32,
     ) -> Result<(Launch, bool), CommandError> {
@@ -418,6 +421,7 @@ impl Book {
         let entry = Reservation {
             ask: ask.clone(),
             folder: folder.to_owned(),
+            directory,
             token: format!("{:032x}", rand::random::<u128>()),
             expiry,
             instance_id: None,

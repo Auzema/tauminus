@@ -190,6 +190,7 @@ impl Machines {
         F: Future<Output = Result<(), CommandError>>,
     {
         let folder = checkout.folder.as_path();
+        let directory = checkout.persistent_directory();
         let mut books = self.directories.lock()?;
         self.directories
             .managed
@@ -197,7 +198,7 @@ impl Machines {
             .await?;
         books
             .azure
-            .check_other_provider(&self.clis, folder, now()?)
+            .check_other_provider(&self.clis, directory.as_ref(), now()?)
             .await?;
         let book = &mut books.cli;
         let inventory = self.inventory(&ask.scope).await?;
@@ -230,7 +231,7 @@ impl Machines {
         )
         .await?;
         revalidate().await?;
-        let (request, fresh) = book.reserve(ask, folder, &rows, now()?)?;
+        let (request, fresh) = book.reserve(ask, folder, directory, &rows, now()?)?;
         if let Some(existing) = rows
             .iter()
             .find(|m| m.worktree == request.worktree && m.client_token == request.client_token)

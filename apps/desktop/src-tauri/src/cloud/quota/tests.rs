@@ -33,8 +33,8 @@ if pathlib.Path(__file__).name=='aws':
             token=filters.split('Name=client-token,Values=')[1].split()[0]
             record('tokens-probed',token)
             if mode()=='failed':sys.exit(9)
-            if mode() in ['terminated','active','replacement']:
-                row=dict(ClientToken=token,InstanceId='i-00000002' if mode()=='replacement' else 'i-00000001',State={'Name':'running' if mode()=='active' else 'terminated'})
+            if mode() in ['terminated','active','shutting-down','replacement']:
+                row=dict(ClientToken=token,InstanceId='i-00000002' if mode()=='replacement' else 'i-00000001',State={'Name':'running' if mode()=='active' else ('shutting-down' if mode()=='shutting-down' else 'terminated')})
                 out(dict(Reservations=[dict(OwnerId='123456789012',Instances=[row])]))
                 sys.exit()
         out(dict(Reservations=[]))
@@ -48,7 +48,7 @@ if pathlib.Path(__file__).name=='aws':
         if mode()=='success':
             tags=arg('--tag-specifications')
             expiry=tags.split('Key=tauminus:expires,Value=')[1].split('}')[0]
-            row=dict(InstanceId='i-00000001',ClientToken=token,Tags=[dict(Key='tauminus:'+k,Value=v) for k,v in [('managed','worktree-v1'),('worktree','project-a'),('launch',token),('expires',expiry)]])
+            row=dict(InstanceId='i-00000001',ClientToken=token,Tags=[dict(Key='tauminus:'+k,Value=v) for k,v in [('managed','worktree-v1'),('worktree',tags.split('Key=tauminus:worktree,Value=')[1].split('}')[0]),('launch',token),('expires',expiry)]])
             out(dict(OwnerId='123456789012',Instances=[row]))
         else:out({})
     else:sys.exit(3)
@@ -61,7 +61,7 @@ else:
         if mode()=='absent':
             print('ERROR: (ResourceNotFound) No such VM.', file=sys.stderr);sys.exit(1)
         if mode()=='failed':sys.exit(9)
-        out(dict(id=arg('--ids')))
+        out(dict(id=arg('--ids'),properties={'provisioningState':'Deleting' if mode()=='shutting-down' else 'Succeeded'}))
     elif args[:3]==['rest','--method','post']:
         body=json.loads(arg('--body'));record('azure-writes',body['name'])
         if mode()=='ambiguous':sys.exit(8)

@@ -82,9 +82,12 @@ impl Claims {
     ) -> Result<Option<(Claim, Lease)>, CommandError> {
         // A path-only row may have moved even if its old pathname still exists.
         // Only two known, different directory IDs establish a different checkout.
-        let candidates: Vec<_> = self.rows.iter().filter(|r| {
-            !matches!((r.directory.as_ref(), directory), (Some(old), Some(current)) if old != current)
-        }).cloned().collect();
+        let candidates: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| DirectoryId::may_match(r.directory.as_ref(), directory))
+            .cloned()
+            .collect();
         let mut occupying = None;
         for mut row in candidates {
             let owner = row.owner(endpoint)?;
@@ -475,11 +478,11 @@ pub(super) async fn create(
     let native_time = u32::try_from(at).map_err(|_| failed("Invalid reservation time."))?;
     books
         .cli
-        .check_other_provider(clis, folder, native_time)
+        .check_other_provider(clis, directory.as_ref(), native_time)
         .await?;
     books
         .azure
-        .check_other_provider(clis, folder, native_time)
+        .check_other_provider(clis, directory.as_ref(), native_time)
         .await?;
     let mut claims = Claims::open(managed, &books)?;
     let route = route_id(endpoint);

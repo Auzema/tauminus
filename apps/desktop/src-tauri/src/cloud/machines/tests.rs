@@ -158,7 +158,7 @@ fn an_oversized_ledger_save_preserves_the_readable_reservation_for_retry() {
     let mut book = Book::open(&dir.0).unwrap();
     let request = ask("original");
     let original = book
-        .reserve(&request, Path::new("/original"), &[], 10)
+        .reserve(&request, Path::new("/original"), None, &[], 10)
         .unwrap()
         .0;
     let before = std::fs::read(&ledger).unwrap();
@@ -167,7 +167,7 @@ fn an_oversized_ledger_save_preserves_the_readable_reservation_for_retry() {
     let size = std::fs::read_dir(&dir.0).unwrap().count();
     let too_long = PathBuf::from("x".repeat(512 * 1024));
     assert!(
-        book.reserve(&ask("large"), &too_long, &[], 20)
+        book.reserve(&ask("large"), &too_long, None, &[], 20)
             .unwrap_err()
             .message
             .contains("exceeds its limit")
@@ -179,14 +179,14 @@ fn an_oversized_ledger_save_preserves_the_readable_reservation_for_retry() {
     let mut restored = Book::open(&dir.0).unwrap();
     assert_eq!(
         restored
-            .reserve(&request, Path::new("/original"), &[], 30)
+            .reserve(&request, Path::new("/original"), None, &[], 30)
             .unwrap()
             .0,
         original
     );
     assert!(
         restored
-            .reserve(&ask("large"), Path::new("/corrected"), &[], 30)
+            .reserve(&ask("large"), Path::new("/corrected"), None, &[], 30)
             .unwrap()
             .1
     );
@@ -199,34 +199,34 @@ fn a_restart_reuses_the_exact_reservation_and_aliases_cannot_bypass_quota() {
     let folder = Path::new("/work/a");
     let (launch, fresh) = Book::open(&dir.0)
         .unwrap()
-        .reserve(&first, folder, &[], 10)
+        .reserve(&first, folder, None, &[], 10)
         .unwrap();
     assert!(fresh);
     let mut after = Book::open(&dir.0).unwrap();
     assert!(Book::open(&dir.0).is_err());
     assert_eq!(
-        after.reserve(&first, folder, &[], 20).unwrap(),
+        after.reserve(&first, folder, None, &[], 20).unwrap(),
         (launch, false)
     );
     assert!(
         after
-            .reserve(&first, Path::new("/replacement"), &[], 20)
+            .reserve(&first, Path::new("/replacement"), None, &[], 20)
             .is_err()
     );
     for i in 1..4 {
         let mut next = ask(&format!("project-{i}"));
         aws_scope(&mut next.scope).profile = "alias".into();
         after
-            .reserve(&next, &PathBuf::from(format!("/work/{i}")), &[], 20)
+            .reserve(&next, &PathBuf::from(format!("/work/{i}")), None, &[], 20)
             .unwrap();
     }
     assert!(
         after
-            .reserve(&ask("project-5"), Path::new("/fifth"), &[], 20)
+            .reserve(&ask("project-5"), Path::new("/fifth"), None, &[], 20)
             .is_err()
     );
     assert_eq!(after.scopes().len(), 2);
-    assert!(after.reserve(&first, folder, &[], 3611).is_err());
+    assert!(after.reserve(&first, folder, None, &[], 3611).is_err());
 }
 
 #[cfg(unix)]
@@ -244,6 +244,7 @@ async fn manual_inventory_preserves_verified_receipts_when_local_labels_are_unav
         .reserve(
             &request,
             Path::new(request.checkout.as_deref().unwrap()),
+            None,
             &[],
             100,
         )
@@ -321,7 +322,7 @@ async fn a_shutdown_ack_keeps_an_expired_reservation_until_ec2_confirms_terminat
     let folder = Path::new("/work/a");
     let mut book = Book::open(&ledger).unwrap();
     let (launch, _) = book
-        .reserve(&request, folder, &[], now().unwrap() - 7200)
+        .reserve(&request, folder, None, &[], now().unwrap() - 7200)
         .unwrap();
     drop(book);
     let id = "i-01234567";
@@ -443,7 +444,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     let mut book = Book::open(&dir.0).unwrap();
     let request = ask("project-a");
     let folder = Path::new("/work/a");
-    let (launch, _) = book.reserve(&request, folder, &[], 10).unwrap();
+    let (launch, _) = book.reserve(&request, folder, None, &[], 10).unwrap();
     use std::future::ready;
     book.reconcile(&request, folder, &[], 20, |scope, token, _| {
         assert_eq!(scope, launch.scope);
@@ -453,11 +454,11 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     .await
     .unwrap();
     assert_eq!(
-        book.reserve(&request, folder, &[], 20).unwrap(),
+        book.reserve(&request, folder, None, &[], 20).unwrap(),
         (launch.clone(), false)
     );
     let corrected = setting(&request, "instanceType", "t3.small");
-    assert!(book.reserve(&corrected, folder, &[], 20).is_err());
+    assert!(book.reserve(&corrected, folder, None, &[], 20).is_err());
     assert!(
         book.reconcile(&request, folder, &[], 5000, |_, _, _| ready(Ok(Active)))
             .await
@@ -473,11 +474,11 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     book.reconcile(&request, folder, &[], 4199, |_, _, _| ready(Ok(Absent)))
         .await
         .unwrap();
-    assert!(book.reserve(&corrected, folder, &[], 4199).is_err());
+    assert!(book.reserve(&corrected, folder, None, &[], 4199).is_err());
     book.reconcile(&request, folder, &[], 4210, |_, _, _| ready(Ok(Absent)))
         .await
         .unwrap();
-    let (replacement, fresh) = book.reserve(&corrected, folder, &[], 4210).unwrap();
+    let (replacement, fresh) = book.reserve(&corrected, folder, None, &[], 4210).unwrap();
     assert!(fresh);
     assert_ne!(replacement.client_token, launch.client_token);
     book.observed(
@@ -506,7 +507,7 @@ async fn an_ambiguous_or_untagged_live_launch_keeps_its_slot_until_ec2_confirms_
     })
     .await
     .unwrap();
-    assert!(book.reserve(&request, folder, &[], 4300).unwrap().1);
+    assert!(book.reserve(&request, folder, None, &[], 4300).unwrap().1);
 }
 
 #[test]
@@ -807,13 +808,13 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     second.checkout = Some("/work/notes-task-two".into());
     let mut book = Book::open(&dir.0).unwrap();
     let (primary, _) = book
-        .reserve(&parent, Path::new("/work/notes"), &[], 10)
+        .reserve(&parent, Path::new("/work/notes"), None, &[], 10)
         .unwrap();
     assert_eq!(primary.worktree, parent.worktree);
     let first_path = Path::new(first.checkout.as_deref().unwrap());
     let second_path = Path::new(second.checkout.as_deref().unwrap());
-    let (one, _) = book.reserve(&first, first_path, &[], 11).unwrap();
-    let (two, _) = book.reserve(&second, second_path, &[], 12).unwrap();
+    let (one, _) = book.reserve(&first, first_path, None, &[], 11).unwrap();
+    let (two, _) = book.reserve(&second, second_path, None, &[], 12).unwrap();
     assert_ne!(one.worktree, two.worktree);
     assert_ne!(one.client_token, two.client_token);
     assert!(!one.worktree.contains("notes-task-one"));
@@ -825,7 +826,7 @@ fn sibling_checkouts_keep_their_own_tags_tokens_and_receipt_labels_across_restar
     );
     drop(book);
     let mut book = Book::open(&dir.0).unwrap();
-    let (retry, fresh) = book.reserve(&first, first_path, &[], 30).unwrap();
+    let (retry, fresh) = book.reserve(&first, first_path, None, &[], 30).unwrap();
     assert!(!fresh);
     assert_eq!(retry, one);
     let machine = Receipt {
@@ -851,12 +852,17 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     for i in 0..32 {
         let mut r = ask(&format!("tree-{i}"));
         aws_scope(&mut r.scope).account = format!("{i:012}");
-        let (_, fresh) = book.reserve(&r, Path::new(&r.worktree), &[], 100).unwrap();
+        let (_, fresh) = book
+            .reserve(&r, Path::new(&r.worktree), None, &[], 100)
+            .unwrap();
         assert!(fresh);
     }
     let mut next = ask("new");
     aws_scope(&mut next.scope).account = "999999999999".into();
-    assert!(book.reserve(&next, Path::new("new"), &[], 101).is_err());
+    assert!(
+        book.reserve(&next, Path::new("new"), None, &[], 101)
+            .is_err()
+    );
     let scope = book.scopes()[0].clone();
     for state in [Absent, Active] {
         assert!(
@@ -883,7 +889,7 @@ async fn forgetting_a_checked_empty_scope_at_capacity_preserves_unresolved_alias
     assert!(!recovered.scopes().contains(&scope));
     assert!(
         recovered
-            .reserve(&next, Path::new("new"), &[], 102)
+            .reserve(&next, Path::new("new"), None, &[], 102)
             .unwrap()
             .1
     );
@@ -929,15 +935,15 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
     let path = Path::new("/work/task-a");
     let (first, fresh) = Book::open(&dir.0)
         .unwrap()
-        .reserve(&request, path, &[], 100)
+        .reserve(&request, path, None, &[], 100)
         .unwrap();
     assert!(fresh);
     let mut book = Book::open(&dir.0).unwrap();
     assert_eq!(
-        book.reserve(&request, path, &[], 101).unwrap(),
+        book.reserve(&request, path, None, &[], 101).unwrap(),
         (first, false)
     );
-    assert!(book.reserve(&ask("ec2"), path, &[], 101).is_err());
+    assert!(book.reserve(&ask("ec2"), path, None, &[], 101).is_err());
     let CloudMachineScope::Google(ref mut scope) = request.scope else {
         panic!("expected Google scope")
     };
@@ -945,7 +951,7 @@ async fn google_confirmation_and_project_quota_survive_a_restart_and_zone_change
     for index in 1..=4 {
         let checkout = format!("/work/other-{index}");
         request.checkout = Some(checkout.clone());
-        let result = book.reserve(&request, Path::new(&checkout), &[], 102);
+        let result = book.reserve(&request, Path::new(&checkout), None, &[], 102);
         if index == 4 {
             assert_eq!(result.unwrap_err().code, ErrorCode::LimitReached);
         } else {
@@ -1335,9 +1341,9 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
     }))
     .unwrap();
     let mut book = Book::open(&dir.0.join("worktree-machines")).unwrap();
-    let (launch, _) = book.reserve(&request, folder, &[], 100).unwrap();
+    let (launch, _) = book.reserve(&request, folder, None, &[], 100).unwrap();
     let (ec2, _) = book
-        .reserve(&ask("legacy-ec2"), Path::new("/work/ec2"), &[], 100)
+        .reserve(&ask("legacy-ec2"), Path::new("/work/ec2"), None, &[], 100)
         .unwrap();
     let ledger = dir.0.join("worktree-machines/reservations.json");
     let mut legacy: serde_json::Value =
@@ -1367,8 +1373,14 @@ async fn google_cleanup_uses_the_insert_target_and_distrusts_legacy_name_receipt
             .is_err()
     );
     assert!(
-        book.reserve(&request, folder, std::slice::from_ref(&replacement), 101)
-            .is_err()
+        book.reserve(
+            &request,
+            folder,
+            None,
+            std::slice::from_ref(&replacement),
+            101
+        )
+        .is_err()
     );
     drop(book);
     let service = Machines::new(
