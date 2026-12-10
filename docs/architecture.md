@@ -164,14 +164,14 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08. The ECDSA, elliptic-curve and Serde entries were checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (120)</summary>
+<summary>Rust packages (125)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
 | --- | --- | --- | --- | ---: |
@@ -194,6 +194,8 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `cssparser@0.38.0` | Rust implementation of CSS Syntax Level 3 | MPL-2.0 | Active · 2026-11-23 | 57,272 |
 | `ctap-hid-fido2@3.6.1` | Rust FIDO2 CTAP library | MIT | Active · 2026-11-02 | 97,932 |
 | `dom_query@0.30.0` | HTML querying and manipulation with CSS selectors | MIT | Active · 2026-11-26 | 189,197 |
+| `ecdsa@0.17.1` | Signs and verifies ECDSA keys in the SSH stack | Apache-2.0 OR MIT | Active · 2026-12-09 | 38,555 |
+| `elliptic-curve@0.14.3` | Provides elliptic-curve traits and key types used by the SSH stack | Apache-2.0 OR MIT | Active · 2026-12-07 | 51,761 |
 | `encoding_rs@0.8.44` | A Gecko-oriented implementation of the Encoding Standard | (Apache-2.0 OR MIT) AND BSD-3-Clause | Active · 2026-11-18 | 554,960 |
 | `filedescriptor@0.8.3` | More ergonomic wrappers around RawFd and RawHandle | MIT | Active · 2026-12-07 | 12,635 |
 | `flate2@1.1.11` | DEFLATE compression and decompression exposed as Read/BufRead/Write streams. Supports miniz_oxide and multiple zlib implementations. Supports zlib, gzip, and raw deflate streams | MIT OR Apache-2.0 | Active · 2026-11-21 | 89,270 |
@@ -245,6 +247,9 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `rfd@0.18.0` | Rusty File Dialog | MIT | Active · 2026-11-28 | 64,282 |
 | `selectors@0.41.0` | CSS Selectors matching for Rust | MPL-2.0 | Active · 2026-12-06 | 69,626 |
 | `semver@1.0.28` | Parser and evaluator for Cargo's flavor of Semantic Versioning | MIT OR Apache-2.0 | Active · 2026-06-24 | 33,064 |
+| `serde@1.0.230` | Serializes and deserializes settings, stored data and IPC payloads | MIT OR Apache-2.0 | Active · 2026-12-08 | 83,171 |
+| `serde_core@1.0.230` | Provides Serde's serialization and deserialization traits | MIT OR Apache-2.0 | Active · 2026-12-08 | 62,430 |
+| `serde_derive@1.0.230` | Generates Rust implementations of Serialize and Deserialize at build time | MIT OR Apache-2.0 | Active · 2026-12-08 | 59,724 |
 | `serde_json@1.0.157` | A JSON serialization file format | MIT OR Apache-2.0 | Active · 2026-12-07 | 160,492 |
 | `servo_arc@0.5.0` | A fork of std::sync::Arc with some extra functionality and without weak references | MIT OR Apache-2.0 | Active · 2026-12-06 | 18,687 |
 | `soup3@0.9.0` | Soup crate for Rust | MIT | Listed · 2026-03-08 | 3,597,080 |
