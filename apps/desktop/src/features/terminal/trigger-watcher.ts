@@ -75,6 +75,8 @@ export class TriggerWatcher {
   readonly #source: TriggerSource;
   readonly #fired: (batch: FiredBatch) => void;
   #idle: ReturnType<typeof setTimeout> | undefined;
+  /** The current output's quiet deadline, even while no rules are enabled. */
+  #idleUntil = 0;
   /** The waiting line last read for send rules, by where it starts and what it says. */
   #waiting = "";
   #prepared: PreparedView | undefined;
@@ -95,21 +97,31 @@ export class TriggerWatcher {
     this.#fired = fired;
     // What the pane showed before is not news: start where the cursor is.
     this.#next = term.registerMarker(0);
-    const schedule = () => {
-      this.#schedule();
-      clearTimeout(this.#idle);
-      this.#idle = setTimeout(() => void this.#runWaiting(), IDLE_MS);
-    };
+    const schedule = () => this.#schedule(true);
     this.#listeners.push(term.onWriteParsed(schedule), term.buffer.onBufferChange(schedule));
   }
 
   /** The rules changed: compile them again. */
   refresh(): void {
+    if (this.#disposed) return;
+    // The previous preparation may still be pending. Start at this logical
+    // line now, before the next write can finish it.
+    if (!this.#prepared) {
+      this.#next?.dispose();
+      this.#next = undefined;
+    }
+    this.#resetRules();
+    this.#running = false;
+    this.#schedule();
+    const remaining = this.#idleUntil - performance.now();
+    if (remaining > 0) this.#armWaiting(remaining);
+  }
+
+  #resetRules(): void {
     this.#generation += 1;
     this.#prepared = undefined;
     this.#preparing = undefined;
     this.#failed = false;
-    this.#schedule();
   }
 
   dispose(): void {
@@ -120,8 +132,13 @@ export class TriggerWatcher {
     this.#next?.dispose();
   }
 
-  #schedule(): void {
-    if (this.#disposed) return;
+  #schedule(output = false): void {
+    if (output) this.#idleUntil = performance.now() + IDLE_MS;
+    if (this.#disposed || this.#failed || this.#prepared?.triggers.length === 0) return;
+    // On refresh, or on return from the alternate screen, watch the current
+    // logical line before later output can finish it. Disabled history is past.
+    if (!this.#next && this.#term.buffer.active.type === "normal") this.#take(false);
+    if (output) this.#armWaiting(IDLE_MS);
     if (this.#running) {
       this.#again = true;
       return;
@@ -133,39 +150,64 @@ export class TriggerWatcher {
     }, EVERY_MS);
   }
 
+  #armWaiting(delay: number): void {
+    clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => void this.#runWaiting(), delay);
+  }
+
   async #prepare(): Promise<PreparedView | undefined> {
     if (this.#prepared) return this.#prepared;
     if (this.#failed) return undefined;
     const generation = this.#generation;
-    this.#preparing ??= this.#source.prepare().then(
-      (prepared) => {
-        if (generation === this.#generation) this.#prepared = prepared;
-      },
-      (error: unknown) => {
-        if (generation === this.#generation) this.#failed = true;
+    this.#preparing ??= this.#source
+      .prepare()
+      .catch((error: unknown) => {
         console.warn("could not prepare trigger rules", error);
-      },
-    );
+        return undefined;
+      })
+      .then((prepared) => {
+        if (this.#disposed || generation !== this.#generation) return;
+        this.#prepared = prepared;
+        this.#failed = prepared === undefined;
+        if (!prepared?.triggers.length) {
+          // A stale handle can also be replaced by empty or invalid rules.
+          // Drop the marker before disabled lines can accumulate behind it.
+          this.#next?.dispose();
+          this.#next = undefined;
+          clearTimeout(this.#idle);
+        }
+      });
     await this.#preparing;
     return generation === this.#generation ? this.#prepared : undefined;
   }
 
   async #run(): Promise<void> {
+    let generation = this.#generation;
     this.#running = true;
     this.#again = false;
     try {
       let prepared = await this.#prepare();
-      if (this.#disposed || this.#term.buffer.active.type === "alternate") return;
+      if (this.#disposed || generation !== this.#generation) return;
+      if (!prepared?.triggers.length || this.#term.buffer.active.type === "alternate") return;
       // No trigger reads finished lines: they go by unread.
-      const lines = this.#take(prepared !== undefined && prepared.triggers.some(finishedLines));
-      if (!prepared || lines.length === 0) return;
+      const lines = this.#take(prepared.triggers.some(finishedLines));
+      if (lines.length === 0) return;
       let fired = await this.#source.fire(prepared.handle, lines);
+      if (this.#disposed || generation !== this.#generation) return;
       if (fired === null) {
         // The rules changed while the lines waited: once more, with the new.
-        this.refresh();
+        this.#resetRules();
+        generation = this.#generation;
+        this.#again = true;
         prepared = await this.#prepare();
-        if (this.#disposed || !prepared) return;
+        if (
+          this.#disposed ||
+          generation !== this.#generation ||
+          !prepared?.triggers.some(finishedLines)
+        )
+          return;
         fired = (await this.#source.fire(prepared.handle, lines)) ?? [];
+        if (this.#disposed || generation !== this.#generation) return;
       }
       const kept = prepared.triggers;
       this.#hand(
@@ -175,8 +217,10 @@ export class TriggerWatcher {
     } catch (error) {
       console.warn("could not run triggers", error);
     } finally {
-      this.#running = false;
-      if (this.#again) this.#schedule();
+      if (generation === this.#generation) {
+        this.#running = false;
+        if (this.#again) this.#schedule();
+      }
     }
   }
 
@@ -187,6 +231,7 @@ export class TriggerWatcher {
   /** Reads the line the cursor waits on, for send rules, once per line. */
   async #runWaiting(): Promise<void> {
     if (this.#disposed || this.#term.buffer.active.type === "alternate") return;
+    const generation = this.#generation;
     try {
       const prepared = await this.#prepare();
       if (this.#disposed || !prepared?.triggers.some((t) => !finishedLines(t))) return;
@@ -195,7 +240,12 @@ export class TriggerWatcher {
       this.#waiting = waiting.key;
       const fired = (await this.#source.fire(prepared.handle, [waiting.text])) ?? [];
       // Only if the line is still the one waiting: output may have come.
-      if (this.#disposed || this.#waitingLine()?.key !== waiting.key) return;
+      if (
+        this.#disposed ||
+        generation !== this.#generation ||
+        this.#waitingLine()?.key !== waiting.key
+      )
+        return;
       this.#hand(
         prepared,
         fired.filter((one) => !finishedLines(prepared.triggers[one.rule])),

@@ -73,6 +73,7 @@ impl Template {
 
     fn expected(&self, record: &Record, id: &str) -> Ec2Machine {
         Ec2Machine {
+            gce_settings: None,
             scope: self.scope(),
             instance_id: id.to_owned(),
             worktree: record.tag(),

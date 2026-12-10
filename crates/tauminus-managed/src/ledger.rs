@@ -12,7 +12,17 @@ use std::{
 pub(super) struct Ledger {
     db: Connection,
     pub(super) identity: String,
-    _lock: File,
+    _lock: OperatorLock,
+}
+
+#[derive(Debug)]
+struct OperatorLock(File);
+
+impl Drop for OperatorLock {
+    fn drop(&mut self) {
+        // The final descriptor can also be held by a concurrently starting CLI.
+        let _ = self.0.unlock();
+    }
 }
 fn row(r: &Row<'_>) -> rusqlite::Result<Record> {
     Ok(Record {
@@ -49,6 +59,7 @@ impl Ledger {
             .open(dir.join("operator.lock"))
             .map_err(|_| Fault::Unavailable)?;
         lock.try_lock().map_err(|_| Fault::Unavailable)?;
+        let lock = OperatorLock(lock);
         let db = Connection::open(dir.join("managed.sqlite3"))?;
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
            CREATE TABLE IF NOT EXISTS operator_account(singleton INTEGER PRIMARY KEY CHECK(singleton=1), account TEXT NOT NULL);
@@ -274,5 +285,23 @@ impl Ledger {
             [i64::try_from(now).map_err(|_| Fault::Invalid)?],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn reopening_the_ledger_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path(), "fixture").unwrap();
+        let _inherited = ledger._lock.0.try_clone().unwrap();
+        assert!(matches!(
+            Ledger::open(dir.path(), "fixture"),
+            Err(Fault::Unavailable)
+        ));
+        drop(ledger);
+        Ledger::open(dir.path(), "fixture").unwrap();
     }
 }

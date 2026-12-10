@@ -260,6 +260,7 @@ pub(super) async fn create(
     folder: &Path,
     checkout: &str,
     ttl: u8,
+    revalidate: impl Future<Output = Result<(), CommandError>>,
 ) -> Result<ManagedLease, CommandError> {
     let dirs = Directories::new(
         managed
@@ -271,7 +272,7 @@ pub(super) async fn create(
     let at = now()?;
     let native_time = u32::try_from(at).map_err(|_| failed("Invalid reservation time."))?;
     books
-        .ec2
+        .cli
         .check_other_provider(clis, folder, native_time)
         .await?;
     books
@@ -326,6 +327,7 @@ pub(super) async fn create(
     }
     // Durability precedes the only request which can allocate. A broken
     // connection leaves the original approval available for fenced recovery.
+    revalidate.await?;
     claims.replace(claim.clone())?;
     let req = Request::Create {
         operator_id: Some(claim.operator_id.clone()),

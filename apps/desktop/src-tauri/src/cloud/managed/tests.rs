@@ -2,6 +2,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+
+pub(in crate::cloud) async fn bind_fixture(address: &str) -> tokio::net::TcpListener {
+    // A concurrent CLI fork can hold the previous listener until exec.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match tokio::net::TcpListener::bind(address).await {
+                Ok(listener) => return listener,
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("cannot bind operator fixture at {address}: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("previous operator fixture did not release its address")
+}
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     cell::{Cell, RefCell},
@@ -166,7 +184,7 @@ async fn server_with_token(
     time: fn() -> u64,
     address: &str,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    let listener = bind_fixture(address).await;
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let service = Service::open(path, "fixture-account", provider.clone()).unwrap();
     (
@@ -207,7 +225,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
                 checkout: None,
                 ttl_hours: 1,
             };
-            let resolve = || std::future::ready(Ok(original.clone()));
+            let resolve = || std::future::ready(Ok(Checkout::fixture(original.clone())));
             let cancelled = approved_create(&desktop, &ask, resolve, async |question| {
                 assert!(
                     question.contains(&endpoint)
@@ -226,17 +244,26 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
                     &ask,
                     || {
                         let n = calls.replace(calls.get() + 1);
-                        std::future::ready(Ok(if n == 0 {
+                        std::future::ready(Ok(Checkout::fixture(if n == 0 {
                             original.clone()
                         } else {
                             other.clone()
-                        }))
+                        })))
                     },
                     async |_| Ok(())
                 )
                 .await
                 .is_err()
             );
+            assert_eq!(fake.0.borrow().creates, 0);
+            let checks = Cell::new(0);
+            let late_change = approved_create(&desktop, &ask, || {
+                let check = checks.replace(checks.get() + 1);
+                std::future::ready(Ok(Checkout::fixture(
+                    if check < 2 { original.clone() } else { other.clone() }
+                )))
+            }, async |_| Ok(())).await.unwrap_err();
+            assert!(late_change.message.contains("checkout changed"));
             assert_eq!(fake.0.borrow().creates, 0);
             let url=desktop.endpoint().unwrap();
             let bad = raw_status(&url, "wrong", &serde_json::to_vec(&Request::List).unwrap()).await;
@@ -273,7 +300,7 @@ async fn managed_approval_restart_console_identity_and_expiry_reach_the_same_rec
             let sibling = approved_create(
                 &desktop,
                 &other_ask,
-                || std::future::ready(Ok(other.clone())),
+                || std::future::ready(Ok(Checkout::fixture(other.clone()))),
                 async |_| Ok(()),
             )
             .await
@@ -430,7 +457,7 @@ async fn desktop_recovers_after_its_successful_http_reply_is_lost() {
         let endpoint = format!("http://{}", relay.local_addr().unwrap());
         let desktop = Managed { dir: temp.path().join("desktop"), tokens: fixture_tokens(&[(&endpoint, TOKEN)]), endpoint: Some(endpoint) };
         let ask = ManagedAsk { project_id: "project".into(), checkout: None, ttl_hours: 1 };
-        let resolve = || std::future::ready(Ok(checkout.clone()));
+        let resolve = || std::future::ready(Ok(Checkout::fixture(checkout.clone())));
 
         // Forward the desktop request. Read the operator's full response, then close the
         // downstream socket before it receives a status line or any of the response body.
@@ -749,7 +776,7 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
             let lease_a = approved_create(
                 &before_restart.state::<Managed>(),
                 &ask,
-                || std::future::ready(Ok(source_a.clone())),
+                || std::future::ready(Ok(Checkout::fixture(source_a.clone()))),
                 async |prompt| {
                     assert!(prompt.contains(&a));
                     managed_machine_set_endpoint(before_restart.state(), Some(b.clone()))?;
@@ -778,7 +805,7 @@ async fn endpoint_switch_persists_and_keeps_approval_and_credentials_at_their_re
             let lease_b = approved_create(
                 &after_restart.state::<Managed>(),
                 &ask,
-                || std::future::ready(Ok(source_b.clone())),
+                || std::future::ready(Ok(Checkout::fixture(source_b.clone()))),
                 async |prompt| {
                     assert!(prompt.contains(&b));
                     Ok(())
@@ -877,7 +904,7 @@ async fn replacement_ledger_at_the_approved_address_cannot_receive_a_paid_launch
             let result = approved_create(
                 &managed,
                 &ask,
-                || std::future::ready(Ok(folder.clone())),
+                || std::future::ready(Ok(Checkout::fixture(folder.clone()))),
                 async |prompt| {
                     assert!(prompt.contains(&address));
                     stop(first).await;

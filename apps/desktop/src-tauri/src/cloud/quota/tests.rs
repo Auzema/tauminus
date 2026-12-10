@@ -127,7 +127,7 @@ async fn approved(question: String) -> Result<(), CommandError> {
 async fn aws_in_flight_and_ambiguous_after_restart_block_azure_until_the_native_token_settles() {
     let f = Fixture::new();
     let path = project(f.root.path());
-    let folder = || async { Ok(path.clone()) };
+    let folder = || async { Ok(machines::Checkout::fixture(path.clone())) };
     let (ec2, az) = f.clients();
     let a = aws_ask();
     let b = azure_ask(None);
@@ -183,7 +183,7 @@ async fn aws_in_flight_and_ambiguous_after_restart_block_azure_until_the_native_
 async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     let f = Fixture::new();
     let path = project(f.root.path());
-    let folder = || async { Ok(path.clone()) };
+    let folder = || async { Ok(machines::Checkout::fixture(path.clone())) };
     let (ec2, az) = f.clients();
     f.mode("success");
     machines::approved_create(&ec2, &aws_ask(), folder, approved)
@@ -202,7 +202,7 @@ async fn a_replaced_ec2_receipt_and_a_live_azure_checkout_retain_their_slots() {
     azure::create(
         &az,
         &azure_ask(sibling.to_str()),
-        || async { Ok(sibling.to_owned()) },
+        || async { Ok(machines::Checkout::fixture(sibling.to_owned())) },
         approved,
     )
     .await

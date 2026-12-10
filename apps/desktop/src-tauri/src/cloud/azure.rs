@@ -47,9 +47,18 @@ struct Reservation {
 }
 
 pub(super) struct Book {
-    _lock: File,
+    _lock: AzureLock,
     dir: PathBuf,
     rows: Vec<Reservation>,
+}
+
+struct AzureLock(File);
+
+impl Drop for AzureLock {
+    fn drop(&mut self) {
+        // A concurrently starting CLI can inherit the descriptor until exec.
+        let _ = self.0.unlock();
+    }
 }
 
 fn failed(e: impl std::fmt::Display) -> CommandError {
@@ -68,6 +77,7 @@ impl Book {
             .map_err(failed)?;
         lock.try_lock()
             .map_err(|_| failed("Azure inventory is busy. Try again."))?;
+        let lock = AzureLock(lock);
         let rows = match File::open(dir.join("reservations.json")) {
             Ok(f) => {
                 let mut buf = Vec::new();
@@ -160,7 +170,7 @@ impl Book {
         at: u32,
     ) -> Result<(), CommandError> {
         self.reconcile(clis, folder, at, None).await?;
-        if self.rows.iter().any(|r| r.folder == folder) {
+        if self.rows.iter().any(|r| &r.folder == folder) {
             return Err(CommandError::new(
                 ErrorCode::LimitReached,
                 "An Azure VM or unresolved launch already owns this checkout. Check its lab inventory.",
@@ -198,7 +208,9 @@ impl AzureAsk {
             .to_str()
             .ok_or_else(|| failed("Azure requires a UTF-8 checkout path"))?;
         if !(1..=24).contains(&self.ttl_hours) {
-            return Err(failed("Choose an expiry of 1–24 hours"));
+            return Err(failed(
+                "Choose an expiry of 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ24 hours",
+            ));
         }
         use std::fmt::Write as _;
         let mut checkout = String::with_capacity(67);
@@ -256,26 +268,31 @@ pub(super) async fn create<F>(
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<AzureMachine, CommandError>
 where
-    F: Future<Output = Result<PathBuf, CommandError>>,
+    F: Future<Output = Result<super::machines::Checkout, CommandError>>,
 {
-    let folder = resolve().await?;
-    let identity = super::checkout::identity(&folder).await?;
-    let request = ask.request(&folder, now()?)?;
+    let checkout = resolve().await?;
+    let folder = &checkout.folder;
+    let identity = super::checkout::identity(folder).await?;
+    let request = ask.request(folder, now()?)?;
     let lab = azure.clis.azure_lab(&request.scope).await.map_err(failed)?;
-    consent(ask.question(&folder, &lab)).await?;
-    let current = resolve().await?;
-    if current != folder || super::checkout::identity(&current).await? != identity {
-        return Err(failed("The checkout changed during confirmation"));
-    }
-    let mut books = azure.directories.lock(&folder)?;
+    consent(ask.question(folder, &lab)).await?;
+    let revalidate = || async {
+        let current = resolve().await?;
+        if current != checkout || super::checkout::identity(&current.folder).await? != identity {
+            return Err(failed("The checkout changed during confirmation"));
+        }
+        Ok(())
+    };
+    revalidate().await?;
+    let mut books = azure.directories.lock(folder)?;
     azure
         .directories
         .managed
         .check_cli(&books, &ask.project)
         .await?;
     books
-        .ec2
-        .check_other_provider(&azure.clis, &folder, now()?)
+        .cli
+        .check_other_provider(&azure.clis, folder, now()?)
         .await?;
     let book = &mut books.azure;
     let list = azure
@@ -292,9 +309,9 @@ where
     if request.expiry <= at {
         return Err(failed("The approved expiry has passed"));
     }
-    book.reconcile(&azure.clis, &folder, at, Some((&request.scope, &list)))
+    book.reconcile(&azure.clis, folder, at, Some((&request.scope, &list)))
         .await?;
-    if let Some(r) = book.rows.iter_mut().find(|r| r.folder == folder) {
+    if let Some(r) = book.rows.iter_mut().find(|r| &r.folder == folder) {
         if r.ttl_hours != ask.ttl_hours
             || r.request.scope != request.scope
             || r.request.image != request.image
@@ -344,12 +361,18 @@ where
     }
     book.rows.push(Reservation {
         request: request.clone(),
-        folder,
+        folder: folder.clone(),
         identity: None,
         ttl_hours: ask.ttl_hours,
     });
     book.save()?;
-    let vm = match azure.clis.azure_create(&request, &lab).await {
+    let vm = match azure
+        .clis
+        .azure_create_checked(&request, &lab, async {
+            revalidate().await.map_err(|err| err.message)
+        })
+        .await
+    {
         Ok(vm) => vm,
         Err(tauminus_cloud::azure::AzureCreateError::Rejected(reason)) => {
             book.rows.retain(|r| r.request.token != request.token);

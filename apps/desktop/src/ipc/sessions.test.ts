@@ -787,7 +787,9 @@ describe("tauriSessions", () => {
     shells.length = 0;
     const events = { onOutput: () => {}, onExit: () => {} };
     const size = { cols: 80, rows: 24 };
-    await tauriSessions.open({ kind: "local", project: "api" }, size, events);
+    const local = await tauriSessions.open({ kind: "local", project: "api" }, size, events);
+    expect(Object.hasOwn(local, "fillOffer")).toBe(false);
+    expect(Object.hasOwn(local, "fillPassword")).toBe(false);
     await tauriSessions.open({ kind: "local", project: "home" }, size, events);
     expect(shells).toEqual([
       ["api", null],

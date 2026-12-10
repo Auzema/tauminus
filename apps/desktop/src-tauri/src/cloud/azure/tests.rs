@@ -2,6 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
+#[test]
+fn releasing_azure_admission_unlocks_even_while_a_descriptor_copy_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = Book::open(dir.path()).unwrap();
+    let _inherited = book._lock.0.try_clone().unwrap();
+    assert!(Book::open(dir.path()).is_err());
+    drop(book);
+    Book::open(dir.path()).unwrap();
+}
+
 fn ask() -> AzureAsk {
     AzureAsk {
         scope: ipc::AzureScope {
@@ -96,7 +106,7 @@ else:sys.exit(2)
         drop(book);
         let mut next = form;
         next.scope.lab = "lab-b".into();
-        let resolve = || async { Ok(path.to_owned()) };
+        let resolve = || async { Ok(crate::cloud::machines::Checkout::fixture(path.to_owned())) };
         for outcome in [
             "failed",
             "partial",
@@ -170,7 +180,7 @@ else:sys.exit(2)
             let error = create(
                 &state,
                 &form,
-                || async { Ok(checkout.clone()) },
+                || async { Ok(crate::cloud::machines::Checkout::fixture(checkout.clone())) },
                 async |question| {
                     assert!(question.contains(checkout.to_str().unwrap()));
                     match mode {
@@ -202,6 +212,39 @@ else:sys.exit(2)
         }
     }
     #[tokio::test]
+    async fn checkout_replacement_after_reservation_releases_it_without_an_arm_post() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let state = fixture(root);
+        let folder = root.join("checkout");
+        fs::create_dir(&folder).unwrap();
+        let mut form = ask();
+        form.scope.lab = "lab-b".into();
+        let result = create(
+            &state,
+            &form,
+            || async {
+                if state.directories.azure.join("reservations.json").exists() {
+                    fs::rename(&folder, root.join("original")).unwrap();
+                    fs::create_dir(&folder).unwrap();
+                }
+                Ok(crate::cloud::machines::Checkout::fixture(&folder))
+            },
+            async |_| Ok(()),
+        )
+        .await;
+        assert!(result.unwrap_err().message.contains("checkout changed"));
+        assert!(root.join("original").is_dir());
+        assert!(!root.join("posts").exists());
+        assert!(
+            Book::open(&state.directories.azure)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn a_lab_changed_during_approval_never_receives_creation() {
         let temp = tempfile::tempdir().unwrap();
         let state = fixture(temp.path());
@@ -210,7 +253,11 @@ else:sys.exit(2)
         let err = create(
             &state,
             &form,
-            || async { Ok(temp.path().to_owned()) },
+            || async {
+                Ok(crate::cloud::machines::Checkout::fixture(
+                    temp.path().to_owned(),
+                ))
+            },
             async |question| {
                 assert!(question.contains(FIRST));
                 fs::write(temp.path().join("identity"), SECOND).unwrap();
@@ -249,7 +296,7 @@ case "$1 $2" in "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-
     let err = create(
         &state,
         &form,
-        || async { Ok(checkout.clone()) },
+        || async { Ok(crate::cloud::machines::Checkout::fixture(checkout.clone())) },
         async |question| {
             for value in [
                 "/checkout-a",
@@ -280,7 +327,7 @@ case "$1 $2" in "lab show") echo '{"id":"/subscriptions/11111111-2222-3333-4444-
             } else {
                 dir.path().join("different")
             };
-            async move { Ok(path) }
+            async move { Ok(crate::cloud::machines::Checkout::fixture(path)) }
         },
         async |_| Ok(()),
     )
@@ -312,7 +359,11 @@ esac"#).unwrap();
         Clis::in_dirs(vec![dir.path().into()], std::time::Duration::from_secs(3)),
     );
     let form = ask();
-    let folder = || async { Ok(dir.path().to_owned()) };
+    let folder = || async {
+        Ok(crate::cloud::machines::Checkout::fixture(
+            dir.path().to_owned(),
+        ))
+    };
     fs::write(dir.path().join("deny"), "").unwrap();
     let denied = create(&state, &form, folder, async |_| Ok(()))
         .await

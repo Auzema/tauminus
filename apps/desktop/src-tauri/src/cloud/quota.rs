@@ -10,21 +10,21 @@ use crate::ipc::CommandError;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Directories {
-    pub(super) ec2: PathBuf,
+    pub(super) cli: PathBuf,
     pub(super) azure: PathBuf,
     pub(super) managed: Managed,
 }
 
 pub(super) struct Books {
     pub(super) folder: PathBuf,
-    pub(super) ec2: machines::state::Book,
+    pub(super) cli: machines::state::Book,
     pub(super) azure: azure::Book,
 }
 
 impl Directories {
     pub(super) fn new(config: &Path) -> Self {
         Self {
-            ec2: config.join("worktree-machines"),
+            cli: config.join("worktree-machines"),
             azure: config.join("azure-worktree-machines"),
             managed: Managed::configured(config.join("managed-worktree-machines")),
         }
@@ -35,7 +35,7 @@ impl Directories {
     pub(super) fn lock(&self, folder: &Path) -> Result<Books, CommandError> {
         Ok(Books {
             folder: folder.into(),
-            ec2: machines::state::Book::open(&self.ec2)?,
+            cli: machines::state::Book::open(&self.cli)?,
             azure: azure::Book::open(&self.azure)?,
         })
     }

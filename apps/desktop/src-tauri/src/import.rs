@@ -64,6 +64,18 @@ pub(crate) async fn hosts_import_from<R: tauri::Runtime>(
     home: State<'_, Home>,
     kind: ImportKind,
 ) -> Result<Option<ImportResult>, CommandError> {
+    if kind == ImportKind::Csv {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "preview the CSV and choose hosts before importing",
+        ));
+    }
+    if kind == ImportKind::MobaXterm {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "preview the MobaXterm file and choose sessions before importing",
+        ));
+    }
     let home = home.0.clone().unwrap_or_default();
     let reading: Box<dyn FnOnce() -> Result<Parsed, CommandError> + Send> =
         if kind == ImportKind::Putty {
@@ -352,3 +364,5 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>), CommandError> 
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod csv_preview;

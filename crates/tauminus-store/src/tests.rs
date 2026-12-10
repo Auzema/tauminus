@@ -1583,7 +1583,7 @@ fn a_directory_flush_error_reports_possible_publication_and_leaves_the_new_file(
         b"new list",
         "flush-test",
         &Gate::new(Some(Commit {
-            until,
+            deadline: &until.into(),
             admission: &gate,
             staged: &Pause::default(),
             admitted: &Pause::default(),

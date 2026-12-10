@@ -413,6 +413,20 @@ impl Clis {
         launch: &AzureLaunch,
         approved: &AzureLab,
     ) -> Result<AzureMachine, AzureCreateError> {
+        self.azure_create_checked(launch, approved, std::future::ready(Ok(())))
+            .await
+    }
+
+    /// Recheck the approved checkout after inspecting the Azure lab and immediately before creation.
+    ///
+    /// # Errors
+    /// A failed check rejects this attempt before the paid request.
+    pub async fn azure_create_checked(
+        &self,
+        launch: &AzureLaunch,
+        approved: &AzureLab,
+        before_dispatch: impl Future<Output = Result<(), String>>,
+    ) -> Result<AzureMachine, AzureCreateError> {
         use AzureCreateError::{Rejected, Unconfirmed};
         if !launch.valid() {
             return Err(Rejected(
@@ -460,6 +474,7 @@ impl Clis {
             "https://management.azure.com{}/createEnvironment?api-version=2018-09-15",
             approved.path
         );
+        before_dispatch.await.map_err(Rejected)?;
         let run = self
             .lab_command(
                 s,

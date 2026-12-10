@@ -51,5 +51,7 @@ patchedDependencies:
   '@codemirror/lang-markdown@6.5.3': patches/@codemirror__lang-markdown@6.5.3.patch
   # Dispose the cursor timer and carry focus into the DOM renderer when WebGL retires.
   '@xterm/addon-webgl@0.19.0': patches/@xterm__addon-webgl@0.19.0.patch
+  # Filter repeated WebKit scroll notices before allocating their event objects.
+  '@xterm/xterm@6.0.0': patches/@xterm__xterm@6.0.0.patch
   marked@17.0.4: patches/marked@17.0.4.patch
   pdfjs-dist@6.5.438: patches/pdfjs-dist@6.5.438.patch

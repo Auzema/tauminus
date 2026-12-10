@@ -188,7 +188,7 @@ export class Highlighter {
   }
 
   #schedule(): void {
-    if (this.#disposed) return;
+    if (this.#disposed || this.#failed || this.#prepared?.styles.length === 0) return;
     if (this.#scanning) {
       this.#again = true;
       return;

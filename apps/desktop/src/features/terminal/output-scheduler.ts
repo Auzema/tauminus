@@ -159,8 +159,16 @@ export class Lane {
   readonly #scheduler: OutputScheduler;
   readonly #write: (chunk: Uint8Array, parsed: () => void) => void;
   readonly #onParsed: (bytes: number) => void;
+  /** One parse callback per in-flight slot, reused after its chunk is parsed. */
+  readonly #callbacks: [
+    { bytes: number; parsed: () => void },
+    { bytes: number; parsed: () => void },
+  ] = [
+    { bytes: 0, parsed: () => this.#complete(0) },
+    { bytes: 0, parsed: () => this.#complete(1) },
+  ];
   /** Chunks of at most `slice` bytes, oldest first, from `#head` on. */
-  #chunks: Uint8Array[] = [];
+  #chunks: (Uint8Array | undefined)[] = [];
   #head = 0;
   /** Chunks handed to xterm.js in a turn and not parsed yet, at most IN_FLIGHT. */
   #inFlight = 0;
@@ -236,18 +244,31 @@ export class Lane {
 
   #sendNext(): void {
     const chunk = this.#chunks[this.#head]!;
+    this.#chunks[this.#head] = undefined;
     this.#head += 1;
     this.#compact();
+    const slot = this.#callbacks[this.#callbacks[0].bytes === 0 ? 0 : 1];
+    slot.bytes = chunk.byteLength;
     this.#inFlight += 1;
     try {
-      this.#write(chunk, () => this.#parsed(chunk.byteLength));
+      this.#write(chunk, slot.parsed);
     } catch (error) {
       // xterm.js throws only past its 50 MB discard limit, which flow
       // control keeps out of reach. The pane cannot go on either way.
       console.error("terminal refused output; closing its output lane", error);
-      this.#inFlight -= 1;
+      if (slot.bytes !== 0) {
+        slot.bytes = 0;
+        this.#inFlight -= 1;
+      }
       this.close();
     }
+  }
+
+  #complete(index: 0 | 1): void {
+    const slot = this.#callbacks[index];
+    const bytes = slot.bytes;
+    slot.bytes = 0;
+    if (bytes !== 0) this.#parsed(bytes);
   }
 
   #parsed(bytes: number): void {

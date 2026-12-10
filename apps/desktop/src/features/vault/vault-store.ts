@@ -82,6 +82,10 @@ export class VaultStore {
     }
   }
 
+  async fileImportIdentities(token: number): Promise<IdentityView[]> {
+    return (await this.#identities(token)) ?? [];
+  }
+
   async create(password: string): Promise<void> {
     await this.#client.create(password);
     await this.refresh();
@@ -200,9 +204,9 @@ export class VaultStore {
   }
 
   /** An unlocked vault may have no identities. A lock during this read makes the list unknown. */
-  async #identities(): Promise<IdentityView[] | undefined> {
+  async #identities(previewToken?: number): Promise<IdentityView[] | undefined> {
     try {
-      return await this.#client.identities();
+      return await this.#client.identities(previewToken);
     } catch (error) {
       if (error instanceof SessionCommandError && error.code === "vault_locked") return undefined;
       throw error;

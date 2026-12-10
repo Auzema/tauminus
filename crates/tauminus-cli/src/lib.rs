@@ -244,6 +244,54 @@ pub async fn run_with_error_summary(
     (max_out, reserve): (usize, usize),
     summarize: impl FnOnce(&[u8], bool) -> String,
 ) -> Result<Run, String> {
+    let (status, stdout, err, complete) =
+        capture(name, program, args, env, deadline, max_out, reserve).await?;
+    let error = summarize(&err, complete);
+    Ok(Run {
+        status,
+        stdout,
+        error,
+    })
+}
+
+/// Returns complete private stderr for provider response classification.
+/// The bytes may contain credentials and must remain private.
+///
+/// # Errors
+/// Returns the same launch, output-size and timeout errors as [`run_with_env`].
+pub async fn run_with_stderr(
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    env: ChildEnv<'_>,
+    deadline: Duration,
+    max_out: usize,
+    reserve: usize,
+) -> Result<(Run, Option<Zeroizing<Vec<u8>>>), String> {
+    let (status, stdout, err, complete) =
+        capture(name, program, args, env, deadline, max_out, reserve).await?;
+    let error = display_error(&err, complete);
+    Ok((
+        Run {
+            status,
+            stdout,
+            error,
+        },
+        // Keep the private-diagnostic contract conservative at the capture limit.
+        // A provider that needs a bounded denial summary uses run_with_error_summary.
+        (complete && u64::try_from(err.len()).is_ok_and(|len| len < MAX_STDERR)).then_some(err),
+    ))
+}
+
+async fn capture(
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    env: ChildEnv<'_>,
+    deadline: Duration,
+    max_out: usize,
+    reserve: usize,
+) -> Result<(ExitStatus, Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>, bool), String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -298,15 +346,9 @@ pub async fn run_with_error_summary(
         let complete = stderr_read.unwrap_or(false);
         Ok::<_, String>((status, out, err, complete))
     };
-    let (status, stdout, err, complete) = tokio::time::timeout(deadline, work)
+    tokio::time::timeout(deadline, work)
         .await
-        .map_err(|_| format!("{name} took longer than {} s", deadline.as_secs()))??;
-    let error = summarize(&err, complete);
-    Ok(Run {
-        status,
-        stdout,
-        error,
-    })
+        .map_err(|_| format!("{name} took longer than {} s", deadline.as_secs()))?
 }
 
 /// The default first-line display summary. Discards controls and limits displayed text.

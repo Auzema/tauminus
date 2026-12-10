@@ -5,7 +5,7 @@
 //! checkout identifier and a short-lived approval, never the directory, code, or cloud profile.
 mod admission;
 
-use super::machines::{approve, project_folder, trust};
+use super::machines::{Checkout, approve, project_folder, trust};
 use crate::{
     ipc::{CommandError, ErrorCode},
     projects::ProjectsState,
@@ -329,7 +329,7 @@ async fn approved_create<F>(
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<ManagedLease, CommandError>
 where
-    F: Future<Output = Result<PathBuf, CommandError>>,
+    F: Future<Output = Result<Checkout, CommandError>>,
 {
     approved_create_with_clis(
         managed,
@@ -351,27 +351,38 @@ pub(in crate::cloud) async fn approved_create_with_clis<F>(
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<ManagedLease, CommandError>
 where
-    F: Future<Output = Result<PathBuf, CommandError>>,
+    F: Future<Output = Result<Checkout, CommandError>>,
 {
     if !(1..=24).contains(&ask.ttl_hours) {
         return Err(failed("Choose an expiry of 1 to 24 hours."));
     }
-    let folder = resolve().await?;
-    let checkout_id = managed.checkout_id(&ask.project_id, &folder).await?;
+    let checkout = resolve().await?;
+    let folder = &checkout.folder;
+    let checkout_id = managed.checkout_id(&ask.project_id, folder).await?;
     let operator_id = managed.operator_id(endpoint).await?;
     consent(format!("Create a managed VM at {endpoint} for {} for {} hours? The operator runs your code on its machines. It keeps opaque checkout, lease and VM IDs, expiry and the console public key until cleanup is confirmed. A short-lived approval receipt prevents duplicate launches.",folder.display(),ask.ttl_hours)).await?;
-    let current = resolve().await?;
-    if current != folder || managed.checkout_id(&ask.project_id, &current).await? != checkout_id {
-        return Err(failed("The checkout changed during managed VM approval."));
-    }
+    let revalidate = || async {
+        let current = resolve().await?;
+        if current != checkout
+            || managed
+                .checkout_id(&ask.project_id, &current.folder)
+                .await?
+                != checkout_id
+        {
+            return Err(failed("The checkout changed during managed VM approval."));
+        }
+        Ok(())
+    };
+    revalidate().await?;
     admission::create(
         managed,
         clis,
         endpoint,
         operator_id,
-        &folder,
+        folder,
         &checkout_id,
         ask.ttl_hours,
+        revalidate(),
     )
     .await
 }
@@ -532,4 +543,4 @@ async fn approved_remove(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::cloud) mod tests;

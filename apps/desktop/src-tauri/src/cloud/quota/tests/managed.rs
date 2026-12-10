@@ -3,11 +3,12 @@
 
 use super::{Fixture, approved, aws_ask, azure, azure_ask, machines};
 use crate::cloud::managed::{self, Managed, ManagedAsk};
-use crate::ipc::CommandError;
+use crate::ipc::{CommandError, ErrorCode};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::HashMap,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -77,7 +78,7 @@ async fn serve_as(
     token: &'static str,
     vms: &Vms,
 ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
+    let listener = managed::tests::bind_fixture(bind).await;
     let url = format!("http://{}", listener.local_addr().unwrap());
     let svc = Service::open(&root.join(account_dir), "fixture", vms.clone()).unwrap();
     (
@@ -103,8 +104,8 @@ fn client_as(f: &Fixture, endpoint: &str, token: &str) -> Managed {
 }
 fn checkout(f: &Fixture, name: &str) -> PathBuf {
     let path = f.root.path().join("work").join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    std::fs::canonicalize(path).unwrap()
+    fs::create_dir_all(&path).unwrap();
+    fs::canonicalize(path).unwrap()
 }
 async fn launch(f: &Fixture, endpoint: &str, path: &Path) -> Result<Value, CommandError> {
     launch_as(f, endpoint, path, TOKEN).await
@@ -124,7 +125,7 @@ async fn launch_as(
         &clis,
         &tauminus_cloud::managed_http::Endpoint::parse(endpoint).unwrap(),
         &ask,
-        || async { Ok(path.to_owned()) },
+        || async { Ok(machines::Checkout::fixture(path.to_owned())) },
         approved,
     )
     .await?;
@@ -144,13 +145,18 @@ async fn own_as(
     ec2.directories.managed = client_as(f, endpoint, token);
     azure.directories.managed = client_as(f, endpoint, token);
     if aws {
-        machines::approved_create(&ec2, &aws_ask(), || async { Ok(path.to_owned()) }, approved)
-            .await?;
+        machines::approved_create(
+            &ec2,
+            &aws_ask(),
+            || async { Ok(machines::Checkout::fixture(path.to_owned())) },
+            approved,
+        )
+        .await?;
     } else {
         azure::create(
             &azure,
             &azure_ask(Some(path.to_str().unwrap())),
-            || async { Ok(path.to_owned()) },
+            || async { Ok(machines::Checkout::fixture(path.to_owned())) },
             approved,
         )
         .await?;
@@ -322,15 +328,15 @@ async fn legacy_installation_requires_every_original_operator_before_switching_p
             let cid = lease["checkoutId"].as_str().unwrap();
             let id = lease["leaseId"].as_str().unwrap();
             let dir = f.root.path().join("managed-worktree-machines");
-            std::fs::write(
+            fs::write(
                 dir.join("endpoint.json"),
                 serde_json::to_vec(&url_b).unwrap(),
             )
             .unwrap();
             // Recreate the data available to an f613573c installation: namespace
             // only, without per-checkout admissions or an originating endpoint.
-            std::fs::remove_file(dir.join("admission.json")).unwrap();
-            std::fs::remove_file(dir.join("quota-tracked")).unwrap();
+            fs::remove_file(dir.join("admission.json")).unwrap();
+            fs::remove_file(dir.join("quota-tracked")).unwrap();
             assert!(own(&f, &url_b, &selected, false).await.is_err());
             assert!(launch(&f, &url_b, &selected).await.is_err());
             assert!(b.0.borrow().vms.is_empty() && f.writes("azure-writes").is_empty());
@@ -346,7 +352,7 @@ async fn legacy_installation_requires_every_original_operator_before_switching_p
             };
             let origins = dir.join("legacy-operators.json");
             let save = |url: &str| {
-                std::fs::write(
+                fs::write(
                     &origins,
                     json!([{"endpoint":url,"operatorId":a_id}]).to_string(),
                 )
@@ -432,4 +438,57 @@ async fn credential_rotation_preserves_claim_but_a_different_ledger_at_the_same_
             stop(restored).await;
         })
         .await;
+}
+
+#[tokio::test]
+async fn google_and_other_providers_share_checkout_admission_after_restart() {
+    tokio::task::LocalSet::new().run_until(async {
+        for use_managed in [false, true] {
+            for google_first in [false, true] {
+                let f = Fixture::new();
+                let root = f.root.path();
+                let google = machines::tests::google_launch_fixture(root);
+                fs::write(root.join("first-zone-reply"), "operation").unwrap();
+                let vms = Vms::default();
+                let (url, task) = server(root, "127.0.0.1:0", &vms).await;
+                let folder = checkout(&f, "project");
+                f.mode("success");
+                let request = serde_json::from_value(json!({
+                    "scope":{"project":"example-project","zone":"us-central1-a"},
+                    "worktree":"project-a","machineType":"n2-standard-2","subnet":"default","ttlHours":1
+                })).unwrap();
+                let launch_google = || async {
+                    let mut machines = google();
+                    machines.directories.managed = client(&f, &url);
+                    machines::approved_create(&machines, &request,
+                        || async { Ok(machines::Checkout::fixture(&folder)) }, approved).await
+                };
+                let launch_other = || async {
+                    if use_managed {
+                        launch(&f, &url, &folder).await.map(|_| ())
+                    } else {
+                        own(&f, &url, &folder, false).await
+                    }
+                };
+                if google_first {
+                    launch_google().await.unwrap();
+                    let row: Value = serde_json::from_slice(&fs::read(root.join("candidate")).unwrap()).unwrap();
+                    for inventory in [json!([row]), json!([])] {
+                        fs::write(root.join("inventory"), inventory.to_string()).unwrap();
+                        let err = launch_other().await.unwrap_err();
+                        assert_eq!(err.code, ErrorCode::LimitReached, "{err:?}");
+                    }
+                    assert_eq!(f.writes("writes"), ["create"]);
+                    assert!(f.writes("azure-writes").is_empty() && vms.0.borrow().vms.is_empty());
+                } else {
+                    launch_other().await.unwrap();
+                    let err = launch_google().await.unwrap_err();
+                    assert!(err.message.contains("checkout"), "{err:?}");
+                    assert!(f.writes("attempted-zones").is_empty());
+                    assert_eq!(f.writes("azure-writes").len() + vms.0.borrow().vms.len(), 1);
+                }
+                stop(task).await;
+            }
+        }
+    }).await;
 }
