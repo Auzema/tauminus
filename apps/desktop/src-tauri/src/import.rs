@@ -294,7 +294,15 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>, usize), Command
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if kind.is_dir() && folder.len() + 1 < MAX_DEPTH {
+            if kind.is_dir() {
+                if folder.len() + 1 >= MAX_DEPTH {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "SecureCRT imports read up to {MAX_DEPTH} folder levels. Choose a folder closer to the sessions you want to import."
+                        ),
+                    ));
+                }
                 let mut inner = folder.clone();
                 inner.push(name);
                 stack.push((entry.path(), inner));

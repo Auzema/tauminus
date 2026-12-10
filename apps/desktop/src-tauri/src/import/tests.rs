@@ -61,6 +61,36 @@ fn a_securecrt_tree_reads_from_its_config_or_sessions_folder() {
     let _ = std::fs::remove_dir_all(&config);
 }
 
+#[test]
+fn securecrt_refuses_a_partial_preview_when_a_folder_exceeds_the_depth_limit() {
+    let config = tempfile::tempdir().unwrap();
+    let sessions = config.path().join("Sessions");
+    let mut last = sessions.clone();
+    for _ in 1..MAX_DEPTH {
+        last.push("nested");
+    }
+    std::fs::create_dir_all(&last).unwrap();
+    std::fs::write(sessions.join("root.ini"), "S:\"Hostname\"=root.example\n").unwrap();
+    let leaf = last.join("leaf.ini");
+    std::fs::write(&leaf, "S:\"Hostname\"=leaf.example\n").unwrap();
+
+    let preview = || csv_preview::session_rows(ImportKind::SecureCrt, &sessions, config.path());
+    assert_eq!(preview().unwrap().hosts.len(), 2);
+    let deeper = last.join("one-more");
+    std::fs::create_dir(&deeper).unwrap();
+    std::fs::rename(leaf, deeper.join("leaf.ini")).unwrap();
+    let error = preview().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains(&format!("{MAX_DEPTH} folder levels"))
+    );
+    let narrowed =
+        csv_preview::session_rows(ImportKind::SecureCrt, &deeper, config.path()).unwrap();
+    assert_eq!(narrowed.hosts.len(), 1);
+    assert_eq!(narrowed.hosts[0].hostname, "leaf.example");
+}
+
 #[cfg(unix)]
 #[test]
 fn links_in_a_session_folder_are_not_followed() {
