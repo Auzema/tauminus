@@ -12,6 +12,7 @@ const B_TOKEN: &str = "second-operator-only-credential-for-tests";
 
 #[derive(Default)]
 struct Relay {
+    drop_create_reply: Cell<bool>,
     fail_inventory: Cell<bool>,
     partial_inventory: Cell<bool>,
     pause_proof: RefCell<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -71,6 +72,9 @@ async fn relay(backend: &str, relay: Rc<Relay>) -> (String, Server) {
                     }
                 }
             };
+            if action == "create" && relay.drop_create_reply.replace(false) {
+                continue;
+            }
             if action == "inspectApproval" {
                 let gate = relay.pause_proof.borrow_mut().take();
                 if let Some((seen, resume)) = gate {
@@ -256,6 +260,93 @@ async fn settled_startup_claim_allows_one_launch_after_restart_with_original_own
             );
             assert_eq!(f.second.0.borrow().creates, 1);
             stop(f.b_server).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lost_create_reply_retires_only_after_cleanup_and_operator_expiry() {
+    static OPERATOR_NOW: AtomicU64 = AtomicU64::new(0);
+    fn operator_now() -> u64 {
+        match OPERATOR_NOW.load(Ordering::Relaxed) {
+            0 => http::unix_seconds(),
+            at => at,
+        }
+    }
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let first = Fake(Rc::default(), "fixture-account/old-ami");
+            let second = Fake(Rc::default(), "fixture-account/old-ami");
+            let (backend, original_server) = server_with_token(
+                &tmp.path().join("a"),
+                &first,
+                TOKEN,
+                operator_now,
+                "127.0.0.1:0",
+            )
+            .await;
+            let control = Rc::new(Relay::default());
+            let (a, route) = relay(&backend, control.clone()).await;
+            let (b, second_server) = server_with_token(
+                &tmp.path().join("b"),
+                &second,
+                B_TOKEN,
+                http::unix_seconds,
+                "127.0.0.1:0",
+            )
+            .await;
+            let restart = || desktop(tmp.path(), &[(&a, ALIAS_TOKEN), (&b, B_TOKEN)]);
+            let client = restart();
+            client.save_selection(Some(a.clone())).unwrap();
+            control.drop_create_reply.set(true);
+            assert!(create(&client, tmp.path()).await.is_err());
+            assert_eq!(first.0.borrow().creates, 1);
+            let file = client.dir.join("admission.json");
+            let saved = fs::read(&file).unwrap();
+            let rows: Vec<Value> = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["lease"], Value::Null);
+            let deadline = rows[0]["approvedAt"].as_u64().unwrap() + 300;
+            let Reply::Inventory { mut leases } = client.call(&Request::List).await.unwrap() else {
+                panic!("expected the original operator's inventory");
+            };
+            assert_eq!(leases.len(), 1);
+            let lease = leases.pop().unwrap();
+            client.save_selection(Some(b.clone())).unwrap();
+            assert_eq!(startup(restart()).await["count"], 1);
+            assert_eq!(fs::read(&file).unwrap(), saved);
+            approved_remove(
+                &client,
+                &Managed::parse_endpoint(&a).unwrap(),
+                lease.lease_id,
+                lease.checkout_id,
+                async |_| Ok(()),
+            )
+            .await
+            .unwrap();
+            OPERATOR_NOW.store(deadline, Ordering::Relaxed);
+            assert_eq!(startup(restart()).await["count"], 0);
+            assert_eq!(fs::read(&file).unwrap(), saved);
+            OPERATOR_NOW.store(deadline + 1, Ordering::Relaxed);
+            assert_eq!(startup(restart()).await["incomplete"], false);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap(),
+                json!([])
+            );
+            stop(route).await;
+            stop(original_server).await;
+            let restarted = restart();
+            let replacement = create(&restarted, tmp.path()).await.unwrap();
+            assert_eq!(
+                create(&restarted, tmp.path()).await.unwrap().lease_id,
+                replacement.lease_id
+            );
+            assert_eq!(
+                (first.0.borrow().creates, second.0.borrow().creates),
+                (1, 1)
+            );
+            stop(second_server).await;
         })
         .await;
 }

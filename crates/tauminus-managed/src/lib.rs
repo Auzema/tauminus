@@ -126,7 +126,10 @@ impl<P: Provider> Service<P> {
                     return Err(Fault::Conflict);
                 }
                 if !valid_id(&receipt.checkout_id, 32)
-                    || !valid_id(&receipt.lease_id, 16)
+                    || receipt
+                        .lease_id
+                        .as_deref()
+                        .is_some_and(|id| !valid_id(id, 16))
                     || !valid_id(&receipt.approval_id, 16)
                     || receipt.approved_at > now.saturating_add(30)
                 {
@@ -140,7 +143,7 @@ impl<P: Provider> Service<P> {
                         .all(|lease| {
                             lease.status != Status::Unverified
                                 && lease.checkout_id != receipt.checkout_id
-                                && lease.lease_id != receipt.lease_id
+                                && receipt.lease_id.as_ref() != Some(&lease.lease_id)
                         });
                 Ok(Reply::ApprovalStatus {
                     operator_id,

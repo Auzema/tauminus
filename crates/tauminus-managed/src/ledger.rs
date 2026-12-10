@@ -203,13 +203,17 @@ impl Ledger {
         if now > deadline {
             return Ok(true);
         }
+        // Before expiry, an unacknowledged Create may still reach this ledger.
+        let Some(lease_id) = &receipt.lease_id else {
+            return Ok(false);
+        };
         Ok(self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
              WHERE a.id = ? AND a.lease = ? AND a.valid_until = ?
              AND (l.id IS NULL OR (l.checkout = ? AND l.instance IS NOT NULL)))",
             params![
                 receipt.approval_id,
-                receipt.lease_id,
+                lease_id,
                 i64::try_from(deadline).map_err(|_| Fault::Invalid)?,
                 receipt.checkout_id
             ],
