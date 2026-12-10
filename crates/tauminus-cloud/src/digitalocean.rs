@@ -174,10 +174,12 @@ impl Session {
             self.deadline,
             (MAX_OUTPUT, 0),
             |stderr, complete| {
-                if complete && create_refusal(stderr) {
+                if complete && stderr.is_empty() {
+                    String::new()
+                } else if complete && create_refusal_status(stderr).is_some() {
                     CREATE_DENIED.to_owned()
                 } else {
-                    String::new()
+                    UNVERIFIED.to_owned()
                 }
             },
         )
@@ -259,22 +261,39 @@ impl Session {
 
 // godo's ErrorResponse identifies the failed HTTP method, URL and status.
 // A transport failure or a failed lookup after a successful POST has no such proof.
-fn create_refusal(stderr: &[u8]) -> bool {
-    let Ok(line) = std::str::from_utf8(stderr) else {
-        return false;
-    };
-    let line = line.trim_end_matches(['\r', '\n']);
+fn create_refusal_status(detail: &[u8]) -> Option<&str> {
+    let line = std::str::from_utf8(detail)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
     if line.contains(['\r', '\n']) {
-        return false;
+        return None;
     }
     let line = line.strip_prefix("Error: ").unwrap_or(line);
-    let Some((status, detail)) = line
-        .strip_prefix("POST https://api.digitalocean.com/v2/droplets: ")
-        .and_then(|response| response.split_once(' '))
+    let (status, detail) = line
+        .strip_prefix("POST https://api.digitalocean.com/v2/droplets: ")?
+        .split_once(' ')?;
+    (matches!(status, "400" | "401" | "403" | "422" | "429") && !detail.trim().is_empty())
+        .then_some(status)
+}
+
+fn json_create_rate_limit(stdout: &[u8]) -> bool {
+    let Ok(Value::Object(reply)) = serde_json::from_slice(stdout) else {
+        return false;
+    };
+    let Some([error]) = reply
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
     else {
         return false;
     };
-    matches!(status, "400" | "401" | "403" | "422" | "429") && !detail.trim().is_empty()
+    // doctl's JSON mode reports even a failed follow-up read on stdout.
+    reply.len() == 1
+        && error["status"].as_u64() == Some(429)
+        && error["detail"]
+            .as_str()
+            .and_then(|detail| create_refusal_status(detail.as_bytes()))
+            == Some("429")
 }
 
 fn one(value: &Value) -> Option<&Value> {
@@ -426,7 +445,11 @@ impl Clis {
                 )
             })?;
         if !run.status.success() {
-            return Err(if run.error == CREATE_DENIED && run.stdout.is_empty() {
+            let denied = (run.error == CREATE_DENIED && run.stdout.is_empty())
+                || (run.status.code() == Some(1)
+                    && run.error.is_empty()
+                    && json_create_rate_limit(&run.stdout));
+            return Err(if denied {
                 CreateError::Rejected(CREATE_DENIED.into())
             } else {
                 CreateError::Uncertain(UNVERIFIED.into())

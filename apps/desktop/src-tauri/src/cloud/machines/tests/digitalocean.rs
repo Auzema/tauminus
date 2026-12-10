@@ -211,6 +211,53 @@ async fn digitalocean_pins_only_the_confirmed_console_line_and_can_clean_up_with
 }
 
 #[tokio::test]
+async fn digitalocean_keeps_an_ambiguous_create_reserved_after_restart() {
+    for (status, detail, mode) in [
+        (
+            503,
+            "POST https://api.digitalocean.com/v2/droplets: 503 provider unavailable",
+            "ok",
+        ),
+        (
+            429,
+            "GET https://api.digitalocean.com/v2/droplets/8001: 429 API rate limit exceeded",
+            "ok",
+        ),
+        (429, "API rate limit exceeded", "ok"),
+        (
+            422,
+            "POST https://api.digitalocean.com/v2/droplets: 429 API rate limit exceeded",
+            "ok",
+        ),
+        (
+            429,
+            "POST https://api.digitalocean.com/v2/droplets: 429 API rate limit exceeded",
+            "mixed-error",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let machines = fixture(dir);
+        let folder = dir.join("checkout");
+        let response = dir.join("create-error.json");
+        std::fs::write(dir.join("do-mode"), mode).unwrap();
+        std::fs::write(
+            &response,
+            serde_json::json!({"errors": [{"status": status, "detail": detail}]}).to_string(),
+        )
+        .unwrap();
+        assert!(machines.create(&request(), &folder).await.is_err());
+        let reopened = Machines::new(dir, machines.clis.clone());
+        std::fs::remove_file(response).unwrap();
+        assert!(
+            reopened.create(&request(), &folder).await.is_err(),
+            "{detail}"
+        );
+        assert!(!dir.join("droplet-creates").exists());
+    }
+}
+
+#[tokio::test]
 async fn digitalocean_rejects_wrong_team_and_preserves_the_slot_after_a_lost_ack() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -451,7 +498,11 @@ async fn untagged_gpu_remains_visible_after_restart_until_complete_team_inventor
 
 #[tokio::test]
 async fn denied_droplet_create_releases_only_a_verified_refusal_after_restart() {
-    for (mode, refused) in [("rate-limited", true), ("followup-denied", false)] {
+    for (mode, refused) in [
+        ("rate-limited", true),
+        ("rate-limited-json", true),
+        ("followup-denied", false),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let folder = dir.join("checkout");

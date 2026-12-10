@@ -47,6 +47,18 @@ if args[2] == "list":
 elif args[2] == "create":
     with Path("droplet-attempts").open("a") as f:
         f.write(args[3] + "\n")
+    response = Path("create-error.json")
+    if response.is_file():
+        print(response.read_text())
+        if mode == "mixed-error":
+            print("connection lost", file=sys.stderr)
+        sys.exit(1)
+    if mode == "rate-limited-json":
+        # doctl 2.16.0 --output json on a rate-limited POST to the loopback API.
+        emit({"errors": [{"detail": 'POST https://api.digitalocean.com/v2/droplets: 429 (request "5ec05149-b85f-48f7-8a01-0b12b56f47e3") API rate limit exceeded',
+                          "title": "Too Many Requests", "reason": "API rate limit exceeded", "status": 429,
+                          "request_id": "5ec05149-b85f-48f7-8a01-0b12b56f47e3", "next_step": "run doctl account ratelimit"}]})
+        sys.exit(1)
     if mode == "rate-limited":
         print('Error: POST https://api.digitalocean.com/v2/droplets: 429 (request "fixture") Too many requests', file=sys.stderr)
         sys.exit(1)
