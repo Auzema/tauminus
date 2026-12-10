@@ -22,10 +22,11 @@ struct Observer {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::*;
+    use super::{Observer, Writer, io};
     use nix::errno::Errno;
     use nix::sys::signal::kill;
     use nix::unistd::Pid;
+    use sha2::{Digest, Sha256};
     use std::fs;
     use std::os::unix::fs::MetadataExt as _;
 
@@ -64,7 +65,6 @@ mod linux {
                 let meta = fs::metadata(format!("/proc/self/ns/{name}"))?;
                 Ok([meta.dev(), meta.ino()])
             };
-            use sha2::{Digest, Sha256};
             let mut host = Sha256::new();
             host.update(b"tauminus:note-writer:local-host:v1\0");
             host.update(machine.as_bytes());

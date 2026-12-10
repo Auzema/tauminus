@@ -33,6 +33,7 @@ fn fixture(root: &Path) -> PathBuf {
         &source,
         r#"
 #include <fcntl.h>
+#include <termios.h>
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/wait.h>
@@ -70,6 +71,19 @@ int main(int argc, char **argv) {
             if(child==0){char pid[32];snprintf(pid,sizeof(pid),"%ld",(long)getppid());
                 execlp("python3","python3","record.py",pid,sid,settings,input,(char*)0);_exit(93);}
             if(child<0||waitpid(child,&status,0)<0||status!=0)return 93;
+        }
+        if(access("capture-pastes", F_OK)==0){
+            struct termios term;
+            if(tcgetattr(STDIN_FILENO,&term))return 95;
+            cfmakeraw(&term);
+            if(tcsetattr(STDIN_FILENO,TCSANOW,&term))return 95;
+            printf("RAW-ACK:%s",input);fflush(stdout);
+            FILE *received=fopen("raw-pastes","wb");
+            ssize_t n;
+            while((n=read(STDIN_FILENO,input,sizeof input))>0){
+                fwrite(input,1,n,received);fflush(received);
+            }
+            fclose(received);return 0;
         }
         printf("RAW-ACK:%s",input);fflush(stdout);
     }
@@ -320,7 +334,7 @@ for line in sys.stdin:
         transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
         with transcript.open("a") as f:
             print(json.dumps(dict(type="user",sessionId=sid,cwd=os.getcwd(),uuid=m["uuid"],message=m["message"])),file=f)
-        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]!="large-history": sys.exit(8)
+        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw"): sys.exit(8)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
@@ -363,6 +377,8 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "oversize",
         "idle-close",
         "large-history",
+        "large-history-replaced",
+        "fresh-raw",
     ] {
         let private = tempfile::tempdir().unwrap();
         let run = tauri::async_runtime::block_on(async {

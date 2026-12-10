@@ -46,6 +46,14 @@ pub(super) struct Handoff {
 
 #[cfg(target_os = "linux")]
 impl tauminus_app::ports::HandoffChild for Handoff {
+    fn inspect(&self, verify: &mut dyn FnMut(u32) -> bool) -> bool {
+        let mut current = false;
+        self.guard.while_alive(|| {
+            current = u32::try_from(self.pid).is_ok_and(verify);
+        });
+        current
+    }
+
     fn end_if(&self, verify: &mut dyn FnMut(u32) -> bool) -> bool {
         use nix::sys::signal::{Signal, kill};
         use nix::sys::wait::{Id, WaitPidFlag as Flag, WaitStatus, waitid};
@@ -89,7 +97,7 @@ impl tauminus_app::ports::HandoffChild for Handoff {
                         reason = "dedicated blocking handoff worker"
                     )]
                     Ok(WaitStatus::StillAlive) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(1))
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     _ => return,
                 }

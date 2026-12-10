@@ -8,7 +8,11 @@ use super::Prepared;
 pub(super) use linux::{Baseline, Config, Index};
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{current_history, history};
+pub(super) use linux::{current_history, history, registered_conversation};
+#[cfg(not(target_os = "linux"))]
+pub(super) fn registered_conversation(_: u32, _: &Prepared, _: &str) -> bool {
+    false
+}
 #[cfg(not(target_os = "linux"))]
 pub(super) fn history(
     _: &Prepared,
@@ -58,6 +62,8 @@ mod linux {
     pub(in super::super) struct Config {
         path: PathBuf,
         root: OnceLock<File>,
+        #[cfg(test)]
+        pub(in super::super) after_scan: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     fn open(path: &Path, directory: bool) -> Option<File> {
@@ -133,7 +139,12 @@ mod linux {
             if let Some(dir) = directory(&path) {
                 let _ = root.set(dir);
             }
-            Some(Self { path, root })
+            Some(Self {
+                path,
+                root,
+                #[cfg(test)]
+                after_scan: Default::default(),
+            })
         }
 
         fn current(&self) -> Option<&File> {
@@ -219,12 +230,9 @@ mod linux {
         let key: String = cwd
             .to_str()?
             .encode_utf16()
-            .map(|c| {
-                if c <= 127 && (c as u8).is_ascii_alphanumeric() {
-                    char::from(c as u8)
-                } else {
-                    '-'
-                }
+            .map(|unit| match u8::try_from(unit) {
+                Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+                _ => '-',
             })
             .collect();
         (key.len() <= 200).then_some(key)
@@ -241,10 +249,10 @@ mod linux {
         if size > LIMIT {
             return None;
         }
-        if let Some((held, len, expected)) = &base.prefix {
-            if !same(held, file) || size <= *len || prefix_digest(file, *len)? != *expected {
-                return None;
-            }
+        if let Some((held, len, expected)) = &base.prefix
+            && (!same(held, file) || size <= *len || prefix_digest(file, *len)? != *expected)
+        {
+            return None;
         }
         if prompt.is_empty() || receipts.len() != prompt.len() {
             return None;
@@ -376,8 +384,7 @@ mod linux {
             && now
                 .file
                 .metadata()
-                .ok()
-                .is_some_and(|m| m.len() == history.checkpoint.size)
+                .is_ok_and(|m| m.len() == history.checkpoint.size)
     }
 
     struct PrefixCheck {
@@ -420,7 +427,7 @@ mod linux {
             .take(LIMIT + 1)
             .read_until(b'\n', line)
             .map_err(|_| UNKNOWN)?;
-        if len as u64 > LIMIT || (len != 0 && line.last() != Some(&b'\n')) {
+        if len as u64 > LIMIT {
             return Err(UNKNOWN);
         }
         Ok(len)
@@ -461,6 +468,10 @@ mod linux {
             // if a long-running receiver appended several windows between note sends.
             let stop = self.size.saturating_add(LIMIT).min(size);
             while self.size < stop && next_line(&mut reader, &mut line)? != 0 {
+                if line.last() != Some(&b'\n') {
+                    // Re-read this suffix from the previous newline on the next attempt.
+                    return Ok(false);
+                }
                 let row: serde_json::Value = serde_json::from_slice(&line).map_err(|_| UNKNOWN)?;
                 self.scoped |= row["sessionId"] == self.session
                     && row["cwd"].as_str() == context.folder.to_str()
@@ -468,24 +479,74 @@ mod linux {
                 if let Some(id) = row["uuid"].as_str()
                     && id.as_bytes().get(14) == Some(&b'8')
                     && tauminus_agents::launch::is_conversation_uuid(id)
-                    && (self.notes.len() >= MAX_ROWS
-                        || self
-                            .notes
-                            .insert(
-                                id.to_owned(),
-                                SavedNote {
-                                    offset: self.size,
-                                    length: line.len() as u64,
-                                },
-                            )
-                            .is_some())
                 {
-                    return Err(UNKNOWN);
+                    if self.notes.len() >= MAX_ROWS || self.notes.contains_key(id) {
+                        return Err(UNKNOWN);
+                    }
+                    self.notes.insert(
+                        id.to_owned(),
+                        SavedNote {
+                            offset: self.size,
+                            length: line.len() as u64,
+                        },
+                    );
                 }
                 self.hash.update(&line);
                 self.size += line.len() as u64;
             }
             Ok(self.size == size && self.scoped)
+        }
+
+        fn refresh(
+            &mut self,
+            context: &Prepared,
+            file: &File,
+            size: u64,
+            stamp: (i64, i64),
+            key: &str,
+            name: &str,
+        ) -> Result<(), &'static str> {
+            let verified = (self.size, self.hash.clone(), self.scoped);
+            let progress = self.extend(context, file, size);
+            #[cfg(test)]
+            if let Some(append) = context.config.after_scan.lock().unwrap().take() {
+                append();
+            }
+            let end = file.metadata().map_err(|_| {
+                self.invalid = true;
+                UNKNOWN
+            })?;
+            if !self.source.still_current(&context.config, key, name) || end.len() < size {
+                self.invalid = true;
+                return Err(UNKNOWN);
+            }
+            if end.len() > size {
+                // No decision may use rows from a scan raced by an append. Restore
+                // its starting checkpoint and inspect the stable suffix on retry.
+                (self.size, self.hash, self.scoped) = verified;
+                self.notes.retain(|_, note| note.offset < self.size);
+                return Err(UNKNOWN);
+            }
+            let complete = match progress {
+                Ok(complete)
+                    if (end.ctime(), end.ctime_nsec()) == stamp
+                        && (complete || self.size < size) =>
+                {
+                    complete
+                }
+                _ => {
+                    self.invalid = true;
+                    return Err(UNKNOWN);
+                }
+            };
+            self.observed_size = size;
+            self.fingerprint = stamp;
+            if !complete {
+                return Err(
+                    "More saved conversation history remains to be verified. Reopen Send notes to continue.",
+                );
+            }
+            Ok(())
         }
 
         // An absent SDK row may authorize a retry only against the original prefix.
@@ -604,30 +665,10 @@ mod linux {
             || index.invalid
             || (size == index.observed_size && stamp != index.fingerprint)
         {
-            return Err(UNKNOWN);
-        }
-        let complete = match index.extend(context, file, size) {
-            Ok(complete) if complete || index.size < size => complete,
-            Ok(_) | Err(_) => {
-                index.invalid = true;
-                return Err(UNKNOWN);
-            }
-        };
-        let end = file.metadata().map_err(|_| UNKNOWN)?;
-        if size != end.len()
-            || (end.ctime(), end.ctime_nsec()) != stamp
-            || !source.still_current(&context.config, &key, &name)
-        {
             index.invalid = true;
             return Err(UNKNOWN);
         }
-        index.observed_size = size;
-        index.fingerprint = stamp;
-        if !complete {
-            return Err(
-                "More saved conversation history remains to be verified. Reopen Send notes to continue.",
-            );
-        }
+        index.refresh(context, file, size, stamp, &key, &name)?;
         let current = index.recorded(context, file, batch)?;
         let mut previous = false;
         if let Some(old) = prior {
@@ -681,6 +722,7 @@ mod linux {
             let config = Config {
                 path: tmp.path().into(),
                 root: OnceLock::new(),
+                after_scan: Default::default(),
             };
             let projects = tmp.path().join("projects");
             let project = projects.join("project");
@@ -708,21 +750,7 @@ mod linux {
         }
     }
 
-    pub(super) fn conversation(
-        pid: u32,
-        context: &Prepared,
-        proof: &super::super::RawProof,
-        prompt: &[tauminus_app::SubmittedPrompt],
-    ) -> Option<String> {
-        let receipts = proof.stop.receipts();
-        let receipt = receipts.last()?;
-        if receipts.iter().any(|r| {
-            r.conversation != receipt.conversation
-                || r.cwd != context.folder
-                || r.transcript != proof.baseline.path
-        }) {
-            return None;
-        }
+    fn registration(pid: u32, context: &Prepared) -> Option<(Registration, File, String)> {
         let proc = PathBuf::from(format!("/proc/{pid}"));
         if !same(&context.program_file, &File::open(proc.join("exe")).ok()?)
             || !same(
@@ -739,13 +767,6 @@ mod linux {
         let stat = std::fs::read_to_string(proc.join("stat")).ok()?;
         // comm is parenthesized and may contain spaces or ')'. Start time is field 22.
         let ticks = stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(19)?;
-        if !receipts.iter().all(|r| {
-            r.ancestors
-                .iter()
-                .any(|(owner, born)| *owner == pid && born == ticks)
-        }) {
-            return None;
-        }
         let config = context.config.current()?;
         let sessions = relative(config, "sessions", true)?;
         let registration = relative(&sessions, format!("{pid}.json"), false)?;
@@ -755,17 +776,52 @@ mod linux {
             return None;
         }
         let record: Registration = serde_json::from_slice(&data).ok()?;
-        let id = record.session_id;
         if record.pid != pid
             || record.proc_start != ticks
             || record.cwd != context.folder
             || record.kind != "interactive"
-            || record.status != "idle"
-            || !tauminus_agents::launch::is_conversation_uuid(&id)
+            || !tauminus_agents::launch::is_conversation_uuid(&record.session_id)
         {
             return None;
         }
-        if id != receipt.conversation {
+        Some((record, registration, ticks.to_owned()))
+    }
+
+    pub(in super::super) fn registered_conversation(
+        pid: u32,
+        context: &Prepared,
+        id: &str,
+    ) -> bool {
+        registration(pid, context).is_some_and(|(record, _, _)| record.session_id == id)
+    }
+
+    pub(super) fn conversation(
+        pid: u32,
+        context: &Prepared,
+        proof: &super::super::RawProof,
+        prompt: &[tauminus_app::SubmittedPrompt],
+    ) -> Option<String> {
+        let baseline = proof.baseline.as_ref()?;
+        let receipts = proof.stop.receipts();
+        let receipt = receipts.last()?;
+        if receipts.iter().any(|r| {
+            r.conversation != receipt.conversation
+                || r.cwd != context.folder
+                || r.transcript != baseline.path
+        }) {
+            return None;
+        }
+        let (record, registration, ticks) = registration(pid, context)?;
+        if !receipts.iter().all(|r| {
+            r.ancestors
+                .iter()
+                .any(|(owner, born)| *owner == pid && born == &ticks)
+        }) {
+            return None;
+        }
+        let id = record.session_id;
+        let config = context.config.current()?;
+        if record.status != "idle" || id != receipt.conversation {
             return None;
         }
         let key = project_key(&record.cwd)?;
@@ -773,7 +829,7 @@ mod linux {
         let project = relative(&projects, &key, true)?;
         let filename = format!("{id}.jsonl");
         let transcript = relative(&project, &filename, false)?;
-        saved(&transcript, &proof.baseline, &receipts, prompt)?;
+        saved(&transcript, baseline, &receipts, prompt)?;
         let fresh = context.config.current()?;
         let project_now = relative(&relative(fresh, "projects", true)?, &key, true)?;
         let registered_now = relative(

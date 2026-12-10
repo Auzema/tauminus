@@ -37,7 +37,7 @@ pub(super) struct RawProof {
     #[cfg(target_os = "linux")]
     stop: stop::Stop,
     #[cfg(target_os = "linux")]
-    baseline: evidence::Baseline,
+    baseline: Option<evidence::Baseline>,
 }
 
 impl RawProof {
@@ -48,7 +48,7 @@ impl RawProof {
     ) -> Option<Arc<Self>> {
         #[cfg(target_os = "linux")]
         {
-            let baseline = evidence::Baseline::capture(context, id.as_str())?;
+            let baseline = evidence::Baseline::capture(context, id.as_str());
             let input = Arc::new(tauminus_app::ChatInput::default());
             Some(Arc::new(Self {
                 stop: stop::Stop::install(raw, Arc::clone(&input))?,
@@ -62,6 +62,17 @@ impl RawProof {
             None
         }
     }
+    fn can_switch(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.baseline.is_some() && !self.input.permanently_unavailable()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn input(&self) -> Arc<tauminus_app::ChatInput> {
         Arc::clone(&self.input)
     }
@@ -472,7 +483,7 @@ pub(crate) async fn agent_chat_state(
         Ok(slot) if slot.context.check(&projects).is_err() => {
             Some("The project or Claude Code configuration directory changed.")
         }
-        Ok(slot) if slot.proof.input.permanently_unavailable() => Some(INPUT_REQUIREMENT),
+        Ok(slot) if !slot.proof.can_switch() => Some(INPUT_REQUIREMENT),
         Ok(slot) if !slot.context.supports_chat().await => Some(
             "This Claude Code executable did not confirm the required structured input, replay, and safe-mode flags.",
         ),
@@ -558,7 +569,7 @@ pub(crate) async fn agent_chat_open(
         ));
     }
 
-    if !slot.proof.input.has_submission() {
+    if !slot.proof.can_switch() || !slot.proof.input.has_submission() {
         return Err(refused(INPUT_REQUIREMENT));
     }
     confirm_project(consent.inner().as_ref(), &slot.context.folder).await?;
@@ -728,7 +739,9 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         slot.context.check(&projects)?;
         if !matches!(*view, View::Raw)
             || !raw_is_current(&agents, &key, &slot)
-            || slot.proof.input.permanently_unavailable()
+            || !slot.child.inspect(&mut |pid| {
+                evidence::registered_conversation(pid, &slot.context, &target.conversation)
+            })
         {
             return Err(changed());
         }

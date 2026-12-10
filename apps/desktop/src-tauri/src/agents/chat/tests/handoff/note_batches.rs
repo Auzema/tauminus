@@ -23,9 +23,11 @@ impl Handoff<'_> {
 
     pub(super) fn check_growing_history(&self, key: &Value, generation: &Value, transcript: &Path) {
         assert!(fs::metadata(transcript).unwrap().len() < 16 * 1024 * 1024);
-        self.send(key, generation, "grow saved transcript").unwrap();
-        self.assistant_for(generation);
-        assert!(fs::metadata(transcript).unwrap().len() > 16 * 1024 * 1024);
+        if self.scenario.starts_with("large-history") {
+            self.send(key, generation, "grow saved transcript").unwrap();
+            self.assistant_for(generation);
+            assert!(fs::metadata(transcript).unwrap().len() > 16 * 1024 * 1024);
+        }
         self.save_note(None, 1, "review-note-marker-large");
         let prepared = self.prepare_notes();
         assert!(
@@ -53,6 +55,15 @@ impl Handoff<'_> {
                 .count(),
             1
         );
+        if self.scenario != "large-history-replaced" {
+            let raw = self.resume_raw(key, generation).unwrap();
+            assert_eq!(
+                raw["conversation"],
+                transcript.file_stem().unwrap().to_str().unwrap()
+            );
+            self.check_successive_pastes(&raw, transcript, &prepared);
+            return;
+        }
         let saved = fs::read(transcript).unwrap();
         fs::rename(transcript, transcript.with_extension("old")).unwrap();
         fs::write(transcript, &saved).unwrap();
@@ -75,6 +86,209 @@ impl Handoff<'_> {
             json!({"key":key,"generation":generation}),
         )
         .unwrap();
+    }
+
+    fn raw_receipt(&self, raw: &Value, prepared: &Value) -> Result<Value, Value> {
+        call(
+            &self.app,
+            "agent_chat_raw_note_receipt",
+            json!({
+                "target":{"key":raw["key"],"session":raw["session"],"conversation":raw["conversation"],"project":self.project},
+                "text":prepared["payload"],"noteVersions":prepared["notes"]
+            }),
+        )
+    }
+
+    fn check_successive_pastes(&self, raw: &Value, transcript: &Path, recorded: &Value) {
+        use std::io::Write as _;
+        let session = &raw["session"];
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":session,"data":"correctedx\u{7f}\r"}),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains("RAW-ACK:corrected") {
+            output.extend(
+                self.raw_output
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap(),
+            );
+        }
+        self.report_prompt(raw, 1, tauminus_domain::agent_status::HookReport::Idle);
+        assert_eq!(self.raw_receipt(raw, recorded).unwrap(), recorded["notes"]);
+        let mut expected = String::new();
+        for line in [1, 2] {
+            if line == 2 {
+                expected.push_str("\x1b[D");
+                call(
+                    &self.app,
+                    "session_write",
+                    json!({"id":session,"data":"\u{1b}[D"}),
+                )
+                .unwrap();
+            }
+            let saved = self.save_note(None, line, &format!("fresh Raw note {line}"));
+            let prepared = self.prepare_notes();
+            assert_eq!(
+                prepared["notes"],
+                json!([{"id":saved["id"],"revision":saved["revision"]}])
+            );
+            if line == 2 {
+                self.check_changed_registration(raw, &prepared);
+            }
+            self.check_appending_row(raw, &prepared, transcript, line == 2);
+            assert_eq!(self.raw_receipt(raw, recorded).unwrap(), recorded["notes"]);
+            assert!(self.raw_receipt(raw, &prepared).unwrap().is_null());
+            let confirmation = if line == 2 {
+                use tauminus_domain::agent_status::{HookReport, InputKind};
+                self.report_prompt(raw, 2, HookReport::NeedsInput(Some(InputKind::Permission)));
+                let gate = call(
+                    &self.app,
+                    "agent_gate_user_send",
+                    json!({"session":session,"offerConfirmation":true}),
+                )
+                .unwrap();
+                assert_eq!(gate["kind"], "skipped");
+                assert!(gate["confirmation"].is_object());
+                gate["confirmation"].clone()
+            } else {
+                Value::Null
+            };
+            self.verify_guarded_paste(session, &prepared, &mut expected, &confirmation);
+            assert_eq!(self.consume_notes(&prepared["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
+        }
+        assert_eq!(
+            call(&self.app, "agent_chat_state", json!({"key":raw["key"]})).unwrap()["available"],
+            false
+        );
+        fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap()
+            .write_all(b"broken complete row\n")
+            .unwrap();
+        for _ in 0..2 {
+            assert!(self.raw_receipt(raw, recorded).is_err());
+        }
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
+    }
+
+    fn report_prompt(
+        &self,
+        raw: &Value,
+        seq: u64,
+        report: tauminus_domain::agent_status::HookReport,
+    ) {
+        use tauminus_app::ports::JournalItem;
+        use tauminus_domain::agent_journal::Position;
+        use tauminus_domain::agent_status::{Evidence, HostTime, Stamp};
+        let agents = self.app.state::<AgentsState>();
+        let key: AgentKeyView = serde_json::from_value(raw["key"].clone()).unwrap();
+        let row = agents.sessions.row(&key.try_into().unwrap()).unwrap();
+        agents.sessions.journal(
+            &HostRef::Local,
+            JournalItem::Evidence {
+                agent: row.agent.unwrap(),
+                evidence: Evidence::Hook(
+                    Stamp {
+                        seq,
+                        at: HostTime(seq),
+                    },
+                    report,
+                ),
+                position: Position {
+                    generation: 1,
+                    offset: seq * 100,
+                },
+                restart: 0,
+            },
+        );
+    }
+
+    fn check_appending_row(
+        &self,
+        raw: &Value,
+        prepared: &Value,
+        transcript: &Path,
+        concurrent: bool,
+    ) {
+        use std::io::Write as _;
+        let mut tail = fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap();
+        if concurrent {
+            tail.write_all(b"{\"type\":\"progress\"}\n").unwrap();
+            let agents = self.app.state::<AgentsState>();
+            let key: AgentKeyView = serde_json::from_value(raw["key"].clone()).unwrap();
+            let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
+            let mut writer = tail.try_clone().unwrap();
+            *slot.context.config.after_scan.lock().unwrap() = Some(Box::new(move || {
+                writer.write_all(b"{\"type\":\"progress\"}\n").unwrap();
+            }));
+        } else {
+            tail.write_all(b"{\"type\":").unwrap();
+        }
+        assert!(self.raw_receipt(raw, prepared).is_err());
+        if !concurrent {
+            assert!(self.raw_receipt(raw, prepared).is_err());
+            tail.write_all(b"\"progress\"}\n").unwrap();
+        }
+    }
+
+    fn check_changed_registration(&self, raw: &Value, prepared: &Value) {
+        let index: Value =
+            serde_json::from_slice(&fs::read(self.folder.join("fixture-index")).unwrap()).unwrap();
+        let registration = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+            .join("sessions")
+            .join(index["record"].as_str().unwrap());
+        let bytes = fs::read(&registration).unwrap();
+        let mut changed: Value = serde_json::from_slice(&bytes).unwrap();
+        changed["sessionId"] = json!("aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1");
+        fs::write(&registration, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(self.raw_receipt(raw, prepared).is_err());
+        fs::write(&registration, &bytes).unwrap();
+    }
+
+    fn verify_guarded_paste(
+        &self,
+        session: &Value,
+        prepared: &Value,
+        expected: &mut String,
+        confirmation: &Value,
+    ) {
+        let paste = format!(
+            "\x1b[200~{}\x1b[201~",
+            prepared["payload"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(['\r', '\n'])
+        );
+        let verdict = call(
+            &self.app,
+            "agent_write_user_send",
+            json!({
+                "session":session,"data":paste,"guards":[{"session":session,"epoch":0,"seen":null}],
+                "confirmed":confirmation,"offerConfirmation":true
+            }),
+        )
+        .unwrap();
+        assert_eq!(verdict["kind"], "allowed", "{verdict}");
+        expected.push_str(&paste);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let bytes = fs::read(self.folder.join("raw-pastes")).unwrap_or_default();
+            assert!(expected.as_bytes().starts_with(&bytes));
+            if bytes == expected.as_bytes() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing Raw paste");
+            std::thread::yield_now();
+        }
     }
 
     pub(super) fn check_raw_receipt(&self, raw: &Value, original: &Value) {

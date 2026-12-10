@@ -114,15 +114,15 @@ async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
         return None;
     }
     let mut ancestors = Vec::new();
-    let mut parent = pid;
+    let mut current = pid;
     // The CLI launches the hook directly or via its command shell.
     for _ in 0..4 {
-        let (ppid, ticks) = process(parent)?;
-        ancestors.push((parent, ticks));
-        if ppid <= 1 {
+        let (parent, ticks) = process(current)?;
+        ancestors.push((current, ticks));
+        if parent <= 1 {
             break;
         }
-        parent = ppid;
+        current = parent;
     }
     let mut io = BufReader::new(stream.take(140 * 1024));
     let mut head = String::new();

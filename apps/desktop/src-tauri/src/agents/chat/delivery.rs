@@ -301,58 +301,73 @@ impl Journal {
             original: None,
         };
         journal.check_directory()?;
-        journal.recover_first_publication()?;
+        journal.recover_publication()?;
         Ok(journal)
     }
 
-    // A first publication has no prior record to replace. Its named, synced staging
-    // inode is the only object authorized by the witness if the process dies before rename.
-    fn recover_first_publication(&self) -> io::Result<()> {
+    // The named stage stays linked until the new record and its sealed witness
+    // are durable. No frame can be sent in this interval. A replacement keeps
+    // the old witness at offset zero until the new inode is published.
+    fn recover_publication(&self) -> io::Result<()> {
         let directory = self.pinned();
         let target = directory.join(&self.record_name);
-        if self.lock.metadata()?.len() != 65 {
-            return Ok(());
-        }
-        let mut witness = Vec::new();
-        open(&self.lock_path, false, false)?
-            .take(66)
-            .read_to_end(&mut witness)?;
-        if witness.pop() != Some(b'P') {
-            return Err(changed());
-        }
-        let published = match open(&target, false, false) {
-            Ok(file) => Some(file),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
         let pending = directory.join(format!("{}.pending", self.record_name));
-        let mut file = match open(&pending, false, false) {
+        let stage = match open(&pending, false, false) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
-        let mut bytes = Vec::new();
-        (&mut file).take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RECORD || self.witness(&file, &bytes)? != witness {
-            return Err(changed());
-        }
-        // The SDK cannot receive a frame before publication. Roll back only the
-        // witnessed staging inode; an unrelated missing or altered record stays refused.
+        let proposed = self.file_witness(&stage)?;
+        let mut evidence = Vec::new();
+        open(&self.lock_path, false, false)?
+            .take(129)
+            .read_to_end(&mut evidence)?;
+        let published = match open(&target, false, false) {
+            Ok(file) => Some(self.file_witness(&file)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let prepared_first = evidence.strip_suffix(b"P") == Some(proposed.as_slice());
         self.check_directory()?;
-        if let Some(published) = published {
-            if identity(&published)? != identity(&file)? {
-                return Err(changed());
+        match published {
+            // First prepare, including a short witness or the legacy synced marker.
+            None if proposed.starts_with(&evidence) || prepared_first => self.lock.set_len(0)?,
+            Some(current) if current == proposed => {
+                // A sealed or first-published record, or a replacement whose second
+                // witness still authenticates it while the first is being sealed.
+                if evidence != proposed
+                    && !prepared_first
+                    && !(evidence.len() == 128 && evidence[64..] == proposed)
+                {
+                    return Err(changed());
+                }
+                let mut lock = &self.lock;
+                lock.rewind()?;
+                lock.write_all(&proposed)?;
+                self.lock.sync_all()?;
+                self.lock.set_len(64)?;
             }
-            self.lock.set_len(64)?;
-        } else {
-            if !matches!(target.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-                return Err(changed());
+            Some(current)
+                if evidence.starts_with(&current)
+                    && proposed.starts_with(&evidence[current.len()..]) =>
+            {
+                // The previous record is still authoritative. Only drop its staged successor.
+                self.lock.set_len(64)?;
             }
-            self.lock.set_len(0)?;
+            _ => return Err(changed()),
         }
         self.lock.sync_all()?;
         std::fs::remove_file(pending)?;
         self.dir.sync_all()
+    }
+
+    fn file_witness(&self, file: &File) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_RECORD {
+            return Err(changed());
+        }
+        self.witness(file, &bytes)
     }
 
     fn pinned(&self) -> PathBuf {
@@ -461,48 +476,63 @@ impl Journal {
         self.check()?;
         let first = self.original.is_none();
         let pending = directory.join(format!("{}.pending", self.record_name));
-        if first {
-            // Under the scope lock a leftover stage with an empty witness was never authorized.
-            match std::fs::remove_file(&pending) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => (),
-            }
-            std::fs::hard_link(staged.path(), &pending)?;
-            self.dir.sync_all()?;
-        }
-        // Prepare the witness before rename. An interrupted replacement is either
-        // fully recorded or refused on the next attempt, before writing to the SDK.
-        let witness = self.witness(staged.as_file(), &bytes)?;
-        self.lock.rewind()?;
-        self.lock.write_all(&witness)?;
-        if first {
-            self.lock.write_all(b"P")?;
-        } else {
-            self.lock.set_len(64)?;
-        }
-        self.lock.sync_all()?;
+        std::fs::hard_link(staged.path(), &pending)?;
         self.dir.sync_all()?;
+        let witness = self.witness(staged.as_file(), &bytes)?;
+        self.lock.seek(io::SeekFrom::End(0))?;
         #[cfg(all(test, target_os = "linux"))]
-        if first && std::env::var_os("TAUMINUS_TEST_EXIT_AFTER_FIRST_WITNESS").is_some() {
+        if std::env::var("TAUMINUS_JOURNAL_CRASH").as_deref()
+            == Ok(if first {
+                "first-short"
+            } else {
+                "replacement-short"
+            })
+        {
+            self.lock.write_all(&witness[..32])?;
             std::process::exit(76);
         }
-        let target = directory.join(&self.record_name);
-        let published = if self.original.is_some() {
-            staged.persist(target)
-        } else {
-            staged.persist_noclobber(target)
-        };
-        self.original = Some((published.map_err(|e| e.error)?, witness));
-        self.dir.sync_all()?;
+        self.lock.write_all(&witness)?;
+        #[cfg(all(test, target_os = "linux"))]
+        crash_at(first, "witness");
         if first {
-            // Seal publication in the lock before releasing it to the writer.
-            // If the record is later deleted, a leftover stage cannot authorize a replay.
-            self.lock.set_len(64)?;
-            self.lock.sync_all()?;
-            std::fs::remove_file(pending)?;
-            self.dir.sync_all()?;
+            self.lock.write_all(b"P")?;
         }
+        self.lock.sync_all()?;
+        #[cfg(all(test, target_os = "linux"))]
+        crash_at(first, "prepared");
+        let target = directory.join(&self.record_name);
+        let published = if first {
+            staged.persist_noclobber(target)
+        } else {
+            staged.persist(target)
+        };
+        let published = published.map_err(|e| e.error)?;
+        self.dir.sync_all()?;
+        #[cfg(all(test, target_os = "linux"))]
+        crash_at(first, "published");
+        if !first {
+            self.lock.rewind()?;
+            self.lock.write_all(&witness)?;
+            self.lock.sync_all()?;
+        }
+        self.lock.set_len(64)?;
+        self.lock.sync_all()?;
+        #[cfg(all(test, target_os = "linux"))]
+        crash_at(first, "sealed");
+        std::fs::remove_file(pending)?;
+        self.dir.sync_all()?;
+        self.original = Some((published, witness));
         self.check()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn crash_at(first: bool, boundary: &str) {
+    let publication = if first { "first" } else { "replacement" };
+    if std::env::var("TAUMINUS_JOURNAL_CRASH").as_deref()
+        == Ok(&format!("{publication}-{boundary}"))
+    {
+        std::process::exit(76);
     }
 }
 

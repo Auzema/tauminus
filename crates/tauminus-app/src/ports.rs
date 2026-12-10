@@ -513,6 +513,9 @@ pub enum TerminalEvent {
 
 /// A local child whose process identity can be held for a conditional handoff.
 pub trait HandoffChild: Send + Sync + 'static {
+    /// Inspect this child's PID while its process handle still excludes PID reuse.
+    fn inspect(&self, verify: &mut dyn FnMut(u32) -> bool) -> bool;
+
     /// End the suspended child only if the verifier accepts it. On refusal, resume it.
     fn end_if(&self, verify: &mut dyn FnMut(u32) -> bool) -> bool;
 }
