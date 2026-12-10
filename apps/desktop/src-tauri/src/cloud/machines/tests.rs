@@ -988,6 +988,14 @@ errorDetails:
 message: A n2-standard-2 VM instance is currently unavailable in the us-central1-b
   zone, because of cpu_availability root cause(s). Consider trying your request in
   the us-central1-a zone(s), which currently has capacity to accommodate your request.";
+    let localized = exhausted_with_details.replace(
+        "- errorInfo:",
+        "- localizedMessage:
+    locale: en-US
+    message: A n2-standard-2 VM instance is currently unavailable in the us-central1-b zone.
+- errorInfo:",
+    );
+    let wrong_zone = localized.replace("zone: us-central1-b", "zone: us-central1-a");
     let pool_capacity = "The system can't create 1 instance(s) because there is not enough \
         resource(s) in the selected us-central1-b zone. Request fewer resources, select a \
         different machine type or zone, or use a reservation to secure the required capacity.";
@@ -1001,32 +1009,38 @@ message: A n2-standard-2 VM instance is currently unavailable in the us-central1
         ("unreadable", false),
         ("unreadable-insert", false),
         ("Connection reset", false),
+        (wrong_zone.as_str(), false),
+        (localized.as_str(), true),
     ] {
         let dir = Scratch::new();
         let start = google_launch_fixture(&dir.0);
         std::fs::write(dir.0.join("first-zone-reply"), reply).unwrap();
         let error = start().create(&first, folder).await.unwrap_err();
         assert_eq!(
-            error.message.contains("rejected"),
-            definitive,
-            "{reply}: {}",
-            error.message
-        );
-        assert_eq!(
             dir.0.join("operation-reads").exists(),
             matches!(reply, "operation" | "unreadable"),
             "{reply}"
         );
-        let previous = std::fs::read_to_string(dir.0.join("labels")).unwrap();
+        let dispatched_token = || {
+            std::fs::read_to_string(dir.0.join("labels"))
+                .unwrap()
+                .split(',')
+                .find_map(|label| label.strip_prefix("tauminus-launch="))
+                .filter(|token| !token.is_empty())
+                .expect("gcloud create must receive a launch token")
+                .to_owned()
+        };
+        let previous = dispatched_token();
         let next = start().create(&retry, folder).await;
         let attempts = std::fs::read_to_string(dir.0.join("attempted-zones")).unwrap();
         if definitive {
+            assert_eq!(attempts, "us-central1-b\nus-central1-a\n", "{reply}");
             let machine = next.unwrap();
             assert_eq!(machine.scope, retry.scope);
             assert_eq!(machine.checkout.as_deref(), Some("/work/task"));
             assert_eq!(machine.original_instance_id.as_deref(), Some("123456"));
-            assert!(!previous.contains(&format!("tauminus-launch={}", machine.client_token)));
-            assert_eq!(attempts, "us-central1-b\nus-central1-a\n", "{reply}");
+            assert_eq!(dispatched_token(), machine.client_token, "{reply}");
+            assert_ne!(previous, machine.client_token, "{reply}");
         } else {
             assert!(
                 next.unwrap_err().message.contains("already reserved"),
@@ -1034,6 +1048,12 @@ message: A n2-standard-2 VM instance is currently unavailable in the us-central1
             );
             assert_eq!(attempts, "us-central1-b\n", "{reply}");
         }
+        assert_eq!(
+            error.message.contains("rejected"),
+            definitive,
+            "{reply}: {}",
+            error.message
+        );
     }
 }
 
