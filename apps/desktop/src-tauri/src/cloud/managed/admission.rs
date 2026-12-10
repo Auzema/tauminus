@@ -359,16 +359,12 @@ impl Managed {
                 .iter()
                 .filter(|c| c.route == route && c.operator_id == id)
             {
-                let Some(lease_id) = &claim.lease else {
-                    continue;
-                };
-                if leases
-                    .iter()
-                    .any(|l| &l.lease_id == lease_id || l.checkout_id == claim.checkout)
-                {
+                if leases.iter().any(|l| {
+                    Some(&l.lease_id) == claim.lease.as_ref() || l.checkout_id == claim.checkout
+                }) {
                     continue;
                 }
-                match self.settled_receipt(&owner, claim, lease_id).await {
+                match self.settled_receipt(&owner, claim).await {
                     Ok(true) => {
                         settled.insert(claim.approval.clone(), claim);
                     }
@@ -387,17 +383,12 @@ impl Managed {
         Ok(summary)
     }
 
-    async fn settled_receipt(
-        &self,
-        owner: &Endpoint,
-        claim: &Claim,
-        lease_id: &str,
-    ) -> Result<bool, CommandError> {
+    async fn settled_receipt(&self, owner: &Endpoint, claim: &Claim) -> Result<bool, CommandError> {
         let receipt = tauminus_cloud::managed::ApprovalReceipt {
             approval_id: claim.approval.clone(),
             approved_at: claim.approved_at,
             checkout_id: claim.checkout.clone(),
-            lease_id: lease_id.to_owned(),
+            lease_id: claim.lease.clone(),
         };
         let reply = self
             .call_at(

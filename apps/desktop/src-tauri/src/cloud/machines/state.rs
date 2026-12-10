@@ -23,6 +23,7 @@ const ABSENCE_GRACE_SECS: u32 = 600;
 pub(super) enum ReceiptSource {
     Create,
     Inventory,
+    ManualDropletCleanup,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,6 +38,10 @@ pub(super) struct Reservation {
     instance_id: Option<String>,
     #[serde(default)]
     create_confirmed: bool,
+    // The user verified this ID against their team records for manual deletion.
+    // It can establish absence, but never authorizes SSH or unattended deletion.
+    #[serde(default)]
+    manual_droplet_cleanup: bool,
     // A legacy GCE create_confirmed receipt came from a lookup by reusable name.
     #[serde(default)]
     gce_insert_confirmed: bool,
@@ -46,7 +51,9 @@ pub(super) struct Reservation {
 
 impl Reservation {
     fn probe_id(&self) -> Option<&str> {
-        if matches!(self.ask.scope, CloudMachineScope::DigitalOcean(_)) && !self.create_confirmed {
+        if matches!(self.ask.scope, CloudMachineScope::DigitalOcean(_))
+            && !(self.create_confirmed || self.manual_droplet_cleanup)
+        {
             return None;
         }
         self.instance_id.as_deref()
@@ -73,6 +80,12 @@ impl Reservation {
                     .as_ref()
                     .is_some_and(|s| &s.machine_type == machine_type && &s.subnet == subnet),
             }
+    }
+
+    fn can_release_absent(&self, now: u32) -> bool {
+        (self.manual_droplet_cleanup
+            && matches!(self.ask.scope, CloudMachineScope::DigitalOcean(_)))
+            || now.saturating_sub(self.expiry.max(self.observed_at)) >= ABSENCE_GRACE_SECS
     }
 
     fn launch(&self) -> Launch {
@@ -163,18 +176,16 @@ impl Book {
         tauminus_pty::transfer_recovery::sync_directory(&self.directory).map_err(failed)
     }
 
-    pub(super) fn expired_droplets(&self, time: u32) -> Vec<Receipt> {
-        self.ledger
-            .reservations
-            .iter()
-            .filter_map(|r| {
-                if !r.create_confirmed
-                    || !matches!(r.ask.scope, CloudMachineScope::DigitalOcean(_))
-                    || r.expiry > time
-                {
-                    return None;
-                }
-                Some(Receipt {
+    fn recorded_droplets(&self) -> impl Iterator<Item = (&Reservation, Receipt)> {
+        self.ledger.reservations.iter().filter_map(|r| {
+            if !(r.create_confirmed || r.manual_droplet_cleanup)
+                || !matches!(r.ask.scope, CloudMachineScope::DigitalOcean(_))
+            {
+                return None;
+            }
+            Some((
+                r,
+                Receipt {
                     scope: r.ask.scope.clone(),
                     instance_id: r.instance_id.clone()?,
                     worktree: r.ask.tag(),
@@ -182,7 +193,40 @@ impl Book {
                     expires_at: u64::from(r.expiry),
                     address: None,
                     gce_settings: None,
-                })
+                },
+            ))
+        })
+    }
+
+    pub(super) fn expired_droplets(&self, time: u32) -> Vec<Receipt> {
+        self.recorded_droplets()
+            .filter(|(r, _)| r.create_confirmed && !r.manual_droplet_cleanup && r.expiry <= time)
+            .map(|(_, receipt)| receipt)
+            .collect()
+    }
+
+    pub(super) fn manual_droplet_cleanups(&self) -> Vec<Receipt> {
+        self.recorded_droplets()
+            .filter(|(r, _)| r.manual_droplet_cleanup)
+            .map(|(_, receipt)| receipt)
+            .collect()
+    }
+
+    pub(super) fn local_droplets(
+        &self,
+        scope: &CloudMachineScope,
+    ) -> Result<Vec<CloudMachineView>, CommandError> {
+        self.recorded_droplets()
+            .filter(|(r, _)| &r.ask.scope == scope)
+            .map(|(r, receipt)| {
+                let mut view = self.view(&receipt)?;
+                view.local_receipt_only = true;
+                view.cleanup_reason = Some(if r.manual_droplet_cleanup {
+                    "Deletion of this Droplet was approved, but its absence is unconfirmed. Check the recorded ID in the approved team."
+                } else {
+                    "The local create receipt identifies this Droplet. Its ownership tags could not be verified. Check the original ID in the approved team."
+                }.into());
+                Ok(view)
             })
             .collect()
     }
@@ -287,8 +331,7 @@ impl Book {
             .map_err(failed)?
             {
                 LaunchState::Terminated => {}
-                LaunchState::Absent
-                    if now.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS => {}
+                LaunchState::Absent if r.can_release_absent(now) => {}
                 _ => {
                     return Err(failed(
                         "This cloud scope still has an active or unresolved launch.",
@@ -343,9 +386,7 @@ impl Book {
             .map_err(failed)?;
             match state {
                 LaunchState::Terminated => released.push(r.token.clone()),
-                LaunchState::Absent
-                    if now.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS =>
-                {
+                LaunchState::Absent if r.can_release_absent(now) => {
                     released.push(r.token.clone());
                 }
                 LaunchState::Active if same_worktree => {
@@ -396,8 +437,7 @@ impl Book {
                 .await
                 .map_err(failed)?;
             let settled = observation == LaunchState::Terminated
-                || (observation == LaunchState::Absent
-                    && at.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS);
+                || (observation == LaunchState::Absent && r.can_release_absent(at));
             if !settled {
                 return Err(CommandError::new(
                     ErrorCode::LimitReached,
@@ -512,6 +552,7 @@ impl Book {
             expiry,
             instance_id: None,
             create_confirmed: false,
+            manual_droplet_cleanup: false,
             gce_insert_confirmed: false,
             observed_at: 0,
         };
@@ -574,6 +615,8 @@ impl Book {
             }));
         }
         r.instance_id = Some(m.instance_id.clone());
+        r.manual_droplet_cleanup |= matches!(source, ReceiptSource::ManualDropletCleanup)
+            && matches!(m.scope, CloudMachineScope::DigitalOcean(_));
         r.create_confirmed |= matches!(source, ReceiptSource::Create)
             && !matches!(m.scope, CloudMachineScope::Google(_));
         r.observed_at = r.observed_at.max(at);

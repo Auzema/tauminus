@@ -462,100 +462,113 @@ export function CloudMachinesDialog({
                       <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
                     </span>
                     {machine.cleanupReason && <p role="alert">{machine.cleanupReason}</p>}
-                    <span>{machine.address ?? "Waiting for an instance address"}</span>
-                    <div className="flex flex-wrap gap-2">
-                      {"team" in machine.scope ? (
-                        <form
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            const line = value(new FormData(event.currentTarget), "consoleLine");
-                            void run(async () =>
-                              setPinned({ key, ssh: await store.client.ssh(machine, line) }),
-                            );
-                          }}
-                        >
-                          <p>
-                            Open the authenticated Recovery Console for Droplet {machine.instanceId}{" "}
-                            in team {machine.scope.team}. If you only have an SSH key, set a local
-                            password with Reset Root in the DigitalOcean control panel. As root, run{" "}
-                            <code>cat /var/lib/tauminus-worktree/console-host-key</code> and copy
-                            the complete line.
-                          </p>
-                          <Field label="Recovery Console host-key line">
-                            {(control) => (
-                              <TextInput
-                                {...control}
-                                name="consoleLine"
-                                required
-                                maxLength={512}
-                                disabled={locked}
-                              />
-                            )}
-                          </Field>
+                    {!machine.localReceiptOnly && (
+                      <span>{machine.address ?? "Waiting for an instance address"}</span>
+                    )}
+                    {machine.localReceiptOnly && "team" in machine.scope ? (
+                      <p>
+                        Open DigitalOcean team <code>{machine.scope.team}</code> and check Droplet
+                        ID <code>{machine.instanceId}</code> in <code>{machine.scope.region}</code>.
+                        Refresh the inventory after manual cleanup.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {"team" in machine.scope ? (
+                          <form
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              const line = value(new FormData(event.currentTarget), "consoleLine");
+                              void run(async () =>
+                                setPinned({ key, ssh: await store.client.ssh(machine, line) }),
+                              );
+                            }}
+                          >
+                            <p>
+                              Open the authenticated Recovery Console for Droplet{" "}
+                              {machine.instanceId} in team {machine.scope.team}. If you only have an
+                              SSH key, set a local password with Reset Root in the DigitalOcean
+                              control panel. As root, run{" "}
+                              <code>cat /var/lib/tauminus-worktree/console-host-key</code> and copy
+                              the complete line.
+                            </p>
+                            <Field label="Recovery Console host-key line">
+                              {(control) => (
+                                <TextInput
+                                  {...control}
+                                  name="consoleLine"
+                                  required
+                                  maxLength={512}
+                                  disabled={locked}
+                                />
+                              )}
+                            </Field>
+                            <Button
+                              type="submit"
+                              size="sm"
+                              disabled={
+                                locked || !machine.address || Boolean(machine.cleanupReason)
+                              }
+                            >
+                              Review console pin
+                            </Button>
+                          </form>
+                        ) : (
                           <Button
-                            type="submit"
                             size="sm"
                             disabled={locked || !machine.address || Boolean(machine.cleanupReason)}
+                            onClick={() =>
+                              void run(async () =>
+                                setPinned({ key, ssh: await store.client.ssh(machine) }),
+                              )
+                            }
                           >
-                            Review console pin
+                            Prepare pinned SSH
                           </Button>
-                        </form>
-                      ) : (
-                        <Button
-                          size="sm"
-                          disabled={locked || !machine.address || Boolean(machine.cleanupReason)}
-                          onClick={() =>
-                            void run(async () =>
-                              setPinned({ key, ssh: await store.client.ssh(machine) }),
-                            )
-                          }
-                        >
-                          Prepare pinned SSH
-                        </Button>
-                      )}
-                      {"project" in machine.scope ? (
-                        <details>
-                          <summary>Manual cleanup in Compute Engine</summary>
-                          <p>
-                            Open VM instances in Google Cloud project{" "}
-                            <code>{machine.scope.project}</code>, zone{" "}
-                            <code>{machine.scope.zone}</code>. Find{" "}
-                            <code>tauminus-{machine.clientToken}</code> (inventory ID{" "}
-                            <code>{machine.instanceId}</code>).{" "}
-                            {machine.originalInstanceId ? (
-                              <>
-                                Compare it with the original instance ID{" "}
-                                <code>{machine.originalInstanceId}</code>. If the IDs differ, leave
-                                the current VM in place.
-                              </>
-                            ) : (
-                              <>
-                                This device has no recorded original instance ID. Verify the ID
-                                against the original launch records before deleting.
-                              </>
-                            )}{" "}
-                            Review any remaining disks and their charges.
-                          </p>
-                        </details>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={locked}
-                          onClick={() =>
-                            void run(async () => {
-                              await store.client.terminate(machine);
-                              setNotice(
-                                `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
-                              );
-                              await store.refresh();
-                            })
-                          }
-                        >
-                          Review termination
-                        </Button>
-                      )}
-                    </div>
+                        )}
+                        {"project" in machine.scope ? (
+                          <details>
+                            <summary>Manual cleanup in Compute Engine</summary>
+                            <p>
+                              Open VM instances in Google Cloud project{" "}
+                              <code>{machine.scope.project}</code>, zone{" "}
+                              <code>{machine.scope.zone}</code>. Find{" "}
+                              <code>tauminus-{machine.clientToken}</code> (inventory ID{" "}
+                              <code>{machine.instanceId}</code>).{" "}
+                              {machine.originalInstanceId ? (
+                                <>
+                                  Compare it with the original instance ID{" "}
+                                  <code>{machine.originalInstanceId}</code>. If the IDs differ,
+                                  leave the current VM in place.
+                                </>
+                              ) : (
+                                <>
+                                  This device has no recorded original instance ID. Verify the ID
+                                  against the original launch records before deleting.
+                                </>
+                              )}{" "}
+                              Review any remaining disks and their charges.
+                            </p>
+                          </details>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={locked}
+                            onClick={() =>
+                              void run(async () => {
+                                await store.client.terminate(machine);
+                                setNotice(
+                                  `${providerName(machine.scope)} accepted termination for ${machine.instanceId}.`,
+                                );
+                                await store.refresh();
+                              })
+                            }
+                          >
+                            Review termination
+                          </Button>
+                        )}
+                      </div>
+                    )}
                     {ssh && (
                       <div className="mt-1 break-all" aria-live="polite">
                         <p>SSH host key pinned from the {providerName(machine.scope)} console.</p>

@@ -42,7 +42,7 @@ fn installed_cloud_machine_providers_are_independent() {
     let app = tauri::test::mock_builder()
         .manage(Machines::new(dir, clis))
         .invoke_handler(crate::invoke_handler())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .build(tauri::generate_context!(test = true))
         .unwrap();
     let providers = || crate::ipc_tests::call(&app, "cloud_machine_providers", json!({})).unwrap();
     let install = |name: &str| {
@@ -324,6 +324,140 @@ async fn digitalocean_create_keeps_verified_token_even_if_the_context_changes_be
             .create_droplet(&r, async { Ok(()) })
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn untagged_gpu_remains_visible_after_restart_until_complete_team_inventory_confirms_absence()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let folder = dir.join("checkout");
+    let machines = fixture(dir);
+    let scope = request().scope;
+    let target = machines.create(&request(), &folder).await.unwrap();
+    let path = dir.join("droplets.json");
+    let mut rows: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    rows[0]["gpu"] = true.into();
+    rows[0]["status"] = "off".into();
+    std::fs::write(&path, rows.to_string()).unwrap();
+    let reopened = Machines::new(dir, machines.clis.clone());
+    let tagged = reopened.list(&scope).await.unwrap();
+    assert!(!tagged.incomplete);
+    assert_eq!(tagged.machines, [target.clone()]);
+    rows[0]["tags"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|tag| tag != "tauminus-worktree-v1");
+    std::fs::write(&path, rows.to_string()).unwrap();
+    for mode in ["ok", "gpu-list-failed"] {
+        std::fs::write(dir.join("do-mode"), mode).unwrap();
+        Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+        let inventory = reopened.list(&scope).await.unwrap();
+        assert!(inventory.incomplete);
+        let [manual] = inventory.machines.as_slice() else {
+            panic!("expected original receipt")
+        };
+        assert_eq!(
+            (&manual.scope, &manual.instance_id),
+            (&target.scope, &target.instance_id)
+        );
+        assert!(
+            manual.local_receipt_only
+                && manual.cleanup_reason.is_some()
+                && manual.address.is_none()
+        );
+        assert!(
+            approved_termination(&reopened, manual, async |_| panic!("unverified ID"))
+                .await
+                .is_err()
+        );
+        assert!(
+            import_droplet_pin(&reopened, manual, None, async |_| panic!("unverified ID"))
+                .await
+                .is_err()
+        );
+        assert!(reopened.create(&ask("other"), &folder).await.is_err());
+        assert!(!dir.join("droplet-deletes").exists());
+    }
+    std::fs::write(&path, "[]").unwrap();
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    assert_eq!(
+        Book::open(&reopened.directories.cli)
+            .unwrap()
+            .expired_droplets(u32::MAX)
+            .len(),
+        1
+    );
+    std::fs::write(dir.join("do-mode"), "ok").unwrap();
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    assert!(reopened.list(&scope).await.unwrap().machines.is_empty());
+    reopened.create(&ask("other"), &folder).await.unwrap();
+    assert!(!dir.join("droplet-deletes").exists());
+}
+
+#[tokio::test]
+async fn confirmed_manual_cleanup_of_lost_create_survives_a_lost_deletion_proof() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let folder = dir.join("checkout");
+    let machines = fixture(dir);
+    std::fs::write(dir.join("do-mode"), "lost").unwrap();
+    assert!(machines.create(&request(), &folder).await.is_err());
+    let receipt = machines
+        .list(&request().scope)
+        .await
+        .unwrap()
+        .machines
+        .pop()
+        .unwrap();
+    let path = dir.join("droplets.json");
+    let mut replacement: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(dir.join("do-mode"), "lost-delete-proof").unwrap();
+    assert!(
+        approved_termination(&machines, &receipt, async |question| {
+            assert!(
+                question.contains(TEAM)
+                    && question.contains("8001")
+                    && question.contains("no original create receipt")
+            );
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    let reopened = Machines::new(dir, machines.clis.clone());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    let pending = reopened.list(&receipt.scope).await.unwrap();
+    assert!(pending.incomplete && pending.machines[0].local_receipt_only);
+    assert!(reopened.create(&ask("other"), &folder).await.is_err());
+    replacement[0]["id"] = 8002.into();
+    std::fs::write(&path, replacement.to_string()).unwrap();
+    std::fs::write(dir.join("do-mode"), "ok").unwrap();
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    assert_eq!(
+        Book::open(&reopened.directories.cli)
+            .unwrap()
+            .manual_droplet_cleanups()
+            .len(),
+        1
+    );
+    assert!(reopened.create(&ask("other"), &folder).await.is_err());
+    replacement[0]["name"] = "unrelated".into();
+    replacement[0]["tags"] = serde_json::json!([]);
+    std::fs::write(&path, replacement.to_string()).unwrap();
+    Machines::expire_droplets(&reopened.directories.cli, &reopened.clis, u32::MAX).await;
+    reopened.create(&ask("other"), &folder).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        replacement.to_string()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("droplet-deletes")).unwrap(),
+        "8001\n"
     );
 }
 

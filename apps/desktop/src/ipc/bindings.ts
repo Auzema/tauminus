@@ -1676,6 +1676,7 @@ export type CloudMachineView_Deserialize = {
 	address: string | null,
 	cleanupReason?: string | null,
 	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMachineView_Serialize = {
@@ -1689,6 +1690,7 @@ export type CloudMachineView_Serialize = {
 	address: string | null,
 	cleanupReason?: string | null,
 	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMoved = {

@@ -10,8 +10,18 @@ use tokio::sync::oneshot;
 const ALIAS_TOKEN: &str = "alias-only-credential-for-receiver-tests";
 const B_TOKEN: &str = "second-operator-only-credential-for-tests";
 
+#[derive(Clone, Copy)]
+enum ProofFault {
+    Unsupported,
+    Partial,
+}
+
 #[derive(Default)]
 struct Relay {
+    lose_create_reply: Cell<bool>,
+    lost_lease: RefCell<Option<Lease>>,
+    proof_fault: Cell<Option<ProofFault>>,
+    last_inspection: RefCell<Option<Value>>,
     fail_inventory: Cell<bool>,
     partial_inventory: Cell<bool>,
     pause_proof: RefCell<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -53,12 +63,26 @@ async fn relay(backend: &str, relay: Rc<Relay>) -> (String, Server) {
                 .as_str()
                 .unwrap()
                 .to_owned();
+            if action == "inspectApproval" {
+                relay
+                    .last_inspection
+                    .replace(Some(serde_json::from_slice(&bytes).unwrap()));
+            }
             let inventory = matches!(action.as_str(), "list" | "operatorInventory");
             let (status, body) = if !authorized {
                 ("401 Unauthorized", Vec::new())
             } else {
                 relay.received.borrow_mut().push(action.clone());
-                if inventory && relay.fail_inventory.get() {
+                if action == "inspectApproval"
+                    && let Some(fault) = relay.proof_fault.get()
+                {
+                    match fault {
+                        ProofFault::Unsupported => ("400 Bad Request", Vec::new()),
+                        ProofFault::Partial => {
+                            ("200 OK", b"{\"result\":\"approvalStatus\",".to_vec())
+                        }
+                    }
+                } else if inventory && relay.fail_inventory.get() {
                     ("503 Unavailable", Vec::new())
                 } else if inventory && relay.partial_inventory.get() {
                     ("200 OK", b"{\"result\":\"operatorInventory\",".to_vec())
@@ -66,6 +90,12 @@ async fn relay(backend: &str, relay: Rc<Relay>) -> (String, Server) {
                     match tauminus_cloud::managed_http::call(&endpoint, TOKEN.as_bytes(), &request)
                         .await
                     {
+                        Ok(Reply::Lease { lease })
+                            if action == "create" && relay.lose_create_reply.replace(false) =>
+                        {
+                            relay.lost_lease.replace(Some(lease));
+                            continue; // The receiver created the lease. Drop the socket before replying.
+                        }
                         Ok(reply) => ("200 OK", serde_json::to_vec(&reply).unwrap()),
                         Err(_) => ("409 Conflict", Vec::new()),
                     }
@@ -169,6 +199,9 @@ struct Switching {
 
 impl Switching {
     async fn start() -> Self {
+        Self::with_create_reply(http::unix_seconds, false).await
+    }
+    async fn with_create_reply(owner_clock: fn() -> u64, lose_reply: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let first = Fake(Rc::default(), "fixture-account/old-ami");
         let second = Fake(Rc::default(), "fixture-account/old-ami");
@@ -176,11 +209,12 @@ impl Switching {
             &tmp.path().join("a"),
             &first,
             TOKEN,
-            http::unix_seconds,
+            owner_clock,
             "127.0.0.1:0",
         )
         .await;
         let control = Rc::new(Relay::default());
+        control.lose_create_reply.set(lose_reply);
         let (a, a_relay) = relay(&backend, control.clone()).await;
         let (b, b_server) = server_with_token(
             &tmp.path().join("b"),
@@ -192,7 +226,13 @@ impl Switching {
         .await;
         let managed = desktop(tmp.path(), &[(&a, ALIAS_TOKEN), (&b, B_TOKEN)]);
         managed.save_selection(Some(a.clone())).unwrap();
-        let lease = create(&managed, tmp.path()).await.unwrap();
+        let result = create(&managed, tmp.path()).await;
+        let lease = if lose_reply {
+            assert!(result.is_err());
+            ManagedLease::try_from(control.lost_lease.borrow_mut().take().unwrap()).unwrap()
+        } else {
+            result.unwrap()
+        };
         managed.save_selection(Some(b.clone())).unwrap();
         Self {
             tmp,
@@ -311,6 +351,130 @@ async fn startup_retains_unresolved_mismatched_partial_and_concurrently_changed_
             .await
             .unwrap();
             assert_eq!(fs::read(&file).unwrap(), concurrent);
+            assert_eq!(f.first.0.borrow().creates, 1);
+            assert_eq!(f.second.0.borrow().creates, 0);
+            stop(f.a_relay).await;
+            stop(f.a_backend).await;
+            stop(f.b_server).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lost_create_reply_releases_only_after_authoritative_cleanup_and_expiry() {
+    // This clock belongs only to this test's two successive A receivers.
+    static OWNER_CLOCK: AtomicU64 = AtomicU64::new(0);
+    fn owner_clock() -> u64 {
+        OWNER_CLOCK.load(Ordering::SeqCst)
+    }
+    tokio::task::LocalSet::new().run_until(async {
+        for clean_before_expiry in [true, false] {
+            OWNER_CLOCK.store(http::unix_seconds(), Ordering::SeqCst);
+            let f = Switching::with_create_reply(owner_clock, true).await;
+            let saved = fs::read(f.file()).unwrap();
+            let rows: Vec<Value> = serde_json::from_slice(&saved).unwrap();
+            let claim = &rows[0];
+            assert!(claim["lease"].is_null());
+            assert_eq!(claim["checkout"], f.lease.checkout_id);
+            assert_eq!(f.first.0.borrow().creates, 1);
+            let deadline = claim["approvedAt"].as_u64().unwrap() + 300;
+            OWNER_CLOCK.store(if clean_before_expiry { deadline } else { deadline + 1 }, Ordering::SeqCst);
+            assert_eq!(startup(f.restart()).await["count"], 1, "A still owns the VM");
+            assert_eq!(fs::read(f.file()).unwrap(), saved);
+            let owner = Managed::parse_endpoint(&f.a).unwrap();
+            assert!(matches!(f.restart().call_at(&owner, &Request::Remove {
+                checkout_id: f.lease.checkout_id.clone(), lease_id: f.lease.lease_id.clone(),
+            }).await.unwrap(), Reply::Removed));
+            assert_eq!(f.first.0.borrow().terminations, ["vm-1"]);
+            if clean_before_expiry {
+                assert_eq!(startup(f.restart()).await["count"], 0);
+                assert_eq!(fs::read(f.file()).unwrap(), saved, "Create can still arrive at the exact cutoff");
+            }
+            OWNER_CLOCK.store(deadline + 1, Ordering::SeqCst);
+            assert_eq!(startup(f.restart()).await["count"], 0);
+            let remaining: Vec<Value> = serde_json::from_slice(&fs::read(f.file()).unwrap()).unwrap();
+            let inspected = f.control.last_inspection.borrow().clone();
+            let restarted = f.restart();
+            stop(f.a_relay).await;
+            stop(f.a_backend).await;
+            let at_b = create(&restarted, f.tmp.path()).await;
+            let retry = create(&restarted, f.tmp.path()).await;
+            assert_eq!((remaining.len(), at_b.is_ok(), retry.is_ok(), f.first.0.borrow().creates, f.second.0.borrow().creates),
+                (0, true, true, 1, 1), "(saved rows, B accepted, B retry accepted, A creates, B creates)");
+            assert_eq!(at_b.unwrap().lease_id, retry.unwrap().lease_id);
+            assert_eq!(inspected.unwrap(), json!({"action":"inspectApproval","operatorId":claim["operatorId"],
+                "receipt":{"checkoutId":claim["checkout"],"approvalId":claim["approval"],"approvedAt":claim["approvedAt"]}}));
+            // Reopen A's actual ledger at the last valid second and deliver the
+            // original approval again after the desktop has switched to B.
+            // The normal expiry sweep discards the original admission row.
+            {
+                let mut maintenance = Service::open(&f.tmp.path().join("a"), "fixture-account", f.first.clone()).unwrap();
+                maintenance.reap(deadline + 1).await.unwrap();
+            }
+            OWNER_CLOCK.store(deadline, Ordering::SeqCst);
+            let (url, reopened_a) = server_with_token(&f.tmp.path().join("a"), &f.first, TOKEN, owner_clock, "127.0.0.1:0").await;
+            let queued = Request::Create {
+                operator_id: Some(claim["operatorId"].as_str().unwrap().into()),
+                checkout_id: f.lease.checkout_id.clone(),
+                approval_id: claim["approval"].as_str().unwrap().into(),
+                approved_at: claim["approvedAt"].as_u64().unwrap(),
+                ttl_hours: 1,
+            };
+            let endpoint = Managed::parse_endpoint(&url).unwrap();
+            assert_eq!(raw_status(&endpoint, TOKEN, &serde_json::to_vec(&queued).unwrap()).await, 409);
+            assert_eq!((f.first.0.borrow().creates, f.second.0.borrow().creates), (1, 1));
+            stop(reopened_a).await;
+            stop(f.b_server).await;
+        }
+    }).await;
+}
+
+#[tokio::test]
+async fn expired_lost_reply_claim_survives_incomplete_proof_or_concurrent_acknowledgement() {
+    static OWNER_CLOCK: AtomicU64 = AtomicU64::new(0);
+    fn owner_clock() -> u64 {
+        OWNER_CLOCK.load(Ordering::SeqCst)
+    }
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            OWNER_CLOCK.store(http::unix_seconds(), Ordering::SeqCst);
+            let f = Switching::with_create_reply(owner_clock, true).await;
+            let file = f.file();
+            let saved = fs::read(&file).unwrap();
+            let mut rows: Vec<Value> = serde_json::from_slice(&saved).unwrap();
+            assert!(rows[0]["lease"].is_null());
+            f.terminated();
+            OWNER_CLOCK.store(
+                rows[0]["approvedAt"].as_u64().unwrap() + 301,
+                Ordering::SeqCst,
+            );
+            for fault in [ProofFault::Unsupported, ProofFault::Partial] {
+                f.control.proof_fault.set(Some(fault));
+                assert_eq!(startup(f.restart()).await["incomplete"], true);
+                assert_eq!(fs::read(&file).unwrap(), saved);
+            }
+            f.control.proof_fault.set(None);
+            let (seen, received) = oneshot::channel();
+            let (resume, resumed) = oneshot::channel();
+            f.control.pause_proof.replace(Some((seen, resumed)));
+            let acknowledge = async {
+                received.await.unwrap();
+                let locks = crate::cloud::quota::Directories::new(f.tmp.path())
+                    .lock()
+                    .unwrap();
+                rows[0]["lease"] = json!(f.lease.lease_id);
+                let updated = serde_json::to_vec(&rows).unwrap();
+                fs::write(&file, &updated).unwrap();
+                drop(locks);
+                resume.send(()).unwrap();
+                updated
+            };
+            let (_, updated) = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+                tokio::join!(startup(f.restart()), acknowledge)
+            })
+            .await
+            .unwrap();
+            assert_eq!(fs::read(&file).unwrap(), updated);
             assert_eq!(f.first.0.borrow().creates, 1);
             assert_eq!(f.second.0.borrow().creates, 0);
             stop(f.a_relay).await;
