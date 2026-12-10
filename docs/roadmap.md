@@ -12,8 +12,8 @@ technical risks are in [feature-parity.md](feature-parity.md).
 The rebuild turns Tauminus into a terminal and coding-agent workspace across
 hosts ([ADR 0036](adr/0036-agent-workspace.md)). Each milestone ends in an app
 a user can use. Code the new design does not need is deleted along the way
-(deletion map: [plan/epic.md](plan/epic.md#311-deletion-map)). The M6 and M11
-issue counts were checked on 2026-12-09. The other counts are from 2026-12-08.
+(deletion map: [plan/epic.md](plan/epic.md#311-deletion-map)). The table counts the
+140 plan issues as of 2026-12-10.
 
 - Plan, decisions log D1 to D61, target architecture and coverage: [plan/epic.md](plan/epic.md).
 - Plan ids (`M3-06`) mapped to issue numbers: [plan/issues.md](plan/issues.md).
@@ -36,7 +36,7 @@ issue counts were checked on 2026-12-09. The other counts are from 2026-12-08.
 | [M8 Transfers, tunnels and preview](plan/epic.md#m8-transfers-tunnels-and-preview) | [#186](https://github.com/KKloudTarus/tauminus/issues/186) to [#197](https://github.com/KKloudTarus/tauminus/issues/197) | 12 of 12 plan issues completed. | copy files between any two hosts with conflicts resolved per file, follow the queue from the status bar, forward a port with a clear view of tunnel and service state, and open the service as a preview tab. |
 | [M9 Host tools, Settings and updates](plan/epic.md#m9-host-tools-settings-and-updates) | [#198](https://github.com/KKloudTarus/tauminus/issues/198) to [#210](https://github.com/KKloudTarus/tauminus/issues/210) | 13 of 13 plan issues completed. | manage keys, snippets and session logs in Host tools, change any setting in one dialog with App and Host scopes, rebind shortcuts, update the app in two steps and update a host's dependencies, with no old dialog left. |
 | [M10 Phone layout](plan/epic.md#m10-phone-layout) | [#211](https://github.com/KKloudTarus/tauminus/issues/211) to [#220](https://github.com/KKloudTarus/tauminus/issues/220) | 10 of 10 plan issues completed. | use every surface of the app at phone width: four bottom tabs, a terminal with a key row, agent answers as keys, hosts as cards, and Files, Changes, Ports, Transfers and Preview under More. |
-| [M11 Security and performance](plan/epic.md#m11-security-and-performance) | [#221](https://github.com/KKloudTarus/tauminus/issues/221) to [#231](https://github.com/KKloudTarus/tauminus/issues/231) | 4 of 11 plan issues completed. | rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited. |
+| [M11 Security and performance](plan/epic.md#m11-security-and-performance) | [#221](https://github.com/KKloudTarus/tauminus/issues/221) to [#231](https://github.com/KKloudTarus/tauminus/issues/231) | 9 of 11 plan issues completed. | rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited. |
 
 Requirements deferred on purpose are tracked in
 [#233](https://github.com/KKloudTarus/tauminus/issues/233) and listed in
