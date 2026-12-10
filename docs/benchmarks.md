@@ -658,3 +658,77 @@ cannot separate those costs. The blank-page callbacks ran at about 60 Hz
 on both runners. Their power reports omit the physical refresh rate.
 The traces are in the `bench-macos-latest-dom` and `bench-macos-latest-auto`
 artifacts. [Benchmark run](https://github.com/hofang42/tauminus/actions/runs/47991569395)
+
+## 2026-12-09 full-shell terminal budgets on Linux and Windows
+
+Both platforms passed all seven scenarios on release build `9d681984` with
+the `auto` renderer. Four panes shared the window with Hosts, Agents and the
+Project Inspector open. The second 500 MiB flood verified that the spinner
+turned on both platforms, including Windows with reduced motion requested.
+[Product commit](https://github.com/pho-veteran/tauminus/commit/9d681984ebe40c24cd13cafcff4c885ce8fa80a1) · [Run 48404104718](https://github.com/pho-veteran/tauminus/actions/runs/48404104718)
+
+| Scenario | Linux dropped / input p99 | Windows dropped / input p99 | Post-round webview RSS, Linux / Windows (MiB) |
+|---|---:|---:|---:|
+| Blank page, 10 s | 0% / — | 0% / — | — |
+| Full shell idle, 10 s | 0% / — | 0% / — | — |
+| Plain 500 MiB | 0.186% / 23 ms | 0% / 14.9 ms | — |
+| 500 MiB with animated spinner | 0.356% / 26 ms | 0% / 19.4 ms | — |
+| Three panes, 60 s, round 1 | 1.193% / 25 ms | 0.052% / 18.3 ms | 318.46 / 321.79 |
+| Three panes, 60 s, round 2 | 1.350% / 27 ms | 0% / 27.6 ms | 317.66 / 310.88 |
+| Three panes, 60 s, round 3 | 1.090% / 27 ms | 0% / 47.6 ms | 317.59 / 307.05 |
+
+The blank and idle scenarios send no keystrokes. The gate uses unrounded
+measurements. Between successive rounds, settled webview RSS changed by at
+most 0.80 MiB on Linux and 10.91 MiB on Windows, within the 50 MiB limit.
+Ubuntu 22.04 completed on attempt 1. The first Windows job ended before it
+published an artifact, and attempt 2 supplied the Windows measurements.
+[Linux artifact](https://github.com/pho-veteran/tauminus/actions/runs/48404104718/artifacts/16335823591) · [Windows artifact](https://github.com/pho-veteran/tauminus/actions/runs/48404104718/artifacts/16343171860)
+
+The three-platform gate remains open. In the macOS WebGL comparison, the
+instrumented control based on `9d681984` reached 59 ms input p99 when it
+ran first and 81 ms when it ran second, both above the 50 ms limit.
+[macOS run 48389626204](https://github.com/pho-veteran/tauminus/actions/runs/48389626204) · [Issue #429](https://github.com/KKloudTarus/tauminus/issues/429)
+
+## 2026-12-09 macOS full-shell terminal budgets
+
+Two 60 Hz ARM Macs compared the `9d681984` control from PR #687 with the
+experimental echo-paint build `3f67ed13` in opposite launch orders. Each
+runner used one release executable with a separate frontend entry for each
+build. The first two result columns show the control with timing and renderer
+probes at `dfecf609`. The last two columns show the earlier product revision
+`cf394a83` with probes at `e5ab241f`. All four runs kept four panes open
+and verified a turning spinner with reduced motion requested.
+[Current paired run 48419065780](https://github.com/pho-veteran/tauminus/actions/runs/48419065780) · [Earlier matrix 48226285693](https://github.com/pho-veteran/tauminus/actions/runs/48226285693) · [Product PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
+
+Each scenario shows dropped frames and, when the quiet pane received keys,
+input p99. The final row gives settled WebKit RSS after each 60-second round.
+
+| Scenario | `9d681984` WebGL, control first | `9d681984` WebGL, control second | `cf394a83` WebGL | `cf394a83` DOM |
+|---|---:|---:|---:|---:|
+| Blank page, 10 s | 0% | 0.4894% | 0.6536% | 0.3263% |
+| Full shell idle, 10 s | 0% | 0% | 0% | 0.3279% |
+| Plain 500 MiB | 2.3925% / 57 ms | 2.1935% / 31 ms | 0.6893% / 22 ms | 0.5714% / 21 ms |
+| 500 MiB with animated spinner | 2.4519% / 39 ms | 2.9764% / 40 ms | 2.3124% / 45 ms | 0% / 19 ms |
+| Three panes, 60 s, round 1 | 2.4054% / 33 ms | 2.3835% / 42 ms | 4.1916% / 33 ms | 0.5763% / 20 ms |
+| Three panes, 60 s, round 2 | 3.8544% / 44 ms | 6.2285% / 132 ms | 1.3598% / 24 ms | 0.0552% / 19 ms |
+| Three panes, 60 s, round 3 | 3.7517% / 36 ms | 5.5541% / 121 ms | 1.8589% / 26 ms | 0.4390% / 32 ms |
+| Post-round RSS 1 / 2 / 3 (MiB) | 415.33 / 417.67 / 424.50 | 408.11 / 408.86 / 409.30 | 410.80 / 411.75 / 412.72 | 366.16 / 366.89 / 367.72 |
+
+Both earlier runs passed. The newer control missed the plain flood's
+50 ms input budget when it ran first. When it ran second, rounds two and
+three exceeded both the 5% frame limit and the 50 ms input limit. The
+terminal gate printed the scenario, measured value and limit, and the job
+exited with status 1.
+[Control first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/artifacts/16346141053) · [Control second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/artifacts/16344979474) · [Failing job log](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/job/148715046089) · [Earlier WebGL](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/artifacts/16248374581) · [Earlier DOM](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/artifacts/16248378478)
+
+A separate repeat of the same `9d681984` control measured a **107.6875 MiB**
+increase in settled WebKit RSS in round three with the extra pane trace off.
+The limit on the absolute change from the preceding round is 50 MiB.
+[Control RSS artifact](https://github.com/pho-veteran/tauminus/actions/runs/48405894813/artifacts/16339661538)
+
+The experimental echo-paint build reached **69 ms and 61 ms** p99 in
+rounds one and two when it ran second. When it ran first, frame loss and
+input p99 stayed within budget. Settled RSS increased by **57.1094 MiB** in
+round three. PR #687 records seven measured optimization variants and requests
+a post-merge follow-up using the merged revision and the original budgets.
+[Echo-paint second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/artifacts/16344612344) · [Echo-paint first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/artifacts/16345706830) · [PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
