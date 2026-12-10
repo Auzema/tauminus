@@ -368,6 +368,20 @@ export const commands = {
 	 *  stream; no detached terminal or persistent runtime identity is created.
 	 */
 	agentOpenPlain: (request: AgentStartView, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
+	pollingTarget: (provider: PollProvider) => typedError<{
+	projectId: string,
+	source: string,
+} | null, CommandError>(__TAURI_INVOKE("polling_target", { provider })),
+	pollingConfigure: (provider: PollProvider, target: {
+	projectId: string,
+	source: string,
+} | null) => typedError<null, CommandError>(__TAURI_INVOKE("polling_configure", { provider, target })),
+	pollingNext: (provider: PollProvider) => typedError<{
+	projectId: string,
+	folder: string,
+	label: string,
+	ticket: PollTicket,
+} | null, CommandError>(__TAURI_INVOKE("polling_next", { provider })),
 	/**
 	 *  Streams the Agents list of every host: every row, then each change.
 	 *  A lost link marks rows stale and never removes one.
@@ -1410,6 +1424,8 @@ export type AgentRowView_Serialize = {
 
 /**  What to start. */
 export type AgentStartView = {
+	/**  A native offer for this project's supervised foreground session. */
+	pollTicket?: PollTicket | null,
 	/**  The saved host; `null` for this computer. */
 	hostId: string | null,
 	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
@@ -3415,6 +3431,25 @@ export type PlainAgentOpened = {
 };
 
 export type PlanReply = { kind: "offered"; plan: InstallPlanView } | { kind: "refused"; refusal: RefusalView };
+
+export type PollDelivery = {
+	projectId: string,
+	folder: string,
+	label: string,
+	ticket: PollTicket,
+};
+
+export type PollProvider = "github" | "linear";
+
+export type PollTarget = {
+	projectId: string,
+	source: string,
+};
+
+export type PollTicket = {
+	provider: PollProvider,
+	id: string,
+};
 
 export type PreparedDiffNotesView = {
 	payload: string,

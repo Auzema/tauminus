@@ -446,6 +446,7 @@ mod sessions {
         let error = agents()
             .start(
                 AgentStartView {
+                    poll_ticket: None,
                     host_id: Some("web".into()),
                     cli: "codex".into(),
                     args: vec![],
@@ -462,6 +463,7 @@ mod sessions {
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert!(error.message.contains("hosts are not readable"));
         let unknown = AgentStartView {
+            poll_ticket: None,
             host_id: None,
             cli: "aider".into(),
             args: vec![],

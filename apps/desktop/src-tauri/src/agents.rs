@@ -1736,6 +1736,9 @@ impl AgentListEventView {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentStartView {
+    /// A native offer for this project's supervised foreground session.
+    #[serde(default)]
+    pub(crate) poll_ticket: Option<crate::polling::PollTicket>,
     /// The saved host; `null` for this computer.
     pub(crate) host_id: Option<String>,
     /// `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`.
@@ -1752,6 +1755,11 @@ impl TryFrom<AgentStartView> for StartRequest {
 
     fn try_from(view: AgentStartView) -> Result<Self, CommandError> {
         let invalid = |what: String| CommandError::new(ErrorCode::InvalidArgument, what);
+        if view.poll_ticket.is_some() {
+            return Err(invalid(
+                "A polling delivery requires its foreground terminal.".into(),
+            ));
+        }
         Ok(Self {
             host: host_ref(view.host_id.as_deref())?,
             cli: AgentCli::from_id(&view.cli)

@@ -220,13 +220,16 @@ export class TabController {
   }
 
   openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opened {
-    return this.opened(
+    const opened = this.opened(
       this.#app.workspace.newTab(
         { host: request.hostId, project: request.projectId ?? HOME_PROJECT, kind: "agent" },
         plainAgentSpec(request, label, hostLabel),
         request.folder ? { folder: request.folder } : undefined,
       ),
     );
+    const tab = this.#app.workspace.activeTab;
+    if (request.pollTicket && opened.ok && tab) this.#app.workspace.terminal(tab.focused)?.start();
+    return opened;
   }
 
   /** The control client of the focused pane, or `pty` when tmux draws it. */

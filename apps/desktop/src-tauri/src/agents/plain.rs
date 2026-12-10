@@ -12,8 +12,8 @@ use tauminus_app::ports::AgentRuntimeError;
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
 use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, State};
 
 use super::{
     AgentKeyView, AgentStartView, AgentsState, HostGuards, PreflightInventory, guarded_start,
@@ -162,6 +162,7 @@ impl Start {
         host: &HostRef,
         link: Option<&tauminus_app::ports::AgentLink>,
         size: TerminalSize,
+        polled: Option<&crate::polling::Admitted<'_>>,
     ) -> Result<(tauminus_app::ports::TerminalStream, SessionMeta), CommandError> {
         if link.is_some_and(tauminus_app::ports::AgentLink::retired) {
             return Err(launch_error("the saved host link was removed"));
@@ -169,11 +170,24 @@ impl Start {
         Ok(match self {
             Self::Local(process, stop) => {
                 let local = shells.clone();
-                let mut stream = tauri::async_runtime::spawn_blocking(move || {
+                let result = tauri::async_runtime::spawn_blocking(move || {
                     local.launch_agent(&process, size)
                 })
                 .await
-                .map_err(launch_error)??;
+                .map_err(launch_error)?;
+                // Setup failures after spawning are ambiguous. Only roll back a
+                // durable delivery when the launcher knows it never started.
+                if matches!(
+                    &result,
+                    Err(tauminus_app::SessionError::Launch(
+                        tauminus_app::ports::LaunchError::Spawn { .. }
+                            | tauminus_app::ports::LaunchError::FolderUnavailable { .. }
+                    ))
+                ) && let Some(permit) = polled
+                {
+                    permit.retry_unstarted().await?;
+                }
+                let mut stream = result?;
                 if let Some(pipe) = stop {
                     stream.terminator = Box::new(windows::StopFirst::new(pipe, stream.terminator));
                 }
@@ -194,6 +208,26 @@ impl Start {
     }
 }
 
+async fn foreground_request<'a>(
+    agents: &'a AgentsState,
+    polling: &'a crate::polling::Polling,
+    mut view: AgentStartView,
+) -> Result<(StartRequest, Option<crate::polling::Admitted<'a>>), CommandError> {
+    let ticket = view.poll_ticket.take();
+    let mut request: StartRequest = view.try_into()?;
+    let permit = if let Some(ticket) = ticket {
+        let store = agents
+            .state_store
+            .as_deref()
+            .ok_or_else(|| launch_error("Polling storage is unavailable."))?;
+        Some(polling.admit(store, &ticket, &mut request).await?)
+    } else {
+        request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &request.host).await;
+        None
+    };
+    Ok((request, permit))
+}
+
 /// Opens a foreground agent on its own PTY. Its process belongs to this
 /// stream; no detached terminal or persistent runtime identity is created.
 #[tauri::command]
@@ -202,24 +236,25 @@ impl Start {
     clippy::too_many_arguments,
     reason = "Tauri injects separate services and terminal channels"
 )]
-pub(crate) async fn agent_open_plain(
+pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     agents: State<'_, AgentsState>,
     sessions: State<'_, Arc<SessionManager>>,
     shells: State<'_, LocalShells>,
     preflight: State<'_, crate::preflight::PreflightState>,
     hosts: State<'_, crate::hosts::Hosts>,
-    links: State<'_, Arc<crate::host_links::SavedLinks>>,
+    app: tauri::AppHandle<R>,
     request: AgentStartView,
     size: GridSize,
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
 ) -> Result<PlainAgentOpened, CommandError> {
-    let mut request: StartRequest = request.try_into()?;
+    let polling = app.state::<crate::polling::Polling>();
+    let (request, polled) = foreground_request(&agents, &polling, request).await?;
+    let links = app.state::<Arc<crate::host_links::SavedLinks>>();
     let size = TerminalSize::try_from(size)?;
     let host = request.host.clone();
     let link = super::launch_link(&hosts, &links, &host).await?;
     check_plain_host(&agents, &hosts, &host, request.cli).await?;
-    request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &host).await;
     let (preflight_book, folders) = preflight
         .0
         .as_ref()
@@ -258,9 +293,22 @@ pub(crate) async fn agent_open_plain(
     let launch_mode = plan.mode;
     let launch = start_of(plan, &host, family, request.folder.as_deref())?;
     let session_slot = sessions.reserve()?;
+    if let Some(permit) = &polled {
+        permit
+            .claim(app.state::<crate::projects::ProjectsState>().projects()?)
+            .await?;
+    }
     let (stream, mut meta) = launch
-        .open(&shells, &preflight, &host, link.as_ref(), size)
+        .open(
+            &shells,
+            &preflight,
+            &host,
+            link.as_ref(),
+            size,
+            polled.as_ref(),
+        )
         .await?;
+    drop(polled);
     meta.agent = true;
     let (sink, handle) = agents.sessions.sink(ChannelSink {
         output: on_output,

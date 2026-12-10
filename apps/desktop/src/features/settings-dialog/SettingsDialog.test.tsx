@@ -603,9 +603,7 @@ it("reads the host agent inventory and rescans only when requested", async () =>
       agents={async () => agents}
     />,
   );
-  await expect
-    .element(screen.getByText("Tauminus starts an agent only from New tab."))
-    .toBeVisible();
+  await expect.element(screen.getByText("Start an agent from New tab.")).toBeVisible();
   await expect.element(screen.getByText("Agent CLIs have not been checked yet.")).toBeVisible();
   await expect
     .element(screen.getByRole("region", { name: "Local agent launch default" }))

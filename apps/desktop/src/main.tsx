@@ -8,6 +8,7 @@ import { EditorStore } from "@/features/editor/editor-store.ts";
 import { editorPolicy } from "@/features/editor/policy.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { inspectorClient, gitClient, profileBackup } from "@/ipc/index.ts";
+import { watchIssues } from "@/features/agents/issue-polling.ts";
 
 import { Root } from "@/app/Root.tsx";
 import { phoneLayout, watchPhoneLayout } from "@/app/phone-layout.ts";
@@ -182,10 +183,18 @@ function RecoveryReady() {
   return null;
 }
 
+function LocalIssuePolling() {
+  useEffect(() => {
+    return "__TAURI_INTERNALS__" in window ? watchIssues(shell) : undefined;
+  }, []);
+  return null;
+}
+
 createRoot(root).render(
   <StrictMode>
     <Root shell={shell} inspector={inspector} editor={editor} />
     <RecoveryReady />
+    <LocalIssuePolling />
   </StrictMode>,
 );
 
