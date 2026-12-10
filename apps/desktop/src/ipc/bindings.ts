@@ -27,8 +27,8 @@ export const commands = {
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
 	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
 	deviceViewCapture: (platform: LocalDeviceViewPlatform, id: string) => typedError<string, CommandError>(__TAURI_INVOKE("device_view_capture", { platform, id })),
-	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
-	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
+	preflightRun: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
+	inventoryGet: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
 	/**
 	 *  Space IDs from the Core layout of one restored project's host. No window,
@@ -37,7 +37,7 @@ export const commands = {
 	inventoryHerdrSpaces: (hostId: string) => typedError<string[] | null, CommandError>(__TAURI_INVOKE("inventory_herdr_spaces", { hostId })),
 	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	inventorySetMapping: (hostId: string, key: SessionKeyView, projectId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("inventory_set_mapping", { hostId, key, projectId })),
-	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
+	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	hostDependenciesGet: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_get", { hostId })),
 	hostDependenciesCheck: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_check", { hostId })),
 	runtimeUpdatePlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_update_plan", { hostId, runtime })),
@@ -1734,10 +1734,24 @@ export type DirectoryWork = {
 	workPath: string,
 };
 
-export type DiscoveryView = {
+export type DiscoveryView = DiscoveryView_Serialize | DiscoveryView_Deserialize;
+
+export type DiscoveryView_Deserialize = {
 	name: string,
 	path: string,
 	version: string | null,
+	distroId?: string | null,
+	signedIn: string,
+	login: boolean,
+	args: string[],
+	observedMs: number | null,
+};
+
+export type DiscoveryView_Serialize = {
+	name: string,
+	path: string,
+	version: string | null,
+	distroId?: string | null,
 	signedIn: string,
 	login: boolean,
 	args: string[],
@@ -2861,8 +2875,17 @@ export type InterruptedView = {
 	current: boolean,
 };
 
-export type InventoryView = {
-	probes: ProbeView[],
+export type InventoryView = InventoryView_Serialize | InventoryView_Deserialize;
+
+export type InventoryView_Deserialize = {
+	probes: ProbeView_Deserialize[],
+	defaultShell: string | null,
+	tmuxControl: CapabilityView,
+	herdrBackgroundSessions: CapabilityView,
+};
+
+export type InventoryView_Serialize = {
+	probes: ProbeView_Serialize[],
 	defaultShell: string | null,
 	tmuxControl: CapabilityView,
 	herdrBackgroundSessions: CapabilityView,
@@ -3331,13 +3354,24 @@ export type PreviewOpenedSpec = {
 	origin: string,
 };
 
-export type ProbeView = {
+export type ProbeView = ProbeView_Serialize | ProbeView_Deserialize;
+
+export type ProbeView_Deserialize = {
 	group: string,
 	status: string,
 	reason: string | null,
 	checkedMs: number | null,
 	observedMs: number | null,
-	data: DiscoveryView[],
+	data: DiscoveryView_Deserialize[],
+};
+
+export type ProbeView_Serialize = {
+	group: string,
+	status: string,
+	reason: string | null,
+	checkedMs: number | null,
+	observedMs: number | null,
+	data: DiscoveryView_Serialize[],
 };
 
 export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable" | "timedOut";

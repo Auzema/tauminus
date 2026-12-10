@@ -63,7 +63,7 @@ function foundProbes(host: string | null, now: number): ProbeView[] {
       ? FAKE_LOCAL_SHELLS.map((s) => fact(s.name, s.path, `${s.name} 5`, "unknown", s.default))
       : REMOTE_SHELLS.map((s, i) => fact(s.name, s.path, `${s.name} 5`, "unknown", i === 0));
   return [
-    probe("os", "found", now, [fact("Linux", "x86_64", "6.12")]),
+    probe("os", "found", now, [{ ...fact("Linux", "x86_64", "6.12"), distroId: "ubuntu" }]),
     probe("shells", "found", now, shells),
     probe("access", "found", now, [fact("dev", "1000", null)]),
     probe("claude", "notFound", now, [], "not installed"),

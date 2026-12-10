@@ -56,15 +56,25 @@ export function agentMark(agent: string | undefined): Mark | undefined {
   return agent !== undefined && Object.hasOwn(AGENT_MARKS, agent) ? AGENT_MARKS[agent] : undefined;
 }
 
-const OS_MARKS: readonly (readonly [RegExp, Mark])[] = [
+const OS_MARKS: readonly (readonly [name: RegExp, mark: Mark, distroId?: string])[] = [
   [/^windows/iu, mark("windows", "Windows")],
   // The preflight check reports a Mac as uname does: Darwin.
   [/^(?:macos|mac os|os x|darwin)/iu, mark("apple", "macOS", { mono: true })],
-  [/^ubuntu/iu, mark("ubuntu", "Ubuntu", { mono: true, tone: "ubuntu" })],
-  [/^debian/iu, mark("debian", "Debian", { mono: true, tone: "debian" })],
-  [/^alpine/iu, mark("alpinelinux", "Alpine Linux", { mono: true, tone: "alpine" })],
-  [/^raspberry pi/iu, mark("raspberrypi", "Raspberry Pi OS", { mono: true, tone: "raspberrypi" })],
+  [/^ubuntu/iu, mark("ubuntu", "Ubuntu", { mono: true, tone: "ubuntu" }), "ubuntu"],
+  [/^debian/iu, mark("debian", "Debian", { mono: true, tone: "debian" }), "debian"],
+  [/^alpine/iu, mark("alpinelinux", "Alpine Linux", { mono: true, tone: "alpine" }), "alpine"],
+  [
+    /^raspberry pi/iu,
+    mark("raspberrypi", "Raspberry Pi OS", { mono: true, tone: "raspberrypi" }),
+    "raspbian",
+  ],
 ];
+
+/** The display name of an exact os-release ID with a bundled mark. */
+export function linuxSystemName(id: string | null | undefined): string {
+  if (!id) return "Linux";
+  return OS_MARKS.find(([, , distroId]) => distroId === id)?.[1].label ?? "Linux";
+}
 
 /**
  * The mark of a host's operating system, such as `Windows`, `macOS 15` or
