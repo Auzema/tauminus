@@ -1928,6 +1928,7 @@ async fn a_serial_line_under_xon_xoff_takes_no_automatic_input() {
 
 fn guard(session: SessionId, epoch: u64, seen: Option<u64>) -> InputGuard {
     InputGuard {
+        raw_turn: None,
         session,
         epoch,
         seen,

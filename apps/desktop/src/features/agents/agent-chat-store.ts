@@ -367,6 +367,7 @@ export class AgentChatStore {
         return {
           kind: "cli" as const,
           token: JSON.stringify([agentKeyId(spec.key), spec.conversation.id]),
+          rawNoteConversation: this.#rawNoteConversation(spec),
         };
       return undefined;
     }
@@ -377,7 +378,22 @@ export class AgentChatStore {
       kind === "cli" && spec.kind === "plain-agent"
         ? JSON.stringify([entry.token, spec.conversation?.id])
         : entry.token;
-    return { kind, token };
+    return {
+      kind,
+      token,
+      rawNoteConversation: kind === "cli" ? this.#rawNoteConversation(spec) : undefined,
+    };
+  }
+
+  #rawNoteConversation(spec: ChatTerminal["spec"]) {
+    if (
+      spec.kind === "plain-agent" &&
+      spec.hostId === null &&
+      spec.key &&
+      this.#client?.rawNoteReceipt
+    )
+      return spec.conversation?.id;
+    return undefined;
   }
 
   async rawNoteReceipt(

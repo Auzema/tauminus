@@ -8,10 +8,10 @@ use super::Prepared;
 pub(super) use linux::{Baseline, Config, Index};
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{current_history, history, registered_conversation};
+pub(super) use linux::{current_history, history, registered_turn};
 #[cfg(not(target_os = "linux"))]
-pub(super) fn registered_conversation(_: u32, _: &Prepared, _: &str) -> bool {
-    false
+pub(super) fn registered_turn(_: u32, _: &Prepared, _: &super::RawProof, _: &str) -> Option<u64> {
+    None
 }
 #[cfg(not(target_os = "linux"))]
 pub(super) fn history(
@@ -381,10 +381,9 @@ mod linux {
         id(&now.projects) == Some(history.parents[0])
             && id(&now.project) == Some(history.parents[1])
             && same(&history.file, &now.file)
-            && now
-                .file
-                .metadata()
-                .is_ok_and(|m| m.len() == history.checkpoint.size)
+            && now.file.metadata().is_ok_and(|m| {
+                m.len() == history.checkpoint.size && (m.ctime(), m.ctime_nsec()) == history.stamp
+            })
     }
 
     struct PrefixCheck {
@@ -408,6 +407,7 @@ mod linux {
         hash: Sha256,
         fingerprint: (i64, i64),
         observed_size: u64,
+        rebuilding: bool,
         prefix: Option<PrefixCheck>,
         scoped: bool,
         invalid: bool,
@@ -447,6 +447,7 @@ mod linux {
                 hash: Sha256::new(),
                 fingerprint: (0, 0),
                 observed_size: 0,
+                rebuilding: true,
                 prefix: None,
                 scoped: false,
                 invalid: false,
@@ -462,13 +463,17 @@ mod linux {
             use std::io::{Seek as _, SeekFrom};
             let mut file = file;
             file.seek(SeekFrom::Start(self.size)).map_err(|_| UNKNOWN)?;
-            let mut reader = BufReader::new(file.take(size.checked_sub(self.size).ok_or(UNKNOWN)?));
+            let window = size.checked_sub(self.size).ok_or(UNKNOWN)?.min(LIMIT);
+            let mut reader = BufReader::new(file.take(window));
             let mut line = Vec::new();
-            // Stop at a complete row after one window. Another attempt resumes here
-            // if a long-running receiver appended several windows between note sends.
+            // Only commit complete rows. A row crossing the window is reread from its
+            // beginning next time. Even a corrupt row cannot force a larger read.
             let stop = self.size.saturating_add(LIMIT).min(size);
             while self.size < stop && next_line(&mut reader, &mut line)? != 0 {
                 if line.last() != Some(&b'\n') {
+                    if line.len() as u64 == LIMIT {
+                        return Err(UNKNOWN);
+                    }
                     // Re-read this suffix from the previous newline on the next attempt.
                     return Ok(false);
                 }
@@ -643,7 +648,13 @@ mod linux {
             .map_err(|_| "Another note delivery is checking this conversation.")?;
         let meta = file.metadata().map_err(|_| UNKNOWN)?;
         let size = meta.len();
-        if size == 0 {
+        if size == 0
+            || prior.is_some_and(|old| {
+                old.checkpoint.dev != meta.dev()
+                    || old.checkpoint.ino != meta.ino()
+                    || old.checkpoint.size > size
+            })
+        {
             return Err(UNKNOWN);
         }
         let stamp = (meta.ctime(), meta.ctime_nsec());
@@ -652,9 +663,6 @@ mod linux {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cached.is_none() {
-            if size > LIMIT {
-                return Err(UNKNOWN);
-            }
             *cached = Some(Index::new(context, session, &key, &name)?);
         }
         let index = cached.as_mut().ok_or(UNKNOWN)?;
@@ -668,6 +676,15 @@ mod linux {
             index.invalid = true;
             return Err(UNKNOWN);
         }
+        if index.rebuilding && index.observed_size != 0 && index.observed_size != size {
+            // A writer may have edited an already scanned row as well as appending.
+            // Restart the partial snapshot on the same pinned transcript.
+            index.size = 0;
+            index.hash = Sha256::new();
+            index.notes.clear();
+            index.prefix = None;
+            index.scoped = false;
+        }
         index.refresh(context, file, size, stamp, &key, &name)?;
         let current = index.recorded(context, file, batch)?;
         let mut previous = false;
@@ -675,13 +692,7 @@ mod linux {
             previous = index.recorded(context, file, &old.batch)?;
             // Absence is authorization to retry. Verify the *actual* prior prefix, even
             // when an in-place edit and an append happen between index reads.
-            if !previous {
-                if old.checkpoint.dev != meta.dev()
-                    || old.checkpoint.ino != meta.ino()
-                    || old.checkpoint.size > size
-                {
-                    return Err(UNKNOWN);
-                }
+            if !previous || index.rebuilding {
                 index.verify_prefix(file, &old.checkpoint, stamp)?;
             }
         }
@@ -696,10 +707,12 @@ mod linux {
         let project = source.project.metadata().map_err(|_| UNKNOWN)?;
         let digest = index.hash.clone().finalize().into();
         index.fingerprint = stamp;
+        index.rebuilding = false;
         drop(cached);
         Ok(History {
             current,
             previous,
+            stamp,
             parents: [
                 [projects.dev(), projects.ino()],
                 [project.dev(), project.ino()],
@@ -787,12 +800,32 @@ mod linux {
         Some((record, registration, ticks.to_owned()))
     }
 
-    pub(in super::super) fn registered_conversation(
+    pub(in super::super) fn registered_turn(
         pid: u32,
         context: &Prepared,
+        proof: &super::super::RawProof,
         id: &str,
-    ) -> bool {
-        registration(pid, context).is_some_and(|(record, _, _)| record.session_id == id)
+    ) -> Option<u64> {
+        let (record, _, ticks) = registration(pid, context)?;
+        if record.session_id != id {
+            return None;
+        }
+        let transcript = context
+            .config
+            .path
+            .join("projects")
+            .join(project_key(&record.cwd)?)
+            .join(format!("{id}.jsonl"));
+        let epoch = proof.stop.raw_turn(&proof.input, |receipt| {
+            receipt.conversation == id
+                && receipt.cwd == record.cwd
+                && receipt.transcript == transcript
+                && receipt
+                    .ancestors
+                    .iter()
+                    .any(|(owner, born)| *owner == pid && *born == ticks)
+        })?;
+        (epoch != 0 || record.status == "idle").then_some(epoch)
     }
 
     pub(super) fn conversation(
@@ -864,6 +897,7 @@ mod linux {
         if !index.extend(context, &transcript, size).ok()? {
             return None;
         }
+        index.rebuilding = false;
         index.observed_size = size;
         index.fingerprint = (meta.ctime(), meta.ctime_nsec());
         *context

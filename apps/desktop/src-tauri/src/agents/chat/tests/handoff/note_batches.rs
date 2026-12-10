@@ -88,7 +88,7 @@ impl Handoff<'_> {
         .unwrap();
     }
 
-    fn raw_receipt(&self, raw: &Value, prepared: &Value) -> Result<Value, Value> {
+    pub(super) fn raw_receipt(&self, raw: &Value, prepared: &Value) -> Result<Value, Value> {
         call(
             &self.app,
             "agent_chat_raw_note_receipt",
@@ -157,7 +157,7 @@ impl Handoff<'_> {
             } else {
                 Value::Null
             };
-            self.verify_guarded_paste(session, &prepared, &mut expected, &confirmation);
+            self.verify_guarded_paste(raw, &prepared, &mut expected, &confirmation);
             assert_eq!(self.consume_notes(&prepared["notes"]), 1);
             assert!(self.prepare_notes().is_null());
         }
@@ -177,7 +177,7 @@ impl Handoff<'_> {
         call(&self.app, "session_close", json!({"id":session})).unwrap();
     }
 
-    fn report_prompt(
+    pub(super) fn report_prompt(
         &self,
         raw: &Value,
         seq: u64,
@@ -254,9 +254,9 @@ impl Handoff<'_> {
         fs::write(&registration, &bytes).unwrap();
     }
 
-    fn verify_guarded_paste(
+    pub(super) fn verify_guarded_paste(
         &self,
-        session: &Value,
+        raw: &Value,
         prepared: &Value,
         expected: &mut String,
         confirmation: &Value,
@@ -268,15 +268,7 @@ impl Handoff<'_> {
                 .unwrap()
                 .trim_end_matches(['\r', '\n'])
         );
-        let verdict = call(
-            &self.app,
-            "agent_write_user_send",
-            json!({
-                "session":session,"data":paste,"guards":[{"session":session,"epoch":0,"seen":null}],
-                "confirmed":confirmation,"offerConfirmation":true
-            }),
-        )
-        .unwrap();
+        let verdict = self.write_note(raw, &paste, confirmation).unwrap();
         assert_eq!(verdict["kind"], "allowed", "{verdict}");
         expected.push_str(&paste);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -327,7 +319,7 @@ impl Handoff<'_> {
         );
     }
 
-    fn save_note(&self, id: Option<&Value>, line: u32, body: &str) -> Value {
+    pub(super) fn save_note(&self, id: Option<&Value>, line: u32, body: &str) -> Value {
         call(
             &self.app,
             "git_diff_notes_save",
@@ -348,7 +340,7 @@ impl Handoff<'_> {
         .unwrap()
     }
 
-    fn consume_notes(&self, versions: &Value) -> Value {
+    pub(super) fn consume_notes(&self, versions: &Value) -> Value {
         call(
             &self.app,
             "git_diff_notes_consume",
@@ -357,7 +349,7 @@ impl Handoff<'_> {
         .unwrap()
     }
 
-    fn batch(
+    pub(super) fn batch(
         &self,
         key: &Value,
         generation: &Value,

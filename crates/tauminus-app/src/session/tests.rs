@@ -1271,6 +1271,7 @@ mod transfers {
         let (_keep_peer, peer_events) = mpsc::channel(8);
         let peer = attach(&w.sessions, peer_tx, peer_events, &RecordingSink::default());
         let guards = [crate::agents::InputGuard {
+            raw_turn: None,
             session: w.id,
             epoch: 0,
             seen: None,

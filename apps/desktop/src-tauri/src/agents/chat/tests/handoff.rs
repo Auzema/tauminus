@@ -3,6 +3,7 @@
 
 mod note_batches;
 mod raw;
+mod raw_notes;
 
 use super::*;
 use crate::ipc_tests::Scratch;
@@ -23,6 +24,10 @@ struct Handoff<'a> {
 
 pub(super) fn run(scenario: &str) {
     let fixture = Handoff::new(scenario);
+    if scenario == "cold-read" {
+        fixture.check_cold_resume();
+        return;
+    }
     let raw = fixture.open_plain();
     let old = &raw["key"];
     fixture.acknowledge(&raw["session"], "ready");
@@ -30,7 +35,7 @@ pub(super) fn run(scenario: &str) {
         return;
     }
     let transcript = fixture.check_evidence(&raw);
-    if scenario.starts_with("large-history") {
+    if scenario.starts_with("large-history") || scenario == "cold-seed" {
         // Seed the baseline before Raw's next ordinary turn and the verified handoff.
         // A saved assistant attachment keeps every fixture row valid JSONL.
         Handoff::seed_large_history(&transcript);
@@ -39,6 +44,16 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
+    if scenario == "cold-seed" {
+        fixture.seed_cold_resume(old, first, &raw["conversation"], &transcript);
+        // The next test process reopens this same application data and project.
+        std::mem::forget(fixture._scratch);
+        return;
+    }
+    if matches!(scenario, "stale-preview" | "missing-stop") {
+        fixture.check_old_preview(old, first);
+        return;
+    }
     if scenario.starts_with("large-history") || scenario == "fresh-raw" {
         fixture.check_growing_history(old, first, &transcript);
         return;
@@ -114,6 +129,23 @@ impl<'a> Handoff<'a> {
                 }
                 true
             });
+        if scenario == "cold-read" {
+            let saved = raw_notes::snapshot();
+            let folder = PathBuf::from(saved["folder"].as_str().unwrap());
+            let root = folder.parent().unwrap();
+            let (app, scratch) = crate::ipc_tests::app_with_builder_in(root, |_| {}, builder);
+            return Self {
+                scenario,
+                app,
+                _scratch: scratch,
+                executable: root.join("claude"),
+                folder,
+                project: saved["project"].clone(),
+                allow,
+                raw_output,
+                events: rx,
+            };
+        }
         let mut root = PathBuf::new();
         let (app, scratch) = app_with_builder(
             "native-chat-handoff",
@@ -155,7 +187,9 @@ impl<'a> Handoff<'a> {
         const ORIGIN: &str = "aa123456-bbbb-4ccc-8ddd-eeeeeeeeeee1";
         let mut start = Self::channels();
         start["request"] = json!({"hostId":null,"cli":"claude-code","projectId":self.project,"folder":self.folder,"args":[]});
-        if self.scenario == "resume" {
+        if self.scenario == "cold-read" {
+            start["request"]["args"] = json!(["--resume", raw_notes::snapshot()["id"]]);
+        } else if self.scenario == "resume" {
             start["request"]["args"] = json!(["--resume", ORIGIN]);
         }
         call(&self.app, "agent_open_plain", start).unwrap()

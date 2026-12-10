@@ -34,6 +34,8 @@ export interface ProjectAgentTarget {
 export interface DiffNoteReceiver {
   readonly kind: "cli" | "chat";
   readonly token: string;
+  /** The local conversation selected when the Raw note preview opened. */
+  readonly rawNoteConversation?: string | undefined;
 }
 
 /** An earlier recorded batch was confirmed; the current preview was not sent. */
@@ -169,6 +171,7 @@ export class DiffNoteDelivery {
       if (
         receiver?.kind !== current?.kind ||
         receiver?.token !== current?.token ||
+        receiver?.rawNoteConversation !== current?.rawNoteConversation ||
         (receiver?.kind !== "chat" &&
           this.#app.workspace.terminal(paneId)?.sessionId !== target.sessionId)
       ) {
@@ -236,6 +239,7 @@ export class DiffNoteDelivery {
         false,
         changedReceiver,
         beforeWrite,
+        beforeWrite ? receiver?.rawNoteConversation : undefined,
       );
     }
     const invalid = changedReceiver();
@@ -311,6 +315,7 @@ export class DiffNoteDelivery {
     offerConfirmation: boolean,
     changedReceiver?: () => string | undefined,
     beforeWrite?: () => Promise<string | undefined>,
+    rawNoteConversation?: string,
   ): Promise<UserSendOutcome> {
     if (payload.length === 0) {
       return { ok: false, reason: "No notes to send" };
@@ -360,7 +365,8 @@ export class DiffNoteDelivery {
     if (!controller || session === undefined) {
       return { ok: false, reason: verifyTarget() ?? "Session unavailable" };
     }
-    const guards: AgentInputGuardView[] = [{ session, epoch: controller.inputEpoch, seen: null }];
+    const guard: AgentInputGuardView = { session, epoch: controller.inputEpoch, seen: null };
+    if (rawNoteConversation !== undefined) guard.rawNoteConversation = rawNoteConversation;
     const outcome = await this.#app.terminalInput.automaticInput.sendUser(
       controller,
       (sessionId) =>
@@ -372,7 +378,7 @@ export class DiffNoteDelivery {
         controller.type(pasted, { paste: true, pasteConfirmed: true });
       },
       () => (controller.sessionId === session ? verifyTarget() : "Session unavailable"),
-      guards,
+      [guard],
       confirmed,
       offerConfirmation,
       beforeWrite,

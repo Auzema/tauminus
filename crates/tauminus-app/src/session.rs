@@ -675,7 +675,16 @@ impl SessionManager {
         {
             return Err(Refusal::SecretPrompt);
         }
-        match start() {
+        let started = if let Some(epoch) = guards.iter().find_map(|guard| guard.raw_turn) {
+            sessions
+                .get(&target)
+                .and_then(|entry| entry.control.chat_input.as_ref())
+                .and_then(|input| input.with_raw_turn(epoch, start))
+                .ok_or(Refusal::Retargeted)?
+        } else {
+            start()
+        };
+        match started {
             std::task::Poll::Ready(true) => Ok(()),
             std::task::Poll::Ready(false) => Err(Refusal::Failed),
             std::task::Poll::Pending => Err(Refusal::Busy),
