@@ -132,6 +132,17 @@ async function fixture(reason?: string, retryable = false) {
   };
 }
 
+it("opens an ordinary project shell beside a plain agent without replaying its launch", async () => {
+  await page.viewport(1440, 900);
+  const f = await fixture();
+  expect(f.app.tabs.splitPane("row").ok).toBe(true);
+  const sibling = f.app.workspace.terminal(f.app.workspace.activeTab!.focused)!;
+  expect(sibling.spec).toMatchObject({ kind: "local", project: f.project.id, folder: path });
+  await vi.waitFor(() => expect(sibling.getStatus().kind).toBe("running"));
+  expect(f.open.mock.calls.filter(([spec]) => spec.kind === "plain-agent")).toHaveLength(1);
+  await expect.element(page.getByRole("button", { name: "Chat", exact: true })).toBeEnabled();
+});
+
 it("routes the phone composer to chat only after choosing it and restores raw input for the same agent", async () => {
   await page.viewport(390, 844);
   const f = await fixture();
