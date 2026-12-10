@@ -61,7 +61,8 @@ pub struct ApprovalReceipt {
     pub approval_id: String,
     pub approved_at: u64,
     pub checkout_id: String,
-    pub lease_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
