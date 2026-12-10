@@ -275,7 +275,12 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
     cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
     event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
     def notify(e): subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
-    if body=="hold first Stop":
+    if body=="ready" and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"].startswith("replayed-stop"):
+        notify(event)
+        if os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]=="replayed-stop-conflict":
+            event["last_assistant_message"]+=" changed"
+        notify(event)
+    elif body=="hold first Stop":
         pathlib.Path("held-stop.json").write_text(json.dumps(event))
     elif body=="release overlapping Stops":
         held=json.loads(pathlib.Path("held-stop.json").read_text())
@@ -392,6 +397,8 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "branch",
         "oversize",
         "idle-close",
+        "replayed-stop",
+        "replayed-stop-conflict",
         "large-history",
         "large-history-replaced",
         "fresh-raw",

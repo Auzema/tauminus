@@ -43,7 +43,18 @@ impl Receipts {
             input.invalidate_raw_turn();
         }
         if self.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
-            self.handoff.push(value.clone());
+            if let Some(recorded) = self.handoff.iter_mut().find(|r| r.prompt == value.prompt) {
+                // A replay can narrow the evidence for its prompt, but cannot add a turn.
+                let matches = recorded.conversation == value.conversation
+                    && recorded.cwd == value.cwd
+                    && recorded.transcript == value.transcript
+                    && recorded.assistant == value.assistant;
+                recorded
+                    .ancestors
+                    .retain(|owner| matches && value.ancestors.contains(owner));
+            } else {
+                self.handoff.push(value.clone());
+            }
         }
         if let Some(previous) = &self.latest {
             if previous.cwd != value.cwd || previous.transcript != value.transcript {

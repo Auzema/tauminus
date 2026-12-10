@@ -197,11 +197,13 @@ impl ChatInput {
             .uncertain = true;
     }
 
-    /// Revalidate any lease obtained before a repeated Stop narrowed the known
-    /// process ancestry. It supplies no credit for another pending submission.
+    /// Recheck Raw writes and in-flight handoffs after a replay narrows the evidence.
+    /// A replay supplies no credit for another pending submission.
     pub fn replay_stop(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.raw_epoch = state.raw_epoch.saturating_add(1);
+        if state.admit() {
+            state.raw_epoch = state.raw_epoch.saturating_add(1);
+        }
     }
 
     /// Epoch zero denotes an untouched launch. A completed turn is independent of
@@ -448,6 +450,10 @@ mod tests {
         pending.store(0, Ordering::Release);
         assert!(!fence.end_if(&pending, |_, claim| {
             assert!(fence.record(&TerminalInput::Text(String::new())));
+            claim()
+        }));
+        assert!(!fence.end_if(&pending, |_, claim| {
+            fence.replay_stop();
             claim()
         }));
         fence.output(b"\x1b[6n");

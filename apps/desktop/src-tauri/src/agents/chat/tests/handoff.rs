@@ -31,6 +31,30 @@ pub(super) fn run(scenario: &str) {
     let raw = fixture.open_plain();
     let old = &raw["key"];
     fixture.acknowledge(&raw["session"], "ready");
+    if scenario.starts_with("replayed-stop") {
+        fixture.allow.store(true, Ordering::SeqCst);
+        let opened = fixture.open(old);
+        if scenario == "replayed-stop-conflict" {
+            assert!(opened.is_err(), "conflicting Stop authorized a handoff");
+            fixture.acknowledge(&raw["session"], "still in Raw");
+            assert!(fixture.open(old).is_err());
+            call(&fixture.app, "session_close", json!({"id":raw["session"]})).unwrap();
+        } else {
+            let chat = opened.expect("one ordinary prompt with an identical replay can switch");
+            assert_eq!(chat["conversation"], raw["conversation"]);
+            fixture
+                .send(old, &chat["generation"], "after verified replay")
+                .unwrap();
+            fixture.assistant_for(&chat["generation"]);
+            call(
+                &fixture.app,
+                "agent_chat_close",
+                json!({"key":old,"generation":chat["generation"]}),
+            )
+            .unwrap();
+        }
+        return;
+    }
     if !fixture.check_eligibility(&raw) {
         return;
     }
