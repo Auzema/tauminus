@@ -130,7 +130,7 @@ Each row includes 100 key inputs, both 5,000-line diffs and the full
 · [Windows report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/attempts/1#artifact-16302341869-hash)
 · [macOS arm64 auto report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/attempts/2#artifact-16305569149-hash)
 · [macOS arm64 DOM report](https://github.com/pho-veteran/tauminus/actions/runs/48326161259/attempts/3#artifact-16309507034-hash)
-· [Ubuntu report and first-open timings](https://github.com/pho-veteran/tauminus/actions/runs/48334254748#artifact-16303475971-hash)
+· [Ubuntu report and first-open timings](https://github.com/pho-veteran/tauminus/actions/runs/48334254748/attempts/1#artifact-16303475971-hash)
 
 At `f81d508f` the cold editor measured 109,847 gzip bytes on macOS and
 Ubuntu, and 109,846 on Windows. Markdown with embedded JavaScript was
@@ -193,7 +193,7 @@ of the commit to the timer firing was at most 0.205 ms. Every matched
 commit performed one GPU readback (`GLES2::ReadPixels`) during its layer
 update. Readback p95 ranged from 1.823 to 2.164 ms across those measurements.
 The trace leaves the source canvas unidentified.
-[Windows trial reports, binary hashes and traces](https://github.com/pho-veteran/tauminus/actions/runs/48333750866#artifact-16309067584-hash)
+[Windows trial reports, binary hashes and traces](https://github.com/pho-veteran/tauminus/actions/runs/48333750866/attempts/1#artifact-16309067584-hash)
 
 Windows run `48380738172` used one release executable at `61a50f94` and
 the product selection overlay. The automatic renderer selected WebGL in
@@ -226,7 +226,7 @@ faster in the second. The comparison failed its equal-grid check.
 All four native terminal reports and the other seven editor gates passed.
 The cold editor measured 109,846 gzip bytes. Markdown with embedded
 JavaScript was the largest language download at 74,314 gzip bytes.
-[Windows reports and raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48380738172#artifact-16328968540-hash)
+[Windows reports and raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48380738172/attempts/1#artifact-16328968540-hash)
 · [Bundle checks](https://github.com/pho-veteran/tauminus/actions/runs/48380738172/job/148577729037)
 
 One later Windows run fixed all four xterm and PTY grids at 32×16 on one
@@ -262,7 +262,7 @@ refresh. Their first frame callback still arrived at 15.761 and 15.683 ms
 p95. Measured per input, the interval from that callback to the benchmark
 timer took 3.616 and 3.319 ms p95. The interval to glyph presentation took
 7.178 and 6.522 ms p95.
-[Fixed-grid Windows reports and raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48398696973#artifact-16343285080-hash)
+[Fixed-grid Windows reports and raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48398696973/attempts/1#artifact-16343285080-hash)
 · [Bundle checks](https://github.com/pho-veteran/tauminus/actions/runs/48398696973/job/148642099768)
 
 In the 196 ms trial, bytes were ready at 1 ms and the editor module at
@@ -390,7 +390,7 @@ requested frames only for each update, they measured 17 and 13 ms. Both
 passes ran after the original gate, in that order. In the continuous pass,
 the edit at p95 returned at 1 ms, matched at the microtask at 3 ms, and
 reached its first frame callback at 17 ms and its timer at 23 ms.
-[macOS raw samples](https://github.com/pho-veteran/tauminus/actions/runs/48299291328#artifact-16286355236-hash)
+[macOS raw samples](https://github.com/pho-veteran/tauminus/actions/runs/48299291328/attempts/1#artifact-16286355236-hash)
 
 The separate Windows trace matched 99 of 100 editor inputs and all 100 span
 updates to WebView2's presentation reports. Their matched presentation p95s
@@ -402,14 +402,14 @@ linked that write to a root-level CSS `:has()` invalidation. Before the first
 frame callback, WebView2 recalculated styles for a median of 140 elements per
 edit, taking 2.42 ms. The span control kept its text node and recorded no
 such style pass.
-[Windows raw trace and frame matches](https://github.com/pho-veteran/tauminus/actions/runs/48303561670#artifact-16287688215-hash)
+[Windows raw trace and frame matches](https://github.com/pho-veteran/tauminus/actions/runs/48303561670/attempts/1#artifact-16287688215-hash)
 
 One Windows runner then compared the original caret status update with an
 in-place text update. Each trial started with fresh application state and ran
 the complete release workload. The official latency gate uses 100 keys.
 The diagnostic callback and presentation columns come from a separate 100
 edits after the gate. Presentation p95 uses the edits WebView2 matched to
-the visible glyph. [Benchmark and four raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48314514824#artifact-16296003914-hash)
+the visible glyph. [Benchmark and four raw traces](https://github.com/pho-veteran/tauminus/actions/runs/48314514824/attempts/1#artifact-16296003914-hash)
 
 | Trial | Official key p95 (ms) | Diagnostic callback p95 (ms) | Matched presentation p95 (ms) | Glyph matches | Elements restyled per key, median |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -1062,16 +1062,16 @@ Both earlier runs passed. The newer control missed the plain flood's
 three exceeded both the 5% frame limit and the 50 ms input limit. The
 terminal gate printed the scenario, measured value and limit, and the job
 exited with status 1.
-[Control first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780#artifact-16346141053-hash) · [Control second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780#artifact-16344979474-hash) · [Failing job log](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/job/148715046089) · [Earlier WebGL](https://github.com/pho-veteran/tauminus/actions/runs/48226285693#artifact-16248374581-hash) · [Earlier DOM](https://github.com/pho-veteran/tauminus/actions/runs/48226285693#artifact-16248378478-hash)
+[Control first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16346141053-hash) · [Control second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16344979474-hash) · [Failing job log](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/job/148715046089) · [Earlier WebGL](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/attempts/1#artifact-16248374581-hash) · [Earlier DOM](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/attempts/1#artifact-16248378478-hash)
 
 A separate repeat of the same `9d681984` control measured a **107.6875 MiB**
 increase in settled WebKit RSS in round three with the extra pane trace off.
 The limit on the absolute change from the preceding round is 50 MiB.
-[Control RSS artifact](https://github.com/pho-veteran/tauminus/actions/runs/48405894813#artifact-16339661538-hash)
+[Control RSS artifact](https://github.com/pho-veteran/tauminus/actions/runs/48405894813/attempts/1#artifact-16339661538-hash)
 
 The experimental echo-paint build reached **69 ms and 61 ms** p99 in
 rounds one and two when it ran second. When it ran first, frame loss and
 input p99 stayed within budget. Settled RSS increased by **57.1094 MiB** in
 round three. PR #687 records seven measured optimization variants and requests
 a post-merge follow-up using the merged revision and the original budgets.
-[Echo-paint second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780#artifact-16344612344-hash) · [Echo-paint first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780#artifact-16345706830-hash) · [PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
+[Echo-paint second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16344612344-hash) · [Echo-paint first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16345706830-hash) · [PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
