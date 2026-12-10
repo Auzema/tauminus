@@ -452,7 +452,7 @@ const MODES = [
   { width: 760, mode: "medium" },
 ] as const;
 
-test("a mounted split follows desktop and phone ratios without replacing terminal panes", async ({
+test("keeps both panes and the desktop split ratio after using the phone pane picker", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -469,10 +469,13 @@ test("a mounted split follows desktop and phone ratios without replacing termina
   await page.keyboard.press("ArrowUp");
   await expect(edge).toHaveAttribute("aria-valuenow", "40");
   await page.setViewportSize({ width: 700, height: 900 });
-  await expect(edge).toHaveAttribute("aria-valuenow", "50");
-  await edge.focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(edge).toHaveAttribute("aria-valuenow", "55");
+  await page.getByRole("banner").getByRole("button", { name: "Show 1 tab" }).click();
+  const sheet = page.getByRole("dialog", { name: "Tabs in Home" });
+  await sheet.getByRole("button", { name: /^Pane 1,/u }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(frame(page).panes.first()).toHaveAttribute("data-focused", "true");
+  await expect(frame(page).panes.nth(1)).toBeHidden();
+  await expect(edge).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(edge).toHaveAttribute("aria-valuenow", "40");
   expect(
