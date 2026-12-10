@@ -240,10 +240,18 @@ export class AgentChatStore {
       if (accepted.generation !== event.generation) return;
       if (
         current.receiver !== accepted &&
-        !(current.lastRawReceiver === accepted && event.kind === "error")
+        !(
+          current.lastRawReceiver === accepted &&
+          (event.kind === "error" || event.kind === "turnError") &&
+          current.controller.spec.kind === "plain-agent" &&
+          current.controller.spec.conversation?.id === current.conversation
+        )
       )
         return;
-      if (event.kind === "error") {
+      if (
+        event.kind === "error" ||
+        (event.kind === "turnError" && (current.resuming || current.lastRawReceiver === accepted))
+      ) {
         current.receiverFailure = event.text || "The structured process failed.";
         this.#event(current, "error", current.receiverFailure);
         this.#update(current, { status: "failed", error: current.receiverFailure });

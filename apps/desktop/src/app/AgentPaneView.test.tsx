@@ -132,7 +132,11 @@ async function fixture(reason?: string) {
   };
 }
 
-it("keeps an acknowledged turn's receiver error visible after Raw opens and when Chat reopens", async () => {
+it.each([
+  ["error", "before"],
+  ["turnError", "before"],
+  ["turnError", "after"],
+] as const)("retains the receiver's %s arriving %s Raw opens", async (kind, ordering) => {
   const f = await fixture();
   f.finish();
   await f.view.getByRole("button", { name: "Chat", exact: true }).click();
@@ -153,9 +157,13 @@ it("keeps an acknowledged turn's receiver error visible after Raw opens and when
   await f.view.getByRole("button", { name: "Raw CLI", exact: true }).click();
   await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
   const failure = "Claude Code did not finish the turn before the deadline.";
-  receive({ generation: "receiver-a", kind: "error", text: failure });
+  if (ordering === "after") {
+    release();
+    await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
+  }
+  receive({ generation: "receiver-a", kind, text: failure });
   receive({ generation: "receiver-a", kind: "closed", text: "" });
-  release();
+  if (ordering === "before") release();
   await expect.element(f.view.getByRole("alert")).toHaveTextContent(failure);
   await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
   await f.view.getByRole("button", { name: "Chat", exact: true }).click();
@@ -163,6 +171,10 @@ it("keeps an acknowledged turn's receiver error visible after Raw opens and when
   expect(
     f.app.chat.snapshot(f.pane)?.events.filter((event) => event.text === failure),
   ).toHaveLength(1);
+  receive({ generation: "receiver-a", kind, text: "late from the old receiver" });
+  expect(
+    f.app.chat.snapshot(f.pane)?.events.some((e) => e.text === "late from the old receiver"),
+  ).toBe(false);
 });
 
 it("recovers a failed receiver into Raw without trying Chat before the replacement has a completed turn", async () => {
