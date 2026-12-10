@@ -200,14 +200,14 @@ impl Book {
 
     pub(super) fn expired_droplets(&self, time: u32) -> Vec<Receipt> {
         self.recorded_droplets()
-            .filter(|(r, _)| r.create_confirmed && !r.manual_droplet_cleanup && r.expiry <= time)
+            .filter(|(r, _)| r.create_confirmed && r.expiry <= time)
             .map(|(_, receipt)| receipt)
             .collect()
     }
 
-    pub(super) fn manual_droplet_cleanups(&self) -> Vec<Receipt> {
+    pub(super) fn manual_droplet_cleanups(&self, time: u32) -> Vec<Receipt> {
         self.recorded_droplets()
-            .filter(|(r, _)| r.manual_droplet_cleanup)
+            .filter(|(r, _)| r.manual_droplet_cleanup && !(r.create_confirmed && r.expiry <= time))
             .map(|(_, receipt)| receipt)
             .collect()
     }

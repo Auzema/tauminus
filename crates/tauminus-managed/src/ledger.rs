@@ -206,22 +206,22 @@ impl Ledger {
         now: u64,
     ) -> Result<bool, Fault> {
         let deadline = receipt.approved_at.saturating_add(MAX_APPROVAL_AGE);
-        if receipt.lease_id.is_none() && now <= deadline {
-            return Ok(false);
-        }
+        let expired = now > deadline;
         let deadline = i64::try_from(deadline).map_err(|_| Fault::Invalid)?;
         // This inspection stays read-only. The original admission or the
         // monotonic cutoff recorded before purging it must survive a restart.
         Ok(self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM approval_clock WHERE expired_before > ?1)
              OR EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
-             WHERE a.id = ?2 AND a.valid_until = ?1 AND (?3 IS NULL OR a.lease = ?3)
+             WHERE a.id = ?2 AND a.valid_until = ?1 AND (?5 OR ?3 IS NOT NULL)
+             AND (?3 IS NULL OR a.lease = ?3)
              AND (l.id IS NULL OR (l.checkout = ?4 AND l.instance IS NOT NULL)))",
             params![
                 deadline,
                 receipt.approval_id,
                 receipt.lease_id,
-                receipt.checkout_id
+                receipt.checkout_id,
+                expired
             ],
             |row| row.get(0),
         )?)

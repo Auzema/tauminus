@@ -45,6 +45,11 @@ if args[2] == "list":
     emit([r for r in rows if is_gpu(r) == gpu and
           ("--tag-name" not in args or flag("--tag-name") in r["tags"])])
 elif args[2] == "create":
+    with Path("droplet-attempts").open("a") as f:
+        f.write(args[3] + "\n")
+    if mode == "rate-limited":
+        print('Error: POST https://api.digitalocean.com/v2/droplets: 429 (request "fixture") Too many requests', file=sys.stderr)
+        sys.exit(1)
     with Path("droplet-creates").open("a") as f:
         f.write(args[3] + "\n")
     captured = flag("--user-data")
@@ -60,6 +65,9 @@ elif args[2] == "create":
          "size_slug": flag("--size"), "networks": {"v4": [{"type":"public","ip_address":"192.0.2.8"}]}, "tags":tags}
     rows.append(m)
     save(rows)
+    if mode == "followup-denied":
+        print('Error: GET https://api.digitalocean.com/v2/droplets/8001: 429 (request "fixture") Too many requests', file=sys.stderr)
+        sys.exit(1)
     if mode == "lost":
         sys.exit(1)
     emit([m])

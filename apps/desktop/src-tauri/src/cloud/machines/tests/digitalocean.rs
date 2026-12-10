@@ -34,7 +34,7 @@ fn request() -> CloudMachineAsk {
 }
 
 #[test]
-fn installed_cloud_machine_providers_are_independent() {
+fn main_webview_discovers_each_installed_provider_through_the_shipped_capability() {
     use serde_json::json;
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -450,6 +450,98 @@ async fn untagged_gpu_remains_visible_after_restart_until_complete_team_inventor
 }
 
 #[tokio::test]
+async fn denied_droplet_create_releases_only_a_verified_refusal_after_restart() {
+    for (mode, refused) in [("rate-limited", true), ("followup-denied", false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let folder = dir.join("checkout");
+        let service = fixture(dir);
+        std::fs::write(dir.join("do-mode"), mode).unwrap();
+        assert!(service.create(&request(), &folder).await.is_err());
+        let ledger = service.directories.cli.join("reservations.json");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+        assert_eq!(
+            saved["reservations"].as_array().unwrap().len(),
+            usize::from(!refused)
+        );
+        assert_eq!(dir.join("droplet-creates").exists(), !refused);
+
+        std::fs::write(dir.join("do-mode"), "ok").unwrap();
+        let restarted = Machines::new(dir, service.clis.clone());
+        let result = restarted.create(&request(), &folder).await.unwrap();
+        let retry = restarted.create(&request(), &folder).await.unwrap();
+        assert_eq!(result.instance_id, retry.instance_id);
+        assert_eq!(result.client_token, retry.client_token);
+        assert_eq!(result.original_instance_id.is_some(), refused);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("droplet-attempts"))
+                .unwrap()
+                .lines()
+                .count(),
+            if refused { 2 } else { 1 }
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("droplet-creates"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_manual_delete_keeps_original_droplet_eligible_for_expiry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let service = fixture(dir);
+    let row = service
+        .create(&request(), &dir.join("checkout"))
+        .await
+        .unwrap();
+    let credential = dir.join("context-token");
+    assert!(
+        approved_termination(&service, &row, async |question| {
+            assert!(question.contains(TEAM) && question.contains("8001"));
+            std::fs::write(&credential, "fixture-replaced").unwrap();
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert!(!dir.join("droplet-deletes").exists());
+    let restarted = Machines::new(dir, service.clis.clone());
+    std::fs::write(&credential, "fixture-approved").unwrap();
+    Machines::expire_droplets(&restarted.directories.cli, &restarted.clis, 0).await;
+    assert!(!dir.join("droplet-deletes").exists());
+    let path = dir.join("droplets.json");
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut replacement = rows[0].clone();
+    replacement["id"] = 8002.into();
+    replacement["name"] = "replacement".into();
+    replacement["tags"] = serde_json::json!([]);
+    rows.push(replacement.clone());
+    std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    Machines::expire_droplets(&restarted.directories.cli, &restarted.clis, row.expires_at).await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("droplet-deletes")).unwrap(),
+        "8001\n"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Vec<serde_json::Value>>(&std::fs::read(&path).unwrap()).unwrap(),
+        [replacement]
+    );
+    assert!(
+        Book::open(&restarted.directories.cli)
+            .unwrap()
+            .expired_droplets(u32::MAX)
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn confirmed_manual_cleanup_of_lost_create_survives_a_lost_deletion_proof() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -493,7 +585,7 @@ async fn confirmed_manual_cleanup_of_lost_create_survives_a_lost_deletion_proof(
     assert_eq!(
         Book::open(&reopened.directories.cli)
             .unwrap()
-            .manual_droplet_cleanups()
+            .manual_droplet_cleanups(u32::MAX)
             .len(),
         1
     );

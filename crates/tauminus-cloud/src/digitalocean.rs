@@ -16,6 +16,7 @@ const OWNER: &str = "tauminus-worktree-v1";
 const IMAGE: &str = "ubuntu-24-04-x64";
 const API: &str = "https://api.digitalocean.com";
 const UNVERIFIED: &str = "DigitalOcean did not confirm the expected Droplet and ownership tags.";
+const CREATE_DENIED: &str = "DigitalOcean refused to create the Droplet. Check the team permissions, limits and launch settings before retrying.";
 const BOOTSTRAP: &str = include_str!("digitalocean-bootstrap.sh");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,14 +163,23 @@ impl Session {
             "--trace=false",
             "--verbose=false",
         ]);
-        tauminus_cli::run(
+        tauminus_cli::run_with_error_summary(
             "doctl",
             &self.program,
             &scoped,
-            &[("DIGITALOCEAN_ACCESS_TOKEN", token)],
+            tauminus_cli::ChildEnv {
+                set: &[("DIGITALOCEAN_ACCESS_TOKEN", token)],
+                remove: &[],
+            },
             self.deadline,
-            MAX_OUTPUT,
-            0,
+            (MAX_OUTPUT, 0),
+            |stderr, complete| {
+                if complete && create_refusal(stderr) {
+                    CREATE_DENIED.to_owned()
+                } else {
+                    String::new()
+                }
+            },
         )
         .await
         .map_err(|_| "DigitalOcean did not confirm the command.".into())
@@ -245,6 +255,26 @@ impl Session {
             _ => Err(UNVERIFIED.into()),
         }
     }
+}
+
+// godo's ErrorResponse identifies the failed HTTP method, URL and status.
+// A transport failure or a failed lookup after a successful POST has no such proof.
+fn create_refusal(stderr: &[u8]) -> bool {
+    let Ok(line) = std::str::from_utf8(stderr) else {
+        return false;
+    };
+    let line = line.trim_end_matches(['\r', '\n']);
+    if line.contains(['\r', '\n']) {
+        return false;
+    }
+    let line = line.strip_prefix("Error: ").unwrap_or(line);
+    let Some((status, detail)) = line
+        .strip_prefix("POST https://api.digitalocean.com/v2/droplets: ")
+        .and_then(|response| response.split_once(' '))
+    else {
+        return false;
+    };
+    matches!(status, "400" | "401" | "403" | "422" | "429") && !detail.trim().is_empty()
 }
 
 fn one(value: &Value) -> Option<&Value> {
@@ -369,8 +399,8 @@ impl Clis {
             .replace("@TEAM@", &r.scope.team)
             .replace("@LAUNCH@", &r.client_token);
         before_dispatch.await.map_err(CreateError::Rejected)?;
-        let reply = s
-            .json(&[
+        let run = s
+            .run(&[
                 "compute",
                 "droplet",
                 "create",
@@ -395,6 +425,15 @@ impl Clis {
                         .into(),
                 )
             })?;
+        if !run.status.success() {
+            return Err(if run.error == CREATE_DENIED && run.stdout.is_empty() {
+                CreateError::Rejected(CREATE_DENIED.into())
+            } else {
+                CreateError::Uncertain(UNVERIFIED.into())
+            });
+        }
+        let reply = serde_json::from_slice(&run.stdout)
+            .map_err(|_| CreateError::Uncertain(UNVERIFIED.into()))?;
         let m = one(&reply)
             .and_then(|v| machine(v, &r.scope))
             .ok_or_else(|| CreateError::Uncertain(UNVERIFIED.into()))?;

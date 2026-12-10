@@ -151,7 +151,7 @@ impl Machines {
             return;
         };
         let due = book.expired_droplets(time);
-        let manual = book.manual_droplet_cleanups();
+        let manual = book.manual_droplet_cleanups(time);
         drop(book);
         // A manual cleanup approval permits rechecking absence, never another DELETE.
         for (receipt, auto_delete) in due
