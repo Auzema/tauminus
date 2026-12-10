@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{SecretFlowCanaries, app_with_builder, call};
+use super::{SecretFlowCanaries, app_with_builder_in, call};
 use crate::vault::key_export::ExportPicker;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ fn require_log_receipt(output: &std::process::Output, receipt: &str) {
     clippy::disallowed_methods,
     reason = "the fixture waits for the other vault process to finish saving"
 )]
-fn commit_second_window_change(config: PathBuf, exported_fixture: &std::path::Path) {
+fn commit_second_window_change(config: PathBuf, exported_fixture: &Path) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -119,7 +119,17 @@ fn check_export_process(canaries: &SecretFlowCanaries) {
         "export child failed: {}",
         output.status
     );
-    check_process_key_body(&output, &destination.path().join(exported_filename()));
+    let exported = destination.path().join(exported_filename());
+    check_process_key_body(&output, &exported);
+    // Windows readers cannot read every SQLite file while its owning process
+    // holds byte-range locks. Inspect the disposable profile through shutdown.
+    let profile = destination.path().join("profile");
+    assert!(profile.join("config/settings.json").is_file());
+    let key = zeroize::Zeroizing::new(std::fs::read_to_string(exported).unwrap());
+    visit_profile_files(&profile, |contents| {
+        canaries.check("synthetic profile file", contents);
+        assert_no_key_body(contents, &key);
+    });
 }
 
 fn exported_filename() -> &'static std::ffi::OsStr {
@@ -132,7 +142,7 @@ fn exported_filename() -> &'static std::ffi::OsStr {
     std::ffi::OsStr::new("fixture.key")
 }
 
-fn check_process_key_body(output: &std::process::Output, exported_fixture: &std::path::Path) {
+fn check_process_key_body(output: &std::process::Output, exported_fixture: &Path) {
     let key = zeroize::Zeroizing::new(std::fs::read_to_string(exported_fixture).unwrap());
     for stream in [&output.stdout, &output.stderr] {
         assert_no_key_body(stream, &key);
@@ -219,8 +229,9 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
     };
     crate::init_logging();
     tracing::trace!("{EXPORT_LOG_RECEIPT}");
-    let (app, scratch) = app_with_builder(
-        "private-key-export",
+    let profile = Path::new(&export_dir).join("profile");
+    let app = app_with_builder_in(
+        &profile,
         |_| {},
         mock_builder()
             .manage(ExportPicker::<MockRuntime> {
@@ -284,7 +295,7 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
     chooser
         .consent
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let existing = scratch.0.join("existing");
+    let existing = profile.join("existing");
     std::fs::write(&existing, b"keep the old file").unwrap();
     *chooser.path.lock().unwrap() = Some(path.clone());
     assert_eq!(
@@ -338,13 +349,13 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
-    let after_change = scratch.0.join("after-second-window.key");
+    let after_change = profile.join("after-second-window.key");
     *chooser.path.lock().unwrap() = Some(after_change.clone());
-    *chooser.second_writer.lock().unwrap() = Some((scratch.0.join("config"), path.clone()));
+    *chooser.second_writer.lock().unwrap() = Some((profile.join("config"), path.clone()));
     assert_eq!(export(MASTER, public).unwrap_err()["code"], "store_failed");
     assert!(!after_change.exists());
     call(&app, "vault_unlock", json!({"password": MASTER})).unwrap();
-    let after_lock = scratch.0.join("after-lock.key");
+    let after_lock = profile.join("after-lock.key");
     *chooser.path.lock().unwrap() = Some(after_lock.clone());
     chooser
         .relock
@@ -356,13 +367,6 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
         chooser.questions.lock().unwrap().as_slice(),
         vec![format!("Fixture SSH ({})", id.as_str().unwrap()); 6]
     );
-    let config = scratch.0.join("config");
-    assert!(config.join("settings.json").is_file());
-    visit_profile_files(&scratch.0, |contents| {
-        app.state::<SecretFlowCanaries>()
-            .check("synthetic profile file", contents);
-        assert_no_key_body(contents, &bytes);
-    });
     for reply in replies.into_inner() {
         assert_no_key_body(&reply, &bytes);
     }
