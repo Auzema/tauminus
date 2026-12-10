@@ -271,16 +271,21 @@ with transcript.open("a") as f:
     print(json.dumps(dict(type="user",cwd=cwd,sessionId=sid,promptId=prompt,uuid=uid,message=dict(role="user",content=body))),file=f)
     print(json.dumps(dict(type="assistant",cwd=cwd,sessionId=sid,parentUuid=uid,uuid=str(uuid.uuid4()),message=dict(role="assistant",stop_reason="end_turn",content=[dict(type="text",text=reply)]))),file=f)
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
-if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")=="overlapping-raw" and body in ("overlap-first","overlap-second"):
-    import time
-    print("HOLD-STOP:"+body,flush=True)
-    deadline=time.monotonic()+20
-    while not pathlib.Path(body+".release").exists():
-        if time.monotonic()>=deadline: sys.exit("timed out waiting to release "+body)
-        time.sleep(0.01)
 if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Path("missing-stop").exists():
     cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
-    subprocess.run(cmd,shell=True,check=True,input=json.dumps(dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)).encode())
+    event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
+    def notify(e): subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
+    if body=="hold first Stop":
+        pathlib.Path("held-stop.json").write_text(json.dumps(event))
+    elif body=="release overlapping Stops":
+        held=json.loads(pathlib.Path("held-stop.json").read_text())
+        case=os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]
+        if case=="overlap-mismatch": event["transcript_path"]+=".other"
+        # Deliver the second Stop first. Replaying it cannot settle the missing first Stop.
+        notify(event)
+        notify(event)
+        if case!="overlap-missing": notify(held)
+    else: notify(event)
 
 "#;
 
@@ -344,7 +349,7 @@ for line in sys.stdin:
         transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
         with transcript.open("a") as f:
             print(json.dumps(dict(type="user",sessionId=sid,cwd=os.getcwd(),uuid=m["uuid"],message=m["message"])),file=f)
-        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw","stale-preview","missing-stop","cold-seed","overlapping-raw"): sys.exit(8)
+        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw","stale-preview","missing-stop","cold-seed","overlap-complete","overlap-missing","overlap-mismatch"): sys.exit(8)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
@@ -380,7 +385,6 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
     let restart = tempfile::tempdir().unwrap();
     for scenario in [
         "new",
-        "overlapping-raw",
         "added",
         "resume",
         "skip",
@@ -392,7 +396,11 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "large-history-replaced",
         "fresh-raw",
         "stale-preview",
-        "first-note",
+        "first-stale",
+        "first-current",
+        "overlap-complete",
+        "overlap-missing",
+        "overlap-mismatch",
         "missing-stop",
         "cold-seed",
         "cold-read",

@@ -172,12 +172,16 @@ impl ChatInput {
         true
     }
 
-    /// Raw notes wait for every submitted turn. Chat handoff still requires ordered turns.
-    /// The handoff additionally verifies each receipt against the saved messages.
+    /// Account for one distinct launch-scoped Stop. Raw may queue prompts, while a
+    /// destructive handoff also requires ordered prompts and verified saved messages.
     pub fn acknowledge(&self) {
         let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         s.raw_epoch = s.raw_epoch.saturating_add(1);
-        s.pending_stops = s.pending_stops.saturating_sub(1);
+        if let Some(pending) = s.pending_stops.checked_sub(1) {
+            s.pending_stops = pending;
+        } else {
+            s.uncertain = true;
+        }
         s.phase = match s.phase {
             Phase::AwaitingStop => Phase::Complete,
             Phase::Retired => Phase::Retired,
@@ -191,6 +195,13 @@ impl ChatInput {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .uncertain = true;
+    }
+
+    /// Revalidate any lease obtained before a repeated Stop narrowed the known
+    /// process ancestry. It supplies no credit for another pending submission.
+    pub fn replay_stop(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.raw_epoch = state.raw_epoch.saturating_add(1);
     }
 
     /// Epoch zero denotes an untouched launch. A completed turn is independent of
@@ -342,29 +353,6 @@ mod tests {
         input.invalidate_raw_turn();
         assert_eq!(input.with_raw_turn(next, || bytes.push(b'B')), None);
         assert_eq!(bytes, b"A");
-    }
-
-    #[test]
-    fn raw_notes_resume_after_both_overlapping_prompts_finish() {
-        let input = ChatInput::default();
-        assert!(input.record(&TerminalInput::Text("first\r".into())));
-        assert!(input.record(&TerminalInput::Text("second\r".into())));
-        assert_eq!(input.raw_turn(), None);
-        input.acknowledge();
-        assert_eq!(input.raw_turn(), None);
-        input.acknowledge();
-
-        let finished = input.raw_turn().expect("both Raw turns completed");
-        let mut delivered = Vec::new();
-        assert_eq!(
-            input.with_raw_turn(finished, || delivered.push(1)),
-            Some(())
-        );
-        assert_eq!(delivered, [1]);
-        assert!(
-            input.permanently_unavailable(),
-            "the ambiguous input still rules out a Chat handoff"
-        );
     }
 
     #[test]

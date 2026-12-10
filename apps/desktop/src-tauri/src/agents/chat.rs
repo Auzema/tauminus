@@ -687,8 +687,37 @@ pub(crate) struct RawNoteTarget {
     conversation: String,
 }
 
+fn raw_note_slot(
+    agents: &AgentsState,
+    sessions: &SessionManager,
+    paths: &crate::Paths,
+    row: &tauminus_app::agents::AgentRow,
+    session: SessionId,
+    conversation: &str,
+) -> Result<Option<Arc<Slot>>, CommandError> {
+    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
+        || row.key.host != HostRef::Local
+    {
+        return Ok(None);
+    }
+    // An enrolled PTY keeps this requirement across renderer reloads and
+    // registry loss. A cold, unenrolled PTY still cannot bypass a saved delivery.
+    if !sessions.tracks_chat_input(session)? {
+        let directory = paths.local_data_dir.join("chat-note-deliveries");
+        let project = row
+            .project
+            .as_ref()
+            .ok_or_else(|| refused("The selected note project changed."))?;
+        if !delivery::has_journal(&directory, project, conversation).map_err(refused)? {
+            return Ok(None);
+        }
+    }
+    agents.chats.slot(&row.key).map(Some)
+}
+
 pub(super) fn raw_write_turn(
     agents: &AgentsState,
+    sessions: &SessionManager,
     paths: &crate::Paths,
     session: SessionId,
     conversation: &str,
@@ -703,26 +732,8 @@ pub(super) fn raw_write_turn(
     {
         return Err(changed());
     }
-    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
-        || row.key.host != HostRef::Local
-    {
+    let Some(slot) = raw_note_slot(agents, sessions, paths, &row, session, conversation)? else {
         return Ok(None);
-    }
-    let slot = match agents.chats.slot(&row.key) {
-        Ok(slot) => slot,
-        Err(error) => {
-            let directory = paths.local_data_dir.join("chat-note-deliveries");
-            if delivery::has_journal(
-                &directory,
-                row.project.as_ref().ok_or_else(changed)?,
-                conversation,
-            )
-            .map_err(refused)?
-            {
-                return Err(error);
-            }
-            return Ok(None);
-        }
     };
     let mut epoch = None;
     if slot.session == session
@@ -741,6 +752,10 @@ pub(super) fn raw_write_turn(
 /// A renderer can restart in Raw without ever having opened the preceding Chat.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects session, project and note services"
+)]
 pub(crate) async fn agent_chat_raw_note_receipt(
     target: RawNoteTarget,
     text: String,
@@ -748,6 +763,7 @@ pub(crate) async fn agent_chat_raw_note_receipt(
     paths: State<'_, crate::Paths>,
     db: State<'_, crate::settings::StateDb>,
     agents: State<'_, AgentsState>,
+    sessions: State<'_, Arc<SessionManager>>,
     projects: State<'_, ProjectsState>,
 ) -> Result<Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>, CommandError> {
     let key = target.key.try_into()?;
@@ -770,24 +786,18 @@ pub(crate) async fn agent_chat_raw_note_receipt(
             .ok_or_else(changed)
     };
     let row = check_row()?;
-    let project = row.project.ok_or_else(changed)?;
-    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
-        || key.host != HostRef::Local
-    {
+    let Some(slot) = raw_note_slot(
+        &agents,
+        &sessions,
+        &paths,
+        &row,
+        target.session.into(),
+        &target.conversation,
+    )?
+    else {
         return Ok(None);
-    }
-    let directory = paths.local_data_dir.join("chat-note-deliveries");
-    let journal =
-        delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)?;
-    let slot = match agents.chats.slot(&key) {
-        Ok(slot) => slot,
-        Err(_) if !journal => return Ok(None),
-        Err(_) => {
-            return Err(refused(
-                "The saved note delivery cannot be verified for this raw CLI.",
-            ));
-        }
     };
+    let project = row.project.ok_or_else(changed)?;
     let view = slot.view.lock().await;
     let check = || {
         check_row()?;
@@ -804,7 +814,8 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         Ok(())
     };
     check()?;
-    if !journal {
+    let directory = paths.local_data_dir.join("chat-note-deliveries");
+    if !delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)? {
         return Ok(None);
     }
     let request = note_request(

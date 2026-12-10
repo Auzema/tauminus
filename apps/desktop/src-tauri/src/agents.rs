@@ -2227,6 +2227,7 @@ pub(crate) fn agent_gate_user_send(
 #[specta::specta]
 pub(crate) async fn agent_write_user_send(
     paths: State<'_, crate::Paths>,
+    sessions: State<'_, Arc<tauminus_app::SessionManager>>,
     agents: State<'_, AgentsState>,
     session: SessionHandle,
     data: String,
@@ -2247,7 +2248,8 @@ pub(crate) async fn agent_write_user_send(
                         "The selected note pane changed.",
                     ));
                 }
-                guard.raw_turn = chat::raw_write_turn(&agents, &paths, guard.session, &id)?;
+                guard.raw_turn =
+                    chat::raw_write_turn(&agents, &sessions, &paths, guard.session, &id)?;
             }
             Ok(guard)
         })

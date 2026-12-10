@@ -4,6 +4,7 @@
 //! One private, launch-scoped receiver for the CLI's documented Stop hook.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
@@ -32,6 +33,45 @@ pub(super) struct Stop {
 struct Receipts {
     handoff: Vec<Receipt>,
     latest: Option<Receipt>,
+    // A replay may arrive during any later submission on this socket.
+    seen: HashMap<String, [u8; 32]>,
+}
+
+impl Receipts {
+    fn record(&mut self, mut value: Receipt, expected: &str, input: &tauminus_app::ChatInput) {
+        if value.conversation != expected {
+            input.invalidate_raw_turn();
+        }
+        if self.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
+            self.handoff.push(value.clone());
+        }
+        if let Some(previous) = &self.latest {
+            if previous.cwd != value.cwd || previous.transcript != value.transcript {
+                input.invalidate_raw_turn();
+            }
+            // An inspection of the live CLI must authenticate every contributing
+            // callback, including an earlier Stop received during an overlap.
+            value
+                .ancestors
+                .retain(|owner| previous.ancestors.contains(owner));
+        }
+        if let Some(assistant) = self.seen.get(&value.prompt) {
+            if assistant != &value.assistant {
+                input.invalidate_raw_turn();
+            }
+            self.latest = Some(value);
+            input.replay_stop();
+            return;
+        }
+        // Refuse further evidence if this launch exhausts its replay ledger.
+        if self.seen.len() >= 65_536 {
+            input.invalidate_raw_turn();
+            return;
+        }
+        self.seen.insert(value.prompt.clone(), value.assistant);
+        self.latest = Some(value);
+        input.acknowledge();
+    }
 }
 
 impl Drop for Stop {
@@ -76,15 +116,7 @@ impl Stop {
                     tokio::time::timeout(Duration::from_secs(2), receive(&mut stream, &curl)).await
                 {
                     let mut stored = store.lock().unwrap_or_else(PoisonError::into_inner);
-                    if value.conversation != conversation {
-                        // A delayed callback for the launch UUID cannot undo an observed branch.
-                        input.invalidate_raw_turn();
-                    }
-                    if stored.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
-                        stored.handoff.push(value.clone());
-                    }
-                    stored.latest = Some(value);
-                    input.acknowledge();
+                    stored.record(value, &conversation, &input);
                 } else {
                     input.invalidate_raw_turn();
                 }
