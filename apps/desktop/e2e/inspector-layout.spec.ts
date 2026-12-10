@@ -36,3 +36,21 @@ for (const width of [200, 248, 360]) {
     await expect(page.getByRole("menu", { name: "Project folder actions" })).toBeVisible();
   });
 }
+
+test("returns focus to the keyboard opener after dismissing the Files inspector sheet", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.goto("/");
+  const opener = page.getByRole("button", { name: "Show Inspector" });
+  await opener.press("Enter");
+  const sheet = page.getByRole("dialog", { name: "Inspector" });
+  await sheet.getByRole("textbox", { name: /Filter files/ }).press("Escape");
+  await expect(sheet).toHaveCount(0);
+  // A pending terminal focus request can still run after the sheet unmounts.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+  await expect(opener).toBeFocused();
+});

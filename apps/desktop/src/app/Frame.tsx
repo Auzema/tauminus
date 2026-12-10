@@ -125,7 +125,7 @@ export interface FrameProps {
   /** The app menu's entries. An entry with no `run` is unavailable and shows its reason. */
   menu: readonly MenuEntry[];
   onSearch: () => void;
-  /** A sheet went away: hand the keyboard back to the work area. */
+  /** The sidebar was dismissed. Return keyboard focus to the work area. */
   onDismiss?: () => void;
   /** Whether the narrow window's sidebar sheet is open. Held by the caller so a command can open it. */
   navSheet: boolean;
@@ -266,8 +266,7 @@ export function Frame({
   const closeInspectorSheet = useCallback(() => {
     setInspectorSheet(false);
     if (overlayOpen) onCloseInspectorOverlay?.();
-    onDismiss?.();
-  }, [overlayOpen, onCloseInspectorOverlay, onDismiss]);
+  }, [overlayOpen, onCloseInspectorOverlay]);
 
   const navShown = mode === "narrow" ? navSheetOpen : navDocked;
   useLayoutEffect(
