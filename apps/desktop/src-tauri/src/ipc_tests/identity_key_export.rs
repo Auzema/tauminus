@@ -218,6 +218,7 @@ fn private_key_export_scanner_detects_a_body_only_marker() {
 fn seed_export_profile(
     profile: &Path,
     canaries: SecretFlowCanaries,
+    selected_key: &str,
 ) -> (tauri::App<MockRuntime>, Value, Value) {
     let app = app_with_builder_in(
         profile,
@@ -234,7 +235,7 @@ fn seed_export_profile(
     let id = call(
         &app,
         "identity_save",
-        json!({"identity":{"name":"Fixture SSH","generate":"ed25519"}}),
+        json!({"identity":{"name":"Fixture SSH","privateKey":selected_key}}),
     )
     .unwrap();
     call(
@@ -310,7 +311,10 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
     crate::init_logging();
     tracing::trace!("{EXPORT_LOG_RECEIPT}");
     let profile = Path::new(&export_dir).join("profile");
-    let (app, id, login) = seed_export_profile(&profile, canaries);
+    let selected_key = tauminus_ssh::generate_key(tauminus_domain::KeyKind::Ed25519, "fixture")
+        .unwrap()
+        .private_key;
+    let (app, id, login) = seed_export_profile(&profile, canaries, selected_key.as_str());
     let listed = call(&app, "identities_list", json!({})).unwrap();
     let identities = listed.as_array().unwrap();
     assert_eq!(identities.len(), 3);
@@ -369,6 +373,10 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
     let bytes = check_export_dialog(&chooser, &path, public.as_str().unwrap(), || {
         export(MASTER, public)
     });
+    assert!(
+        bytes.as_bytes() == selected_key.as_bytes(),
+        "selected file differs from the original synthetic key"
+    );
     let after_change = profile.join("after-second-window.key");
     *chooser.path.lock().unwrap() = Some(after_change.clone());
     *chooser.second_writer.lock().unwrap() = Some((profile.join("config"), path.clone()));
