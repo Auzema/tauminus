@@ -11,6 +11,7 @@ import { Workbench } from "./workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { InventoryView } from "@/ipc/preflight.ts";
 
@@ -19,6 +20,61 @@ afterEach(async () => {
   shell?.dispose();
   await page.viewport(1200, 760);
 });
+
+it.each(["jump", "identity", "vault user"] as const)(
+  "clears the host mark and discards a pending result when only the %s changes",
+  async (change) => {
+    await page.viewport(390, 844);
+    const settings = fakeSettings();
+    const vault = fakeVault();
+    await vault.create("fixture password");
+    const login = await vault.saveIdentity({ name: "Deploy", user: "deploy" });
+    const other = await vault.saveIdentity({ name: "Release", user: "release" });
+    await settings.set("connections.identity", login);
+    const inventory = new FakeInventory();
+    const empty = await inventory.get("web");
+    const first = await inventory.run("web");
+    let stored = first;
+    vi.spyOn(inventory, "get").mockImplementation(async (id) => (id === "web" ? stored : empty));
+    let finish!: (result: InventoryView) => void;
+    vi.spyOn(inventory, "run").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    shell = new Workbench({
+      hosts: fakeHosts(),
+      vault,
+      settings,
+      sessions: fakeSessions,
+      preflight: inventory,
+      userAgent: "test",
+      storage: sessionStorage,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    await shell.settings.load();
+    await shell.vault.refresh();
+    await shell.hosts.saveHost({ id: "web", label: "Build machine", address: "10.0.0.2" });
+    const screen = await render(<Root shell={shell} />);
+    const nav = screen.getByRole("navigation", { name: "Workspace views" });
+    await nav.getByRole("button", { name: "Hosts" }).click();
+    const row = screen.getByRole("region", { name: "Build machine", exact: true });
+    const mark = () => row.element().querySelector("[data-os]")?.getAttribute("data-os");
+    await expect.poll(mark).toBe("Ubuntu");
+    const pending = shell.preflight!.run("web");
+    stored = empty;
+    if (change === "jump") shell.settings.take(await settings.set("connections.jump", "bastion"));
+    if (change === "identity")
+      shell.settings.take(await settings.override("web", "connections.identity", other), "web");
+    if (change === "vault user")
+      await shell.vault.saveIdentity({ id: login, name: "Deploy", user: "replacement" });
+    finish(first);
+    expect(await pending).toBe(first);
+    await expect.poll(mark).toBe("");
+  },
+);
 
 it.each([
   { width: 1200, height: 760, phone: false },

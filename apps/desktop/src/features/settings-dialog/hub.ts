@@ -48,6 +48,11 @@ interface Watch {
 const sameConfig = (a: TerminalConfig, b: TerminalConfig): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
 
+export interface ConnectionDefaults {
+  identity: string;
+  jump: string;
+}
+
 export class SettingsHub {
   readonly controller = new SettingsController();
   readonly client: SettingsClient | undefined;
@@ -75,6 +80,8 @@ export class SettingsHub {
   readonly #appChanged = new Set<() => void>();
   /** null marks an unread scope; undefined is a successfully read, empty identity. */
   #appIdentity: string | null | undefined = null;
+  #appJump = "";
+  readonly #connectionsChanged = new Set<() => void>();
   #identityLookup: (host: string) => string | null | undefined = () =>
     this.client ? null : undefined;
   readonly #identityListeners = new Set<() => void>();
@@ -241,14 +248,24 @@ export class SettingsHub {
     for (const listener of this.#identityListeners) listener();
   }
 
+  connectionDefaults(host: string | null): ConnectionDefaults {
+    const overrides = host === null ? undefined : this.#overrides.get(host);
+    const identity = overrides?.get("connections.identity");
+    const jump = overrides?.get("connections.jump");
+    return {
+      identity: typeof identity === "string" ? identity : (this.#appIdentity ?? ""),
+      jump: typeof jump === "string" ? jump : this.#appJump,
+    };
+  }
+
+  onConnectionsChange(listener: () => void): () => void {
+    this.#connectionsChanged.add(listener);
+    return () => this.#connectionsChanged.delete(listener);
+  }
+
   /** Metadata-only invalidation for consumers of the effective next connection. */
   connectionScope(host: string | null) {
-    const current = () =>
-      JSON.stringify(
-        this.#resolved(host)
-          .filter((v) => v.id === "connections.identity" || v.id === "connections.jump")
-          .map((v) => [v.id, v.value]),
-      );
+    const current = () => JSON.stringify(this.connectionDefaults(host));
     return {
       current,
       subscribe: (listener: () => void) => {
@@ -259,8 +276,12 @@ export class SettingsHub {
     };
   }
 
-  /** Tells the terminals whose settings now differ from what they were last told. */
-  #tellTerminals(host: string | undefined): void {
+  /** Notify a single changed scope, or all scopes after loading host overrides. */
+  #tellTerminals(host: string | undefined, previous?: ConnectionDefaults): void {
+    const current = this.connectionDefaults(host ?? null);
+    if (!previous || current.jump !== previous.jump || current.identity !== previous.identity) {
+      for (const listener of this.#connectionsChanged) listener();
+    }
     for (const watch of this.#connectionWatches) {
       if (host !== undefined && watch.host !== host) continue;
       const next = this.connectionScope(watch.host).current();
@@ -283,6 +304,7 @@ export class SettingsHub {
    * readers; a host scope feeds that host's overrides.
    */
   take(views: readonly SettingView[], host?: string): void {
+    const previousConnection = this.connectionDefaults(host ?? null);
     if (host !== undefined) {
       const previousIdentity = this.#overrides.get(host)?.get("connections.identity");
       this.#changedAt.set(host, ++this.#tick);
@@ -297,10 +319,11 @@ export class SettingsHub {
       if (this.#overrides.get(host)?.get("connections.identity") !== previousIdentity) {
         this.#refreshIdentityLookup();
       }
-      this.#tellTerminals(host);
+      this.#tellTerminals(host, previousConnection);
       return;
     }
     this.#views = views;
+    this.#appJump = views.find((view) => view.id === "connections.jump")?.value.text ?? "";
     const identity = views.find((view) => view.id === "connections.identity")?.value.text;
     if (this.#appIdentity !== identity) {
       this.#appIdentity = identity;
@@ -315,7 +338,7 @@ export class SettingsHub {
       this.#keymapText = keymap;
       this.#keymapChanged(keymap);
     }
-    this.#tellTerminals(undefined);
+    this.#tellTerminals(undefined, previousConnection);
     for (const changed of this.#appChanged) changed();
   }
 

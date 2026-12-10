@@ -149,6 +149,50 @@ describe("HostSystems", () => {
     expect(systems.system("web")).toBe("Windows");
   });
 
+  test.each([true, false])(
+    "a stored read during a live check cannot hide its result (read first: %s)",
+    async (readFirst) => {
+      const { fake, reads, runs } = client();
+      const systems = new HostSystems(fake);
+      const api = systems.client!;
+      const live = api.run("web");
+      const cached = api.get("web");
+      const stored = inventory(readFirst ? undefined : "Windows");
+      if (readFirst) {
+        reads[0]!.resolve(stored);
+        await cached;
+      }
+      runs[0]!.resolve(inventory("Darwin"));
+      await live;
+      if (!readFirst) {
+        reads[0]!.resolve(stored);
+      }
+      expect(await cached).toBe(stored);
+      expect(systems.system("web")).toBe("Darwin");
+    },
+  );
+
+  test("a launcher shares the row's lookup and waits for a slot to read another host", async () => {
+    const { fake, reads } = client();
+    const systems = new HostSystems(fake);
+    const api = systems.client!;
+    const ids = Array.from({ length: SYSTEM_REQUESTS }, (_, i) => `h${i}`);
+    for (const id of ids) systems.watch(id, () => {});
+    const shared = api.get("h0");
+    const stop = systems.watch("other", () => {});
+    const queued = api.get("other");
+    stop();
+    expect(reads.map((read) => read.host)).toEqual(ids);
+    const known = inventory("Darwin");
+    reads[0]!.resolve(known);
+    expect(await shared).toBe(known);
+    await settle();
+    expect(reads.map((read) => read.host)).toEqual([...ids, "other"]);
+    const failure = new Error("inventory unavailable");
+    reads.at(-1)!.reject(failure);
+    await expect(queued).rejects.toBe(failure);
+  });
+
   test("keeps no system for This computer: its mark comes from the platform", async () => {
     const { fake, reads, runs } = client();
     const systems = new HostSystems(fake);
