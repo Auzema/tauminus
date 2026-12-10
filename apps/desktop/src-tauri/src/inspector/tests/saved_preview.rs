@@ -15,19 +15,22 @@ use tauminus_domain::{
 
 #[derive(Default)]
 struct OneSlot {
-    logins: AtomicUsize,
+    logins: std::sync::Mutex<Vec<String>>,
     opens: Arc<AtomicUsize>,
 }
 
 impl SshConnector for OneSlot {
     fn connection<'a>(
         &'a self,
-        _: &'a SshTarget,
+        target: &'a SshTarget,
         _: Arc<dyn Prompter>,
         _: Arc<Credentials>,
         _: bool,
     ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
-        self.logins.fetch_add(1, Ordering::SeqCst);
+        self.logins
+            .lock()
+            .unwrap()
+            .push(target.destination.user.as_str().to_owned());
         Box::pin(async {
             Ok(Arc::new(SingleSubsystem(self.opens.clone())) as Arc<dyn SshConnection>)
         })
@@ -98,13 +101,13 @@ fn saved_preview_commands_share_files_single_subsystem() {
             std::fs::write(root.join("small"), b"hello").unwrap();
             std::fs::write(root.join("large"), vec![b'z'; 11 * 1024 * 1024]).unwrap();
             let mut hosts = Inventory::default();
-            hosts
-                .put_host(Host::new(
-                    HostId::parse("saved").unwrap(),
-                    Label::parse("Saved").unwrap(),
-                    HostName::parse("test.invalid").unwrap(),
-                ))
-                .unwrap();
+            let mut host = Host::new(
+                HostId::parse("saved").unwrap(),
+                Label::parse("Saved").unwrap(),
+                HostName::parse("test.invalid").unwrap(),
+            );
+            host.settings.user = Some(tauminus_domain::UserName::parse("preview-user").unwrap());
+            hosts.put_host(host).unwrap();
             let store = tauminus_store::JsonHostStore::new(config.join("hosts.json"));
             tauri::async_runtime::block_on(async {
                 let (_, version) = store.load().await.unwrap();
@@ -181,7 +184,126 @@ fn saved_preview_commands_share_files_single_subsystem() {
     // A save from the editor goes over the same file subsystem the reads used.
     save_small(&app, &scope_json, &root);
     assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
-    assert_eq!(connector.logins.load(Ordering::SeqCst), 1);
+    assert_eq!(connector.logins.lock().unwrap().len(), 1);
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the child clears the local login environment without affecting other tests"
+)]
+fn identity_only_inspector_reads_on_the_connected_account() {
+    const CHILD: &str = "TAUMINUS_TEST_IDENTITY_ONLY_INSPECTOR";
+    if std::env::var_os(CHILD).is_none() {
+        let thread = std::thread::current();
+        let name = thread.name().expect("named libtest thread");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--color", "never"])
+            .env(CHILD, "1")
+            .env_remove("USER")
+            .env_remove("LOGNAME")
+            .env_remove("USERNAME")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    for variable in ["USER", "LOGNAME", "USERNAME"] {
+        assert!(std::env::var_os(variable).is_none(), "{variable}");
+    }
+    check_identity_only_project_reads();
+}
+
+fn check_identity_only_project_reads() {
+    let connector = Arc::new(OneSlot::default());
+    let (send, chunks) = std::sync::mpsc::channel();
+    let builder = tauri::test::mock_builder()
+        .manage(connector.clone() as Arc<dyn SshConnector>)
+        .channel_interceptor(move |_, tauri::ipc::CallbackFn(id), _, body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                send.send((id, bytes.clone())).unwrap();
+            }
+            true
+        });
+    let (app, _scratch) = app_with_builder(
+        "identity-only-inspector",
+        |config| {
+            let root = config.join("work");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("notes.txt"), b"public notes\n").unwrap();
+            std::fs::write(
+                config.join("projects.json"),
+                serde_json::to_vec(&json!({
+                    "version": 1, "projects": [{"id": "work", "name": "work", "path": root,
+                        "host": "saved", "origin": {"kind": "manual"}, "order": 0}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        },
+        builder,
+    );
+    call(
+        &app,
+        "vault_create",
+        json!({"password": "fixture passphrase"}),
+    )
+    .unwrap();
+    let identity = call(
+        &app,
+        "identity_save",
+        json!({"identity": {"name": "Project reader", "user": "report-reader"}}),
+    )
+    .unwrap();
+    let saved = call(
+        &app,
+        "host_save",
+        json!({"host": {"id": "saved", "label": "Saved", "address": "fixture.invalid",
+            "settings": {"identity": identity}}}),
+    )
+    .unwrap();
+    assert_eq!(saved["hosts"][0]["settings"]["identity"], identity);
+    assert!(saved["hosts"][0]["settings"]["user"].is_null());
+    assert!(saved["hosts"][0]["target"].is_null());
+    assert!(
+        saved["hosts"][0]["problem"].is_null(),
+        "{}",
+        saved["hosts"][0]
+    );
+    call(
+        &app,
+        "project_connect",
+        json!({"host": "saved", "onPrompt": "__CHANNEL__:70"}),
+    )
+    .unwrap();
+    assert_eq!(*connector.logins.lock().unwrap(), ["report-reader"]);
+
+    let entries = call(&app, "fs_list", json!({"projectId": "work", "path": ""})).unwrap();
+    assert_eq!(entries["entries"][0]["name"], "notes.txt");
+    let context = call(&app, "inspector_context", json!({"projectId": "work"})).unwrap();
+    let root = fs::resolve_scope(&app.state::<ProjectsState>(), "work")
+        .unwrap()
+        .root;
+    let read = call(
+        &app,
+        "inspector_read",
+        json!({"projectId": "work", "scope": {"host": "saved", "root": root.as_str(), "context": context},
+            "path": "notes.txt", "onData": "__CHANNEL__:73"}),
+    )
+    .unwrap();
+    assert_eq!(read["kind"], "text");
+    assert_eq!(read["byteLength"], json!(13.0));
+    assert_eq!(
+        chunks.try_iter().collect::<Vec<_>>(),
+        [(73, b"public notes\n".to_vec())]
+    );
+    assert_eq!(*connector.logins.lock().unwrap(), ["report-reader"]);
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
 }
 
 /// Saves `small`, which held `hello`, as `edited`.

@@ -62,6 +62,7 @@ pub mod workspaces;
 
 pub use connections::{
     AuthorizedTarget, Connections, DialPermit, Draft, LiveKey, Login, LoginError, LoginGate,
+    SavedLiveKey,
 };
 pub use files::{
     ConflictChoice, Direction, FileVersion, Files, FilesError, MAX_QUEUED, MAX_SESSIONS,
@@ -79,8 +80,8 @@ pub use host_access::{
     BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshBroker, SshHosts,
 };
 pub use hosts::{
-    ConfigState, Duplicated, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP, ImportReport,
-    PolicyMarks, Reading, config_states_in,
+    ConfigState, Duplicated, FileImportRow, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP,
+    ImportReport, PolicyMarks, Reading, config_states_in,
 };
 pub use local::{LocalShells, UnknownShell};
 pub use mosh::{MoshOpenError, MoshSessions};

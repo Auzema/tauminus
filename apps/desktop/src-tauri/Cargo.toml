@@ -21,6 +21,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 bench-session-load = []
 # Correlates the quiet local PTY with raw Tauri dispatches in the terminal benchmark.
 bench-terminal-trace = []
+# Isolates app directories under TAUMINUS_BENCH_PROFILE for cross-platform mixed-load runs.
+bench-mixed-profile = []
 
 [build-dependencies]
 # Pin the native helper resource. RustCrypto's SHA-256 is already locked for
@@ -45,11 +47,14 @@ x509-parser = { version = "0.18", default-features = false }
 # Already in the dependency tree via tauri-plugin-updater; used to reverify
 # persisted Windows updates offline on the next start after Later.
 base64 = "0.23"
+# Authenticate fallback descriptors without exposing the webview's invoke key.
+# Existing RustCrypto dependencies, MIT OR Apache-2.0.
+hmac = "=0.13.0"
 minisign-verify = "0.3"
 open.workspace = true
 rand = "0.10"
 semver = "1"
-# Stable identifiers for registered sibling worktrees; already locked for the desktop build.
+# Stable worktree identifiers and authenticated IPC fallback descriptors.
 sha2 = { version = "=0.11.3", default-features = false }
 serde.workspace = true
 # tauri::generate_context! reads plugin configuration with it.
@@ -77,6 +82,8 @@ tauminus-runtime.workspace = true
 # unstable: `Window::add_child`, the child webview the preview is (ADR 0046).
 # tray-icon: the OS system tray for Close-to-tray and Show/Quit (spec 10-R11).
 tauri = { workspace = true, features = ["specta", "tray-icon", "unstable"] }
+# The patched, already-transitive Wry exposes its first native body read.
+wry = { version = "=0.58.2", default-features = false }
 tauri-specta.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-notification.workspace = true
@@ -121,6 +128,8 @@ javascriptcore-rs = "2"
 arboard.workspace = true
 
 [dev-dependencies]
+# Compile the native Wry boundary checks against the same locked platform dependencies.
+wry = { version = "=0.58.2", default-features = false, features = ["protocol-tests"] }
 # The desktop S3 fixture reuses the sync crate's SigV4 implementation.
 hmac = "=0.13.0"
 sha2 = { version = "=0.11.3", default-features = false }

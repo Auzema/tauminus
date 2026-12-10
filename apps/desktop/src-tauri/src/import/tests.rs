@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn scratch(name: &str) -> PathBuf {
+pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tauminus-import-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -181,7 +181,7 @@ fn a_sessions_link_is_not_followed() {
 }
 
 /// A book on a host file in `dir`.
-async fn book_in(dir: &Path) -> HostBook {
+pub(super) async fn book_in(dir: &Path) -> HostBook {
     HostBook::open(std::sync::Arc::new(tauminus_store::JsonHostStore::new(
         dir.join("hosts.json"),
     )))

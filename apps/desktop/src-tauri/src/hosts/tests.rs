@@ -83,7 +83,7 @@ async fn a_saved_host_lists_with_its_resolved_target() {
     db.tags = vec!["Prod".into(), "db".into()];
     db.settings.port = Some(2200);
     let host = parse_host(&book, db).unwrap();
-    let listed = view(&book.edit(|i| i.put_host(host)).await.unwrap(), 0);
+    let listed = view(&book, &book.edit(|i| i.put_host(host)).await.unwrap(), 0);
 
     let db = &listed.hosts[0];
     assert_eq!(db.address, "db.internal");
@@ -251,7 +251,7 @@ async fn prod_hosts_are_guarded_and_their_commands_checked() {
         })
         .await
         .unwrap();
-    let guarded: Vec<_> = view(&inventory, 0)
+    let guarded: Vec<_> = view(&book, &inventory, 0)
         .hosts
         .iter()
         .map(|h| (h.id.clone(), h.guarded))
@@ -515,6 +515,7 @@ async fn forwarding_rules_save_list_and_survive_an_edit_that_omits_them() {
     let host = parse_host(&book, db).unwrap();
     let id = host.id.to_string();
     let listed = view(
+        &book,
         &book
             .edit(|i| {
                 put_host(
@@ -542,6 +543,7 @@ async fn forwarding_rules_save_list_and_survive_an_edit_that_omits_them() {
     renamed.id = Some(id.clone());
     let host = parse_host(&book, renamed).unwrap();
     let listed = view(
+        &book,
         &book
             .edit(|i| {
                 put_host(
@@ -567,6 +569,7 @@ async fn forwarding_rules_save_list_and_survive_an_edit_that_omits_them() {
     cleared.forwards = Some(vec![]);
     let host = parse_host(&book, cleared).unwrap();
     let listed = view(
+        &book,
         &book
             .edit(|i| {
                 put_host(
@@ -599,6 +602,7 @@ async fn startup_snippets_save_and_survive_an_edit_that_omits_them() {
         ..Keep::default()
     };
     let listed = view(
+        &book,
         &book.edit(|i| put_host(i, host, keep(false))).await.unwrap(),
         0,
     );
@@ -608,6 +612,7 @@ async fn startup_snippets_save_and_survive_an_edit_that_omits_them() {
     renamed.id = Some(id.clone());
     let host = parse_host(&book, renamed).unwrap();
     let listed = view(
+        &book,
         &book.edit(|i| put_host(i, host, keep(true))).await.unwrap(),
         0,
     );
@@ -696,7 +701,11 @@ async fn a_telnet_host_lists_as_one_and_connects_on_23() {
         startup: true,
         ..Keep::default()
     };
-    let listed = view(&book.edit(|i| put_host(i, host, keep)).await.unwrap(), 0);
+    let listed = view(
+        &book,
+        &book.edit(|i| put_host(i, host, keep)).await.unwrap(),
+        0,
+    );
     assert_eq!(listed.hosts[0].protocol, ProtocolSpec::Telnet);
     let target = book.telnet_target(&id).await.unwrap();
     assert_eq!(target.port, tauminus_domain::TELNET_PORT);
@@ -711,7 +720,7 @@ async fn a_mosh_host_behind_a_proxy_cannot_open_but_keeps_its_files() {
     db.protocol = Protocol::Mosh;
     db.settings.route = Some(Route::ProxyCommand("nc %h %p".into()));
     let inventory = book.edit(|i| i.put_host(db)).await.unwrap();
-    let view = view(&inventory, 0);
+    let view = view(&book, &inventory, 0);
     let host = &view.hosts[0];
     assert!(host.target.is_some(), "files and forwards still reach it");
     assert!(

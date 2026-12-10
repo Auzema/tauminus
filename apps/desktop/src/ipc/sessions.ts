@@ -96,7 +96,7 @@ export type SessionSpec =
       kind: "host";
       hostId: string;
       label: string;
-      target: SshTargetSpec;
+      target: SshTargetSpec | null;
       plain?: boolean;
       project?: string;
       folder?: string;
@@ -566,8 +566,13 @@ export const tauriSessions: SessionClient = {
       resize: (next) => done(commands.sessionResize(id, next)),
       acknowledge: (bytes) => done(commands.sessionAcknowledge(id, bytes)),
       close: () => done(commands.sessionClose(id)),
-      fillOffer: () => unwrap(commands.sessionFillOffer(id)),
-      fillPassword: (seen) => done(commands.sessionFillPassword(id, seen)),
+      // A local PTY has no saved host login to offer.
+      ...(spec.kind === "local"
+        ? {}
+        : {
+            fillOffer: () => unwrap(commands.sessionFillOffer(id)),
+            fillPassword: (seen: number) => done(commands.sessionFillPassword(id, seen)),
+          }),
     };
   },
   localShells: () => unwrap(commands.localShells()),

@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { plainSshSpec, specFor } from "@/features/workspace/session-place.ts";
 import type {
   AnswerSpec,
   CommandError,
@@ -219,6 +220,38 @@ describe("opening a saved host", () => {
     await expect(opened).resolves.toMatchObject({ id: 51 });
     expect(commands.hostOpenBegin).toHaveBeenCalledWith("db", "shell");
     expect(commands.hostConnect.mock.calls[0]?.slice(0, 4)).toEqual(["db", 19, true, SIZE]);
+  });
+
+  it("opens an identity-backed host by ID when its display username is pending", async () => {
+    const host = {
+      id: "db",
+      label: "DB",
+      address: "fixture.invalid",
+      protocol: "ssh" as const,
+      settings: { identity: "reader" },
+      group: null,
+      target: null,
+      problem: null,
+      notes: "",
+      favourite: false,
+      tags: [],
+      guarded: false,
+      forwardsAgent: false,
+      forwards: [],
+      startup: [],
+    };
+    const spec = specFor(host);
+    if (typeof spec === "string") throw new Error(spec);
+    expect(spec).toMatchObject({ kind: "host", hostId: "db", target: null });
+    expect(plainSshSpec(host)).toMatchObject({ hostId: "db", plain: true });
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(19));
+    commands.hostConnect.mockResolvedValueOnce(ok(51));
+    await expect(savedOpen(spec).opened).resolves.toMatchObject({ id: 51 });
+    expect(commands.hostOpenBegin).toHaveBeenCalledWith("db", "shell");
+    expect(commands.hostConnect.mock.calls[0]?.slice(0, 2)).toEqual(["db", 19]);
+    const invalid = { ...host, problem: "No username for the jump host" };
+    expect(specFor(invalid)).toBe(invalid.problem);
+    expect(plainSshSpec(invalid)).toBeUndefined();
   });
 
   it("detaches a late tmux control without publishing windows or opening a pane", async () => {
@@ -754,7 +787,9 @@ describe("tauriSessions", () => {
     shells.length = 0;
     const events = { onOutput: () => {}, onExit: () => {} };
     const size = { cols: 80, rows: 24 };
-    await tauriSessions.open({ kind: "local", project: "api" }, size, events);
+    const local = await tauriSessions.open({ kind: "local", project: "api" }, size, events);
+    expect(Object.hasOwn(local, "fillOffer")).toBe(false);
+    expect(Object.hasOwn(local, "fillPassword")).toBe(false);
     await tauriSessions.open({ kind: "local", project: "home" }, size, events);
     expect(shells).toEqual([
       ["api", null],

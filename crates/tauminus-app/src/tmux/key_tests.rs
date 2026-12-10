@@ -29,7 +29,7 @@ use crate::ports::{
     BoxFuture, ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
     SshConnector, TunnelError,
 };
-use crate::{Connections, LiveKey, SessionConfig};
+use crate::{Connections, LiveKey, SavedLiveKey, SessionConfig};
 
 /// A session of the model.
 #[derive(Debug, Clone)]
@@ -1437,7 +1437,7 @@ impl LoginSource for NoLogins {
     fn live_key<'a>(
         &'a self,
         _: &'a tauminus_domain::HostId,
-    ) -> BoxFuture<'a, Result<LiveKey, String>> {
+    ) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async { Err("no background login".into()) })
     }
 }

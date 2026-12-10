@@ -25,40 +25,7 @@ fn project_task_worktree_removal_preserves_late_files_and_the_independent_index(
     let path = Path::new(fixture.tree["path"].as_str().unwrap());
     let head = run_test_git(path, &["rev-parse", "HEAD"]);
     let original_git_dir = run_test_git(path, &["rev-parse", "--absolute-git-dir"]);
-    let local = Arc::new(LocalHost::new());
-    let gate = Arc::new(Gate {
-        at: PauseAt::RemovalDispatch,
-        entered: Notify::new(),
-        release: Notify::new(),
-    });
-    let actor = tauri::async_runtime::block_on(window(
-        &fixture.scratch.0.join("config"),
-        Arc::clone(&local),
-        Arc::new(PausedGit {
-            local,
-            gate: Arc::clone(&gate),
-        }),
-    ));
-    let id = ProjectId::parse(fixture.project["id"].as_str().unwrap()).unwrap();
-    let expected = fixture.project["path"].as_str().unwrap().to_owned();
-    let selected = path.to_str().unwrap().to_owned();
-    let operation = tauri::async_runtime::spawn(async move {
-        actor
-            .remove_task_worktree(
-                &id,
-                &expected,
-                "task/review",
-                &selected,
-                Arc::new(LocalProjectFs::new()),
-                rand::random(),
-            )
-            .await
-    });
-    tauri::async_runtime::block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
-            .await
-            .unwrap();
-    });
+    let (gate, operation) = fixture.pause_removal();
     std::fs::write(path.join("ignored.txt"), b"late private bytes").unwrap();
     // Write the new version directly to the index, leaving the tracked file untouched.
     let index_input = fixture.scratch.0.join("staged-only");
@@ -155,6 +122,46 @@ fn assert_recreated_checkout_is_independent(
     assert_eq!(run_test_git(path, &["show", ":tracked.txt"]), b"base");
     assert!(run_test_git(path, &["status", "--porcelain"]).is_empty());
     assert_eq!(run_test_git(path, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn project_task_worktree_removal_leaves_a_switched_branch_at_its_original_path() {
+    let fixture = RemovalFixture::new("switched-task-checkout");
+    let path = Path::new(fixture.tree["path"].as_str().unwrap());
+    let head = run_test_git(path, &["rev-parse", "HEAD"]);
+    let (gate, operation) = fixture.pause_removal();
+    run_test_git(path, &["switch", "-c", "other-task"]);
+    std::fs::write(path.join("tracked.txt"), b"staged on other task").unwrap();
+    run_test_git(path, &["add", "--", "tracked.txt"]);
+    std::fs::write(path.join("tracked.txt"), b"unstaged on other task").unwrap();
+    let git_dir = run_test_git(path, &["rev-parse", "--absolute-git-dir"]);
+    let admin = Path::new(std::str::from_utf8(&git_dir).unwrap().trim());
+    let index = std::fs::read(admin.join("index")).unwrap();
+
+    gate.release.notify_one();
+    let result = tauri::async_runtime::block_on(operation).unwrap();
+    assert!(
+        matches!(result, Err(tauminus_app::TaskWorktreeError::Selection)),
+        "{result:?}"
+    );
+    assert_eq!(
+        run_test_git(path, &["rev-parse", "--absolute-git-dir"]),
+        git_dir
+    );
+    assert_eq!(run_test_git(path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        run_test_git(path, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/other-task\n"
+    );
+    assert_eq!(
+        std::fs::read(path.join("tracked.txt")).unwrap(),
+        b"unstaged on other task"
+    );
+    assert_eq!(std::fs::read(admin.join("index")).unwrap(), index);
+    assert_eq!(
+        run_test_git(path, &["show", ":tracked.txt"]),
+        b"staged on other task"
+    );
 }
 
 #[test]
@@ -303,6 +310,10 @@ fn project_task_worktree_removal_refuses_changes_hidden_by_index_flags() {
     }
 }
 
+type RemovalOperation = tauri::async_runtime::JoinHandle<
+    Result<tauminus_domain::HostPath, tauminus_app::TaskWorktreeError>,
+>;
+
 impl RemovalFixture {
     fn new(label: &str) -> Self {
         let (app, scratch) = app(label);
@@ -327,6 +338,44 @@ impl RemovalFixture {
             project,
             tree,
         }
+    }
+
+    fn pause_removal(&self) -> (Arc<Gate>, RemovalOperation) {
+        let local = Arc::new(LocalHost::new());
+        let gate = Arc::new(Gate {
+            at: PauseAt::RemovalDispatch,
+            entered: Notify::new(),
+            release: Notify::new(),
+        });
+        let actor = tauri::async_runtime::block_on(window(
+            &self.scratch.0.join("config"),
+            Arc::clone(&local),
+            Arc::new(PausedGit {
+                local,
+                gate: Arc::clone(&gate),
+            }),
+        ));
+        let id = ProjectId::parse(self.project["id"].as_str().unwrap()).unwrap();
+        let expected = self.project["path"].as_str().unwrap().to_owned();
+        let selected = self.tree["path"].as_str().unwrap().to_owned();
+        let operation = tauri::async_runtime::spawn(async move {
+            actor
+                .remove_task_worktree(
+                    &id,
+                    &expected,
+                    "task/review",
+                    &selected,
+                    Arc::new(LocalProjectFs::new()),
+                    rand::random(),
+                )
+                .await
+        });
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
+                .await
+                .unwrap();
+        });
+        (gate, operation)
     }
 
     fn remove(
@@ -428,6 +477,17 @@ impl BoundHostExec for PausedCheckout {
         })
     }
 
+    fn run_worktree_move(
+        &self,
+        request: ExecRequest,
+        git_dir: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            self.gate.pause(PauseAt::RemovalDispatch).await;
+            self.inner.run_worktree_move(request, git_dir).await
+        })
+    }
+
     fn run_cancellable(
         &self,
         request: ExecRequest,
@@ -435,17 +495,6 @@ impl BoundHostExec for PausedCheckout {
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
             self.gate.pause(PauseAt::GitDispatch).await;
-            if request
-                .argv
-                .windows(2)
-                .any(|args| args[0] == "worktree" && matches!(args[1].as_str(), "remove" | "move"))
-                && request
-                    .argv
-                    .iter()
-                    .any(|arg| arg.ends_with("notes-task-review"))
-            {
-                self.gate.pause(PauseAt::RemovalDispatch).await;
-            }
             self.inner.run_cancellable(request, cancel).await
         })
     }

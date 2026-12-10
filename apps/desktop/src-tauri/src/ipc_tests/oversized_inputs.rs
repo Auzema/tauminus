@@ -62,6 +62,10 @@ fn parse_bindings(source: &str) -> BTreeMap<String, Vec<String>> {
     commands
 }
 
+pub(crate) fn bound_commands() -> BTreeMap<String, Vec<String>> {
+    parse_bindings(&std::fs::read_to_string(BINDINGS_PATH).expect("read bindings.ts"))
+}
+
 fn invoke_json(
     webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
     cmd: &str,
@@ -111,20 +115,20 @@ fn every_command_rejects_ten_mib_string_input() {
         .unwrap();
 
     let oversized = "x".repeat(TEN_MIB);
-    let mut ten_mib_rejected = 0usize;
 
     for &command in COMMANDS {
+        let malformed = invoke_json(&webview, command, Value::Null).expect_err(command);
+        assert_eq!(malformed["code"], "invalid_argument", "{command}");
+        assert!(
+            malformed["message"].as_str().unwrap().contains("object"),
+            "{command}"
+        );
         let key = bindings
             .get(command)
             .and_then(|keys| keys.first())
             .map_or("oversized", String::as_str);
-        let payload_string = if command == "recording_save_checkpoints" {
-            "x".repeat(crate::recordings::MAX_CHECKPOINTS + 1)
-        } else {
-            oversized.clone()
-        };
         let mut payload = Map::with_capacity(1);
-        payload.insert(key.to_owned(), Value::String(payload_string));
+        payload.insert(key.to_owned(), Value::String(oversized.clone()));
 
         let Err(error) = invoke_json(&webview, command, Value::Object(payload)) else {
             panic!("{command} must reject oversized input");
@@ -137,33 +141,6 @@ fn every_command_rejects_ten_mib_string_input() {
         assert!(
             message.contains("exceeds"),
             "{command} error message should name the bound: {message}"
-        );
-        if command != "recording_save_checkpoints" {
-            ten_mib_rejected += 1;
-        }
-    }
-    assert_eq!(
-        ten_mib_rejected,
-        COMMANDS.len() - 1,
-        "every command except recording_save_checkpoints must reject 10 MiB"
-    );
-
-    // `recording_save_checkpoints` intentionally allows payloads up to
-    // `MAX_CHECKPOINTS` (64 MiB), so a 2 MiB string must pass `ipc_bounds`.
-    let mut two_mib_payload = Map::with_capacity(1);
-    two_mib_payload.insert(
-        "checkpoints".to_owned(),
-        Value::String("x".repeat(2 * 1024 * 1024)),
-    );
-    if let Err(error) = invoke_json(
-        &webview,
-        "recording_save_checkpoints",
-        Value::Object(two_mib_payload),
-    ) {
-        let rendered = error.to_string();
-        assert!(
-            !rendered.contains("IPC payload string exceeds"),
-            "recording_save_checkpoints 2 MiB payload must pass ipc_bounds, got: {rendered}"
         );
     }
 }

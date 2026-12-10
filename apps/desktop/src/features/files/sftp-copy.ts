@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { withFileAccess, type TransferLocationRequest } from "@/ipc/files.ts";
+import { SessionCommandError } from "@/ipc/index.ts";
 import type { EntryView, FilesClient, Listing, TransferView } from "@/ipc/index.ts";
 import { numberedCopyName } from "@/ipc/file-names.ts";
 import { joinPath } from "./files-store.ts";
@@ -74,6 +76,40 @@ export type ChooseConflicts = (
 const MAX_ENTRIES = 100_000;
 const MAX_PATH_CHARS = 16 * 1024 * 1024;
 const MAX_DEPTH = 128;
+
+function withSelection<T>(
+  client: FilesClient,
+  roots: readonly CopySource[],
+  dest: Location,
+  action: (selected: FilesClient) => Promise<T>,
+) {
+  if (!client.authorize || !roots.length) return action(client);
+  if (roots.length > MAX_ENTRIES)
+    return Promise.reject(new Error("The copy exceeds 100,000 entries."));
+  // For a large pane selection the native dialog names the enclosing folders.
+  // The regular picker and drop path usually already hold each selected file.
+  const folders = roots.length > 256;
+  const bySession = new Map<number | null, Set<string>>();
+  for (const { source, entry } of roots) {
+    const session = source.host ? handle(source) : null;
+    const paths = bySession.get(session) ?? new Set<string>();
+    paths.add(folders ? source.path : joinPath(source.path, entry.name));
+    bySession.set(session, paths);
+  }
+  const requests: TransferLocationRequest[] = [];
+  for (const [session, locations] of bySession) {
+    const paths = [...locations];
+    for (let start = 0; start < paths.length; start += 16)
+      requests.push({ session, paths: paths.slice(start, start + 16), access: "read" });
+  }
+  if (requests.length)
+    requests.push({
+      session: dest.host ? handle(dest) : null,
+      paths: [dest.path],
+      access: "write",
+    });
+  return withFileAccess(client, requests, action);
+}
 
 /** Separate profiles and different paths can share storage. Finish every source listing
  * before creating or queuing anything that could appear in one of those listings. */
@@ -158,8 +194,10 @@ async function copyRoots(
   ids: number[],
   onDirectory?: () => void,
 ) {
-  const plan = await planCopy(client, roots, dest);
-  await queuePlan(client, plan, dest, replace, ids, onDirectory);
+  return withSelection(client, roots, dest, async (selected) => {
+    const plan = await planCopy(selected, roots, dest);
+    await queuePlan(selected, plan, dest, replace, ids, onDirectory);
+  });
 }
 
 export async function copyWithConflicts(
@@ -173,6 +211,21 @@ export async function copyWithConflicts(
   recordRoots: (roots: CopyRoot[]) => void,
 ) {
   if (roots.length === 0) return;
+  return withSelection(client, roots, dest, (selected) =>
+    copyApproved(selected, roots, dest, choose, ids, onDirectory, canQueue, recordRoots),
+  );
+}
+
+async function copyApproved(
+  client: FilesClient,
+  roots: readonly CopySource[],
+  dest: Location,
+  choose: ChooseConflicts,
+  ids: number[],
+  onDirectory: () => void,
+  canQueue: () => boolean,
+  recordRoots: (roots: CopyRoot[]) => void,
+) {
   const plan = await planCopy(client, roots, dest);
   const { path, entries } = await listAt(client, dest);
   if (canonical(path) !== canonical(dest.path))
@@ -322,19 +375,23 @@ async function queuePlan(
   onDirectory?: () => void,
   choices?: ReadonlyMap<number, CopyDecision | null>,
   roots?: ReadonlyMap<number, CopyRoot>,
+  wrapper?: number,
 ) {
-  const directories: { id: number; start: number; depth: number }[] = [];
+  const directories: { id: number; start: number; depth: number }[] =
+    wrapper === undefined ? [] : [{ id: wrapper, start: ids.length, depth: -1 }];
   const parents = [dest.path];
   let skippedDepth = Number.POSITIVE_INFINITY;
   async function seal(depth: number) {
     while (directories.length && directories[directories.length - 1]!.depth >= depth) {
       const dir = directories[directories.length - 1]!;
       // oxlint-disable-next-line no-await-in-loop -- register descendants before their parent.
-      await client.localChange({
-        kind: "sealDirectory",
-        id: dir.id,
-        children: ids.slice(dir.start),
-      });
+      await (client.sealDirectory
+        ? client.sealDirectory(dir.id)
+        : client.localChange({
+            kind: "sealDirectory",
+            id: dir.id,
+            children: ids.slice(dir.start),
+          }));
       directories.pop();
     }
   }
@@ -394,12 +451,26 @@ async function queuePlan(
       onDirectory?.();
       parents[depth + 1] = workPath;
     }
-    await seal(0);
+    await seal(-1);
   } catch (error) {
     // An open ancestor is incomplete. Its staged descendants cannot be published.
     const root = directories[0];
-    if (root) await client.cancelGroup(ids.slice(root.start - 1));
+    if (root) await cancelIncomplete(client, ids.slice(root.start - 1), error);
     throw error;
+  }
+}
+
+async function cancelIncomplete(client: FilesClient, ids: number[], failure: unknown) {
+  // A lost seal may already have committed. Retiring the plan lets the queue
+  // discard only unpublished work whose seal was never accepted.
+  if (failure instanceof SessionCommandError && failure.code === "unconfirmed") return;
+  try {
+    if (ids.length) {
+      if (client.cancelIncompleteGroup) await client.cancelIncompleteGroup(ids);
+      else await client.cancelGroup(ids);
+    }
+  } catch {
+    // Report the copy failure even if the queue could not confirm its cleanup.
   }
 }
 
@@ -505,6 +576,13 @@ class CopyRegistry {
       : previous;
     this.#publish({ ...this.#state, groups, working: false });
   }
+
+  restarted(id: number) {
+    const groups = this.#state.groups.map((group) =>
+      group.ids[0] === id ? { ...group, roots: [] } : group,
+    );
+    this.#publish({ ...this.#state, groups });
+  }
 }
 
 // A reopened page observes enqueues started by earlier pages using the same backend.
@@ -578,48 +656,49 @@ export async function restartGroup(
       throw new Error("The original source changed: " + from);
     entries.push({ source, entry });
   }
-  const plan = await planCopy(client, entries, { ...destination, path });
-  const restarted = new Map<number, CopyRoot>();
-  let rootIndex = 0;
-  for (const [index, entry] of plan.entries()) {
-    if (entry.depth !== 0) continue;
-    const root = group.roots[rootIndex++]!;
-    const { transfer: _previous, ...next } = root;
-    restarted.set(index, next);
-  }
-  const mkdir = {
-    kind: "transferMkdir" as const,
-    parent: group.path,
-    name: folder,
-    local_source: false,
-    source_sessions: [
-      ...new Set(entries.flatMap(({ source }) => (source.host ? [handle(source)] : []))),
-    ],
-    mode: 0o700,
-    modified: null,
-  };
-  const receipt = destination.host
-    ? await client.change(handle(destination), mkdir)
-    : await client.localChange(mkdir);
-  if (
-    !receipt ||
-    typeof receipt !== "object" ||
-    !receipt.workPath ||
-    canonical(receipt.workPath) === canonical(path)
-  ) {
-    if (typeof receipt === "number") await client.cancelGroup([receipt]);
-    else if (receipt && typeof receipt === "object") await client.cancelGroup([receipt.id]);
-    throw new Error(
-      "The destination did not provide a private staging directory for this restart.",
-    );
-  }
-  const { id: wrapper, workPath: work } = receipt;
-  ids.push(wrapper);
-  created();
-  recordRoots?.([...restarted.values()]);
-  try {
+  return withSelection(client, entries, { ...destination, path: group.path }, async (selected) => {
+    const plan = await planCopy(selected, entries, { ...destination, path });
+    const restarted = new Map<number, CopyRoot>();
+    let rootIndex = 0;
+    for (const [index, entry] of plan.entries()) {
+      if (entry.depth !== 0) continue;
+      const root = group.roots[rootIndex++]!;
+      const { transfer: _previous, ...next } = root;
+      restarted.set(index, next);
+    }
+    const mkdir = {
+      kind: "transferMkdir" as const,
+      parent: group.path,
+      name: folder,
+      local_source: false,
+      source_sessions: [
+        ...new Set(entries.flatMap(({ source }) => (source.host ? [handle(source)] : []))),
+      ],
+      mode: 0o700,
+      modified: null,
+    };
+    const receipt = destination.host
+      ? await selected.change(handle(destination), mkdir)
+      : await selected.localChange(mkdir);
+    if (
+      !receipt ||
+      typeof receipt !== "object" ||
+      !receipt.workPath ||
+      canonical(receipt.workPath) === canonical(path)
+    ) {
+      const failure = new Error(
+        "The destination did not provide a private staging directory for this restart.",
+      );
+      const id = receipt && typeof receipt === "object" ? receipt.id : receipt;
+      if (typeof id === "number") await cancelIncomplete(client, [id], failure);
+      throw failure;
+    }
+    const { id: wrapper, workPath: work } = receipt;
+    ids.push(wrapper);
+    created();
+    recordRoots?.([...restarted.values()]);
     await queuePlan(
-      client,
+      selected,
       plan,
       { ...destination, path: work },
       false,
@@ -627,10 +706,7 @@ export async function restartGroup(
       created,
       new Map(),
       restarted,
+      wrapper,
     );
-    await client.localChange({ kind: "sealDirectory", id: wrapper, children: ids.slice(1) });
-  } catch (error) {
-    if (ids.length) await client.cancelGroup(ids);
-    throw error;
-  }
+  });
 }

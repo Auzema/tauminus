@@ -40,9 +40,13 @@ pub(crate) fn install<R: Runtime>(app: &tauri::App<R>) {
                 event
             {
                 let scale = window.scale_factor().unwrap_or(1.0);
-                window
-                    .state::<Drops>()
-                    .dropped(paths, position.x / scale, position.y / scale);
+                let grants = window.state::<crate::files::grants::TransferGrants>();
+                window.state::<Drops>().dropped(
+                    paths,
+                    position.x / scale,
+                    position.y / scale,
+                    &grants,
+                );
             }
         });
     }
@@ -50,10 +54,22 @@ pub(crate) fn install<R: Runtime>(app: &tauri::App<R>) {
 
 impl Drops {
     /// Passes a drop on, if the view is listening.
-    fn dropped(&self, paths: &[std::path::PathBuf], x: f64, y: f64) {
+    fn dropped(
+        &self,
+        paths: &[std::path::PathBuf],
+        x: f64,
+        y: f64,
+        grants: &crate::files::grants::TransferGrants,
+    ) {
         let channel = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(channel) = channel.as_ref() {
-            let _ = channel.send(drop_event(paths, x, y));
+            let mut event = drop_event(paths, x, y);
+            let count = event.paths.len();
+            event.paths.retain(|path| grants.dropped(path));
+            if event.paths.len() != count {
+                event.error = Some("Some dropped paths could not be opened.".into());
+            }
+            let _ = channel.send(event);
         }
     }
 }

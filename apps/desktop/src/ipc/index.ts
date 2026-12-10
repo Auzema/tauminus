@@ -69,6 +69,8 @@ export {
   type KeyReplacementSpec,
   type LinkLimitsSpec,
   type SettingsSpec,
+  type CsvField,
+  type CsvPreview,
   type CloudAsk,
   type CloudPreview,
 } from "./hosts.ts";

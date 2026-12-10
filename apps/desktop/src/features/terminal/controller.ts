@@ -92,10 +92,11 @@ import {
   pasteLineCount,
   pastedText,
 } from "./paste.ts";
-import { type RendererPreference, chooseRenderer } from "./renderer.ts";
+import { type RendererPreference, chooseRenderer, isWebKitGtk } from "./renderer.ts";
 import { hardenParser } from "./repeat-guard.ts";
 import { TextareaPin } from "./textarea-pin.ts";
 import { webglBudget } from "./webgl-budget.ts";
+import { optimizeWebKitScrollback } from "./webkit-scrollback.ts";
 import { type HighlightSource, Highlighter } from "./highlighter.ts";
 
 /** What xterm.js sends back for a program's query (DA, DSR, OSC colours, DECRQM). */
@@ -3201,8 +3202,11 @@ export class TerminalController {
    */
   #checkFill(): void {
     const prompt = this.#fillPrompt();
-    const line = prompt?.key ?? this.#cursorTail().key;
-    if (this.#fill !== undefined && this.#fill.kind !== "offer" && this.#fill.line !== line) {
+    if (
+      this.#fill !== undefined &&
+      this.#fill.kind !== "offer" &&
+      this.#fill.line !== (prompt?.key ?? this.#cursorTail().key)
+    ) {
       this.#fill = undefined;
       this.#notify();
     }
@@ -3511,6 +3515,9 @@ export class TerminalController {
       host.append(this.terminal.element);
     } else {
       this.terminal.open(host);
+      if (isWebKitGtk(globalThis.navigator?.userAgent ?? "")) {
+        optimizeWebKitScrollback(this.terminal);
+      }
       this.#markLigatures();
       this.#watchPointer();
       const { textarea } = this.terminal;

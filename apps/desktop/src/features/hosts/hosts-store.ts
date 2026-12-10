@@ -3,6 +3,8 @@
 
 import type { GuardSource } from "@/features/terminal/command-guard.ts";
 import type {
+  CsvField,
+  CsvPreview,
   CloudAsk,
   CloudPreview,
   GroupInput,
@@ -434,7 +436,10 @@ export class HostsStore {
    * Add host can close while it runs: a file on a stalled mount must not
    * keep the dialog open, and the backend ends the import by its deadline.
    */
-  async importFrom(kind: ImportKind, detached = false): Promise<ImportResult | null> {
+  async importFrom(
+    kind: Exclude<ImportKind, "csv" | "mobaXterm">,
+    detached = false,
+  ): Promise<ImportResult | null> {
     const from = IMPORT_SOURCES[kind] ?? kind;
     return this.#importOther(
       from,
@@ -443,6 +448,65 @@ export class HostsStore {
         return result && { result, notice: importNotice(result, from) };
       },
       detached,
+    );
+  }
+
+  async filePreview(kind: "csv" | "mobaXterm"): Promise<CsvPreview | null> {
+    let preview: CsvPreview | null = null;
+    await this.#importOther(
+      IMPORT_SOURCES[kind],
+      async () => {
+        preview = await (kind === "csv" ? this.#client.csvPreview() : this.#client.mobaPreview());
+        return null;
+      },
+      true,
+    );
+    return preview;
+  }
+
+  csvRemap(token: number, fields: (CsvField | null)[]): Promise<CsvPreview> {
+    return this.#client.csvRemap(token, fields);
+  }
+
+  csvDiscard(token: number): Promise<void> {
+    return this.#client.csvDiscard(token);
+  }
+
+  async importSelectedFile(
+    kind: "csv" | "mobaXterm",
+    token: number,
+    chosen: number[],
+  ): Promise<void> {
+    await this.#importOther(
+      IMPORT_SOURCES[kind],
+      async () => {
+        const done = await this.#client.csvImport(token, chosen);
+        const details = [
+          importNotice(done.result, IMPORT_SOURCES[kind]),
+          ...(done.ignoredFields.length
+            ? [`Ignored fields: ${done.ignoredFields.join(", ")}`]
+            : []),
+          ...done.folderChanges,
+          ...(done.folderChangeCount > done.folderChanges.length
+            ? [
+                `${done.folderChangeCount - done.folderChanges.length} more hosts saved in a different folder`,
+              ]
+            : []),
+          ...(done.omittedColumns ? [`${done.omittedColumns} further columns omitted`] : []),
+          ...(done.omittedRows ? [`${done.omittedRows} further rows omitted`] : []),
+        ];
+        return {
+          result: done.result,
+          notice: details.join(". "),
+          partial:
+            done.result.durabilityWarning !== null ||
+            done.folderChangeCount > 0 ||
+            done.ignoredFields.length > 0 ||
+            done.omittedColumns > 0 ||
+            done.omittedRows > 0,
+        };
+      },
+      true,
     );
   }
 
@@ -483,7 +547,7 @@ export class HostsStore {
    */
   async #importOther(
     from: string,
-    write: () => Promise<{ result: ImportResult; notice: string } | null>,
+    write: () => Promise<{ result: ImportResult; notice: string; partial?: boolean } | null>,
     detached = false,
   ): Promise<ImportResult | null> {
     if (this.#state.backgroundImport?.kind === "pending")
@@ -505,7 +569,11 @@ export class HostsStore {
         return null;
       }
       const { result, notice } = done;
-      const report = { kind: "report", text: notice, partial: result.skippedCount > 0 } as const;
+      const report = {
+        kind: "report",
+        text: notice,
+        partial: result.skippedCount > 0 || done.partial === true,
+      } as const;
       const shown: Partial<HostsState> = background
         ? { notice, backgroundImport: report }
         : { notice };

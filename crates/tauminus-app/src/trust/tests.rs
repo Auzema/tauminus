@@ -970,7 +970,7 @@ async fn a_sign_in_subscribing_during_its_identity_edit_sees_the_edit_in_progres
 struct DefaultIdentity(std::sync::Mutex<Option<&'static str>>);
 
 impl crate::link_settings::LinkSettingsSource for DefaultIdentity {
-    fn link_settings(&self, _host: &HostId) -> tauminus_domain::LinkSettings {
+    fn link_settings(&self, _host: Option<&HostId>) -> tauminus_domain::LinkSettings {
         tauminus_domain::LinkSettings {
             identity: (*self.0.lock().unwrap())
                 .map(|id| tauminus_domain::IdentityId::parse(id).unwrap()),

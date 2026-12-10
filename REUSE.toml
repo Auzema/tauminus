@@ -28,6 +28,17 @@ SPDX-FileCopyrightText = ["2018 The xterm.js authors", "2026 Tauminus contributo
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
+path = ["patches/@xterm__xterm@6.0.0.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "2017-2019 The xterm.js authors",
+    "2014-2016 SourceLair Private Company",
+    "2012-2013 Christopher Jeffrey",
+    "2026 Tauminus contributors",
+]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = ["vendor/portable-pty/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2018 Wez Furlong", "2026 Tauminus contributors"]
@@ -38,6 +49,12 @@ path = ["vendor/russh/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2016 Pierre-Étienne Meunier", "2026 Tauminus contributors"]
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["vendor/wry/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2019-2026 Tauri Programme within The Commons Conservancy"]
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # Files that cannot carry a comment header.
 [[annotations]]

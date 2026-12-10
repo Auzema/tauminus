@@ -7,7 +7,8 @@
 use super::*;
 use tauminus_app::ports::{Credentials, ScriptOutcome, SshConnector};
 use tauminus_app::{
-    Connections, LiveKey, Login, LoginSource, SessionConfig, SessionManager, SshHosts, TmuxSessions,
+    Connections, Login, LoginSource, SavedLiveKey, SessionConfig, SessionManager, SshHosts,
+    TmuxSessions,
 };
 use tauminus_domain::HostId;
 
@@ -40,7 +41,7 @@ impl LoginSource for Existing {
         panic!("Herdr already has its login")
     }
 
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         panic!("Herdr already has its connection")
     }
 }
