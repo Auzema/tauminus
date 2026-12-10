@@ -66,7 +66,7 @@ interface Conversation {
   token: string;
   revision: number;
   sending: boolean;
-  resuming: boolean;
+  rawHandoff?: { turnError?: string };
   receiverFailure?: string;
   lastRawReceiver?: ChatReceiver;
 }
@@ -138,7 +138,7 @@ export class AgentChatStore {
       context.folder === entry.folder &&
       spec?.kind === "plain-agent" &&
       !!spec.key &&
-      (entry.resuming || agentKeyId(spec.key) === agentKeyId(entry.key)) &&
+      (entry.rawHandoff || agentKeyId(spec.key) === agentKeyId(entry.key)) &&
       (!entry.receiver || spec.conversation?.id === entry.conversation)
     );
   }
@@ -201,7 +201,6 @@ export class AgentChatStore {
         key: spec.key,
         token: String(++this.#sequence),
         sending: false,
-        resuming: false,
         revision: 0,
         state: {
           identity: JSON.stringify([project, spec.conversation.id]),
@@ -248,13 +247,13 @@ export class AgentChatStore {
         )
       )
         return;
-      if (
-        event.kind === "error" ||
-        (event.kind === "turnError" && (current.resuming || current.lastRawReceiver === accepted))
-      ) {
-        current.receiverFailure = event.text || "The structured process failed.";
-        this.#event(current, "error", current.receiverFailure);
-        this.#update(current, { status: "failed", error: current.receiverFailure });
+      if (event.kind === "error" || event.kind === "turnError") {
+        const failure = event.text || "The structured process failed.";
+        if (event.kind === "error") current.receiverFailure = failure;
+        else if (current.rawHandoff) current.rawHandoff.turnError = failure;
+        this.#event(current, "error", failure);
+        if (event.kind === "error" || current.lastRawReceiver === accepted)
+          this.#update(current, { status: "failed", error: current.receiverFailure ?? failure });
       } else if (event.kind === "closed") {
         this.#update(current, {
           status: "failed",
@@ -264,7 +263,7 @@ export class AgentChatStore {
             current.state.error ||
             "The structured process stopped.",
         });
-      } else this.#event(current, event.kind === "turnError" ? "error" : "assistant", event.text);
+      } else this.#event(current, "assistant", event.text);
     };
     try {
       await controller.setChatInputLocked(true);
@@ -310,7 +309,7 @@ export class AgentChatStore {
     entry.token = String(++this.#sequence);
     this.#update(entry, { pending: true, error: undefined });
     try {
-      entry.resuming = true;
+      entry.rawHandoff = {};
       await entry.controller.resumeFromChat(entry.receiver);
       if (!this.#live(pane, entry)) return;
       const spec = entry.controller.spec;
@@ -318,16 +317,17 @@ export class AgentChatStore {
       entry.lastRawReceiver = entry.receiver;
       delete entry.receiver;
       await entry.controller.setChatInputLocked(false);
+      const failure = entry.receiverFailure ?? entry.rawHandoff.turnError;
       this.#update(entry, {
         view: "cli",
-        status: entry.receiverFailure ? "failed" : "ready",
-        error: entry.receiverFailure,
+        status: failure ? "failed" : "ready",
+        error: failure,
         pending: false,
       });
     } catch (error) {
       if (this.#live(pane, entry)) this.#update(entry, { pending: false, error: detail(error) });
     } finally {
-      entry.resuming = false;
+      delete entry.rawHandoff;
     }
   }
 

@@ -10,7 +10,7 @@ import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
-import type { SessionClient, TerminalSession } from "@/ipc/sessions.ts";
+import { SessionCommandError, type SessionClient, type TerminalSession } from "@/ipc/sessions.ts";
 import type { AgentChatClient } from "@/ipc/agent-chat.ts";
 import { plainAgentSpec } from "./agent-conversation.ts";
 import { workspaceSpecOf } from "@/features/workspace/persist.ts";
@@ -134,6 +134,7 @@ async function fixture(reason?: string) {
 
 it.each([
   ["error", "before"],
+  ["error", "after"],
   ["turnError", "before"],
   ["turnError", "after"],
 ] as const)("retains the receiver's %s arriving %s Raw opens", async (kind, ordering) => {
@@ -159,13 +160,13 @@ it.each([
   const failure = "Claude Code did not finish the turn before the deadline.";
   if (ordering === "after") {
     release();
-    await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
+    await vi.waitUntil(() => f.app.chat.snapshot(f.pane)?.view === "cli");
   }
   receive({ generation: "receiver-a", kind, text: failure });
   receive({ generation: "receiver-a", kind: "closed", text: "" });
   if (ordering === "before") release();
-  await expect.element(f.view.getByRole("alert")).toHaveTextContent(failure);
   await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
+  await expect.element(f.view.getByRole("alert")).toHaveTextContent(failure);
   await f.view.getByRole("button", { name: "Chat", exact: true }).click();
   await expect.element(f.view.getByText(failure, { exact: true })).toBeVisible();
   expect(
@@ -175,6 +176,78 @@ it.each([
   expect(
     f.app.chat.snapshot(f.pane)?.events.some((e) => e.text === "late from the old receiver"),
   ).toBe(false);
+});
+
+async function refuseRawDuringReply(kind: "turnError" | "error", ordering: "before" | "after") {
+  const f = await fixture();
+  f.finish();
+  await f.view.getByRole("button", { name: "Chat", exact: true }).click();
+  const chat = f.view.getByRole("region", { name: "Agent chat" });
+  const message = chat.getByRole("textbox", { name: "Message" });
+  const send = chat.getByRole("button", { name: "Send", exact: true });
+  await message.fill("first");
+  await send.click();
+  await expect.element(message).toHaveValue("");
+
+  const receiver = { key: f.key, generation: "receiver-a" };
+  const receive = f.chatOpen.mock.calls[0]![1];
+  const failure =
+    kind === "error"
+      ? "Claude Code did not finish the turn before the deadline."
+      : "Claude Code accepted the message but could not complete its reply.";
+  const capacity = new SessionCommandError({
+    code: "limit_reached",
+    message: "cannot open more than 64 sessions",
+    class: null,
+  });
+  let refuse!: () => void;
+  f.open.mockReturnValueOnce(
+    new Promise((_resolve, reject) => {
+      refuse = () => reject(capacity);
+    }),
+  );
+  const raw = f.view.getByRole("button", { name: "Raw CLI", exact: true });
+  await raw.click();
+  await vi.waitFor(() => expect(f.open.mock.lastCall?.[0]).toMatchObject({ fromChat: receiver }));
+  if (ordering === "before") receive({ generation: receiver.generation, kind, text: failure });
+  refuse();
+  await expect.element(chat.getByRole("alert")).toHaveTextContent(capacity.message);
+  if (ordering === "after") receive({ generation: receiver.generation, kind, text: failure });
+  await expect.element(chat.getByRole("log").getByText(failure, { exact: true })).toBeVisible();
+
+  await message.fill("second");
+  return { f, receiver, chat, send, raw, message, failure };
+}
+
+it.each(["before", "after"] as const)(
+  "sends again when a turn fails %s Raw refuses a full terminal table",
+  async (ordering) => {
+    const { f, receiver, chat, send, raw, message } = await refuseRawDuringReply(
+      "turnError",
+      ordering,
+    );
+    await expect.element(send).not.toHaveAttribute("aria-disabled", "true");
+    await send.click();
+    await expect.element(message).toHaveValue("");
+    expect(f.send.mock.calls).toEqual([
+      [receiver, "first", null],
+      [receiver, "second", null],
+    ]);
+    expect(f.chatOpen).toHaveBeenCalledOnce();
+    expect(f.close).not.toHaveBeenCalled();
+    await raw.click();
+    await expect.element(chat).not.toBeInTheDocument();
+    await expect.element(f.view.getByRole("alert")).not.toBeInTheDocument();
+  },
+);
+
+it("keeps a genuinely failed receiver disabled when Raw refuses a full terminal table", async () => {
+  const { f, receiver, chat, send, failure } = await refuseRawDuringReply("error", "before");
+  await expect.element(send).toHaveAttribute("aria-disabled", "true");
+  expect(f.send).toHaveBeenCalledExactlyOnceWith(receiver, "first", null);
+  await chat.getByRole("button", { name: "Return to raw CLI" }).click();
+  await expect.element(chat).not.toBeInTheDocument();
+  await expect.element(f.view.getByRole("alert")).toHaveTextContent(failure);
 });
 
 it("recovers a failed receiver into Raw without trying Chat before the replacement has a completed turn", async () => {
