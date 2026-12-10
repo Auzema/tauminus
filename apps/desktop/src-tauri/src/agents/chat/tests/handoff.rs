@@ -12,7 +12,7 @@ use std::sync::mpsc::Receiver;
 struct Handoff<'a> {
     scenario: &'a str,
     app: tauri::App<tauri::test::MockRuntime>,
-    _scratch: Scratch,
+    scratch: Option<Scratch>,
     folder: PathBuf,
     executable: PathBuf,
     project: Value,
@@ -39,7 +39,9 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
-    if scenario.starts_with("large-history") || scenario == "fresh-raw" {
+    if scenario.starts_with("large-history")
+        || matches!(scenario, "fresh-raw" | "stale-raw-preview")
+    {
         fixture.check_growing_history(old, first, &transcript);
         return;
     }
@@ -95,6 +97,10 @@ pub(super) fn run(scenario: &str) {
 
 impl<'a> Handoff<'a> {
     fn new(scenario: &'a str) -> Self {
+        Self::desktop(scenario, None)
+    }
+
+    fn desktop(scenario: &'a str, saved: Option<(&Path, &Value)>) -> Self {
         let allow = Arc::new(AtomicBool::new(false));
         let (stdout, raw_output) = std::sync::mpsc::channel();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -115,32 +121,42 @@ impl<'a> Handoff<'a> {
                 true
             });
         let mut root = PathBuf::new();
-        let (app, scratch) = app_with_builder(
-            "native-chat-handoff",
-            |config| config.parent().unwrap().clone_into(&mut root),
-            builder,
-        );
+        let (app, scratch) = if let Some((saved_root, _)) = saved {
+            saved_root.clone_into(&mut root);
+            (crate::ipc_tests::app_at(&root, builder), None)
+        } else {
+            let (app, scratch) = app_with_builder(
+                "native-chat-handoff",
+                |config| config.parent().unwrap().clone_into(&mut root),
+                builder,
+            );
+            (app, Some(scratch))
+        };
         let folder = root.join("project");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("peer.py"), PEER).unwrap();
-        fs::write(folder.join("record.py"), RECORD).unwrap();
-        let original = fixture(&root);
         let executable = root.join("claude");
-        std::os::unix::fs::symlink(&original, &executable).unwrap();
-        let added = call(
-            &app,
-            "project_add",
-            json!({"input":{"host":null,"path":folder,"name":"Chat"}}),
-        )
-        .unwrap();
+        let project = if let Some((_, project)) = saved {
+            project.clone()
+        } else {
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("peer.py"), PEER).unwrap();
+            fs::write(folder.join("record.py"), RECORD).unwrap();
+            std::os::unix::fs::symlink(fixture(&root), &executable).unwrap();
+            call(
+                &app,
+                "project_add",
+                json!({"input":{"host":null,"path":folder,"name":"Chat"}}),
+            )
+            .unwrap()["added"]["id"]
+                .clone()
+        };
         register_fixture_cli(&app, &executable);
         Self {
             scenario,
             app,
-            _scratch: scratch,
+            scratch,
             folder,
             executable,
-            project: added["added"]["id"].clone(),
+            project,
             allow,
             raw_output,
             events: rx,

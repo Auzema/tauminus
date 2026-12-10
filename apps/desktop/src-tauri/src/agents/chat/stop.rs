@@ -22,6 +22,14 @@ pub(super) struct Receipt {
     pub assistant: [u8; 32],
 }
 
+impl Receipt {
+    pub(super) fn matches_process(&self, pid: u32, ticks: &str) -> bool {
+        self.ancestors
+            .iter()
+            .any(|(owner, born)| *owner == pid && born == ticks)
+    }
+}
+
 pub(super) struct Stop {
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
@@ -70,9 +78,9 @@ impl Stop {
                 {
                     {
                         let mut stored = store.lock().unwrap_or_else(PoisonError::into_inner);
-                        if stored.len() <= tauminus_app::CHAT_TURN_LIMIT {
-                            stored.push(value);
-                        }
+                        // Preserve the bounded handoff history and keep the newest turn for Raw.
+                        stored.truncate(tauminus_app::CHAT_TURN_LIMIT);
+                        stored.push(value);
                     }
                     input.acknowledge();
                 }
@@ -93,6 +101,14 @@ impl Stop {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub(super) fn latest(&self) -> Option<Receipt> {
+        self.receipt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .cloned()
     }
 }
 

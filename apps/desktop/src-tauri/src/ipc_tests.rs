@@ -73,6 +73,13 @@ pub(crate) fn app_with_builder(
     let dir = dir.canonicalize().unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
+    (app_at(&dir, builder), Scratch(dir))
+}
+
+pub(crate) fn app_at(
+    dir: &std::path::Path,
+    builder: tauri::Builder<tauri::test::MockRuntime>,
+) -> App<tauri::test::MockRuntime> {
     let app = builder
         .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .build(mock_context(noop_assets()))
@@ -96,7 +103,7 @@ pub(crate) fn app_with_builder(
             downloads: Some(dir.join("downloads")),
         },
     );
-    (app, Scratch(dir))
+    app
 }
 
 #[test]

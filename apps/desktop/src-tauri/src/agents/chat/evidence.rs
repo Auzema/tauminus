@@ -10,7 +10,13 @@ pub(super) use linux::{Baseline, Config, Index};
 #[cfg(target_os = "linux")]
 pub(super) use linux::{current_history, history, registered_conversation};
 #[cfg(not(target_os = "linux"))]
-pub(super) fn registered_conversation(_: u32, _: &Prepared, _: &str) -> bool {
+pub(super) fn registered_conversation(
+    _: u32,
+    _: &Prepared,
+    _: &super::RawProof,
+    _: &str,
+    _: bool,
+) -> bool {
     false
 }
 #[cfg(not(target_os = "linux"))]
@@ -202,13 +208,7 @@ mod linux {
 
     impl Baseline {
         pub(in super::super) fn capture(context: &Prepared, id: &str) -> Option<Self> {
-            let key = project_key(&context.folder)?;
-            let path = context
-                .config
-                .path
-                .join("projects")
-                .join(key)
-                .join(format!("{id}.jsonl"));
+            let path = transcript_path(context, id)?;
             let prefix = match std::fs::symlink_metadata(&path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Ok(_) => {
@@ -224,6 +224,17 @@ mod linux {
             };
             Some(Self { path, prefix })
         }
+    }
+
+    fn transcript_path(context: &Prepared, id: &str) -> Option<PathBuf> {
+        Some(
+            context
+                .config
+                .path
+                .join("projects")
+                .join(project_key(&context.folder)?)
+                .join(format!("{id}.jsonl")),
+        )
     }
 
     fn project_key(cwd: &Path) -> Option<String> {
@@ -652,9 +663,7 @@ mod linux {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cached.is_none() {
-            if size > LIMIT {
-                return Err(UNKNOWN);
-            }
+            // A fresh desktop rebuilds from offset zero, one scan window per attempt.
             *cached = Some(Index::new(context, session, &key, &name)?);
         }
         let index = cached.as_mut().ok_or(UNKNOWN)?;
@@ -790,9 +799,23 @@ mod linux {
     pub(in super::super) fn registered_conversation(
         pid: u32,
         context: &Prepared,
+        proof: &super::super::RawProof,
         id: &str,
+        has_journal: bool,
     ) -> bool {
-        registration(pid, context).is_some_and(|(record, _, _)| record.session_id == id)
+        let registration = registration(pid, context);
+        let latest = proof.stop.latest();
+        let Some((record, _, ticks)) = registration else {
+            // Plain Raw can receive its first note before Claude publishes any evidence.
+            return !has_journal && latest.is_none();
+        };
+        record.session_id == id
+            && latest.is_none_or(|turn| {
+                turn.conversation == id
+                    && turn.cwd == context.folder
+                    && transcript_path(context, id).as_ref() == Some(&turn.transcript)
+                    && turn.matches_process(pid, &ticks)
+            })
     }
 
     pub(super) fn conversation(
@@ -812,11 +835,7 @@ mod linux {
             return None;
         }
         let (record, registration, ticks) = registration(pid, context)?;
-        if !receipts.iter().all(|r| {
-            r.ancestors
-                .iter()
-                .any(|(owner, born)| *owner == pid && born == &ticks)
-        }) {
+        if !receipts.iter().all(|r| r.matches_process(pid, &ticks)) {
             return None;
         }
         let id = record.session_id;

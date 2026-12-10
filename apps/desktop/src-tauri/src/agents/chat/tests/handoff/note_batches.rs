@@ -3,6 +3,153 @@
 
 use super::*;
 
+const RESTART_TEST: &str =
+    "agents::chat::tests::handoff::note_batches::raw_note_receipts_after_cold_restart";
+const RESTART_PHASE: &str = "TAUMINUS_RAW_NOTE_RESTART_PHASE";
+
+#[test]
+fn raw_note_receipts_after_cold_restart() {
+    if let Ok(phase) = std::env::var(RESTART_PHASE) {
+        let shared = PathBuf::from(std::env::var_os("TMPDIR").unwrap());
+        match phase.as_str() {
+            "deliver" => save_before_restart(&shared),
+            "resume" => confirm_after_restart(&shared),
+            _ => panic!("unexpected fixture phase"),
+        }
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for phase in ["deliver", "resume"] {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env(RESTART_PHASE, phase)
+            .env("TMPDIR", tmp.path())
+            .env("CLAUDE_CONFIG_DIR", tmp.path().join("claude"))
+            .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "0")
+            .env("TAUMINUS_CHAT_SENTINEL_CHILD", "fresh-raw")
+            .args(["--exact", RESTART_TEST, "--nocapture"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{phase}");
+    }
+    assert!(tmp.path().join("verified").is_file());
+}
+
+fn save_before_restart(shared: &Path) {
+    use std::io::Write as _;
+    let mut fixture = Handoff::new("fresh-raw");
+    let raw = fixture.open_plain();
+    fixture.save_note(None, 1, "review-note-marker-before-restart");
+    let note = fixture.prepare_notes();
+    assert!(fixture.raw_receipt(&raw, &note).unwrap().is_null());
+    fixture.acknowledge(&raw["session"], "ready");
+    fixture.allow.store(true, Ordering::SeqCst);
+    let opened = fixture.open(&raw["key"]).unwrap();
+    let key = &raw["key"];
+    let generation = &opened["generation"];
+    assert!(
+        fixture
+            .batch(key, generation, &note["notes"], &note["payload"])
+            .unwrap()
+            .is_null()
+    );
+    fixture.assistant_for(generation);
+    assert_eq!(
+        fixture
+            .batch(key, generation, &note["notes"], &note["payload"])
+            .unwrap(),
+        note["notes"]
+    );
+    assert_eq!(fixture.consume_notes(&note["notes"]), 1);
+    call(
+        &fixture.app,
+        "agent_chat_close",
+        json!({"key":key,"generation":generation}),
+    )
+    .unwrap();
+    let index: Value =
+        serde_json::from_slice(&fs::read(fixture.folder.join("fixture-index")).unwrap()).unwrap();
+    let history = shared
+        .join("claude/projects")
+        .join(index["key"].as_str().unwrap())
+        .join(format!(
+            "{}.jsonl",
+            opened["conversation"].as_str().unwrap()
+        ));
+    let mut file = fs::OpenOptions::new().append(true).open(&history).unwrap();
+    let row = format!(
+        "{}\n",
+        json!({"type":"progress","padding":"x".repeat(256 * 1024)})
+    );
+    for _ in 0..136 {
+        file.write_all(row.as_bytes()).unwrap();
+    }
+    file.sync_all().unwrap();
+    let saved = json!({"root":fixture.folder.parent().unwrap(),"project":fixture.project,"conversation":opened["conversation"],"recorded":note});
+    fs::write(
+        shared.join("resume.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    // The outer process owns TMPDIR and removes it after the second desktop exits.
+    std::mem::forget(fixture.scratch.take());
+}
+
+fn confirm_after_restart(shared: &Path) {
+    let saved: Value =
+        serde_json::from_slice(&fs::read(shared.join("resume.json")).unwrap()).unwrap();
+    let f = Handoff::desktop(
+        "fresh-raw",
+        Some((
+            Path::new(saved["root"].as_str().unwrap()),
+            &saved["project"],
+        )),
+    );
+    let mut start = Handoff::channels();
+    start["request"] = json!({"hostId":null,"cli":"claude-code","projectId":f.project,"folder":f.folder,"args":["--resume",saved["conversation"]]});
+    let raw = call(&f.app, "agent_open_plain", start).unwrap();
+    assert_eq!(raw["conversation"], saved["conversation"]);
+    let recorded = &saved["recorded"];
+    f.save_note(None, 2, "fresh Raw note after restart");
+    let fresh = f.prepare_notes();
+    fs::write(f.folder.join("capture-pastes"), []).unwrap();
+    f.acknowledge(&raw["session"], "resume the same conversation");
+    for _ in 0..2 {
+        let error = f.raw_receipt(&raw, recorded).unwrap_err();
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("More saved conversation history"),
+            "{error}"
+        );
+        assert_eq!(f.prepare_notes(), fresh);
+        assert_eq!(
+            fs::read(f.folder.join("raw-pastes")).unwrap().as_slice(),
+            b""
+        );
+    }
+    assert_eq!(f.raw_receipt(&raw, recorded).unwrap(), recorded["notes"]);
+    assert_eq!(
+        fs::read(f.folder.join("raw-pastes")).unwrap().as_slice(),
+        b""
+    );
+    assert!(f.raw_receipt(&raw, &fresh).unwrap().is_null());
+    f.report_prompt(&raw, 1, tauminus_domain::agent_status::HookReport::Idle);
+    assert!(f.raw_receipt(&raw, &fresh).unwrap().is_null());
+    f.verify_guarded_paste(&raw["session"], &fresh, &mut String::new(), &Value::Null);
+    assert_eq!(f.consume_notes(&fresh["notes"]), 1);
+    assert!(f.prepare_notes().is_null());
+    assert_eq!(
+        fs::read_to_string(f.folder.join("batch-wire"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    call(&f.app, "session_close", json!({"id":raw["session"]})).unwrap();
+    fs::write(shared.join("verified"), []).unwrap();
+}
+
 impl Handoff<'_> {
     pub(super) fn seed_large_history(transcript: &Path) {
         // Ignored transcript metadata can grow the file close to the handoff limit.
@@ -61,7 +208,11 @@ impl Handoff<'_> {
                 raw["conversation"],
                 transcript.file_stem().unwrap().to_str().unwrap()
             );
-            self.check_successive_pastes(&raw, transcript, &prepared);
+            if self.scenario == "stale-raw-preview" {
+                self.check_stale_preview(&raw);
+            } else {
+                self.check_successive_pastes(&raw, transcript, &prepared);
+            }
             return;
         }
         let saved = fs::read(transcript).unwrap();
@@ -97,6 +248,48 @@ impl Handoff<'_> {
                 "text":prepared["payload"],"noteVersions":prepared["notes"]
             }),
         )
+    }
+
+    fn check_stale_preview(&self, raw: &Value) {
+        let session = &raw["session"];
+        // Raw still needs the newest completion after the bounded Chat handoff history fills.
+        for _ in 0..=tauminus_app::CHAT_TURN_LIMIT {
+            self.acknowledge(session, "ordinary turn in the original conversation");
+        }
+        self.save_note(None, 2, "fresh note for the previewed conversation");
+        let preview = self.prepare_notes();
+        assert!(self.raw_receipt(raw, &preview).unwrap().is_null());
+        let index: Value =
+            serde_json::from_slice(&fs::read(self.folder.join("fixture-index")).unwrap()).unwrap();
+        let registration = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+            .join("sessions")
+            .join(index["record"].as_str().unwrap());
+        let original = fs::read(&registration).unwrap();
+        fs::write(
+            self.folder.join("completed-branch"),
+            "0da43caa-72bd-4d7c-915b-dc297080cde6",
+        )
+        .unwrap();
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        self.acknowledge(session, "completed turn in the other conversation");
+        assert_eq!(fs::read(registration).unwrap(), original);
+        self.report_prompt(raw, 1, tauminus_domain::agent_status::HookReport::Idle);
+        let confirmation = self.raw_receipt(raw, &preview);
+        if confirmation.as_ref().is_ok_and(Value::is_null) {
+            self.verify_guarded_paste(session, &preview, &mut String::new(), &Value::Null);
+            self.consume_notes(&preview["notes"]);
+        }
+        assert_eq!(
+            self.prepare_notes(),
+            preview,
+            "a stale preview must retain every pending revision"
+        );
+        assert_eq!(
+            fs::read(self.folder.join("raw-pastes")).unwrap().as_slice(),
+            b""
+        );
+        assert_eq!(confirmation.unwrap_err()["code"], "not_allowed");
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
     }
 
     fn check_successive_pastes(&self, raw: &Value, transcript: &Path, recorded: &Value) {

@@ -726,13 +726,17 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         return Ok(None);
     }
     let directory = paths.local_data_dir.join("chat-note-deliveries");
-    if !delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)? {
-        return Ok(None);
-    }
-    let slot = agents
-        .chats
-        .slot(&key)
-        .map_err(|_| refused("The saved note delivery cannot be verified for this raw CLI."))?;
+    let has_journal =
+        delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)?;
+    let slot = match agents.chats.slot(&key) {
+        Ok(slot) => slot,
+        Err(_) if !has_journal => return Ok(None),
+        Err(_) => {
+            return Err(refused(
+                "The saved note delivery cannot be verified for this raw CLI.",
+            ));
+        }
+    };
     let view = slot.view.lock().await;
     let check = || {
         check_row()?;
@@ -740,7 +744,13 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         if !matches!(*view, View::Raw)
             || !raw_is_current(&agents, &key, &slot)
             || !slot.child.inspect(&mut |pid| {
-                evidence::registered_conversation(pid, &slot.context, &target.conversation)
+                evidence::registered_conversation(
+                    pid,
+                    &slot.context,
+                    &slot.proof,
+                    &target.conversation,
+                    has_journal,
+                )
             })
         {
             return Err(changed());
@@ -748,6 +758,9 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         Ok(())
     };
     check()?;
+    if !has_journal {
+        return Ok(None);
+    }
     let request = note_request(
         &project,
         &target.conversation,
