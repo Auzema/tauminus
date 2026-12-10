@@ -537,7 +537,7 @@ fn download(setup: &Setup, remote: &str, local: &str) -> Download {
     Download {
         recovery: None,
         remote: setup.remote(remote),
-        local: setup.scratch.path(local),
+        local: setup.scratch.path(local).into(),
         host: "test".into(),
         overwrite: true,
         resume: true,
@@ -548,7 +548,7 @@ fn download(setup: &Setup, remote: &str, local: &str) -> Download {
 
 fn upload(setup: &Setup, local: &str, remote: &str) -> Upload {
     Upload {
-        local: setup.scratch.path(local),
+        local: setup.scratch.path(local).into(),
         remote: setup.remote(remote),
         host: "test".into(),
         destination_login: None,
@@ -3026,7 +3026,7 @@ mod host_to_host {
     /// recorded in `a`'s state folder under host "b".
     async fn interrupted_upload(a: &Setup, b: &Setup, target: &str) {
         let up = Upload {
-            local: a.scratch.path("source"),
+            local: a.scratch.path("source").into(),
             remote: b.remote(target),
             host: "b".into(),
             destination_login: None,
@@ -3151,7 +3151,7 @@ mod host_to_host {
         write_pattern(&a.scratch.path("source"), 64 * MIB).await;
         // A failed upload, then a copy to the same destination.
         let up = Upload {
-            local: a.scratch.path("source"),
+            local: a.scratch.path("source").into(),
             remote: b.remote("target"),
             host: "b".into(),
             destination_login: None,

@@ -14,6 +14,7 @@
 //!   results out; hex needs no quoting in any shell.
 //! - `flood note <hex> [marker]` appends a line to `TAUMINUS_BENCH_OUT.log`
 //!   and, when requested, prints a completion marker before the next prompt.
+//! - `flood agent <seconds>` emits an OSC 7501 working-state line once a second, `seconds` times.
 //!
 //! Writes go through one 64 KiB buffer, so the program is never the
 //! bottleneck: the terminal's flow control is.
@@ -42,6 +43,15 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 yes(Duration::from_secs(amount), marker)
             }
         }
+        [mode, seconds] if mode == "agent" => {
+            let seconds = seconds
+                .parse()
+                .context("flood size or duration must be a number")?;
+            if seconds == 0 {
+                bail!("the agent duration must be at least one second");
+            }
+            agent(seconds)
+        }
         [mode, hex] if mode == "report" => report(hex),
         [mode, hex] if mode == "note" => note(hex),
         [mode, hex, marker] if mode == "note" && valid_marker(marker) => {
@@ -51,7 +61,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         _ => {
             bail!(
-                "usage: cargo xtask flood text <MiB> [marker] | yes <seconds> [marker] | report <hex> | note <hex> [marker]"
+                "usage: cargo xtask flood text <MiB> [marker] | yes <seconds> [marker] | agent <seconds> | report <hex> | note <hex> [marker]"
             )
         }
     }
@@ -117,6 +127,27 @@ fn yes(duration: Duration, marker: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn write_agent_tick(out: &mut impl Write, tick: u64) -> io::Result<()> {
+    writeln!(
+        out,
+        "\x1b]7501;state=working:app=custom\x07mixed agent {tick}"
+    )
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "xtask is a synchronous CLI without an async runtime"
+)]
+fn agent(seconds: u64) -> Result<()> {
+    let mut out = io::stdout().lock();
+    for tick in 1..=seconds {
+        write_agent_tick(&mut out, tick)?;
+        out.flush()?;
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 fn report(hex: &str) -> Result<()> {
     let path = std::env::var_os("TAUMINUS_BENCH_OUT").context("TAUMINUS_BENCH_OUT is not set")?;
     std::fs::write(&path, decode_hex(hex)?).context("cannot write the report")?;
@@ -176,6 +207,22 @@ mod tests {
             out,
             b"flood-done round3A 1.230\nflood-done 1.230\nflood-done\nflood-done note1\n"
         );
+    }
+
+    #[test]
+    fn agent_ticks_match_the_osc_7501_working_line() {
+        let mut out = Vec::new();
+        write_agent_tick(&mut out, 3).unwrap();
+        assert_eq!(
+            out,
+            b"\x1b]7501;state=working:app=custom\x07mixed agent 3\n"
+        );
+    }
+
+    #[test]
+    fn agent_rejects_zero_and_non_numeric_durations() {
+        assert!(run(&["agent".into(), "0".into()]).is_err());
+        assert!(run(&["agent".into(), "abc".into()]).is_err());
     }
 
     #[test]

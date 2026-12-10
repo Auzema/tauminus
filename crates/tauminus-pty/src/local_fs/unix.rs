@@ -40,6 +40,8 @@ pub(super) type StageIdentity = (nix::libc::dev_t, nix::libc::ino_t);
 pub struct LocalCopyStage {
     target: File,
     name: OsString,
+    base: File,
+    holder_name: OsString,
     holder: File,
     file: File,
     path: PathBuf,
@@ -49,68 +51,111 @@ impl LocalCopyStage {
     /// Prepare an unpublished child path under a protected directory.
     pub fn create(parent: &Path, name: &OsStr) -> io::Result<Self> {
         super::check_copy_name(name)?;
-        Self::create_with(parent, name, || Ok(()))
+        let target = File::open(parent)?;
+        Self::create_with(target, &parent.canonicalize()?, name, || Ok(()))
+    }
+
+    pub(super) fn in_root(root: &Root, name: &OsStr) -> io::Result<Self> {
+        super::check_copy_name(name)?;
+        // Publication stays relative to the selected directory, even if its
+        // displayed name changes. Only the private staging search needs a path.
+        Self::create_with(root.dir.try_clone()?, &root.canonical, name, || Ok(()))
     }
 
     fn create_with(
+        target: File,
         parent: &Path,
         name: &OsStr,
         before_open: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Self> {
-        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
-        let parent = parent.canonicalize()?;
-        let target = File::open(&parent)?;
-        let device = target.metadata()?.dev();
+        use std::os::unix::fs::MetadataExt as _;
+        let selected = target.metadata()?;
+        let device = selected.dev();
         let mut failure = io::Error::new(
             io::ErrorKind::PermissionDenied,
             "No protected staging directory on the destination filesystem",
         );
         let home = std::env::home_dir();
         let temp = std::env::temp_dir().canonicalize().ok();
-        for base in parent
+        for path in parent
             .ancestors()
             .chain(home.as_deref())
             .chain(temp.as_deref())
         {
-            if !protected_copy_base(base, device)? {
+            let Some(base) = protected_copy_base(path, device)? else {
+                continue;
+            };
+            if path == parent && base.metadata()?.ino() != selected.ino() {
                 continue;
             }
-            let holder_path = base.join(super::copy_stage_name());
-            if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&holder_path) {
-                if matches!(
-                    error.raw_os_error(),
-                    Some(nix::libc::ENOSPC | nix::libc::EDQUOT)
-                ) || failure.kind() == io::ErrorKind::PermissionDenied
+            let holder_name = OsString::from(super::copy_stage_name());
+            let holder_path = path.join(&holder_name);
+            let private = Mode::from_bits_truncate(0o700);
+            if let Err(errno) = mkdirat(Some(base.as_raw_fd()), holder_name.as_os_str(), private) {
+                let error = io::Error::from(errno);
+                if matches!(errno, Errno::ENOSPC | Errno::EDQUOT)
+                    || failure.kind() == io::ErrorKind::PermissionDenied
                 {
                     failure = error;
                 }
                 continue;
             }
-            let path = holder_path.join("contents");
+            let open_dir = |parent: &File, leaf: &OsStr, label: &Path| {
+                open_at(
+                    Some(parent.as_raw_fd()),
+                    leaf,
+                    DIR_FLAGS | OFlag::O_RDONLY,
+                    Mode::empty(),
+                    label,
+                )
+                .map_err(io::Error::other)
+            };
+            let holder = open_dir(&base, &holder_name, &holder_path)?;
+            let contents = OsStr::new("contents");
+            let work = holder_path.join(contents);
             let prepared = (|| {
-                let holder = File::open(&holder_path)?;
-                fs::DirBuilder::new().mode(0o700).create(&path)?;
+                mkdirat(Some(holder.as_raw_fd()), contents, private)?;
                 before_open()?;
-                let file = File::open(&path)?;
-                Ok((holder, file))
+                open_dir(&holder, contents, &work)
             })();
             return match prepared {
-                Ok((holder, file)) => Ok(Self {
+                Ok(file) => Ok(Self {
                     target,
                     name: name.into(),
+                    base,
+                    holder_name,
                     holder,
                     file,
-                    path,
+                    path: work,
                 }),
                 Err(error) => {
-                    let _ = fs::remove_dir(&path);
-                    let _ = fs::remove_dir(&holder_path);
+                    let _ = unlinkat(Some(holder.as_raw_fd()), contents, UnlinkatFlags::RemoveDir);
+                    if names_directory(&base, &holder_name, &holder)? {
+                        let _ = unlinkat(
+                            Some(base.as_raw_fd()),
+                            holder_name.as_os_str(),
+                            UnlinkatFlags::RemoveDir,
+                        );
+                    }
                     Err(error)
                 }
             };
         }
         Err(failure)
     }
+    pub fn selection(&self) -> Result<super::TransferDirectory, FsError> {
+        let dir = self
+            .file
+            .try_clone()
+            .map_err(|error| map_io(error, &self.path))?;
+        let root = Root {
+            original: self.path.clone(),
+            canonical: self.path.clone(),
+            dir,
+        };
+        Ok(super::TransferDirectory(std::sync::Arc::new(root)))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -124,6 +169,11 @@ impl LocalCopyStage {
     /// Publishes the staged directory under another name in the held parent.
     pub fn publish_as(&self, name: &OsStr) -> io::Result<()> {
         super::check_copy_name(name)?;
+        if !names_directory(&self.holder, OsStr::new("contents"), &self.file)? {
+            return Err(io::Error::other(
+                "The staged directory changed before publication",
+            ));
+        }
         rename_exclusive(
             self.holder.as_raw_fd(),
             OsStr::new("contents"),
@@ -134,38 +184,78 @@ impl LocalCopyStage {
         Ok(())
     }
     pub fn discard_empty(&self) -> io::Result<()> {
-        fs::remove_dir(&self.path)?;
+        let contents = OsStr::new("contents");
+        if !names_directory(&self.holder, contents, &self.file)? {
+            return Err(io::Error::other(
+                "The staged directory changed before cleanup",
+            ));
+        }
+        unlinkat(
+            Some(self.holder.as_raw_fd()),
+            contents,
+            UnlinkatFlags::RemoveDir,
+        )?;
         self.clean_holder();
         Ok(())
     }
     fn clean_holder(&self) {
-        if let Some(holder) = self.path.parent()
-            && let Err(error) = fs::remove_dir(holder)
+        if names_directory(&self.base, &self.holder_name, &self.holder).unwrap_or(false)
+            && let Err(error) = unlinkat(
+                Some(self.base.as_raw_fd()),
+                self.holder_name.as_os_str(),
+                UnlinkatFlags::RemoveDir,
+            )
         {
             tracing::warn!(%error, "could not remove empty directory-copy stage");
         }
     }
 }
 
-fn protected_copy_base(path: &Path, dev: u64) -> io::Result<bool> {
+fn names_directory(parent: &File, name: &OsStr, held: &File) -> io::Result<bool> {
+    let named = fstatat(Some(parent.as_raw_fd()), name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    let held = fstat(held.as_raw_fd())?;
+    Ok((named.st_dev, named.st_ino) == (held.st_dev, held.st_ino))
+}
+
+/// Walk the same handles whose ownership and permissions are checked. Every
+/// subsequent mkdir, open, rename and removal is relative to a held directory.
+fn protected_copy_base(path: &Path, dev: u64) -> io::Result<Option<File>> {
     use std::os::unix::fs::MetadataExt as _;
+    if !path.is_absolute() {
+        return Ok(None);
+    }
     let uid = nix::unistd::Uid::effective().as_raw();
-    let mut prefix = PathBuf::new();
+    let mut directory = File::open("/")?;
     for part in path.components() {
-        prefix.push(part);
-        let meta = fs::symlink_metadata(&prefix)?;
+        match part {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                let Ok(child) = open_at(
+                    Some(directory.as_raw_fd()),
+                    name,
+                    WALK_FLAGS,
+                    Mode::empty(),
+                    path,
+                ) else {
+                    return Ok(None);
+                };
+                directory = child;
+            }
+            _ => return Ok(None),
+        }
+        let meta = directory.metadata()?;
         if !meta.is_dir()
             || (meta.uid() != 0 && meta.uid() != uid)
             || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
         {
-            return Ok(false);
+            return Ok(None);
         }
         #[cfg(target_os = "macos")]
-        if macos_acl::has_macos_extended_acl(&File::open(&prefix)?)? {
-            return Ok(false);
+        if macos_acl::has_macos_extended_acl(&directory)? {
+            return Ok(None);
         }
     }
-    Ok(fs::metadata(path)?.dev() == dev)
+    Ok((directory.metadata()?.dev() == dev).then_some(directory))
 }
 
 #[cfg(test)]
@@ -178,9 +268,12 @@ fn directory_copy_changes_only_its_stage_when_the_destination_appears_before_ope
     fs::create_dir(&shared).unwrap();
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     let target = shared.join("copy");
-    let stage = LocalCopyStage::create_with(&shared, OsStr::new("copy"), || {
-        fs::DirBuilder::new().mode(0o700).create(&target)
-    })
+    let stage = LocalCopyStage::create_with(
+        File::open(&shared).unwrap(),
+        &shared.canonicalize().unwrap(),
+        OsStr::new("copy"),
+        || fs::DirBuilder::new().mode(0o700).create(&target),
+    )
     .unwrap();
     assert!(!stage.path().starts_with(&shared));
     fs::write(stage.path().join("child"), b"complete").unwrap();
@@ -689,6 +782,55 @@ impl Root {
             canonical,
             dir,
         })
+    }
+
+    pub(super) fn descend(&self, relative: &Path) -> Result<Self, FsError> {
+        let canonical = self.canonical.join(relative);
+        let mut directory = self
+            .dir
+            .try_clone()
+            .map_err(|error| map_io(error, &canonical))?;
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(FsError::EscapesRoot);
+            };
+            directory = open_at(
+                Some(directory.as_raw_fd()),
+                name,
+                WALK_FLAGS,
+                Mode::empty(),
+                &canonical,
+            )?;
+        }
+        Ok(Self {
+            original: self.original.join(relative),
+            canonical,
+            dir: directory,
+        })
+    }
+
+    pub(super) fn selected_path(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub(super) fn transfer_io_path(&self) -> Result<PathBuf, FsError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = self
+            .dir
+            .metadata()
+            .map_err(|error| map_io(error, &self.canonical))?;
+        #[cfg(target_os = "linux")]
+        let path = PathBuf::from(format!("/proc/self/fd/{}", self.dir.as_raw_fd()));
+        #[cfg(target_os = "macos")]
+        let path = PathBuf::from(format!("/.vol/{}/{}", metadata.dev(), metadata.ino()));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let path = PathBuf::from(format!("/dev/fd/{}", self.dir.as_raw_fd()));
+        // Verify that pathname operations on children address the held directory.
+        let named = fs::metadata(path.join(".")).map_err(|error| map_io(error, &self.canonical))?;
+        if (named.dev(), named.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err(FsError::EscapesRoot);
+        }
+        Ok(path)
     }
 
     pub(super) fn canonicalize(&self, path: &Path) -> Result<PathBuf, FsError> {

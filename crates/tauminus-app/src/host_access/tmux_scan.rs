@@ -1272,14 +1272,14 @@ impl SshHosts {
         let mode = self.connections.gate(id).mode.subscribe();
         let admitted = *mode.borrow();
         let key = self.logins.live_key(id).await.map_err(unavailable)?;
-        let connection = self
+        let (key, live) = self
             .connections
-            .authorized_live_by(&key, admitted)
+            .authorized_saved_target_by(&key, admitted)
             .map_err(|e| unavailable(e.to_string()))?
             .ok_or_else(|| unavailable("the host is not connected: connect to it first".into()))?;
         Ok(AgentLink {
             host: id.clone(),
-            connection,
+            connection: live.connection,
             mode,
             sign_in: Some(key),
         })

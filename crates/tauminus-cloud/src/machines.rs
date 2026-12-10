@@ -39,22 +39,42 @@ pub struct Ec2Launch {
 
 /// Immutable EC2 identity and ownership tags read back from the provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Ec2Machine {
-    pub scope: Ec2Scope,
+pub struct Machine<S> {
+    pub scope: S,
     pub instance_id: String,
     pub worktree: String,
     pub client_token: String,
     pub expires_at: u64,
     pub address: Option<String>,
+    /// Present only when Compute Engine confirms the effective launch policy.
+    pub gce_settings: Option<crate::gce::GceSettings>,
+}
+
+pub type Ec2Machine = Machine<Ec2Scope>;
+
+impl<S> Machine<S> {
+    pub fn map_scope<T>(self, convert: impl FnOnce(S) -> T) -> Machine<T> {
+        Machine {
+            scope: convert(self.scope),
+            instance_id: self.instance_id,
+            worktree: self.worktree,
+            client_token: self.client_token,
+            expires_at: self.expires_at,
+            address: self.address,
+            gce_settings: self.gce_settings,
+        }
+    }
 }
 
 /// Individually verified inventory rows and whether the provider omitted or could
 /// not identify any records. Only a complete inventory may authorize new capacity.
 #[derive(Debug, Eq, PartialEq)]
-pub struct Ec2Inventory {
-    pub machines: Vec<Ec2Machine>,
+pub struct Inventory<S> {
+    pub machines: Vec<Machine<S>>,
     pub incomplete: bool,
 }
+
+pub type Ec2Inventory = Inventory<Ec2Scope>;
 
 const OWNER_TAG: &str = "tauminus:managed";
 const WORKTREE_TAG: &str = "tauminus:worktree";
@@ -70,12 +90,12 @@ const BOOTSTRAP: &str = include_str!("ec2-bootstrap.sh");
 /// Distinguishes one failed launch attempt from a lost or ambiguous receipt.
 /// A later refusal does not resolve an earlier uncertain launch.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub enum Ec2CreateError {
+pub enum CreateError {
     Rejected(String),
     Uncertain(String),
 }
 
-impl std::fmt::Display for Ec2CreateError {
+impl std::fmt::Display for CreateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Rejected(message) | Self::Uncertain(message) => f.write_str(message),
@@ -83,15 +103,19 @@ impl std::fmt::Display for Ec2CreateError {
     }
 }
 
-impl std::error::Error for Ec2CreateError {}
+impl std::error::Error for CreateError {}
+
+pub use CreateError as Ec2CreateError;
 
 /// EC2's current observation for one launch token. Listings are eventually consistent.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum Ec2LaunchState {
+pub enum LaunchState {
     Absent,
     Active,
     Terminated,
 }
+
+pub use LaunchState as Ec2LaunchState;
 
 fn refused(run: &tauminus_cli::Run) -> Ec2CreateError {
     // AWS CLI v2 exit 254 means the service returned an error. Only explicit
@@ -212,6 +236,19 @@ impl Clis {
     /// # Errors
     /// Invalid parameters, wrong account, AWS errors, or an unexpected launch receipt.
     pub async fn ec2_create(&self, launch: &Ec2Launch) -> Result<Ec2Machine, Ec2CreateError> {
+        self.ec2_create_checked(launch, std::future::ready(Ok(())))
+            .await
+    }
+
+    /// Revalidates approval after account verification and before sending the paid request.
+    ///
+    /// # Errors
+    /// A failed check rejects this attempt before dispatch. Provider errors follow [`Self::ec2_create`].
+    pub async fn ec2_create_checked(
+        &self,
+        launch: &Ec2Launch,
+        before_dispatch: impl Future<Output = Result<(), String>>,
+    ) -> Result<Ec2Machine, Ec2CreateError> {
         use Ec2CreateError::{Rejected, Uncertain};
         launch.validate().map_err(Rejected)?;
         let session = Session::open(self, &launch.scope).await.map_err(Rejected)?;
@@ -249,6 +286,7 @@ impl Clis {
             "--instance-initiated-shutdown-behavior",
             "terminate",
         ];
+        before_dispatch.await.map_err(Rejected)?;
         let run = session.run(&args).await.map_err(Uncertain)?;
         if !run.status.success() {
             return Err(refused(&run));
@@ -534,6 +572,7 @@ fn parse_machine(scope: &Ec2Scope, row: &Value) -> Result<Ec2Machine, String> {
         client_token: token.into(),
         expires_at: expiry,
         address,
+        gce_settings: None,
     })
 }
 
@@ -551,24 +590,28 @@ fn console_key(output: &str) -> Result<String, String> {
             .map_err(|_| "EC2 console has no host key yet")?;
         std::str::from_utf8(&decoded).map_err(|_| "invalid EC2 console text")?
     };
+    marked_ed25519(console, MARKER)
+}
+
+pub(crate) fn marked_ed25519(console: &str, marker: &str) -> Result<String, String> {
     let mut key = None;
-    for line in console.lines().filter_map(|line| line.strip_prefix(MARKER)) {
+    for line in console.lines().filter_map(|line| line.strip_prefix(marker)) {
         let mut fields = line.split_ascii_whitespace();
         if fields.next() != Some("ssh-ed25519") {
-            return Err("unexpected EC2 console host-key algorithm".into());
+            return Err("unexpected console host-key algorithm".into());
         }
-        let encoded = fields.next().ok_or("EC2 console omitted the host key")?;
+        let encoded = fields.next().ok_or("console omitted the host key")?;
         let wire = STANDARD
             .decode(encoded)
-            .map_err(|_| "invalid EC2 console key encoding")?;
+            .map_err(|_| "invalid console key encoding")?;
         if wire.len() != 51 || !wire.starts_with(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20") {
-            return Err("invalid EC2 console Ed25519 public key".into());
+            return Err("invalid console Ed25519 public key".into());
         }
         if key.is_some_and(|prior| prior != encoded) {
-            return Err("EC2 console reported conflicting host keys".into());
+            return Err("console reported conflicting host keys".into());
         }
         key = Some(encoded);
     }
     key.map(|k| format!("ssh-ed25519 {k}"))
-        .ok_or_else(|| "EC2 console has no host key yet".into())
+        .ok_or_else(|| "console has no host key yet".into())
 }

@@ -255,7 +255,11 @@ test.describe("on a touch screen", () => {
     await page.keyboard.press("Control+Shift+P");
     await palettePage(page).input.fill("Import hosts from MobaXterm");
     await palettePage(page).input.press("Enter");
-    await expect(sidebar(page).getByRole("status")).toHaveText(/^Imported 1 host from MobaXterm/u);
+    const dialog = frame(page).addHostDialog;
+    await dialog.getByRole("button", { name: /MobaXterm/ }).click();
+    await dialog.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect(sidebar(page).getByRole("status")).toHaveText(/^Imported 2 hosts from MobaXterm/u);
+    await dialog.getByRole("button", { name: "Done" }).click();
     const names = [
       "Collapse sidebar",
       "New tab",

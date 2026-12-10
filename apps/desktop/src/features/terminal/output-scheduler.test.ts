@@ -97,6 +97,21 @@ describe("OutputScheduler", () => {
     expect(a.parsedBytes).toEqual([4, 4, 4]);
   });
 
+  it("accounts for each chunk when an in-flight callback is reused", () => {
+    const { scheduler, runTasks } = setup();
+    const log: string[] = [];
+    const a = terminal(scheduler, "a", log);
+    a.lane.push(bytes("abcdefghij"));
+    runTasks();
+
+    a.unparsed.splice(1, 1)[0]!();
+    a.parseOne();
+    a.parseOne();
+
+    expect(log).toEqual(["a:abcd", "a:efgh", "a:ij"]);
+    expect(a.parsedBytes).toEqual([4, 4, 2]);
+  });
+
   it("ends a turn by time and lets the next lane go", () => {
     const { scheduler, runTasks, clock } = setup({ turnMs: 10 });
     const log: string[] = [];

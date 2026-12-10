@@ -72,7 +72,7 @@ async fn an_sftp_only_account_stages_in_its_own_incoming_from_a_root_start() {
     let source = client.scratch.path("source");
     std::fs::write(&source, b"incoming child").unwrap();
     let job = Upload {
-        local: source,
+        local: source.into(),
         remote: format!("{}/child", stage.work_path),
         host: "fixture".into(),
         destination_login: None,

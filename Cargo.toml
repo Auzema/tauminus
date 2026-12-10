@@ -21,6 +21,8 @@ portable-pty = { path = "vendor/portable-pty" }
 # 0.65.4 offers no way to queue channel data without waiting; see
 # vendor/russh/PATCHES.md.
 russh = { path = "vendor/russh" }
+# Wry owns the native request streams. See vendor/wry/PATCHES.md.
+wry = { path = "vendor/wry" }
 
 [workspace.dependencies]
 # Internal crates

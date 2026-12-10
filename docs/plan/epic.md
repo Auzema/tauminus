@@ -378,7 +378,7 @@ Removed commands: `ai_settings_get`, `ai_settings_set`, `ai_key_set`, `ai_key_cl
 
 Added command families: `project_*`, `workspace_*`, `layout_*`, `settings_*`, `link_*` (status stream, reconnect, disable), `host_test`, `host_duplicate`, `preflight_*`, `inventory_*`, `runtime_*`, `agent_*`, `guard_*` (approval reply, mode), `fs_*`, `git_*`, `transfer_pause`, `transfer_resume`, `transfer_resolve`, `tunnel_*`, `port_scan`, `preview_*`, `deps_*`, `update_restart`, `lifecycle_*`, `diagnostics_copy`, `known_hosts_*`.
 
-Streams use `Channel` subscriptions: host status, agent sessions, transfers, tunnels, guard requests. Each new command gets its generated `allow-*` permission and the main capability grants only commands the view calls.
+Host status, agent sessions and guard requests use `Channel` subscriptions. The transfer queue reads snapshots. Tunnel status reads can wait up to ten seconds for the first entry. Each new command gets its generated `allow-*` permission and the main capability grants only commands the view calls.
 
 ### 3.10 Frontend structure
 

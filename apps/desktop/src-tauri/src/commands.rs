@@ -50,6 +50,11 @@ pub(crate) async fn session_open(
         Some(folder) => restored_local_shell(&folder).await?,
         None => local_shell(&projects, &project).await?,
     };
+    // bench_mixed.py only sets the desktop process's PATH. portable-pty starts
+    // Windows shells from the registry's login environment unless the shell env
+    // carries PATH itself, so forward it to reach the benchmark's xtask.
+    #[cfg(feature = "bench-mixed-profile")]
+    apply_bench_pty_path(&mut base);
     let mut shell = shell;
     if let Some(inventory) = preflight.local_for_launch().await {
         match crate::preflight::local_choice(&inventory, shell.as_deref()) {
@@ -81,6 +86,35 @@ pub(crate) async fn session_open(
     .await
     .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))??;
     SessionHandle::try_from(id)
+}
+
+#[cfg(feature = "bench-mixed-profile")]
+fn apply_bench_pty_path(base: &mut LocalShell) {
+    apply_bench_pty_path_from(
+        base,
+        std::env::var_os("TAUMINUS_BENCH_PROFILE").as_deref(),
+        std::env::var("PATH").ok().as_deref(),
+    );
+}
+
+#[cfg(feature = "bench-mixed-profile")]
+fn apply_bench_pty_path_from(
+    base: &mut LocalShell,
+    bench_profile: Option<&std::ffi::OsStr>,
+    path: Option<&str>,
+) {
+    // Forward the host PATH only for benchmark runs and preserve any existing
+    // case-insensitive PATH entry (such as Windows `Path`).
+    if bench_profile.is_none() {
+        return;
+    }
+    let Some(path) = path else {
+        return;
+    };
+    if base.env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
+        return;
+    }
+    base.env.push(("PATH".to_owned(), path.to_owned()));
 }
 
 /// A shell This computer offers a new terminal.
@@ -291,4 +325,46 @@ pub(crate) async fn session_close(
     // Settles once the session's permit is back: a pane that takes its place
     // at the session limit reserves only after this.
     Ok(sessions.close_and_wait(session_id).await?)
+}
+
+#[cfg(all(test, feature = "bench-mixed-profile"))]
+mod bench_path_tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn appends_path_when_bench_profile_is_set() {
+        let mut base = LocalShell::default();
+        apply_bench_pty_path_from(
+            &mut base,
+            Some(OsStr::new("/tmp/tauminus-mixed-1")),
+            Some("/tmp/tools"),
+        );
+        assert_eq!(base.env, vec![("PATH".to_owned(), "/tmp/tools".to_owned())]);
+    }
+
+    #[test]
+    fn leaves_env_empty_without_bench_profile() {
+        let mut base = LocalShell::default();
+        apply_bench_pty_path_from(&mut base, None, Some("/tmp/tools"));
+        assert!(base.env.is_empty());
+    }
+
+    #[test]
+    fn does_not_duplicate_existing_case_insensitive_path() {
+        let mut base = LocalShell {
+            env: vec![("Path".to_owned(), "C:\\Windows".to_owned())],
+            ..LocalShell::default()
+        };
+        apply_bench_pty_path_from(
+            &mut base,
+            Some(OsStr::new("/tmp/tauminus-mixed-1")),
+            Some("/tmp/tools"),
+        );
+        assert_eq!(
+            base.env,
+            vec![("Path".to_owned(), "C:\\Windows".to_owned())]
+        );
+    }
 }

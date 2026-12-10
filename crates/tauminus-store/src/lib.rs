@@ -258,15 +258,18 @@ impl JsonFile {
         let at = deadline.as_ref().map(|d| d.at);
         let admission = at.map(|_| Arc::new(AtomicBool::new(false)));
         let writer = admission.clone();
+        let write_deadline = deadline.clone();
         let (staged, admitted) = (self.staged.clone(), self.admitted.clone());
         let work = blocking(move || {
             let check = Check {
-                commit: at.zip(writer.as_deref()).map(|(until, admission)| Commit {
-                    until,
-                    admission,
-                    staged: &staged,
-                    admitted: &admitted,
-                }),
+                commit: write_deadline.as_ref().zip(writer.as_deref()).map(
+                    |(deadline, admission)| Commit {
+                        deadline,
+                        admission,
+                        staged: &staged,
+                        admitted: &admitted,
+                    },
+                ),
                 what,
                 strict,
                 expected: Some(read.0),
@@ -844,6 +847,16 @@ impl ProjectStore for JsonProjectStore {
         Box::pin(self.file.save(bytes))
     }
 
+    fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        Box::pin(async move {
+            let (list, _) = self
+                .file
+                .load_at(ProjectList::default, projects::from_json)
+                .await?;
+            Ok(list)
+        })
+    }
+
     fn new_id(&self) -> String {
         new_id()
     }
@@ -1072,7 +1085,7 @@ struct Check<'a> {
 /// in [`JsonFile::save_at`].
 #[derive(Clone, Copy)]
 struct Commit<'a> {
-    until: tokio::time::Instant,
+    deadline: &'a ImportDeadline,
     admission: &'a AtomicBool,
     staged: &'a Pause,
     admitted: &'a Pause,
@@ -1115,7 +1128,7 @@ impl<'a> Gate<'a> {
             return Ok(());
         };
         commit.staged.run();
-        if tokio::time::Instant::now() >= commit.until
+        if tokio::time::Instant::now() >= commit.deadline.at
             || commit.admission.swap(true, Ordering::SeqCst)
         {
             return Err(ImportExpired::error());
@@ -1141,7 +1154,7 @@ fn replace_if(
     let _lock = lock_writers(path, check.what)?;
     if check
         .commit
-        .is_some_and(|commit| tokio::time::Instant::now() >= commit.until)
+        .is_some_and(|commit| tokio::time::Instant::now() >= commit.deadline.at)
     {
         return Err(ImportExpired::error().into());
     }
@@ -1271,6 +1284,10 @@ fn publish(
     let dir = staged.dir().to_owned();
     // A reported rename failure can be a lost acknowledgement. Once
     // rename succeeded, any directory flush failure can leave the new file visible.
+    let reviewed = gate
+        .commit
+        .map(|commit| commit.deadline.identity_guards())
+        .transpose()?;
     staged.rename().map_err(|error| {
         if gate.timed() {
             ImportPublicationUncertain::error(error)
@@ -1278,6 +1295,7 @@ fn publish(
             error
         }
     })?;
+    drop(reviewed);
     // A successful rename published these exact bytes for ordinary edits too.
     sync(&dir).map_err(|error| {
         ImportPublicationUncertain::after_rename(error, StoreVersion(Some(fingerprint(bytes))))

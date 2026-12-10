@@ -23,6 +23,7 @@ import { Warning } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
 import type { CloudAsk, CloudPreview, ImportKind } from "@/ipc/index.ts";
 
+import { FileImportForm } from "./FileImportForm.tsx";
 import { IMPORT_SOURCES, importNotice, messageOf } from "./hosts-store.ts";
 import type { ModeView } from "./SshConfigImport.tsx";
 
@@ -38,12 +39,10 @@ const PROVIDERS: readonly { value: Provider; label: string; cli: string; scope: 
 ];
 
 /** The other clients' files, in the order the mode lists them. */
-const FILE_SOURCES: readonly { kind: ImportKind; label: string }[] = [
+const FILE_SOURCES: readonly { kind: Exclude<ImportKind, "csv" | "mobaXterm">; label: string }[] = [
   { kind: "putty", label: "PuTTY on this computer" },
   { kind: "puttyExport", label: "A PuTTY .reg export…" },
-  { kind: "mobaXterm", label: "MobaXterm (.ini, .mxtsessions)…" },
   { kind: "secureCrt", label: "SecureCRT's session folder…" },
-  { kind: "csv", label: "A CSV file…" },
 ];
 
 type FileOutcome =
@@ -96,7 +95,7 @@ export function useFileOrCloudImport({
     setPreview(undefined);
   };
 
-  const fromFile = async (kind: ImportKind) => {
+  const fromFile = async (kind: Exclude<ImportKind, "csv" | "mobaXterm">) => {
     if (busy !== undefined) return;
     setBusy(`Importing from ${IMPORT_SOURCES[kind]}…`);
     setFile(undefined);
@@ -196,6 +195,7 @@ export function useFileOrCloudImport({
             </Button>
           ))}
         </div>
+        <FileImportForm store={store} busy={busy !== undefined} vault={shell.vault} />
         {file?.kind === "report" && (
           <p
             role={file.partial ? "alert" : "status"}

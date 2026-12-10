@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 
 import { StrictMode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -15,10 +15,10 @@ import { fakeLayout } from "@/ipc/fake-layout.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { HostInput, HostView, HostsClient, SessionSpec } from "@/ipc/index.ts";
+import type { HostInput, HostView, HostsClient, IdentityView, SessionSpec } from "@/ipc/index.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
-import type { AddHostMode } from "./add-host.ts";
+import { signsAs, type AddHostMode } from "./add-host.ts";
 
 const shells: Workbench[] = [];
 afterEach(() => {
@@ -27,6 +27,7 @@ afterEach(() => {
 
 interface Setup {
   app: Workbench;
+  vault: ReturnType<typeof fakeVault>;
   /** Each host_test call's host: a try connects. */
   tried: HostInput[];
   /** Each session opened. */
@@ -60,12 +61,13 @@ async function setup(
     opened.push(spec);
     return openSession(spec, size, events);
   };
+  const vault = fakeVault();
   const app = new Workbench({
     sessions,
     projects,
     hosts: options.wrap ? options.wrap(counted) : counted,
     layout: fakeLayout(),
-    vault: fakeVault(),
+    vault,
     settings: fakeSettings(),
     userAgent: "test",
     storage: localStorage,
@@ -76,14 +78,17 @@ async function setup(
   await app.hosts.load();
   const toasts: string[] = [];
   app.onToast((message) => toasts.push(message));
-  return { app, tried, opened, toasts, closed: [] };
+  return { app, vault, tried, opened, toasts, closed: [] };
 }
 
-function open(made: Setup, options: { mode?: AddHostMode; host?: HostView } = {}) {
+function open(
+  made: Setup,
+  options: { mode?: AddHostMode; host?: HostView; identities?: readonly IdentityView[] } = {},
+) {
   return render(
     <AddHostDialog
       shell={made.app}
-      identities={[]}
+      identities={options.identities ?? []}
       {...(options.mode && { mode: options.mode })}
       {...(options.host && { host: options.host })}
       onClose={() => made.closed.push("closed")}
@@ -582,7 +587,7 @@ describe("An import under way", () => {
         .element(page.getByRole("status").filter({ hasText: "still finalizing" }))
         .toBeVisible();
       await tab("File or cloud").click();
-      const source = page.getByRole("button", { name: /MobaXterm/ });
+      const source = page.getByRole("button", { name: "PuTTY on this computer" });
       await source.click();
       await expect.poll(() => writes).toBe(1);
       await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
@@ -601,7 +606,7 @@ describe("An import under way", () => {
         .poll(() => made.app.hosts.getSnapshot().backgroundImport?.kind)
         .toBe(outcome === "failure" ? "failed" : "report");
       await open(made, { mode: "fileOrCloud" });
-      const pattern = outcome === "failure" ? /file write failed/ : /Imported.*MobaXterm/;
+      const pattern = outcome === "failure" ? /file write failed/ : /Imported.*PuTTY/;
       await expect.element(page.getByText(pattern)).toBeVisible();
       expect(made.app.hosts.getSnapshot().notice).toMatch(pattern);
       expect(made.app.hosts.getSnapshot().sshImport?.kind).toBe("complete");
@@ -785,22 +790,649 @@ describe("An import under way", () => {
 });
 
 describe("File or cloud", () => {
-  it("imports another client's file and keeps its report, skips and all, without connecting", async () => {
+  const fileIdentity = { id: "file-key", name: "Import identity" };
+  const secret = "synthetic-import-credential";
+  async function cacheAccount(made: Setup) {
+    await made.app.vault.create("fixture vault password");
+    await made.app.vault.saveIdentity({ ...fileIdentity, user: "deploy", password: secret });
+    return made.app.vault.getSnapshot().identities;
+  }
+
+  it.each([
+    { format: "MobaXterm", pick: /MobaXterm/, group: "MobaXterm", address: "web.moba.internal" },
+    { format: "CSV", pick: /A CSV file/, group: "CSV import", address: "first.example" },
+  ])(
+    "saves the SSH account shown for a picked $format file with stale window metadata",
+    async ({ format, pick, group, address }) => {
+      const made = await setup({
+        wrap: (client) => ({
+          ...client,
+          async csvPreview() {
+            // A recognized host column makes the CSV selectable on the initial pick.
+            const first = await client.csvPreview();
+            return (
+              first &&
+              client.csvRemap(
+                first.previewId,
+                first.columns.map((col) => (col.name === "Machine" ? "host" : col.field)),
+              )
+            );
+          },
+        }),
+      });
+      const cached = await cacheAccount(made);
+      await made.app.hosts.saveGroup({ name: group, settings: { identity: fileIdentity.id } });
+      await open(made, { mode: "fileOrCloud", identities: cached });
+      // Another window edits the same identity before this one opens the native preview.
+      await made.vault.saveIdentity({ ...fileIdentity, user: "admin" });
+      const read = vi.spyOn(made.vault, "identities");
+      const picked = vi.spyOn(made.app.hosts, "filePreview");
+      await page.getByRole("button", { name: pick }).click();
+      const preview = page.getByRole("region", { name: format + " import preview" });
+      const selected = preview.getByRole("checkbox", { name: /Item 1:/ });
+      await expect.element(selected).toBeChecked();
+      const reviewed = selected.element().closest("label")?.textContent;
+      expect(preview.element().textContent).not.toContain(secret);
+      await preview.getByRole("button", { name: "Import selected hosts" }).click();
+      await expect.poll(() => savedHosts(made).some((host) => host.address === address)).toBe(true);
+      const saved = savedHosts(made).find((host) => host.address === address)!;
+      const login = await made.app.hosts.login(saved);
+      expect(login.identity?.id).toBe(fileIdentity.id);
+      const account = signsAs(saved, await made.vault.identities(), login)?.user;
+      expect(account).toBe("admin");
+      expect(reviewed).toContain(account + "@" + address);
+      expect(read).toHaveBeenCalledWith((await picked.mock.results[0]!.value)!.previewId);
+    },
+  );
+
+  it("clears only the CSV selection whose same-ID SSH account changed on remap", async () => {
+    const made = await setup();
+    const cached = await cacheAccount(made);
+    await made.app.hosts.saveGroup({ id: "csv", name: "CSV import" });
+    await made.app.hosts.saveGroup({
+      name: "prod",
+      parent: "csv",
+      settings: { identity: fileIdentity.id, port: 2222 },
+    });
+    await open(made, { mode: "fileOrCloud", identities: cached });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    const selected = page.getByRole("checkbox", { name: /first\.example:2222/ });
+    await expect.element(selected).toBeChecked();
+    await expect.element(selected).toHaveAccessibleName(/deploy@first\.example:2222/);
+    await made.vault.saveIdentity({ ...fileIdentity, user: "admin" });
+    const read = vi.spyOn(made.vault, "identities");
+    const remap = vi.spyOn(made.app.hosts, "csvRemap");
+    // The selected web and db rows keep their effective ports after unmapping.
+    await page.getByRole("combobox", { name: "Column 4: Port" }).selectOptions("");
+    await expect.element(selected).not.toBeChecked();
+    await expect.element(selected).toHaveAccessibleName(/admin@first\.example:2222/);
+    expect(read).toHaveBeenCalledWith((await remap.mock.results[0]!.value).previewId);
+    await expect.element(page.getByRole("checkbox", { name: /reader@db\.example/ })).toBeChecked();
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => savedHosts(made).map((host) => host.label)).toEqual(["db"]);
+  });
+
+  it("shows the conditional SSH account when the vault locks before a file preview", async () => {
+    const made = await setup();
+    const cached = await cacheAccount(made);
+    await made.app.hosts.saveGroup({
+      name: "MobaXterm",
+      settings: { identity: fileIdentity.id, user: "operator" },
+    });
+    await open(made, { mode: "fileOrCloud", identities: cached });
+    await made.vault.lock();
+    await page.getByRole("button", { name: /MobaXterm/ }).click();
+    const preview = page.getByRole("region", { name: "MobaXterm import preview" });
+    const host = preview.getByRole("checkbox", { name: /web\.moba\.internal/ });
+    await expect
+      .element(host)
+      .toHaveAccessibleName(/vault identity file-key when set, fallback operator/);
+    expect(preview.element().textContent).not.toContain("deploy");
+    expect(preview.element().textContent).not.toContain(secret);
+  });
+
+  it("shows a shortened MobaXterm folder in preview and in the saved host report", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
-    await page.getByRole("button", { name: "MobaXterm (.ini, .mxtsessions)…" }).click();
+    await page.getByRole("button", { name: /MobaXterm/ }).click();
     await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent(
-        "Imported 1 host from MobaXterm; skipped 1: desk (a RDP session, not SSH)",
+      .element(
+        page.getByRole("checkbox", {
+          name: /db\.moba\.internal.*source folder shortened.*private key omitted/,
+        }),
+      )
+      .toBeChecked();
+    expect(savedHosts(made)).toEqual([]);
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .poll(() => page.getByRole("alert").element().textContent)
+      .toMatch(
+        /item 2 \(moba-db\): source folder shortened, saved in MobaXterm\/a{128}\/b{116}…$/u,
       );
-    expect(savedHosts(made).map((h) => h.label)).toEqual(["moba-web"]);
+    await expect
+      .poll(() => page.getByRole("alert").element().textContent)
+      .toContain("Ignored fields: private key for item 2 (moba-db)");
+    const host = savedHosts(made).find((h) => h.label === "moba-db");
+    expect(made.app.hosts.getSnapshot().view.groups.find((g) => g.id === host?.group)?.name).toBe(
+      "d".repeat(128),
+    );
+  });
+
+  it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {
+    const made = await setup();
+    await open(made, { mode: "fileOrCloud" });
+    const pick = page.getByRole("button", { name: "MobaXterm (.ini, .mxtsessions)…" });
+    await pick.click();
+    const preview = page.getByRole("region", { name: "MobaXterm import preview" });
+    await expect.element(preview.getByRole("checkbox", { name: /desk/ })).toBeDisabled();
+    await expect.element(preview.getByText(/a RDP session, not SSH/)).toBeVisible();
+    expect(savedHosts(made)).toEqual([]);
+    await preview.getByRole("button", { name: "Cancel preview" }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    expect(made.app.hosts.getSnapshot().view.groups).toEqual([]);
+    expect(savedHosts(made)).toEqual([]);
+
+    await pick.click();
+    await preview.getByRole("checkbox", { name: /second\.moba\.internal/ }).click();
+    await expect
+      .element(preview.getByRole("checkbox", { name: /web\.moba\.internal/ }))
+      .not.toBeChecked();
+    await made.app.hosts.saveHost({ label: "moba-db", address: "previous.example" });
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    const report = page.getByRole("alert");
+    await expect
+      .element(report)
+      .toHaveTextContent(
+        "Imported 1 host from MobaXterm; skipped 3: moba-web (item 1: duplicate name), " +
+          "moba-db (item 2: already saved), desk (item 4: a RDP session, not SSH)",
+      );
+    expect(
+      savedHosts(made)
+        .map((host) => host.address)
+        .toSorted(),
+    ).toEqual(["previous.example", "second.moba.internal"]);
     expect(made.tried).toEqual([]);
     expect(made.opened).toEqual([]);
   });
 
+  it.each([
+    { user: "builder", port: 2223, identity: "first-key" },
+    { user: "other", port: 2202, identity: "first-key" },
+    { user: "builder", port: 2202, identity: "second-key" },
+  ])(
+    "rechecks the selected duplicate when Build changes to $user on port $port with $identity",
+    async (changed) => {
+      const made = await setup();
+      const root = { id: "moba", name: "MobaXterm", settings: { user: "ops", port: 2201 } };
+      const build = { id: "build", parent: root.id, name: "Build" };
+      await made.app.hosts.saveGroup(root);
+      await made.app.hosts.saveGroup({
+        ...build,
+        settings: { user: "builder", port: 2202, identity: "first-key" },
+      });
+      await open(made, { mode: "fileOrCloud" });
+      const choose = page.getByRole("button", { name: /MobaXterm/ });
+      await choose.click();
+      const preview = page.getByRole("region", { name: "MobaXterm import preview" });
+      await preview
+        .getByRole("checkbox", {
+          name: /moba-web, second\.moba\.internal:2202.*vault identity first-key.*fallback builder/,
+        })
+        .click();
+      await made.app.hosts.saveGroup({ ...build, settings: changed });
+      await preview.getByRole("button", { name: "Import selected hosts" }).click();
+      await expect
+        .poll(() => page.getByRole("alert").element().textContent)
+        .toContain(
+          "Imported 1 host from MobaXterm; skipped 3: moba-web (item 1: duplicate name), " +
+            `moba-web (item 3: SSH ${changed.identity === "first-key" ? "user or port" : "identity"} changed since preview; review this row again), ` +
+            "desk (item 4: a RDP session, not SSH)",
+        );
+      expect(savedHosts(made).map((host) => host.label)).toEqual(["moba-db"]);
+      await choose.click();
+      const updated = preview.getByRole("checkbox", { name: /second\.moba\.internal/ });
+      await expect
+        .element(updated)
+        .toHaveAccessibleName(
+          new RegExp(
+            `moba-web, second\\.moba\\.internal:${changed.port}.*vault identity ${changed.identity}.*fallback ${changed.user}`,
+          ),
+        );
+      await updated.click();
+      await preview.getByRole("button", { name: "Import selected hosts" }).click();
+      await expect
+        .poll(() => savedHosts(made).find((host) => host.label === "moba-web")?.address)
+        .toBe("second.moba.internal");
+    },
+  );
+
+  it("keeps the MobaXterm selection when saving fails and shows the actual retry result", async () => {
+    let attempts = 0;
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvImport(token, chosen) {
+          if (++attempts === 1) throw new Error("inventory write failed");
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: /MobaXterm/ }).click();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Import from MobaXterm failed: inventory write failed");
+    expect(savedHosts(made)).toEqual([]);
+    await apply.click();
+    await expect.poll(() => savedHosts(made).length).toBe(2);
+    await expect
+      .element(page.getByRole("region", { name: "MobaXterm import preview" }))
+      .not.toBeInTheDocument();
+    expect(made.app.hosts.getSnapshot().notice).toMatch(
+      /Imported 2 hosts from MobaXterm; skipped 2/,
+    );
+  });
+
+  it("remaps a picked CSV, chooses between duplicate names and reports ignored fields after saving", async () => {
+    const writes: number[][] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    await Promise.all(
+      [
+        "Password",
+        "Gateway PIN",
+        "Recovery OTP",
+        "devicePINHint",
+        "backupOtpSeed",
+        "Gateway PWD",
+        "backupPwdValue",
+      ].map((name, i) =>
+        expect
+          .element(page.getByRole("combobox", { name: "Column " + (i + 6) + ": " + name }))
+          .toBeDisabled(),
+      ),
+    );
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    const alternate = "Item 2: web, dev@second.example:2200, folder lab (duplicate of item 1)";
+    await expect.element(page.getByText(alternate, { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("checkbox", { name: alternate, exact: true }))
+      .not.toBeChecked();
+    await page.getByRole("checkbox", { name: /Item 2/ }).click();
+    await page.getByRole("checkbox", { name: /Item 3/ }).click();
+    const folder = page.getByRole("combobox", { name: "Column 5: Folder" });
+    await folder.selectOptions("");
+    await expect.element(page.getByRole("checkbox", { name: /Item 2/ })).toBeChecked();
+    await expect.element(page.getByRole("checkbox", { name: /Item 3/ })).not.toBeChecked();
+    await folder.selectOptions("group");
+    expect(savedHosts(made)).toEqual([]);
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Imported 1 host from a CSV file; skipped 2: web (item 1: duplicate name), db (item 3: not selected). Ignored fields: Password, Gateway PIN, Recovery OTP, devicePINHint, backupOtpSeed, Gateway PWD, backupPwdValue",
+      );
+    expect(writes).toEqual([[1]]);
+    const [host] = savedHosts(made);
+    expect(host).toMatchObject({
+      label: "web",
+      address: "second.example",
+      settings: { user: "dev", port: 2200 },
+    });
+    expect(
+      made.app.hosts.getSnapshot().view.groups.find((group) => group.id === host?.group)?.name,
+    ).toBe("lab");
+    expect(made.tried).toEqual([]);
+    expect(made.opened).toEqual([]);
+  });
+
+  it("rechecks the vault identity on folder remap, save and refresh with the same user and port", async () => {
+    const made = await setup();
+    const root = {
+      id: "csv",
+      name: "CSV import",
+      settings: { identity: "root-key", user: "group-user" },
+    };
+    await made.app.hosts.saveGroup(root);
+    await made.app.hosts.saveGroup({
+      id: "prod",
+      name: "prod",
+      parent: root.id,
+      settings: { identity: "prod-key" },
+    });
+    await made.vault.create("fixture vault password");
+    await made.vault.saveIdentity({ id: "root-key", name: "Operations", user: "vault-user" });
+    await made.vault.saveIdentity({ id: "prod-key", name: "Operations", user: "vault-user" });
+    await open(made, { mode: "fileOrCloud", identities: await made.vault.identities() });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    const preview = page.getByRole("region", { name: "CSV import preview" });
+    const host = (identity: string) =>
+      preview.getByRole("checkbox", {
+        name: new RegExp(
+          `vault-user@first\\.example:2222.*Operations, ${identity}.*sign-in user from identity.*configured user ops`,
+        ),
+      });
+    await expect.element(host("prod-key")).toBeChecked();
+    await page.getByRole("combobox", { name: "Column 5: Folder" }).selectOptions("");
+    await expect.element(host("root-key")).not.toBeChecked();
+    await expect
+      .element(
+        page.getByRole("checkbox", { name: /vault-user@db.example.*configured user reader/ }),
+      )
+      .toBeChecked();
+    await host("root-key").click();
+    await made.app.hosts.saveGroup({
+      ...root,
+      settings: { ...root.settings, identity: "new-key" },
+    });
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Import from a CSV file failed: the SSH login for web changed; refresh the preview and select the host again",
+      );
+    expect(savedHosts(made)).toHaveLength(0);
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    const refreshed = preview.getByRole("checkbox", {
+      name: /first\.example:2222.*account from vault identity new-key.*fallback ops/,
+    });
+    await expect.element(refreshed).not.toBeChecked();
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    await refreshed.click();
+    await apply.click();
+    await expect
+      .poll(() => savedHosts(made))
+      .toMatchObject([{ label: "web", group: root.id, settings: { user: "ops" } }]);
+  });
+
+  it("requires a new choice when remapping a folder changes the inherited SSH port", async () => {
+    const writes: number[][] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const green = fields.indexOf("group") === 2;
+          const [first] = next.rows;
+          if (!first) throw new Error("the CSV fixture must contain a host");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                user: "operator",
+                group: [green ? "Green" : "Blue"],
+                port: green ? 2202 : 2201,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(page.getByRole("checkbox", { name: /first.example:2201.*Blue/ }))
+      .toBeChecked();
+    await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
+    const changed = page.getByRole("checkbox", { name: /first.example:2202.*Green/ });
+    await expect.element(changed).not.toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([]);
+    await changed.click();
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => writes).toEqual([[0]]);
+  });
+
+  it("requires a new choice when remapping a folder changes the inherited vault identity", async () => {
+    const writes: number[][] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const green = fields.indexOf("group") === 2;
+          const [first] = next.rows;
+          if (!first) throw new Error("the CSV fixture must contain a host");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                user: "operator",
+                identity: green ? "green-account-ref" : "blue-account-ref",
+                group: [green ? "Green" : "Blue"],
+                port: 2201,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(
+        page.getByRole("checkbox", {
+          name: /first.example:2201.*vault identity blue-account-ref.*fallback operator.*Blue/,
+        }),
+      )
+      .toBeChecked();
+    await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
+    const changed = page.getByRole("checkbox", {
+      name: /first.example:2201.*vault identity green-account-ref.*fallback operator.*Green/,
+    });
+    await expect.element(changed).not.toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([]);
+    await changed.click();
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => writes).toEqual([[0]]);
+  });
+
+  it("refreshes a failed import and requires a new choice for the changed login", async () => {
+    const writes: number[][] = [];
+    let changed = false;
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvRemap(token, fields) {
+          const next = await client.csvRemap(token, fields);
+          const [first] = next.rows;
+          if (!first) throw new Error("missing CSV fixture");
+          return {
+            ...next,
+            rows: [
+              {
+                ...first,
+                port: changed ? 2202 : 2201,
+                folderShortened: true,
+              },
+            ],
+          };
+        },
+        async csvImport(token, chosen) {
+          writes.push([...chosen]);
+          if (!changed) {
+            changed = true;
+            throw new Error(
+              "the SSH login for web changed; refresh the preview and select the host again",
+            );
+          }
+          return client.csvImport(token, chosen);
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect
+      .element(page.getByRole("checkbox", { name: /first.example:2201.*source folder shortened/ }))
+      .toBeChecked();
+    const apply = page.getByRole("button", { name: "Import selected hosts" });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Import from a CSV file failed: the SSH login for web changed; refresh the preview and select the host again",
+      );
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    const updated = page.getByRole("checkbox", { name: /first.example:2202/ });
+    await expect.element(updated).not.toBeChecked();
+    await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    expect(writes).toEqual([[0]]);
+    await updated.click();
+    await apply.click();
+    await expect.poll(() => writes).toEqual([[0], [0]]);
+  });
+
+  it("reports a mapped folder omitted from an otherwise successful save", async () => {
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvImport(token, chosen) {
+          const saved = await client.csvImport(token, chosen);
+          return {
+            ...saved,
+            result: { ...saved.result, skipped: [], skippedCount: 0 },
+            ignoredFields: [],
+            folderChangeCount: 1,
+            folderChanges: ["item 1 (web): requested CSV import/Blue, saved in CSV import"],
+          };
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await page.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Imported 2 hosts from a CSV file. item 1 (web): requested CSV import/Blue, saved in CSV import",
+      );
+  });
+
+  it("requires a new choice after clearing and restoring the address mapping", async () => {
+    const made = await setup();
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    const address = page.getByRole("combobox", { name: "Column 2: Machine" });
+    await address.selectOptions("host");
+    await expect.element(page.getByRole("checkbox", { name: /first.example/ })).toBeChecked();
+    await address.selectOptions("");
+    await address.selectOptions("host");
+    await expect.element(page.getByRole("checkbox", { name: /first.example/ })).not.toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(savedHosts(made)).toEqual([]);
+  });
+
+  it("keeps the replacement MobaXterm preview when cancelled identity metadata arrives late", async () => {
+    const made = await setup();
+    const identity: IdentityView = {
+      id: "build-key",
+      name: "Build",
+      user: "current-user",
+      hasPassword: false,
+      hasKey: false,
+      certificateValidity: null,
+      publicKey: null,
+      sync: false,
+      references: {},
+    };
+    await made.app.hosts.saveGroup({
+      id: "moba",
+      name: "MobaXterm",
+      settings: { identity: identity.id },
+    });
+    let finish!: (list: IdentityView[]) => void;
+    const pending = new Promise<IdentityView[]>((resolve) => {
+      finish = resolve;
+    });
+    const list = vi
+      .spyOn(made.app.vault, "fileImportIdentities")
+      .mockResolvedValue([identity])
+      .mockReturnValueOnce(pending);
+    const discarded = vi.spyOn(made.app.hosts, "csvDiscard");
+    await open(made, { mode: "fileOrCloud" });
+    const choose = page.getByRole("button", { name: /MobaXterm/ });
+    await choose.click();
+    await expect.poll(() => list.mock.calls.length).toBe(1);
+    const [first] = list.mock.calls[0]!;
+    await tab("Create connection").click();
+    await expect.poll(() => discarded.mock.calls).toEqual([[first]]);
+    await tab("File or cloud").click();
+    await choose.click();
+    const account = page.getByRole("checkbox", { name: /current-user@web\.moba\.internal/ });
+    await expect.element(account).toBeChecked();
+    expect(list.mock.calls[1]?.[0]).not.toBe(first);
+    finish([{ ...identity, user: "cancelled-user" }]);
+    await pending;
+    await expect.element(account).toBeChecked();
+    await expect.element(page.getByText(/cancelled-user/)).not.toBeInTheDocument();
+    expect(discarded.mock.calls).toEqual([[first]]);
+    expect(savedHosts(made)).toEqual([]);
+  });
+
+  it("discards a mapped list when Add host closes before confirmation", async () => {
+    const discarded: number[] = [];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async csvDiscard(token) {
+          await client.csvDiscard(token);
+          discarded.push(token);
+        },
+      }),
+    });
+    const opened = await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "A CSV file…" }).click();
+    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await expect.element(page.getByRole("checkbox", { name: /first.example/ })).toBeChecked();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await opened.unmount();
+    await expect.poll(() => discarded.length).toBe(1);
+    await open(made, { mode: "fileOrCloud" });
+    await expect
+      .element(page.getByRole("button", { name: "Import selected hosts" }))
+      .not.toBeInTheDocument();
+    expect(savedHosts(made)).toEqual([]);
+  });
+
   it("says nothing when no file was picked", async () => {
-    const made = await setup({ wrap: (client) => ({ ...client, importFrom: async () => null }) });
+    const made = await setup({ wrap: (client) => ({ ...client, csvPreview: async () => null }) });
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
     await expect.element(page.getByRole("button", { name: "A CSV file…" })).not.toBeDisabled();
@@ -819,7 +1451,7 @@ describe("File or cloud", () => {
         ...client,
         // A file on a stalled mount: the backend fails the import at its
         // deadline, with nothing saved.
-        async importFrom() {
+        async csvPreview() {
           reads += 1;
           await expired;
           throw new Error("the import took longer than 30 s: nothing was saved");

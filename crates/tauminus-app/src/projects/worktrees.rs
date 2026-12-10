@@ -97,6 +97,41 @@ fn location(root: &HostPath, name: &str) -> Option<HostPath> {
 }
 
 impl Projects {
+    /// Other directories that identify the Git worktree containing the selected local folder.
+    pub async fn local_worktree_directories(
+        &self,
+        folder: &HostPath,
+    ) -> Result<Vec<HostPath>, TaskWorktreeError> {
+        let bound = self
+            .exec
+            .bind(&HostRef::Local, false)
+            .await
+            .map_err(TaskWorktreeError::Execution)?;
+        let bound = bound.as_ref();
+        let mut directories = Vec::new();
+        for parent in folder.ancestors().iter().rev() {
+            if bound
+                .path_absent(git_path(parent, ".git")?.as_str())
+                .await
+                .map_err(TaskWorktreeError::Execution)?
+            {
+                continue;
+            }
+            let mut pins = vec![directory_pin(bound, folder).await?];
+            if parent != folder {
+                pins.push(directory_pin(bound, parent).await?);
+                directories.push(parent.clone());
+            }
+            let repo = worktree_repository(bound, parent, &pins, None).await?;
+            if repo.common_dir != repo.git_dir {
+                directories.push(repo.git_dir);
+            }
+            directories.push(repo.common_dir);
+            break;
+        }
+        Ok(directories)
+    }
+
     async fn local_task_root(
         &self,
         id: &ProjectId,
@@ -297,11 +332,12 @@ impl Projects {
         {
             return Err(TaskWorktreeError::Dirty);
         }
+        pins.push(selected_head_pin(bound.as_ref(), &repository.git_dir, &head).await?);
         let recovery =
             WorktreeRecovery::prepare(filesystem, &checkout, bound.as_ref(), recovery_nonce)
                 .await?;
         recovery
-            .relocate(bound.as_ref(), &root, &checkout, pins)
+            .relocate(bound.as_ref(), &root, &checkout, &repository.git_dir, pins)
             .await?;
         recovery
             .detach(
@@ -362,6 +398,7 @@ impl WorktreeRecovery {
         bound: &dyn BoundHostExec,
         root: &HostPath,
         checkout: &HostPath,
+        git_dir: &HostPath,
         mut pins: Vec<PathPin>,
     ) -> Result<(), TaskWorktreeError> {
         let mut relocate = crate::project_git::request(
@@ -384,9 +421,12 @@ impl WorktreeRecovery {
         ]);
         relocate.dispatch_pins = pins;
         let moved = bound
-            .run(relocate)
+            .run_worktree_move(relocate, git_dir.as_str().to_owned())
             .await
-            .map_err(|_| self.interrupted(checkout))?;
+            .map_err(|error| match error {
+                ExecError::ScopeChanged(_) => TaskWorktreeError::Selection,
+                _ => self.interrupted(checkout),
+            })?;
         if moved.code != Some(0) {
             return Err(self.interrupted(checkout));
         }
@@ -414,18 +454,7 @@ impl WorktreeRecovery {
         if worktree_repository(bound, &self.saved, &pins, Some(head)).await? != *repository {
             return Err(TaskWorktreeError::Selection);
         }
-        let head_path = git_path(&repository.git_dir, "HEAD")?;
-        let head_file = inspect_git_file(bound, &head_path).await?;
-        let symbolic = format!("ref: {head}");
-        if head_file
-            .bytes
-            .strip_suffix(b"\n")
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-            != Some(symbolic.as_bytes())
-        {
-            return Err(TaskWorktreeError::Selection);
-        }
-        pins.push(file_pin(&head_path, &head_file));
+        pins.push(selected_head_pin(bound, &repository.git_dir, head).await?);
         let tip = pinned_read(
             bound,
             &self.saved,
@@ -469,6 +498,25 @@ impl WorktreeRecovery {
         }
         Ok(())
     }
+}
+
+async fn selected_head_pin(
+    bound: &dyn BoundHostExec,
+    git_dir: &HostPath,
+    head: &str,
+) -> Result<PathPin, TaskWorktreeError> {
+    let head_path = git_path(git_dir, "HEAD")?;
+    let head_file = inspect_git_file(bound, &head_path).await?;
+    let symbolic = format!("ref: {head}");
+    if head_file
+        .bytes
+        .strip_suffix(b"\n")
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        != Some(symbolic.as_bytes())
+    {
+        return Err(TaskWorktreeError::Selection);
+    }
+    Ok(file_pin(&head_path, &head_file))
 }
 
 async fn removal_pins(

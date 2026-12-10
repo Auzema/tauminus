@@ -1537,6 +1537,15 @@ impl ImportPublicationUncertain {
 pub struct ImportDeadline {
     pub at: tokio::time::Instant,
     pub finalizing: Arc<tokio::sync::Notify>,
+    pub(crate) identities: Arc<[crate::connections::SignInSource]>,
+}
+
+impl ImportDeadline {
+    /// Hold the reviewed vault revisions only while publishing the staged inventory.
+    /// Acquire these after the writer lock and release them before the durability flush.
+    pub fn identity_guards(&self) -> std::io::Result<Vec<watch::Ref<'_, u64>>> {
+        crate::connections::sign_in_guards(&self.identities).map_err(std::io::Error::other)
+    }
 }
 
 impl From<tokio::time::Instant> for ImportDeadline {
@@ -1544,6 +1553,7 @@ impl From<tokio::time::Instant> for ImportDeadline {
         Self {
             at,
             finalizing: Arc::default(),
+            identities: Arc::default(),
         }
     }
 }
@@ -1573,7 +1583,8 @@ pub trait HostStore: Send + Sync + 'static {
         read: StoreVersion,
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>>;
     /// A timed save may expire only before publication. Stores whose writes
-    /// outlive the future must fence their commit and await any admitted rename.
+    /// outlive the future must hold the deadline's identity guards at commit and await
+    /// any admitted rename. The default guards each poll of a cancellation-safe save.
     fn save_by<'a>(
         &'a self,
         inventory: &'a tauminus_domain::Inventory,
@@ -1581,7 +1592,12 @@ pub trait HostStore: Send + Sync + 'static {
         deadline: ImportDeadline,
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         Box::pin(async move {
-            tokio::time::timeout_at(deadline.at, self.save(inventory, read))
+            let mut save = std::pin::pin!(async { self.save(inventory, read).await });
+            let guarded = std::future::poll_fn(|cx| {
+                let _reviewed = deadline.identity_guards()?;
+                save.as_mut().poll(cx)
+            });
+            tokio::time::timeout_at(deadline.at, guarded)
                 .await
                 .map_err(|_| ImportExpired::error())?
         })
@@ -1953,6 +1969,8 @@ pub struct ConfigHost {
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub identity_files: Vec<std::path::PathBuf>,
+    /// A file import discarded an unsupported private key format.
+    pub key_omitted: bool,
     pub identities_only: bool,
     /// `ForwardAgent`; a socket path counts as yes.
     pub forward_agent: Option<bool>,
@@ -1968,6 +1986,8 @@ pub struct ConfigHost {
     /// The folder the other client kept it in, outermost first: it becomes
     /// groups inside the import's group.
     pub folder: Vec<String>,
+    /// A file importer kept only part of the source folder.
+    pub folder_truncated: bool,
     /// What the config resolved, for showing. [`Self::user`] and
     /// [`Self::identity_files`] leave out what equals a default, so the
     /// saved host inherits it; this keeps it.
@@ -2142,7 +2162,7 @@ pub struct Download {
     /// App-private directory for reporting an interrupted approved replacement.
     pub recovery: Option<std::path::PathBuf>,
     pub remote: String,
-    pub local: std::path::PathBuf,
+    pub local: TransferLocalPath,
     /// The saved host, recorded with a partial copy so it only resumes
     /// against the same file.
     pub host: String,
@@ -2162,7 +2182,7 @@ pub struct Download {
 /// directory that keeps what a resume needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upload {
-    pub local: std::path::PathBuf,
+    pub local: TransferLocalPath,
     pub remote: String,
     pub host: String,
     /// The destination login fingerprint for recovery of an interactive replacement.
@@ -2213,6 +2233,97 @@ pub struct HostCopy {
     pub resume: bool,
     /// The queue item that owns the part file; see [`Download::owner`].
     pub owner: u64,
+}
+
+/// A queue pathname and its native authority. The display name remains stable
+/// across restarts. Filesystem operations use the held parent until job cleanup.
+#[derive(Clone)]
+pub struct TransferLocalPath {
+    name: std::path::PathBuf,
+    io: std::path::PathBuf,
+    lease: Option<Arc<dyn Send + Sync>>,
+    pub selected_file: Option<DirIdentity>,
+}
+
+impl TransferLocalPath {
+    #[must_use]
+    pub fn held(
+        name: std::path::PathBuf,
+        io: std::path::PathBuf,
+        lease: Arc<dyn Send + Sync>,
+        selected_file: Option<DirIdentity>,
+    ) -> Self {
+        Self {
+            name,
+            io,
+            lease: Some(lease),
+            selected_file,
+        }
+    }
+
+    #[must_use]
+    pub fn held_by_selection(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    #[must_use]
+    pub fn named(&self) -> &std::path::Path {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn display(&self) -> std::path::Display<'_> {
+        self.name.display()
+    }
+
+    #[must_use]
+    pub fn child(&self, name: &str) -> Self {
+        Self {
+            name: self.name.join(name),
+            io: self.io.join(name),
+            lease: self.lease.clone(),
+            selected_file: None,
+        }
+    }
+
+    pub fn set_file_name(&mut self, name: &str) {
+        self.name.set_file_name(name);
+        self.io.set_file_name(name);
+    }
+}
+
+impl fmt::Debug for TransferLocalPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name.fmt(f)
+    }
+}
+impl PartialEq for TransferLocalPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.io == other.io && self.selected_file == other.selected_file
+    }
+}
+impl Eq for TransferLocalPath {}
+impl<T: Into<std::path::PathBuf>> From<T> for TransferLocalPath {
+    fn from(path: T) -> Self {
+        let path = path.into();
+        Self {
+            name: path.clone(),
+            io: path,
+            lease: None,
+            selected_file: None,
+        }
+    }
+}
+impl AsRef<std::path::Path> for TransferLocalPath {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.io
+    }
+}
+impl std::ops::Deref for TransferLocalPath {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.io
+    }
 }
 
 /// A transfer as the queue keeps it, to plan, run or discard.
@@ -2732,6 +2843,8 @@ pub trait ProjectStore: Send + Sync + 'static {
     }
     /// An empty list when nothing was saved yet.
     fn load(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
+    /// Reads the last committed list without changing the version used by a pending save.
+    fn read_committed(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
     fn save<'a>(
         &'a self,
         projects: &'a tauminus_domain::ProjectList,
@@ -3084,6 +3197,20 @@ pub trait BoundHostExec: Send + Sync + 'static {
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>>;
+
+    /// Hold this local checkout's Git index and HEAD locks through dispatch
+    /// pin verification, relocation and child exit.
+    fn run_worktree_move(
+        &self,
+        _request: ExecRequest,
+        _git_dir: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unresolved(
+                "guarded Git worktree move unavailable".into(),
+            ))
+        })
+    }
 
     fn run(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         self.run_cancellable(request, None)

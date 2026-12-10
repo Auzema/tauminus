@@ -309,7 +309,7 @@ describe("HostsStore", () => {
     await store.load();
     const importing =
       source === "file"
-        ? store.importFrom("mobaXterm", true)
+        ? store.importFrom("putty", true)
         : store
             .cloudPreview({ provider: "digitalOcean", scope: null, address: "public" })
             .then((preview) => store.cloudImport(preview.previewId, "DigitalOcean", true));
@@ -370,7 +370,7 @@ describe("HostsStore", () => {
           ? store.saveHost({ label: "earlier", address: "earlier.test" })
           : store.deleteHost(existing.id);
       await written;
-      if (source === "file") await store.importFrom("mobaXterm", true);
+      if (source === "file") await store.importFrom("putty", true);
       else {
         const preview = await store.cloudPreview({
           provider: "digitalOcean",
@@ -561,19 +561,19 @@ describe("HostsStore", () => {
     const client = fakeHosts();
     const store = new HostsStore(client);
     await store.load();
-    expect(await store.importFrom("mobaXterm")).toMatchObject({ added: 1, skippedCount: 1 });
+    expect(await store.importFrom("putty")).toMatchObject({ added: 1, skippedCount: 1 });
     const state = store.getSnapshot();
     expect(state.notice).toBe(
-      "Imported 1 host from MobaXterm; skipped 1: desk (a RDP session, not SSH)",
+      "Imported 1 host from PuTTY; skipped 1: desk (a RDP session, not SSH)",
     );
-    const group = state.view.groups.find((g) => g.name === "MobaXterm");
+    const group = state.view.groups.find((g) => g.name === "PuTTY");
     expect(state.view.hosts.find((h) => h.label === "moba-web")?.group).toBe(group?.id);
 
     store.dismissNotice();
     const picked: HostsClient = { ...client, importFrom: async () => null };
     const cancelled = new HostsStore(picked);
     await cancelled.load();
-    expect(await cancelled.importFrom("csv")).toBeNull();
+    expect(await cancelled.importFrom("puttyExport")).toBeNull();
     expect(cancelled.getSnapshot().notice).toBeUndefined();
   });
 
@@ -591,9 +591,9 @@ describe("HostsStore", () => {
       }),
     });
     await store.load();
-    await store.importFrom("csv");
+    await store.importFrom("puttyExport");
     const notice = store.getSnapshot().notice ?? "";
-    expect(notice).toMatch(/^Imported 0 hosts from a CSV file; skipped 60: h0 \(x\)/);
+    expect(notice).toMatch(/^Imported 0 hosts from a PuTTY .reg export; skipped 60: h0 \(x\)/);
     expect(notice).toMatch(/h49 \(x\), and 10 more$/);
   });
 
