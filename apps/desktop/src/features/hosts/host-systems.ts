@@ -3,7 +3,7 @@
 
 // The operating system of each saved host, as the `os` check of its last
 // preflight found it (`Windows`, or what `uname -s` prints, such as `Linux`
-// or `Darwin`), so a host row can show the system's mark (spec 7.4). The
+// or `Darwin`), with a distribution mark when Linux reports a known ID. The
 // backend keeps each host's checks; this store only reads them.
 //
 // Rules, tested in host-systems.test.ts:
@@ -22,6 +22,7 @@
 // Cost: a lookup is one map probe. At most SYSTEM_REQUESTS reads run at once;
 // the rest wait in a queue. Memory is one entry per host a row asked about.
 
+import { linuxSystemName } from "@/design/brand.ts";
 import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
 
 /** Reads in flight at once. */
@@ -33,7 +34,8 @@ export const RETRY_MS = 60_000;
 export function systemOf(inventory: InventoryView): string | undefined {
   const probe = inventory.probes.find((p) => p.group === "os");
   if (probe?.status !== "found") return undefined;
-  return probe.data[0]?.name || undefined;
+  const os = probe.data[0];
+  return os?.name === "Linux" ? linuxSystemName(os.distroId) : os?.name || undefined;
 }
 
 export class HostSystems {

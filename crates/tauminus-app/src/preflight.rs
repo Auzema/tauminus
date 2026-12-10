@@ -427,7 +427,9 @@ fn parse_reason(group: &str, bytes: &[u8]) -> Result<Parsed, Reason> {
             continue;
         }
         let version = version_of(fields.get(3).copied())?;
-        if fields.len() != 6
+        let linux_os =
+            matches!(fields.as_slice(), ["found", "Linux", _, _, _, _, _]) && group == "os";
+        if (fields.len() != 6 && !linux_os)
             || fields[0] != "found"
             || fields[1].is_empty()
             || fields[2].is_empty()
@@ -532,6 +534,9 @@ fn record_of(group: &str, fields: &[&str], version: &str) -> Result<Discovery, R
         name,
         path,
         version,
+        distro_id: fields.get(6).and_then(|id| {
+            outcome::label(id).filter(|id| !id.bytes().any(|b| b.is_ascii_uppercase()))
+        }),
         signed_in,
         login,
         args,

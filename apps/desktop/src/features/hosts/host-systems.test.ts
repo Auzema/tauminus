@@ -8,7 +8,7 @@ import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
 import { HostSystems, RETRY_MS, SYSTEM_REQUESTS, systemOf } from "./host-systems.ts";
 
 /** An inventory whose `os` check found `system`, failed, or never ran (`undefined`). */
-function inventory(system: string | undefined): InventoryView {
+function inventory(system: string | undefined, distroId?: string): InventoryView {
   const probes: InventoryView["probes"] =
     system === undefined
       ? []
@@ -25,6 +25,7 @@ function inventory(system: string | undefined): InventoryView {
                 : [
                     {
                       name: system,
+                      ...(distroId && { distroId }),
                       path: "x86_64",
                       version: "10",
                       signedIn: "unknown",
@@ -65,6 +66,24 @@ describe("systemOf", () => {
   test("reads the name the os check found", () => {
     expect(systemOf(inventory("Windows"))).toBe("Windows");
     expect(systemOf(inventory("Darwin"))).toBe("Darwin");
+  });
+
+  test.each([
+    ["ubuntu", "Ubuntu"],
+    ["debian", "Debian"],
+    ["alpine", "Alpine Linux"],
+    ["raspbian", "Raspberry Pi OS"],
+    [undefined, "Linux"],
+    ["fedora", "Linux"],
+    ["ubuntu-derivative", "Linux"],
+    ["windows", "Linux"],
+  ])("uses the registered Linux mark for %s", (id, expected) => {
+    expect(systemOf(inventory("Linux", id))).toBe(expected);
+  });
+
+  test("ignores Linux distribution metadata for other systems", () => {
+    expect(systemOf(inventory("Windows", "ubuntu"))).toBe("Windows");
+    expect(systemOf(inventory("Darwin", "ubuntu"))).toBe("Darwin");
   });
 
   test("is undefined when the check failed, never ran or found an empty name", () => {

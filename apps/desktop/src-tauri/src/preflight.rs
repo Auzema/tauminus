@@ -285,6 +285,9 @@ struct DiscoveryView {
     name: String,
     path: String,
     version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    distro_id: Option<String>,
     signed_in: String,
     login: bool,
     args: Vec<String>,
@@ -346,6 +349,7 @@ impl From<HostInventory> for InventoryView {
                             name: d.name,
                             path: d.path,
                             version: d.version,
+                            distro_id: d.distro_id,
                             signed_in: match d.signed_in {
                                 SignIn::Unknown => "unknown",
                                 SignIn::SignedIn => "signedIn",
@@ -590,6 +594,7 @@ mod tests {
             name: path.rsplit('/').next().unwrap().into(),
             path: path.into(),
             version: None,
+            distro_id: None,
             signed_in: SignIn::Unknown,
             login,
             args: vec!["-l".into()],
