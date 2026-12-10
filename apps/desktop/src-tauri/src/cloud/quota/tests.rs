@@ -54,8 +54,12 @@ if pathlib.Path(__file__).name=='aws':
     else:sys.exit(3)
 else:
     scope='/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.DevTestLab/labs/lab'
+    lab=arg('--name') if args[:2]==['lab','show'] else (arg('--lab-name') if '--lab-name' in args else 'lab')
+    scope=scope.rsplit('/',1)[0]+'/'+lab
     if args[:2]==['lab','show']:out(dict(id=scope,location='eastus',uniqueIdentifier='11111111-2222-3333-4444-aaaaaaaaaaaa'))
-    elif args[:3]==['lab','vm','list']:out([])
+    elif args[:3]==['lab','vm','list']:
+        record('azure-inventories',arg('--lab-name'))
+        out([json.loads((root/'azure-vm').read_text())] if lab=='lab' and mode()=='visible' and (root/'azure-vm').exists() else [])
     elif args[:2]==['resource','show']:
         record('azure-probes',arg('--ids'))
         if mode()=='absent':
@@ -114,7 +118,10 @@ fn azure_ask(checkout: Option<&str>) -> AzureAsk {
     azure_project_ask("project-a", checkout)
 }
 fn azure_project_ask(project: &str, checkout: Option<&str>) -> AzureAsk {
-    serde_json::from_value(json!({"scope":{"subscription":"11111111-2222-3333-4444-555555555555","group":"rg","lab":"lab"},"project":project,"checkout":checkout,"image":"Canonical:ubuntu:server:latest","size":"Standard_B2s","network":"labnet","subnet":"workers","login":"worker","publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9","ttlHours":1})).unwrap()
+    azure_lab_ask(project, checkout, "lab")
+}
+fn azure_lab_ask(project: &str, checkout: Option<&str>, lab: &str) -> AzureAsk {
+    serde_json::from_value(json!({"scope":{"subscription":"11111111-2222-3333-4444-555555555555","group":"rg","lab":lab},"project":project,"checkout":checkout,"image":"Canonical:ubuntu:server:latest","size":"Standard_B2s","network":"labnet","subnet":"workers","login":"worker","publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9","ttlHours":1})).unwrap()
 }
 fn project(root: &Path) -> PathBuf {
     let path = root.join("work/project");
@@ -279,3 +286,110 @@ async fn only_termination_of_the_original_ec2_id_allows_a_google_insert_after_re
 }
 
 mod managed;
+
+#[test]
+fn azure_retry_recovers_only_the_original_receipt_after_move_and_registration() {
+    use crate::ipc_tests::{app, call};
+    use crate::projects::{project_add, project_remove, project_set_path};
+    use tauri::Manager as _;
+
+    let f = Fixture::new();
+    let original = project(f.root.path());
+    let moved = original.with_file_name("moved");
+    let (app, _scratch) = app("azure-retry-moved-checkout");
+    let added = call(&app, "project_add", json!({"input":{"path":original}})).unwrap();
+    let original_id = added["added"]["id"].as_str().unwrap();
+    tauri::async_runtime::block_on(async {
+        let launch_in = async |id: String, lab: &str| {
+            let (_, azure) = f.clients();
+            let projects = app.state::<crate::projects::ProjectsState>();
+            azure::create(
+                &azure,
+                &azure_lab_ask(&id, None, lab),
+                || machines::project_folder(&projects, &id, None),
+                approved,
+            )
+            .await
+        };
+        let launch = |id| launch_in(id, "lab");
+        f.mode("success");
+        let first = launch(original_id.to_owned()).await.unwrap();
+        let inventories_before_retry = f.writes("azure-inventories").len();
+        fs::rename(&original, &moved).unwrap();
+        project_set_path(
+            app.state(),
+            original_id.into(),
+            moved.to_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+        fs::create_dir(&original).unwrap();
+        f.mode("visible");
+        let retry = launch(original_id.to_owned()).await.unwrap();
+        assert_eq!(f.writes("azure-writes"), [first.name.clone()]);
+        assert_eq!(retry.identity, first.identity);
+        assert_eq!(retry.token, first.token);
+        project_remove(app.state(), app.state(), original_id.into())
+            .await
+            .unwrap();
+        let added = project_add(
+            app.state(),
+            serde_json::from_value(json!({"path":moved})).unwrap(),
+        )
+        .await
+        .unwrap();
+        let added = serde_json::to_value(added).unwrap();
+        let new_id = added["added"]["id"].as_str().unwrap();
+        assert_ne!(new_id, original_id);
+        assert_eq!(launch(new_id.into()).await.unwrap().token, first.token);
+        assert_eq!(
+            &f.writes("azure-inventories")[inventories_before_retry..],
+            ["lab", "lab"]
+        );
+
+        let ledger = f
+            .root
+            .path()
+            .join("azure-worktree-machines/reservations.json");
+        let saved = fs::read(&ledger).unwrap();
+        assert!(launch_in(new_id.into(), "other-lab").await.is_err());
+        assert_eq!(saved, fs::read(&ledger).unwrap());
+        let receipt = f.root.path().join("azure-vm");
+        let original_receipt = fs::read(&receipt).unwrap();
+        let mut replaced: serde_json::Value = serde_json::from_slice(&original_receipt).unwrap();
+        replaced["uniqueIdentifier"] = json!("11111111-2222-3333-4444-cccccccccccc");
+        fs::write(&receipt, serde_json::to_vec(&replaced).unwrap()).unwrap();
+        assert!(launch(new_id.into()).await.is_err());
+        fs::write(receipt, original_receipt).unwrap();
+        let ledger = f
+            .root
+            .path()
+            .join("azure-worktree-machines/reservations.json");
+        assert_eq!(saved, fs::read(&ledger).unwrap());
+        let replacement = project_add(
+            app.state(),
+            serde_json::from_value(json!({"path":original})).unwrap(),
+        )
+        .await
+        .unwrap();
+        let replacement = serde_json::to_value(replacement).unwrap();
+        assert!(
+            launch(replacement["added"]["id"].as_str().unwrap().into())
+                .await
+                .is_err()
+        );
+        assert_eq!(saved, fs::read(&ledger).unwrap());
+        let mut legacy: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        legacy[0].as_object_mut().unwrap().remove("directory");
+        let legacy = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&ledger, &legacy).unwrap();
+        assert!(launch(new_id.into()).await.is_err());
+        assert!(
+            launch(replacement["added"]["id"].as_str().unwrap().into())
+                .await
+                .is_err()
+        );
+        assert_eq!(legacy, fs::read(&ledger).unwrap());
+        assert_eq!(f.writes("azure-writes"), [first.name]);
+    });
+}

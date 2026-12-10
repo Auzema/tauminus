@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { startupNotices } from "@/app/startup-notices.ts";
+import { scanManagedMachines } from "@/ipc/managed-machines.ts";
 import { Palette } from "@/app/Palette.tsx";
 import "@/app/styles.css";
 
@@ -2086,4 +2088,25 @@ describe("HostsPanel", () => {
       expect(app.projects.getSnapshot().projects).toEqual(projectsBefore);
     });
   });
+});
+
+it("renders the verified historical managed lease alongside the retry notice on startup", async () => {
+  const { app } = await setup();
+  await render(<Root shell={app} />);
+  const notice = startupNotices(
+    () => app.hosts.getSnapshot().notice,
+    (text) => app.hosts.notify(text),
+  );
+  await scanManagedMachines(
+    { settings: async () => ({ endpoint: "https://b.example.test" }), list: async () => [] },
+    notice("managed"),
+    async () => ({ count: 1, incomplete: true }),
+  );
+  await expect
+    .element(
+      page.getByText(
+        /1 outstanding managed VM lease at a previously selected operator.*Could not verify a previous managed VM operator/,
+      ),
+    )
+    .toBeVisible();
 });

@@ -71,7 +71,7 @@ it("finds active and pending leases on relaunch after a lost launch reply", asyn
     }
     if (command === "managed_machine_settings") return { endpoint };
     if (command === "managed_machine_list") return leases;
-    if (command === "managed_machine_previous_leases") return 0;
+    if (command === "managed_machine_previous_leases") return { count: 0, incomplete: false };
     throw new Error(`Unexpected command ${command}`);
   });
   await expect(
@@ -98,11 +98,10 @@ it.each([
   async (endpoint, rows, shouldList) => {
     const list = vi.fn<ManagedMachinesClient["list"]>().mockResolvedValue([...rows]);
     const notify = vi.fn<(message: string) => void>();
-    await scanManagedMachines(
-      { settings: async () => ({ endpoint }), list },
-      notify,
-      async () => 0,
-    );
+    await scanManagedMachines({ settings: async () => ({ endpoint }), list }, notify, async () => ({
+      count: 0,
+      incomplete: false,
+    }));
     expect(list).toHaveBeenCalledTimes(shouldList ? 1 : 0);
     expect(notify).not.toHaveBeenCalled();
   },
@@ -118,7 +117,10 @@ it.each(["settings", "list"])(
     const list = vi.fn<ManagedMachinesClient["list"]>().mockRejectedValue(error);
     if (failure === "settings") settings.mockRejectedValue(error);
     const notify = vi.fn<(message: string) => void>();
-    await scanManagedMachines({ settings, list }, notify, async () => 0);
+    await scanManagedMachines({ settings, list }, notify, async () => ({
+      count: 0,
+      incomplete: false,
+    }));
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       "Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
     );
@@ -135,7 +137,7 @@ it.each([false, true])(
       if (command === "managed_machine_list") return [];
       if (command === "managed_machine_previous_leases") {
         if (unavailable) throw { code: "checkFailed", message: "private credential detail" };
-        return 1;
+        return { count: 1, incomplete: false };
       }
       throw new Error(command);
     });
@@ -148,6 +150,27 @@ it.each([false, true])(
     );
   },
 );
+
+it("shows the verified historical lease and retry notice together in the startup banner", async () => {
+  vi.stubGlobal("window", { crypto: globalThis.crypto });
+  mockIPC((command) => {
+    if (command === "managed_machine_settings") return { endpoint: "https://b.example.test" };
+    if (command === "managed_machine_list") return [];
+    if (command === "managed_machine_previous_leases") return { count: 1, incomplete: true };
+    throw new Error(command);
+  });
+  let visible: string | undefined;
+  const notices = startupNotices(
+    () => visible,
+    (message) => {
+      visible = message;
+    },
+  );
+  await scanManagedMachines(managedMachines, notices("managed"));
+  expect(visible).toBe(
+    "1 outstanding managed VM lease at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease. Could not verify a previous managed VM operator. Restore its endpoint and credential in Settings and retry.",
+  );
+});
 
 it("keeps concurrent startup results visible and replaces progress only for its source", () => {
   let visible: string | undefined;
@@ -175,7 +198,7 @@ it("shows the startup retry notice when native settings reject invalid configura
   const calls: string[] = [];
   mockIPC((command) => {
     calls.push(command);
-    if (command === "managed_machine_previous_leases") return 0;
+    if (command === "managed_machine_previous_leases") return { count: 0, incomplete: false };
     return Promise.reject({ code: "checkFailed", message: "private operator URL" });
   });
   const notify = vi.fn<(message: string) => void>();

@@ -325,7 +325,16 @@ where
     )
     .await?;
     revalidate().await?;
-    if let Some(r) = book.rows.iter_mut().find(|r| &r.folder == folder) {
+    let mut candidates = book
+        .rows
+        .iter_mut()
+        .filter(|r| DirectoryId::may_match(r.directory.as_ref(), directory.as_ref()));
+    if let Some(r) = candidates.next() {
+        if directory.is_none() || r.directory.is_none() || candidates.next().is_some() {
+            return Err(failed(
+                "An existing Azure reservation may own this checkout. Review the original lab inventory before retrying.",
+            ));
+        }
         if r.ttl_hours != ask.ttl_hours
             || r.request.scope != request.scope
             || r.request.image != request.image

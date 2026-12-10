@@ -74,13 +74,13 @@ export async function scanManagedMachines(
       `${count} outstanding managed VM lease${count === 1 ? "" : "s"}. Open Worktree machines in the Hosts menu to review.`,
     );
   }
-  if (previous.status === "fulfilled" && previous.value) {
-    const count = previous.value;
+  if (previous.status === "fulfilled" && previous.value.count) {
+    const count = previous.value.count;
     notices.push(
       `${count} outstanding managed VM lease${count === 1 ? "" : "s"} at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease.`,
     );
   }
-  if (previous.status === "rejected") {
+  if (previous.status === "rejected" || previous.value.incomplete) {
     notices.push(
       "Could not verify a previous managed VM operator. Restore its endpoint and credential in Settings and retry.",
     );

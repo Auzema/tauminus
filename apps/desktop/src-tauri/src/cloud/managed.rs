@@ -260,6 +260,13 @@ impl Managed {
 pub(crate) struct ManagedSettings {
     endpoint: Option<String>,
 }
+#[derive(Debug, Default, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagedStartupInventory {
+    count: u32,
+    incomplete: bool,
+}
+
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ManagedAsk {
@@ -436,7 +443,7 @@ pub(crate) async fn managed_machine_create<R: tauri::Runtime>(
 #[specta::specta]
 pub(crate) async fn managed_machine_previous_leases(
     managed: State<'_, Managed>,
-) -> Result<u32, CommandError> {
+) -> Result<ManagedStartupInventory, CommandError> {
     managed.previous_leases().await
 }
 
