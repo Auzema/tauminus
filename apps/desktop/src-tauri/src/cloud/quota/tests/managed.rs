@@ -738,6 +738,98 @@ async fn google_and_other_providers_share_checkout_admission_after_restart() {
 }
 
 #[test]
+fn moved_droplet_checkout_keeps_both_managed_and_ec2_from_allocating() {
+    use crate::ipc_tests::{app, call};
+    use crate::projects::{ProjectsState, project_set_path};
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauri::Manager as _;
+
+    for managed_after_cleanup in [false, true] {
+        let f = Fixture::new();
+        f.mode("success");
+        let dir = f.root.path();
+        let cli = dir.join("doctl");
+        fs::write(&cli, include_str!("../../machines/tests/doctl.py")).unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(dir.join("do-mode"), "ok").unwrap();
+        fs::write(dir.join("context-token"), "fixture-approved").unwrap();
+        fs::write(dir.join("droplets.json"), "[]").unwrap();
+        let original = checkout(&f, "original");
+        let moved = original.with_file_name("moved");
+        let (app, _scratch) = app("moved-droplet-first");
+        let added = call(&app, "project_add", json!({"input":{"path":original}})).unwrap();
+        let project = added["added"]["id"].as_str().unwrap();
+        let projects = app.state::<ProjectsState>();
+        let resolve = || machines::project_folder(&projects, project, None);
+        tauri::async_runtime::block_on(tokio::task::LocalSet::new().run_until(async {
+            let (service, _) = f.clients();
+            let ask = serde_json::from_value(json!({
+                "scope":{"context":"review","team":"a".repeat(40),"region":"nyc3"},
+                "worktree":project,"dropletSize":"s-1vcpu-1gb","sshKeyId":"77","ttlHours":1
+            }))
+            .unwrap();
+            let receipt = machines::approved_create(&service, &ask, resolve, approved)
+                .await
+                .unwrap();
+            fs::rename(&original, &moved).unwrap();
+            project_set_path(app.state(), project.into(), moved.to_str().unwrap().into())
+                .await
+                .unwrap();
+            fs::create_dir(&original).unwrap();
+            let (service, _) = f.clients();
+            let vms = Vms::default();
+            let (url, server) = server(dir, "127.0.0.1:0", &vms).await;
+            let desktop = client(&f, &url);
+            let clis = Clis::in_dirs(vec![dir.into()], Duration::from_secs(10));
+            let endpoint = tauminus_cloud::managed_http::Endpoint::parse(&url).unwrap();
+            let managed_ask =
+                serde_json::from_value(json!({"projectId":project,"checkout":null,"ttlHours":1}))
+                    .unwrap();
+            let managed = || {
+                managed::approved_create_with_clis(
+                    &desktop,
+                    &clis,
+                    &endpoint,
+                    &managed_ask,
+                    resolve,
+                    approved,
+                )
+            };
+            let mut ec2 = serde_json::to_value(aws_ask()).unwrap();
+            ec2["worktree"] = project.into();
+            let ec2 = serde_json::from_value(ec2).unwrap();
+            let aws = || machines::approved_create(&service, &ec2, resolve, approved);
+            let path = dir.join("droplets.json");
+            let mut rows: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for (power, mode) in [("active", "ok"), ("off", "ok"), ("off", "gpu-list-failed")] {
+                rows[0]["status"] = power.into();
+                rows[0]["gpu"] = true.into();
+                fs::write(&path, rows.to_string()).unwrap();
+                fs::write(dir.join("do-mode"), mode).unwrap();
+                assert!(managed().await.is_err() && aws().await.is_err());
+                assert!(vms.0.borrow().vms.is_empty() && f.writes("aws-writes").is_empty());
+            }
+            fs::write(dir.join("do-mode"), "ok").unwrap();
+            machines::approved_termination(&service, &receipt, async |question| {
+                assert!(question.contains("8001") && question.contains("nyc3"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+            if managed_after_cleanup {
+                managed().await.unwrap();
+            } else {
+                aws().await.unwrap();
+            }
+            assert_eq!(vms.0.borrow().vms.len() + f.writes("aws-writes").len(), 1);
+            assert_eq!(f.writes("droplet-deletes"), ["8001"]);
+            assert_eq!(f.writes("droplet-creates").len(), 1);
+            stop(server).await;
+        }));
+    }
+}
+
+#[test]
 fn moved_own_cli_checkout_blocks_managed_until_the_original_vm_is_gone() {
     use crate::ipc_tests::{app, call};
     use crate::projects::{ProjectsState, project_set_path};

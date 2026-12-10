@@ -360,7 +360,7 @@ impl Managed {
                 .filter(|c| c.route == route && c.operator_id == id)
             {
                 if leases.iter().any(|l| {
-                    claim.lease.as_ref() == Some(&l.lease_id) || l.checkout_id == claim.checkout
+                    Some(&l.lease_id) == claim.lease.as_ref() || l.checkout_id == claim.checkout
                 }) {
                     continue;
                 }

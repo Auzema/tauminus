@@ -709,12 +709,13 @@ export const commands = {
 	cloudPreview: (ask: CloudAsk) => typedError<CloudPreview, CommandError>(__TAURI_INVOKE("cloud_preview", { ask })),
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
+	cloudMachineProviders: () => typedError<CloudMachineProvider[], CommandError>(__TAURI_INVOKE("cloud_machine_providers")),
 	cloudMachineScopes: () => typedError<CloudMachineScope[], CommandError>(__TAURI_INVOKE("cloud_machine_scopes")),
 	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
 	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
 	cloudMachineTerminate: (machine: CloudMachineView_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
-	cloudMachineSsh: (machine: CloudMachineView_Deserialize) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	cloudMachineSsh: (machine: CloudMachineView_Deserialize, consoleLine: string | null) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine, consoleLine })),
 	managedMachineSettings: () => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_settings")),
 	managedMachineSetEndpoint: (endpoint: string | null) => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_set_endpoint", { endpoint })),
 	managedMachineList: (endpoint: string) => typedError<ManagedLease[], CommandError>(__TAURI_INVOKE("managed_machine_list", { endpoint })),
@@ -1649,10 +1650,12 @@ export type CloudMachineInventory_Serialize = {
 	incomplete: boolean,
 };
 
-/**  The original AWS object remains valid in saved reservations and IPC requests. */
-export type CloudMachineScope = Ec2Scope | GceScope;
+export type CloudMachineProvider = "ec2" | "google" | "digitalocean";
 
-export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { machineType?: never; subnet?: never } | ({ machineType: string; subnet: string }) & { imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; subnetId?: never };
+/**  The original AWS object remains valid in saved reservations and IPC requests. */
+export type CloudMachineScope = Ec2Scope | GceScope | DigitalOceanScope;
+
+export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { dropletSize?: never; machineType?: never; sshKeyId?: never; subnet?: never } | ({ dropletSize: string; sshKeyId: string }) & { imageId?: never; instanceType?: never; keyName?: never; machineType?: never; securityGroupId?: never; subnet?: never; subnetId?: never } | ({ machineType: string; subnet: string }) & { dropletSize?: never; imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; sshKeyId?: never; subnetId?: never };
 
 export type CloudMachineSshView = {
 	address: string,
@@ -1673,6 +1676,7 @@ export type CloudMachineView_Deserialize = {
 	address: string | null,
 	cleanupReason?: string | null,
 	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMachineView_Serialize = {
@@ -1686,6 +1690,7 @@ export type CloudMachineView_Serialize = {
 	address: string | null,
 	cleanupReason?: string | null,
 	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMoved = {
@@ -1852,6 +1857,12 @@ export type DiffNoteView = {
 	body: string,
 	createdMs: number,
 	revision: number,
+};
+
+export type DigitalOceanScope = {
+	context: string,
+	team: string,
+	region: string,
 };
 
 /**  Which way an offer's files go. */

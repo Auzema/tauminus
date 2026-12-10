@@ -178,6 +178,7 @@ const COMMANDS: &[&str] = &[
     "csv_discard",
     "cloud_preview",
     "cloud_import",
+    "cloud_machine_providers",
     "cloud_machine_scopes",
     "cloud_machine_list",
     "cloud_machine_forget",

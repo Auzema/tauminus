@@ -66,6 +66,7 @@ impl Ledger {
            CREATE TABLE IF NOT EXISTS leases(id TEXT PRIMARY KEY,checkout TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,ttl INTEGER NOT NULL,instance TEXT,pin TEXT,terminating INTEGER NOT NULL DEFAULT 0,provider TEXT NOT NULL,absent_since INTEGER,attempted INTEGER NOT NULL DEFAULT 0);
            CREATE TABLE IF NOT EXISTS operator_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
            CREATE TABLE IF NOT EXISTS legacy_approval_fences(checkout TEXT PRIMARY KEY, valid_until INTEGER NOT NULL);
+           CREATE TABLE IF NOT EXISTS approval_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), expired_before INTEGER NOT NULL);
            CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,lease TEXT NOT NULL,valid_until INTEGER NOT NULL);")?;
         db.execute(
             "INSERT OR IGNORE INTO operator_account(singleton,account) VALUES(1,?)",
@@ -136,6 +137,16 @@ impl Ledger {
         provider: &str,
     ) -> Result<Record, Fault> {
         let tx = self.db.transaction()?;
+        Self::advance_approval_clock(&tx, now)?;
+        let deadline = i64::try_from(approved_at.saturating_add(MAX_APPROVAL_AGE))
+            .map_err(|_| Fault::Invalid)?;
+        if tx.query_row(
+            "SELECT expired_before > ? FROM approval_clock WHERE singleton=1",
+            [deadline],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(Fault::Conflict);
+        }
         tx.execute(
             "DELETE FROM approvals WHERE valid_until < ?",
             [i64::try_from(now).map_err(|_| Fault::Invalid)?],
@@ -182,12 +193,7 @@ impl Ledger {
         };
         tx.execute(
             "INSERT OR IGNORE INTO approvals(id,lease,valid_until) VALUES(?,?,?)",
-            params![
-                approval,
-                id,
-                i64::try_from(approved_at.saturating_add(MAX_APPROVAL_AGE))
-                    .map_err(|_| Fault::Invalid)?
-            ],
+            params![approval, id, deadline],
         )?;
         tx.commit()?;
         self.exact(checkout, &id)
@@ -200,25 +206,37 @@ impl Ledger {
         now: u64,
     ) -> Result<bool, Fault> {
         let deadline = receipt.approved_at.saturating_add(MAX_APPROVAL_AGE);
-        if now > deadline {
-            return Ok(true);
-        }
-        // Before expiry, an unacknowledged Create may still reach this ledger.
-        let Some(lease_id) = &receipt.lease_id else {
-            return Ok(false);
-        };
+        let expired = now > deadline;
+        let deadline = i64::try_from(deadline).map_err(|_| Fault::Invalid)?;
+        // This inspection stays read-only. The original admission or the
+        // monotonic cutoff recorded before purging it must survive a restart.
         Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
-             WHERE a.id = ? AND a.lease = ? AND a.valid_until = ?
-             AND (l.id IS NULL OR (l.checkout = ? AND l.instance IS NOT NULL)))",
+            "SELECT EXISTS(SELECT 1 FROM approval_clock WHERE expired_before > ?1)
+             OR EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
+             WHERE a.id = ?2 AND a.valid_until = ?1 AND (?5 OR ?3 IS NOT NULL)
+             AND (?3 IS NULL OR a.lease = ?3)
+             AND (l.id IS NULL OR (l.checkout = ?4 AND l.instance IS NOT NULL)))",
             params![
+                deadline,
                 receipt.approval_id,
-                lease_id,
-                i64::try_from(deadline).map_err(|_| Fault::Invalid)?,
-                receipt.checkout_id
+                receipt.lease_id,
+                receipt.checkout_id,
+                expired
             ],
             |row| row.get(0),
         )?)
+    }
+
+    // Only the highest observed approval time is retained. A backwards clock
+    // correction cannot make a discarded approval valid again after restart.
+    fn advance_approval_clock(db: &Connection, time: u64) -> Result<(), Fault> {
+        db.execute(
+            "INSERT INTO approval_clock(singleton,expired_before) VALUES(1,?)
+             ON CONFLICT(singleton) DO UPDATE SET expired_before=excluded.expired_before
+             WHERE excluded.expired_before > approval_clock.expired_before",
+            [i64::try_from(time).map_err(|_| Fault::Invalid)?],
+        )?;
+        Ok(())
     }
 
     pub(super) fn fence_legacy(&self, checkout: &str, now: u64) -> Result<(), Fault> {
@@ -240,6 +258,7 @@ impl Ledger {
         now: u64,
     ) -> Result<(), Fault> {
         let until = approved_at.saturating_add(MAX_APPROVAL_AGE);
+        Self::advance_approval_clock(&self.db, now)?;
         if until >= now {
             // An empty lease ID can never match a live reservation in reserve().
             self.db.execute(
@@ -305,6 +324,7 @@ impl Ledger {
         Ok(())
     }
     pub(super) fn purge_approvals(&self, now: u64) -> Result<(), Fault> {
+        Self::advance_approval_clock(&self.db, now)?;
         self.db.execute(
             "DELETE FROM legacy_approval_fences WHERE valid_until < ?",
             [i64::try_from(now).map_err(|_| Fault::Invalid)?],

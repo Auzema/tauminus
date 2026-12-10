@@ -23,6 +23,7 @@ const ABSENCE_GRACE_SECS: u32 = 600;
 pub(super) enum ReceiptSource {
     Create,
     Inventory,
+    ManualDropletCleanup,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,6 +38,10 @@ pub(super) struct Reservation {
     instance_id: Option<String>,
     #[serde(default)]
     create_confirmed: bool,
+    // The user verified this ID against their team records for manual deletion.
+    // It can establish absence, but never authorizes SSH or unattended deletion.
+    #[serde(default)]
+    manual_droplet_cleanup: bool,
     // A legacy GCE create_confirmed receipt came from a lookup by reusable name.
     #[serde(default)]
     gce_insert_confirmed: bool,
@@ -45,6 +50,15 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
+    fn probe_id(&self) -> Option<&str> {
+        if matches!(self.ask.scope, CloudMachineScope::DigitalOcean(_))
+            && !(self.create_confirmed || self.manual_droplet_cleanup)
+        {
+            return None;
+        }
+        self.instance_id.as_deref()
+    }
+
     fn matches(&self, m: &Receipt) -> bool {
         self.ask.scope.same_location(&m.scope)
             && self.ask.tag() == m.worktree
@@ -54,6 +68,9 @@ impl Reservation {
                 .as_ref()
                 .is_none_or(|id| id == &m.instance_id)
             && match &self.ask.settings {
+                CloudMachineSettings::DigitalOcean { .. } => {
+                    matches!(m.scope, CloudMachineScope::DigitalOcean(_))
+                }
                 CloudMachineSettings::Ec2 { .. } => matches!(m.scope, CloudMachineScope::Ec2(_)),
                 CloudMachineSettings::Google {
                     machine_type,
@@ -63,6 +80,12 @@ impl Reservation {
                     .as_ref()
                     .is_some_and(|s| &s.machine_type == machine_type && &s.subnet == subnet),
             }
+    }
+
+    fn can_release_absent(&self, now: u32) -> bool {
+        (self.manual_droplet_cleanup
+            && matches!(self.ask.scope, CloudMachineScope::DigitalOcean(_)))
+            || now.saturating_sub(self.expiry.max(self.observed_at)) >= ABSENCE_GRACE_SECS
     }
 
     fn launch(&self) -> Launch {
@@ -153,6 +176,61 @@ impl Book {
         tauminus_pty::transfer_recovery::sync_directory(&self.directory).map_err(failed)
     }
 
+    fn recorded_droplets(&self) -> impl Iterator<Item = (&Reservation, Receipt)> {
+        self.ledger.reservations.iter().filter_map(|r| {
+            if !(r.create_confirmed || r.manual_droplet_cleanup)
+                || !matches!(r.ask.scope, CloudMachineScope::DigitalOcean(_))
+            {
+                return None;
+            }
+            Some((
+                r,
+                Receipt {
+                    scope: r.ask.scope.clone(),
+                    instance_id: r.instance_id.clone()?,
+                    worktree: r.ask.tag(),
+                    client_token: r.token.clone(),
+                    expires_at: u64::from(r.expiry),
+                    address: None,
+                    gce_settings: None,
+                },
+            ))
+        })
+    }
+
+    pub(super) fn expired_droplets(&self, time: u32) -> Vec<Receipt> {
+        self.recorded_droplets()
+            .filter(|(r, _)| r.create_confirmed && r.expiry <= time)
+            .map(|(_, receipt)| receipt)
+            .collect()
+    }
+
+    pub(super) fn manual_droplet_cleanups(&self, time: u32) -> Vec<Receipt> {
+        self.recorded_droplets()
+            .filter(|(r, _)| r.manual_droplet_cleanup && !(r.create_confirmed && r.expiry <= time))
+            .map(|(_, receipt)| receipt)
+            .collect()
+    }
+
+    pub(super) fn local_droplets(
+        &self,
+        scope: &CloudMachineScope,
+    ) -> Result<Vec<CloudMachineView>, CommandError> {
+        self.recorded_droplets()
+            .filter(|(r, _)| &r.ask.scope == scope)
+            .map(|(r, receipt)| {
+                let mut view = self.view(&receipt)?;
+                view.local_receipt_only = true;
+                view.cleanup_reason = Some(if r.manual_droplet_cleanup {
+                    "Deletion of this Droplet was approved, but its absence is unconfirmed. Check the recorded ID in the approved team."
+                } else {
+                    "The local create receipt identifies this Droplet. Its ownership tags could not be verified. Check the original ID in the approved team."
+                }.into());
+                Ok(view)
+            })
+            .collect()
+    }
+
     pub(super) fn scopes(&self) -> Vec<CloudMachineScope> {
         self.ledger.scopes.clone()
     }
@@ -166,7 +244,9 @@ impl Book {
                     && r.ask.scope.same_location(scope)
                     && match scope {
                         CloudMachineScope::Google(_) => r.gce_insert_confirmed,
-                        CloudMachineScope::Ec2(_) => r.create_confirmed,
+                        CloudMachineScope::Ec2(_) | CloudMachineScope::DigitalOcean(_) => {
+                            r.create_confirmed
+                        }
                     }
             })?
             .instance_id
@@ -175,6 +255,9 @@ impl Book {
 
     pub(super) fn view(&self, m: &Receipt) -> Result<CloudMachineView, CommandError> {
         let mut view = CloudMachineView::from_provider(m)?;
+        if matches!(m.scope, CloudMachineScope::DigitalOcean(_)) {
+            view.cleanup_reason = Some("The original Droplet creation receipt is unavailable on this desktop. Verify the team and Droplet ID before cleanup.".into());
+        }
         if let Some(r) = self
             .ledger
             .reservations
@@ -190,6 +273,15 @@ impl Book {
             if r.matches(m) {
                 view.project_id = Some(r.ask.worktree.clone());
                 view.checkout = r.ask.checkout.clone();
+                if matches!(m.scope, CloudMachineScope::DigitalOcean(_))
+                    && r.create_confirmed
+                    && r.instance_id.as_deref() == Some(m.instance_id.as_str())
+                {
+                    view.cleanup_reason = None;
+                    view.original_instance_id.clone_from(&r.instance_id);
+                }
+            } else if matches!(m.scope, CloudMachineScope::DigitalOcean(_)) {
+                view.cleanup_reason = Some("The Droplet ID or ownership tags differ from the local launch record. Check the original Droplet in the approved team.".into());
             } else if matches!(m.scope, CloudMachineScope::Google(_)) {
                 let reason = if r
                     .instance_id
@@ -230,13 +322,16 @@ impl Book {
             } else {
                 &r.ask.scope
             };
-            match probe(target.clone(), r.token.clone(), r.instance_id.clone())
-                .await
-                .map_err(failed)?
+            match probe(
+                target.clone(),
+                r.token.clone(),
+                r.probe_id().map(str::to_owned),
+            )
+            .await
+            .map_err(failed)?
             {
                 LaunchState::Terminated => {}
-                LaunchState::Absent
-                    if now.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS => {}
+                LaunchState::Absent if r.can_release_absent(now) => {}
                 _ => {
                     return Err(failed(
                         "This cloud scope still has an active or unresolved launch.",
@@ -282,19 +377,26 @@ impl Book {
             } else {
                 &r.ask.scope
             };
-            let state = probe(scope.clone(), r.token.clone(), r.instance_id.clone())
-                .await
-                .map_err(failed)?;
+            let state = probe(
+                scope.clone(),
+                r.token.clone(),
+                r.probe_id().map(str::to_owned),
+            )
+            .await
+            .map_err(failed)?;
             match state {
                 LaunchState::Terminated => released.push(r.token.clone()),
-                LaunchState::Absent
-                    if now.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS =>
-                {
+                LaunchState::Absent if r.can_release_absent(now) => {
                     released.push(r.token.clone());
                 }
                 LaunchState::Active if same_worktree => {
                     return Err(failed(
                         "The provider still has this launch, but its owned instance is missing from inventory. Check its tags or retry after inventory updates.",
+                    ));
+                }
+                LaunchState::Unresolved if same_worktree => {
+                    return Err(failed(
+                        "The original Droplet creation receipt is unavailable. Check the approved team before reusing this checkout.",
                     ));
                 }
                 LaunchState::Absent if same_worktree && r.instance_id.is_some() => {
@@ -331,12 +433,11 @@ impl Book {
             let observation = r
                 .ask
                 .scope
-                .launch_state(clis, &r.token, r.instance_id.as_deref())
+                .launch_state(clis, &r.token, r.probe_id())
                 .await
                 .map_err(failed)?;
             let settled = observation == LaunchState::Terminated
-                || (observation == LaunchState::Absent
-                    && at.saturating_sub(r.expiry.max(r.observed_at)) >= ABSENCE_GRACE_SECS);
+                || (observation == LaunchState::Absent && r.can_release_absent(at));
             if !settled {
                 return Err(CommandError::new(
                     ErrorCode::LimitReached,
@@ -451,6 +552,7 @@ impl Book {
             expiry,
             instance_id: None,
             create_confirmed: false,
+            manual_droplet_cleanup: false,
             gce_insert_confirmed: false,
             observed_at: 0,
         };
@@ -507,14 +609,16 @@ impl Book {
         if !r.matches(m) {
             return Err(failed(match m.scope {
                 CloudMachineScope::Google(_) => tauminus_cloud::gce::UNVERIFIED,
-                CloudMachineScope::Ec2(_) => {
+                CloudMachineScope::Ec2(_) | CloudMachineScope::DigitalOcean(_) => {
                     "The provider acknowledged a different instance for this reservation."
                 }
             }));
         }
         r.instance_id = Some(m.instance_id.clone());
-        r.create_confirmed |=
-            matches!(source, ReceiptSource::Create) && matches!(m.scope, CloudMachineScope::Ec2(_));
+        r.manual_droplet_cleanup |= matches!(source, ReceiptSource::ManualDropletCleanup)
+            && matches!(m.scope, CloudMachineScope::DigitalOcean(_));
+        r.create_confirmed |= matches!(source, ReceiptSource::Create)
+            && !matches!(m.scope, CloudMachineScope::Google(_));
         r.observed_at = r.observed_at.max(at);
         self.save()
     }

@@ -17,6 +17,7 @@ use tauminus_cli::Finder;
 use tokio::sync::Semaphore;
 
 pub mod azure;
+pub mod digitalocean;
 pub mod gce;
 pub mod machines;
 pub mod managed;

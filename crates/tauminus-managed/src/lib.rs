@@ -143,7 +143,7 @@ impl<P: Provider> Service<P> {
                         .all(|lease| {
                             lease.status != Status::Unverified
                                 && lease.checkout_id != receipt.checkout_id
-                                && receipt.lease_id.as_ref() != Some(&lease.lease_id)
+                                && Some(&lease.lease_id) != receipt.lease_id.as_ref()
                         });
                 Ok(Reply::ApprovalStatus {
                     operator_id,

@@ -55,6 +55,8 @@ pub(crate) struct CloudMachineView {
     cleanup_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    local_receipt_only: bool,
 }
 
 impl CloudMachineView {
@@ -73,6 +75,7 @@ impl CloudMachineView {
             address: m.address.clone(),
             cleanup_reason: None,
             original_instance_id: None,
+            local_receipt_only: false,
         })
     }
 }
@@ -96,11 +99,84 @@ pub(crate) struct Machines {
     pub(super) directories: super::quota::Directories,
     clis: Clis,
 }
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CloudMachineProvider {
+    Ec2,
+    Google,
+    DigitalOcean,
+}
+
+impl CloudMachineProvider {
+    fn installed(clis: &Clis) -> Vec<Self> {
+        [
+            (Self::Ec2, "aws"),
+            (Self::Google, "gcloud"),
+            (Self::DigitalOcean, "doctl"),
+        ]
+        .into_iter()
+        .filter(|(_, name)| clis.program(name).is_ok())
+        .map(|(provider, _)| provider)
+        .collect()
+    }
+}
+
 impl Machines {
     pub(crate) fn new(config: &Path, clis: Clis) -> Self {
         Self {
             directories: super::quota::Directories::new(config),
             clis,
+        }
+    }
+
+    /// Retry deletion of positively identified, expired Droplets while the desktop is running.
+    pub(crate) fn start_expiry(&self) {
+        let directory = self.directories.cli.clone();
+        let clis = self.clis.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                if directory.join("reservations.json").is_file()
+                    && let Ok(time) = now()
+                {
+                    Self::expire_droplets(&directory, &clis, time).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
+    }
+
+    async fn expire_droplets(directory: &Path, clis: &Clis, time: u32) {
+        let Ok(book) = Book::open(directory) else {
+            return;
+        };
+        let due = book.expired_droplets(time);
+        let manual = book.manual_droplet_cleanups(time);
+        drop(book);
+        // A manual cleanup approval permits rechecking absence, never another DELETE.
+        for (receipt, auto_delete) in due
+            .into_iter()
+            .map(|r| (r, true))
+            .chain(manual.into_iter().map(|r| (r, false)))
+        {
+            let CloudMachineScope::DigitalOcean(scope) = &receipt.scope else {
+                continue;
+            };
+            let target = receipt.clone().map_scope(|_| scope.provider());
+            // An earlier deletion may have completed while the desktop was closed.
+            let gone = (auto_delete && clis.delete_droplet(&target).await.is_ok())
+                || matches!(
+                    clis.droplet_state(
+                        &target.scope,
+                        &target.client_token,
+                        Some(&target.instance_id)
+                    )
+                    .await,
+                    Ok(tauminus_cloud::machines::LaunchState::Absent)
+                );
+            if gone && let Ok(mut book) = Book::open(directory) {
+                let _ = book.release(&receipt.client_token);
+            }
         }
     }
 
@@ -112,6 +188,11 @@ impl Machines {
     }
 
     async fn current(&self, receipt: &CloudMachineView) -> Result<Receipt, CommandError> {
+        if receipt.local_receipt_only {
+            return Err(failed(
+                "Refresh the inventory to verify this local Droplet receipt.",
+            ));
+        }
         let expected = Receipt {
             scope: receipt.scope.clone(),
             instance_id: receipt.instance_id.clone(),
@@ -133,12 +214,26 @@ impl Machines {
     }
 
     async fn list(&self, scope: &CloudMachineScope) -> Result<CloudMachineInventory, CommandError> {
-        let inventory = self.inventory(scope).await?;
+        let inventory = self.inventory(scope).await;
         // The ledger supplies optional local labels for already verified EC2 receipts.
         let book = match Book::open(&self.directories.cli) {
             Ok(book) => Some(book),
-            Err(error) if matches!(scope, CloudMachineScope::Google(_)) => return Err(error),
+            Err(error) if !matches!(scope, CloudMachineScope::Ec2(_)) => return Err(error),
             Err(_) => None,
+        };
+        let local = match (&book, scope) {
+            (Some(book), CloudMachineScope::DigitalOcean(_)) => book.local_droplets(scope)?,
+            _ => Vec::new(),
+        };
+        let inventory = match inventory {
+            Ok(inventory) => inventory,
+            Err(_) if !local.is_empty() => {
+                return Ok(CloudMachineInventory {
+                    machines: local,
+                    incomplete: true,
+                });
+            }
+            Err(error) => return Err(error),
         };
         let mut result = CloudMachineInventory {
             machines: Vec::new(),
@@ -152,6 +247,35 @@ impl Machines {
             match view {
                 Ok(view) => result.machines.push(view),
                 Err(_) => result.incomplete = true,
+            }
+        }
+        drop(book);
+        for local in local {
+            if let Some(row) = result
+                .machines
+                .iter_mut()
+                .find(|m| m.instance_id == local.instance_id)
+            {
+                if row.client_token != local.client_token
+                    || row.worktree != local.worktree
+                    || row.expires_at != local.expires_at
+                {
+                    *row = local;
+                    result.incomplete = true;
+                }
+                continue;
+            }
+            // A tagged inventory omits a Droplet whose tags have changed. Check the
+            // immutable ID in the approved team, without holding the desktop ledger.
+            match scope
+                .launch_state(&self.clis, &local.client_token, Some(&local.instance_id))
+                .await
+            {
+                Ok(tauminus_cloud::machines::LaunchState::Absent) => {}
+                _ => {
+                    result.incomplete = true;
+                    result.machines.push(local);
+                }
             }
         }
         Ok(result)
@@ -252,12 +376,12 @@ impl Machines {
             book.observed(existing, now()?, ReceiptSource::Inventory)?;
             return book.view(existing);
         }
-        // A Compute Engine name is reusable after deletion. If the first dispatch
-        // lost its receipt, recover that VM from inventory without creating another.
-        if !fresh && matches!(ask.scope, CloudMachineScope::Google(_)) {
-            return Err(failed(
-                "A Google Cloud launch is pending. Refresh its inventory before retrying.",
-            ));
+        // GCE and DigitalOcean names do not make a second create idempotent.
+        if !fresh && !matches!(ask.scope, CloudMachineScope::Ec2(_)) {
+            return Err(failed(format!(
+                "A {} launch is pending. Refresh its inventory before retrying.",
+                ask.scope.provider()
+            )));
         }
         let result = request
             .create(
@@ -304,8 +428,8 @@ pub(crate) struct CloudMachineInventory {
 impl CloudMachineAsk {
     fn tag(&self) -> String {
         use sha2::{Digest as _, Sha256};
-        let google = matches!(self.scope, CloudMachineScope::Google(_));
-        if !google && self.checkout.is_none() {
+        let hashed = !matches!(self.scope, CloudMachineScope::Ec2(_));
+        if !hashed && self.checkout.is_none() {
             return self.worktree.clone();
         }
         let mut hash = Sha256::new();
@@ -316,7 +440,7 @@ impl CloudMachineAsk {
         }
         let digest = hash.finalize();
         // GCE label values have a 63-byte limit. Preserve existing EC2 checkout tags.
-        let bytes = if google { &digest[..28] } else { &digest[..] };
+        let bytes = if hashed { &digest[..28] } else { &digest[..] };
         use std::fmt::Write as _;
         let mut tag = String::from("task-");
         for byte in bytes {
@@ -364,6 +488,16 @@ impl CloudMachineAsk {
             ) => format!(
                 "Google Cloud project: {}\nZone: {}\nType: {machine_type}\nSubnet: {subnet}\nImage: debian-cloud/debian-12\nOS Login enabled. No service account. Compute Engine schedules deletion of the VM and its boot disk at expiry. Stopping or suspending the VM early clears the termination time. Disk charges continue until the disks are deleted. Check Compute Engine and clean up any remaining VM and disks manually.",
                 s.project, s.zone
+            ),
+            (
+                CloudMachineScope::DigitalOcean(s),
+                CloudMachineSettings::DigitalOcean {
+                    droplet_size,
+                    ssh_key_id,
+                },
+            ) => format!(
+                "doctl context: {}\nTeam: {}\nRegion: {}\nSize: {droplet_size}\nImage: Ubuntu 24.04\nSSH key ID: {ssh_key_id}\nAt expiry the guest powers off and this desktop deletes the verified Droplet. When the desktop is closed it checks again at startup. Billing continues until deletion, including for an unconfirmed launch that needs manual cleanup.",
+                s.context, s.team, s.region
             ),
             _ => unreachable!("validated provider settings"),
         };
@@ -552,6 +686,17 @@ pub(crate) async fn cloud_machine_create<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn cloud_machine_providers(
+    machines: State<'_, Machines>,
+) -> Result<Vec<CloudMachineProvider>, CommandError> {
+    let clis = machines.clis.clone();
+    tokio::task::spawn_blocking(move || CloudMachineProvider::installed(&clis))
+        .await
+        .map_err(failed)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn cloud_machine_scopes(
     machines: State<'_, Machines>,
 ) -> Result<Vec<CloudMachineScope>, CommandError> {
@@ -589,12 +734,33 @@ pub(crate) async fn cloud_machine_terminate<R: tauri::Runtime>(
     .await
 }
 
-async fn approved_termination(
+pub(super) async fn approved_termination(
     machines: &Machines,
     machine: &CloudMachineView,
     consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
     let scope = match &machine.scope {
+        CloudMachineScope::DigitalOcean(s) => {
+            let target = machines.current(machine).await?;
+            let original = Book::open(&machines.directories.cli)?
+                .original_id(&target.scope, &target.client_token)
+                .is_some();
+            let check = if original {
+                ""
+            } else {
+                "\nThis desktop has no original create receipt. Verify this Droplet ID against the team's launch records before confirming."
+            };
+            consent(format!("Permanently delete DigitalOcean Droplet {} in team {}, region {} for worktree {}? This destroys the boot disk.{check}",
+                target.instance_id, s.team, s.region, target.worktree)).await?;
+            let mut book = Book::open(&machines.directories.cli)?;
+            book.observed(&target, now()?, ReceiptSource::ManualDropletCleanup)?;
+            machines
+                .clis
+                .delete_droplet(&target.map_scope(|_| s.provider()))
+                .await
+                .map_err(failed)?;
+            return book.release(&machine.client_token);
+        }
         CloudMachineScope::Ec2(scope) => scope,
         CloudMachineScope::Google(scope) => {
             let book = Book::open(&machines.directories.cli)?;
@@ -636,11 +802,66 @@ pub(crate) struct CloudMachineSshView {
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn cloud_machine_ssh(
+pub(crate) async fn cloud_machine_ssh<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     machines: State<'_, Machines>,
     machine: CloudMachineView,
+    console_line: Option<String>,
 ) -> Result<CloudMachineSshView, CommandError> {
+    if let CloudMachineScope::DigitalOcean(_) = &machine.scope {
+        return import_droplet_pin(
+            &machines,
+            &machine,
+            console_line.as_deref(),
+            async |question| approve(app, question, "Pin console host key").await,
+        )
+        .await;
+    }
     prepare_ssh(&machines, &machine).await
+}
+
+async fn import_droplet_pin(
+    machines: &Machines,
+    machine: &CloudMachineView,
+    line: Option<&str>,
+    consent: impl AsyncFnOnce(String) -> Result<(), CommandError>,
+) -> Result<CloudMachineSshView, CommandError> {
+    let original = machines.current(machine).await?;
+    let CloudMachineScope::DigitalOcean(scope) = &original.scope else {
+        return Err(invalid("Expected a DigitalOcean Droplet."));
+    };
+    let require_original = || -> Result<(), CommandError> {
+        if let Some(reason) = Book::open(&machines.directories.cli)?
+            .view(&original)?
+            .cleanup_reason
+        {
+            return Err(failed(reason));
+        }
+        Ok(())
+    };
+    require_original()?;
+    let key = tauminus_cloud::digitalocean::recovery_key(
+        &original.clone().map_scope(|_| scope.provider()),
+        line.ok_or_else(|| {
+            invalid("Copy the public host-key line from the authenticated Recovery Console.")
+        })?,
+    )
+    .map_err(failed)?;
+    if original.expires_at <= u64::from(now()?) {
+        return Err(failed("The machine has expired."));
+    }
+    consent(format!("Compare the team, Droplet ID, launch token and complete public key below with the authenticated DigitalOcean Recovery Console. Pin this key only if every value matches.\nTeam: {}\nDroplet ID: {}\nLaunch: {}\n{key}",
+        scope.team, original.instance_id, original.client_token)).await?;
+    let target = machines.current(machine).await?;
+    require_original()?;
+    if target.expires_at <= u64::from(now()?) {
+        return Err(failed("The machine has expired."));
+    }
+    let address = target
+        .address
+        .as_deref()
+        .ok_or_else(|| failed("The Droplet has no public address yet."))?;
+    trust::config(&machines.directories.cli, &target, address, &key)
 }
 
 async fn prepare_ssh(
