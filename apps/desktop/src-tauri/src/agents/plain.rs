@@ -348,7 +348,10 @@ impl Foreground {
             stream,
             sink,
             meta,
-            proof.as_ref().map(|p| p.input()),
+            proof.as_ref().map(|p| p.input()).or_else(|| {
+                // Keep notes fenced even if a resumed CLI could not install Stop.
+                from_chat.as_ref().map(|_| Arc::default())
+            }),
         );
         handle.set(session).expect("new stream handle");
         let opened = PlainAgentOpened {

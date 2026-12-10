@@ -50,7 +50,14 @@ pub(super) fn run(scenario: &str) {
         std::mem::forget(fixture._scratch);
         return;
     }
-    if matches!(scenario, "stale-preview" | "missing-stop") {
+    if scenario.starts_with("overlap-") {
+        fixture.check_overlapping_turns(old, first);
+        return;
+    }
+    if matches!(
+        scenario,
+        "stale-preview" | "missing-stop" | "first-stale" | "first-current"
+    ) {
         fixture.check_old_preview(old, first);
         return;
     }

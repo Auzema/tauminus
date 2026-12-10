@@ -44,12 +44,55 @@ impl Handoff<'_> {
         note
     }
 
+    fn assert_no_note_bytes(&self, raw: &Value) {
+        // A subsequent ordinary write proves the fixture read through the refused paste.
+        const MARKER: &str = "RAW-READ-BARRIER";
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":raw["session"],"data":MARKER}),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let bytes = fs::read(self.folder.join("raw-pastes")).unwrap_or_default();
+            if bytes.ends_with(MARKER.as_bytes()) {
+                assert_eq!(bytes, MARKER.as_bytes(), "a refused write reached the PTY");
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PTY did not read the marker"
+            );
+            std::thread::yield_now();
+        }
+    }
+
     pub(super) fn check_old_preview(&self, key: &Value, generation: &Value) {
-        let recorded = self.recorded_note(key, generation);
-        assert_eq!(self.consume_notes(&recorded["notes"]), 1);
+        let recorded = if self.scenario.starts_with("first-") {
+            self.send(key, generation, "ordinary Chat text").unwrap();
+            self.assistant_for(generation);
+            assert!(!self.folder.join("batch-wire").exists());
+            None
+        } else {
+            let note = self.recorded_note(key, generation);
+            assert_eq!(self.consume_notes(&note["notes"]), 1);
+            Some(note)
+        };
         let raw = self.resume_raw(key, generation).unwrap();
         self.acknowledge(&raw["session"], "turn A");
         self.report_prompt(&raw, 1, HookReport::Idle);
+        if recorded.is_none() {
+            let paths = self.app.state::<crate::Paths>();
+            assert!(
+                !delivery::has_journal(
+                    &paths.local_data_dir.join("chat-note-deliveries"),
+                    &ProjectId::parse(self.project.as_str().unwrap()).unwrap(),
+                    raw["conversation"].as_str().unwrap(),
+                )
+                .unwrap()
+            );
+        }
         self.save_note(None, 2, "fresh retained revision");
         let preview = self.prepare_notes();
         assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
@@ -60,7 +103,9 @@ impl Handoff<'_> {
             .join("sessions")
             .join(index["record"].as_str().unwrap());
         let original = fs::read(&registration).unwrap();
-        fs::write(self.folder.join("keep-registration"), []).unwrap();
+        if self.scenario != "first-current" {
+            fs::write(self.folder.join("keep-registration"), []).unwrap();
+        }
         if self.scenario == "missing-stop" {
             fs::write(self.folder.join("missing-stop"), []).unwrap();
         }
@@ -68,21 +113,59 @@ impl Handoff<'_> {
         self.acknowledge(&raw["session"], "turn B");
         assert_eq!(fs::read(&registration).unwrap(), original);
         self.report_prompt(&raw, 2, HookReport::Idle);
+        if self.scenario == "first-current" {
+            assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
+            self.verify_guarded_paste(&raw, &preview, &mut String::new(), &Value::Null);
+            assert_eq!(self.consume_notes(&preview["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
+            call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+            return;
+        }
         let paste = format!(
             "\x1b[200~{}\x1b[201~",
             preview["payload"].as_str().unwrap().trim_end()
         );
-        for _ in 0..2 {
-            assert!(self.write_note(&raw, &paste, &Value::Null).is_err());
-            assert!(self.raw_receipt(&raw, &preview).is_err());
-            assert!(self.raw_receipt(&raw, &recorded).is_err());
+        let write = self.write_note(&raw, &paste, &Value::Null);
+        let receipt = self.raw_receipt(&raw, &preview);
+        self.assert_no_note_bytes(&raw);
+        assert!(write.is_err(), "stale preview was accepted: {write:?}");
+        assert!(receipt.is_err(), "stale receipt was accepted: {receipt:?}");
+        if let Some(recorded) = &recorded {
+            assert!(self.raw_receipt(&raw, recorded).is_err());
         }
-        assert!(
-            fs::read(self.folder.join("raw-pastes"))
-                .unwrap_or_default()
-                .is_empty()
-        );
         assert_eq!(self.prepare_notes(), preview);
+        call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
+    }
+
+    pub(super) fn check_overlapping_turns(&self, key: &Value, generation: &Value) {
+        let recorded = self.recorded_note(key, generation);
+        assert_eq!(self.consume_notes(&recorded["notes"]), 1);
+        let raw = self.resume_raw(key, generation).unwrap();
+        self.acknowledge(&raw["session"], "turn A");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        self.save_note(None, 2, "fresh overlapping revision");
+        let preview = self.prepare_notes();
+        assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
+
+        // The first submitted prompt returns to the fixture without delivering its Stop.
+        self.acknowledge(&raw["session"], "hold first Stop");
+        assert!(self.raw_receipt(&raw, &preview).is_err());
+        assert!(self.write_note(&raw, "unexpected", &Value::Null).is_err());
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        self.acknowledge(&raw["session"], "release overlapping Stops");
+        self.report_prompt(&raw, 2, HookReport::Idle);
+        if self.scenario == "overlap-complete" {
+            assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
+            self.verify_guarded_paste(&raw, &preview, &mut String::new(), &Value::Null);
+            assert_eq!(self.consume_notes(&preview["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
+        } else {
+            assert!(self.raw_receipt(&raw, &preview).is_err());
+            let write = self.write_note(&raw, "unexpected", &Value::Null);
+            self.assert_no_note_bytes(&raw);
+            assert!(write.is_err());
+            assert_eq!(self.prepare_notes(), preview);
+        }
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 

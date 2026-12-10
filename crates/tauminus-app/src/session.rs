@@ -821,6 +821,11 @@ impl SessionManager {
         Ok(Arc::clone(&self.control(id)?.pending_writes))
     }
 
+    /// This PTY was enrolled for conversation verification at launch.
+    pub fn tracks_chat_input(&self, id: SessionId) -> Result<bool, SessionError> {
+        Ok(self.control(id)?.chat_input.is_some())
+    }
+
     pub fn open_count(&self) -> usize {
         lock(&self.sessions).len()
     }

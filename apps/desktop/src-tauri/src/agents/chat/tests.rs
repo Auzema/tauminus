@@ -273,7 +273,19 @@ with transcript.open("a") as f:
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
 if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Path("missing-stop").exists():
     cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
-    subprocess.run(cmd,shell=True,check=True,input=json.dumps(dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)).encode())
+    event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
+    def notify(e): subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
+    if body=="hold first Stop":
+        pathlib.Path("held-stop.json").write_text(json.dumps(event))
+    elif body=="release overlapping Stops":
+        held=json.loads(pathlib.Path("held-stop.json").read_text())
+        case=os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]
+        if case=="overlap-mismatch": event["transcript_path"]+=".other"
+        # Deliver the second Stop first. Replaying it cannot settle the missing first Stop.
+        notify(event)
+        notify(event)
+        if case!="overlap-missing": notify(held)
+    else: notify(event)
 
 "#;
 
@@ -337,7 +349,7 @@ for line in sys.stdin:
         transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
         with transcript.open("a") as f:
             print(json.dumps(dict(type="user",sessionId=sid,cwd=os.getcwd(),uuid=m["uuid"],message=m["message"])),file=f)
-        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw","stale-preview","missing-stop","cold-seed"): sys.exit(8)
+        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"] not in ("large-history","large-history-replaced","fresh-raw","stale-preview","missing-stop","cold-seed","overlap-complete","overlap-missing","overlap-mismatch"): sys.exit(8)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
@@ -384,6 +396,11 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "large-history-replaced",
         "fresh-raw",
         "stale-preview",
+        "first-stale",
+        "first-current",
+        "overlap-complete",
+        "overlap-missing",
+        "overlap-mismatch",
         "missing-stop",
         "cold-seed",
         "cold-read",

@@ -40,7 +40,7 @@ struct Input {
     turns: Vec<SubmittedPrompt>,
     // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
     raw_epoch: u64,
-    awaiting_stop: bool,
+    pending_stops: u64,
     uncertain: bool,
     touched: bool,
     parser: vte::Parser,
@@ -50,7 +50,7 @@ struct Input {
 impl Input {
     fn raw_turn(&self) -> Option<u64> {
         (!self.uncertain
-            && !self.awaiting_stop
+            && self.pending_stops == 0
             && self.raw_epoch != u64::MAX
             && (self.raw_epoch != 0 || !self.touched)
             && !matches!(self.phase, Phase::Retired))
@@ -134,10 +134,7 @@ impl ChatInput {
             state.touched |= !data.is_empty();
             for _ in data.iter().filter(|b| matches!(b, b'\r' | b'\n')) {
                 state.raw_epoch = state.raw_epoch.saturating_add(1);
-                if state.awaiting_stop {
-                    state.uncertain = true;
-                }
-                state.awaiting_stop = true;
+                state.pending_stops = state.pending_stops.saturating_add(1);
             }
         }
         for &byte in data {
@@ -175,12 +172,16 @@ impl ChatInput {
         true
     }
 
-    /// A launch-scoped completion must arrive before the next turn starts.
-    /// The handoff additionally verifies each receipt against the saved messages.
+    /// Account for one distinct launch-scoped Stop. Raw may queue prompts, while a
+    /// destructive handoff also requires ordered prompts and verified saved messages.
     pub fn acknowledge(&self) {
         let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         s.raw_epoch = s.raw_epoch.saturating_add(1);
-        s.awaiting_stop = false;
+        if let Some(pending) = s.pending_stops.checked_sub(1) {
+            s.pending_stops = pending;
+        } else {
+            s.uncertain = true;
+        }
         s.phase = match s.phase {
             Phase::AwaitingStop => Phase::Complete,
             Phase::Retired => Phase::Retired,
@@ -194,6 +195,13 @@ impl ChatInput {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .uncertain = true;
+    }
+
+    /// Revalidate any lease obtained before a repeated Stop narrowed the known
+    /// process ancestry. It supplies no credit for another pending submission.
+    pub fn replay_stop(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.raw_epoch = state.raw_epoch.saturating_add(1);
     }
 
     /// Epoch zero denotes an untouched launch. A completed turn is independent of
