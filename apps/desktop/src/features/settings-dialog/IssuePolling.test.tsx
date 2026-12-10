@@ -50,6 +50,11 @@ it.each([
     const group = screen.getByRole("group", { name, exact: true });
     const enable = group.getByRole("button", { name: `Enable ${name} polling` });
     await expect.element(enable).toBeDisabled();
+    await expect
+      .element(enable)
+      .toHaveAccessibleDescription(
+        /issue reference and author ID.*last checked position.*CLI stays signed in/s,
+      );
     await group.getByLabelText(label).fill(source);
     await group.getByRole("combobox").selectOptions(id);
     expect(configure).not.toHaveBeenCalled();

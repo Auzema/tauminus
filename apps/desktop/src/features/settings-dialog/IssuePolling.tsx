@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/index.ts";
 import { providerNames } from "@/features/agents/issue-polling.ts";
@@ -12,7 +12,9 @@ import { polling, type PollProvider, type PollTarget } from "@/ipc/polling.ts";
 function Subscription({
   provider,
   projects,
+  describedBy,
 }: {
+  describedBy: string;
   provider: PollProvider;
   projects: readonly ProjectView[];
 }) {
@@ -86,6 +88,7 @@ function Subscription({
           </label>
           <Button
             size="sm"
+            aria-describedby={describedBy}
             disabled={!source.trim() || !projects.some((p) => p.id === projectId)}
             onClick={() => void change({ source: source.trim(), projectId })}
           >
@@ -99,18 +102,21 @@ function Subscription({
 }
 
 export function IssuePolling({ shell }: { shell: Workbench }) {
+  const disclosureId = useId();
   const snapshot = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const projects = snapshot.projects.filter((p) => p.host === null && !p.home);
   return (
     <section aria-label="Local issue polling">
       <h3>Local issue polling</h3>
-      <p>
-        While the app is open, it checks your CLI once a minute for new issues opened by the account
-        signed in when you enable polling. Each matching issue opens Claude Code in Supervised mode
-        in the selected project.
+      <p id={disclosureId}>
+        While the app is open, your CLI reads each new issue reference and author ID once a minute.
+        Issues opened by the account signed in at setup start Claude Code in Supervised mode in the
+        selected project. Tauminus saves the source, account ID, local project and last checked
+        position on this device. Stopping polling clears this subscription. Your CLI stays signed
+        in.
       </p>
-      <Subscription provider="github" projects={projects} />
-      <Subscription provider="linear" projects={projects} />
+      <Subscription provider="github" projects={projects} describedBy={disclosureId} />
+      <Subscription provider="linear" projects={projects} describedBy={disclosureId} />
     </section>
   );
 }
