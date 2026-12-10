@@ -585,6 +585,129 @@ async fn only_an_insert_specific_rejection_releases_a_new_google_launch() {
     }
 }
 
+async fn initial_capacity_error(dir: &Dir, request: &GceLaunch, detail: &str) -> CreateError {
+    std::fs::write(
+        dir.0.join("refusal"),
+        format!("ERROR: (gcloud.compute.instances.create) {detail}\n"),
+    )
+    .unwrap();
+    dir.clis().gce_create(request).await.unwrap_err()
+}
+
+const POOL_MESSAGE: &str = "The system can't create 1 instance(s) because there is not enough resource(s) in the selected us-central1-a zone. Request fewer resources, select a different machine type or zone, or use a reservation to secure the required capacity.";
+const DETAILED_MESSAGE: &str = "The zone 'projects/example-project/zones/us-central1-a' does not have enough resources available to fulfill the request. 'resource type:compute'";
+const VM_UNAVAILABLE: &str = "A n2-standard-2 VM instance with 2 local SSD(s) is currently unavailable in the us-central1-a zone, because of cpu_availability,local_ssd_availability root cause(s). Consider trying your request in the us-central1-b, us-central1-c zone(s), which currently has capacity to accommodate your request.";
+const SDK_YAML: &str = "\
+---
+code: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS
+errorDetails:
+- errorInfo:
+    domain: compute.googleapis.com
+    metadata:
+      zone: us-central1-a
+      vmType: n2-standard-2
+      zonesAvailable: us-central1-b,us-central1-c
+    reason: cpu_availability,local_ssd_availability
+message: A n2-standard-2 VM instance with 2 local SSD(s) is currently unavailable in the us-central1-a
+  zone, because of cpu_availability,local_ssd_availability root cause(s). Consider trying your request
+  in the us-central1-b, us-central1-c zone(s), which currently has capacity to accommodate your request.";
+
+#[tokio::test]
+async fn initial_capacity_pool_refusals_release_the_single_zonal_create() {
+    let (dir, request) = google_create_refusal_fixture("initial-google-pool");
+    for detail in [
+        POOL_MESSAGE.to_owned(),
+        format!("Could not fetch resource:\n - {POOL_MESSAGE}"),
+        POOL_MESSAGE
+            .replace(
+                "instance(s) because there is not enough resource(s)",
+                "instance because there are not enough resources",
+            )
+            .replace("selected us-central1-a", "selected 'us-central1-a'"),
+        format!("\n - {POOL_MESSAGE}"),
+        format!("message: {POOL_MESSAGE}\ncode: POOL_CAPACITY_INSUFFICIENT"),
+    ] {
+        assert!(
+            matches!(
+                initial_capacity_error(&dir, &request, &detail).await,
+                CreateError::Rejected(_)
+            ),
+            "{detail}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn initial_capacity_detailed_zone_refusals_release_the_single_zonal_create() {
+    let (dir, request) = google_create_refusal_fixture("initial-google-zone");
+    for detail in [
+        "A n2-standard-2 VM instance is currently unavailable in the us-central1-a zone.\n\nCapacity changes frequently, so try your request in a different zone, with a different VM hardware configuration, or at a later time. For more options, see troubleshooting documentation.".into(),
+        DETAILED_MESSAGE.to_owned(),
+        format!("Could not fetch resource:\n - {VM_UNAVAILABLE}"),
+        SDK_YAML.to_owned(),
+        format!(
+            "---\ncode: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS\nmessage: >-\n  {DETAILED_MESSAGE}"
+        ),
+        format!("{VM_UNAVAILABLE} If you cannot move your VM to us-central1-b, us-central1-c, review the instructions to resolve the cpu_availability failure that are available in troubleshooting documentation, then try your request again. If your workload can't accommodate the suggested resolution, try your request with a different VM hardware configuration or at a later time."),
+    ] {
+        assert!(
+            matches!(initial_capacity_error(&dir, &request, &detail).await, CreateError::Rejected(_)),
+            "{detail}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_initial_capacity_responses_remain_uncertain() {
+    let (dir, request) = google_create_refusal_fixture("uncertain-google-capacity");
+    for detail in [
+        POOL_MESSAGE.replace("create 1", "create 2"),
+        POOL_MESSAGE.replace("us-central1-a", "us-central1-b"),
+        format!("{POOL_MESSAGE}, operation status unknown"),
+        format!("Could not fetch resource:\n - {POOL_MESSAGE}\n - transport error"),
+        DETAILED_MESSAGE.replace("example-project", "foreign-project"),
+        format!("{DETAILED_MESSAGE}, another insert could not be confirmed"),
+        VM_UNAVAILABLE.replace("n2-standard-2", "a2-highgpu-1g"),
+        SDK_YAML.replace("zone: us-central1-a", "zone: us-central1-b"),
+        SDK_YAML.replace("vmType: n2-standard-2", "vmType: a2-highgpu-1g"),
+        SDK_YAML.replace("vmType: n2-standard-2", "projectId: other-project"),
+        SDK_YAML.replace(
+            "reason: cpu_availability,local_ssd_availability",
+            "reason: internal_error",
+        ),
+        SDK_YAML.replace("in the us-central1-a", "in the us-central1-b"),
+        SDK_YAML.replace(
+            "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
+            "INTERNAL_ERROR",
+        ),
+        SDK_YAML.replace("code: ", "code: INTERNAL_ERROR\ncode: "),
+        format!("{SDK_YAML}\n---\ncode: INTERNAL_ERROR\nmessage: unknown outcome"),
+        format!("{SDK_YAML}\nincomplete: ["),
+        "---\ncode: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS\nmessage: unknown outcome".into(),
+    ] {
+        assert!(
+            matches!(
+                initial_capacity_error(&dir, &request, &detail).await,
+                CreateError::Uncertain(_)
+            ),
+            "{detail}"
+        );
+    }
+    let mut unreadable =
+        format!("ERROR: (gcloud.compute.instances.create) {POOL_MESSAGE}").into_bytes();
+    unreadable.push(0xff);
+    std::fs::write(dir.0.join("refusal"), &unreadable).unwrap();
+    assert!(matches!(
+        dir.clis().gce_create(&request).await,
+        Err(CreateError::Uncertain(_))
+    ));
+    std::fs::write(dir.0.join("partial"), r#"[{"id":"904281"}]"#).unwrap();
+    assert!(matches!(
+        initial_capacity_error(&dir, &request, POOL_MESSAGE).await,
+        CreateError::Uncertain(_)
+    ));
+}
+
 #[tokio::test]
 async fn incomplete_google_create_output_keeps_the_launch_uncertain() {
     let (dir, request) = google_create_refusal_fixture("google-create-incomplete-output");

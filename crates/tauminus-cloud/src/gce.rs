@@ -4,6 +4,8 @@
 //! Desktop-owned Google Compute Engine worktree machines. All operations select
 //! an explicit project. Inventory covers every zone so moving zones cannot reset quota.
 
+mod capacity;
+
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::io::Write as _;
 use std::net::IpAddr;
@@ -237,46 +239,45 @@ fn machine(project: &str, number: Option<&str>, row: &Value) -> Result<GceMachin
     })
 }
 
-fn zone_capacity_message(detail: &str, scope: &GceScope) -> bool {
-    let detail = detail
-        .strip_suffix(" Try a different zone, or try again later.")
-        .unwrap_or(detail);
-    let Some(zone) = detail.strip_prefix("The zone '").and_then(|text| {
-        text.strip_suffix("' does not have enough resources available to fulfill the request.")
-    }) else {
-        return false;
-    };
-    zone == scope.zone || zone == format!("projects/{}/zones/{}", scope.project, scope.zone)
-}
-
 // A failed operation poll can follow a successful insert. Only an insert-specific
 // rejection from gcloud establishes that this single-instance create was refused.
-fn rejected_create(stderr: &[u8], scope: &GceScope) -> bool {
-    const ZONAL_CAPACITY_CODE: &str = "code: ZONE_RESOURCE_POOL_EXHAUSTED";
+fn rejected_create(stderr: &[u8], launch: &GceLaunch) -> bool {
     let Ok(text) = std::str::from_utf8(stderr) else {
         return false;
     };
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut lines = text.lines();
     let Some(header) = lines
-        .find(|line| line.starts_with("ERROR:"))
-        .and_then(|line| line.strip_prefix("ERROR: (gcloud.compute.instances.create) "))
+        .find(|line| line.trim_start().starts_with("ERROR:"))
+        .and_then(|line| {
+            line.trim_start()
+                .strip_prefix("ERROR: (gcloud.compute.instances.create)")
+        })
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .map(str::trim)
     else {
         return false;
     };
-    // The async CLI can print a single operation error as YAML instead of its plain message.
-    if header == "---" && lines.next() != Some(ZONAL_CAPACITY_CODE) {
-        return false;
-    }
-    if header == "---" || header == ZONAL_CAPACITY_CODE {
-        let Some(message) = lines.next().and_then(|line| line.strip_prefix("message: ")) else {
-            return false;
-        };
-        let message = std::iter::once(message)
+    let header = if header.is_empty() {
+        lines
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+    } else {
+        header
+    };
+    // Keep YAML indentation and parse the entire single document, including any error details.
+    if header == "---"
+        || ["code:", "message:", "errorDetails:"]
+            .iter()
+            .any(|key| header.starts_with(key))
+    {
+        let yaml = std::iter::once(header)
             .chain(lines)
             .collect::<Vec<_>>()
-            .join(" ");
-        return zone_capacity_message(&message, scope);
+            .join("\n");
+        return capacity::yaml_refusal(&yaml, launch);
     }
+    let mut lines = lines.map(str::trim).filter(|line| !line.is_empty());
     let detail = if header == "Could not fetch resource:" || header == "Could not create resource:"
     {
         let Some(line) = lines.next().and_then(|line| line.strip_prefix("- ")) else {
@@ -286,12 +287,20 @@ fn rejected_create(stderr: &[u8], scope: &GceScope) -> bool {
     } else {
         header
     };
-    if zone_capacity_message(detail, scope) {
-        return lines.next().is_none();
-    }
-    if lines.any(|line| line.starts_with("ERROR:") || line.starts_with("- ")) {
+    if lines
+        .clone()
+        .any(|line| line.starts_with("ERROR:") || line.starts_with("- "))
+    {
         return false;
     }
+    let message = std::iter::once(detail.strip_prefix("- ").unwrap_or(detail))
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join(" ");
+    capacity::message_code(&message, launch).is_some() || rejected_insert_detail(detail)
+}
+
+fn rejected_insert_detail(detail: &str) -> bool {
     let detail = detail
         .strip_prefix("PERMISSION_DENIED: ")
         .or_else(|| detail.strip_prefix("HTTPError 403: "))
@@ -485,6 +494,7 @@ impl Clis {
         &self,
         scope: &GceScope,
         args: &[&str],
+        create: Option<&GceLaunch>,
     ) -> Result<tauminus_cli::Run, CreateError> {
         use CreateError::{Rejected, Uncertain};
         scope.validate().map_err(Rejected)?;
@@ -507,12 +517,12 @@ impl Clis {
         .await
         .map_err(Uncertain)?;
         if !run.status.success() {
-            if args[0] == "create"
+            if let Some(launch) = create
                 && run.status.code() == Some(1)
                 && run.stdout.iter().all(u8::is_ascii_whitespace)
                 && stderr
                     .as_ref()
-                    .is_some_and(|text| rejected_create(text, scope))
+                    .is_some_and(|text| rejected_create(text, launch))
             {
                 return Err(Rejected("Google Cloud rejected the create request. Check the create permission, quota, zonal capacity and launch settings before retrying.".into()));
             }
@@ -585,8 +595,9 @@ impl Clis {
         &self,
         scope: &GceScope,
         args: &[&str],
+        create: Option<&GceLaunch>,
     ) -> Result<(Value, bool, Option<String>), CreateError> {
-        let run = self.gce_run(scope, args).await?;
+        let run = self.gce_run(scope, args, create).await?;
         let json = serde_json::from_slice(&run.stdout)
             .map_err(|_| CreateError::Uncertain("gcloud returned unreadable JSON".into()))?;
         let number = self.gce_project_number(&scope.project, &json).await;
@@ -776,6 +787,7 @@ impl Clis {
                     "--async",
                     INSERT_FIELDS,
                 ],
+                Some(launch),
             )
             .await?;
         let Some([insert]) = reply.as_array().map(Vec::as_slice) else {
@@ -815,6 +827,7 @@ impl Clis {
                     &limit,
                     FIELDS,
                 ],
+                None,
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -879,6 +892,7 @@ impl Clis {
                     "2",
                     FIELDS,
                 ],
+                None,
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -913,6 +927,7 @@ impl Clis {
                     &expected.scope.zone,
                     FIELDS,
                 ],
+                None,
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -961,6 +976,7 @@ impl Clis {
                     "--start",
                     "0",
                 ],
+                None,
             )
             .await
             .map_err(|error| error.to_string())?;

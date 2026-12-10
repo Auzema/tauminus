@@ -916,15 +916,12 @@ case "$3" in
     scope="$project/zones/$zone"
     result='"status":"PENDING"'
     if [ "$zone" = us-central1-b ]; then
-      case "$(cat mode)" in
-        initial)
-          echo "ERROR: (gcloud.compute.instances.create) The zone 'projects/example-project/zones/$zone' does not have enough resources available to fulfill the request. Try a different zone, or try again later." >&2
-          exit 1 ;;
+      reply=$(cat first-zone-reply)
+      case "$reply" in
         operation) operation '"status":"DONE","error":{"errors":[{"code":"POOL_CAPACITY_INSUFFICIENT"}]}' > operation ;;
         unreadable) printf '{' > operation ;;
         unreadable-insert) printf '{'; exit 0 ;;
-        ambiguous) echo 'ERROR: (gcloud.compute.instances.create) Connection reset' >&2; exit 1 ;;
-        *) exit 3 ;;
+        *) printf 'ERROR: (gcloud.compute.instances.create) %s\n' "$reply" >&2; exit 1 ;;
       esac
     else
       echo create >> writes
@@ -940,7 +937,7 @@ case "$3" in
  "metadata":{"items":[{"key":"enable-oslogin","value":"TRUE"}]},"machineType":"$scope/machineTypes/n2-standard-2",
  "networkInterfaces":[{"subnetwork":"$project/regions/us-central1/subnetworks/default","accessConfigs":[{"natIP":"192.0.2.9"}]}]}
 EOF
-      if [ -f mode ]; then
+      if [ -f first-zone-reply ]; then
         cp candidate instance
         result='"status":"DONE","targetId":"123456"'
       fi
@@ -975,26 +972,50 @@ async fn google_zone_retry_requires_a_definitive_capacity_refusal() {
     let folder = Path::new("/work/task");
     let first = google_launch_request("us-central1-b");
     let retry = google_launch_request("us-central1-a");
-    for (mode, definitive) in [
-        ("initial", true),
+    let exhausted = "The zone 'projects/example-project/zones/us-central1-b' does not have enough \
+        resources available to fulfill the request. Try a different zone, or try again later.";
+    let exhausted_with_details = "\
+---
+code: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS
+errorDetails:
+- errorInfo:
+    domain: compute.googleapis.com
+    metadata:
+      vmType: n2-standard-2
+      zone: us-central1-b
+      zonesAvailable: us-central1-a
+    reason: cpu_availability
+message: A n2-standard-2 VM instance is currently unavailable in the us-central1-b
+  zone, because of cpu_availability root cause(s). Consider trying your request in
+  the us-central1-a zone(s), which currently has capacity to accommodate your request.";
+    let pool_capacity = "The system can't create 1 instance(s) because there is not enough \
+        resource(s) in the selected us-central1-b zone. Request fewer resources, select a \
+        different machine type or zone, or use a reservation to secure the required capacity.";
+    let mixed = format!("{pool_capacity}, Operation status unknown");
+    for (reply, definitive) in [
+        (exhausted, true),
+        (exhausted_with_details, true),
+        (pool_capacity, true),
+        (mixed.as_str(), false),
         ("operation", true),
         ("unreadable", false),
         ("unreadable-insert", false),
-        ("ambiguous", false),
+        ("Connection reset", false),
     ] {
         let dir = Scratch::new();
         let start = google_launch_fixture(&dir.0);
-        std::fs::write(dir.0.join("mode"), mode).unwrap();
+        std::fs::write(dir.0.join("first-zone-reply"), reply).unwrap();
         let error = start().create(&first, folder).await.unwrap_err();
         assert_eq!(
             error.message.contains("rejected"),
             definitive,
-            "{mode}: {}",
+            "{reply}: {}",
             error.message
         );
         assert_eq!(
             dir.0.join("operation-reads").exists(),
-            matches!(mode, "operation" | "unreadable")
+            matches!(reply, "operation" | "unreadable"),
+            "{reply}"
         );
         let previous = std::fs::read_to_string(dir.0.join("labels")).unwrap();
         let next = start().create(&retry, folder).await;
@@ -1005,13 +1026,13 @@ async fn google_zone_retry_requires_a_definitive_capacity_refusal() {
             assert_eq!(machine.checkout.as_deref(), Some("/work/task"));
             assert_eq!(machine.original_instance_id.as_deref(), Some("123456"));
             assert!(!previous.contains(&format!("tauminus-launch={}", machine.client_token)));
-            assert_eq!(attempts, "us-central1-b\nus-central1-a\n", "{mode}");
+            assert_eq!(attempts, "us-central1-b\nus-central1-a\n", "{reply}");
         } else {
             assert!(
                 next.unwrap_err().message.contains("already reserved"),
-                "{mode}"
+                "{reply}"
             );
-            assert_eq!(attempts, "us-central1-b\n", "{mode}");
+            assert_eq!(attempts, "us-central1-b\n", "{reply}");
         }
     }
 }
