@@ -215,23 +215,12 @@ fn private_key_export_scanner_detects_a_body_only_marker() {
     assert_eq!(matched, 1);
 }
 
-#[test]
-fn private_key_export_requires_the_current_password_and_a_new_destination() {
-    let canaries = SecretFlowCanaries(vec![
-        MASTER,
-        "incorrect fixture password",
-        "another incorrect password",
-        "BEGIN OPENSSH PRIVATE KEY",
-    ]);
-    let Some(export_dir) = std::env::var_os("TAUMINUS_PRIVATE_EXPORT_TEST_DIR") else {
-        check_export_process(&canaries);
-        return;
-    };
-    crate::init_logging();
-    tracing::trace!("{EXPORT_LOG_RECEIPT}");
-    let profile = Path::new(&export_dir).join("profile");
+fn seed_export_profile(
+    profile: &Path,
+    canaries: SecretFlowCanaries,
+) -> (tauri::App<MockRuntime>, Value, Value) {
     let app = app_with_builder_in(
-        &profile,
+        profile,
         |_| {},
         mock_builder()
             .manage(ExportPicker::<MockRuntime> {
@@ -266,6 +255,62 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
         json!({"id":"appearance.theme","value":{"text":"dark"}}),
     )
     .unwrap();
+    (app, id, login)
+}
+
+fn check_export_dialog(
+    chooser: &Destination,
+    path: &Path,
+    public_key: &str,
+    export: impl Fn() -> Result<Value, Value>,
+) -> zeroize::Zeroizing<String> {
+    chooser
+        .consent
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(export().unwrap(), false);
+    assert_eq!(chooser.choices.load(std::sync::atomic::Ordering::SeqCst), 0);
+    chooser
+        .consent
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(export().unwrap(), false);
+    assert!(!path.exists());
+    std::fs::write(path, b"keep the old file").unwrap();
+    *chooser.path.lock().unwrap() = Some(path.to_path_buf());
+    let collision = export().unwrap_err();
+    assert!(!collision.to_string().contains("fixture"));
+    assert_eq!(std::fs::read(path).unwrap(), b"keep the old file");
+    std::fs::remove_file(path).unwrap();
+    *chooser.path.lock().unwrap() = Some(path.to_path_buf());
+    assert_eq!(export().unwrap(), true);
+    let bytes = zeroize::Zeroizing::new(std::fs::read_to_string(path).unwrap());
+    assert_eq!(
+        tauminus_ssh::public_key_line(&bytes, None).unwrap(),
+        public_key
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    bytes
+}
+
+#[test]
+fn private_key_export_requires_the_current_password_and_a_new_destination() {
+    let canaries = SecretFlowCanaries(vec![
+        MASTER,
+        "incorrect fixture password",
+        "another incorrect password",
+        "BEGIN OPENSSH PRIVATE KEY",
+    ]);
+    let Some(export_dir) = std::env::var_os("TAUMINUS_PRIVATE_EXPORT_TEST_DIR") else {
+        check_export_process(&canaries);
+        return;
+    };
+    crate::init_logging();
+    tracing::trace!("{EXPORT_LOG_RECEIPT}");
+    let profile = Path::new(&export_dir).join("profile");
+    let (app, id, login) = seed_export_profile(&profile, canaries);
     let listed = call(&app, "identities_list", json!({})).unwrap();
     let identities = listed.as_array().unwrap();
     assert_eq!(identities.len(), 3);
@@ -321,34 +366,9 @@ fn private_key_export_requires_the_current_password_and_a_new_destination() {
     *chooser.path.lock().unwrap() = None;
     assert!(chooser.questions.lock().unwrap().is_empty());
     assert_eq!(chooser.choices.load(std::sync::atomic::Ordering::SeqCst), 0);
-    chooser
-        .consent
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(export(MASTER, public).unwrap(), false);
-    assert_eq!(chooser.choices.load(std::sync::atomic::Ordering::SeqCst), 0);
-    chooser
-        .consent
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(export(MASTER, public).unwrap(), false);
-    assert!(!path.exists());
-    std::fs::write(&path, b"keep the old file").unwrap();
-    *chooser.path.lock().unwrap() = Some(path.clone());
-    let collision = export(MASTER, public).unwrap_err();
-    assert!(!collision.to_string().contains("fixture"));
-    assert_eq!(std::fs::read(&path).unwrap(), b"keep the old file");
-    std::fs::remove_file(&path).unwrap();
-    *chooser.path.lock().unwrap() = Some(path.clone());
-    assert_eq!(export(MASTER, public).unwrap(), true);
-    let bytes = zeroize::Zeroizing::new(std::fs::read_to_string(&path).unwrap());
-    assert_eq!(
-        tauminus_ssh::public_key_line(&bytes, None).unwrap(),
-        public.as_str().unwrap()
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-    }
+    let bytes = check_export_dialog(&chooser, &path, public.as_str().unwrap(), || {
+        export(MASTER, public)
+    });
     let after_change = profile.join("after-second-window.key");
     *chooser.path.lock().unwrap() = Some(after_change.clone());
     *chooser.second_writer.lock().unwrap() = Some((profile.join("config"), path.clone()));
