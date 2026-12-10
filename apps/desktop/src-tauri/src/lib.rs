@@ -1576,6 +1576,8 @@ pub fn run() -> anyhow::Result<()> {
                         .map_err(|e| e.to_string())
                 }));
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "linux")]
+                lifecycle::install_resize_border(&window)?;
                 let focused = window.is_focused().unwrap_or(true);
                 app.state::<notices::Notices>().set_focused(focused);
                 app.state::<notices::agents::AgentNotices>().focus(focused);
