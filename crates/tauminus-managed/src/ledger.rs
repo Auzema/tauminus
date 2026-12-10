@@ -210,9 +210,9 @@ impl Ledger {
         let deadline = i64::try_from(deadline).map_err(|_| Fault::Invalid)?;
         // This inspection stays read-only. The original admission or the
         // monotonic cutoff recorded before purging it must survive a restart.
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM approval_clock WHERE expired_before > ?1)
-             OR EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
+        let (past_cutoff, spent): (bool, bool) = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approval_clock WHERE expired_before > ?1),
+             EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
              WHERE a.id = ?2 AND a.valid_until = ?1 AND (?5 OR ?3 IS NOT NULL)
              AND (?3 IS NULL OR a.lease = ?3)
              AND (l.id IS NULL OR (l.checkout = ?4 AND l.instance IS NOT NULL)))",
@@ -223,8 +223,13 @@ impl Ledger {
                 receipt.checkout_id,
                 expired
             ],
-            |row| row.get(0),
-        )?)
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        // After a clock rollback, only a persisted cutoff can prove a future-dated receipt expired.
+        if receipt.approved_at > now.saturating_add(30) && !past_cutoff {
+            return Err(Fault::Invalid);
+        }
+        Ok(past_cutoff || spent)
     }
 
     // Only the highest observed approval time is retained. A backwards clock

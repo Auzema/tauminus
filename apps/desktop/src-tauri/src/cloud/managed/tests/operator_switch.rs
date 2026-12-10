@@ -530,6 +530,94 @@ async fn lost_create_reply_releases_only_after_authoritative_cleanup_and_expiry(
 }
 
 #[tokio::test]
+async fn first_inspection_after_rollback_before_approval_releases_a_reaped_claim() {
+    static OWNER_CLOCK: AtomicU64 = AtomicU64::new(0);
+    fn owner_clock() -> u64 {
+        OWNER_CLOCK.load(Ordering::SeqCst)
+    }
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut f = Switching::with_create_reply(http::unix_seconds, true).await;
+            let [claim]: [Value; 1] = serde_json::from_slice(&fs::read(f.file()).unwrap()).unwrap();
+            assert!(claim["lease"].is_null());
+            let approved_at = claim["approvedAt"].as_u64().unwrap();
+            let owner = Managed::parse_endpoint(&f.a).unwrap();
+            let remove = Request::Remove {
+                checkout_id: f.lease.checkout_id.clone(),
+                lease_id: f.lease.lease_id.clone(),
+            };
+            assert!(matches!(
+                f.restart().call_at(&owner, &remove).await.unwrap(),
+                Reply::Removed
+            ));
+            assert_eq!(f.first.0.borrow().terminations, ["vm-1"]);
+            stop(f.a_backend).await;
+            let directory = f.tmp.path().join("a");
+            Service::open(&directory, "fixture-account", f.first.clone())
+                .unwrap()
+                .reap(approved_at + 301)
+                .await
+                .unwrap();
+
+            OWNER_CLOCK.store(approved_at - 60, Ordering::SeqCst);
+            let (_, backend) = server_with_token(
+                &directory,
+                &f.first,
+                TOKEN,
+                owner_clock,
+                f.backend.strip_prefix("http://").unwrap(),
+            )
+            .await;
+            f.a_backend = backend;
+            assert!(f.control.last_inspection.borrow().is_none());
+            let inventory = startup(f.restart()).await;
+            let remaining: Vec<Value> =
+                serde_json::from_slice(&fs::read(f.file()).unwrap()).unwrap();
+
+            // A future receipt whose deadline is exactly the persisted cutoff has no expiry proof.
+            let mut future = f.control.last_inspection.borrow().clone().unwrap();
+            future["receipt"]["approvedAt"] = (approved_at + 1).into();
+            let endpoint = Managed::parse_endpoint(&f.backend).unwrap();
+            assert_eq!(
+                raw_status(&endpoint, TOKEN, &serde_json::to_vec(&future).unwrap()).await,
+                400
+            );
+            let paid = Request::Create {
+                operator_id: Some(claim["operatorId"].as_str().unwrap().into()),
+                checkout_id: f.lease.checkout_id.clone(),
+                approval_id: claim["approval"].as_str().unwrap().into(),
+                approved_at,
+                ttl_hours: 1,
+            };
+            assert_eq!(
+                raw_status(&endpoint, TOKEN, &serde_json::to_vec(&paid).unwrap()).await,
+                400
+            );
+
+            let desktop = f.restart();
+            stop(f.a_relay).await;
+            stop(f.a_backend).await;
+            let at_b = create(&desktop, f.tmp.path()).await;
+            let retry = create(&desktop, f.tmp.path()).await;
+            assert_eq!(
+                (
+                    remaining.len(),
+                    at_b.is_ok(),
+                    retry.is_ok(),
+                    f.first.0.borrow().creates,
+                    f.second.0.borrow().creates
+                ),
+                (0, true, true, 1, 1),
+                "(saved claims, B create, B retry, A creates, B creates)"
+            );
+            assert_eq!(inventory["incomplete"], false);
+            assert_eq!(at_b.unwrap().lease_id, retry.unwrap().lease_id);
+            stop(f.b_server).await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn expired_lost_reply_claim_survives_incomplete_proof_or_concurrent_acknowledgement() {
     static OWNER_CLOCK: AtomicU64 = AtomicU64::new(0);
     fn owner_clock() -> u64 {

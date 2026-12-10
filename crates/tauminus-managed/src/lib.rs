@@ -131,7 +131,6 @@ impl<P: Provider> Service<P> {
                         .as_deref()
                         .is_some_and(|id| !valid_id(id, 16))
                     || !valid_id(&receipt.approval_id, 16)
-                    || receipt.approved_at > now.saturating_add(30)
                 {
                     return Err(Fault::Invalid);
                 }
