@@ -214,6 +214,7 @@ export function FileImportForm({
             <p>{preview.omittedColumns} additional columns omitted.</p>
           )}
           {preview.omittedRows > 0 && <p>{preview.omittedRows} additional rows omitted.</p>}
+          {preview.depthWarning && <p>{preview.depthWarning}</p>}
           <fieldset>
             <legend>Choose hosts ({chosen.size} selected)</legend>
             {preview.rows.length === 0 && <p>No host rows in this file.</p>}

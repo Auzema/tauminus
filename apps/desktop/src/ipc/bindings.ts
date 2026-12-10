@@ -685,6 +685,7 @@ export const commands = {
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
+	depthWarning?: string | null,
 } | null, CommandError>(__TAURI_INVOKE("csv_preview")),
 	mobaPreview: () => typedError<{
 	previewId: number,
@@ -693,6 +694,7 @@ export const commands = {
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
+	depthWarning?: string | null,
 } | null, CommandError>(__TAURI_INVOKE("moba_preview")),
 	sessionsPreview: (kind: ImportKind) => typedError<{
 	previewId: number,
@@ -701,9 +703,10 @@ export const commands = {
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
+	depthWarning?: string | null,
 } | null, CommandError>(__TAURI_INVOKE("sessions_preview", { kind })),
 	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
-	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
+	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported_Serialize, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
 	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),
 	/**
 	 *  Lists a cloud account through its CLI and shows what an import would
@@ -1756,13 +1759,26 @@ export type CsvColumn = {
 /**  CSV field names exposed by desktop IPC. */
 export type CsvField = "name" | "host" | "port" | "user" | "group" | "protocol" | "id" | "parent" | "nodeType";
 
-export type CsvImported = {
+export type CsvImported = CsvImported_Serialize | CsvImported_Deserialize;
+
+export type CsvImported_Deserialize = {
 	folderChangeCount: number,
 	folderChanges: string[],
 	result: ImportResult,
 	ignoredFields: string[],
 	omittedColumns: number,
 	omittedRows: number,
+	depthWarning: string | null,
+};
+
+export type CsvImported_Serialize = {
+	folderChangeCount: number,
+	folderChanges: string[],
+	result: ImportResult,
+	ignoredFields: string[],
+	omittedColumns: number,
+	omittedRows: number,
+	depthWarning?: string | null,
 };
 
 export type CsvPreview = CsvPreview_Serialize | CsvPreview_Deserialize;
@@ -1774,6 +1790,7 @@ export type CsvPreview_Deserialize = {
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
+	depthWarning: string | null,
 };
 
 export type CsvPreview_Serialize = {
@@ -1783,6 +1800,7 @@ export type CsvPreview_Serialize = {
 	changedIdentities?: string[],
 	omittedRows: number,
 	omittedColumns: number,
+	depthWarning?: string | null,
 };
 
 export type CsvRow = CsvRow_Serialize | CsvRow_Deserialize;

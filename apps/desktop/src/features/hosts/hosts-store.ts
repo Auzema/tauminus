@@ -493,6 +493,7 @@ export class HostsStore {
             : []),
           ...(done.omittedColumns ? [`${done.omittedColumns} further columns omitted`] : []),
           ...(done.omittedRows ? [`${done.omittedRows} further rows omitted`] : []),
+          ...(done.depthWarning ? [done.depthWarning] : []),
         ];
         return {
           result: done.result,
@@ -502,7 +503,8 @@ export class HostsStore {
             done.folderChangeCount > 0 ||
             done.ignoredFields.length > 0 ||
             done.omittedColumns > 0 ||
-            done.omittedRows > 0,
+            done.omittedRows > 0 ||
+            Boolean(done.depthWarning),
         };
       },
       true,

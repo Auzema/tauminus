@@ -82,11 +82,11 @@ struct Session {
     pending: Option<Pending>,
 }
 
-enum Source {
+pub(super) enum Source {
     Csv(Arc<str>),
     MobaXterm,
     PuttyExport,
-    SecureCrt,
+    SecureCrt { unvisited_folders: usize },
 }
 
 impl Source {
@@ -95,7 +95,17 @@ impl Source {
             Self::Csv(_) => GROUP,
             Self::MobaXterm => "MobaXterm",
             Self::PuttyExport => "PuTTY",
-            Self::SecureCrt => "SecureCRT",
+            Self::SecureCrt { .. } => "SecureCRT",
+        }
+    }
+
+    fn depth_warning(&self) -> Option<String> {
+        match self {
+            Self::SecureCrt { unvisited_folders } if *unvisited_folders > 0 => Some(format!(
+                "Folders skipped at the {}-level depth limit: {unvisited_folders}",
+                super::MAX_DEPTH
+            )),
+            _ => None,
         }
     }
 }
@@ -148,6 +158,8 @@ pub(crate) struct CsvPreview {
     changed_identities: BTreeSet<String>,
     omitted_rows: u32,
     omitted_columns: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_warning: Option<String>,
 }
 
 #[derive(Serialize, Type)]
@@ -159,6 +171,8 @@ pub(crate) struct CsvImported {
     ignored_fields: Vec<String>,
     omitted_columns: u32,
     omitted_rows: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_warning: Option<String>,
 }
 
 fn invalid(message: &str) -> CommandError {
@@ -358,12 +372,12 @@ pub(crate) async fn sessions_preview<R: tauri::Runtime>(
     import: State<'_, CsvImport>,
     kind: ImportKind,
 ) -> Result<Option<CsvPreview>, CommandError> {
-    let source = match kind {
-        ImportKind::MobaXterm => Source::MobaXterm,
-        ImportKind::PuttyExport => Source::PuttyExport,
-        ImportKind::SecureCrt => Source::SecureCrt,
-        _ => return Err(invalid("choose a supported session file or folder")),
-    };
+    if !matches!(
+        kind,
+        ImportKind::MobaXterm | ImportKind::PuttyExport | ImportKind::SecureCrt
+    ) {
+        return Err(invalid("choose a supported session file or folder"));
+    }
     let Some(path) = pick(app, &choosing, kind).await? else {
         return Ok(None);
     };
@@ -371,7 +385,7 @@ pub(crate) async fn sessions_preview<R: tauri::Runtime>(
     timeout_at(Instant::now() + IMPORT_LIMIT, async {
         let mut session = import.0.lock().await;
         session.pending = None;
-        let parsed = blocking(move || session_rows(kind, &path, &home)).await??;
+        let (source, parsed) = blocking(move || session_rows(kind, &path, &home)).await??;
         preview_rows(
             &mut session,
             hosts.book()?,
@@ -391,28 +405,36 @@ pub(super) fn session_rows(
     kind: ImportKind,
     path: &Path,
     home: &Path,
-) -> Result<csv::Mapped, CommandError> {
-    let (hosts, omitted_rows) = match kind {
-        ImportKind::MobaXterm => return moba_rows(path, home),
+) -> Result<(Source, csv::Mapped), CommandError> {
+    let (source, hosts, omitted_rows) = match kind {
+        ImportKind::MobaXterm => return Ok((Source::MobaXterm, moba_rows(path, home)?)),
         ImportKind::PuttyExport => {
             let bytes = read_capped(path, super::MAX_TREE)?;
-            tauminus_import::putty::registry_export_with_omissions(&decode(&bytes))
+            let (hosts, omitted_rows) =
+                tauminus_import::putty::registry_export_with_omissions(&decode(&bytes));
+            (Source::PuttyExport, hosts, omitted_rows)
         }
         ImportKind::SecureCrt => {
-            let (config, files, omitted) = super::session_tree(path)?;
+            let tree = super::session_tree(path)?;
             (
-                tauminus_import::securecrt::sessions(files, &config),
-                omitted,
+                Source::SecureCrt {
+                    unvisited_folders: tree.unvisited_folders,
+                },
+                tauminus_import::securecrt::sessions(tree.files, &tree.config),
+                tree.omitted_files,
             )
         }
         _ => return Err(invalid("choose a supported session file or folder")),
     };
-    Ok(csv::Mapped {
-        source_items: (1..=hosts.len()).collect(),
-        hosts,
-        omitted_rows,
-        omitted_columns: 0,
-    })
+    Ok((
+        source,
+        csv::Mapped {
+            source_items: (1..=hosts.len()).collect(),
+            hosts,
+            omitted_rows,
+            omitted_columns: 0,
+        },
+    ))
 }
 
 fn moba_rows(path: &Path, home: &Path) -> Result<csv::Mapped, CommandError> {
@@ -507,6 +529,7 @@ async fn preview_rows(
         .version
         .checked_add(1)
         .ok_or_else(|| invalid("file preview limit reached"))?;
+    let depth_warning = source.depth_warning();
     session.pending = Some(Pending {
         source,
         entries: parsed.hosts.into_iter().zip(states).collect(),
@@ -522,6 +545,7 @@ async fn preview_rows(
         changed_identities,
         omitted_rows: size(omitted_rows),
         omitted_columns: size(omitted_columns),
+        depth_warning,
     })
 }
 
@@ -670,8 +694,8 @@ async fn apply(
                     .collect::<Vec<_>>()
                     .join("/");
                 let actual = match pending.source {
-                    Source::MobaXterm | Source::PuttyExport | Source::SecureCrt => shown(&actual),
                     Source::Csv(_) => actual,
+                    _ => shown(&actual),
                 };
                 let requested = if row.folder_shortened {
                     "source folder shortened".to_owned()
@@ -695,6 +719,7 @@ async fn apply(
         ignored_fields,
         omitted_columns: size(pending.omitted_columns),
         omitted_rows: size(pending.omitted_rows),
+        depth_warning: pending.source.depth_warning(),
     };
     session.pending = None;
     Ok(result)
@@ -1246,12 +1271,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn securecrt_reports_the_unvisited_folder_before_and_after_saving_the_root_session() {
+        let dir = scratch("crt-depth");
+        let root = dir.join("Sessions");
+        let deep = (0..16).fold(root.clone(), |parent, _| parent.join("d"));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(root.join("root.ini"), "S:\"Hostname\"=root.example\n").unwrap();
+        std::fs::write(deep.join("deep.ini"), "S:\"Hostname\"=deep.example\n").unwrap();
+
+        let import = CsvImport::default();
+        let book = book_in(&dir).await;
+        for cancel in [true, false] {
+            let mut session = import.0.lock().await;
+            let (source, parsed) = session_rows(ImportKind::SecureCrt, &root, &dir).unwrap();
+            let preview = preview_rows(&mut session, &book, source, vec![], parsed, None)
+                .await
+                .unwrap();
+            assert_eq!(preview.rows.len(), 1);
+            assert_eq!(preview.rows[0].address, "root.example");
+            assert_eq!(preview.omitted_rows, 0);
+            let warning = "Folders skipped at the 16-level depth limit: 1";
+            assert_eq!(preview.depth_warning.as_deref(), Some(warning));
+            assert!(!dir.join("hosts.json").exists());
+            if cancel {
+                session.discard(preview.token);
+            }
+            drop(session);
+            let result = apply(&import, &book, preview.token, vec![0]).await;
+            if cancel {
+                assert!(result.is_err());
+                assert!(!dir.join("hosts.json").exists());
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result.depth_warning.as_deref(), Some(warning));
+                assert_eq!(result.omitted_rows, 0);
+                assert_eq!((result.result.added, result.result.skipped_count), (1, 0));
+                let inventory = book_in(&dir).await.snapshot().await;
+                let saved: Vec<_> = inventory
+                    .hosts()
+                    .map(|host| host.address.as_str())
+                    .collect();
+                assert_eq!(saved, ["root.example"]);
+            }
+        }
+        // Starting one level lower puts the same valid session at the last readable level.
+        let (source, parsed) = session_rows(ImportKind::SecureCrt, &root.join("d"), &dir).unwrap();
+        assert!(source.depth_warning().is_none());
+        assert_eq!(parsed.hosts.len(), 1);
+        assert_eq!(parsed.hosts[0].hostname, "deep.example");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn session_limits_report_unread_items_before_and_after_saving() {
-        for (kind, source) in [
-            (ImportKind::PuttyExport, Source::PuttyExport),
-            (ImportKind::SecureCrt, Source::SecureCrt),
-        ] {
-            let dir = scratch(&format!("{}-limit", source.group()));
+        for kind in [ImportKind::PuttyExport, ImportKind::SecureCrt] {
+            let dir = scratch(&format!("{kind:?}-limit"));
             let path = if kind == ImportKind::PuttyExport {
                 let path = dir.join("many.reg");
                 let record = "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\web]\n\"HostName\"=\"web.example\"\n";
@@ -1277,7 +1351,7 @@ mod tests {
             };
             let book = book_in(&dir).await;
             let import = CsvImport::default();
-            let parsed = session_rows(kind, &path, &dir).unwrap();
+            let (source, parsed) = session_rows(kind, &path, &dir).unwrap();
             let preview = {
                 let mut session = import.0.lock().await;
                 preview_rows(&mut session, &book, source, vec![], parsed, None)
@@ -1286,6 +1360,7 @@ mod tests {
             };
             assert_eq!(preview.rows.len(), 20_000);
             assert_eq!(preview.omitted_rows, 2);
+            assert!(preview.depth_warning.is_none());
             let result = apply(&import, &book, preview.token, vec![0]).await.unwrap();
             assert_eq!(result.omitted_rows, 2);
             assert_eq!(result.result.added, 1);
@@ -1380,21 +1455,10 @@ mod tests {
             let import = CsvImport::default();
             for cancelled in [true, false] {
                 let mut session = import.0.lock().await;
-                let source = if kind == ImportKind::PuttyExport {
-                    Source::PuttyExport
-                } else {
-                    Source::SecureCrt
-                };
-                let preview = preview_rows(
-                    &mut session,
-                    &book,
-                    source,
-                    vec![],
-                    session_rows(kind, &source_path, &dir).unwrap(),
-                    None,
-                )
-                .await
-                .unwrap();
+                let (source, parsed) = session_rows(kind, &source_path, &dir).unwrap();
+                let preview = preview_rows(&mut session, &book, source, vec![], parsed, None)
+                    .await
+                    .unwrap();
                 assert!(preview.rows.iter().all(|r| r.problem.is_none()));
                 let (chosen, duplicates) = alternate_session(&preview);
                 let serialized = serde_json::to_string(&preview).unwrap();

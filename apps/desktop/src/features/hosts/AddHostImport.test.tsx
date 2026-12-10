@@ -985,6 +985,36 @@ describe("File or cloud", () => {
       .toBeVisible();
   });
 
+  it("shows the unread SecureCRT folder count in the preview and saved import report", async () => {
+    const depthWarning = "Folders skipped at the 16-level depth limit: 1";
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async sessionsPreview(kind) {
+          const preview = await client.sessionsPreview(kind);
+          return preview && { ...preview, rows: preview.rows.slice(0, 1), depthWarning };
+        },
+        async csvImport(token, chosen) {
+          const done = await client.csvImport(token, chosen);
+          return {
+            ...done,
+            result: { ...done.result, skipped: [], skippedCount: 0 },
+            depthWarning,
+          };
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: /SecureCRT.s session folder/ }).click();
+    const preview = page.getByRole("region", { name: "SecureCRT import preview" });
+    await expect.element(preview.getByText(depthWarning)).toBeVisible();
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(`Imported 1 host from SecureCRT. ${depthWarning}`);
+    expect(savedHosts(made).map((host) => host.address)).toEqual(["web.example"]);
+  });
+
   it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });

@@ -263,10 +263,17 @@ fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, CommandError> {
     Ok(bytes)
 }
 
+struct SessionTree {
+    config: PathBuf,
+    files: Vec<CrtFile>,
+    omitted_files: usize,
+    unvisited_folders: usize,
+}
+
 /// SecureCRT's session files below `picked`, its `Config` folder or the
 /// `Sessions` folder in it, with the `Config` folder key paths name.
 /// Links are not followed; at most 20 000 files, 16 levels and 64 MiB.
-fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>, usize), CommandError> {
+fn session_tree(picked: &Path) -> Result<SessionTree, CommandError> {
     // `Sessions` counts only as a folder of its own, not a link elsewhere.
     let sessions_dir =
         std::fs::symlink_metadata(picked.join("Sessions")).is_ok_and(|m| m.file_type().is_dir());
@@ -280,7 +287,8 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>, usize), Command
     };
     let mut files = Vec::new();
     let mut total = 0u64;
-    let mut omitted = 0;
+    let mut omitted_files = 0;
+    let mut unvisited_folders = 0;
     let mut stack = vec![(root, Vec::<String>::new())];
     while let Some((dir, folder)) = stack.pop() {
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
@@ -294,13 +302,17 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>, usize), Command
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if kind.is_dir() && folder.len() + 1 < MAX_DEPTH {
+            if kind.is_dir() {
+                if folder.len() + 1 >= MAX_DEPTH {
+                    unvisited_folders += 1;
+                    continue;
+                }
                 let mut inner = folder.clone();
                 inner.push(name);
                 stack.push((entry.path(), inner));
             } else if kind.is_file() && securecrt::is_session_file(&name) {
                 if files.len() >= MAX_FILES {
-                    omitted += 1;
+                    omitted_files += 1;
                     continue;
                 }
                 let bytes = read_capped(&entry.path(), MAX_FILE)?;
@@ -316,7 +328,12 @@ fn session_tree(picked: &Path) -> Result<(PathBuf, Vec<CrtFile>, usize), Command
             }
         }
     }
-    Ok((config, files, omitted))
+    Ok(SessionTree {
+        config,
+        files,
+        omitted_files,
+        unvisited_folders,
+    })
 }
 
 #[cfg(test)]

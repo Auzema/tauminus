@@ -24,7 +24,7 @@ fn read(kind: ImportKind, path: &Path, home: &Path) -> Result<Parsed, CommandErr
     Ok(Parsed::new(
         group,
         name,
-        csv_preview::session_rows(kind, path, home)?.hosts,
+        csv_preview::session_rows(kind, path, home)?.1.hosts,
     ))
 }
 
