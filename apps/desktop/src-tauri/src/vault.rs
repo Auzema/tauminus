@@ -8,6 +8,8 @@
 #[cfg(target_os = "linux")]
 pub(crate) mod idle_policy;
 
+pub(crate) mod backup;
+
 use std::sync::Arc;
 use std::time::Duration;
 

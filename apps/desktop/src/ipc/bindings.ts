@@ -918,6 +918,8 @@ export const commands = {
 	vaultStatus: () => typedError<VaultStatusSpec_Serialize, CommandError>(__TAURI_INVOKE("vault_status")),
 	/**  Creates the vault with a master password of at least 8 characters. */
 	vaultCreate: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_create", { password })),
+	vaultBackup: (password: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("vault_backup", { password })),
+	vaultRestore: (password: string, currentPassword: string | null) => typedError<boolean, CommandError>(__TAURI_INVOKE("vault_restore", { password, currentPassword })),
 	vaultUnlock: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_unlock", { password })),
 	vaultUnlockKeychain: () => typedError<null, CommandError>(__TAURI_INVOKE("vault_unlock_keychain")),
 	vaultLock: () => typedError<null, CommandError>(__TAURI_INVOKE("vault_lock")),

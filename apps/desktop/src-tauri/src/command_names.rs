@@ -242,6 +242,8 @@ const COMMANDS: &[&str] = &[
     "clipboard_allow_host",
     "vault_status",
     "vault_create",
+    "vault_backup",
+    "vault_restore",
     "vault_unlock",
     "vault_unlock_keychain",
     "vault_lock",

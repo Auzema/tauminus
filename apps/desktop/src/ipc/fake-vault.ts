@@ -82,6 +82,13 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
         idleMinutes: idleSetting?.() ?? idleMinutes,
       };
     },
+    // The browser fixture has no native file picker.
+    async saveBackup() {
+      return false;
+    },
+    async restoreBackup() {
+      return false;
+    },
     async create(chosen) {
       if (password !== undefined) fail("invalid_argument", "a vault already exists");
       if (Array.from(chosen).length < 8) {

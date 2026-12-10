@@ -38,6 +38,7 @@ mod session_discovery;
 mod status_subscriptions;
 mod task_worktrees;
 mod transfer_recovery;
+mod vault_backup;
 mod workbench;
 
 pub(crate) struct Scratch(std::path::PathBuf);

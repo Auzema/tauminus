@@ -213,11 +213,18 @@ fn key_name(vault_id: &str) -> String {
     format!("vault-{vault_id}")
 }
 
+impl From<FileError> for VaultError {
+    fn from(error: FileError) -> Self {
+        port_error(error)
+    }
+}
+
 fn port_error(error: FileError) -> VaultError {
     match error {
         FileError::Missing => VaultError::Missing,
         FileError::Exists => VaultError::Exists,
         FileError::WrongKey => VaultError::WrongKey,
+        FileError::BackupPassword => VaultError::Invalid(error.to_string()),
         FileError::Corrupt(message) => VaultError::Corrupt(message),
         FileError::Limit(message) => VaultError::Invalid(message),
         FileError::Io(e) => VaultError::Io(e.to_string()),

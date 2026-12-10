@@ -264,6 +264,53 @@ impl SqliteStateStore {
         })
     }
 
+    /// Finish a confirmed restore before consumers of the settings or vault open.
+    /// Only registered device preferences are replaced in the state database.
+    pub fn finish_vault_restore(
+        dir: &Path,
+    ) -> Result<crate::vault::backup::RestoreOutcome, crate::vault::VaultError> {
+        use crate::vault::backup;
+        if !backup::restore_requested(dir)? {
+            return Ok(backup::RestoreOutcome::None);
+        }
+        let _profile = lock(dir).map_err(backup::error)?;
+        files::check_regular(dir).map_err(backup::error)?;
+        let mut conn =
+            connect(&files::main_path(dir)).map_err(|e| backup::error(e.into_error()))?;
+        // The restore journal is deleted once the database and files commit.
+        // Its SQLite transaction must survive power loss before that deletion.
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(backup::error)?;
+        let rows = pairs(
+            &conn,
+            "device_settings",
+            ("id", MAX_ID_BYTES),
+            ("value", MAX_SETTING_BYTES),
+            MAX_SETTINGS,
+            "settings",
+        )
+        .map_err(backup::error)?;
+        let count = rows.len();
+        let current = backup::device_values(rows);
+        let room_for = MAX_SETTINGS - (count - current.len());
+        backup::finish(dir, &current, room_for, |values| {
+            write(&mut conn, |tx| {
+                for id in current.keys().filter(|id| !values.contains_key(*id)) {
+                    db(tx.execute("DELETE FROM device_settings WHERE id = ?1", [id]))?;
+                }
+                for (id, value) in values {
+                    db(tx.execute(
+                        "INSERT INTO device_settings (id,value) VALUES (?1,?2)
+                         ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+                        params![id, value],
+                    ))?;
+                }
+                Ok(())
+            })
+            .map_err(backup::error)
+        })
+    }
+
     fn spawn(dir: PathBuf, mut conn: Connection, lock: File) -> Self {
         let (queue, jobs) = mpsc::sync_channel::<Job>(QUEUE_JOBS);
         let budget_ms = Arc::new(AtomicU64::new(

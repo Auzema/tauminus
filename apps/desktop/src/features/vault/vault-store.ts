@@ -122,6 +122,14 @@ export class VaultStore {
     return this.#thenRefresh(this.#client.deleteIdentity(id, expectedHosts));
   }
 
+  saveBackup(password: string): Promise<boolean> {
+    return this.#client.saveBackup(password);
+  }
+
+  restoreBackup(password: string, currentPassword: string | null): Promise<boolean> {
+    return this.#client.restoreBackup(password, currentPassword);
+  }
+
   async setIdle(minutes: number): Promise<void> {
     if (this.#persistIdle) {
       await this.#persistIdle(minutes);

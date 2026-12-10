@@ -316,6 +316,8 @@ macro_rules! registered_commands {
             clipboard::clipboard_allow_host,
             vault::vault_status,
             vault::vault_create,
+            vault::backup::vault_backup::<tauri::Wry>,
+            vault::backup::vault_restore::<tauri::Wry>,
             vault::vault_unlock,
             vault::vault_unlock_keychain,
             vault::vault_lock,
@@ -1217,6 +1219,7 @@ fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<S
 /// app and the IPC tests share it, so a command never asks for state the
 /// app does not manage.
 pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
+    app.manage::<vault::backup::Picker<R>>(Box::new(vault::backup::pick::<R>));
     app.manage(paths.clone());
     let Paths {
         config_dir,
@@ -1569,6 +1572,15 @@ pub fn run() -> anyhow::Result<()> {
         .setup(|app| {
             ipc_bounds::attach(app.handle());
             let paths = resolve_paths(app)?;
+            if tauminus_store::state::SqliteStateStore::finish_vault_restore(&paths.config_dir)?
+                == tauminus_store::vault::backup::RestoreOutcome::Cancelled
+            {
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog()
+                    .message("The prepared restore could not be verified against your current profile. Your settings and vault were kept. Choose the backup again in Keys & vaults to restore it.")
+                    .title("Backup restore cancelled")
+                    .show(|_| {});
+            }
             let update_staging = paths.local_data_dir.join("updates");
             let updates = app.state::<update::Updates>();
             updates.set_staging_dir(update_staging.clone());

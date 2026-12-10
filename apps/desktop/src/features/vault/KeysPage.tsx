@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
+import { VaultBackup } from "./VaultBackup.tsx";
 import { KnownHosts } from "./KnownHosts.tsx";
 import { IdentityDetails, keyType, Fingerprint } from "./IdentityDetails.tsx";
 import { indexAssignments } from "./assignments.ts";
@@ -154,6 +155,7 @@ export function KeysPage({
               hostsReady={hostStatus === "ready"}
             />
           )}
+          {status && <VaultBackup store={store} exists={status.exists} />}
         </section>
       )}
       <Problem text={error} />

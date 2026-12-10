@@ -718,9 +718,31 @@ impl Vault {
     }
 
     pub async fn unlock(&self, password: Secret) -> Result<(), VaultError> {
-        let backend = Arc::clone(&self.backend);
         let _kdf = self.kdf.lock().await;
         let locks = self.state.lock().await.locks;
+        let backend = Arc::clone(&self.backend);
+        let opened = self
+            .password_attempt(move || backend.unlock(&password))
+            .await?;
+        self.keep(opened, locks).await;
+        Ok(())
+    }
+
+    /// Run a blocking operation that checks the local master password against
+    /// the exact vault snapshot it will use. Backup and restore share unlock's
+    /// KDF budget and wrong-password cooldown without opening a live session.
+    pub async fn with_password_attempt<T: Send + 'static>(
+        &self,
+        check: impl FnOnce() -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
+        let _kdf = self.kdf.lock().await;
+        self.password_attempt(check).await
+    }
+
+    async fn password_attempt<T: Send + 'static>(
+        &self,
+        check: impl FnOnce() -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
         {
             let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(until) = attempts.1 {
@@ -730,7 +752,7 @@ impl Vault {
                 *attempts = (0, None);
             }
         }
-        let opened = match blocking(move || backend.unlock(&password)).await {
+        let opened = match blocking(check).await {
             Ok(opened) => opened,
             Err(VaultError::WrongKey) => {
                 let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -744,8 +766,7 @@ impl Vault {
             Err(error) => return Err(error),
         };
         *self.attempts.lock().unwrap_or_else(PoisonError::into_inner) = (0, None);
-        self.keep(opened, locks).await;
-        Ok(())
+        Ok(opened)
     }
 
     /// Unlocks with the keychain's key, after the OS confirms the user is

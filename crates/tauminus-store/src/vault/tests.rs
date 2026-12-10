@@ -563,3 +563,83 @@ fn the_recordings_key_is_readable_locked_and_checked_on_unlock() {
         Err(VaultError::Corrupt(_))
     ));
 }
+
+#[test]
+fn protected_restore_cancels_after_an_edit_and_resumes_an_interrupted_commit() {
+    use crate::state::SqliteStateStore;
+    use backup::{RestoreOutcome, device_values, finish};
+
+    let source = Dir::new("protected-source");
+    sample(&source);
+    let settings = br#"{"version":1,"app":{"terminal.bell":"sound"},"hosts":{}}"#;
+    std::fs::write(source.0.join("settings.json"), settings).unwrap();
+    let device = vec![("workspace.onLaunch".to_owned(), "terminal".to_owned())];
+    let archive = source.0.join("fixture.taubackup");
+    std::fs::write(
+        &archive,
+        backup::export(&source.0, b"correct horse", device).unwrap(),
+    )
+    .unwrap();
+
+    let destination = Dir::new("protected-destination");
+    let shared = destination.0.join("settings.json");
+    let stage = || backup::stage(&destination.0, &archive, b"correct horse", None, vec![]).unwrap();
+    stage();
+    let edited = br#"{"version":1,"app":{"terminal.bell":"off"},"hosts":{}}"#;
+    std::fs::write(&shared, edited).unwrap();
+    assert_eq!(
+        SqliteStateStore::finish_vault_restore(&destination.0).unwrap(),
+        RestoreOutcome::Cancelled
+    );
+    assert_eq!(std::fs::read(&shared).unwrap(), edited);
+    assert!(!destination.file().exists());
+    assert!(!backup::restore_requested(&destination.0).unwrap());
+
+    // A damaged prepared file cannot publish even if it still parses structurally.
+    stage();
+    let pending = destination.0.join("vault-restore.pending");
+    let mut damaged = std::fs::read(&pending).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&pending, damaged).unwrap();
+    assert_eq!(
+        SqliteStateStore::finish_vault_restore(&destination.0).unwrap(),
+        RestoreOutcome::Cancelled
+    );
+    assert_eq!(std::fs::read(&shared).unwrap(), edited);
+    assert!(!destination.0.join("vault-restore.key").exists());
+
+    // A device change also cancels before the first file or database write.
+    stage();
+    let updated_device = device_values(vec![("workspace.onLaunch".into(), "restore".into())]);
+    assert_eq!(
+        finish(&destination.0, &updated_device, 1000, |_| panic!(
+            "unexpected write"
+        ))
+        .unwrap(),
+        RestoreOutcome::Cancelled
+    );
+    assert_eq!(std::fs::read(&shared).unwrap(), edited);
+    assert!(!destination.file().exists());
+
+    std::fs::remove_file(&shared).unwrap();
+    stage();
+    let interrupted = finish(&destination.0, &device_values(vec![]), 1000, |_| {
+        // Block the second file publication after the commit decision. The vault
+        // succeeds before the filesystem reports the settings write failure.
+        std::fs::create_dir(&shared)?;
+        Ok(())
+    });
+    assert!(interrupted.is_err());
+    assert!(destination.file().exists());
+    assert!(backup::restore_requested(&destination.0).unwrap());
+    std::fs::remove_dir(&shared).unwrap();
+    assert_eq!(
+        SqliteStateStore::finish_vault_restore(&destination.0).unwrap(),
+        RestoreOutcome::Applied
+    );
+    assert_eq!(std::fs::read(&shared).unwrap(), settings);
+    assert_eq!(
+        SqliteStateStore::finish_vault_restore(&destination.0).unwrap(),
+        RestoreOutcome::None
+    );
+}

@@ -240,6 +240,8 @@
     "allow-clipboard-allow-host",
     "allow-vault-status",
     "allow-vault-create",
+    "allow-vault-backup",
+    "allow-vault-restore",
     "allow-vault-unlock",
     "allow-vault-unlock-keychain",
     "allow-vault-lock",

@@ -27,6 +27,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{MAX_FILE, fingerprint, lock_writers, read_limited, write_atomic};
 
+pub mod backup;
+
 const FORMAT: &str = "tauminus-vault";
 const VERSION: u32 = 1;
 const KEY_LEN: usize = 32;
@@ -65,6 +67,9 @@ pub enum VaultError {
     /// The password, or the keychain key, does not open this vault.
     #[error("the password is wrong")]
     WrongKey,
+    /// A portable archive's password, distinct from this device's master password.
+    #[error("The backup master password is incorrect.")]
+    BackupPassword,
     #[error("the vault file is damaged: {0}")]
     Corrupt(String),
     #[error("vault: {0}")]
@@ -311,10 +316,7 @@ impl VaultFile {
     /// Opens the vault with the master password. Runs Argon2id.
     pub fn open_with_password(&self, password: &[u8]) -> Result<OpenVault, VaultError> {
         let (file, seen) = self.read()?;
-        let costs = file.kdf.costs.check()?;
-        let salt = decode_exact::<SALT_LEN>(&file.kdf.salt, "salt")?;
-        let wrapping = derive(password, &salt, costs)?;
-        open(file, seen, SlotKind::Password, &wrapping)
+        open_password(file, seen, password)
     }
 
     /// Opens the vault with the key a keychain holds, through a keychain
@@ -372,29 +374,40 @@ impl VaultFile {
     /// The parsed file and the fingerprint of its bytes.
     fn read(&self) -> Result<(File, u64), VaultError> {
         let bytes = read_limited(&self.path)?.ok_or(VaultError::Missing)?;
-        let file: File =
-            serde_json::from_slice(&bytes).map_err(|e| VaultError::Corrupt(e.to_string()))?;
-        if file.format != FORMAT {
-            return Err(VaultError::Corrupt("this is not a Tauminus vault".into()));
-        }
-        if file.version != VERSION {
-            return Err(VaultError::Corrupt(format!(
-                "it is version {}, and this build reads version {VERSION}; update Tauminus",
-                file.version
-            )));
-        }
-        if file.kdf.algorithm != "argon2id" {
-            return Err(VaultError::Corrupt(format!(
-                "unknown key derivation {}",
-                file.kdf.algorithm
-            )));
-        }
-        if file.slots.len() > MAX_SLOTS || file.records.len() > MAX_RECORDS {
-            return Err(VaultError::Corrupt("too many slots or records".into()));
-        }
-        check_id(&file.id)?;
-        Ok((file, fingerprint(&bytes)))
+        Ok((parse_file(&bytes)?, fingerprint(&bytes)))
     }
+}
+
+fn open_password(file: File, seen: u64, password: &[u8]) -> Result<OpenVault, VaultError> {
+    let costs = file.kdf.costs.check()?;
+    let salt = decode_exact::<SALT_LEN>(&file.kdf.salt, "salt")?;
+    let wrapping = derive(password, &salt, costs)?;
+    open(file, seen, SlotKind::Password, &wrapping)
+}
+
+fn parse_file(bytes: &[u8]) -> Result<File, VaultError> {
+    let file: File =
+        serde_json::from_slice(bytes).map_err(|e| VaultError::Corrupt(e.to_string()))?;
+    if file.format != FORMAT {
+        return Err(VaultError::Corrupt("this is not a Tauminus vault".into()));
+    }
+    if file.version != VERSION {
+        return Err(VaultError::Corrupt(format!(
+            "it is version {}, and this build reads version {VERSION}; update Tauminus",
+            file.version
+        )));
+    }
+    if file.kdf.algorithm != "argon2id" {
+        return Err(VaultError::Corrupt(format!(
+            "unknown key derivation {}",
+            file.kdf.algorithm
+        )));
+    }
+    if file.slots.len() > MAX_SLOTS || file.records.len() > MAX_RECORDS {
+        return Err(VaultError::Corrupt("too many slots or records".into()));
+    }
+    check_id(&file.id)?;
+    Ok(file)
 }
 
 fn open(

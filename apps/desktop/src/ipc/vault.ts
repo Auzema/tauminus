@@ -29,6 +29,8 @@ export type {
 export interface VaultClient {
   status(): Promise<VaultStatusSpec>;
   create(password: string): Promise<void>;
+  saveBackup(password: string): Promise<boolean>;
+  restoreBackup(password: string, currentPassword: string | null): Promise<boolean>;
   unlock(password: string): Promise<void>;
   unlockWithKeychain(): Promise<void>;
   lock(): Promise<void>;
@@ -70,6 +72,9 @@ async function done(result: Result<null>): Promise<void> {
 export const tauriVault: VaultClient = {
   status: () => unwrap(commands.vaultStatus()),
   create: (password) => done(commands.vaultCreate(password)),
+  saveBackup: (password) => unwrap(commands.vaultBackup(password)),
+  restoreBackup: (password, currentPassword) =>
+    unwrap(commands.vaultRestore(password, currentPassword)),
   unlock: (password) => done(commands.vaultUnlock(password)),
   unlockWithKeychain: () => done(commands.vaultUnlockKeychain()),
   lock: () => done(commands.vaultLock()),
