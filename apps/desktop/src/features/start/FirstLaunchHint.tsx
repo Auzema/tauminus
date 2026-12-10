@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { Close } from "@/design/icons.tsx";
+import { paneIds } from "@/features/workspace/layout.ts";
 
 /**
  * The first-launch hint over a local terminal (spec 3, 3-R9): connect an
@@ -20,11 +21,13 @@ export function FirstLaunchHint({ shell }: { shell: Workbench }) {
     shell.start.subscribe,
     shell.start.getSnapshot,
   );
-  // The focused pane is a shell on This computer, as the status bar says "Local shell".
-  const local = useSyncExternalStore(
-    shell.workspace.subscribe,
-    () => shell.workspace.focusedSpec()?.kind === "local",
-  );
+  // Changing focus inside a mixed split must not move a control between pointer down and up.
+  const local = useSyncExternalStore(shell.workspace.subscribe, () => {
+    const tab = shell.workspace.activeTab;
+    return (
+      !!tab && paneIds(tab.root).every((id) => shell.workspace.terminal(id)?.spec.kind === "local")
+    );
+  });
   const { configAliases } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   if (!firstLaunch || hintHidden || !local) return null;
   const run = (id: string) => {

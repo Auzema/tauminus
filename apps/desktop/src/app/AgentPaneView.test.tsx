@@ -143,6 +143,23 @@ it("opens an ordinary project shell beside a plain agent without replaying its l
   await expect.element(page.getByRole("button", { name: "Chat", exact: true })).toBeEnabled();
 });
 
+it("opens Chat on the first pointer click from a sibling on first launch", async () => {
+  await page.viewport(1440, 900);
+  const f = await fixture();
+  f.finish();
+  expect(f.app.workspace.split("row", { kind: "local", project: f.project.id }).ok).toBe(true);
+  const sibling = f.app.workspace.terminal(f.app.workspace.activeTab!.focused)!;
+  await vi.waitFor(() => expect(sibling.getStatus().kind).toBe("running"));
+  f.app.start.setFirstLaunch(true);
+  const choice = page.getByRole("button", { name: "Chat", exact: true });
+  await expect.element(choice).toBeEnabled();
+  await choice.click();
+  await vi.waitFor(() => expect(f.chatOpen).toHaveBeenCalledOnce());
+  await expect.element(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  expect(f.app.workspace.activeTab!.focused).toBe(f.pane);
+  expect(sibling.getStatus().kind).toBe("running");
+});
+
 it("routes the phone composer to chat only after choosing it and restores raw input for the same agent", async () => {
   await page.viewport(390, 844);
   const f = await fixture();
