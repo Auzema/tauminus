@@ -1174,6 +1174,34 @@ fn ensure_tray_icon<R: Runtime>(app: &AppHandle<R>) -> bool {
     }
 }
 
+/// Let GTK receive edge presses on an undecorated window. A full-size
+/// `WebKit` view consumes them before Tao can start the native resize.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_resize_border<R: Runtime>(main: &WebviewWindow<R>) -> tauri::Result<()> {
+    use gtk::gdk::WindowState;
+    use gtk::prelude::{ContainerExt as _, GtkWindowExt as _, WidgetExt as _};
+
+    let window = main.gtk_window()?;
+    if window.is_decorated() || !window.is_resizable() {
+        return Ok(());
+    }
+    let content = main.default_vbox()?;
+    let update = move |state: WindowState| {
+        let fills_screen = state.intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN);
+        content.set_border_width(if fills_screen { 0 } else { 4 });
+    };
+    update(
+        window
+            .window()
+            .map_or(WindowState::empty(), |surface| surface.state()),
+    );
+    window.connect_window_state_event(move |_, event| {
+        update(event.new_window_state());
+        gtk::glib::Propagation::Proceed
+    });
+    Ok(())
+}
+
 /// Initializes the OS system tray icon with `Show` and `Quit` menu entries.
 ///
 /// On Linux, starts immediately in taskbar fallback without blocking the setup

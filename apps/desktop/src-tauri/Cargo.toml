@@ -120,6 +120,8 @@ nix = { version = "0.28", default-features = false, features = ["inotify"] }
 nix = { version = "0.28", default-features = false, features = ["feature", "time"] }
 arboard = { workspace = true, features = ["wayland-data-control"] }
 x11rb = { version = "0.13.2", default-features = false }
+# Keep the native resize margin outside the main WebKit view.
+gtk = "=0.19.0"
 # Configure popup reporting on the child and enable a mock capture device in its engine test.
 webkit2gtk = { version = "3", features = ["v2_40"] }
 javascriptcore-rs = "2"
