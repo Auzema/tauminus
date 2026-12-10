@@ -558,6 +558,43 @@ impl Clis {
         Ok(state)
     }
 
+    /// List volume IDs and launch tokens in one verified AWS account and region.
+    /// A tag identifies a candidate for operator review, including after a lease was purged.
+    ///
+    /// # Errors
+    /// The AWS account, complete inventory, volume ID or launch tag cannot be verified.
+    pub async fn ec2_launch_volumes(
+        &self,
+        scope: &Ec2Scope,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let session = Session::open(self, scope).await?;
+        let filter = format!("Name=tag-key,Values={TOKEN_TAG}");
+        let response = session
+            .json(&["ec2", "describe-volumes", "--filters", &filter])
+            .await?;
+        let rows = response["Volumes"]
+            .as_array()
+            .ok_or("EC2 omitted its volume inventory")?;
+        if !response["NextToken"].is_null() || rows.len() > MAX_INSTANCES {
+            return Err("EC2 returned a partial or oversized volume inventory".into());
+        }
+        let mut volumes = BTreeMap::new();
+        for row in rows {
+            let id = row["VolumeId"]
+                .as_str()
+                .filter(|s| aws_id(s, "vol-"))
+                .ok_or("EC2 returned an invalid volume ID")?;
+            let tags = row["Tags"]
+                .as_array()
+                .ok_or("EC2 omitted the volume tags")?;
+            let token = tag(tags, TOKEN_TAG)?;
+            if !word(token, 64) || volumes.insert(id.to_owned(), token.to_owned()).is_some() {
+                return Err("EC2 returned an ambiguous volume receipt".into());
+            }
+        }
+        Ok(volumes)
+    }
+
     /// Reads the current address and ownership for a selected receipt by exact instance ID.
     ///
     /// # Errors

@@ -21,6 +21,16 @@ On the desktop, choose **Settings > Connections & hosts > Managed VM service end
 
 In **Hosts > Worktree machines**, choose the managed option and approve the operator, checkout and expiry. The service retains opaque checkout and lease identifiers, the provider receipt, expiry, and the verified console public key while the lease is open. The short-lived approval receipt prevents replay after cleanup. Guest code runs on the operator's infrastructure.
 
+## Reconciling historical EBS volumes
+
+Earlier workers could remove a lease from SQLite while a data volume still incurred charges. For every AWS account and region used by an older worker, inspect its original scope, including scopes no longer listed in today's template.
+
+```sh
+tauminus-managed list-launch-volumes operator-profile 111122223333 eu-west-1
+```
+
+The command checks the account with STS and lists volumes bearing the `tauminus:launch` tag in that region. It works with an empty or missing lease ledger. The JSON maps each volume ID to its launch token. Compare the tokens with historical launch records and inspect each volume's worktree tags, attachments and ownership in EC2. Active leases and desktop launches can also appear. Record unresolved candidates for the account owner, who can decide how to retain, back up or remove the data. The command performs read-only AWS operations. Keep inaccessible scopes and incomplete inventories outstanding. Volumes whose tags were removed require independent billing or audit records.
+
 ## Upgrading existing desktops
 
 The previous desktop kept its installation identifier but did not record which operators had received launch approvals. Stop older desktop versions that share this installation before switching providers. For each operator previously used, obtain the original base URL and the ledger ID from the administrator of that account. After upgrading their service, administrators can read the ID from the account's persistent SQLite database with `SELECT id FROM operator_identity WHERE singleton=1`. The ID remains stable when the bearer credential rotates.
