@@ -307,6 +307,10 @@ for line in sys.stdin:
         with open("received-held","a") as f: print(mode,file=f)
     if mode=="held":
         while not pathlib.Path("release-replay").exists(): time.sleep(0.01)
+    if mode=="grow saved transcript":
+        index=json.loads(pathlib.Path("fixture-index").read_text())
+        transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
+        with transcript.open("a") as f: print(json.dumps(dict(type="progress",padding="x"*32768)),file=f)
     if "review-note-marker-" in mode:
         seen=pathlib.Path("batch-wire")
         first=not seen.exists()
@@ -316,7 +320,7 @@ for line in sys.stdin:
         transcript=pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])/"projects"/index["key"]/(sid+".jsonl")
         with transcript.open("a") as f:
             print(json.dumps(dict(type="user",sessionId=sid,cwd=os.getcwd(),uuid=m["uuid"],message=m["message"])),file=f)
-        if first: sys.exit(8)
+        if first and os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]!="large-history": sys.exit(8)
     if mode=="wrong session":
         emit({**m,"session_id":"unexpected","isReplay":True})
         continue
@@ -358,6 +362,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "branch",
         "oversize",
         "idle-close",
+        "large-history",
     ] {
         let private = tempfile::tempdir().unwrap();
         let run = tauri::async_runtime::block_on(async {

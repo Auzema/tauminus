@@ -99,6 +99,7 @@ const COMMANDS: &[&str] = &[
     "agent_chat_state",
     "agent_chat_open",
     "agent_chat_send",
+    "agent_chat_raw_note_receipt",
     "agent_chat_close",
     "agent_chat_resume_raw",
     "agent_list",

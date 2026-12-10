@@ -90,6 +90,7 @@
     "allow-agent-chat-state",
     "allow-agent-chat-open",
     "allow-agent-chat-send",
+    "allow-agent-chat-raw-note-receipt",
     "allow-agent-chat-close",
     "allow-agent-chat-resume-raw",
     "allow-agent-list",

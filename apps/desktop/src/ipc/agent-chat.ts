@@ -24,6 +24,11 @@ export interface AgentChatClient {
     text: string,
     noteVersions: readonly DiffNoteVersionSpec[] | null,
   ): Promise<void | DiffNoteVersionSpec[]>;
+  rawNoteReceipt?(
+    target: { key: AgentKeyView; session: number; project: string; conversation: string },
+    text: string,
+    versions: readonly DiffNoteVersionSpec[],
+  ): Promise<DiffNoteVersionSpec[] | null>;
   close(receiver: ChatReceiver): Promise<void>;
 }
 
@@ -51,6 +56,8 @@ export const tauriAgentChat: AgentChatClient = {
     );
     return previous ?? undefined;
   },
+  rawNoteReceipt: (target, text, versions) =>
+    unwrap(commands.agentChatRawNoteReceipt(target, text, [...versions])),
   async close({ key, generation }) {
     await unwrap(commands.agentChatClose(key, generation));
   },

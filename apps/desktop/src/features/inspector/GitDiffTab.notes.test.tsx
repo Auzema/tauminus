@@ -384,11 +384,15 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
   });
   let receiver: DiffNoteReceiver = { kind: initialKind, token: "original" };
   const send = vi.fn<DiffNoteChatDelivery["send"]>();
+  const rawNoteReceipt = vi
+    .fn<NonNullable<DiffNoteChatDelivery["rawNoteReceipt"]>>()
+    .mockResolvedValue(null);
   const delivery = new DiffNoteDelivery(
     shell,
     { diffNotes },
     {
       current: (pid, pane) => (pid === project && pane === agent.paneId ? receiver : undefined),
+      rawNoteReceipt,
       send,
     },
   );
@@ -413,6 +417,7 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
     view,
     dialog,
     send,
+    rawNoteReceipt,
     project,
     agent,
     original,
@@ -493,6 +498,97 @@ async function mountedChatInspector() {
 }
 
 describe("GitDiffTab diff line notes", () => {
+  it("clears a recorded Chat batch in Raw without a paste", async () => {
+    const f = await previewChatNotes("cli");
+    const versions = [{ id: f.original.id, revision: f.original.revision }];
+    const consume = vi.spyOn(f.harness.diffNotes, "consume");
+    f.rawNoteReceipt.mockResolvedValue(versions);
+    await f.dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect.element(f.dialog).not.toBeInTheDocument();
+    expect(consume).toHaveBeenCalledExactlyOnceWith(f.project, versions);
+    expect(f.writes() ?? []).toEqual([]);
+  });
+
+  it.each(["uncertain", "receiver replaced", "changed before write"] as const)(
+    "retains notes in Raw when the receipt is %s",
+    async (scenario) => {
+      const f = await previewChatNotes("cli");
+      const consume = vi.spyOn(f.harness.diffNotes, "consume");
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      f.rawNoteReceipt.mockImplementation(async () => {
+        await waiting;
+        if (scenario === "uncertain") throw new Error("The SDK may still save this batch.");
+        return scenario === "changed before write"
+          ? [{ id: f.original.id, revision: f.original.revision }]
+          : null;
+      });
+      if (scenario === "changed before write") f.rawNoteReceipt.mockResolvedValueOnce(null);
+      await f.dialog.getByRole("button", { name: "Send notes" }).click();
+      await vi.waitFor(() =>
+        expect(f.rawNoteReceipt).toHaveBeenCalledTimes(scenario === "changed before write" ? 2 : 1),
+      );
+      if (scenario === "receiver replaced") f.replace({ kind: "cli", token: "replacement" });
+      release();
+      const messages = {
+        uncertain: "The SDK may still save this batch.",
+        "receiver replaced":
+          "The selected agent session changed. Reopen Send notes to select the current session.",
+        "changed before write":
+          "The earlier delivery changed. Reopen Send notes to review the saved revisions.",
+      };
+      await expect.element(f.dialog.getByRole("alert")).toHaveTextContent(messages[scenario]);
+      expect(consume).not.toHaveBeenCalled();
+      expect(await f.harness.diffNotes.list(f.project)).toEqual([f.original]);
+      expect(f.writes() ?? []).toEqual([]);
+    },
+  );
+
+  it("keeps one Chat user bubble per revision batch after cleanup fails, including identical text", async () => {
+    // A version set is the receiver identity even when two saved notes render identically.
+    const f = await mountedChatInspector();
+    const note = await f.diffNotes.save({
+      id: null,
+      projectId: f.project.id,
+      path: "src/auth.ts",
+      side: "new",
+      startLine: 10,
+      endLine: 10,
+      quoted: "example",
+      body: "same",
+    });
+    const original = (await f.diffNotes.prepareSend(f.project.id))!;
+    const consume = vi
+      .spyOn(f.diffNotes, "consume")
+      .mockRejectedValueOnce(new Error("storage locked"));
+    const target = f.shell.diffNotes.noteTargets(f.project.id).find((t) => t.paneId === f.pane)!;
+    f.send
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(original.notes)
+      .mockResolvedValueOnce(undefined);
+    const send = (versions: typeof original.notes) =>
+      f.shell.diffNotes.sendNotes(f.project.id, target, original.payload, versions);
+    expect(await send(original.notes)).toMatchObject({
+      ok: true,
+      cleanupError: expect.stringContaining("storage locked"),
+    });
+    expect(await send(original.notes)).toEqual({ ok: true });
+    const same = await f.diffNotes.save({ ...note, id: null });
+    expect(same.id).not.toBe(note.id);
+    const next = (await f.diffNotes.prepareSend(f.project.id))!;
+    expect(next.payload).toBe(original.payload);
+    expect(await send(next.notes)).toEqual({ ok: true });
+    expect(consume.mock.calls.map((c) => c[1])).toEqual([
+      original.notes,
+      original.notes,
+      next.notes,
+    ]);
+    const events = f.shell.chat.snapshot(f.pane)!.events.filter((row) => row.kind === "user");
+    expect(events.map((row) => row.text)).toEqual([original.payload, original.payload]);
+    expect([...f.writesBySession.values()].flat()).toEqual([]);
+  });
   it("sends the complete 17-note preview above 64 KiB to the selected chat after the raw session exits", async () => {
     const { send, shell, project, diffNotes, view, key, generation, writesBySession } =
       await mountedChatInspector();

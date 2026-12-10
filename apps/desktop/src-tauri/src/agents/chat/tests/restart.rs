@@ -84,15 +84,25 @@ fn context(root: &Path) -> Arc<Prepared> {
 }
 
 fn batch(root: &Path, context: &Prepared, id: &str, text: &str) -> delivery::Request {
+    versioned_batch(root, context, id, 1, text)
+}
+
+fn versioned_batch(
+    root: &Path,
+    context: &Prepared,
+    id: &str,
+    revision: u32,
+    text: &str,
+) -> delivery::Request {
     let mut versions = vec![DiffNoteVersionSpec {
         id: id.into(),
-        revision: 1,
+        revision,
     }];
     let uuid = peer::batch_id(&context.project, SID, &mut versions).unwrap();
     delivery::Request {
         directory: root.join("app-data/chat-note-deliveries"),
         batch: delivery::Batch::new(uuid, versions, text),
-        saved: HashMap::from([(id.to_owned(), 1)]),
+        saved: HashMap::from([(id.to_owned(), revision)]),
     }
 }
 
@@ -144,6 +154,9 @@ fn orphaned_sdk_writer_is_reconciled_before_any_absent_row_retry() {
             peer.send(TEXT.into(), Some(batch(root, &context, "note", TEXT)))
                 .unwrap()
         };
+        let check_raw =
+            || delivery::raw_receipt(&context, SID, &batch(root, &context, "note", TEXT));
+        assert!(check_raw().unwrap_err().contains("previous SDK writer"));
         let error = retry().await.unwrap().unwrap_err();
         assert!(error.contains("previous SDK writer"), "{error}");
         assert_eq!(
@@ -164,7 +177,10 @@ fn orphaned_sdk_writer_is_reconciled_before_any_absent_row_retry() {
         fs::write(folder.join("release-first"), []).unwrap();
         wait_file(&folder.join("first-persisted")).await;
         assert!(stop::process(orphan).is_some());
-        assert!(retry().await.unwrap().unwrap().is_none());
+        assert_eq!(check_raw().unwrap().unwrap()[0].id, "note");
+        let recorded = retry().await.unwrap().unwrap().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!((&*recorded[0].id, recorded[0].revision), ("note", 1));
         let id = fs::read_to_string(folder.join("wire")).unwrap();
         assert_eq!(id.lines().count(), 1);
         let rows = fs::read_to_string(&transcript).unwrap();
@@ -237,4 +253,109 @@ fn start_orphaned_writer(root: &Path) -> u32 {
         .unwrap();
     assert_ne!(stop::process(orphan).unwrap().0, original_parent);
     orphan
+}
+
+#[test]
+fn a_restart_between_first_witness_and_publication_delivers_once() {
+    const TEST: &str = "agents::chat::tests::restart::a_restart_between_first_witness_and_publication_delivers_once";
+    const CRASH: &str = "TAUMINUS_TEST_EXIT_AFTER_FIRST_WITNESS";
+    if let Some(dir) = std::env::var_os(CRASH) {
+        let root = Path::new(&dir);
+        tauri::async_runtime::block_on(async {
+            let context = context(root);
+            let (_owner, live) = watch::channel(());
+            let peer = Peer::start(
+                Arc::clone(&context),
+                SID,
+                "before crash".into(),
+                live,
+                |_| true,
+            )
+            .unwrap();
+            let _ = peer
+                .send(TEXT.into(), Some(batch(root, &context, "note", TEXT)))
+                .unwrap()
+                .await;
+            panic!("expected to exit after syncing the first witness");
+        });
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let transcript = seed_restart_fixture(root);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .env(CRASH, root)
+        .args(["--exact", TEST])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(76));
+    let folder = root.join("project");
+    assert!(!folder.join("wire").exists());
+    // The replacement peer should write, persist, and replay immediately.
+    fs::write(folder.join("first-read"), []).unwrap();
+    tauri::async_runtime::block_on(async {
+        let context = context(root);
+        let (_owner, live) = watch::channel(());
+        let peer = Peer::start(
+            Arc::clone(&context),
+            SID,
+            "replacement".into(),
+            live,
+            |_| true,
+        )
+        .unwrap();
+        let send = || {
+            peer.send(TEXT.into(), Some(batch(root, &context, "note", TEXT)))
+                .unwrap()
+        };
+        assert!(send().await.unwrap().unwrap().is_none());
+        assert_eq!(send().await.unwrap().unwrap().unwrap().len(), 1);
+        let wire = fs::read_to_string(folder.join("wire")).unwrap();
+        assert_eq!(wire.lines().count(), 1);
+        assert_eq!(
+            fs::read_to_string(&transcript)
+                .unwrap()
+                .lines()
+                .filter(|r| r.contains(wire.trim()))
+                .count(),
+            1
+        );
+        let next = || versioned_batch(root, &context, "note", 2, TEXT);
+        assert!(
+            delivery::raw_receipt(&context, SID, &next())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            peer.send(TEXT.into(), Some(next()))
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+        let historical = peer
+            .send(TEXT.into(), Some(next()))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(historical.len(), 1);
+        assert_eq!(historical[0].revision, 2);
+        let wire = fs::read_to_string(folder.join("wire")).unwrap();
+        let ids: Vec<_> = wire.lines().collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        let history = fs::read_to_string(&transcript).unwrap();
+        for id in ids {
+            assert_eq!(
+                history
+                    .lines()
+                    .filter(|r| r.contains(id) && r.contains(TEXT))
+                    .count(),
+                1
+            );
+        }
+        peer.stop().await.unwrap();
+    });
 }

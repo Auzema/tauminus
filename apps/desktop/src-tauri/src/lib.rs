@@ -186,6 +186,7 @@ macro_rules! registered_commands {
             agents::chat::agent_chat_state,
             agents::chat::agent_chat_open,
             agents::chat::agent_chat_send,
+            agents::chat::agent_chat_raw_note_receipt,
             agents::chat::agent_chat_close,
             agents::chat::agent_chat_resume_raw,
             agents::agent_list,

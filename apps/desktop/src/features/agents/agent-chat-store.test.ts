@@ -152,8 +152,40 @@ describe("agent chat ownership", () => {
       error: "Folder unavailable",
     });
     await store.raw(pane);
-    expect(store.snapshot(pane)).toMatchObject({ view: "cli", status: "ready" });
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "cli",
+      status: "failed",
+      error: "Missing saved conversation",
+      events: [expect.objectContaining({ kind: "error", text: "Missing saved conversation" })],
+    });
     expect(client.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles a restored Raw pane with no Chat store history", async () => {
+    const { original, client } = fixture();
+    const rawNoteReceipt = vi
+      .fn<NonNullable<AgentChatClient["rawNoteReceipt"]>>()
+      .mockResolvedValue(versions);
+    const restored = new AgentChatStore(
+      () => ({ controller: original, project: "project", folder: "/project" }),
+      vi.fn<(message: string) => void>(),
+      { ...client, rawNoteReceipt },
+    );
+    const preview = restored.current("project", pane)!;
+    expect(preview.kind).toBe("cli");
+    expect(
+      await restored.rawNoteReceipt("project", pane, preview.token, 42, "same text", versions),
+    ).toEqual(versions);
+    expect(rawNoteReceipt).toHaveBeenCalledExactlyOnceWith(
+      { key: original.spec.key, session: 42, project: "project", conversation: "conversation" },
+      "same text",
+      versions,
+    );
+    original.spec.conversation = { ...original.spec.conversation!, id: "replacement" };
+    await expect(
+      restored.rawNoteReceipt("project", pane, preview.token, 42, "same text", versions),
+    ).rejects.toThrow("changed");
+    expect(rawNoteReceipt).toHaveBeenCalledOnce();
   });
 
   it("retires the receiver when the saved project folder changes", async () => {

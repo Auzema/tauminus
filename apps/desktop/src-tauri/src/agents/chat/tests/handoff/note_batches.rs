@@ -4,6 +4,115 @@
 use super::*;
 
 impl Handoff<'_> {
+    pub(super) fn seed_large_history(transcript: &Path) {
+        // Ignored transcript metadata can grow the file close to the handoff limit.
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap();
+        let size =
+            16 * 1024 * 1024 - 16384 - usize::try_from(file.metadata().unwrap().len()).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"progress","padding":"x".repeat(size)})
+        )
+        .unwrap();
+    }
+
+    pub(super) fn check_growing_history(&self, key: &Value, generation: &Value, transcript: &Path) {
+        assert!(fs::metadata(transcript).unwrap().len() < 16 * 1024 * 1024);
+        self.send(key, generation, "grow saved transcript").unwrap();
+        self.assistant_for(generation);
+        assert!(fs::metadata(transcript).unwrap().len() > 16 * 1024 * 1024);
+        self.save_note(None, 1, "review-note-marker-large");
+        let prepared = self.prepare_notes();
+        assert!(
+            self.batch(key, generation, &prepared["notes"], &prepared["payload"])
+                .unwrap()
+                .is_null()
+        );
+        self.assistant_for(generation);
+        assert_eq!(
+            fs::read_to_string(self.folder.join("batch-wire"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        let confirmed = self
+            .batch(key, generation, &prepared["notes"], &prepared["payload"])
+            .unwrap();
+        assert_eq!(confirmed, prepared["notes"]);
+        assert_eq!(self.consume_notes(&confirmed), 1);
+        assert_eq!(
+            fs::read_to_string(self.folder.join("batch-wire"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        let saved = fs::read(transcript).unwrap();
+        fs::rename(transcript, transcript.with_extension("old")).unwrap();
+        fs::write(transcript, &saved).unwrap();
+        for _ in 0..2 {
+            assert!(
+                self.batch(key, generation, &prepared["notes"], &prepared["payload"])
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(self.folder.join("batch-wire"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        call(
+            &self.app,
+            "agent_chat_close",
+            json!({"key":key,"generation":generation}),
+        )
+        .unwrap();
+    }
+
+    pub(super) fn check_raw_receipt(&self, raw: &Value, original: &Value) {
+        let receipt = |prepared: &Value, session: &Value| {
+            call(
+                &self.app,
+                "agent_chat_raw_note_receipt",
+                json!({
+                    "target":{"key":raw["key"],"session":session,"conversation":raw["conversation"],"project":self.project},
+                    "text":prepared["payload"],"noteVersions":prepared["notes"]
+                }),
+            )
+        };
+        assert!(receipt(original, &json!(u32::MAX)).is_err());
+        let actual = receipt(original, &raw["session"]).unwrap();
+        if self.scenario == "resume" {
+            assert!(actual.is_null());
+        } else {
+            let rows = original["notes"].as_array().unwrap();
+            assert!(
+                actual
+                    .as_array()
+                    .is_some_and(|v| v.len() == rows.len() && v.iter().all(|n| rows.contains(n)))
+            );
+            assert_eq!(
+                receipt(&self.prepare_notes(), &raw["session"]).unwrap(),
+                actual
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(self.folder.join("batch-wire"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+
     fn save_note(&self, id: Option<&Value>, line: u32, body: &str) -> Value {
         call(
             &self.app,
@@ -99,10 +208,14 @@ impl Handoff<'_> {
                 )
                 .is_err()
             );
+            let recorded = self
+                .batch(new_key, second, &original["notes"], &original["payload"])
+                .unwrap();
+            let recorded = recorded.as_array().unwrap();
+            let earlier = original["notes"].as_array().unwrap();
             assert!(
-                self.batch(new_key, second, &original["notes"], &original["payload"])
-                    .unwrap()
-                    .is_null()
+                recorded.len() == earlier.len()
+                    && earlier.iter().all(|note| recorded.contains(note))
             );
             let changed = self.prepare_notes();
             let prior = self

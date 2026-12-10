@@ -372,6 +372,8 @@ export const commands = {
 	agentChatState: (key: AgentKeyView) => typedError<ChatAvailability, CommandError>(__TAURI_INVOKE("agent_chat_state", { key })),
 	agentChatOpen: (key: AgentKeyView, onEvent: Channel<ChatEvent>) => typedError<ChatOpened, CommandError>(__TAURI_INVOKE("agent_chat_open", { key, onEvent })),
 	agentChatSend: (key: AgentKeyView, generation: string, text: string, noteVersions: DiffNoteVersionSpec[] | null) => typedError<DiffNoteVersionSpec[] | null, CommandError>(__TAURI_INVOKE("agent_chat_send", { key, generation, text, noteVersions })),
+	/**  A renderer can restart in Raw without ever having opened the preceding Chat. */
+	agentChatRawNoteReceipt: (target: RawNoteTarget, text: string, noteVersions: DiffNoteVersionSpec[]) => typedError<DiffNoteVersionSpec[] | null, CommandError>(__TAURI_INVOKE("agent_chat_raw_note_receipt", { target, text, noteVersions })),
 	agentChatClose: (key: AgentKeyView, generation: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_close", { key, generation })),
 	agentChatResumeRaw: (key: AgentKeyView, generation: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_chat_resume_raw", { key, generation, size, onOutput, onExit })),
 	/**
@@ -3465,6 +3467,13 @@ export type ProtocolSpec = "ssh" |
 "mosh";
 
 export type RangeBom = "none" | "utf8" | "utf16Le" | "utf16Be";
+
+export type RawNoteTarget = {
+	key: AgentKeyView,
+	session: SessionHandle,
+	project: string,
+	conversation: string,
+};
 
 /**  How a playback read ended. */
 export type ReadDone = {

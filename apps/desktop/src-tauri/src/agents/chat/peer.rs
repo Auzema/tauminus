@@ -21,6 +21,7 @@ pub(super) fn valid_input(text: &str) -> bool {
         && text.len() <= super::MAX_INPUT_BYTES
         && serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= MAX_REPLAY_FRAME - 4096)
 }
+const END_OF_STREAM: &str = "Claude Code ended the chat.";
 const IO_WAIT: Duration = Duration::from_secs(5);
 type Answer = oneshot::Sender<Result<super::delivery::Receipt, &'static str>>;
 struct Pending {
@@ -196,13 +197,7 @@ impl Peer {
         let (stop, mut stopped) = watch::channel(false);
         let (receipt, reaped) = watch::channel(false);
         tokio::spawn(async move {
-            let emit = |kind, text| {
-                events(ChatEvent {
-                    generation: generation.clone(),
-                    kind,
-                    text,
-                })
-            };
+            let emit = |kind, text| events(ChatEvent::new(&generation, kind, text));
             let mut output = BufReader::new(stdout);
             let mut frame = Vec::new();
             let mut batch_lease = None;
@@ -245,6 +240,7 @@ impl Peer {
                         }
                         () = &mut deadline, if pending.is_some() => return Err("Claude Code did not finish the turn before the deadline."),
                         msg = read(&mut output, &mut frame, if pending.as_ref().is_some_and(|turn| turn.answer.is_some()) { MAX_REPLAY_FRAME } else { LINE_LIMIT }) => {
+                            if matches!(msg, Err(END_OF_STREAM)) && pending.is_none() && frame.is_empty() { return Ok(()); }
                             let (msg, large) = msg?;
                             if large && !pending.as_ref().is_some_and(|p|p.permits_large_frame(&msg,&conversation)) {
                                 return Err("The chat output exceeded its size limit.");
@@ -267,13 +263,13 @@ impl Peer {
             let _ = child.start_kill();
             let exited = child.wait().await.is_ok();
             drop(batch_lease);
-            if exited {
-                receipt.send_replace(true);
-            }
             if let Err(reason) = result {
                 emit(super::EventKind::Error, reason.to_owned());
             }
             emit(super::EventKind::Closed, String::new());
+            if exited {
+                receipt.send_replace(true);
+            }
         });
         Ok(Self {
             input,
@@ -480,7 +476,7 @@ async fn read(
             .await
             .map_err(|_| "The chat output could not be read.")?;
         if chunk.is_empty() {
-            return Err("Claude Code ended the chat.");
+            return Err(END_OF_STREAM);
         }
         let end = chunk.iter().position(|byte| *byte == b'\n');
         let length = end.unwrap_or(chunk.len());

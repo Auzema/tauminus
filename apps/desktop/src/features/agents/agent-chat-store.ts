@@ -67,12 +67,21 @@ interface Conversation {
   revision: number;
   sending: boolean;
   resuming: boolean;
+  receiverFailure?: string;
+  lastRawReceiver?: ChatReceiver;
 }
 
 const unavailable = (reason: string) => ({ available: false, reason });
 const changed = "The selected agent session changed.";
 const detail = (err: unknown) =>
   err instanceof Error ? err.message : "The agent did not respond.";
+const batchKey = (versions: readonly DiffNoteVersionSpec[]) =>
+  JSON.stringify(
+    versions
+      .map(({ id, revision }) => [id, revision] as const)
+      .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+
 const historyLimit = 200;
 const eventTextLimit = 64 * 1024;
 const historyTextLimit = 256 * 1024;
@@ -143,8 +152,14 @@ export class AgentChatStore {
     for (const listener of this.#listeners) listener();
   }
 
-  #event(entry: Conversation, kind: ChatEvent["kind"], text: string, id = ++this.#sequence) {
-    const event = { id, kind, text: text.slice(0, eventTextLimit) };
+  #event(
+    entry: Conversation,
+    kind: ChatEvent["kind"],
+    text: string,
+    id = ++this.#sequence,
+    batch?: string,
+  ) {
+    const event = { id, kind, text: text.slice(0, eventTextLimit), ...(batch ? { batch } : {}) };
     // The receiving process may answer before the send acknowledgement reaches the webview.
     const events = [...entry.state.events];
     const following = events.findIndex((existing) => Number(existing.id) > id);
@@ -203,6 +218,8 @@ export class AgentChatStore {
     const current = entry;
     const key = spec.key;
     current.key = key;
+    delete current.receiverFailure;
+    delete current.lastRawReceiver;
     current.token = String(++this.#sequence);
     this.#update(current, { view: "chat", pending: true, status: "ready", error: undefined });
     // The channel can deliver output before the command returns its generation.
@@ -220,11 +237,24 @@ export class AgentChatStore {
         early.push({ ...event, text });
         return;
       }
-      if (current.receiver !== accepted || accepted.generation !== event.generation) return;
-      if (event.kind === "closed" || event.kind === "error") {
+      if (accepted.generation !== event.generation) return;
+      if (
+        current.receiver !== accepted &&
+        !(current.lastRawReceiver === accepted && event.kind === "error")
+      )
+        return;
+      if (event.kind === "error") {
+        current.receiverFailure = event.text || "The structured process failed.";
+        this.#event(current, "error", current.receiverFailure);
+        this.#update(current, { status: "failed", error: current.receiverFailure });
+      } else if (event.kind === "closed") {
         this.#update(current, {
           status: "failed",
-          error: event.text || current.state.error || "The structured process stopped.",
+          error:
+            current.receiverFailure ||
+            event.text ||
+            current.state.error ||
+            "The structured process stopped.",
         });
       } else this.#event(current, event.kind === "turnError" ? "error" : "assistant", event.text);
     };
@@ -277,9 +307,15 @@ export class AgentChatStore {
       if (!this.#live(pane, entry)) return;
       const spec = entry.controller.spec;
       if (spec.kind === "plain-agent" && spec.key) entry.key = spec.key;
+      entry.lastRawReceiver = entry.receiver;
       delete entry.receiver;
       await entry.controller.setChatInputLocked(false);
-      this.#update(entry, { view: "cli", status: "ready", pending: false });
+      this.#update(entry, {
+        view: "cli",
+        status: entry.receiverFailure ? "failed" : "ready",
+        error: entry.receiverFailure,
+        pending: false,
+      });
     } catch (error) {
       if (this.#live(pane, entry)) this.#update(entry, { pending: false, error: detail(error) });
     } finally {
@@ -311,7 +347,22 @@ export class AgentChatStore {
 
   current(project: string, pane: PaneId) {
     const entry = this.#panes.get(pane);
-    if (entry?.project !== project || !this.#live(pane, entry)) return undefined;
+    if (!entry || !this.#live(pane, entry)) {
+      const context = this.#lookup(pane);
+      const spec = context?.controller.spec;
+      if (
+        context?.project === project &&
+        spec?.kind === "plain-agent" &&
+        spec.key &&
+        spec.conversation
+      )
+        return {
+          kind: "cli" as const,
+          token: JSON.stringify([agentKeyId(spec.key), spec.conversation.id]),
+        };
+      return undefined;
+    }
+    if (entry.project !== project) return undefined;
     const kind = entry.state.view;
     const spec = entry.controller.spec;
     const token =
@@ -319,6 +370,30 @@ export class AgentChatStore {
         ? JSON.stringify([entry.token, spec.conversation?.id])
         : entry.token;
     return { kind, token };
+  }
+
+  async rawNoteReceipt(
+    project: string,
+    pane: PaneId,
+    token: string,
+    session: number,
+    text: string,
+    versions: readonly DiffNoteVersionSpec[],
+  ) {
+    const spec = this.#lookup(pane)?.controller.spec;
+    if (
+      this.current(project, pane)?.token !== token ||
+      spec?.kind !== "plain-agent" ||
+      !spec.key ||
+      !spec.conversation
+    )
+      throw new Error(changed);
+    if (spec.hostId !== null || !this.#client?.rawNoteReceipt) return null;
+    return this.#client.rawNoteReceipt(
+      { key: spec.key, session, project, conversation: spec.conversation.id },
+      text,
+      versions,
+    );
   }
 
   async send(
@@ -367,12 +442,17 @@ export class AgentChatStore {
     entry.sending = true;
     try {
       const previous = await this.#client.send(entry.receiver, text, noteVersions);
+      const batch = noteVersions ? batchKey(noteVersions) : undefined;
       if (previous) {
-        if (!noteVersions || !previous.length)
+        if (!batch || !previous.length)
           throw new Error("The receiver could not confirm the note revisions.");
-        return previous;
+        if (batchKey(previous) !== batch) return previous;
       }
-      if (this.#live(pane, entry)) this.#event(entry, "user", text, messageId);
+      if (
+        this.#live(pane, entry) &&
+        (!batch || !entry.state.events.some((event) => event.batch === batch))
+      )
+        this.#event(entry, "user", text, messageId, batch);
       return undefined;
     } finally {
       entry.sending = false;

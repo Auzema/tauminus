@@ -10,6 +10,7 @@ import "./chat.css";
 
 export type ChatEvent = {
   id: string | number;
+  batch?: string;
   kind: "user" | "assistant" | "tool" | "status" | "error";
   text: string;
 };

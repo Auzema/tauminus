@@ -56,6 +56,7 @@ type SendMode =
   | {
       kind: "paste";
       check: SendCheck;
+      beforeWrite?: (() => Promise<string | undefined>) | undefined;
       confirmed: AgentInputConfirmationView | undefined;
       offerConfirmation: boolean;
     }
@@ -222,10 +223,12 @@ export class AutomaticInput {
     guards: readonly AgentInputGuardView[] = [],
     confirmed?: AgentInputConfirmationView,
     offerConfirmation = false,
+    beforeWrite?: () => Promise<string | undefined>,
   ): Promise<UserSendOutcome> {
     return this.#send(controller, "Paste", deliver, valid, guards, {
       kind: "paste",
       check,
+      beforeWrite,
       confirmed,
       offerConfirmation,
     });
@@ -314,6 +317,16 @@ export class AutomaticInput {
               }
               let verdict: AgentInputGateView;
               try {
+                if (mode.kind === "paste" && mode.beforeWrite) {
+                  // A confirmation dialog or a busy transport may outlive the checked conversation.
+                  // oxlint-disable-next-line no-await-in-loop -- each write attempt must verify its receiver
+                  const reason = await mode.beforeWrite();
+                  const stale = invalid();
+                  if (reason || stale) {
+                    refusal = skip(reason ?? stale!);
+                    return false;
+                  }
+                }
                 const write =
                   mode.kind === "paste"
                     ? mode.confirmed || mode.offerConfirmation

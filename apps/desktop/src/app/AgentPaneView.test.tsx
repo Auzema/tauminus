@@ -132,6 +132,39 @@ async function fixture(reason?: string) {
   };
 }
 
+it("keeps an acknowledged turn's receiver error visible after Raw opens and when Chat reopens", async () => {
+  const f = await fixture();
+  f.finish();
+  await f.view.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(f.view.getByText("Reply from the structured process.")).toBeVisible();
+  const controller = f.app.workspace.terminal(f.pane)!;
+  const resume = controller.resumeFromChat.bind(controller);
+  let release!: () => void;
+  const waiting = new Promise<void>((r) => {
+    release = r;
+  });
+  const handoff = vi.spyOn(controller, "resumeFromChat").mockImplementationOnce(async (...args) => {
+    await waiting;
+    return resume(...args);
+  });
+  const receive = f.chatOpen.mock.calls[0]![1];
+  f.app.chat.draft(f.pane, "accepted");
+  await f.app.chat.submit(f.pane, "accepted");
+  await f.view.getByRole("button", { name: "Raw CLI", exact: true }).click();
+  await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  const failure = "Claude Code did not finish the turn before the deadline.";
+  receive({ generation: "receiver-a", kind: "error", text: failure });
+  receive({ generation: "receiver-a", kind: "closed", text: "" });
+  release();
+  await expect.element(f.view.getByRole("alert")).toHaveTextContent(failure);
+  await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
+  await f.view.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(f.view.getByText(failure, { exact: true })).toBeVisible();
+  expect(
+    f.app.chat.snapshot(f.pane)?.events.filter((event) => event.text === failure),
+  ).toHaveLength(1);
+});
+
 it("recovers a failed receiver into Raw without trying Chat before the replacement has a completed turn", async () => {
   const f = await fixture();
   f.finish();

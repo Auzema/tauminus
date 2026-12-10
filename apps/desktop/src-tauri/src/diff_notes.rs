@@ -69,7 +69,7 @@ pub(crate) struct DiffNoteView {
     revision: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DiffNoteVersionSpec {
     pub(crate) id: String,

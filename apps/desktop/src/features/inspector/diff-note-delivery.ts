@@ -46,6 +46,14 @@ export type DiffNoteSendOutcome =
 
 export interface DiffNoteChatDelivery {
   current(projectId: string, paneId: PaneId): DiffNoteReceiver | undefined;
+  rawNoteReceipt?(
+    project: string,
+    pane: PaneId,
+    token: string,
+    session: number,
+    text: string,
+    versions: readonly DiffNoteVersionSpec[],
+  ): Promise<readonly DiffNoteVersionSpec[] | null>;
   /** Resolve successfully only after the selected receiver acknowledges the message. */
   send(
     projectId: string,
@@ -155,7 +163,7 @@ export class DiffNoteDelivery {
     payload: string,
     sentNotes: readonly DiffNoteVersionSpec[],
   ): Promise<DiffNoteSendOutcome> {
-    const { paneId, receiver } = target;
+    const { paneId, receiver, sessionId } = target;
     const changedReceiver = () => {
       const current = this.#chat?.current(projectId, paneId);
       if (
@@ -169,6 +177,56 @@ export class DiffNoteDelivery {
       return undefined;
     };
     if (receiver?.kind !== "chat") {
+      let beforeWrite: (() => Promise<string | undefined>) | undefined;
+      if (receiver && sessionId !== undefined && this.#chat?.rawNoteReceipt) {
+        const current = () =>
+          changedReceiver() ??
+          (this.targets(projectId).some(
+            (candidate) => candidate.paneId === paneId && candidate.tabId === target.tabId,
+          )
+            ? undefined
+            : "The selected agent session changed.");
+        const before = current();
+        if (before) return { ok: false, reason: before };
+        try {
+          const check = () =>
+            this.#chat!.rawNoteReceipt!(
+              projectId,
+              paneId,
+              receiver.token,
+              sessionId,
+              payload,
+              sentNotes,
+            );
+          const recorded = await check();
+          const after = current();
+          if (after) return { ok: false, reason: after };
+          if (recorded) {
+            if (!recorded.length)
+              return { ok: false, reason: "The earlier note delivery could not be verified." };
+            if (
+              recorded.length === sentNotes.length &&
+              recorded.every((a) =>
+                sentNotes.some((b) => a.id === b.id && a.revision === b.revision),
+              )
+            )
+              return this.#finishSend({ ok: true }, projectId, recorded);
+            return this.#consumePrevious(projectId, recorded);
+          }
+          beforeWrite = async () =>
+            (await check())
+              ? "The earlier delivery changed. Reopen Send notes to review the saved revisions."
+              : current();
+        } catch (error) {
+          return {
+            ok: false,
+            reason:
+              error instanceof Error
+                ? error.message
+                : "The earlier note delivery could not be verified.",
+          };
+        }
+      }
       return this.#sendPaste(
         projectId,
         paneId,
@@ -177,6 +235,7 @@ export class DiffNoteDelivery {
         undefined,
         false,
         changedReceiver,
+        beforeWrite,
       );
     }
     const invalid = changedReceiver();
@@ -191,24 +250,30 @@ export class DiffNoteDelivery {
       return { ok: false, reason: "Target session is not an agent in this project" };
     }
     const outcome = await this.#chat.send(projectId, paneId, receiver.token, payload, sentNotes);
-    if (outcome.ok && "previousVersions" in outcome) {
-      try {
-        if (!this.client) throw new Error("Diff notes are unavailable.");
-        await this.client.consume(projectId, outcome.previousVersions);
-      } catch {
-        return {
-          ok: false,
-          reason:
-            "The earlier notes reached Chat, but their saved revisions could not be cleared. Reopen Send notes to check them again.",
-        };
-      }
+    if (outcome.ok && "previousVersions" in outcome)
+      return this.#consumePrevious(projectId, outcome.previousVersions);
+    return this.#finishSend(outcome, projectId, sentNotes);
+  }
+
+  async #consumePrevious(
+    projectId: string,
+    versions: readonly DiffNoteVersionSpec[],
+  ): Promise<DiffNoteSendOutcome> {
+    try {
+      if (!this.client) throw new Error("Diff notes are unavailable.");
+      await this.client.consume(projectId, versions);
+    } catch {
       return {
         ok: false,
-        reviewRemaining: true,
-        reason: "The earlier notes reached Chat. Review the remaining notes before sending.",
+        reason:
+          "The earlier notes reached Chat, but their saved revisions could not be cleared. Reopen Send notes to check them again.",
       };
     }
-    return this.#finishSend(outcome, projectId, sentNotes);
+    return {
+      ok: false,
+      reviewRemaining: true,
+      reason: "The earlier notes reached Chat. Review the remaining notes before sending.",
+    };
   }
 
   /**
@@ -245,6 +310,7 @@ export class DiffNoteDelivery {
     confirmed: AgentInputConfirmationView | undefined,
     offerConfirmation: boolean,
     changedReceiver?: () => string | undefined,
+    beforeWrite?: () => Promise<string | undefined>,
   ): Promise<UserSendOutcome> {
     if (payload.length === 0) {
       return { ok: false, reason: "No notes to send" };
@@ -309,6 +375,7 @@ export class DiffNoteDelivery {
       guards,
       confirmed,
       offerConfirmation,
+      beforeWrite,
     );
     return this.#finishSend(outcome, projectId, sentNotes);
   }

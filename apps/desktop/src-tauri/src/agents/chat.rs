@@ -83,6 +83,8 @@ fn refused(reason: &'static str) -> CommandError {
 pub(super) struct Prepared {
     #[cfg(target_os = "linux")]
     config: evidence::Config,
+    #[cfg(target_os = "linux")]
+    history: Mutex<Option<evidence::Index>>,
     request: StartRequest,
     project: ProjectId,
     folder: PathBuf,
@@ -142,6 +144,7 @@ impl Prepared {
         }
         Some(Arc::new(Self {
             config: evidence::Config::capture(raw)?,
+            history: Mutex::default(),
             request: request.clone(),
             project: request.project.clone()?,
             folder,
@@ -429,6 +432,16 @@ pub(crate) struct ChatEvent {
     text: String,
 }
 
+impl ChatEvent {
+    fn new(generation: &str, kind: EventKind, text: String) -> Self {
+        Self {
+            generation: generation.into(),
+            kind,
+            text,
+        }
+    }
+}
+
 fn raw_is_current(agents: &AgentsState, key: &SessionKey, slot: &Slot) -> bool {
     !*slot
         .raw_exit
@@ -631,6 +644,118 @@ fn current<'a>(view: &'a mut View, generation: &str) -> Result<&'a mut Option<Pe
     }
 }
 
+async fn note_request(
+    project: &ProjectId,
+    conversation: &str,
+    mut versions: Vec<crate::diff_notes::DiffNoteVersionSpec>,
+    text: &str,
+    paths: &crate::Paths,
+    db: &crate::settings::StateDb,
+) -> Result<delivery::Request, CommandError> {
+    let id = peer::batch_id(project, conversation, &mut versions)?;
+    let saved = crate::diff_notes::service(db)?
+        .list(project.as_str().to_owned())
+        .await
+        .map_err(|e| crate::diff_notes::state_error_ref(&e))?;
+    Ok(delivery::Request {
+        directory: paths.local_data_dir.join("chat-note-deliveries"),
+        batch: delivery::Batch::new(id, versions, text),
+        saved: saved
+            .into_iter()
+            .map(|note| (note.id, note.revision))
+            .collect(),
+    })
+}
+
+#[derive(serde::Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawNoteTarget {
+    key: AgentKeyView,
+    session: crate::ipc::SessionHandle,
+    project: String,
+    conversation: String,
+}
+
+/// A renderer can restart in Raw without ever having opened the preceding Chat.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn agent_chat_raw_note_receipt(
+    target: RawNoteTarget,
+    text: String,
+    note_versions: Vec<crate::diff_notes::DiffNoteVersionSpec>,
+    paths: State<'_, crate::Paths>,
+    db: State<'_, crate::settings::StateDb>,
+    agents: State<'_, AgentsState>,
+    projects: State<'_, ProjectsState>,
+) -> Result<Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>, CommandError> {
+    let key = target.key.try_into()?;
+    let changed = || refused("The selected raw conversation changed. Reopen Send notes.");
+    let check_row = || {
+        agents
+            .sessions
+            .row(&key)
+            .filter(|row| {
+                row.attached == Some(target.session.into())
+                    && row
+                        .project
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == target.project)
+                    && row
+                        .conversation
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == target.conversation)
+            })
+            .ok_or_else(changed)
+    };
+    let row = check_row()?;
+    let project = row.project.ok_or_else(changed)?;
+    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
+        || key.host != HostRef::Local
+    {
+        return Ok(None);
+    }
+    let directory = paths.local_data_dir.join("chat-note-deliveries");
+    if !delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)? {
+        return Ok(None);
+    }
+    let slot = agents
+        .chats
+        .slot(&key)
+        .map_err(|_| refused("The saved note delivery cannot be verified for this raw CLI."))?;
+    let view = slot.view.lock().await;
+    let check = || {
+        check_row()?;
+        slot.context.check(&projects)?;
+        if !matches!(*view, View::Raw)
+            || !raw_is_current(&agents, &key, &slot)
+            || slot.proof.input.permanently_unavailable()
+        {
+            return Err(changed());
+        }
+        Ok(())
+    };
+    check()?;
+    let request = note_request(
+        &project,
+        &target.conversation,
+        note_versions,
+        &text,
+        &paths,
+        &db,
+    )
+    .await?;
+    let context = Arc::clone(&slot.context);
+    let conversation = target.conversation.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        delivery::raw_receipt(&context, &conversation, &request)
+    })
+    .await
+    .map_err(|_| changed())?
+    .map_err(refused)?;
+    check()?;
+    Ok(result)
+}
+
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -667,20 +792,18 @@ pub(crate) async fn agent_chat_send(
     if active != &generation {
         return Err(refused("This chat view has been replaced."));
     }
-    let batch = if let Some(mut versions) = note_versions {
-        let id = peer::batch_id(&slot.context.project, conversation, &mut versions)?;
-        let saved = crate::diff_notes::service(&db)?
-            .list(slot.context.project.as_str().to_owned())
-            .await
-            .map_err(|e| crate::diff_notes::state_error_ref(&e))?;
-        Some(delivery::Request {
-            directory: paths.local_data_dir.join("chat-note-deliveries"),
-            batch: delivery::Batch::new(id, versions, &text),
-            saved: saved
-                .into_iter()
-                .map(|note| (note.id, note.revision))
-                .collect(),
-        })
+    let batch = if let Some(versions) = note_versions {
+        Some(
+            note_request(
+                &slot.context.project,
+                conversation,
+                versions,
+                &text,
+                &paths,
+                &db,
+            )
+            .await?,
+        )
     } else {
         None
     };

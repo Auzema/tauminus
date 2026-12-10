@@ -52,7 +52,7 @@ impl Batch {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub size: u64,
     pub dev: u64,
@@ -89,6 +89,16 @@ pub(super) enum Decision {
     Write(String, Lease),
 }
 
+fn scope(project: &tauminus_domain::ProjectId, session: &str) -> String {
+    let digest = Sha256::digest(format!("{}\0{session}", project.as_str()).as_bytes());
+    let mut scope = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        write!(&mut scope, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    scope
+}
+
 /// Sample the process while the newly spawned child handle still owns its PID.
 pub(super) fn capture_writer(pid: Option<u32>) -> Option<Writer> {
     pid.and_then(|pid| Writer::capture(pid).ok())
@@ -100,14 +110,76 @@ pub(super) fn reconcile(
     request: Request,
     sdk_writer: Option<Writer>,
 ) -> Result<Decision, &'static str> {
-    let scope_digest =
-        Sha256::digest(format!("{}\0{session}", context.project.as_str()).as_bytes());
-    let mut scope = String::with_capacity(64);
-    for byte in scope_digest {
-        use std::fmt::Write as _;
-        write!(&mut scope, "{byte:02x}").expect("writing to a string cannot fail");
-    }
+    let scope = scope(&context.project, session);
     let mut journal = Journal::open(&request.directory, &scope).map_err(|_| UNCERTAIN)?;
+    let (confirmed, history) = inspect(context, session, &request, &scope, &mut journal)?;
+    if let Some(versions) = confirmed {
+        return Ok(Decision::Confirmed(Some(versions)));
+    }
+    let id = request.batch.id.clone();
+    let writer = sdk_writer.ok_or(UNCERTAIN)?;
+    journal
+        .save(&Record {
+            scope,
+            lock_id: identity(&journal.lock).map_err(|_| UNCERTAIN)?,
+            batch: request.batch,
+            writer: Some(writer),
+            checkpoint: history.checkpoint.clone(),
+        })
+        .map_err(|_| UNCERTAIN)?;
+    if !evidence::current_history(context, session, &history) {
+        return Err(UNCERTAIN);
+    }
+    Ok(Decision::Write(
+        id,
+        Lease {
+            _journal: journal.lock,
+            _history: history.file,
+        },
+    ))
+}
+
+/// Read-only comparison for Raw. Never prepare a new SDK write or replace its witness.
+pub(super) fn raw_receipt(
+    context: &Prepared,
+    session: &str,
+    request: &Request,
+) -> Result<Receipt, &'static str> {
+    let scope = scope(&context.project, session);
+    let mut journal = Journal::open(&request.directory, &scope).map_err(|_| UNCERTAIN)?;
+    inspect(context, session, request, &scope, &mut journal).map(|(receipt, _)| receipt)
+}
+
+pub(super) fn has_journal(
+    directory: &Path,
+    project: &tauminus_domain::ProjectId,
+    session: &str,
+) -> Result<bool, &'static str> {
+    let scope = scope(project, session);
+    let locks = directory
+        .parent()
+        .ok_or(UNCERTAIN)?
+        .join("chat-note-delivery-locks");
+    for path in [
+        locks.join(format!("{scope}.lock")),
+        directory.join(format!("{scope}.json")),
+    ] {
+        match path.symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return Err(UNCERTAIN),
+        }
+    }
+    Ok(false)
+}
+
+fn inspect(
+    context: &Prepared,
+    session: &str,
+    request: &Request,
+    scope: &str,
+    journal: &mut Journal,
+) -> Result<(Receipt, History), &'static str> {
     let mut previous = journal.read().map_err(|_| UNCERTAIN)?;
     if let Some(old) = &mut previous {
         let actual = super::peer::batch_id(&context.project, session, &mut old.batch.versions)
@@ -132,50 +204,21 @@ pub(super) fn reconcile(
         );
     }
     journal.check().map_err(|_| UNCERTAIN)?;
-    if let Some(old) = previous
-        && history.previous
-        && old.batch.id != request.batch.id
-        && old.batch.still_outstanding(&request)
-    {
-        if !evidence::current_history(context, session, &history) {
-            return Err(UNCERTAIN);
-        }
-        return Ok(Decision::Confirmed(Some(old.batch.versions)));
-    }
-    let id = request.batch.id.clone();
-    let current = history.current;
-    let writer = if current {
-        None
-    } else {
-        Some(sdk_writer.ok_or(UNCERTAIN)?)
-    };
-    journal
-        .save(&Record {
-            scope,
-            lock_id: identity(&journal.lock).map_err(|_| UNCERTAIN)?,
-            batch: request.batch,
-            writer,
-            checkpoint: Checkpoint {
-                size: history.checkpoint.size,
-                dev: history.checkpoint.dev,
-                ino: history.checkpoint.ino,
-                digest: history.checkpoint.digest,
-            },
-        })
-        .map_err(|_| UNCERTAIN)?;
     if !evidence::current_history(context, session, &history) {
         return Err(UNCERTAIN);
     }
-    if current {
-        return Ok(Decision::Confirmed(None));
-    }
-    Ok(Decision::Write(
-        id,
-        Lease {
-            _journal: journal.lock,
-            _history: history.file,
-        },
-    ))
+    let confirmed = if let Some(old) = previous
+        && history.previous
+        && old.batch.id != request.batch.id
+        && old.batch.still_outstanding(request)
+    {
+        Some(old.batch.versions)
+    } else if history.current {
+        Some(request.batch.versions.clone())
+    } else {
+        None
+    };
+    Ok((confirmed, history))
 }
 
 fn changed() -> io::Error {
@@ -258,7 +301,58 @@ impl Journal {
             original: None,
         };
         journal.check_directory()?;
+        journal.recover_first_publication()?;
         Ok(journal)
+    }
+
+    // A first publication has no prior record to replace. Its named, synced staging
+    // inode is the only object authorized by the witness if the process dies before rename.
+    fn recover_first_publication(&self) -> io::Result<()> {
+        let directory = self.pinned();
+        let target = directory.join(&self.record_name);
+        if self.lock.metadata()?.len() != 65 {
+            return Ok(());
+        }
+        let mut witness = Vec::new();
+        open(&self.lock_path, false, false)?
+            .take(66)
+            .read_to_end(&mut witness)?;
+        if witness.pop() != Some(b'P') {
+            return Err(changed());
+        }
+        let published = match open(&target, false, false) {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let pending = directory.join(format!("{}.pending", self.record_name));
+        let mut file = match open(&pending, false, false) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        (&mut file).take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_RECORD || self.witness(&file, &bytes)? != witness {
+            return Err(changed());
+        }
+        // The SDK cannot receive a frame before publication. Roll back only the
+        // witnessed staging inode; an unrelated missing or altered record stays refused.
+        self.check_directory()?;
+        if let Some(published) = published {
+            if identity(&published)? != identity(&file)? {
+                return Err(changed());
+            }
+            self.lock.set_len(64)?;
+        } else {
+            if !matches!(target.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+                return Err(changed());
+            }
+            self.lock.set_len(0)?;
+        }
+        self.lock.sync_all()?;
+        std::fs::remove_file(pending)?;
+        self.dir.sync_all()
     }
 
     fn pinned(&self) -> PathBuf {
@@ -365,14 +459,33 @@ impl Journal {
         staged.write_all(&bytes)?;
         staged.as_file().sync_all()?;
         self.check()?;
+        let first = self.original.is_none();
+        let pending = directory.join(format!("{}.pending", self.record_name));
+        if first {
+            // Under the scope lock a leftover stage with an empty witness was never authorized.
+            match std::fs::remove_file(&pending) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => (),
+            }
+            std::fs::hard_link(staged.path(), &pending)?;
+            self.dir.sync_all()?;
+        }
         // Prepare the witness before rename. An interrupted replacement is either
         // fully recorded or refused on the next attempt, before writing to the SDK.
         let witness = self.witness(staged.as_file(), &bytes)?;
         self.lock.rewind()?;
         self.lock.write_all(&witness)?;
-        self.lock.set_len(64)?;
+        if first {
+            self.lock.write_all(b"P")?;
+        } else {
+            self.lock.set_len(64)?;
+        }
         self.lock.sync_all()?;
         self.dir.sync_all()?;
+        #[cfg(all(test, target_os = "linux"))]
+        if first && std::env::var_os("TAUMINUS_TEST_EXIT_AFTER_FIRST_WITNESS").is_some() {
+            std::process::exit(76);
+        }
         let target = directory.join(&self.record_name);
         let published = if self.original.is_some() {
             staged.persist(target)
@@ -381,6 +494,14 @@ impl Journal {
         };
         self.original = Some((published.map_err(|e| e.error)?, witness));
         self.dir.sync_all()?;
+        if first {
+            // Seal publication in the lock before releasing it to the writer.
+            // If the record is later deleted, a leftover stage cannot authorize a replay.
+            self.lock.set_len(64)?;
+            self.lock.sync_all()?;
+            std::fs::remove_file(pending)?;
+            self.dir.sync_all()?;
+        }
         self.check()
     }
 }

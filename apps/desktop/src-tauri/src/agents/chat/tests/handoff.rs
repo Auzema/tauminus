@@ -30,10 +30,19 @@ pub(super) fn run(scenario: &str) {
         return;
     }
     let transcript = fixture.check_evidence(&raw);
+    if scenario == "large-history" {
+        // Seed the baseline before Raw's next ordinary turn and the verified handoff.
+        // A saved assistant attachment keeps every fixture row valid JSONL.
+        Handoff::seed_large_history(&transcript);
+    }
     fixture.acknowledge(&raw["session"], "Xin ch\u{00e0}o Vi\u{1ec7}t Nam");
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
+    if scenario == "large-history" {
+        fixture.check_growing_history(old, first, &transcript);
+        return;
+    }
     fixture.replace_executable();
     fixture.check_chat_turns(old, first);
     let notes = fixture.interrupt_delivery(old, first);
@@ -42,6 +51,9 @@ pub(super) fn run(scenario: &str) {
     assert_eq!(replacement["conversation"], raw["conversation"]);
     wait_launches(&fixture.folder, 3);
     let new_key = &replacement["key"];
+    if let Some(original) = &notes {
+        fixture.check_raw_receipt(&replacement, original);
+    }
     fixture.acknowledge(&replacement["session"], "resumed ready");
     let reopened = fixture.open(new_key).unwrap();
     assert_eq!(reopened["conversation"], raw["conversation"]);

@@ -63,7 +63,7 @@ const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
 fn max_string_bytes(command: &str) -> usize {
     match command {
         "session_write_reply" => 32,
-        "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES,
+        "agent_chat_send" | "agent_chat_raw_note_receipt" => crate::agents::chat::MAX_INPUT_BYTES,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES,
         "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES,
@@ -81,7 +81,7 @@ fn max_string_bytes(command: &str) -> usize {
 fn max_total_string_bytes(command: &str) -> usize {
     match command {
         // Include the session key, every supported note ID and both JSON keys.
-        "agent_chat_send" => {
+        "agent_chat_send" | "agent_chat_raw_note_receipt" => {
             crate::agents::chat::MAX_INPUT_BYTES
                 + 4096
                 + tauminus_domain::diff_notes::MAX_NOTES_PER_PROJECT
