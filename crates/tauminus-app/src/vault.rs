@@ -565,6 +565,15 @@ impl IdentityRevisions {
     }
 }
 
+/// Runs a memory-hard password derivation on its calling worker. Vault files
+/// and portable archives share this process-wide budget, including when the
+/// async caller drops its request while the blocking computation is running.
+pub fn with_password_derivation<T>(derive: impl FnOnce() -> T) -> T {
+    static MEMORY: StdMutex<()> = StdMutex::new(());
+    let _guard = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    derive()
+}
+
 /// Locks and unlocks the vault and keeps it locked when unused. Operations
 /// on the open vault are serialized by one async mutex; each costs O(i) in
 /// the identities, i ≤ 1000.
@@ -575,8 +584,7 @@ pub struct Vault {
     /// One presence prompt at a time.
     asking: Mutex<()>,
     state: Arc<Mutex<State>>,
-    /// One Argon2id run at a time: each takes the file's memory cost (64 MiB
-    /// by default), so parallel unlocks must not add up.
+    /// Orders password operations and their cooldown updates for this vault.
     kdf: Mutex<()>,
     /// Failed master-password unlocks and the end of their cooldown, shared by all windows.
     attempts: StdMutex<(u8, Option<Instant>)>,

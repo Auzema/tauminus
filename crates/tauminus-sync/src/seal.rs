@@ -297,9 +297,10 @@ fn derive(passphrase: &str, salt: &[u8], kdf: Kdf) -> Result<Zeroizing<[u8; KEY]
         .map_err(|_| SealError::WeakKdf)?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; KEY]);
-    argon
-        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
-        .map_err(|_| SealError::Passphrase)?;
+    tauminus_app::vault::with_password_derivation(|| {
+        argon.hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
+    })
+    .map_err(|_| SealError::Passphrase)?;
     Ok(key)
 }
 

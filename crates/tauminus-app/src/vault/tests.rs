@@ -6,6 +6,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
+#[test]
+fn concurrent_password_derivations_wait_for_the_running_worker() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::thread;
+
+    let (attempt, attempted) = channel();
+    let (enter, entered) = channel();
+    thread::scope(|threads| {
+        with_password_derivation(|| {
+            threads.spawn(move || {
+                attempt.send(()).unwrap();
+                with_password_derivation(|| enter.send(()).unwrap());
+            });
+            attempted.recv().unwrap();
+            assert_eq!(
+                entered.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout)
+            );
+        });
+        entered.recv().unwrap();
+    });
+}
+
 /// A vault in memory with one password. Shared with the history's tests.
 #[derive(Default)]
 pub(crate) struct Memory {

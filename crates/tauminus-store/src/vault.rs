@@ -873,9 +873,10 @@ fn derive(password: &[u8], salt: &[u8], kdf: Kdf) -> Result<SecretKey, VaultErro
     .map_err(|e| VaultError::Corrupt(format!("key derivation costs: {e}")))?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    argon
-        .hash_password_into(password, salt, key.as_mut())
-        .map_err(|e| VaultError::Corrupt(format!("key derivation: {e}")))?;
+    tauminus_app::vault::with_password_derivation(|| {
+        argon.hash_password_into(password, salt, key.as_mut())
+    })
+    .map_err(|e| VaultError::Corrupt(format!("key derivation: {e}")))?;
     Ok(SecretKey(key))
 }
 
