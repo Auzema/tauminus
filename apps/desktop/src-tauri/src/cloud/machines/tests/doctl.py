@@ -40,7 +40,9 @@ if args[2] == "list":
     assert not (gpu and "--tag-name" in args)
     if gpu and mode == "gpu-list-failed":
         sys.exit(1)
-    emit([r for r in rows if bool(r.get("gpu")) == gpu and
+    def is_gpu(row):
+        return row.get("gpu", False) or row.get("size_slug", "").startswith("gpu-")
+    emit([r for r in rows if is_gpu(r) == gpu and
           ("--tag-name" not in args or flag("--tag-name") in r["tags"])])
 elif args[2] == "create":
     with Path("droplet-creates").open("a") as f:

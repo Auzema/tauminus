@@ -328,6 +328,60 @@ async fn digitalocean_create_keeps_verified_token_even_if_the_context_changes_be
 }
 
 #[tokio::test]
+async fn doctl_can_omit_empty_tags_on_an_unrelated_gpu() {
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let desktop = fixture(dir);
+    let ask = request();
+    // The JSON object emitted by doctl 2.16.0 for an untagged GPU in the loopback fixture.
+    let gpu = json!({
+        "id": 8001, "name": "renamed", "region": {"slug": "nyc3"},
+        "size_slug": "gpu-fixture", "status": "off", "volume_ids": null
+    });
+    let write_rows = |rows: serde_json::Value| {
+        std::fs::write(dir.join("droplets.json"), rows.to_string()).unwrap();
+    };
+
+    for (field, value) in [
+        ("id", json!(0)),
+        ("name", json!("")),
+        ("name", json!(" ")),
+        ("region", json!({})),
+        ("region", json!({"slug": "New York"})),
+        ("tags", json!(null)),
+        ("tags", json!("broken")),
+        ("tags", json!([7])),
+    ] {
+        let mut malformed = gpu.clone();
+        malformed["id"] = 8000.into();
+        malformed[field] = value;
+        write_rows(json!([malformed, gpu]));
+        assert!(
+            desktop.list(&ask.scope).await.unwrap().incomplete,
+            "unexpectedly accepted malformed {field}"
+        );
+    }
+    let checkout = dir.join("checkout");
+    assert!(desktop.create(&ask, &checkout).await.is_err());
+    assert!(!dir.join("droplet-creates").exists());
+    write_rows(json!([gpu]));
+    let inventory = desktop.list(&ask.scope).await.unwrap();
+    assert!(!inventory.incomplete && inventory.machines.is_empty());
+    let receipt = desktop.create(&ask, &checkout).await.unwrap();
+    assert_eq!(receipt.instance_id, "8002");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("droplet-creates"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!dir.join("droplet-deletes").exists());
+}
+
+#[tokio::test]
 async fn untagged_gpu_remains_visible_after_restart_until_complete_team_inventory_confirms_absence()
 {
     let tmp = tempfile::tempdir().unwrap();
@@ -346,10 +400,8 @@ async fn untagged_gpu_remains_visible_after_restart_until_complete_team_inventor
     let tagged = reopened.list(&scope).await.unwrap();
     assert!(!tagged.incomplete);
     assert_eq!(tagged.machines, [target.clone()]);
-    rows[0]["tags"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|tag| tag != "tauminus-worktree-v1");
+    rows[0].as_object_mut().unwrap().remove("tags");
+    rows[0]["name"] = "renamed".into();
     std::fs::write(&path, rows.to_string()).unwrap();
     for mode in ["ok", "gpu-list-failed"] {
         std::fs::write(dir.join("do-mode"), mode).unwrap();

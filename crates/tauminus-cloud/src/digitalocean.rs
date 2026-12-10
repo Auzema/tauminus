@@ -313,9 +313,23 @@ impl Clis {
         let mut launches = std::collections::BTreeSet::new();
         let mut rows = s.list(false, true).await?;
         for gpu in s.list(true, false).await? {
-            match gpu["tags"].as_array() {
-                Some(tags) if tags.iter().any(|tag| tag.as_str() == Some(OWNER)) => rows.push(gpu),
-                Some(tags) if tags.iter().all(Value::is_string) => {}
+            match gpu.get("tags") {
+                Some(Value::Array(tags)) if tags.iter().any(|tag| tag.as_str() == Some(OWNER)) => {
+                    rows.push(gpu);
+                }
+                Some(Value::Array(tags)) if tags.iter().all(Value::is_string) => {}
+                None => {
+                    // doctl omits empty tags. Only accept the omission on an identifiable Droplet.
+                    let identifiable = gpu["id"].as_u64().is_some_and(|id| id > 0)
+                        && gpu["name"]
+                            .as_str()
+                            .is_some_and(|name| !name.trim().is_empty())
+                        && gpu
+                            .pointer("/region/slug")
+                            .and_then(Value::as_str)
+                            .is_some_and(|region| slug(region, 32));
+                    result.incomplete |= !identifiable;
+                }
                 _ => result.incomplete = true,
             }
         }
