@@ -1,11 +1,11 @@
 <p align="center"><img height="100" src="https://raw.githubusercontent.com/tauri-apps/wry/refs/heads/dev/.github/splash.png" alt="WRY Webview Rendering library" /></p>
 
 [![](https://img.shields.io/crates/v/wry?style=flat-square)](https://crates.io/crates/wry) [![](https://img.shields.io/docsrs/wry?style=flat-square)](https://docs.rs/wry/)
-[![License](https://img.shields.io/badge/License-MIT%20or%20Apache%202-green.svg)](https://opencollective.com/tauri)
+[![License](https://img.shields.io/badge/License-MIT%20or%20Apache%202-green.svg)](#license)
 [![Chat Server](https://img.shields.io/badge/chat-discord-7289da.svg)](https://discord.gg/SpmNs4S)
 [![website](https://img.shields.io/badge/website-tauri.app-purple.svg)](https://tauri.app)
 [![https://good-labs.github.io/greater-good-affirmation/assets/images/badge.svg](https://good-labs.github.io/greater-good-affirmation/assets/images/badge.svg)](https://good-labs.github.io/greater-good-affirmation)
-[![support](https://img.shields.io/badge/sponsor-Open%20Collective-blue.svg)](https://opencollective.com/tauri)
+[![Support Tauri on Open Collective](https://img.shields.io/badge/sponsor-Open%20Collective-blue.svg)](https://tauri.app/contribute/)
 
 Wry is a cross-platform WebView rendering library.
 
@@ -293,18 +293,18 @@ Wry uses a set of feature flags to toggle several advanced features.
     <tr>
       <td align="center" valign="middle">
         <a href="https://crabnebula.dev" target="_blank">
-          <img src=".github/sponsors/crabnebula.svg" alt="CrabNebula" width="283">
+          <img src="https://raw.githubusercontent.com/tauri-apps/wry/77a538dbd176c31ea3f354ff0c80d1b698862106/.github/sponsors/crabnebula.svg" alt="CrabNebula" width="283">
         </a>
       </td>
     </tr>
   </tbody>
 </table>
 
-For the complete list of sponsors please visit our [website](https://tauri.app#sponsors) and [Open Collective](https://opencollective.com/tauri).
+Tauri lists its [Open Collective and GitHub sponsors](https://tauri.app/). To contribute through Open Collective, choose "Support on Open Collective" on [Tauri's contribution page](https://tauri.app/contribute/).
 
 ### License
 
-Apache-2.0/MIT
+[Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT).
 
 [`tao`]: https://docs.rs/tao
 [`winit`]: https://docs.rs/winit

@@ -768,7 +768,7 @@ accounted for 2,504 and 2,220 KiB of those differences. All four runs kept 64
 streams, refused the 65th at both boundaries and delivered 40 status probes
 each. The second baseline failed the 100 ms latency check. All four exceeded
 the backend RSS and combined idle CPU budgets, and CPU and latency changed
-direction between pairs. [Four raw reports and sampling details](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7525321419)
+direction between pairs. [Four raw reports and sampling details (GitHub API)](https://api.github.com/repos/KKloudTarus/tauminus/issues/comments/7525321419)
 
 Two further Linux WebKitGTK runs used the same instrumented release based on
 `a0a4ff0b`. The original full-load window ran before all 40 status probes.
