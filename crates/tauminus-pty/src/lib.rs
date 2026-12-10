@@ -309,9 +309,28 @@ fn read_loop(
     _drained: std_mpsc::Sender<()>,
     readiness: &PtyReadiness,
 ) {
-    let mut buffer = vec![0u8; READ_BUFFER_BYTES];
+    // Linux faults in only the pages a PTY writes. Keep the full read size
+    // so that a final burst can queue ahead of the child's exit in one event.
+    #[cfg(target_os = "linux")]
+    if let Ok(mut pages) = memmap2::MmapMut::map_anon(READ_BUFFER_BYTES) {
+        return read_into(&mut *reader, events, readiness, &mut pages);
+    }
+    read_into(
+        &mut *reader,
+        events,
+        readiness,
+        &mut vec![0; READ_BUFFER_BYTES],
+    );
+}
+
+fn read_into(
+    reader: &mut dyn Read,
+    events: &mpsc::Sender<TerminalEvent>,
+    readiness: &PtyReadiness,
+    buffer: &mut [u8],
+) {
     loop {
-        match reader.read(&mut buffer) {
+        match reader.read(buffer) {
             Ok(0) => return,
             Ok(n) => {
                 if events

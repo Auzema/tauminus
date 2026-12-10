@@ -30,6 +30,9 @@ tracing.workspace = true
 nix = { version = "0.28", default-features = false, features = ["dir", "fs", "signal", "poll", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Safe anonymous mappings fault in reader scratch pages on demand. Maintained by
+# the memmap2 project under MIT OR Apache-2.0.
+memmap2 = "=0.9.12"
 xattr = "1.6.1"
 
 [dev-dependencies]

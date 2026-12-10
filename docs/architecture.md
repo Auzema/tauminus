@@ -670,7 +670,66 @@ in reverse order. All four retained 64 streams, rejected the 65th, and
 delivered the status event in 12.91–22.63 ms p95. The two CPU comparisons
 favored the wait, but all four runs exceeded both resource budgets.
 
-A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
+On Ubuntu 22.04 under WSL2 (Ryzen 7 7800X3D, WebKitGTK 2.50.4), a production
+release with the session fixture compared the 64 KiB heap buffer with a
+64 KiB anonymous mapping for each Linux PTY reader. All six trials retained
+the original 64 PTYs and used the Bench renderer on Xvfb.
+
+| Linux reader buffer, in run order | Backend peak RSS, 1 / 64 PTYs | WebKit peak RSS, 64 PTYs | Full-load idle CPU | Status p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Heap control | 172.86 / 194.36 MiB | 630.59 MiB | 2.150% | 29.13 ms |
+| Anonymous mapping | 176.49 / 183.32 MiB | 624.01 MiB | 2.150% | 24.78 ms |
+| Anonymous mapping, repeat | 175.18 / 190.12 MiB | 632.64 MiB | 2.166% | 38.09 ms |
+| Heap control, repeat | 173.87 / 192.71 MiB | 629.79 MiB | 2.200% | 21.10 ms |
+| Anonymous mapping, additional pair | 172.38 / 188.75 MiB | 631.32 MiB | 2.183% | 26.54 ms |
+| Heap control, additional pair | 170.45 / 191.91 MiB | 631.78 MiB | 2.216% | 27.58 ms |
+
+The mapped reader saved 11.04 and 2.59 MiB of full-load backend RSS against
+the adjacent controls. One-tab backend RSS rose in both pairs. Separate
+measurements found 3,840 KiB of resident pages wholly inside the 64 heap
+buffers. The mapped buffers occupied 256 KiB in total, one 4 KiB page per
+reader. The additional pair saved 3.16 MiB of full-load RSS. The first pair
+had no observed compiler activity and had essentially identical idle CPU.
+The repeated control had an eight-second gap in compiler observation, and
+the additional mapped run overlapped compilation. All six samples exceeded
+128 MiB backend RSS and 1% idle CPU. The cap stays at 64.
+
+The Linux Bench release also ran the fixture before and after the xterm.js
+scrollback changes in #747. The heap reader reached 188.22 and 193.82 MiB
+of full-load backend RSS on the parent commit. Its adjacent runs on
+`1c0af412` reached 194.05 and 192.92 MiB. The change in backend peak
+went in opposite directions. On that same revision, the mapped PTY reader
+reached 189.63 and 189.69 MiB.
+
+All 64 PTYs measured 86 columns by 34 rows. Replaying a short primary
+line and the fixture's alternate-screen output at that size used 24,566 B
+of screen-model heap per pane. Allocating a row's character buffer on
+first write reduced that to 1,862 B, a saving of 1.39 MiB across 64 panes.
+Scrolling reuses the buffers of previously populated rows.
+
+| Screen rows, in run order | Backend peak RSS, 1 / 64 PTYs | WebKit peak RSS, 64 PTYs | Full-load idle CPU | Status p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Eager allocation | 172.74 / 190.45 MiB | 637.00 MiB | 2.116% | 21.87 ms |
+| Allocation on first write | 172.27 / 188.07 MiB | 639.19 MiB | 2.050% | 18.19 ms |
+| Allocation on first write, repeat | 172.18 / 189.14 MiB | 636.36 MiB | 2.066% | 21.79 ms |
+| Eager allocation, repeat | 172.75 / 190.11 MiB | 639.85 MiB | 2.100% | 16.25 ms |
+
+These four runs used the same #747 frontend and mapped PTY reader. Each
+retained all 64 original terminals, 500 detached records, 20 SSH links and
+20 journal readers. Both 65th-stream requests returned their cap reasons,
+and all 40 status probes completed in each run. The compiler monitor
+recorded zero compiler ticks in the four full-load windows. Allocating
+rows on first write reduced peak backend RSS by 2.38 and 0.97 MiB against
+the adjacent controls. Both new CPU readings stayed above 2% of one core.
+The backend RSS and idle CPU limits remain open. The cap stays at 64.
+
+Exposing the WSL graphics driver on the Ryzen runner gave the X11 display an
+accelerated D3D12 AMD Radeon renderer. Tauminus and WebKit both opened the
+GPU device. The original full fixture used 295.66 MiB of backend RSS and
+4.183% CPU with shipping renderer settings. A standalone GTK3 window
+displaying one paragraph through WebKit used 222.88 MiB on that hardware path.
+
+A standalone GTK3 process on the earlier Intel Xvfb host used 124.43 MiB RSS with
 one WebKitGTK webview displaying a single paragraph. The sample came from
 `/proc/<pid>/status` three seconds after `WEBKIT_LOAD_FINISHED`, at a
 1,100 × 720 window size with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The LLVM
@@ -738,6 +797,41 @@ stream IDs survived, and all 500 detached records stayed in the list.
 Bench warns on these two known misses and records them under `expected_misses`
 in `session-load.json`. If either budget passes, Bench fails so its #223
 exemption can be removed. Fixture, sampling and latency failures remain fatal.
+
+#### Results from the Linux PTY reader and screen changes
+
+The two matched runs on `669bad46` used 188.07 and 189.14 MiB of backend
+RSS, 60.07 and 61.14 MiB over the 128 MiB budget. Combined idle CPU was
+2.050% and 2.066% of one core over 60 seconds, 1.050 and 1.066 percentage
+points above the 1% budget. WebKit used 639.19 and 636.36 MiB separately.
+All 64 original PTYs survived both cap refusals. The 40 status probes in
+each run reached the rendered list at 18.19 and 21.79 ms p95.
+[Full-load measurements](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7561671077)
+
+Seven designs had native Linux comparisons against controls. Each line below
+describes a different change. CPU differences use percentage points of one
+core. The hosts and release configurations differed across comparisons.
+
+| Design | Measured result and decision |
+| --- | --- |
+| Fault in a 64 KiB Linux PTY read buffer on demand | Kept. Full-load backend RSS fell 11.04, 2.59 and 3.16 MiB against the adjacent heap controls. The reader still delivered all 8,196 final bytes under queue pressure. |
+| Allocate native screen rows on first write | Kept. Backend RSS fell 2.38 and 0.97 MiB. At the fixture's 86×34 geometry the quiet screen's heap fell from 24,566 to 1,862 B per pane. |
+| Subscribe only timestamp labels to the Agents clock | CPU rose from 0.633% to 0.833% and from 0.733% to 0.867%. [Paired runs](https://github.com/pho-veteran/tauminus/actions/runs/48269678346) |
+| Drive the focused block cursor with a timer | CPU fell 0.383 and 0.183 points. Terminal output replaced the cursor cell, and the timer continued after detach and disposal. [Cursor comparison](https://github.com/pho-veteran/tauminus/actions/runs/48284161325) |
+| Apply CSS containment to offscreen Agents rows | CPU rose 0.533 and 0.083 points. Backend RSS fell 788 and 152 KiB. [Row containment comparison](https://github.com/pho-veteran/tauminus/actions/runs/48325541988) |
+| Compile the desktop crate with size optimization | The size-optimized build saved 21.11 and 1.98 MiB of backend RSS on adjacent runs. Their peaks were 176.61 and 189.42 MiB, and both still exceeded the idle CPU budget. [Release comparison](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7554236897) |
+| Limit glibc to two allocator arenas | Backend RSS fell 15.50 and 3.24 MiB. The setting applies to the entire process tree. [Allocator comparison](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7557617799) |
+
+The two budget misses need a follow-up after merge. On the measured Linux
+release, file-backed pages in the backend already occupied 135.96–136.55 MiB
+at one PTY. In a separate trace, 71% of the WebKit content process's
+anonymous-memory growth occurred by the time all 64 tabs opened, before SSH
+links and agent records were added. With the steady cursor selected, a
+full-load window with zero observed outside CPU ticks still used 1.433% of
+one core. These measurements give the follow-up separate starting points
+for backend memory and web-content CPU. The functional gates and both budget
+exemptions stay in Bench.
+[Process, thread and window measurements](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7561671077)
 
 ### Ending a session
 

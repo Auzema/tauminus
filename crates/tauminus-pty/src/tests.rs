@@ -19,6 +19,89 @@ fn default_pty_pipeline_bound_is_832_kib_per_stream() {
     assert_eq!(config.max_sessions * pipeline, 52 * 1024 * 1024);
 }
 
+#[test]
+fn queued_exit_follows_the_complete_final_read() {
+    struct Burst {
+        next: usize,
+        tail: io::Cursor<Vec<u8>>,
+        ready: Option<std_mpsc::Sender<()>>,
+        delivered: Option<std_mpsc::Sender<()>>,
+        resume: std_mpsc::Receiver<()>,
+        eof: bool,
+    }
+    impl Read for Burst {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.eof, "read past EOF");
+            if self.next < EVENT_QUEUE {
+                dst[0] = u8::try_from(self.next).unwrap();
+                self.next += 1;
+                return Ok(1);
+            }
+            if let Some(ready) = self.ready.take() {
+                ready.send(()).unwrap();
+            } else if let Some(delivered) = self.delivered.take() {
+                // read_loop has queued the preceding chunk. Hold the next
+                // OS read until the waiter's exit event has its queue slot.
+                delivered.send(()).unwrap();
+                self.resume.recv_timeout(TIMEOUT).unwrap();
+            }
+            let n = self.tail.read(dst)?;
+            self.eof = n == 0;
+            Ok(n)
+        }
+    }
+    let mut tail = vec![b'a'; 4096];
+    tail.extend_from_slice(&[b'b'; 4096]);
+    let (ready, final_read) = std_mpsc::channel();
+    let (delivered, enqueued) = std_mpsc::channel();
+    let (go, resume) = std_mpsc::channel();
+    let source = Burst {
+        next: 0,
+        tail: io::Cursor::new(tail.clone()),
+        ready: Some(ready),
+        delivered: Some(delivered),
+        resume,
+        eof: false,
+    };
+    let (tx, mut rx) = mpsc::channel(EVENT_QUEUE);
+    let output = tx.clone();
+    let (drained, done) = std_mpsc::channel();
+    let reader = thread::spawn(move || {
+        read_loop(Box::new(source), &output, drained, &PtyReadiness::default())
+    });
+    final_read.recv_timeout(TIMEOUT).unwrap();
+    assert!(matches!(
+        done.recv_timeout(EXIT_DRAIN),
+        Err(std_mpsc::RecvTimeoutError::Timeout)
+    ));
+    let Some(TerminalEvent::Output(mut received)) = rx.blocking_recv() else {
+        panic!("missing first output");
+    };
+    // Only the reader can refill this slot. Observe its pending output before
+    // the waiter gets to send Exited, regardless of thread scheduling.
+    enqueued.recv_timeout(TIMEOUT).unwrap();
+    let Ok(TerminalEvent::Output(bytes)) = rx.try_recv() else {
+        panic!("missing second output");
+    };
+    received.extend(bytes);
+    tx.try_send(TerminalEvent::Exited { code: Some(0) })
+        .unwrap();
+    go.send(()).unwrap();
+    loop {
+        let event = rx.try_recv().unwrap();
+        match event {
+            TerminalEvent::Output(chunk) => received.extend(chunk),
+            TerminalEvent::Exited { code: Some(0) } => break,
+            other => panic!("unexpected PTY event: {other:?}"),
+        }
+    }
+    drop(rx);
+    reader.join().unwrap();
+    assert_eq!(received.len(), EVENT_QUEUE + tail.len());
+    assert_eq!(&received[..EVENT_QUEUE], &[0, 1, 2, 3]);
+    assert_eq!(&received[EVENT_QUEUE..], tail);
+}
+
 fn shell(program: &str, args: &[&str]) -> LocalShell {
     LocalShell {
         program: Some(program.into()),
