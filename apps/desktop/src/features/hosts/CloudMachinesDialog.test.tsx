@@ -162,7 +162,7 @@ it("keeps successful scope results alongside scan failures and uses the selected
   );
   await expect
     .element(page.getByRole("alert").filter({ hasText: "Account unavailable" }))
-    .toHaveTextContent("111111111111 Â· us-east-1 Â· fixture: Account unavailable");
+    .toHaveTextContent("111111111111 · us-east-1 · fixture: Account unavailable");
   const second = page.getByRole("listitem").filter({ hasText: "us-west-2" });
   const warning = page.getByRole("alert").filter({ hasText: "Incomplete EC2 inventory" });
   await expect.element(warning).toBeVisible();
@@ -275,7 +275,7 @@ it("forgets only a verified-empty saved scope and shows a refusal without droppi
   await page.getByText("Saved cloud scopes with no tagged instances").click();
   const actions = page.getByRole("button", { name: /^Forget /u });
   expect(actions.elements()).toHaveLength(1);
-  const forget = button("Forget 012345678901 Â· eu-west-1 Â· fixture");
+  const forget = button("Forget 012345678901 · eu-west-1 · fixture");
   await forget.click();
   await expect.element(page.getByText("An unresolved reservation remains")).toBeVisible();
   await expect.element(forget).toBeVisible();

@@ -323,9 +323,7 @@ impl CloudMachineAsk {
 
     fn validate(&self) -> Result<(), CommandError> {
         if !(1..=24).contains(&self.ttl_hours) || !safe_word(&self.worktree, 128) {
-            return Err(invalid(
-                "Invalid worktree or 1ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ24 hour expiry.",
-            ));
+            return Err(invalid("Invalid worktree or 1–24 hour expiry."));
         }
         Launch {
             scope: self.scope.clone(),
