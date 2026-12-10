@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { startupNotices } from "@/app/startup-notices.ts";
+import { scanManagedMachines } from "@/ipc/managed-machines.ts";
 import { Palette } from "@/app/Palette.tsx";
 import "@/app/styles.css";
 
@@ -2087,3 +2089,47 @@ describe("HostsPanel", () => {
     });
   });
 });
+
+it("renders the verified historical managed lease alongside the retry notice on startup", async () => {
+  const { app } = await setup();
+  await render(<Root shell={app} />);
+  const notice = startupNotices(
+    () => app.hosts.getSnapshot().notice,
+    (text) => app.hosts.notify(text),
+  );
+  await scanManagedMachines(notice("managed"), async () => ({
+    count: 1,
+    incomplete: true,
+    selectedCount: 0,
+    selectedIncomplete: false,
+  }));
+  await expect
+    .element(
+      page.getByText(
+        /1 outstanding managed VM lease at a previously selected operator.*Could not verify a previous managed VM operator/,
+      ),
+    )
+    .toBeVisible();
+});
+
+it.each([false, true])(
+  "renders one verified alias lease when the selected inventory succeeds or fails (%s)",
+  async (failed) => {
+    const { app } = await setup();
+    await render(<Root shell={app} />);
+    const notice = startupNotices(
+      () => app.hosts.getSnapshot().notice,
+      (text) => app.hosts.notify(text),
+    );
+    await scanManagedMachines(notice("managed"), async () => ({
+      selectedCount: failed ? 0 : 1,
+      count: failed ? 1 : 0,
+      selectedIncomplete: failed,
+      incomplete: false,
+    }));
+    const message = failed
+      ? "1 outstanding managed VM lease at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease. Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry."
+      : "1 outstanding managed VM lease. Open Worktree machines in the Hosts menu to review.";
+    await expect.element(page.getByText(message, { exact: true })).toBeVisible();
+  },
+);

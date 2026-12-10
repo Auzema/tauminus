@@ -8,6 +8,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::machines::DirectoryId;
 use crate::ipc::{CommandError, ErrorCode};
 use crate::projects::ProjectsState;
 #[cfg(test)]
@@ -42,6 +43,8 @@ pub(crate) struct AzureAsk {
 struct Reservation {
     request: AzureLaunch,
     folder: PathBuf,
+    #[serde(default)]
+    directory: Option<DirectoryId>,
     identity: Option<String>,
     ttl_hours: u8,
 }
@@ -116,7 +119,7 @@ impl Book {
     async fn reconcile(
         &mut self,
         clis: &Clis,
-        folder: &Path,
+        directory: Option<&DirectoryId>,
         at: u32,
         current: Option<(&AzureScope, &AzureInventory)>,
     ) -> Result<(), CommandError> {
@@ -126,7 +129,9 @@ impl Book {
         for r in &self.rows {
             let same_scope = current.filter(|(scope, _)| **scope == r.request.scope);
             let unsettled = r.identity.is_none() && at <= r.request.expiry.saturating_add(86_400);
-            if (same_scope.is_none() && r.folder != folder) || unsettled {
+            if (same_scope.is_none() && !DirectoryId::may_match(r.directory.as_ref(), directory))
+                || unsettled
+            {
                 continue;
             }
             let visible = if let Some((_, list)) = same_scope {
@@ -166,11 +171,15 @@ impl Book {
     pub(super) async fn check_other_provider(
         &mut self,
         clis: &Clis,
-        folder: &Path,
+        directory: Option<&DirectoryId>,
         at: u32,
     ) -> Result<(), CommandError> {
-        self.reconcile(clis, folder, at, None).await?;
-        if self.rows.iter().any(|r| &r.folder == folder) {
+        self.reconcile(clis, directory, at, None).await?;
+        if self
+            .rows
+            .iter()
+            .any(|r| DirectoryId::may_match(r.directory.as_ref(), directory))
+        {
             return Err(CommandError::new(
                 ErrorCode::LimitReached,
                 "An Azure VM or unresolved launch already owns this checkout. Check its lab inventory.",
@@ -270,6 +279,7 @@ where
 {
     let checkout = resolve().await?;
     let folder = &checkout.folder;
+    let directory = checkout.persistent_directory();
     let identity = super::checkout::identity(folder).await?;
     let request = ask.request(folder, now()?)?;
     let lab = azure.clis.azure_lab(&request.scope).await.map_err(failed)?;
@@ -290,7 +300,7 @@ where
         .await?;
     books
         .cli
-        .check_other_provider(&azure.clis, folder, now()?)
+        .check_other_provider(&azure.clis, directory.as_ref(), now()?)
         .await?;
     let book = &mut books.azure;
     let list = azure
@@ -307,10 +317,24 @@ where
     if request.expiry <= at {
         return Err(failed("The approved expiry has passed"));
     }
-    book.reconcile(&azure.clis, folder, at, Some((&request.scope, &list)))
-        .await?;
+    book.reconcile(
+        &azure.clis,
+        directory.as_ref(),
+        at,
+        Some((&request.scope, &list)),
+    )
+    .await?;
     revalidate().await?;
-    if let Some(r) = book.rows.iter_mut().find(|r| &r.folder == folder) {
+    let mut candidates = book
+        .rows
+        .iter_mut()
+        .filter(|r| DirectoryId::may_match(r.directory.as_ref(), directory.as_ref()));
+    if let Some(r) = candidates.next() {
+        if directory.is_none() || r.directory.is_none() || candidates.next().is_some() {
+            return Err(failed(
+                "An existing Azure reservation may own this checkout. Review the original lab inventory before retrying.",
+            ));
+        }
         if r.ttl_hours != ask.ttl_hours
             || r.request.scope != request.scope
             || r.request.image != request.image
@@ -361,6 +385,7 @@ where
     book.rows.push(Reservation {
         request: request.clone(),
         folder: folder.clone(),
+        directory,
         identity: None,
         ttl_hours: ask.ttl_hours,
     });

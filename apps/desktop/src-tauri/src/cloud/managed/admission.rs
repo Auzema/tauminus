@@ -14,14 +14,14 @@ use crate::cloud::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
 };
 use tauminus_cloud::Clis;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Claim {
     folder: PathBuf,
@@ -59,9 +59,6 @@ impl Claims {
         save_rows(&self.file, &self.rows)
     }
 
-    fn get(&self, approval: &str) -> Option<Claim> {
-        self.rows.iter().find(|r| r.approval == approval).cloned()
-    }
     fn replace(&mut self, claim: Claim, previous: Option<&str>) -> Result<(), CommandError> {
         self.rows
             .retain(|r| r.approval != claim.approval && Some(r.approval.as_str()) != previous);
@@ -82,9 +79,12 @@ impl Claims {
     ) -> Result<Option<(Claim, Lease)>, CommandError> {
         // A path-only row may have moved even if its old pathname still exists.
         // Only two known, different directory IDs establish a different checkout.
-        let candidates: Vec<_> = self.rows.iter().filter(|r| {
-            !matches!((r.directory.as_ref(), directory), (Some(old), Some(current)) if old != current)
-        }).cloned().collect();
+        let candidates: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| DirectoryId::may_match(r.directory.as_ref(), directory))
+            .cloned()
+            .collect();
         let mut occupying = None;
         for mut row in candidates {
             let owner = row.owner(endpoint)?;
@@ -203,6 +203,29 @@ impl Claim {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoricalOperator {
+    endpoint: String,
+    operator_id: String,
+}
+
+impl HistoricalOperator {
+    fn owner(self) -> Result<(Endpoint, String), CommandError> {
+        if !valid_id(&self.operator_id, 16) {
+            return Err(failed("Invalid historical operator ledger ID."));
+        }
+        Ok((Managed::parse_endpoint(&self.endpoint)?, self.operator_id))
+    }
+}
+
+fn valid_inventory(leases: &[Lease]) -> bool {
+    leases.len() <= 4
+        && leases
+            .iter()
+            .all(|l| valid_id(&l.checkout_id, 32) && valid_id(&l.lease_id, 16))
+}
+
 impl Managed {
     pub(super) fn remember_selected_owner(&self) -> Result<(), CommandError> {
         let Ok(previous) = self.endpoint() else {
@@ -228,55 +251,186 @@ impl Managed {
         })?))
     }
 
-    pub(super) async fn previous_leases(&self) -> Result<u32, CommandError> {
-        let snapshot: Vec<Claim> = read_rows(&self.dir.join("admission.json"))?;
-        if snapshot.is_empty() {
-            return Ok(0);
-        }
-        let selected = self
-            .settings()?
-            .endpoint
-            .map(|base| Self::parse_endpoint(&base))
-            .transpose()?;
-        let route = selected.as_ref().map(route_id);
-        if let Some(endpoint) = &selected
-            && snapshot
-                .iter()
-                .any(|claim| Some(&claim.route) == route.as_ref())
-        {
-            let ledger = self.operator_id(endpoint).await?;
-            if snapshot
-                .iter()
-                .any(|claim| Some(&claim.route) == route.as_ref() && claim.operator_id != ledger)
-            {
-                return Err(failed(
-                    "Restore the original managed account at this endpoint to verify its outstanding reservations.",
-                ));
+    pub(super) async fn previous_leases(
+        &self,
+    ) -> Result<super::ManagedStartupInventory, CommandError> {
+        let mut summary = super::ManagedStartupInventory::default();
+        let selected = match self.settings().and_then(|s| {
+            s.endpoint
+                .map(|base| Self::parse_endpoint(&base))
+                .transpose()
+        }) {
+            Ok(endpoint) => endpoint,
+            Err(_) => {
+                summary.selected_incomplete = true;
+                None
+            }
+        };
+        let selected_route = selected.as_ref().map(route_id);
+        let claims =
+            read_rows::<Vec<Claim>>(&self.dir.join("admission.json")).unwrap_or_else(|_| {
+                summary.incomplete = true;
+                Vec::new()
+            });
+        let mut owners = Vec::new();
+        for claim in &claims {
+            match claim.owner(selected.as_ref()) {
+                Ok(owner) if valid_id(&claim.operator_id, 16) => {
+                    owners.push((owner, claim.operator_id.clone()))
+                }
+                _ => summary.incomplete = true,
             }
         }
-        let mut count = 0;
-        for prior in snapshot {
-            if Some(&prior.route) == route.as_ref() {
+        match self.historical_operators() {
+            Ok(origins) => {
+                for origin in origins {
+                    match origin.owner() {
+                        Ok(owner) => owners.push(owner),
+                        Err(_) => summary.incomplete = true,
+                    }
+                }
+            }
+            Err(_) => summary.incomplete = true,
+        }
+
+        let selected_id = if let Some(endpoint) = selected {
+            match self.operator_id(&endpoint).await {
+                Ok(id) => {
+                    owners.insert(0, (endpoint, id.clone()));
+                    Some(id)
+                }
+                Err(_) => {
+                    summary.selected_incomplete = true;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut visited = BTreeSet::new();
+        let mut current = BTreeSet::new();
+        let mut historical = BTreeSet::new();
+        let mut settled = BTreeMap::new();
+        for (owner, id) in owners {
+            let route = route_id(&owner);
+            if !visited.insert((route.clone(), id.clone())) {
                 continue;
             }
-            // Fencing an approval must serialize with dispatch. Re-read the row
-            // under the same locks before releasing it on its owner's reply.
-            let locks = self.directories()?.lock()?;
-            let mut claims = Claims::open(self, &locks)?;
-            let Some(claim) = claims.get(&prior.approval) else {
+            let is_selected = Some(&route) == selected_route.as_ref();
+            if is_selected && Some(&id) != selected_id.as_ref() {
+                summary.incomplete = true;
                 continue;
+            }
+            let reply = self
+                .call_at(
+                    &owner,
+                    &Request::OperatorInventory {
+                        operator_id: id.clone(),
+                    },
+                )
+                .await;
+            let leases = match reply {
+                Ok(Reply::OperatorInventory {
+                    operator_id,
+                    leases,
+                }) if operator_id == id && valid_inventory(&leases) => leases,
+                _ => {
+                    if is_selected {
+                        summary.selected_incomplete = true;
+                    } else {
+                        summary.incomplete = true;
+                    }
+                    continue;
+                }
             };
-            if Some(&claim.route) == route.as_ref() {
+            let observed = if is_selected {
+                &mut current
+            } else {
+                &mut historical
+            };
+            observed.extend(leases.iter().map(|l| (id.clone(), l.lease_id.clone())));
+            if leases
+                .iter()
+                .any(|l| l.status == tauminus_cloud::managed::ManagedStatus::Unverified)
+            {
                 continue;
             }
-            let owner = claim.owner(selected.as_ref())?;
-            if claim.resolve(self, &owner).await?.is_some() {
-                count += 1;
-            } else {
-                claims.release(&claim.approval)?;
+            for claim in claims
+                .iter()
+                .filter(|c| c.route == route && c.operator_id == id)
+            {
+                let Some(lease_id) = &claim.lease else {
+                    continue;
+                };
+                if leases
+                    .iter()
+                    .any(|l| &l.lease_id == lease_id || l.checkout_id == claim.checkout)
+                {
+                    continue;
+                }
+                match self.settled_receipt(&owner, claim, lease_id).await {
+                    Ok(true) => {
+                        settled.insert(claim.approval.clone(), claim);
+                    }
+                    Ok(false) => {}
+                    Err(_) => summary.incomplete = true,
+                }
             }
         }
-        Ok(count)
+        summary.selected_count =
+            u32::try_from(current.len()).map_err(|_| failed("Too many selected leases."))?;
+        summary.count = u32::try_from(historical.difference(&current).count())
+            .map_err(|_| failed("Too many historical leases."))?;
+        if !settled.is_empty() && self.retire_unchanged(&settled).is_err() {
+            summary.incomplete = true;
+        }
+        Ok(summary)
+    }
+
+    async fn settled_receipt(
+        &self,
+        owner: &Endpoint,
+        claim: &Claim,
+        lease_id: &str,
+    ) -> Result<bool, CommandError> {
+        let receipt = tauminus_cloud::managed::ApprovalReceipt {
+            approval_id: claim.approval.clone(),
+            approved_at: claim.approved_at,
+            checkout_id: claim.checkout.clone(),
+            lease_id: lease_id.to_owned(),
+        };
+        let reply = self
+            .call_at(
+                owner,
+                &Request::InspectApproval {
+                    operator_id: claim.operator_id.clone(),
+                    receipt: receipt.clone(),
+                },
+            )
+            .await?;
+        match reply {
+            Reply::ApprovalStatus {
+                operator_id,
+                receipt: echoed,
+                settled,
+            } if operator_id == claim.operator_id && echoed == receipt => Ok(settled),
+            _ => Err(failed(
+                "The original operator did not verify the approval receipt.",
+            )),
+        }
+    }
+
+    fn retire_unchanged(&self, settled: &BTreeMap<String, &Claim>) -> Result<(), CommandError> {
+        let locks = self.directories()?.lock()?;
+        let mut claims = Claims::open(self, &locks)?;
+        let before = claims.rows.len();
+        claims
+            .rows
+            .retain(|row| settled.get(&row.approval).copied() != Some(row));
+        if claims.rows.len() != before {
+            claims.save()?;
+        }
+        Ok(())
     }
 
     pub(super) async fn operator_id(&self, endpoint: &Endpoint) -> Result<String, CommandError> {
@@ -301,6 +455,65 @@ impl Managed {
                 .map_err(|_| failed("Cannot read managed admission version."))?)
     }
 
+    fn historical_operators(&self) -> Result<Vec<HistoricalOperator>, CommandError> {
+        let path = self.dir.join("legacy-operators.json");
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && !self.requires_migration()? =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(_) => {
+                return Err(failed(
+                    "Reconcile this installation's historical managed operators in legacy-operators.json before launching a VM.",
+                ));
+            }
+        };
+        let mut bytes = Vec::new();
+        file.take(16385)
+            .read_to_end(&mut bytes)
+            .map_err(|_| failed("Cannot read the historical operator list."))?;
+        let origins: Vec<HistoricalOperator> =
+            serde_json::from_slice(&bytes).map_err(|_| failed("Invalid legacy-operators.json."))?;
+        if bytes.len() > 16384 || origins.is_empty() || origins.len() > 32 {
+            return Err(failed(
+                "Supply the original managed operators for this installation.",
+            ));
+        }
+        Ok(origins)
+    }
+
+    async fn legacy_inventory(
+        &self,
+        endpoint: &Endpoint,
+        expected: &str,
+    ) -> Result<Vec<Lease>, CommandError> {
+        let reply = self
+            .call_at(
+                endpoint,
+                &Request::ReconcileLegacyInventory {
+                    operator_id: expected.to_owned(),
+                },
+            )
+            .await?;
+        let Reply::LegacyInventory {
+            operator_id,
+            leases,
+        } = reply
+        else {
+            return Err(failed(
+                "The original operator did not reconcile its inventory.",
+            ));
+        };
+        if operator_id != expected || !valid_inventory(&leases) {
+            return Err(failed("Invalid historical operator inventory."));
+        }
+
+        Ok(leases)
+    }
+
     async fn legacy_admission(
         &self,
         claims: &Claims,
@@ -311,56 +524,11 @@ impl Managed {
         if !self.requires_migration()? {
             return Ok(None);
         }
-        // The old desktop saved no operator outside its optional SSH pins.
-        // An empty response from today's endpoint cannot establish past ownership.
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Origin {
-            endpoint: String,
-            operator_id: String,
-        }
-        let path = self.dir.join("legacy-operators.json");
-        let mut bytes = Vec::new();
-        fs::File::open(path).and_then(|f|f.take(16385).read_to_end(&mut bytes)).map_err(|_|failed("Reconcile this installation's historical managed operators in legacy-operators.json before launching a VM."))?;
-        let origins: Vec<Origin> =
-            serde_json::from_slice(&bytes).map_err(|_| failed("Invalid legacy-operators.json."))?;
-        if bytes.len() > 16384 || origins.is_empty() || origins.len() > 32 {
-            return Err(failed(
-                "Supply the original managed operators for this installation.",
-            ));
-        }
         let mut selected = None;
-        for origin in origins {
-            if !valid_id(&origin.operator_id, 16) {
-                return Err(failed("Invalid historical operator ledger ID."));
-            }
-            let endpoint = Self::parse_endpoint(&origin.endpoint)?;
+        for origin in self.historical_operators()? {
+            let (endpoint, operator_id) = origin.owner()?;
             let route = route_id(&endpoint);
-            let reply = self
-                .call_at(
-                    &endpoint,
-                    &Request::ReconcileLegacyInventory {
-                        operator_id: origin.operator_id.clone(),
-                    },
-                )
-                .await?;
-            let Reply::LegacyInventory {
-                operator_id,
-                leases,
-            } = reply
-            else {
-                return Err(failed(
-                    "The original operator did not reconcile its inventory.",
-                ));
-            };
-            if operator_id != origin.operator_id
-                || leases.len() > 4
-                || leases
-                    .iter()
-                    .any(|l| !valid_id(&l.checkout_id, 32) || !valid_id(&l.lease_id, 16))
-            {
-                return Err(failed("Invalid historical operator inventory."));
-            }
+            let leases = self.legacy_inventory(&endpoint, &operator_id).await?;
 
             // Only a locally reproduced hash can associate an old lease with a
             // folder. Retain proven associations while those leases are outstanding.
@@ -475,11 +643,11 @@ pub(super) async fn create(
     let native_time = u32::try_from(at).map_err(|_| failed("Invalid reservation time."))?;
     books
         .cli
-        .check_other_provider(clis, folder, native_time)
+        .check_other_provider(clis, directory.as_ref(), native_time)
         .await?;
     books
         .azure
-        .check_other_provider(clis, folder, native_time)
+        .check_other_provider(clis, directory.as_ref(), native_time)
         .await?;
     let mut claims = Claims::open(managed, &books)?;
     let route = route_id(endpoint);

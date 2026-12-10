@@ -192,6 +192,31 @@ impl Ledger {
         tx.commit()?;
         self.exact(checkout, &id)
     }
+    /// A still-valid replay can only recover its original lease. It cannot
+    /// allocate again after that lease is gone or has a pinned instance ID.
+    pub(super) fn approval_spent(
+        &self,
+        receipt: &tauminus_cloud::managed::ApprovalReceipt,
+        now: u64,
+    ) -> Result<bool, Fault> {
+        let deadline = receipt.approved_at.saturating_add(MAX_APPROVAL_AGE);
+        if now > deadline {
+            return Ok(true);
+        }
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approvals a LEFT JOIN leases l ON l.id = a.lease
+             WHERE a.id = ? AND a.lease = ? AND a.valid_until = ?
+             AND (l.id IS NULL OR (l.checkout = ? AND l.instance IS NOT NULL)))",
+            params![
+                receipt.approval_id,
+                receipt.lease_id,
+                i64::try_from(deadline).map_err(|_| Fault::Invalid)?,
+                receipt.checkout_id
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(super) fn fence_legacy(&self, checkout: &str, now: u64) -> Result<(), Fault> {
         // A legacy Create could have been approved up to 30s ahead of the
         // operator's clock. None of those approvals can be valid after this fence.

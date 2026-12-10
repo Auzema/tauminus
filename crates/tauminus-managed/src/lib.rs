@@ -81,6 +81,12 @@ pub struct Service<P> {
     db: Ledger,
     provider: P,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InventoryMode {
+    Inspect,
+    Reconcile,
+}
+
 impl<P: Provider> Service<P> {
     /// Open one operator account. An OS lock excludes concurrent service processes for the ledger.
     pub fn open(directory: &Path, account: &str, provider: P) -> Result<Self, Fault> {
@@ -103,13 +109,52 @@ impl<P: Provider> Service<P> {
             Request::Identity => Ok(Reply::Identity {
                 operator_id: self.db.identity.clone(),
             }),
+            Request::OperatorInventory { operator_id } => {
+                if operator_id != self.db.identity {
+                    return Err(Fault::Conflict);
+                }
+                Ok(Reply::OperatorInventory {
+                    operator_id,
+                    leases: self.inventory(now, InventoryMode::Inspect).await?,
+                })
+            }
+            Request::InspectApproval {
+                operator_id,
+                receipt,
+            } => {
+                if operator_id != self.db.identity {
+                    return Err(Fault::Conflict);
+                }
+                if !valid_id(&receipt.checkout_id, 32)
+                    || !valid_id(&receipt.lease_id, 16)
+                    || !valid_id(&receipt.approval_id, 16)
+                    || receipt.approved_at > now.saturating_add(30)
+                {
+                    return Err(Fault::Invalid);
+                }
+                let settled = self.db.approval_spent(&receipt, now)?
+                    && self
+                        .inventory(now, InventoryMode::Inspect)
+                        .await?
+                        .iter()
+                        .all(|lease| {
+                            lease.status != Status::Unverified
+                                && lease.checkout_id != receipt.checkout_id
+                                && lease.lease_id != receipt.lease_id
+                        });
+                Ok(Reply::ApprovalStatus {
+                    operator_id,
+                    receipt,
+                    settled,
+                })
+            }
             Request::ReconcileLegacyInventory { operator_id } => {
                 if operator_id != self.db.identity {
                     return Err(Fault::Conflict);
                 }
                 // Unknown historical checkout hashes can also have delayed approvals.
                 self.db.fence_legacy("*", now)?;
-                let leases = self.inventory(now).await?;
+                let leases = self.inventory(now, InventoryMode::Reconcile).await?;
                 Ok(Reply::LegacyInventory {
                     operator_id,
                     leases,
@@ -148,7 +193,7 @@ impl<P: Provider> Service<P> {
                 .await
             }
             Request::List => Ok(Reply::Inventory {
-                leases: self.inventory(now).await?,
+                leases: self.inventory(now, InventoryMode::Reconcile).await?,
             }),
             Request::ReconcileApproval {
                 operator_id,
@@ -299,11 +344,11 @@ impl<P: Provider> Service<P> {
     }
 
     async fn checkout_lease(&mut self, checkout: &str, now: u64) -> Result<Option<Lease>, Fault> {
-        let leases = self.inventory(now).await?;
+        let leases = self.inventory(now, InventoryMode::Reconcile).await?;
         Ok(leases.into_iter().find(|l| l.checkout_id == checkout))
     }
 
-    async fn inventory(&mut self, now: u64) -> Result<Vec<Lease>, Fault> {
+    async fn inventory(&mut self, now: u64, mode: InventoryMode) -> Result<Vec<Lease>, Fault> {
         let mut leases = Vec::new();
         for record in self.db.all()? {
             let mut lease = record.lease();
@@ -314,11 +359,15 @@ impl<P: Provider> Service<P> {
             };
             match observed {
                 Observed::Terminated(_) => {
-                    self.db.release(&record.id)?;
+                    if mode == InventoryMode::Reconcile {
+                        self.db.release(&record.id)?;
+                    }
                     continue;
                 }
                 Observed::Active(id) => {
-                    self.db.set_instance(&record.id, &id)?;
+                    if mode == InventoryMode::Reconcile {
+                        self.db.set_instance(&record.id, &id)?;
+                    }
                     lease.status = Status::Active;
                 }
                 Observed::Absent => lease.status = Status::Pending,

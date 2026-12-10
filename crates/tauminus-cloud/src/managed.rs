@@ -16,6 +16,13 @@ pub const ENDPOINT: &str = "/v1/managed-machines";
 )]
 pub enum Request {
     Identity,
+    OperatorInventory {
+        operator_id: String,
+    },
+    InspectApproval {
+        operator_id: String,
+        receipt: ApprovalReceipt,
+    },
     ReconcileLegacyInventory {
         operator_id: String,
     },
@@ -50,6 +57,15 @@ pub enum Request {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalReceipt {
+    pub approval_id: String,
+    pub approved_at: u64,
+    pub checkout_id: String,
+    pub lease_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Lease {
     pub lease_id: String,
     pub checkout_id: String,
@@ -76,6 +92,15 @@ pub enum ManagedStatus {
 pub enum Reply {
     Identity {
         operator_id: String,
+    },
+    OperatorInventory {
+        operator_id: String,
+        leases: Vec<Lease>,
+    },
+    ApprovalStatus {
+        operator_id: String,
+        receipt: ApprovalReceipt,
+        settled: bool,
     },
     LegacyInventory {
         operator_id: String,

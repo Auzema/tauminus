@@ -105,6 +105,7 @@ else:sys.exit(2)
         book.rows.push(Reservation {
             request: old.clone(),
             folder: path.into(),
+            directory: None,
             identity: Some(SECOND.into()),
             ttl_hours: 1,
         });

@@ -736,3 +736,69 @@ async fn google_and_other_providers_share_checkout_admission_after_restart() {
         }
     }).await;
 }
+
+#[test]
+fn moved_own_cli_checkout_blocks_managed_until_the_original_vm_is_gone() {
+    use crate::ipc_tests::{app, call};
+    use crate::projects::{ProjectsState, project_set_path};
+    use tauri::Manager as _;
+
+    for aws in [false, true] {
+        for legacy in [false, true] {
+            let f = Fixture::new();
+            f.mode("success");
+            let original = checkout(&f, "original");
+            let moved = original.with_file_name("moved");
+            let (app, _scratch) = app("own-cli-moved-checkout");
+            let added = call(&app, "project_add", json!({"input":{"path": original}})).unwrap();
+            let project = added["added"]["id"].as_str().unwrap();
+            let projects = app.state::<ProjectsState>();
+            tauri::async_runtime::block_on(tokio::task::LocalSet::new().run_until(async {
+                let vms = Vms::default();
+                let (url, first) = server(f.root.path(), "127.0.0.1:0", &vms).await;
+                let resolve = || machines::project_folder(&projects, project, None);
+                let (ec2, azure) = f.clients();
+                if aws {
+                    let mut ask = serde_json::to_value(aws_ask()).unwrap();
+                    ask["worktree"] = project.into();
+                    machines::approved_create(&ec2, &serde_json::from_value(ask).unwrap(), resolve, approved).await.unwrap();
+                } else {
+                    azure::create(&azure, &super::azure_project_ask(project, None), resolve, approved).await.unwrap();
+                }
+                if legacy {
+                    let dir = if aws { &ec2.directories.cli } else { &azure.directories.azure };
+                    let ledger = dir.join("reservations.json");
+                    let mut value: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+                    let rows = if aws { &mut value["reservations"] } else { &mut value };
+                    rows[0].as_object_mut().unwrap().remove("directory");
+                    fs::write(ledger, serde_json::to_vec(&value).unwrap()).unwrap();
+                }
+                fs::rename(&original, &moved).unwrap();
+                project_set_path(app.state(), project.into(), moved.to_str().unwrap().into()).await.unwrap();
+                fs::create_dir(&original).unwrap();
+                stop(first).await;
+                let (_, restarted) = server(f.root.path(), url.trim_start_matches("http://"), &vms).await;
+                let desktop = client(&f, &url);
+                let clis = Clis::in_dirs(vec![f.root.path().into()], Duration::from_secs(10));
+                let endpoint = tauminus_cloud::managed_http::Endpoint::parse(&url).unwrap();
+                let ask = serde_json::from_value(json!({"projectId":project,"checkout":null,"ttlHours":1})).unwrap();
+                let desktop_reservations = f.root.path().join("managed-worktree-machines/admission.json");
+                let managed_launch = || managed::approved_create_with_clis(&desktop, &clis, &endpoint, &ask, resolve, approved);
+                for mode in ["active", "failed", "shutting-down"] {
+                    f.mode(mode);
+                    let result = managed_launch().await;
+                    assert_eq!(vms.0.borrow().vms.len(), 0, "managed provider allocated while own VM was {mode}, aws={aws}, legacy={legacy}");
+                    assert!(result.is_err());
+                    assert!(!desktop_reservations.exists(), "a paid approval was recorded");
+                }
+                let replacement = launch(&f, &url, &original).await;
+                assert_eq!(replacement.is_err(), legacy);
+                f.mode(if aws { "terminated" } else { "absent" });
+                managed_launch().await.unwrap();
+                assert_eq!(vms.0.borrow().vms.len(), if legacy { 1 } else { 2 });
+                assert_eq!(f.writes(if aws { "aws-writes" } else { "azure-writes" }).len(), 1);
+                stop(restarted).await;
+            }));
+        }
+    }
+}
