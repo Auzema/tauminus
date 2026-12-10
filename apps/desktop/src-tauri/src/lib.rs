@@ -1227,9 +1227,6 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(paths.clone());
     app.manage(profile_backup::BackupGate::default());
     app.manage(profile_backup::BackupPicker(profile_backup::pick::<R>));
-    app.manage(vault::key_export::KeyExportPicker(
-        vault::key_export::pick::<R>,
-    ));
     let Paths {
         config_dir,
         local_data_dir,
@@ -1420,6 +1417,7 @@ fn open_vault<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Pa
     // managed already (by tests) stands.
     vault.set_secret_source(Arc::new(tauminus_secrets::ManagerClis::new()));
     app.manage::<secrets::Consent>(Arc::new(secrets::DialogConsent(app.handle().clone())));
+    app.manage(vault::key_export::ExportPicker::<R>::default());
     vault
 }
 

@@ -110,36 +110,58 @@ impl LocalCopyStage {
                 )
                 .map_err(io::Error::other)
             };
-            let holder = open_dir(&base, &holder_name, &holder_path)?;
+            // mkdir succeeded. Keep its identity even if mode/umask prevents
+            // opening it. Never clean up a different directory at that name.
+            let stat_holder = || {
+                fstatat(
+                    Some(base.as_raw_fd()),
+                    holder_name.as_os_str(),
+                    AtFlags::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            let identity = stat_holder().map_err(|_| StageSetupResidue::error(&holder_name))?;
+            let remove_holder = || -> io::Result<()> {
+                let current = stat_holder()?;
+                if (identity.st_dev, identity.st_ino) != (current.st_dev, current.st_ino) {
+                    return Err(io::Error::other(
+                        "The staging directory changed during setup",
+                    ));
+                }
+                unlinkat(
+                    Some(base.as_raw_fd()),
+                    holder_name.as_os_str(),
+                    UnlinkatFlags::RemoveDir,
+                )?;
+                Ok(())
+            };
+            let after_cleanup = |primary, cleaned: io::Result<()>| match cleaned {
+                Ok(()) => primary,
+                Err(_) => StageSetupResidue::error(&holder_name),
+            };
+            let holder = open_dir(&base, &holder_name, &holder_path)
+                .map_err(|error| after_cleanup(error, remove_holder()))?;
             let contents = OsStr::new("contents");
             let work = holder_path.join(contents);
-            let prepared = (|| {
-                mkdirat(Some(holder.as_raw_fd()), contents, private)?;
-                before_open()?;
-                open_dir(&holder, contents, &work)
-            })();
-            return match prepared {
-                Ok(file) => Ok(Self {
-                    target,
-                    name: name.into(),
-                    base,
-                    holder_name,
-                    holder,
-                    file,
-                    path: work,
-                }),
-                Err(error) => {
-                    let _ = unlinkat(Some(holder.as_raw_fd()), contents, UnlinkatFlags::RemoveDir);
-                    if names_directory(&base, &holder_name, &holder)? {
-                        let _ = unlinkat(
-                            Some(base.as_raw_fd()),
-                            holder_name.as_os_str(),
-                            UnlinkatFlags::RemoveDir,
-                        );
-                    }
-                    Err(error)
-                }
-            };
+            mkdirat(Some(holder.as_raw_fd()), contents, private)
+                .map_err(|error| after_cleanup(io::Error::from(error), remove_holder()))?;
+            let file = before_open()
+                .and_then(|()| open_dir(&holder, contents, &work))
+                .map_err(|error| {
+                    let cleaned =
+                        unlinkat(Some(holder.as_raw_fd()), contents, UnlinkatFlags::RemoveDir)
+                            .map_err(io::Error::from)
+                            .and_then(|()| remove_holder());
+                    after_cleanup(error, cleaned)
+                })?;
+            return Ok(Self {
+                target,
+                name: name.into(),
+                base,
+                holder_name,
+                holder,
+                file,
+                path: work,
+            });
         }
         Err(failure)
     }
@@ -184,6 +206,31 @@ impl LocalCopyStage {
         Ok(())
     }
     pub fn discard_empty(&self) -> io::Result<()> {
+        self.remove_contents()?;
+        self.clean_holder();
+        Ok(())
+    }
+
+    fn finish_private_export(
+        &self,
+        result: Result<(), super::PrivateFileError>,
+    ) -> Result<(), super::PrivateFileError> {
+        // The key can have reached its destination even if the outer directory
+        // could not be removed. Tell the owner which temporary name to find.
+        if self
+            .remove_contents()
+            .and_then(|()| self.remove_holder())
+            .is_err()
+        {
+            return Err(super::PrivateFileError::cleanup(
+                result.is_ok(),
+                &self.holder_name,
+            ));
+        }
+        result
+    }
+
+    fn remove_contents(&self) -> io::Result<()> {
         let contents = OsStr::new("contents");
         if !names_directory(&self.holder, contents, &self.file)? {
             return Err(io::Error::other(
@@ -195,21 +242,52 @@ impl LocalCopyStage {
             contents,
             UnlinkatFlags::RemoveDir,
         )?;
-        self.clean_holder();
         Ok(())
     }
+
+    fn remove_holder(&self) -> io::Result<()> {
+        if !names_directory(&self.base, &self.holder_name, &self.holder)? {
+            return Err(io::Error::other(
+                "The staging directory changed before cleanup",
+            ));
+        }
+        unlinkat(
+            Some(self.base.as_raw_fd()),
+            self.holder_name.as_os_str(),
+            UnlinkatFlags::RemoveDir,
+        )?;
+        Ok(())
+    }
+
     fn clean_holder(&self) {
-        if names_directory(&self.base, &self.holder_name, &self.holder).unwrap_or(false)
-            && let Err(error) = unlinkat(
-                Some(self.base.as_raw_fd()),
-                self.holder_name.as_os_str(),
-                UnlinkatFlags::RemoveDir,
-            )
-        {
+        if let Err(error) = self.remove_holder() {
             tracing::warn!(%error, "could not remove empty directory-copy stage");
         }
     }
 }
+
+/// Only keep the app-generated name when the caller must locate an empty or
+/// partly initialized directory. Its parent may contain private path details.
+#[derive(Debug)]
+struct StageSetupResidue(OsString);
+
+impl StageSetupResidue {
+    fn error(name: &OsStr) -> io::Error {
+        io::Error::other(Self(name.to_owned()))
+    }
+}
+
+impl std::fmt::Display for StageSetupResidue {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "Staging setup failed and {} may remain",
+            self.0.to_string_lossy()
+        )
+    }
+}
+
+impl std::error::Error for StageSetupResidue {}
 
 fn names_directory(parent: &File, name: &OsStr, held: &File) -> io::Result<bool> {
     let named = fstatat(Some(parent.as_raw_fd()), name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
@@ -293,6 +371,106 @@ fn directory_copy_changes_only_its_stage_when_the_destination_appears_before_ope
     stage.publish().unwrap();
     assert_eq!(fs::read(target.join("child")).unwrap(), b"complete");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn private_export_setup_reports_residue_only_when_cleanup_failed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = Root::open(scratch.path().to_owned()).unwrap();
+    for leave_blocker in [false, true] {
+        let failure = root
+            .write_private_with_stage(
+                OsStr::new("fixture.key"),
+                b"disposable fixture",
+                |root, name| {
+                    LocalCopyStage::create_with(
+                        root.dir.try_clone()?,
+                        &root.canonical,
+                        name,
+                        || {
+                            if leave_blocker {
+                                let holder = fs::read_dir(scratch.path())?.next().unwrap()?.path();
+                                fs::write(
+                                    holder.join("contents/fixture-blocker"),
+                                    b"keep the fixture",
+                                )?;
+                            }
+                            Err(io::Error::other("fixture refuses stage setup"))
+                        },
+                    )
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(!scratch.path().join("fixture.key").exists());
+        assert!(!failure.contains(&*scratch.path().to_string_lossy()));
+        let holders: Vec<_> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        if leave_blocker {
+            assert_eq!(holders.len(), 1);
+            assert!(failure.contains("The key was not saved."));
+            assert!(failure.contains(holders[0].file_name().to_str().unwrap()));
+            assert_eq!(
+                fs::read(holders[0].path().join("contents/fixture-blocker")).unwrap(),
+                b"keep the fixture"
+            );
+        } else {
+            assert!(holders.is_empty());
+            assert!(!failure.contains("may remain"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn private_export_reports_an_outer_directory_that_cannot_be_removed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = Root::open(scratch.path().to_owned()).unwrap();
+    let area = LocalCopyStage::in_root(&root, OsStr::new("fixture.key")).unwrap();
+    let outer = area.path().parent().unwrap();
+    fs::write(outer.join("cleanup-blocker"), b"fixture").unwrap();
+    let result = area.finish_private_export(Ok(())).unwrap_err().to_string();
+    assert!(result.contains("The key was saved."));
+    assert!(result.contains(area.holder_name.to_str().unwrap()));
+    assert!(!result.contains(&*outer.to_string_lossy()));
+    assert!(!area.path().exists());
+    assert!(outer.join("cleanup-blocker").is_file());
+}
+
+#[cfg(test)]
+#[test]
+fn private_export_preserves_existing_entries_and_uses_the_selected_directory() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+    let scratch = tempfile::tempdir().unwrap();
+    let selected = scratch.path().join("selected");
+    fs::create_dir(&selected).unwrap();
+    fs::set_permissions(&selected, fs::Permissions::from_mode(0o777)).unwrap();
+    let destination = super::PrivateFileDestination::open(&selected.join("fixture.key")).unwrap();
+    let moved = scratch.path().join("moved");
+    fs::rename(&selected, &moved).unwrap();
+    fs::create_dir(&selected).unwrap();
+    destination.write(b"disposable private fixture").unwrap();
+    assert!(!selected.join("fixture.key").exists());
+    let key = moved.join("fixture.key");
+    let meta = fs::metadata(&key).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    assert_eq!(meta.uid(), nix::unistd::Uid::effective().as_raw());
+    let link = moved.join("existing-link");
+    symlink(&key, &link).unwrap();
+    for occupied in [&key, &link] {
+        assert!(
+            super::PrivateFileDestination::open(occupied)
+                .unwrap()
+                .write(b"other fixture")
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read(&key).unwrap(), b"disposable private fixture");
+    assert_eq!(fs::read_link(link).unwrap(), key);
+    assert_eq!(fs::read_dir(moved).unwrap().count(), 2);
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -762,6 +940,62 @@ const WALK_FLAGS: OFlag = DIR_FLAGS.union(OFlag::O_PATH);
 const WALK_FLAGS: OFlag = DIR_FLAGS.union(OFlag::O_RDONLY);
 
 impl Root {
+    pub(super) fn write_new_private_file(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> Result<(), super::PrivateFileError> {
+        self.write_private_with_stage(name, bytes, LocalCopyStage::in_root)
+    }
+
+    fn write_private_with_stage(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        prepare: impl FnOnce(&Self, &OsStr) -> io::Result<LocalCopyStage>,
+    ) -> Result<(), super::PrivateFileError> {
+        use std::io::Write as _;
+        use std::os::unix::fs::MetadataExt as _;
+
+        let target = self.locate(&self.canonical.join(name))?;
+        let area =
+            prepare(self, name).map_err(|error| match error.downcast::<StageSetupResidue>() {
+                Ok(residue) => super::PrivateFileError::cleanup(false, &residue.0),
+                Err(primary) => map_io(primary, target.path()).into(),
+            })?;
+        let save = || {
+            let stage = Located {
+                parent: area.file.try_clone().map_err(|e| map_io(e, area.path()))?,
+                leaf: OsString::from("key"),
+                path: area.path().join("key"),
+            };
+            #[cfg(target_os = "macos")]
+            stage.ensure_private_staging_parent()?;
+            let mut file = stage.create(true)?;
+            let result = (|| {
+                super::make_stage_private(&file, stage.path())?;
+                let meta = file.metadata().map_err(|e| map_io(e, stage.path()))?;
+                if meta.uid() != nix::unistd::Uid::effective().as_raw()
+                    || meta.mode() & 0o777 != 0o600
+                {
+                    return Err(FsError::PermissionDenied(
+                        "The filesystem did not grant owner-only access.".into(),
+                    ));
+                }
+                file.write_all(bytes)
+                    .and_then(|()| file.sync_all())
+                    .map_err(|e| map_io(e, stage.path()))?;
+                // Only the owner can change names in the private source directory.
+                stage.rename(&target, RenameMode::NoReplace)
+            })();
+            result.map_err(|primary| match stage.remove() {
+                Ok(()) => primary.into(),
+                Err(_) => super::PrivateFileError::cleanup(false, &area.holder_name),
+            })
+        };
+        area.finish_private_export(save())
+    }
+
     pub(super) fn open(original: PathBuf) -> Result<Self, FsError> {
         let canonical = fs::canonicalize(&original).map_err(|error| map_io(error, &original))?;
         let mut dir = open_at(None, Path::new("/"), WALK_FLAGS, Mode::empty(), &canonical)?;

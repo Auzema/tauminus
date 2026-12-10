@@ -95,6 +95,17 @@ impl VaultBackend for Arc<Memory> {
 }
 
 impl OpenVault for MemoryOpen {
+    fn while_current(
+        &self,
+        publish: Box<dyn FnOnce() -> Result<(), VaultError> + '_>,
+    ) -> Result<(), VaultError> {
+        let stored = self.owner.identities.lock().unwrap();
+        if *stored != self.identities {
+            return Err(VaultError::Conflict);
+        }
+        publish()
+    }
+
     fn identities(&self) -> Result<Vec<Identity>, VaultError> {
         Ok(self.identities.clone())
     }
@@ -283,6 +294,85 @@ fn input(name: &str) -> IdentityInput {
         name: name.into(),
         ..IdentityInput::default()
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn private_export_approval_expires_with_the_identity_or_vault_session() {
+    let (_, vault) = vault();
+    vault
+        .create(secret("disposable fixture master"))
+        .await
+        .unwrap();
+    let id = vault
+        .save_identity(IdentityInput {
+            private_key: Some(secret("disposable fixture key bytes")),
+            ..input("Fixture")
+        })
+        .await
+        .unwrap();
+    let authorize = || {
+        vault.authorize_private_key_export(
+            id.clone(),
+            "Fixture",
+            None,
+            secret("disposable fixture master"),
+        )
+    };
+    let expired = authorize().await.unwrap();
+    tokio::time::advance(Duration::from_mins(5)).await;
+    assert!(matches!(
+        vault
+            .export_private_key(expired, |_| panic!("expired approval wrote a key"))
+            .await,
+        Err(VaultError::Invalid(_))
+    ));
+    let first = authorize().await.unwrap();
+    vault
+        .unlock(secret("disposable fixture master"))
+        .await
+        .unwrap();
+    assert_eq!(
+        vault
+            .export_private_key(first, |_| panic!("new session wrote a key"))
+            .await,
+        Err(VaultError::Conflict)
+    );
+    let second = authorize().await.unwrap();
+    vault
+        .save_identity(IdentityInput {
+            id: Some(id.clone()),
+            private_key: Some(secret("rotated fixture key bytes")),
+            ..input("Fixture")
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        vault
+            .export_private_key(second, |_| panic!("rotated identity wrote a key"))
+            .await,
+        Err(VaultError::Conflict)
+    );
+    let third = authorize().await.unwrap();
+    let permit = vault.admit_derivation().await;
+    let mut queued = Box::pin(authorize());
+    assert!(
+        queued
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    vault.lock().await;
+    drop(permit);
+    assert!(matches!(
+        queued.await,
+        Err(VaultError::Conflict | VaultError::Locked)
+    ));
+    assert_eq!(
+        vault
+            .export_private_key(third, |_| panic!("locked vault wrote a key"))
+            .await,
+        Err(VaultError::Locked)
+    );
 }
 
 #[tokio::test]
@@ -1047,6 +1137,53 @@ async fn cancelling_a_waiter_keeps_the_open_vault() {
     assert!(caller.await.unwrap_err().is_cancelled());
     finish.send(()).unwrap();
     assert!(vault.is_open().await);
+}
+
+#[tokio::test]
+async fn private_export_refuses_external_keys_and_shares_the_password_cooldown() {
+    let (_, vault) = vault();
+    vault
+        .create(secret("disposable export master"))
+        .await
+        .unwrap();
+    let manager = Arc::new(Manager {
+        asked: StdMutex::new(Vec::new()),
+        gives: Ok("external fixture bytes"),
+    });
+    vault.set_secret_source(manager.clone());
+    let id = vault
+        .save_identity(IdentityInput {
+            references: Some(SecretRefs {
+                private_key: Some(op("op://fixture/item/private-key")),
+                ..SecretRefs::default()
+            }),
+            ..input("External")
+        })
+        .await
+        .unwrap();
+    let authorize =
+        |current| vault.authorize_private_key_export(id.clone(), "External", None, secret(current));
+    assert!(matches!(
+        authorize("disposable export master").await,
+        Err(VaultError::Invalid(_))
+    ));
+    assert!(manager.asked.lock().unwrap().is_empty());
+    assert!(matches!(
+        authorize("wrong export password").await,
+        Err(VaultError::WrongPasswordAttempts(2))
+    ));
+    assert!(matches!(
+        vault.unlock(secret("wrong unlock password")).await,
+        Err(VaultError::WrongPasswordAttempts(1))
+    ));
+    assert!(matches!(
+        authorize("another wrong password").await,
+        Err(VaultError::PasswordCooldown)
+    ));
+    assert!(matches!(
+        authorize("disposable export master").await,
+        Err(VaultError::PasswordCooldown)
+    ));
 }
 
 #[tokio::test]

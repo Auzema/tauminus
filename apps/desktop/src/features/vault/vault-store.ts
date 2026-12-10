@@ -122,8 +122,8 @@ export class VaultStore {
     return this.#thenRefresh(this.#client.deleteIdentity(id, expectedHosts));
   }
 
-  exportPrivateKey(id: string, password: string): Promise<boolean> {
-    return this.#client.exportPrivateKey(id, password);
+  exportPrivateKey(identity: IdentityView, password: string): Promise<boolean> {
+    return this.#client.exportPrivateKey(identity.id, identity.name, identity.publicKey, password);
   }
 
   async setIdle(minutes: number): Promise<void> {

@@ -406,6 +406,30 @@ impl LocalCopyStage {
 }
 
 impl Root {
+    pub(super) fn write_new_private_file(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> Result<(), super::PrivateFileError> {
+        use std::io::Write as _;
+
+        let target = self.locate(&self.canonical.join(name))?;
+        let stage_name = super::copy_stage_name();
+        let stage = self.locate(&self.canonical.join(&stage_name))?;
+        let mut file = stage.create_with_sharing(true, 0)?;
+        let result = (|| {
+            verify_private_file(&file, stage.path())?;
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| map_io(e, stage.path()))?;
+            target.publish_stage(&file, RenameMode::NoReplace)
+        })();
+        result.map_err(|primary| match discard_stage(&file, stage.path()) {
+            Ok(()) => primary.into(),
+            Err(_) => super::PrivateFileError::cleanup(false, OsStr::new(&stage_name)),
+        })
+    }
+
     pub(super) fn open(original: PathBuf) -> Result<Self, FsError> {
         let canonical = fs::canonicalize(&original).map_err(|error| map_io(error, &original))?;
         let mut current = PathBuf::new();
@@ -1283,6 +1307,104 @@ fn current_user_sid(path: &Path) -> Result<String, FsError> {
     Ok(OsString::from_wide(slice).to_string_lossy().into_owned())
 }
 
+// Compare the owner and protected DACL that the filesystem actually installed
+// on the empty, exclusively held file before it can receive any key bytes.
+#[allow(
+    unsafe_code,
+    reason = "read filesystem capabilities and handle-bound Win32 security descriptors"
+)]
+fn verify_private_file(file: &File, path: &Path) -> Result<(), FsError> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+    let mut flags = 0;
+    // SAFETY: the handle lives through the call and only flags is requested.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 || flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(FsError::PermissionDenied(
+            "Choose a filesystem that enforces Windows access permissions.".into(),
+        ));
+    }
+
+    let sid = current_user_sid(path)?;
+    let expected = security_descriptor(&format!("O:{sid}D:P(A;;FA;;;{sid})"), path)?;
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut actual = ptr::null_mut();
+    // SAFETY: the new file handle has READ_CONTROL and the descriptor is owned by LocalMem.
+    let code = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            info,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut actual,
+        )
+    };
+    if code != 0 {
+        return Err(map_io(
+            io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(i32::MAX)),
+            path,
+        ));
+    }
+    let actual = LocalMem(actual);
+    if descriptor_text(&actual, info).map_err(|e| map_io(e, path))?
+        != descriptor_text(&expected, info).map_err(|e| map_io(e, path))?
+    {
+        return Err(FsError::PermissionDenied(
+            "The filesystem did not grant owner-only access.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(
+    unsafe_code,
+    reason = "format a live Win32 descriptor as canonical SDDL"
+)]
+fn descriptor_text(sd: &LocalMem, info: u32) -> io::Result<Vec<u16>> {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd: *const std::ffi::c_void,
+            revision: u32,
+            info: u32,
+            text: *mut *mut u16,
+            len: *mut u32,
+        ) -> i32;
+    }
+    let mut wide = ptr::null_mut();
+    let mut len = 0;
+    // SAFETY: both outputs are writable, and sd owns the input for this call.
+    if unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd.0,
+            SDDL_REVISION_1,
+            info,
+            &raw mut wide,
+            &raw mut len,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let _text = LocalMem(wide.cast());
+    // SAFETY: the API returned len UTF-16 units owned by _text.
+    Ok(unsafe { std::slice::from_raw_parts(wide, len as usize) }.to_vec())
+}
+
 fn restrictive_security_descriptor(path: &Path) -> Result<LocalMem, FsError> {
     let sid = current_user_sid(path)?;
     // Protected DACL blocks inheritance from shared parent directories so staged
@@ -1942,6 +2064,33 @@ pub(crate) mod tests {
         // SAFETY: the API allocates length UTF-16 units including the terminator.
         String::from_utf16(unsafe { std::slice::from_raw_parts(sddl, length as usize - 1) })
             .unwrap()
+    }
+
+    #[test]
+    fn private_export_owns_the_published_file_even_in_a_shared_folder() {
+        let base = super::super::tests::temp_dir("private-export-acl");
+        let sid = current_user_sid(&base).unwrap();
+        set_test_dacl(&base, &format!("D:P(A;OICI;FA;;;{sid})(A;OICI;GR;;;WD)"));
+        let output = base.join("selected.key");
+        // Synthetic payload for the filesystem adapter; the IPC test generates the SSH key.
+        super::super::PrivateFileDestination::open(&output)
+            .unwrap()
+            .write(b"disposable private fixture")
+            .unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"disposable private fixture");
+        assert_eq!(git_test_dacl(&output), format!("D:P(A;;FA;;;{sid})"));
+        let file = File::open(&output).unwrap();
+        verify_private_file(&file, &output).unwrap();
+        drop(file);
+        assert!(
+            super::super::PrivateFileDestination::open(&output)
+                .unwrap()
+                .write(b"second fixture")
+                .is_err()
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"disposable private fixture");
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

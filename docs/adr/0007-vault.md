@@ -93,6 +93,18 @@ effect. An unreadable or invalid file selects the one-minute ceiling. A
 shorter personal preference still applies. Keys & vaults shows the effective
 timeout and the system ceiling. Restart Tauminus after changing the file.
 
+### Exporting a private SSH key
+
+From an identity in the personal vault, choose **Export private key** and
+enter the current vault master password. The desktop asks for confirmation
+and a new local filename. It writes the stored OpenSSH key with its existing
+passphrase protection, if any. Password-manager references cannot be exported.
+Approval lasts five minutes. Locking the vault, reopening it, or changing the
+selected identity's record invalidates a pending export. The main webview's
+`allow-identity-export-private-key` permission requests this flow. Only the
+native picker supplies the destination. The writer creates a private file and
+refuses to replace an existing entry. The webview receives only the outcome.
+
 ### Connecting with an identity
 
 `host_connect` looks up the nearest identity on the host or its groups.

@@ -950,8 +950,7 @@ export const commands = {
 	/**  Adds or edits an identity. Returns its id. */
 	identitySave: (identity: IdentityEdit) => typedError<string, CommandError>(__TAURI_INVOKE("identity_save", { identity })),
 	identityDelete: (id: string, expectedHosts: ([string, string])[]) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id, expectedHosts })),
-	/**  Exports a personal vault key to a new file selected in the native dialog. */
-	identityExportPrivateKey: (id: string, password: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("identity_export_private_key", { id, password })),
+	identityExportPrivateKey: (id: string, name: string, publicKey: string | null, password: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("identity_export_private_key", { id, name, publicKey, password })),
 	/**
 	 *  Adds an identity's public key to `~/.ssh/authorized_keys` on a saved
 	 *  host, signing in as a connect to that host would, prompts included.
