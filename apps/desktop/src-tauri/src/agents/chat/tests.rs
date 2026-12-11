@@ -116,6 +116,16 @@ int main(int argc, char **argv) {
                     while(cursor<n && input[cursor]!='\n')cursor++;
                     continue;
                 }
+                if(!in_paste && (byte==1 || byte==21)){
+                    size_t start=cursor;
+                    while(start && input[start-1]!='\n')start--;
+                    if(byte==21){
+                        memmove(input+start,input+cursor,n-cursor);
+                        n-=cursor-start;
+                    }
+                    cursor=start;
+                    continue;
+                }
                 if(n+1>=sizeof input)return 96;
                 memmove(input+cursor+1,input+cursor,n-cursor);
                 input[cursor++]=(char)byte;
@@ -375,9 +385,25 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         notify(event)
         if case!="overlap-missing": notify(held)
     else:
+        if body=="wait for note check" and os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")=="notes-pending-stop":
+            import select,time
+            pathlib.Path("note-turn-pending").touch()
+            deadline=time.monotonic()+15
+            seen=b""
+            while not seen.endswith(b"NOTE-READ-BARRIER"):
+                ready,_,_=select.select([0],[],[],max(0,deadline-time.monotonic()))
+                if not ready: raise TimeoutError("waiting for read barrier")
+                chunk=os.read(0,4096)
+                if not chunk: raise EOFError("lost original pane")
+                seen+=chunk
+            pathlib.Path("pending-pane.tmp").write_bytes(seen)
+            pathlib.Path("pending-pane.tmp").rename("pending-pane")
+            while not pathlib.Path("release-note-stop").exists():
+                if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
+                time.sleep(.01)
         notify(event)
         case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
-        if case and (case.startswith("escaped-enter") or case in ("idle-empty-enter","idle-feff-enter")):
+        if case and case.startswith(("escaped-enter","idle-")):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
             if case=="conflicting-replay": event["last_assistant_message"]="different reply"
@@ -504,6 +530,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "escaped-enter-ctrl-e",
         "idle-empty-enter",
         "idle-feff-enter",
+        "idle-ctrl-u",
+        "idle-ctrl-a",
+        "notes-pending-stop",
         "escaped-enter-cap-below",
         "escaped-enter-cap-above",
         "replay-stop",

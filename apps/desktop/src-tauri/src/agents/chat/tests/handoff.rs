@@ -68,7 +68,7 @@ pub(super) fn run(scenario: &str) {
     let first = &opened["generation"];
     if matches!(
         scenario,
-        "multiline-raw" | "idle-empty-enter" | "idle-feff-enter"
+        "multiline-raw" | "idle-empty-enter" | "idle-feff-enter" | "idle-ctrl-u" | "idle-ctrl-a"
     ) || scenario.starts_with("escaped-enter")
     {
         fixture.check_multiline_turn(old, first);
@@ -82,6 +82,10 @@ pub(super) fn run(scenario: &str) {
     }
     if scenario.starts_with("overlap-") {
         fixture.check_overlapping_turns(old, first);
+        return;
+    }
+    if scenario == "notes-pending-stop" {
+        fixture.check_pending_note(old, first);
         return;
     }
     if matches!(

@@ -196,6 +196,20 @@ impl vte::Perform for RawDraft {
                 }
             }
             b'\n' => self.insert('\n'),
+            0x01 | 0x15 => {
+                // Ctrl+A moves to the beginning of the current line. Ctrl+U
+                // also removes the text between that position and the cursor.
+                let start = self.symbols[..self.cursor].rfind('\n').map(|at| at + 1);
+                if start.is_none() && self.unknown_left {
+                    self.forget_prefix();
+                } else {
+                    let start = start.unwrap_or(0);
+                    if byte == 0x15 {
+                        self.symbols.drain(start..self.cursor);
+                    }
+                    self.cursor = start;
+                }
+            }
             0x05 => {
                 if let Some(offset) = self.symbols[self.cursor..].find('\n') {
                     self.cursor += offset;
@@ -278,6 +292,11 @@ mod tests {
     fn cursor_and_grapheme_edits_classify_enter_across_packet_boundaries() {
         for (keys, submissions) in [
             ("\r\r", 0),
+            ("scratch\x15\r", 0),
+            ("\x01\r", 0),
+            ("scratch\x01\r", 1),
+            ("xy\x1b[D\x15\r", 1),
+            ("one\ntwo\x15\r", 1),
             (" \n \r", 0),
             ("\u{feff}\r", 0),
             (" \u{feff} \r", 0),

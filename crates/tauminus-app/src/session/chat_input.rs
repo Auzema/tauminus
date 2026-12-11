@@ -397,6 +397,34 @@ mod tests {
         })
     }
 
+    fn check_edited_empty_enter(keys: &str) {
+        let input = ChatInput::default();
+        let record = |text: &str| input.record(&TerminalInput::Text(text.into()));
+        record("verified\r");
+        input.acknowledge();
+        let idle = input.raw_turn().unwrap();
+        record(keys);
+        assert_eq!(input.0.lock().unwrap().pending_stops, 0, "idle after {keys:?}");
+        assert_eq!(input.with_raw_turn(idle, || ()), Some(()));
+        record("ordinary\r");
+        record(keys);
+        assert_eq!(input.0.lock().unwrap().pending_stops, 1);
+        assert!(input.raw_turn().is_none());
+        input.acknowledge();
+        assert_eq!(input.0.lock().unwrap().pending_stops, 0);
+        assert!(input.raw_turn().is_some_and(|turn| turn != idle));
+    }
+
+    #[test]
+    fn ctrl_u_then_enter_preserves_pending_stops() {
+        check_edited_empty_enter("scratch\x15\r");
+    }
+
+    #[test]
+    fn ctrl_a_then_enter_preserves_pending_stops() {
+        check_edited_empty_enter("\x01\r");
+    }
+
     #[test]
     fn empty_enter_preserves_the_idle_lease_and_cannot_clear_an_in_flight_turn() {
         let input = ChatInput::default();

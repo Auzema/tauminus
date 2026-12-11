@@ -261,18 +261,20 @@ impl Handoff<'_> {
                     .collect::<Result<_, _>>()
                     .unwrap();
             assert_eq!(stopped, [prompt]);
-        } else if matches!(self.scenario, "idle-empty-enter" | "idle-feff-enter") {
+        } else if self.scenario.starts_with("idle-") {
             let stops = self.folder.join("stopped-prompts");
             let before = fs::read_to_string(&stops).unwrap();
-            let draft = if self.scenario == "idle-feff-enter" {
-                "\u{feff}"
-            } else {
-                ""
+            let (keys, draft) = match self.scenario {
+                "idle-empty-enter" => ("", ""),
+                "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
+                "idle-ctrl-u" => ("scratch\x15", ""),
+                "idle-ctrl-a" => ("\x01", ""),
+                _ => unreachable!(),
             };
             call(
                 &self.app,
                 "session_write",
-                json!({"id":session,"data":format!("{draft}\r")}),
+                json!({"id":session,"data":format!("{keys}\r")}),
             )
             .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -288,11 +290,14 @@ impl Handoff<'_> {
             self.report_prompt(&raw, 1, HookReport::Idle);
             self.save_note(None, 1, "note after empty Enter");
             let fresh = self.prepare_notes();
-            assert!(
-                self.raw_receipt(&raw, &fresh)
-                    .expect("empty Enter leaves the note eligible")
-                    .is_null()
-            );
+            let receipt = self.raw_receipt(&raw, &fresh);
+            if receipt.is_err() {
+                assert_eq!(self.prepare_notes(), fresh);
+                assert!(fs::read(self.folder.join("raw-pastes")).unwrap_or_default().is_empty());
+                assert_eq!(fs::read_to_string(&stops).unwrap(), before);
+                eprintln!("Idle note refused: case={} saved={} bytes=0", self.scenario, fresh["notes"]);
+            }
+            assert!(receipt.expect("empty Enter leaves the note eligible").is_null());
             self.verify_guarded_paste(&raw, &fresh, &mut wire, &Value::Null);
             assert_eq!(self.consume_notes(&fresh["notes"]), 1);
             assert!(self.prepare_notes().is_null());
@@ -339,6 +344,59 @@ impl Handoff<'_> {
             json!({"case":self.scenario,"wire":wire,"consumed":note["notes"]})
         );
         call(&self.app, "session_close", json!({"id":session})).unwrap();
+    }
+
+    pub(super) fn check_pending_note(&self, key: &Value, generation: &Value) {
+        let raw = self.resume_raw(key, generation).unwrap();
+        self.acknowledge(&raw["session"], "enable multiline input");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        self.save_note(None, 1, "note retained until Stop");
+        let note = self.prepare_notes();
+        assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":raw["session"],"data":"wait for note check\r"}),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !self.folder.join("note-turn-pending").exists() {
+            assert!(std::time::Instant::now() < deadline, "missing ordinary turn");
+            std::thread::yield_now();
+        }
+        let frame = format!(
+            "\x1b[200~{}\x1b[201~",
+            note["payload"].as_str().unwrap().trim_end_matches(['\r', '\n'])
+        );
+        assert!(self.raw_receipt(&raw, &note).is_err());
+        assert!(self.write_note(&raw, &frame, &Value::Null).is_err());
+        const MARKER: &str = "NOTE-READ-BARRIER";
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":raw["session"],"data":MARKER}),
+        )
+        .unwrap();
+        let observed = self.folder.join("pending-pane");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !observed.exists() {
+            assert!(std::time::Instant::now() < deadline, "missing PTY read barrier");
+            std::thread::yield_now();
+        }
+        assert_eq!(fs::read(observed).unwrap(), MARKER.as_bytes());
+        assert_eq!(self.prepare_notes(), note);
+        fs::write(self.folder.join("release-note-stop"), []).unwrap();
+        self.wait_for_ack("wait for note check");
+        self.report_prompt(&raw, 2, HookReport::Idle);
+        assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
+        let mut wire = String::new();
+        self.verify_guarded_paste(&raw, &note, &mut wire, &Value::Null);
+        assert_eq!(wire, frame);
+        assert_eq!(self.consume_notes(&note["notes"]), 1);
+        assert!(self.prepare_notes().is_null());
+        eprintln!("Post-Stop delivery: wire={wire:?} consumed={}", note["notes"]);
+        call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 
     pub(super) fn check_overlapping_turns(&self, key: &Value, generation: &Value) {
