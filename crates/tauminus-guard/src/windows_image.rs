@@ -4,18 +4,21 @@
 //! Pin an on-disk Windows executable and its directory chain for as long as it
 //! can be started by name. The expected digest comes from the producer.
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::windows::io::AsRawHandle as _;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-    READ_CONTROL,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx, READ_CONTROL,
 };
 
+use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
 };
@@ -74,6 +77,40 @@ pub(crate) fn pin_directories(directory: &Path) -> io::Result<Vec<File>> {
         pins.push(file);
     }
     Ok(pins)
+}
+
+pub(crate) fn junction_target(path: &Path) -> io::Result<PathBuf> {
+    // Keep the junction itself immutable between checking its type and reading its target.
+    let _parents = pin_directories(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let link = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    #[allow(unsafe_code, reason = "query the reparse tag on the open link handle")]
+    // SAFETY: the handle stays live and the output buffer has the size and alignment of FILE_ATTRIBUTE_TAG_INFO.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            link.as_raw_handle(),
+            FileAttributeTagInfo,
+            std::ptr::from_mut(&mut tag).cast(),
+            u32::try_from(size_of::<FILE_ATTRIBUTE_TAG_INFO>()).map_err(io::Error::other)?,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        || tag.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let target = fs::read_link(path)?;
+    if !local_disk(&target) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(target)
 }
 
 impl PinnedImage {

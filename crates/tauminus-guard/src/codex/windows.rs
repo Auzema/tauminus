@@ -33,6 +33,8 @@ use windows_sys::Win32::{
     },
 };
 
+mod standalone;
+
 const VENDOR_SHA256: &str = "69d0b85808aac67e80670ac1ef90f608957f8fb0460ecbb3c88c16d100c39403";
 
 pub(super) fn vendor_image(executable: &Path) -> io::Result<PinnedImage> {
@@ -44,7 +46,7 @@ pub(super) fn vendor_image(executable: &Path) -> io::Result<PinnedImage> {
         .and_then(OsStr::to_str)
         .ok_or_else(invalid)?;
     if name.eq_ignore_ascii_case("codex.exe") {
-        return PinnedImage::verify(executable, VENDOR_SHA256, 512 << 20);
+        return standalone::verify(executable, VENDOR_SHA256);
     }
     if !name.eq_ignore_ascii_case("codex.cmd") && !name.eq_ignore_ascii_case("codex.ps1") {
         return Err(invalid());
