@@ -35,11 +35,6 @@
   font: inherit;
   margin: 0;
 }
-.inspector-ports .ports-where {
-  margin: 2px 0 0;
-  color: var(--tm-dim);
-  font-size: var(--tm-fs-xs);
-}
 .inspector-ports .ports-empty {
   padding: 28px 6px 10px;
   color: var(--tm-muted);
@@ -107,13 +102,6 @@
   margin-top: 18px;
   justify-content: center;
 }
-.inspector-ports .ports-wide + .ports-reason {
-  margin: 6px 0 0;
-  color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
-  text-align: center;
-}
-.inspector-ports .ports-reason + .ports-wide,
 .inspector-ports .ports-wide + .ports-wide {
   margin-top: 8px;
 }
@@ -827,15 +815,6 @@ output.inspector-note {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.changes-clean {
-  display: grid;
-  justify-items: start;
-  gap: 4px;
-  padding-bottom: 8px;
-}
-.changes-clean .tm-btn {
-  margin-left: 12px;
 }
 .changes-confirm-list {
   margin: 8px 0 0;
