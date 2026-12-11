@@ -305,8 +305,6 @@ export function hostOf(text: string): string {
 const RUST_SPACE =
   "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const RUST_TRIM = new RegExp(`^[${RUST_SPACE}]+|[${RUST_SPACE}]+$`, "gu");
-/** Runs of Rust white space, as `str::split_whitespace` splits on them. */
-export const RUST_WORDS = new RegExp(`[${RUST_SPACE}]+`, "u");
 
 /**
  * `text` as Rust's `str::trim` leaves it. JavaScript's `trim` also cuts
