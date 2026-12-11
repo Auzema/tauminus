@@ -786,8 +786,8 @@ failure row above applies. Each is listed with how Tauminus detects it.
   helper 0.0.1 introduced protocol 2 and 0.0.2 added supervised Codex.
   Helper 0.0.3 keeps protocol 2 and adds a separate installation for guarded
   Codex 0.174.0 alongside the existing 0.172.0 support.
-  Helper 0.0.4 keeps protocol 2 and supports unguarded supervised Codex 0.175.0.
-  Host tools offers the update to installations of 0.0.3.
+  Helper 0.0.5 keeps protocol 2 and supports unguarded supervised Codex 0.175.0.
+  Host tools offers the update to installations of 0.0.4 and earlier.
   Each uses its own versioned directory on
   the host, so installing the update preserves the executable of older hooks.
 - The Windows local supervised Codex helper has no guarded broker. A guarded Windows host gets no broker, and the

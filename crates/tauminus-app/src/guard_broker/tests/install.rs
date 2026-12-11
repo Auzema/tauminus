@@ -277,25 +277,26 @@ async fn an_upload_whose_checksum_differs_is_removed_and_reported() {
 
 #[tokio::test]
 async fn upgrading_the_protocol_one_helper_keeps_old_hooks_and_installs_the_required_release() {
-    check_side_by_side_upgrade("0.0.0").await;
+    check_side_by_side_upgrade("0.0.0", "tauminus-guard").await;
 }
 
 #[tokio::test]
 async fn the_supervised_helper_is_upgraded_for_guarded_codex_without_replacing_its_binary() {
-    check_side_by_side_upgrade("0.0.2").await;
+    check_side_by_side_upgrade("0.0.2", "tauminus-guard").await;
 }
 
 #[tokio::test]
 async fn updating_for_supervised_codex_0_175_keeps_the_previous_helper() {
-    check_side_by_side_upgrade("0.0.3").await;
+    check_side_by_side_upgrade("0.0.3", "tauminus-guard").await;
+    check_side_by_side_upgrade("0.0.4", "tauminus").await;
 }
 
-async fn check_side_by_side_upgrade(previous: &str) {
+async fn check_side_by_side_upgrade(previous: &str, previous_binary: &str) {
     use tauminus_domain::agent_journal::{HELPER_FILE, HELPER_FOLDER, HELPER_VERSION};
     let rig = super::fake_host::rig_for_version(HELPER_VERSION);
     trusted_dirs(&rig);
     let old_dir = dir(&format!("{HELPER_FOLDER}/{previous}"));
-    let old_file = format!("{old_dir}/tauminus-guard");
+    let old_file = format!("{old_dir}/{previous_binary}");
     rig.fs.set(
         &old_dir,
         Node::Dir {
