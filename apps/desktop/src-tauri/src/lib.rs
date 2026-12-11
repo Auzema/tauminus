@@ -254,6 +254,7 @@ macro_rules! registered_commands {
             import::hosts_import_from::<tauri::Wry>,
             import::csv_preview::csv_preview::<tauri::Wry>,
             import::csv_preview::moba_preview::<tauri::Wry>,
+            import::csv_preview::putty_preview,
             import::csv_preview::csv_remap,
             import::csv_preview::csv_import_chosen,
             import::csv_preview::csv_discard,

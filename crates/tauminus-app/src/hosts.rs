@@ -302,6 +302,26 @@ pub enum ConfigState {
     Problem(String),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FileImportPath {
+    jumps: Vec<Hop>,
+    transport: Option<Route>,
+}
+
+impl FileImportPath {
+    fn resolve(path: Option<&Settings>, defaults: &[Hop]) -> Self {
+        Self {
+            jumps: path
+                .map_or(defaults, |s| s.jumps.as_deref().unwrap_or_default())
+                .to_vec(),
+            transport: path
+                .and_then(|s| s.route.as_ref())
+                .filter(|r| **r != Route::Direct)
+                .cloned(),
+        }
+    }
+}
+
 /// Host settings and import outcome for one mapped file record.
 #[derive(Clone, Debug)]
 pub struct FileImportRow {
@@ -310,10 +330,44 @@ pub struct FileImportRow {
     pub port: u16,
     pub identity: Option<IdentityId>,
     pub folder_available: bool,
+    path: FileImportPath,
+    check_path: bool,
     identity_sources: Option<[crate::connections::SignInSource; 2]>,
 }
 
 impl FileImportRow {
+    /// Ordered jump hosts after applying host, group and Connections settings.
+    #[must_use]
+    pub fn jumps(&self) -> &[Hop] {
+        &self.path.jumps
+    }
+
+    /// Credential-free description of the transport to the first hop or destination.
+    #[must_use]
+    pub fn transport_label(&self) -> Option<String> {
+        let (kind, host, port) = match self.path.transport.as_ref()? {
+            Route::Direct => return None,
+            Route::ProxyCommand(_) => return Some("Proxy command".into()),
+            Route::Socks5 { host, port } => ("SOCKS5", host, port),
+            Route::HttpConnect { host, port } => ("HTTP CONNECT", host, port),
+        };
+        Some(if host.as_str().contains(':') {
+            format!("{kind} [{host}]:{port}")
+        } else {
+            format!("{kind} {host}:{port}")
+        })
+    }
+
+    /// Retain the effective path as a condition of saving this reviewed row.
+    pub fn require_reviewed_path(&mut self) {
+        self.check_path = true;
+    }
+
+    #[must_use]
+    pub fn reviewed_path_changed(&self, current: &Self) -> bool {
+        self.check_path && self.path != current.path
+    }
+
     /// Keep the reviewed vault identity revision without reading its credentials.
     pub fn watch_identity(&mut self, vault: &crate::vault::Vault) {
         self.identity_sources = self.identity.as_ref().map(|id| {
@@ -1530,10 +1584,10 @@ impl HostBook {
         let labels: std::collections::HashSet<_> =
             inventory.hosts().map(|h| h.label.as_str()).collect();
         let free = MAX_GROUPS.saturating_sub(inventory.groups().count());
-        let default_identity = self
+        let defaults = self
             .link_settings
             .get()
-            .and_then(|source| source.link_settings(None).identity);
+            .map_or_else(LinkSettings::default, |source| source.link_settings(None));
         let root = groups.get(&(None, root)).copied();
         let rows = entries
             .into_iter()
@@ -1577,8 +1631,13 @@ impl HostBook {
                             state,
                             user,
                             port,
+                            path: FileImportPath::resolve(
+                                inventory.path_settings_for(&host),
+                                &defaults.jumps,
+                            ),
+                            check_path: false,
                             identity: inventory
-                                .effective_identity_for(&host, default_identity.as_ref()),
+                                .effective_identity_for(&host, defaults.identity.as_ref()),
                             folder_available: fits && missing <= free,
                             identity_sources: None,
                         }
@@ -1587,6 +1646,8 @@ impl HostBook {
                         state: ConfigState::Problem(reason),
                         user: None,
                         port: entry.port.unwrap_or(22),
+                        path: FileImportPath::default(),
+                        check_path: false,
                         identity: None,
                         identity_sources: None,
                         folder_available: fits && missing <= free,
@@ -1734,6 +1795,11 @@ impl HostBook {
                     .and(self.link_settings.get())
                     .and_then(|source| source.default_identity_changes())
                     .map(crate::connections::SignInSource::approval);
+                let mut default_jumps = expected
+                    .filter(|rows| rows.iter().any(|row| row.check_path))
+                    .and(self.link_settings.get())
+                    .and_then(|source| source.default_jump_changes())
+                    .map(crate::connections::SignInSource::approval);
                 let mut fresh = group_ids.into_iter();
                 let name = Label::parse(&name)?;
                 // The import's own group is a top-level one: a folder of the
@@ -1781,8 +1847,20 @@ impl HostBook {
                         inventory, &top, &folder, &mut made, &mut fresh,
                     )?);
                     if let Some(rows) = expected {
-                        let fallback = self.link_settings(&host.id).identity;
-                        if rows[at].check_login(inventory, &host, fallback.as_ref())?
+                        let row = &rows[at];
+                        let defaults = self.link_settings(&host.id);
+                        if row.check_path {
+                            let path = inventory.path_settings_for(&host);
+                            if row.path != FileImportPath::resolve(path, &defaults.jumps) {
+                                return Err(HostsError::Target(
+                                    "the SSH jump route changed since preview; review the selected hosts again".into(),
+                                ));
+                            }
+                            if path.is_none() && let Some(source) = default_jumps.take() {
+                                identities.push(source);
+                            }
+                        }
+                        if row.check_login(inventory, &host, defaults.identity.as_ref())?
                             && let Some(source) = default_identity.take()
                         {
                             identities.push(source);

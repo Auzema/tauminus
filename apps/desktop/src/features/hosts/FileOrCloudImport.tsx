@@ -21,7 +21,7 @@ import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
 import { Download, File, Folder, Info, Search, Server, Warning } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
-import type { CloudAsk, CloudPreview, ImportKind } from "@/ipc/index.ts";
+import type { CloudAsk, CloudPreview, ImportKind, PreviewImportKind } from "@/ipc/index.ts";
 
 import { FileImportForm, type FileImportHandle } from "./FileImportForm.tsx";
 import { IMPORT_SOURCES, importNotice, messageOf } from "./hosts-store.ts";
@@ -140,7 +140,7 @@ export function useFileOrCloudImport({
   };
 
   const fileForm = useRef<FileImportHandle>(null);
-  const fromFile = async (kind: Exclude<ImportKind, "csv" | "mobaXterm">) => {
+  const fromFile = async (kind: Exclude<ImportKind, PreviewImportKind>) => {
     if (busy !== undefined) return;
     setBusy(`Importing from ${IMPORT_SOURCES[kind]}…`);
     setFile(undefined);
@@ -227,7 +227,7 @@ export function useFileOrCloudImport({
           From another client
           <About
             topic="importing from another client"
-            text="Hosts come from the file or folder you pick, or from PuTTY's own sessions. Anything that is not an SSH host is skipped and listed."
+            text="Choose a file or folder, or review the PuTTY and KiTTY sessions saved on this computer. The report lists skipped sessions."
           />
         </legend>
         <div className="tm-ah-sources">
@@ -240,8 +240,7 @@ export function useFileOrCloudImport({
               aria-disabled={busy !== undefined || undefined}
               onClick={() => {
                 if (busy !== undefined) return;
-                // CSV and MobaXterm show what would be saved before anything is.
-                if (source.kind === "csv" || source.kind === "mobaXterm")
+                if (source.kind === "csv" || source.kind === "mobaXterm" || source.kind === "putty")
                   fileForm.current?.open(source.kind);
                 else void fromFile(source.kind);
               }}

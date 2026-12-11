@@ -16,6 +16,7 @@ import type {
   HostsClient,
   HostsView,
   ImportKind,
+  PreviewImportKind,
   ImportResult,
   KeyReplacementSpec,
   LinkLimitsSpec,
@@ -76,6 +77,11 @@ export const IMPORT_SOURCES: Record<ImportKind, string> = {
   mobaXterm: "MobaXterm",
   secureCrt: "SecureCRT",
 };
+
+/** A local reader stops as soon as it sees an entry beyond the scan limit. */
+export function puttyScanLimit(count: number): string {
+  return `At least ${count} more source ${count === 1 ? "entry" : "entries"} omitted at the local session scan limit`;
+}
 
 /** What an import did, in a sentence: what it added, and each skip and why. */
 export function importNotice(result: ImportResult, from: string): string {
@@ -437,7 +443,7 @@ export class HostsStore {
    * keep the dialog open, and the backend ends the import by its deadline.
    */
   async importFrom(
-    kind: Exclude<ImportKind, "csv" | "mobaXterm">,
+    kind: Exclude<ImportKind, PreviewImportKind>,
     detached = false,
   ): Promise<ImportResult | null> {
     const from = IMPORT_SOURCES[kind] ?? kind;
@@ -451,12 +457,17 @@ export class HostsStore {
     );
   }
 
-  async filePreview(kind: "csv" | "mobaXterm"): Promise<CsvPreview | null> {
+  async filePreview(kind: PreviewImportKind): Promise<CsvPreview | null> {
     let preview: CsvPreview | null = null;
     await this.#importOther(
       IMPORT_SOURCES[kind],
       async () => {
-        preview = await (kind === "csv" ? this.#client.csvPreview() : this.#client.mobaPreview());
+        const method = {
+          csv: "csvPreview",
+          mobaXterm: "mobaPreview",
+          putty: "puttyPreview",
+        } as const;
+        preview = await this.#client[method[kind]]();
         return null;
       },
       true,
@@ -473,7 +484,7 @@ export class HostsStore {
   }
 
   async importSelectedFile(
-    kind: "csv" | "mobaXterm",
+    kind: PreviewImportKind,
     token: number,
     chosen: number[],
   ): Promise<void> {
@@ -493,7 +504,13 @@ export class HostsStore {
               ]
             : []),
           ...(done.omittedColumns ? [`${done.omittedColumns} further columns omitted`] : []),
-          ...(done.omittedRows ? [`${done.omittedRows} further rows omitted`] : []),
+          ...(done.omittedRows
+            ? [
+                kind === "putty"
+                  ? puttyScanLimit(done.omittedRows)
+                  : `${done.omittedRows} further rows omitted`,
+              ]
+            : []),
         ];
         return {
           result: done.result,

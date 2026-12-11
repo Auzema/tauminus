@@ -168,6 +168,7 @@
     "allow-hosts-import-from",
     "allow-csv-preview",
     "allow-moba-preview",
+    "allow-putty-preview",
     "allow-csv-remap",
     "allow-csv-import-chosen",
     "allow-csv-discard",

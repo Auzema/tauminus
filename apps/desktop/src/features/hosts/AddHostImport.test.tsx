@@ -587,7 +587,7 @@ describe("An import under way", () => {
         .element(page.getByRole("status").filter({ hasText: "still finalizing" }))
         .toBeVisible();
       await tab("File or cloud").click();
-      const source = page.getByRole("button", { name: "PuTTY on this computer" });
+      const source = page.getByRole("button", { name: "A PuTTY .reg export…" });
       await source.click();
       await expect.poll(() => writes).toBe(1);
       await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
@@ -892,6 +892,28 @@ describe("File or cloud", () => {
     expect(preview.element().textContent).not.toContain(secret);
   });
 
+  it("shows the local session scan limit as a lower bound in the preview and report", async () => {
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async puttyPreview() {
+          return { ...(await client.puttyPreview()), omittedRows: 1 };
+        },
+        async csvImport(token, chosen) {
+          return { ...(await client.csvImport(token, chosen)), omittedRows: 1 };
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "PuTTY on this computer" }).click();
+    const preview = page.getByRole("region", { name: "PuTTY import preview" });
+    const note = "At least 1 more source entry omitted at the local session scan limit";
+    await expect.element(preview.getByText(note + ".", { exact: true })).toBeVisible();
+    expect(savedHosts(made)).toEqual([]);
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => page.getByRole("alert").element().textContent).toContain(note);
+  });
+
   it("shows a shortened MobaXterm folder in preview and in the saved host report", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
@@ -917,6 +939,145 @@ describe("File or cloud", () => {
     expect(made.app.hosts.getSnapshot().view.groups.find((g) => g.id === host?.group)?.name).toBe(
       "d".repeat(128),
     );
+  });
+
+  it("reviews local PuTTY and KiTTY sessions and saves only the confirmed rows", async () => {
+    const made = await setup();
+    await open(made);
+    await tab("File or cloud").click();
+    const source = page.getByRole("button", { name: "PuTTY on this computer" });
+    const preview = page.getByRole("region", { name: "PuTTY import preview" });
+    await source.click();
+    await expect
+      .element(preview.getByRole("checkbox", { name: /serial-console.*serial session/ }))
+      .toBeDisabled();
+    await expect
+      .element(preview.getByRole("checkbox", { name: /kitty-db.*private key omitted/ }))
+      .toBeChecked();
+    expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
+    await preview.getByRole("button", { name: "Cancel preview" }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    await made.app.hosts.load();
+    expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
+
+    await source.click();
+    const direct = preview.getByRole("checkbox", {
+      name: /putty-web, web\.putty\.internal:22, SSH route: direct/,
+    });
+    const relayed = preview.getByRole("checkbox", {
+      name: /putty-web, web\.putty\.internal:22, SSH route: ops@relay\.example:2222/,
+    });
+    await expect.element(direct).toBeChecked();
+    await expect.element(direct).not.toHaveAccessibleName(/ProxyPassword/);
+    await expect.element(relayed).not.toBeChecked();
+    await expect
+      .element(relayed)
+      .toHaveAccessibleName(
+        "Item 3: putty-web, web.putty.internal:22, SSH route: ops@relay.example:2222 " +
+          "(ProxyPassword omitted) (duplicate of item 1)",
+      );
+    await relayed.click();
+    await expect.element(direct).not.toBeChecked();
+    await preview.getByRole("checkbox", { name: /db\.kitty\.internal/ }).click();
+    expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .poll(() => page.getByRole("alert").element().textContent)
+      .toBe(
+        "Imported 1 host from PuTTY; skipped 3: putty-web (item 1: duplicate name), " +
+          "kitty-db (item 2: not selected), serial-console (item 4: a serial session, not SSH). " +
+          "Ignored fields: ProxyPassword for item 3 (putty-web)",
+      );
+    expect(savedHosts(made)).toMatchObject([
+      {
+        label: "putty-web",
+        address: "web.putty.internal",
+        settings: { jumps: ["ops@relay.example:2222"] },
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      change: "the inherited jumps are reordered",
+      before: { jumps: ["edge.example", "hop.example"] },
+      after: { jumps: ["hop.example", "edge.example"] },
+      beforeLabel: "edge.example → hop.example",
+      afterLabel: "hop.example → edge.example",
+    },
+    {
+      change: "the group starts using a SOCKS5 proxy",
+      before: {},
+      after: { route: { kind: "socks5" as const, host: "proxy.example", port: 1080 } },
+      beforeLabel: "direct",
+      afterLabel: "SOCKS5 proxy.example:1080",
+    },
+    {
+      change: "an HTTP CONNECT endpoint changes ahead of the same jumps",
+      before: {
+        route: { kind: "httpConnect" as const, host: "2001:db8::1", port: 8080 },
+        jumps: ["edge.example", "hop.example"],
+      },
+      after: {
+        route: { kind: "httpConnect" as const, host: "2001:db8::1", port: 8181 },
+        jumps: ["edge.example", "hop.example"],
+      },
+      beforeLabel: "HTTP CONNECT [2001:db8::1]:8080 → edge.example → hop.example",
+      afterLabel: "HTTP CONNECT [2001:db8::1]:8181 → edge.example → hop.example",
+    },
+    {
+      change: "two different proxy commands have the same preview label",
+      before: { route: { kind: "proxyCommand" as const, command: "fixture-command-before" } },
+      after: { route: { kind: "proxyCommand" as const, command: "fixture-command-after" } },
+      beforeLabel: "Proxy command",
+      afterLabel: "Proxy command",
+    },
+  ])("rechecks PuTTY when $change", async ({ before, after, beforeLabel, afterLabel }) => {
+    const made = await setup();
+    const group = { id: "putty", name: "PuTTY" };
+    await made.app.hosts.saveGroup({ ...group, settings: before });
+    await open(made, { mode: "fileOrCloud" });
+    const source = page.getByRole("button", { name: "PuTTY on this computer" });
+    const preview = page.getByRole("region", { name: "PuTTY import preview" });
+    const apply = preview.getByRole("button", { name: "Import selected hosts" });
+    await source.click();
+    const unchanged = preview.getByRole("checkbox", {
+      name: /putty-web.*ops@relay\.example:2222/,
+    });
+    const inherited = (route: string) =>
+      preview.getByRole("checkbox", {
+        name: `Item 2: kitty-db, db.kitty.internal:22, SSH route: ${route} (private key omitted: unsupported format)`,
+        exact: true,
+      });
+    const reviewed = inherited(beforeLabel);
+    await unchanged.click();
+    await expect.element(unchanged).toBeChecked();
+    await expect.element(reviewed).toBeChecked();
+
+    await made.app.hosts.saveGroup({ ...group, settings: after });
+    await apply.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Import from PuTTY failed: the SSH jump route changed since preview; review the selected hosts again",
+      );
+    expect(savedHosts(made)).toEqual([]);
+    await expect.element(unchanged).toBeChecked();
+    await expect.element(reviewed).toBeChecked();
+
+    await source.click();
+    const updated = inherited(afterLabel);
+    await expect.element(updated).not.toBeChecked();
+    await expect.element(unchanged).toBeChecked();
+    await updated.click();
+    await apply.click();
+    await expect
+      .poll(() =>
+        savedHosts(made)
+          .map((host) => host.label)
+          .toSorted(),
+      )
+      .toEqual(["kitty-db", "putty-web"]);
   });
 
   it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {
