@@ -152,13 +152,6 @@ jobs:
         # --workspace: the Test step's build, not a feature set of its own.
         run: cargo test --workspace --locked --test sk_agent --test sk_direct -- --ignored
 
-      # The guard helper against peers of another user (ADR 0045): a socket
-      # and a listener owned by another uid, and a client of another uid.
-      # The runner's passwordless sudo makes those users real.
-      - name: Guard helper against other users
-        if: runner.os == 'Linux'
-        run: cargo test -p tauminus-guard --locked --test cross_user -- --ignored
-
       - name: Page a fixture with BusyBox and the bundled Linux reader
         if: runner.os == 'Linux'
         run: |

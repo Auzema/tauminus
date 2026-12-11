@@ -100,8 +100,7 @@ export function sessionHost(
 }
 
 /**
- * The folder of the project a pane's session runs in, for the prod guard's
- * question. A shell of This computer records its project; a saved host's
+ * The folder of the project a pane's session runs in. A shell of This computer records its project; a saved host's
  * session is in the tab's project only when the tab is placed on that
  * host. Any other pane has no project, and the tab's is never borrowed:
  * a split can hold panes of other projects. O(P).

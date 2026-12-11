@@ -21,7 +21,6 @@ const host: HostView = {
   settings: {},
   target: null,
   problem: null,
-  guarded: false,
   forwardsAgent: false,
   forwards: [],
   startup: [],

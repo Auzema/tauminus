@@ -38,20 +38,6 @@
 //!     -- --ignored --exact --test-threads=1
 //! ```
 //!
-//! To check that Allow in the packaged phone layout reaches the native guard
-//! broker, run these commands from the workspace root on Linux with D-Bus,
-//! WebKitGTK and Xvfb. The list check must find the exact ignored test before
-//! the shell starts it. Cargo can otherwise report success with zero matches.
-//!
-//! ```sh
-//! pnpm --dir apps/desktop exec vite build &&
-//! phone=preview::native::phone_guard::phone_allow_reaches_the_native_guard_broker &&
-//! cargo test --locked -p tauminus-desktop --lib --features tauri/custom-protocol \
-//!     "$phone" -- --ignored --exact --list | grep -Fx "$phone: test" &&
-//! dbus-run-session -- cargo test --locked -p tauminus-desktop --lib \
-//!     --features tauri/custom-protocol "$phone" -- --ignored --exact --test-threads=1
-//! ```
-//!
 //! The fixture page runs its checks inside the preview and posts the result
 //! to the fixture server, which hands it to the test. The test builds the
 //! view with [`TauriPreviewHost`], the code the app ships, on the real
@@ -122,8 +108,6 @@ mod admission;
 mod diagnostics;
 #[cfg(not(dev))]
 mod main_csp;
-#[cfg(not(dev))]
-mod phone_guard;
 #[cfg(not(dev))]
 mod session_mode;
 
@@ -816,14 +800,6 @@ fn profile_files(dir: &Path) -> Vec<String> {
 }
 
 fn native_app(dir: &Path) -> App<Wry> {
-    native_app_with(dir, tauri::generate_context!(test = true), |_| {})
-}
-
-fn native_app_with(
-    dir: &Path,
-    context: tauri::Context<Wry>,
-    setup: impl FnOnce(&App<Wry>) + Send + 'static,
-) -> App<Wry> {
     let paths = Paths {
         config_dir: dir.join("config"),
         local_data_dir: dir.join("local"),
@@ -836,11 +812,10 @@ fn native_app_with(
         .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .setup(move |app| {
             crate::ipc_bounds::attach(app.handle());
-            setup(app);
             install(app, paths);
             Ok(())
         })
-        .build(context)
+        .build(tauri::generate_context!(test = true))
         .expect("the app builds with the shipped context");
     pump(&mut app, 500);
     app

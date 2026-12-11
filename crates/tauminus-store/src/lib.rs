@@ -16,7 +16,6 @@
 //! processes cannot both pass the check and each replace the file.
 
 mod format;
-mod guard_events;
 pub mod guard_records;
 pub mod history;
 mod history_backend;
@@ -39,7 +38,6 @@ mod vault_backend;
 mod workspaces;
 
 pub use format::{LeftoverOwner, TmuxLeftover};
-pub use guard_events::{FileGuardEventStore, SealedGuardAudit};
 // `TmuxReport` is defined below, beside the host store.
 pub use history_backend::FileHistoryBackend;
 pub use keychain::OsKeychain;

@@ -22,17 +22,7 @@ import type {
 } from "@/ipc/index.ts";
 
 import { cx } from "@/design/cx.ts";
-import {
-  Eye,
-  Folder,
-  KeyMark,
-  Locked,
-  Pencil,
-  Play,
-  Plus,
-  Server,
-  TerminalMark,
-} from "@/design/icons.tsx";
+import { Eye, Folder, KeyMark, Pencil, Play, Plus, Server, TerminalMark } from "@/design/icons.tsx";
 import { Select, type SelectOption } from "@/design/Select.tsx";
 import { ForwardFields } from "@/features/forwards/ForwardFields.tsx";
 import { type RuleError, rulesToSave } from "@/features/forwards/rules.ts";
@@ -40,10 +30,7 @@ import { type RuleError, rulesToSave } from "@/features/forwards/rules.ts";
 import { hostOf } from "./add-host.ts";
 import {
   ENCODINGS,
-  type GuardFieldsState,
   type HostFields,
-  type InheritedGuard,
-  type InheritedPattern,
   type InheritedSet,
   type ProblemField,
   type Problems,
@@ -52,17 +39,13 @@ import {
   describeRoute,
   encodingChoice,
   groupPaths,
-  guardChoice,
-  guardFields,
+  choiceOf,
   changedFields,
   hostDraft,
   hostFields,
   hostFieldsFor,
   inheritedConnection,
-  inheritedGroupGuardText,
   inheritedHighlightSets,
-  inheritedGuard,
-  inheritedGuardText,
   ownsPath,
   merged,
   list,
@@ -73,7 +56,6 @@ import {
   sessionFields,
   sessionSettingsFor,
   withEdits,
-  withGuard,
   withHiddenSaved,
   withSession,
   withTriggers,
@@ -184,7 +166,6 @@ export function HostForm({
   const [direct, setDirect] = useState(base.direct);
   const [identityFiles, setIdentityFiles] = useState(base.identityFiles);
   const [identityAgent, setIdentityAgent] = useState(base.identityAgent);
-  const [guard, setGuard] = useState(base.guard);
   const [session, setSession] = useState(base.session);
   const [rules, setRules] = useState(base.rules);
   const [startup, setStartup] = useState(base.startup);
@@ -208,7 +189,6 @@ export function HostForm({
     identityFiles,
     identityAgent,
     identity,
-    guard,
     session,
     rules,
     startup,
@@ -216,7 +196,6 @@ export function HostForm({
   };
   const changed = changedFields(current, base).length > 0;
   useEffect(() => onDirtyChange?.(groupDirty || changed), [changed, groupDirty, onDirtyChange]);
-  const guardInherited = inheritedGuard(view.groups, group);
 
   /** Puts `next` in the form, field by field. */
   const show = (next: HostFields) => {
@@ -233,7 +212,6 @@ export function HostForm({
     setIdentityFiles(next.identityFiles);
     setIdentityAgent(next.identityAgent);
     setIdentity(next.identity);
-    setGuard(next.guard);
     setSession(next.session);
     setRules(next.rules);
     setStartup(next.startup);
@@ -335,7 +313,6 @@ export function HostForm({
             identityAgent: fields.identityAgent,
           }
         : {}),
-      guard: draft.guard,
       proxyCommand: latest.settings.route?.kind === "proxyCommand",
     });
     if (typeof withOptions === "string") found.env = withOptions;
@@ -365,17 +342,14 @@ export function HostForm({
         tags: list(draft.tags) ?? [],
         ...(draft.notes !== now.notes ? { notes: draft.notes } : {}),
         settings: withTriggers(
-          withGuard(
-            withEdits(withOptions, {
-              user: fields.user,
-              port: draft.port,
-              jumps: fields.jumps,
-              direct: fields.direct,
-              identityFiles: fields.identityFiles,
-              identityAgent: fields.identityAgent,
-            }),
-            draft.guard,
-          ),
+          withEdits(withOptions, {
+            user: fields.user,
+            port: draft.port,
+            jumps: fields.jumps,
+            direct: fields.direct,
+            identityFiles: fields.identityFiles,
+            identityAgent: fields.identityAgent,
+          }),
           highlightSets ? draft.triggers : undefined,
         ),
         forwards,
@@ -668,17 +642,6 @@ export function HostForm({
         protocol={protocol}
         check={check}
       />
-      <GuardFields
-        value={guard}
-        onChange={(next) => {
-          setGuard(next);
-          check.clear("deny");
-          check.clear("allow");
-        }}
-        inherited={inheritedGuardText(guardInherited, tags)}
-        patterns={guardInherited}
-        check={check}
-      />
       {highlightSets && (
         <HighlightFields
           value={triggers}
@@ -737,26 +700,14 @@ export function GroupForm({
   const [user, setUser] = useState(group?.settings.user ?? "");
   const [portText, setPortText] = useState(group?.settings.port?.toString() ?? "");
   const [jumps, setJumps] = useState(group?.settings.jumps?.join(", ") ?? "");
-  const [guard, setGuard] = useState(() => guardFields(group?.settings.guard));
   const [session, setSession] = useState(() => sessionFields(group?.settings));
   const [error, setError] = useState<string | undefined>();
   const check = useProblems();
   const [saving, setSaving] = useState(false);
-  const draft = JSON.stringify([
-    name,
-    parent,
-    user,
-    portText,
-    jumps,
-    identity,
-    guard,
-    session,
-    triggers,
-  ]);
+  const draft = JSON.stringify([name, parent, user, portText, jumps, identity, session, triggers]);
   const [initialDraft] = useState(draft);
   useEffect(() => onDirtyChange?.(draft !== initialDraft), [draft, initialDraft, onDirtyChange]);
   const excluded = group ? descendants(view.groups, group.id) : new Set<string>();
-  const parentGuard = inheritedGuard(view.groups, parent);
   const fromParent = inheritedConnection(view.groups, parent, identities);
 
   const submit = async (event: FormEvent) => {
@@ -768,7 +719,6 @@ export function GroupForm({
       port: portText,
       user,
       jumps,
-      guard,
       proxyCommand: group?.settings.route?.kind === "proxyCommand",
     });
     if (typeof withOptions === "string") found.env = withOptions;
@@ -781,7 +731,7 @@ export function GroupForm({
         name,
         parent: parent || null,
         settings: withTriggers(
-          withGuard(withEdits(withOptions, { user, port: portText, jumps }), guard),
+          withEdits(withOptions, { user, port: portText, jumps }),
           highlightSets ? triggers : undefined,
         ),
       });
@@ -899,17 +849,6 @@ export function GroupForm({
         inherited={fromParent}
         check={check}
       />
-      <GuardFields
-        value={guard}
-        onChange={(next) => {
-          setGuard(next);
-          check.clear("deny");
-          check.clear("allow");
-        }}
-        inherited={inheritedGroupGuardText(parentGuard)}
-        patterns={parentGuard}
-        check={check}
-      />
       {highlightSets && (
         <HighlightFields
           value={triggers}
@@ -1003,7 +942,7 @@ function SessionFields({
                 ? `Inherited from ${forwarding.group}: ${forwarding.enabled ? "On" : "Off"}`
                 : "Inherit (off by default)",
             )}
-            onChange={(next) => set({ forwardAgent: guardChoice(next) })}
+            onChange={(next) => set({ forwardAgent: choiceOf(next) })}
           />
         )}
         {forwards && (
@@ -1021,7 +960,7 @@ function SessionFields({
                 ? `Inherited from ${history.group}: ${history.enabled ? "On" : "Off"}`
                 : "Inherit (on by default)",
             )}
-            onChange={(next) => set({ history: guardChoice(next) })}
+            onChange={(next) => set({ history: choiceOf(next) })}
           />
           {shown.encoding && (
             <SelectField
@@ -1099,101 +1038,6 @@ function SessionFields({
         )}
       </div>
     </details>
-  );
-}
-
-/**
- * The prod guard's settings. Patterns are command globs, one per line, matched
- * against the command as it would run, after quotes and `sudo` are removed.
- */
-function GuardFields({
-  value,
-  onChange,
-  inherited,
-  patterns,
-  check,
-}: {
-  value: GuardFieldsState;
-  onChange: (next: GuardFieldsState) => void;
-  /** What "inherit" turns the guard to, and why. */
-  inherited: string;
-  /** The groups' patterns, which apply with this level's own. */
-  patterns: InheritedGuard;
-  /** The form's problems; each pattern list's shows under it. */
-  check: Pick<ReturnType<typeof useProblems>, "error" | "aria">;
-}) {
-  const set = (patch: Partial<GuardFieldsState>) => onChange({ ...value, ...patch });
-  return (
-    <details className="tm-hf-more" open={value.enabled === "on"}>
-      <summary>
-        <Locked aria-hidden />
-        Prod guard
-      </summary>
-      <div>
-        <SelectField
-          label="Check commands before they run"
-          value={value.enabled}
-          options={onOff(inherited)}
-          onChange={(next) => set({ enabled: guardChoice(next) })}
-        />
-        <Field
-          label="Always ask before"
-          tip="One pattern per line; * matches anything. A deny pattern always asks, even when an allow pattern matches"
-          {...check.error("deny")}
-        >
-          <textarea
-            value={value.deny}
-            {...check.aria("deny")}
-            onChange={(e) => set({ deny: e.target.value })}
-            rows={2}
-            placeholder="systemctl stop *"
-            spellCheck={false}
-            className={`${AREA} font-mono`}
-          />
-        </Field>
-        <InheritedPatterns label="Groups also ask before" patterns={patterns.deny} />
-        <Field
-          label="Never ask before"
-          tip="Patterns from the host and all its groups apply"
-          {...check.error("allow")}
-        >
-          <textarea
-            value={value.allow}
-            {...check.aria("allow")}
-            onChange={(e) => set({ allow: e.target.value })}
-            rows={2}
-            placeholder="rm -rf /tmp/build/*"
-            spellCheck={false}
-            className={`${AREA} font-mono`}
-          />
-        </Field>
-        <InheritedPatterns label="Groups also never ask before" patterns={patterns.allow} />
-      </div>
-    </details>
-  );
-}
-
-/** Patterns a level gets from its groups: shown, not edited here. */
-function InheritedPatterns({
-  label,
-  patterns,
-}: {
-  label: string;
-  patterns: readonly InheritedPattern[];
-}) {
-  const id = useId();
-  if (patterns.length === 0) return null;
-  return (
-    <div className="tm-hf-inherited">
-      <p id={id}>{label}</p>
-      <ul aria-labelledby={id}>
-        {patterns.map((item) => (
-          <li key={`${item.group}\n${item.pattern}`}>
-            <code>{item.pattern}</code> <span className="opacity-70">from {item.group}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 

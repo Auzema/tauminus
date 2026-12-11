@@ -280,7 +280,7 @@ async function pending(phase: string, unknownSinceMs: () => number | null): Prom
   const base = await installs.status(null);
   return {
     plan: (host, runtime) => installs.plan(host, runtime),
-    run: (host, id, name, on) => installs.run(host, id, name, on),
+    run: (host, id, on) => installs.run(host, id, on),
     status: () =>
       Promise.resolve({
         ...base,
@@ -405,7 +405,7 @@ describe("Terminal group install offer", () => {
     const base = await installs.status(null);
     const restarted: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       status: () =>
         Promise.resolve({
           ...base,
@@ -450,7 +450,7 @@ describe("Terminal group install offer", () => {
     const base = await installs.status(null);
     const elsewhere: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       status: () =>
         Promise.resolve({
           ...base,
@@ -520,7 +520,7 @@ describe("Terminal group install offer", () => {
     const slow = slowStatus();
     const client: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       recheck: (host) => installs.recheck(host),
@@ -563,7 +563,7 @@ describe("Terminal group install offer", () => {
     let reads = 0;
     const client: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       recheck: (host) => installs.recheck(host),

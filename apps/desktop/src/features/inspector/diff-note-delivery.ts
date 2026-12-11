@@ -115,8 +115,8 @@ export class DiffNoteDelivery {
 
   /**
    * Sends formatted diff line notes into `targetPaneId` as one bracketed paste
-   * without appending Enter (`\r` or `\n`), routed through the user-send gate
-   * and the target host's command guard. Requires verified bracketed paste mode
+   * without appending Enter (`\r` or `\n`), routed through the user-send gate.
+   * Requires verified bracketed paste mode
    * both at admission and immediately before writing bytes. Consumes only the
    * exact `(id, revision)` note versions when full delivery succeeds, and treats
    * post-delivery cleanup errors as non-retryable.

@@ -168,6 +168,7 @@ macro_rules! registered_commands {
             projects::project_remove,
             projects::project_move,
             projects::project_move_relative,
+            projects::project_open_folder,
             projects::project_check,
             projects::project_task_worktrees,
             projects::project_create_worktree,
@@ -216,8 +217,6 @@ macro_rules! registered_commands {
             guard::guard_helper_status,
             guard::guard_helper_login,
             guard::guard_helper_install,
-            guard::guard_reply,
-            guard::guard_approvals,
             workspaces::workspace_load,
             workspaces::workspace_named_list,
             workspaces::workspace_named_save,
@@ -337,7 +336,6 @@ macro_rules! registered_commands {
             files::transfers_clear_history,
             files::transfers_ack,
             drops::file_drops,
-            hosts::guard_check,
             links::open_link,
             clipboard::clipboard_read_text,
             clipboard::clipboard_write_text,
@@ -798,17 +796,7 @@ fn manage_projects<R: tauri::Runtime>(
         ),
     )));
     manage_host_discovery(app, &access, &saved, &store, &hosts);
-    manage_guard(
-        app,
-        &saved,
-        &hosts,
-        tauminus_store::SealedGuardAudit::new(
-            Arc::clone(&vault),
-            Arc::new(tauminus_store::FileGuardEventStore::new(
-                config_dir.join("guard-events"),
-            )),
-        ),
-    );
+    manage_guard(app, &saved);
     manage_agent_tokens(
         app,
         vault,
@@ -877,19 +865,12 @@ fn project_state(
     }
 }
 
-/// The guard broker and the helper install of the saved hosts. They need the
-/// state database for the install record and the device id, so a build whose
-/// state database did not open has none and says so. Nothing here starts a
-/// broker or writes to a host: the install is a click, and the broker starts
-/// when the launch plan asks for it (`M6-06`).
-fn manage_guard<R: tauri::Runtime>(
-    app: &tauri::App<R>,
-    saved: &Arc<tauminus_app::SshHosts>,
-    hosts: &Arc<HostBook>,
-    audit: tauminus_store::SealedGuardAudit,
-) {
-    // A test's saved hosts, when it manages them, carry the guard too: the
-    // helper status, the install and the broker read them as the agents do.
+/// The helper install of the saved hosts. It needs the state database for the
+/// install record, so a build whose state database did not open has none and
+/// says so. Nothing here writes to a host: the install is a click.
+fn manage_guard<R: tauri::Runtime>(app: &tauri::App<R>, saved: &Arc<tauminus_app::SshHosts>) {
+    // A test's saved hosts, when it manages them, carry the helper too: the
+    // helper status and the install read them as the agents do.
     #[cfg(test)]
     let test_hosts = app
         .try_state::<TestHosts>()
@@ -897,8 +878,7 @@ fn manage_guard<R: tauri::Runtime>(
     #[cfg(test)]
     let saved = test_hosts.as_ref().unwrap_or(saved);
     let state = app.state::<settings::StateDb>().store.clone().ok();
-    let parts = state.and_then(|state| {
-        let device = tauri::async_runtime::block_on(guard::device_id(&state))?;
+    let parts = state.map(|state| {
         let helpers = tauminus_app::guard_broker::HelperInstaller::new(
             tauminus_app::guard_broker::InstallerDeps {
                 new_nonce: rand::random,
@@ -914,47 +894,13 @@ fn manage_guard<R: tauri::Runtime>(
                 records: Arc::new(tauminus_store::guard_records::StateGuardRecords::new(
                     Arc::clone(&state),
                 )),
-                guard: Arc::new(runtime_install::Guard {
-                    book: Arc::clone(hosts),
-                }),
                 clock: Arc::new(tauminus_app::ports::SystemClock),
                 bindings: Arc::clone(saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
             },
         );
-        let helpers = Arc::new(helpers);
-        let broker = tauminus_app::guard_broker::GuardBroker::new(
-            tauminus_app::guard_broker::GuardDeps {
-                transport: Arc::new(tauminus_app::SshBroker::new(Arc::clone(saved), &device)),
-                policy: Arc::new(guard::BookPolicy(Arc::clone(hosts))),
-                audit: Arc::new(tauminus_app::recording::timeline::RecordedGuard::new(
-                    Arc::new(audit),
-                    app.state::<Arc<tauminus_app::recording::Recordings>>()
-                        .inner(),
-                )),
-                helper: Arc::clone(&helpers) as Arc<dyn tauminus_app::guard_broker::ExpectedHelper>,
-                jitter: Arc::new(guard::jitter),
-                stable: tauminus_app::guard_broker::STABLE_RUN,
-            },
-            guard::run_seed(),
-        );
-        #[cfg(test)]
-        let broker = app
-            .try_state::<Arc<tauminus_app::guard_broker::GuardBroker>>()
-            .map_or(broker, |fixture| Arc::clone(fixture.inner()));
-        // A policy edit, from any source, reaches every broker that runs: each
-        // reads its host's policy again and writes the snapshot when the
-        // revision is higher, which ends the calls it holds.
-        let mut changes = hosts.changes();
-        let watched = Arc::downgrade(&broker);
-        tauri::async_runtime::spawn(async move {
-            while changes.changed().await.is_ok() {
-                let Some(broker) = watched.upgrade() else {
-                    break;
-                };
-                broker.policy_changed_all();
-            }
-        });
-        Some(Arc::new(guard::Guard::new(broker, helpers)))
+        Arc::new(guard::Guard {
+            installer: Arc::new(helpers),
+        })
     });
     app.manage(guard::GuardState(parts));
 }
@@ -991,7 +937,7 @@ fn manage_host_discovery<R: tauri::Runtime>(
                         saved: Arc::clone(saved),
                         local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
                     }),
-                    Arc::new(runtime_install::Guard {
+                    Arc::new(runtime_install::Labels {
                         book: Arc::clone(hosts),
                     }),
                     Arc::clone(preflight),
@@ -1156,22 +1102,6 @@ fn manage_agents<R: tauri::Runtime>(
         ) as Arc<dyn tauminus_app::ports::AgentRuntime>,
         _ => runtime,
     };
-    // A guarded host asks the guard broker before it starts, and one whose guard
-    // state cannot be read starts nothing.
-    let launch = launch_guard(app);
-    let runtime: Arc<dyn tauminus_app::ports::AgentRuntime> = match &*app.state::<hosts::Hosts>() {
-        hosts::Hosts::Ready(book) => {
-            let gate = agents::GuardedHostGate::new(
-                runtime,
-                Arc::clone(book) as Arc<dyn agents::HostGuards>,
-            );
-            Arc::new(match &launch {
-                Some(launch) => gate.with_launch(Arc::clone(launch)),
-                None => gate,
-            })
-        }
-        hosts::Hosts::Unavailable(_) => runtime,
-    };
     // What an agent pane shows becomes its status: the screen rules, over the
     // built-in rule sets.
     let screens = Arc::new(tauminus_agents::AgentScreens::new(
@@ -1185,67 +1115,6 @@ fn manage_agents<R: tauri::Runtime>(
                     .inner(),
             ),
     );
-    let attached_agents = Arc::downgrade(&agent_sessions);
-    app.state::<Arc<tauminus_app::recording::Recordings>>()
-        .bind_guard_stream(move |host, launch| {
-            attached_agents.upgrade()?.recording_stream(host, launch)
-        });
-    if let Some(guard) = &app.state::<guard::GuardState>().0 {
-        tauri::async_runtime::spawn(guard.broker.follow_permissions(&agent_sessions));
-    }
-    // The broker of a host stops with the last session that used it.
-    if let Some(launch) = &launch {
-        tauri::async_runtime::spawn(
-            Arc::clone(launch).follow(agent_sessions.subscribe(), Arc::downgrade(&agent_sessions)),
-        );
-    }
-    // Watch host edits so tagging a host guarded (e.g. `prod`) while a
-    // full-access session runs immediately marks it and unregisters its guard
-    // token.
-    if let hosts::Hosts::Ready(book) = &*app.state::<hosts::Hosts>() {
-        let mut changes = book.changes();
-        let book = Arc::clone(book);
-        let watched_sessions = Arc::downgrade(&agent_sessions);
-        let broker = app
-            .state::<guard::GuardState>()
-            .0
-            .as_ref()
-            .map(|guard| Arc::clone(&guard.broker));
-        tauri::async_runtime::spawn(async move {
-            while changes.changed().await.is_ok() {
-                let Some(sessions) = watched_sessions.upgrade() else {
-                    break;
-                };
-                let saved_hosts: std::collections::HashSet<tauminus_domain::HostId> = sessions
-                    .rows()
-                    .into_iter()
-                    .filter_map(|row| match row.key.host {
-                        tauminus_domain::HostRef::Saved(id) => Some(id),
-                        tauminus_domain::HostRef::Local => None,
-                    })
-                    .collect();
-                if saved_hosts.is_empty() {
-                    continue;
-                }
-                let guarded_ids: Vec<tauminus_domain::HostId> = {
-                    let reading = book.reading().await;
-                    saved_hosts
-                        .into_iter()
-                        .filter(|id| reading.guarded(id).unwrap_or(true))
-                        .collect()
-                };
-                for id in guarded_ids {
-                    let tokens =
-                        sessions.host_became_guarded(&tauminus_domain::HostRef::Saved(id.clone()));
-                    if let Some(broker) = &broker {
-                        for token in tokens {
-                            broker.unregister(&id, token.as_str());
-                        }
-                    }
-                }
-            }
-        });
-    }
     let consent: Arc<dyn agents::AgentConsent> =
         Arc::new(agents::DialogAgentConsent(app.handle().clone()));
     #[cfg(test)]
@@ -1259,25 +1128,10 @@ fn manage_agents<R: tauri::Runtime>(
         .ok()
         .cloned();
     app.manage(
-        agents::AgentsState::new(agent_sessions, screens, sources, launch)
+        agents::AgentsState::new(agent_sessions, screens, sources)
             .with_consent(consent)
             .with_state_store(state_store),
     );
-}
-
-/// What a launch on a guarded host asks of the guard broker. `None` for a build
-/// without the guard (the state database did not open) or without saved links.
-/// Each CLI's admission is decided only after the broker reports readiness.
-fn launch_guard<R: tauri::Runtime>(
-    app: &tauri::App<R>,
-) -> Option<Arc<tauminus_app::guard_broker::LaunchGuard>> {
-    let broker = Arc::clone(&app.state::<guard::GuardState>().0.as_ref()?.broker);
-    let links = Arc::clone(&*app.try_state::<Arc<host_links::SavedLinks>>()?);
-    Some(tauminus_app::guard_broker::LaunchGuard::new(
-        broker,
-        links,
-        guard::hook_in_plan,
-    ))
 }
 
 fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<SessionManager>) {
@@ -1384,8 +1238,6 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         home.as_deref(),
         Arc::clone(&connections),
     );
-    // The links come first: a launch on a guarded host keys its broker by the
-    // incarnation of the host's link.
     host_links::manage(app, connections, Arc::clone(&vault), saved_access.clone());
     manage_agents(app, &sessions, saved_access.as_ref());
     app.manage(vault);

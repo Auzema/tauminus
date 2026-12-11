@@ -17,8 +17,7 @@ import "@/features/hosts/host-tag.css";
 /**
  * A host's tag in Connections & hosts, Host scope (spec 7.4): its text and
  * one of six colours, saved on each valid change, and Reset back to the
- * default (`prod` on a production host, none elsewhere). The prod guard
- * follows the host's environment, never this tag.
+ * default (`prod` on a production host, none elsewhere).
  */
 export function TagEditor({
   hostName,
@@ -49,10 +48,7 @@ export function TagEditor({
     <section className="tm-tag-set" aria-label="Tag">
       <div>
         <h3 className="tm-set-label">Tag</h3>
-        <p className="tm-set-desc">
-          Shown after {hostName} in the sidebar. The prod guard follows the host&apos;s environment,
-          never its tag.
-        </p>
+        <p className="tm-set-desc">Shown after {hostName} in the sidebar.</p>
       </div>
       <div className="tm-tag-edit">
         <input

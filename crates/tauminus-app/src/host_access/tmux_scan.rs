@@ -1756,10 +1756,9 @@ impl SshHosts {
         // start, before the host is touched. The fence it returns is what
         // queues the create: the check that the saved hosts have not changed
         // and the queueing of the command are one step (see
-        // [`AdmissionFence`]), so a guard turned on is either before it, and
+        // [`AdmissionFence`]), so a host removed is either before it, and
         // nothing is sent, or after it, and the start was admitted. Nothing
-        // decided earlier (the early refusal of the guard wrapper) is what a
-        // send relies on.
+        // decided earlier is what a send relies on.
         if let Some(checked) = &start.checked_checkout
             && link.check_login(checked.host_binding()).is_err()
         {
@@ -1791,9 +1790,8 @@ impl SshHosts {
         // channel, when the hosts changed during the waits that come first.
         // After the send the host holds a session, and the start goes on to
         // read it and give the record: an edit of the saved hosts then is no
-        // reason to forget it (a guard turned on after the send leaves a
-        // listed row that can be cancelled, which a guarded host allows). A
-        // revocation of the host or its login is a different cause and still
+        // reason to forget it (an edit after the send leaves a listed row
+        // that can be cancelled). A revocation of the host or its login is a different cause and still
         // ends the wait, as `Unconfirmed`.
         let start_unless_stale = async {
             tokio::select! {
@@ -3319,18 +3317,27 @@ mod tests {
             name: SessionName::parse("task").unwrap(),
             folder: Some("/checkout".into()),
             cli: AgentCli::Codex,
-            session: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
-            agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([2; 16]),
+            session: LaunchToken::from_bytes([1; 16]),
+            agent: LaunchToken::from_bytes([2; 16]),
             argv: vec!["/usr/bin/codex".into()],
             worker_dispatch: None,
             checked_checkout: None,
         };
-        assert!(task_checkout_guard(&start, None).unwrap().is_empty());
-        assert!(!task_checkout_guard(&start, Some(&pin)).unwrap().is_empty());
+        assert_eq!(
+            task_checkout_guard(&start, None).unwrap(),
+            [] as [String; 0]
+        );
+        assert_ne!(
+            task_checkout_guard(&start, Some(&pin)).unwrap(),
+            [] as [String; 0]
+        );
         start.checked_checkout = Some(crate::ports::CheckedAgentCheckout::for_test_directory(
             "/checkout",
         ));
-        assert!(task_checkout_guard(&start, None).unwrap().is_empty());
+        assert_eq!(
+            task_checkout_guard(&start, None).unwrap(),
+            [] as [String; 0]
+        );
         assert!(matches!(
             task_checkout_guard(&start, Some(&pin)),
             Err(TmuxError::Refused(_))

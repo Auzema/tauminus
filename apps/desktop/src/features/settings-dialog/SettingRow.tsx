@@ -46,6 +46,7 @@ interface RowProps {
   fontAvailable: (family: string) => boolean;
   onChange: (value: SettingValue) => void;
   onOverride: () => void;
+  overrideLabel?: string;
   onUseApp: () => void;
 }
 
@@ -59,6 +60,7 @@ export function SettingRow({
   fontAvailable,
   onChange,
   onOverride,
+  overrideLabel,
   onUseApp,
 }: RowProps) {
   const controlId = useId();
@@ -179,7 +181,7 @@ export function SettingRow({
         {host ? (
           inherited ? (
             <Button size="sm" onClick={onOverride}>
-              Override for {host.name}
+              {overrideLabel ?? `Override for ${host.name}`}
             </Button>
           ) : (
             <Button size="sm" onClick={onUseApp}>

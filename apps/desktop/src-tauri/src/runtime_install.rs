@@ -5,17 +5,17 @@
 //! plan (reads the host, changes nothing), the run (one claim of the plan, a log stream),
 //! the status of a host's slot, cancel and dismiss. No other command and no background task
 //! reaches [`HostInstalls`], and the webview names the host and the plan by id only: the
-//! commands, the account and the name to type come from the backend.
+//! commands and the account come from the backend.
 
 use std::sync::Arc;
 
 use serde::Serialize;
 use specta::Type;
 use tauminus_app::host_install::{
-    GuardRead, HostInstalls, InstallEvents, InstallGuard, InstallLease, InstallLeases, PhaseName,
-    PlanView, Refused, StatusView,
+    HostInstalls, InstallEvents, InstallHosts, InstallLease, InstallLeases, PhaseName, PlanView,
+    Refused, StatusView,
 };
-use tauminus_app::ports::{BoxFuture, HostExec, QueueFence};
+use tauminus_app::ports::{BoxFuture, HostExec};
 use tauminus_app::{HostBook, SshHosts};
 use tauminus_domain::host_install::{InstallRuntime, Outcome, Refusal};
 use tauminus_domain::{HostId, HostRef, OsFamily};
@@ -73,36 +73,17 @@ impl InstallLeases for Leases {
     }
 }
 
-/// The prod guard of a saved host, read from the host book as it is now.
-pub(crate) struct Guard {
+/// The labels of the saved hosts, from the host book's last published list.
+pub(crate) struct Labels {
     pub(crate) book: Arc<HostBook>,
 }
 
-impl InstallGuard for Guard {
-    fn read<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<GuardRead, ()>> {
-        Box::pin(async move {
-            let HostRef::Saved(id) = host else {
-                return Ok(GuardRead {
-                    label: "This computer".to_owned(),
-                    confirm_name: None,
-                    revision: 0,
-                });
-            };
-            // One read of the host book: the revision and the name to type
-            // belong to the same saved list.
-            let (policy, name) = self.book.guard_policy_named(id).await.map_err(|_| ())?;
-            // The guard on, or the `prod` tag: the typed host name.
-            let asks = policy.active || policy.prod;
-            Ok(GuardRead {
-                confirm_name: asks.then(|| name.clone()),
-                label: name,
-                revision: policy.revision.get(),
-            })
-        })
-    }
-
-    fn fence(&self, host: &HostId, revision: u64) -> Arc<dyn QueueFence> {
-        self.book.policy_fence(host, revision)
+impl InstallHosts for Labels {
+    fn label(&self, host: &HostRef) -> Option<String> {
+        match host {
+            HostRef::Local => Some("This computer".to_owned()),
+            HostRef::Saved(id) => self.book.label(id).map(|label| label.as_str().to_owned()),
+        }
     }
 }
 
@@ -119,7 +100,6 @@ pub(crate) struct InstallPlanView {
     permission: String,
     changes: String,
     commands: Vec<String>,
-    confirm_name: Option<String>,
     expires_ms: f64,
 }
 
@@ -243,7 +223,6 @@ fn plan_view(plan: PlanView) -> InstallPlanView {
         permission: plan.permission,
         changes: plan.changes,
         commands: plan.commands,
-        confirm_name: plan.confirm_name,
         expires_ms: millis(plan.expires_ms),
     }
 }
@@ -529,8 +508,7 @@ pub(crate) async fn runtime_update_plan(
     )
 }
 
-/// Runs the plan the user confirmed. `typed_name` is what the person typed on a guarded host;
-/// the backend compares it with the host's own name. The log streams on `on_event`.
+/// Runs the plan the user confirmed. The log streams on `on_event`.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn runtime_install<R: tauri::Runtime>(
@@ -538,37 +516,31 @@ pub(crate) async fn runtime_install<R: tauri::Runtime>(
     state: State<'_, InstallState>,
     host_id: Option<String>,
     plan_id: String,
-    typed_name: Option<String>,
     on_event: Channel<InstallEvent>,
 ) -> Result<RunReply, CommandError> {
     let installs = state.ready()?;
     let events = ChannelEvents::new(on_event);
     let host = host(host_id)?;
-    Ok(
-        match installs
-            .run(&host, &plan_id, typed_name.as_deref(), &events)
-            .await
-        {
-            Ok(status) => {
-                if status.phase == PhaseName::Ended
-                    && status.outcome.as_ref().is_some_and(|outcome| {
-                        !matches!(
-                            outcome.outcome,
-                            Outcome::Interrupted(_) | Outcome::Rejected(_)
-                        )
-                    })
-                {
-                    crate::notices::activity::runtime(&app, &host, status.ready);
-                }
-                RunReply::Ended {
-                    status: Box::new(status_view(status)),
-                }
+    Ok(match installs.run(&host, &plan_id, &events).await {
+        Ok(status) => {
+            if status.phase == PhaseName::Ended
+                && status.outcome.as_ref().is_some_and(|outcome| {
+                    !matches!(
+                        outcome.outcome,
+                        Outcome::Interrupted(_) | Outcome::Rejected(_)
+                    )
+                })
+            {
+                crate::notices::activity::runtime(&app, &host, status.ready);
             }
-            Err(refusal) => RunReply::Refused {
-                refusal: refusal_view(refusal),
-            },
+            RunReply::Ended {
+                status: Box::new(status_view(status)),
+            }
+        }
+        Err(refusal) => RunReply::Refused {
+            refusal: refusal_view(refusal),
         },
-    )
+    })
 }
 
 /// The slot of a host: what is on offer, what runs, how the last install ended.
@@ -698,34 +670,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_prod_host_asks_for_its_own_label_and_an_untagged_one_does_not() {
+    async fn a_saved_host_is_named_by_its_label_and_a_prod_tag_changes_nothing() {
         let (book, prod) = book_with("prod-db", &["prod"]).await;
-        let guard = Guard {
-            book: Arc::clone(&book),
-        };
-        let read = guard.read(&HostRef::Saved(prod)).await.unwrap();
-        assert_eq!(read.confirm_name.as_deref(), Some("prod-db"));
-        assert_eq!(read.label, "prod-db");
-        let (book, plain) = book_with("scratch", &[]).await;
-        let guard = Guard { book };
-        let read = guard.read(&HostRef::Saved(plain)).await.unwrap();
-        assert_eq!(read.confirm_name, None);
-    }
-
-    #[tokio::test]
-    async fn an_unknown_host_and_a_missing_policy_deny() {
-        let (book, _) = book_with("prod-db", &["prod"]).await;
-        let guard = Guard { book };
+        let labels = Labels { book };
+        assert_eq!(
+            labels.label(&HostRef::Saved(prod)).as_deref(),
+            Some("prod-db")
+        );
         let unknown = HostRef::Saved(HostId::parse("nobody").unwrap());
-        assert_eq!(guard.read(&unknown).await, Err(()));
+        assert_eq!(labels.label(&unknown), None);
     }
 
     #[tokio::test]
-    async fn this_computer_has_no_guard_and_no_name_to_type() {
+    async fn this_computer_is_named_this_computer() {
         let (book, _) = book_with("x", &[]).await;
-        let read = Guard { book }.read(&HostRef::Local).await.unwrap();
-        assert_eq!(read.confirm_name, None);
-        assert_eq!(read.label, "This computer");
+        assert_eq!(
+            Labels { book }.label(&HostRef::Local).as_deref(),
+            Some("This computer")
+        );
     }
 
     #[test]

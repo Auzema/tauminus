@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bind unguarded turns and human decisions to the thread the server verified.
+//! Bind turns and human decisions to the thread the server verified.
 
 use std::io;
 use std::path::{Path, PathBuf};

@@ -1234,6 +1234,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moba_invalid_types_are_disabled_in_preview_and_counted_in_the_saved_report() {
+        let dir = scratch("moba-invalid-type");
+        let path = dir.join("sessions.mxtsessions");
+        std::fs::write(
+            &path,
+            "[Bookmarks]\napp=#109#0%app.example%22\n;retired=#109#bad\nbad=;  logout#109#wrong%private-payload\n",
+        )
+        .unwrap();
+        let book = book_in(&dir).await;
+        let import = CsvImport::default();
+        let preview = {
+            let mut session = import.0.lock().await;
+            preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+                None,
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(preview.rows.len(), 2);
+        assert_eq!(
+            preview.rows[1].problem.as_deref(),
+            Some("the bookmark has an invalid session type")
+        );
+        assert!(
+            !serde_json::to_string(&preview)
+                .unwrap()
+                .contains("private-payload")
+        );
+        assert!(apply(&import, &book, preview.token, vec![1]).await.is_err());
+        let saved = apply(&import, &book, preview.token, vec![0]).await.unwrap();
+        assert_eq!(saved.result.added, 1);
+        assert_eq!(saved.result.skipped_count, 1);
+        assert_eq!(saved.result.skipped[0].alias, "bad");
+        assert_eq!(
+            saved.result.skipped[0].reason,
+            "item 2: the bookmark has an invalid session type"
+        );
+        assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn moba_jump_ports_report_the_skipped_bookmark_and_save_the_reviewed_route() {
         let dir = scratch("moba-jump-ports");
         let path = dir.join("sessions.mxtsessions");

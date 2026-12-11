@@ -4,8 +4,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tauminus_domain::{
-    AuthMethod, Group, GroupId, GuardSettings, Hop, Host, HostId, HostName, IdentityAgent, Label,
-    Pattern, Route, Settings, Tag, UserName,
+    AuthMethod, Group, GroupId, Hop, Host, HostId, HostName, IdentityAgent, Label, Route, Settings,
+    Tag, UserName,
 };
 
 use super::*;
@@ -122,12 +122,6 @@ fn rich() -> Inventory {
         tauminus_domain::EnvVar::parse("LANG", "C.UTF-8").unwrap(),
         tauminus_domain::EnvVar::parse("TEAM", "ops\tdb").unwrap(),
     ])
-    .unwrap();
-    prod.settings.guard = GuardSettings::new(
-        Some(true),
-        vec![Pattern::parse("rm -rf /tmp/*").unwrap()],
-        vec![Pattern::parse("systemctl stop *").unwrap()],
-    )
     .unwrap();
     let eu = Group {
         id: GroupId::parse("eu").unwrap(),
@@ -919,181 +913,52 @@ async fn an_identity_agent_loads_back_at_the_current_version() {
     }
 }
 
+/// A file of version 19 or older may hold the prod guard settings of a
+/// host or group, a host's policy revision and the policy high water. It
+/// loads without them, and the next save writes the current version with
+/// none of them.
 #[tokio::test]
-async fn policy_revisions_load_back_and_only_past_the_first_are_written() {
-    use tauminus_domain::PolicyRevision;
+async fn a_version_19_file_drops_the_guard_settings_and_policy_revisions() {
     let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(
+        dir.0.join("hosts.json"),
+        r#"{"version": 19, "groups": [{"id": "g", "name": "g", "settings": {"guard": {"enabled": true, "allow": ["ls *"], "deny": ["reboot*"]}}}], "hosts": [{"id": "a", "label": "a", "address": "a", "group": "g", "tags": ["prod"], "settings": {"user": "ops", "guard": {"enabled": false, "deny": ["rm -rf /*"]}}, "policyRevision": 7}, {"id": "b", "label": "b", "address": "b", "settings": {"guard": {"deny": [" "]}}}], "policyHighWater": 9}"#,
+    )
+    .unwrap();
     let store = dir.store();
-    let mut inventory = rich();
-    let db = HostId::parse("db1").unwrap();
-    let revision = PolicyRevision::new(7).unwrap();
-    inventory.set_policy_revision(&db, revision).unwrap();
-    store.save(&inventory).await.unwrap();
-    let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let loaded = store.load().await.unwrap();
+    let group = Group {
+        id: GroupId::parse("g").unwrap(),
+        name: Label::parse("g").unwrap(),
+        parent: None,
+        settings: Settings::default(),
+    };
+    let mut a = Host::new(
+        HostId::parse("a").unwrap(),
+        Label::parse("a").unwrap(),
+        HostName::parse("a").unwrap(),
+    );
+    a.group = Some(group.id.clone());
+    a.set_tags(vec![Tag::parse("prod").unwrap()]).unwrap();
+    a.settings.user = Some(UserName::parse("ops").unwrap());
+    let b = Host::new(
+        HostId::parse("b").unwrap(),
+        Label::parse("b").unwrap(),
+        HostName::parse("b").unwrap(),
+    );
+    assert_eq!(loaded, Inventory::new(vec![group], vec![a, b]).unwrap());
+    store.save(&loaded).await.unwrap();
+    let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["version"], 20);
     assert_eq!(json["version"], format::VERSION);
-    let written: Vec<_> = json["hosts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|h| h.get("policyRevision"))
-        .collect();
-    assert_eq!(written, [&serde_json::json!(7)]);
-    let loaded = store.load().await.unwrap();
-    assert_eq!(loaded.policy_revision(&db).unwrap(), revision);
-    assert_eq!(loaded, inventory);
-    // The largest revision a file may hold reads back exactly.
-    inventory
-        .set_policy_revision(&db, PolicyRevision::MAX)
-        .unwrap();
-    store.save(&inventory).await.unwrap();
-    assert_eq!(
-        store.load().await.unwrap().policy_revision(&db).unwrap(),
-        PolicyRevision::MAX
-    );
-}
-
-/// A file one revision below the bound loads, a policy edit saves the
-/// bound, and the file opens again; the edit after that is refused.
-#[tokio::test]
-async fn a_file_at_the_revision_bound_opens_again_after_an_edit() {
-    use tauminus_domain::{HostsError, PolicyRevision};
-    let dir = Dir::new();
-    let db = HostId::parse("db1").unwrap();
-    let mut inventory = rich();
-    let below = PolicyRevision::new(PolicyRevision::MAX.get() - 1).unwrap();
-    inventory.set_policy_revision(&db, below).unwrap();
-    dir.store().save(&inventory).await.unwrap();
-    let guard = |pattern: &str| {
-        GuardSettings::new(Some(true), vec![], vec![Pattern::parse(pattern).unwrap()]).unwrap()
-    };
-    let edit = |before: &Inventory, pattern: &str| {
-        let mut next = before.clone();
-        let mut host = next.host(&db).unwrap().clone();
-        host.settings.guard = guard(pattern);
-        next.put_host(host).unwrap();
-        next.carry_policy_revisions(before).map(|_| next)
-    };
-    let store = dir.store();
-    let loaded = store.load().await.unwrap();
-    let next = edit(&loaded, "reboot").unwrap();
-    assert_eq!(next.policy_revision(&db).unwrap(), PolicyRevision::MAX);
-    store.save(&next).await.unwrap();
-    let reopened = dir.store().load().await.unwrap();
-    assert_eq!(reopened, next);
-    assert_eq!(
-        edit(&reopened, "halt"),
-        Err(HostsError::PolicyRevisions(db.clone()))
-    );
-}
-
-/// A host removed and added again starts above every revision it had,
-/// across a save and a load in between.
-#[tokio::test]
-async fn a_host_removed_and_added_again_after_a_load_takes_a_higher_revision() {
-    use tauminus_domain::PolicyRevision;
-    let dir = Dir::new();
-    let store = dir.store();
-    let mut inventory = rich();
-    let db = HostId::parse("db1").unwrap();
-    inventory
-        .set_policy_revision(&db, PolicyRevision::new(7).unwrap())
-        .unwrap();
-    store.save(&inventory).await.unwrap();
-    let host = inventory.host(&db).unwrap().clone();
-    let before = inventory.clone();
-    inventory.remove_host(&db).unwrap();
-    inventory.carry_policy_revisions(&before).unwrap();
-    store.save(&inventory).await.unwrap();
-    let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
-    assert!(text.contains("\"policyHighWater\": 7"), "{text}");
-    let loaded = store.load().await.unwrap();
-    assert_eq!(loaded.policy_high_water(), PolicyRevision::new(7));
-    let mut added = loaded.clone();
-    added.put_host(host).unwrap();
-    added.carry_policy_revisions(&loaded).unwrap();
-    assert_eq!(added.policy_revision(&db).unwrap().get(), 8);
-    store.save(&added).await.unwrap();
-    assert_eq!(store.load().await.unwrap(), added);
-}
-
-/// A file without the high water, as an older save of version 15 or any
-/// older version, takes the highest revision a host holds.
-#[tokio::test]
-async fn a_file_without_a_high_water_takes_the_highest_revision() {
-    use tauminus_domain::PolicyRevision;
-    let dir = Dir::new();
-    std::fs::create_dir_all(&dir.0).unwrap();
-    std::fs::write(
-        dir.0.join("hosts.json"),
-        r#"{"version": 15, "hosts": [{"id": "a", "label": "a", "address": "a", "policyRevision": 9}, {"id": "b", "label": "b", "address": "b"}]}"#,
-    )
-    .unwrap();
-    let inventory = dir.store().load().await.unwrap();
-    assert_eq!(inventory.policy_high_water(), PolicyRevision::new(9));
-}
-
-/// A revision of 0 or past 2^53 - 1 was never written: the file is damaged.
-#[tokio::test]
-async fn a_policy_revision_out_of_range_is_reported_and_kept() {
-    let dir = Dir::new();
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let path = dir.0.join("hosts.json");
-    // 2^53, one past the largest revision a file may hold.
-    for value in ["0", "9007199254740992", "-1", "\"2\""] {
-        let contents = format!(
-            r#"{{"version": 15, "hosts": [{{"id": "a", "label": "a", "address": "a", "policyRevision": {value}}}]}}"#
-        );
-        std::fs::write(&path, &contents).unwrap();
-        let result = dir.store().load().await;
-        assert!(
-            matches!(result, Err(StoreError::Corrupt(_))),
-            "{value}: {result:?}"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+    for gone in ["guard", "policyRevision", "policyHighWater"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
     }
-    // The high water has the same bounds, and the error says what to do.
-    for value in ["0", "9007199254740992"] {
-        let contents = format!(
-            r#"{{"version": 15, "hosts": [{{"id": "a", "label": "a", "address": "a"}}], "policyHighWater": {value}}}"#
-        );
-        std::fs::write(&path, &contents).unwrap();
-        let result = dir.store().load().await;
-        let Err(StoreError::Corrupt(message)) = result else {
-            panic!("{value}: {result:?}");
-        };
-        assert!(message.contains("policy high water"), "{message}");
-        assert!(message.contains("set it to a lower value"), "{message}");
-    }
-}
-
-/// A file saved before policy revisions existed loads with every host at
-/// the first revision, and the next save writes the current version.
-#[tokio::test]
-async fn a_file_without_policy_revisions_loads_at_the_first() {
-    use tauminus_domain::PolicyRevision;
-    let dir = Dir::new();
-    std::fs::create_dir_all(&dir.0).unwrap();
-    std::fs::write(
-        dir.0.join("hosts.json"),
-        r#"{"version": 14, "hosts": [{"id": "a", "label": "a", "address": "a", "tags": ["prod"]}]}"#,
-    )
-    .unwrap();
-    let store = dir.store();
-    let inventory = store.load().await.unwrap();
-    let id = HostId::parse("a").unwrap();
-    assert_eq!(
-        inventory.policy_revision(&id).unwrap(),
-        PolicyRevision::FIRST
-    );
-    assert_eq!(
-        inventory.guard_policy(&id).unwrap().revision,
-        PolicyRevision::FIRST
-    );
-    store.save(&inventory).await.unwrap();
-    let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
-    assert!(!text.contains("policyRevision"), "{text}");
-    assert!(text.contains("\"version\": 19"), "{text}");
+    // The prod tag stays: it is the production cue.
+    assert!(text.contains("\"prod\""), "{text}");
+    assert_eq!(store.load().await.unwrap(), loaded);
 }
 
 #[tokio::test]
@@ -1157,16 +1022,6 @@ async fn a_damaged_or_newer_file_is_reported_and_kept() {
         (
             "bad address",
             r#"{"version": 1, "hosts": [{"id": "a", "label": "a", "address": "a;b"}]}"#.to_owned(),
-        ),
-        (
-            "bad guard pattern",
-            r#"{"version": 1, "hosts": [{"id": "a", "label": "a", "address": "a", "settings": {"guard": {"deny": [" "]}}}]}"#
-                .to_owned(),
-        ),
-        (
-            "unknown guard field",
-            r#"{"version": 1, "groups": [{"id": "g", "name": "g", "settings": {"guard": {"rules": []}}}]}"#
-                .to_owned(),
         ),
         (
             "bad environment name",

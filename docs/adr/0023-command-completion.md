@@ -1,6 +1,6 @@
 # ADR 0023: Completing the command being typed
 
-- Status: accepted, amended 2026-11-30 (history suggestions), 2026-12-01 (send gate), and 2026-12-09 (project path suggestions)
+- Status: accepted, amended 2026-11-30 (history suggestions), 2026-12-01 (send gate), 2026-12-09 (project path suggestions), and 2026-12-11 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -254,3 +254,10 @@ directory adds a slash so the user can complete the next component. Accepting
 a file adds a space. Both use the typed-input send gate without Enter and
 recheck the session, prompt, line, current directory and project. With the
 menu closed, Tab still reaches the shell.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-11 for issue #815. No guard reads the line at Enter until
+[#814](https://github.com/KKloudTarus/tauminus/issues/814) brings the prod
+guard back. Accepting a suggestion still never presses Enter, and the text
+still goes in as typed keys through `TerminalController.type`.

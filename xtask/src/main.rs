@@ -215,12 +215,13 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "zeroize",
         ],
     ),
-    // The helper that runs on a guarded host (ADR 0045): a binary of its
-    // own that reuses the domain's guard and depends on no adapter, the app
-    // crate or an async runtime. nix: peer credentials, flock and umask
-    // through safe wrappers. rustix provides Linux pidfds and socket messages
-    // with owned descriptors. serde and serde_json: the strict wire format.
-    // sha2: the spool's command digests and the helper's own hash.
+    // The helper that runs on a host for agent status, the journal,
+    // supervised Codex and agent runs (ADR 0045): a binary of its own that
+    // depends on no adapter, the app crate or an async runtime. nix: peer
+    // credentials, flock and umask through safe wrappers. rustix provides
+    // Linux pidfds and socket messages with owned descriptors. serde and
+    // serde_json: the journal and the Codex app-server messages. sha2: the
+    // run ticket digest.
     (
         "tauminus-guard",
         &[

@@ -51,7 +51,7 @@ base64 = "0.23"
 # Existing RustCrypto dependencies, MIT OR Apache-2.0.
 hmac = "=0.13.0"
 minisign-verify = "0.3"
-open.workspace = true
+open = { workspace = true, features = ["shellexecute-on-windows"] }
 rand = "0.10"
 semver = "1"
 # Stable worktree identifiers and authenticated IPC fallback descriptors.

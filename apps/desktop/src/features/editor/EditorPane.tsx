@@ -331,7 +331,7 @@ function DocumentView({
             onClick={() => shell.agentContext.showAgentPath(projectId, path)}
           />
           {editable && doc.autoSave !== true && (
-            // On a guarded or production host, or after a failed save, the
+            // On a host the list does not know, or after a failed save, the
             // button says that saving is by hand (ADR 0041). Filled only
             // while there is something to save.
             <Button

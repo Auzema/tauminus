@@ -123,11 +123,10 @@ describe("Host dependencies in Settings", () => {
     expect(installs.calls).toEqual([]);
   });
 
-  it("shows both sessions before Postpone or Update now, enforces the typed name and reads the verified version and log", async () => {
+  it("shows both sessions before Postpone or Update now and reads the verified version and log", async () => {
     const { deps, installs } = await fixture();
     installs.script = {
       sessions: ["editor", "build"],
-      confirmName: "Build server",
       log: ["Updating tmux"],
       end: { kind: "succeeded", version: "3.4" },
     };
@@ -141,8 +140,6 @@ describe("Host dependencies in Settings", () => {
     await button("Postpone").click();
     expect(installs.calls.some((c) => c.startsWith("run"))).toBe(false);
     await tmux().getByRole("button", { name: "Update" }).click();
-    await expect.element(button("Update now")).toHaveAttribute("aria-disabled", "true");
-    await page.getByRole("textbox", { name: "Type Build server to confirm" }).fill("Build server");
     await button("Update now").click();
     await expect.element(button("Done")).toBeVisible();
     await page.getByText("Log", { exact: true }).click();
@@ -224,7 +221,7 @@ describe("Host dependencies in Settings", () => {
     await expect.element(button("Postpone")).toBeVisible();
     const plan = (await installs.status("h1")).plan;
     if (!plan) throw new Error("Missing plan");
-    const run = installs.run("h1", plan.id, null, () => undefined);
+    const run = installs.run("h1", plan.id, () => undefined);
     await button("Postpone").click();
     expect((await installs.status("h1")).phase).toBe("running");
     expect(installs.calls).toContain("postpone h1 " + plan.id);

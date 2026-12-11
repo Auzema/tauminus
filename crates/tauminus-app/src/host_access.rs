@@ -3610,7 +3610,7 @@ mod herdr_scan;
 mod journal_scan;
 mod run_channel;
 mod tmux_scan;
-pub use helper::SshBroker;
+
 pub(crate) use herdr_cli::{
     GATE_GO, HerdrAction, HerdrReply, HerdrRescan, HerdrStatus, SCREEN_WAITS, ScreenRead,
     herdr_attach_command, read_gate,

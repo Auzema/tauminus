@@ -20,13 +20,12 @@ afterEach(async () => {
   await page.viewport(1200, 760);
 });
 
-async function phone(beforeAnswer?: () => Promise<void>, guarded = false) {
+async function phone(beforeAnswer?: () => Promise<void>, prod = false) {
   await page.viewport(320, 640);
   const received: string[] = [];
   let events: SessionEvents | undefined;
   const agents = new FakeAgents();
   const hosts = fakeHosts();
-  const check = vi.spyOn(hosts, "checkCommand");
   shell = new Workbench({
     hosts,
     vault: fakeVault(),
@@ -65,7 +64,7 @@ async function phone(beforeAnswer?: () => Promise<void>, guarded = false) {
       },
     },
   });
-  if (guarded) {
+  if (prod) {
     const saved = await hosts.saveHost({
       label: "Phone fixture",
       address: "reconnect.test",
@@ -89,7 +88,6 @@ async function phone(beforeAnswer?: () => Promise<void>, guarded = false) {
     command,
     terminal,
     received,
-    check,
     agents,
     output: (text: string) => events!.onOutput(new TextEncoder().encode(text)),
   };
@@ -897,9 +895,9 @@ it("keeps Send above a shortened visual viewport and hides inputs on document ta
   }
 });
 
-it("checks a guarded command and sends masked input as keys without a check or dialog", async () => {
-  const { view, command, received, check, terminal } = await phone(undefined, true);
-  expect(terminal.guarded).toBe(true);
+it("sends a command on a production host and masked input as keys without a dialog", async () => {
+  const { view, command, received, terminal } = await phone(undefined, true);
+  expect(terminal.prod).toBe(true);
   const commandBounds = command.element().getBoundingClientRect();
   expect(Math.min(commandBounds.width, commandBounds.height)).toBeGreaterThanOrEqual(44);
   await command.fill("sudo demo");
@@ -908,33 +906,11 @@ it("checks a guarded command and sends masked input as keys without a check or d
   await expect.element(password).toHaveAttribute("type", "password");
   const passwordBounds = password.element().getBoundingClientRect();
   expect(Math.min(passwordBounds.width, passwordBounds.height)).toBeGreaterThanOrEqual(44);
-  expect(check).toHaveBeenCalled();
   expect(received).toEqual(["sudo demo", "\r"]);
-  check.mockClear();
   await expect.element(view.getByRole("button", { name: "Expand input" })).toBeDisabled();
   await password.fill("fixture");
   await view.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => received).toEqual(["sudo demo", "\r", "fixture", "\r"]);
   await expect.element(command).toHaveValue("");
-  expect(check).not.toHaveBeenCalled();
-  await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
+  await expect.element(view.getByRole("dialog")).not.toBeInTheDocument();
 });
-
-it.each(["echo fixture", "echo one\necho two"])(
-  "keeps the composer draft %j and its focus when the host guard refuses it",
-  async (draft) => {
-    const { view, received, terminal } = await phone(undefined, true);
-    expect(terminal.guarded).toBe(true);
-    await view.getByRole("button", { name: "Expand input" }).click();
-    const editor = view.getByPlaceholder("Type a command");
-    await editor.fill(draft);
-    await view.getByRole("button", { name: "Send to terminal" }).click();
-    const dialog = view.getByRole("dialog", { name: /Paste .* into Phone fixture/ });
-    await expect.element(dialog).toBeVisible();
-    expect(terminal.getGuardRequest()?.kind).toBe("paste");
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect.element(editor).toHaveValue(draft);
-    await expect.element(editor).toHaveFocus();
-    expect(received).toEqual([]);
-  },
-);

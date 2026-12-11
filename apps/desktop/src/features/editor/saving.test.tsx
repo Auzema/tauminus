@@ -58,14 +58,14 @@ it("saves by itself 900 ms after typing stops, as an automatic save", async () =
   expect(vi.mocked(f.client.write).mock.calls[0]?.[4]).toMatchObject({ auto: true });
 });
 
-it("a pending auto save does not write when the host becomes guarded during the delay", async () => {
+it("a pending auto save does not write when the host leaves the list during the delay", async () => {
   const f = await fixture(undefined, { autoSave: true });
   await render(<Mounted f={f} />);
   f.store.open(f.request("notes.txt"));
   await toEnd("notes.txt");
   await userEvent.keyboard(")");
-  // The host turns guarded while the 900 ms run.
-  f.settings.hostManual = "web is guarded, so it saves by hand.";
+  // The host leaves the list while the 900 ms run.
+  f.settings.hostManual = "The host's policy is not known here, so this file saves by hand.";
   await pastDelay();
   expect(f.client.write).not.toHaveBeenCalled();
   expect(await f.text("notes.txt")).toBe("list (");
@@ -74,28 +74,30 @@ it("a pending auto save does not write when the host becomes guarded during the 
   const editor = page.getByRole("region", { name: "Editor: notes.txt" });
   await expect
     .element(editor.getByLabelText("Editor status"))
-    .toMatchTextContent("web is guarded, so it saves by hand.");
+    .toMatchTextContent("The host's policy is not known here, so this file saves by hand.");
 
-  // The backend has the last word: a host it finds guarded refuses the save.
+  // The backend has the last word: a review it finds changed refuses the save.
   f.settings.hostManual = undefined;
   vi.mocked(f.client.write).mockRejectedValueOnce(
     new SessionCommandError({
       code: "not_allowed",
-      message: "Auto save is off on a guarded host. Save by hand",
+      message: "The host's policy changed during the save, so it did not finish. Save by hand",
     }),
   );
   await userEvent.keyboard("!");
   await expect
     .element(editor.getByRole("alert"))
-    .toMatchTextContent("Auto save is off on a guarded host. Save by hand. Your edits are kept.");
+    .toMatchTextContent(
+      "The host's policy changed during the save, so it did not finish. Save by hand. Your edits are kept.",
+    );
   expect(await f.text("notes.txt")).toBe("list (");
   expect((await viewOf("notes.txt")).state.doc.toString()).toBe("list ()!");
 });
 
-it("a production host shows Manual save and never auto saves", async () => {
+it("a host the list does not know shows Manual save and never auto saves", async () => {
   const f = await fixture(undefined, {
     autoSave: true,
-    hostManual: "db is a production host, so it never auto saves.",
+    hostManual: "The host's policy is not known here, so this file saves by hand.",
   });
   await render(<Mounted f={f} />);
   f.store.open(f.request("notes.txt"));
@@ -110,14 +112,14 @@ it("a production host shows Manual save and never auto saves", async () => {
   const editor = page.getByRole("region", { name: "Editor: notes.txt" });
   await expect
     .element(editor.getByLabelText("Editor status"))
-    .toMatchTextContent("db is a production host, so it never auto saves.");
+    .toMatchTextContent("The host's policy is not known here, so this file saves by hand.");
   await userEvent.keyboard(`{${mod()}>}s{/${mod()}}`);
   await expect.poll(() => f.text("notes.txt")).toBe("list ()");
   expect(vi.mocked(f.client.write).mock.calls[0]?.[4]).toMatchObject({ auto: false });
   await expect.element(pill(/^Saved \d\d:\d\d$/u)).toBeVisible();
   await expect.element(manualSave()).toBeDisabled();
 
-  // The host loses the tag: the host list says so, and auto save is back.
+  // The host list loads the host, and auto save is back.
   f.settings.hostManual = undefined;
   f.policyChanged();
   await expect.element(manualSave()).not.toBeInTheDocument();
@@ -187,7 +189,7 @@ async function queueManualSaveBeforeFailure(code: "auto_save_refused" | "connect
   await expect.poll(() => vi.mocked(f.client.write).mock.calls.length).toBe(1);
   await userEvent.keyboard(" more");
   await userEvent.keyboard(`{${mod()}>}s{/${mod()}}`);
-  f.settings.hostManual = "This host is guarded.";
+  f.settings.hostManual = "This host is not known here.";
   f.policyChanged();
   refuse(new SessionCommandError({ code, message: "Save interrupted" }));
   return f;
@@ -500,10 +502,10 @@ it("Escape leaves Save as and goes back to the text", async () => {
   await expect.element(editor).toBeVisible();
 });
 
-it("saves unsaved text by itself once it may, when the guard goes or auto save turns on, without another edit", async () => {
+it("saves unsaved text by itself once it may, when the host list loads or auto save turns on, without another edit", async () => {
   const f = await fixture(undefined, {
     autoSave: true,
-    hostManual: "web is guarded, so it saves by hand.",
+    hostManual: "The host's policy is not known here, so this file saves by hand.",
   });
   await render(<Mounted f={f} />);
   f.store.open(f.request("notes.txt"));
@@ -513,7 +515,7 @@ it("saves unsaved text by itself once it may, when the guard goes or auto save t
   expect(f.client.write).not.toHaveBeenCalled();
   await expect.element(manualSave()).toBeVisible();
 
-  // The guard goes: the host list says so, and the text saves after the delay.
+  // The host list loads the host, and the text saves after the delay.
   f.settings.hostManual = undefined;
   f.policyChanged();
   await expect.element(manualSave()).not.toBeInTheDocument();

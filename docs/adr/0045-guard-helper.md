@@ -1,6 +1,6 @@
 # ADR 0045: The guard helper reaches the desktop through a broker per host
 
-- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168)
+- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168); guard parts deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-12-11. Deferred: the `broker`, `check` and `codex` modes, the spool, held calls, the guard policy and its revisions, Claude Code and Codex on a guarded host, and the sealed guard events. Kept: the `status`, `journal`, `version`, `codex-supervised` and agent run modes, the installer and its consent records, `cargo xtask guard-helper`, the release job and the build pin. See the last amendment.
 - Date: 2026-12-02
 
 ## Context
@@ -786,13 +786,12 @@ failure row above applies. Each is listed with how Tauminus detects it.
   helper 0.0.1 introduced protocol 2 and 0.0.2 added supervised Codex.
   Helper 0.0.3 keeps protocol 2 and adds a separate installation for guarded
   Codex 0.174.0 alongside the existing 0.172.0 support.
-  Helper 0.0.5 keeps protocol 2 and supports unguarded supervised Codex 0.175.0.
-  Host tools offers the update to installations of 0.0.4 and earlier.
+  Helper 0.0.6 keeps protocol 2 and supports supervised Codex 0.175.0.
+  Host tools offers the update to installations of 0.0.5 and earlier.
   Each uses its own versioned directory on
   the host, so installing the update preserves the executable of older hooks.
-- The Windows local supervised Codex helper has no guarded broker. A guarded Windows host gets no broker, and the
-  launcher shows agents as unavailable there with the reason (H6). FreeBSD
-  and any other architecture are treated the same way.
+- The Windows x64 desktop bundles a helper for local supervised Codex. Remote
+  installation supports the Linux and macOS targets listed above.
 - The desktop picks the target from `uname -s` and `uname -m`, read through
   `HostExec`.
 
@@ -1048,7 +1047,7 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   admits the TUI only when the kernel reports the exact spawned child's PID.
   The same proxy checks server configuration, live thread identity, reviewer
   and sandbox for fresh sessions and resumes, and forwards the user's decisions.
-  The guarded route above checks its own release list and requires broker approval.
+  The guarded-host route described above is deferred to #814.
 
   Qualify each candidate with its official executable, Python 3.11+,
   tmux and the helper built from the same tree. The test compares the
@@ -1370,3 +1369,24 @@ The desktop still opens the helper by its verified absolute path.
 - The route by which Codex reaches the check (`M6-07`).
 - Whether the guard rules also flag a command that writes to `/proc/*/fd/*`
   or attaches to a process, as a partial defence for case (d) (`M11-07`).
+
+## Amendment: the guard parts are deferred to #814
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release; [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it
+back.
+
+- Deferred: the `broker`, `check` and `codex` modes, `GuardBroker` in the
+  desktop, the socket, the spool, held calls and their approvals, the policy
+  snapshot and its revisions, the probe, the rules for Claude Code and Codex
+  on a guarded host, the sealed guard events and the commands `guard_reply`
+  and `guard_approvals`. The sections that describe them stay as the design
+  #814 starts from.
+- Kept: the binary and its `status`, `journal`, `version`,
+  `codex-supervised`, `run-parent`, `run-receiver`, `worker`, `worktree` and
+  `worker-processes` modes, the install and update path with its consent
+  records, `guard_helper_status`, `guard_helper_login`,
+  `guard_helper_install`, `cargo xtask guard-helper`, the release job and the
+  build pin.
+- No host is guarded. An agent on a host tagged `prod` starts as on any other
+  host, and installing the helper there asks for no typed host name.

@@ -15,7 +15,6 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::forward::{ForwardError, ForwardRule, check_rules};
-use crate::guard::{GuardSettings, PatternError, Policy, PolicyRevision};
 use crate::ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, HostName, IdentityAgent, NameError, Route,
     SshTarget, UserName,
@@ -25,7 +24,6 @@ use crate::telnet::{TELNET_PORT, TelnetTarget};
 use crate::trigger::MAX_LEVEL_SETS;
 
 mod exposure;
-mod policy;
 pub use exposure::Exposed;
 
 /// Deepest group nesting. Deeper trees are hard to read in a sidebar and
@@ -58,8 +56,8 @@ impl SshTarget<SavedEndpoint> {
         }))
     }
 }
-/// The tag that marks a production host: a red frame, and the guard on
-/// unless a setting turns it off.
+/// The tag that marks a production host. The app shows it as a red frame;
+/// no rule acts on it.
 pub const PROD_TAG: &str = "prod";
 const MAX_ID: usize = 64;
 pub const MAX_LABEL: usize = 128;
@@ -93,8 +91,6 @@ pub enum HostsError {
     MissingLocalUser,
     #[error("invalid connection settings: {0}")]
     Target(String),
-    #[error("prod guard: {0}")]
-    Guard(#[from] PatternError),
     #[error("environment: {0}")]
     Env(#[from] EnvError),
     #[error("port forwarding: {0}")]
@@ -105,8 +101,6 @@ pub enum HostsError {
     HighlightSetsChanged,
     #[error("at most {MAX_LEVEL_SETS} highlight sets per host or group, each once")]
     Triggers,
-    #[error("the guard policy of host {0} has used every revision")]
-    PolicyRevisions(HostId),
 }
 
 /// Most startup snippets one host runs.
@@ -364,9 +358,6 @@ pub struct Settings {
     pub identities_only: Option<bool>,
     /// `IdentityAgent`; `None` inherits, and the root default is the app's.
     pub identity_agent: Option<IdentityAgent>,
-    /// Patterns add up from the host through every group; `enabled` is
-    /// the nearest one set.
-    pub guard: GuardSettings,
     /// `ssh -A` for this host; `None` inherits.
     pub forward_agent: Option<bool>,
     /// Variables sent before the shell starts, sorted by name, one per name.
@@ -490,13 +481,6 @@ pub struct Inventory {
     groups: BTreeMap<GroupId, Group>,
     hosts: BTreeMap<HostId, Host>,
     host_order: Vec<HostId>,
-    /// Each host's policy revision past the first; see `policy.rs`.
-    revisions: BTreeMap<HostId, PolicyRevision>,
-    /// The highest revision handed out to a host that may no longer be
-    /// here: a carry raises it for each host the change dropped. With the
-    /// revisions of the hosts here it makes the high water, above which a
-    /// new host starts. See `policy.rs`.
-    high_water: Option<PolicyRevision>,
 }
 
 fn sort_hosts(hosts: &mut [&Host]) {
@@ -805,7 +789,6 @@ impl Inventory {
     }
 
     pub fn remove_host(&mut self, id: &HostId) -> Result<Host, HostsError> {
-        self.revisions.remove(id);
         let host = self
             .hosts
             .remove(id)
@@ -1227,52 +1210,6 @@ impl Inventory {
             .collect())
     }
 
-    /// The prod guard for a host. It is on when the nearest level that
-    /// says so turns it on, or, when none does, when the host is tagged
-    /// `prod`. Patterns from every level apply. The policy carries the
-    /// host's revision. O(d·p) for p patterns.
-    pub fn guard_policy(&self, id: &HostId) -> Result<Policy, HostsError> {
-        let host = self
-            .hosts
-            .get(id)
-            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
-        let levels: Vec<&GuardSettings> = std::iter::once(&host.settings.guard)
-            .chain(
-                self.ancestry(host.group.as_ref())
-                    .map(|g| &g.settings.guard),
-            )
-            .collect();
-        let mut allow: Vec<_> = levels.iter().flat_map(|g| g.allow()).cloned().collect();
-        let mut deny: Vec<_> = levels.iter().flat_map(|g| g.deny()).cloned().collect();
-        for list in [&mut allow, &mut deny] {
-            list.sort();
-            list.dedup();
-        }
-        Ok(Policy {
-            active: self.guarded(id)?,
-            allow,
-            deny,
-            prod: host.tags.iter().any(|t| t.as_str() == PROD_TAG),
-            revision: self.revision_of(id),
-        })
-    }
-
-    /// Whether the prod guard is on for a host, without collecting its
-    /// patterns. O(d).
-    pub fn guarded(&self, id: &HostId) -> Result<bool, HostsError> {
-        let host = self
-            .hosts
-            .get(id)
-            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
-        let enabled = std::iter::once(&host.settings.guard)
-            .chain(
-                self.ancestry(host.group.as_ref())
-                    .map(|g| &g.settings.guard),
-            )
-            .find_map(|g| g.enabled);
-        Ok(enabled.unwrap_or_else(|| host.tags.iter().any(|t| t.as_str() == PROD_TAG)))
-    }
-
     /// Groups from `start` up to the root. Bounded by the depth invariant.
     fn ancestry<'a>(&'a self, start: Option<&'a GroupId>) -> impl Iterator<Item = &'a Group> + 'a {
         std::iter::successors(start.and_then(|id| self.groups.get(id)), |group| {
@@ -1366,7 +1303,7 @@ fn check_triggers(triggers: &[TriggerSetId]) -> Result<(), HostsError> {
 }
 
 /// Fills what `child` leaves unset from `parent`; jumps and route move as
-/// one, and guard patterns add up.
+/// one.
 fn inherit(child: &mut Settings, parent: &Settings) -> Result<(), HostsError> {
     macro_rules! fill {
         ($($field:ident),*) => {
@@ -1395,7 +1332,6 @@ fn inherit(child: &mut Settings, parent: &Settings) -> Result<(), HostsError> {
         child.jumps.clone_from(&parent.jumps);
         child.route.clone_from(&parent.route);
     }
-    child.guard.inherit(&parent.guard)?;
     // The child's sets first, then the parent's it does not already name.
     for id in &parent.triggers {
         if !child.triggers.contains(id) {

@@ -125,11 +125,35 @@ fn moba_jump_ports_preserve_defaults_and_reject_invalid_values() {
 }
 
 #[test]
+fn moba_invalid_types_preserve_bookmarks_without_reading_their_connection_fields() {
+    let text = "[Bookmarks]\nSubRep=Lab\nImgNum=42\n\
+        Extra=not a bookmark#here#either\ncolour=#fallback#value\n\
+        ;retired=#109#bad\n  ;old=#109#0%retired.example\nunknown=;  logout#fallback#bad\n\
+        invalid__PTVIRG__type=;  logout#109#bad%private-address%22%private-user\n\
+        empty=#109#%private-address\nvalid=#109#0%ok.example%22\n";
+    let (rows, beyond_limit) = bookmarks_with_omissions(text, Path::new("."));
+    let names: Vec<_> = rows.iter().map(|row| row.alias.as_str()).collect();
+    assert_eq!(names, ["invalid;type", "empty", "valid"]);
+    assert_eq!(beyond_limit, 0);
+    for row in &rows[..2] {
+        assert_eq!(
+            row.problem.as_deref(),
+            Some("the bookmark has an invalid session type")
+        );
+        assert!(row.hostname.is_empty() && row.user.is_none());
+        assert_eq!(row.folder, ["Lab"]);
+    }
+    assert_eq!(rows[2].hostname, "ok.example");
+}
+
+#[test]
 fn counts_only_sessions_beyond_the_preview_limit() {
     let mut text = String::from("[Bookmarks]\n");
     text.push_str(&"web=#109#0%host.test%22%user\n".repeat(MAX_SESSIONS));
-    text.push_str("not-a-session=ignored\nextra=#109#0%extra.test%22%user\n");
+    text.push_str(
+        "not-a-session=ignored\ninvalid=#109#?%ignored\nextra=#109#0%extra.test%22%user\n",
+    );
     let (entries, omitted) = bookmarks_with_omissions(&text, Path::new("/h"));
     assert_eq!(entries.len(), MAX_SESSIONS);
-    assert_eq!(omitted, 1);
+    assert_eq!(omitted, 2);
 }

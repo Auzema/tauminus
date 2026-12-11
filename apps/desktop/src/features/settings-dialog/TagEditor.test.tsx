@@ -44,9 +44,7 @@ it("starts a production host at prod, neutral, saves a valid text and colour, an
   await open(client, "web", changed);
   const section = page.getByRole("region", { name: "Tag", exact: true });
   await expect.element(section).toBeVisible();
-  expect(section.element().textContent).toContain(
-    "Shown after web in the sidebar. The prod guard follows the host's environment, never its tag.",
-  );
+  expect(section.element().textContent).toContain("Shown after web in the sidebar.");
   await expect.element(text()).toHaveValue("prod");
   await expect.element(swatch("Neutral")).toBeChecked();
   await expect.element(section.getByRole("button", { name: "Reset" })).not.toBeInTheDocument();

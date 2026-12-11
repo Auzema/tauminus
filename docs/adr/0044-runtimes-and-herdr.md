@@ -1,6 +1,6 @@
 # ADR 0044: Runtimes, session keys and the Herdr adapter
 
-- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`)
+- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`), amended 2026-12-11 (End process on a `prod` host asks no typed host name until #814)
 - Date: 2026-12-01
 
 ## Context
@@ -819,3 +819,10 @@ shows only with data that confirms it, and "not known" is never shown as
   `new-session`, a changed instance keeps the old tab with an error, a split
   session uses path B, and an older `hosts.json` loads, drops both fields and
   reports once.
+
+## Amendment: End process on a production host
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release. **End process** on a host tagged `prod` asks no typed host name; the
+scan and the count of windows and clients stay. The typed name returns with
+[#814](https://github.com/KKloudTarus/tauminus/issues/814).

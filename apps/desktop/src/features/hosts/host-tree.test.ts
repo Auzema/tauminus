@@ -22,9 +22,9 @@ import {
 import type { HostSessions, SessionIndex, SessionRef } from "./session-rows.ts";
 import { hostKey, projectKey } from "./tree-state.ts";
 
-const LOCAL: HostNode = { id: null, label: "This computer", guarded: false, saved: undefined };
-const WEB: HostNode = { id: "web", label: "web", guarded: true, saved: undefined };
-const DB: HostNode = { id: "db", label: "db", guarded: false, saved: undefined };
+const LOCAL: HostNode = { id: null, label: "This computer", prod: false, saved: undefined };
+const WEB: HostNode = { id: "web", label: "web", prod: true, saved: undefined };
+const DB: HostNode = { id: "db", label: "db", prod: false, saved: undefined };
 
 function project(id: string, host: string | null, name = id): ProjectView {
   return {

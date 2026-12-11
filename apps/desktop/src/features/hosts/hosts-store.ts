@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { GuardSource } from "@/features/terminal/command-guard.ts";
+import type { ProdMark } from "@/features/terminal/controller.ts";
 import type {
   CsvField,
   CsvPreview,
@@ -115,7 +115,6 @@ export class HostsStore {
     notice: undefined,
   };
   #groupNames = new Map<string, string>();
-  #guarded = new Map<string, boolean>();
   #hosts = new Map<string, HostView>();
   #epoch = 0;
   #aliasEpoch = 0;
@@ -164,29 +163,18 @@ export class HostsStore {
   }
 
   /**
-   * The prod guard for a terminal connected to `hostId`. It follows the
-   * host's tags and settings as they change. A host deleted while connected
-   * keeps the guard it last had.
+   * Whether the host behind a terminal connected to `hostId` is tagged
+   * `prod`, as its tags change: the visual cue. A host deleted while
+   * connected keeps the mark it last had.
    */
-  guardFor(hostId: string): GuardSource {
-    let last = this.#guarded.get(hostId) ?? false;
+  prodMarkFor(hostId: string): ProdMark {
     let host = this.#host(hostId);
-    const current = () => {
-      host = this.#host(hostId) ?? host;
-      return host;
-    };
     return {
-      active: () => {
-        last = this.#guarded.get(hostId) ?? last;
-        return last;
-      },
       prod: () => {
-        const known = current();
-        return known ? isProd(known) : false;
+        host = this.#host(hostId) ?? host;
+        return host ? isProd(host) : false;
       },
-      name: () => current()?.label ?? "",
       subscribe: this.subscribe,
-      check: (lines) => this.#client.checkCommand(hostId, lines),
     };
   }
 
@@ -628,7 +616,6 @@ export class HostsStore {
     }
     this.#epoch += 1;
     this.#groupNames = new Map(view.groups.map((g) => [g.id, g.name]));
-    this.#guarded = new Map(view.hosts.map((h) => [h.id, h.guarded]));
     this.#hosts = new Map(view.hosts.map((h) => [h.id, h]));
     this.#set({ ...this.#state, status: "ready", error: undefined, ...extra, view });
   }

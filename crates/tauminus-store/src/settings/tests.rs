@@ -50,6 +50,9 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
     use tauminus_domain::settings::DefaultValue;
 
     // A new registered credential setting would otherwise appear in both the writer and its fixture.
+    // A host tag is a display label of at most 12 letters, digits, dots,
+    // dashes or underscores (`TextCheck::HostTag`), and its colour is a fixed
+    // choice: neither can hold a credential.
     let reviewed: BTreeSet<_> = "
         agents.defaultRuntime agents.claudeArgs agents.codexArgs agents.opencodeArgs
         agents.geminiArgs agents.customArgs agents.customExecutable
@@ -67,6 +70,7 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
         terminal.paste terminal.clipboard terminal.bell terminal.historySuggestions
         terminal.shellIntegration connections.autoReconnect connections.timeout
         connections.keepalive connections.jump connections.identity
+        connections.tag connections.tagColor
     "
     .split_whitespace()
     .collect();

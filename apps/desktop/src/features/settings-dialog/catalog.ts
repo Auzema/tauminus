@@ -143,9 +143,11 @@ export const CATALOG: readonly Entry[] = [
   {
     id: "agents.defaultRuntime",
     group: "agents",
-    label: "Default runtime",
-    description: "Choose how new agent sessions run on this host.",
-    optionLabels: { plain: "Plain PTY", tmux: "tmux" },
+    label: "SSH agent session runtime",
+    description:
+      "Choose how new agents run on saved SSH hosts. A tmux session can be reattached after disconnecting.",
+    keywords: "default runtime plain PTY tmux foreground terminal persistent",
+    optionLabels: { plain: "Foreground terminal (Plain PTY)", tmux: "Persistent session (tmux)" },
   },
   {
     id: "agents.customExecutable",
@@ -327,7 +329,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.paste",
     group: "terminal",
     label: "Multi-line paste",
-    description: "Ask before pasting several lines. Production hosts always ask.",
+    description: "Ask before pasting several lines.",
     keywords: "clipboard confirm",
     optionLabels: { ask: "Ask first", always: "Paste without asking" },
   },
@@ -486,7 +488,7 @@ export const CATALOG: readonly Entry[] = [
     group: "files",
     label: "Auto save",
     description:
-      "Saves an edited file shortly after you stop typing. Production and guarded hosts, read-only files and failed saves save by hand.",
+      "Saves an edited file shortly after you stop typing. Read-only files and failed saves save by hand.",
     keywords: "editor save automatic",
   },
 ];

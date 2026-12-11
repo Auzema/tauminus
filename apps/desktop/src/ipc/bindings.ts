@@ -43,11 +43,8 @@ export const commands = {
 	runtimeUpdatePlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_update_plan", { hostId, runtime })),
 	/**  Reads the host and offers one plan. Nothing on the host changes. */
 	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),
-	/**
-	 *  Runs the plan the user confirmed. `typed_name` is what the person typed on a guarded host;
-	 *  the backend compares it with the host's own name. The log streams on `on_event`.
-	 */
-	runtimeInstall: (hostId: string | null, planId: string, typedName: string | null, onEvent: Channel<InstallEvent>) => typedError<RunReply, CommandError>(__TAURI_INVOKE("runtime_install", { hostId, planId, typedName, onEvent })),
+	/**  Runs the plan the user confirmed. The log streams on `on_event`. */
+	runtimeInstall: (hostId: string | null, planId: string, onEvent: Channel<InstallEvent>) => typedError<RunReply, CommandError>(__TAURI_INVOKE("runtime_install", { hostId, planId, onEvent })),
 	/**  The slot of a host: what is on offer, what runs, how the last install ended. */
 	runtimeInstallStatus: (hostId: string | null) => typedError<InstallStatusView, CommandError>(__TAURI_INVOKE("runtime_install_status", { hostId })),
 	/**  Postpones the reviewed operation only while the same offer is still open. */
@@ -303,6 +300,8 @@ export const commands = {
 	 *  cannot misplace it.
 	 */
 	projectMoveRelative: (id: string, target: ProjectMoveTargetSpec) => typedError<ProjectMoveResult, CommandError>(__TAURI_INVOKE("project_move_relative", { id, target })),
+	/**  Opens the saved local project directory in the desktop file manager. */
+	projectOpenFolder: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("project_open_folder", { id })),
 	/**  Whether the project's folder works now, and its Git root and branch. */
 	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
 	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView_Serialize[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
@@ -388,7 +387,7 @@ export const commands = {
 	agentHostMode: (hostId: string | null) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_host_mode", { hostId })),
 	/**
 	 *  Sets the device-local default agent launch mode for a host. Enabling
-	 *  `fullAccess` is refused on guarded or unknown hosts and requires an explicit
+	 *  `fullAccess` is refused on saved or unknown hosts and requires an explicit
 	 *  native confirmation dialog naming the host.
 	 */
 	agentSetHostMode: (hostId: string | null, mode: LaunchModeView) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_set_host_mode", { hostId, mode })),
@@ -456,8 +455,8 @@ export const commands = {
 	/**  Read this session's mute state, optionally changing it on this device. */
 	agentNoticeMute: (key: AgentKeyView, muted: boolean | null) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_notice_mute", { key, muted })),
 	/**
-	 *  What the host has of the guard helper and of its broker. Reads the host and
-	 *  changes nothing on it.
+	 *  What the host has of the guard helper. Reads the host and changes nothing
+	 *  on it.
 	 */
 	guardHelperStatus: (hostId: string) => typedError<GuardHelperStatusView, CommandError>(__TAURI_INVOKE("guard_helper_status", { hostId })),
 	/**
@@ -476,17 +475,6 @@ export const commands = {
 	 *  install runs only if they are what the user saw.
 	 */
 	guardHelperInstall: (request: InstallRequestView) => typedError<GuardInstallResultView, CommandError>(__TAURI_INVOKE("guard_helper_install", { request })),
-	/**
-	 *  Answers a call that waits for the user. The reply is written only if the
-	 *  request names a call of the live run under the revision it was held under.
-	 */
-	guardReply: (reply: GuardReplyView) => typedError<null, CommandError>(__TAURI_INVOKE("guard_reply", { reply })),
-	/**
-	 *  Streams the calls that wait for the user: those waiting now, then each new
-	 *  one once, and the end of each. A subscription that falls behind, or is
-	 *  replaced by a newer one, gets a `closed` event and the view subscribes again.
-	 */
-	guardApprovals: (onEvent: Channel<GuardApprovalEventView>) => typedError<null, CommandError>(__TAURI_INVOKE("guard_approvals", { onEvent })),
 	/**  The current workspace; empty when none was saved. */
 	workspaceLoad: () => typedError<LoadedWorkspaceView_Serialize, CommandError>(__TAURI_INVOKE("workspace_load")),
 	/**  Named snapshots, including previously imported workspaces, in saved order. */
@@ -927,12 +915,6 @@ export const commands = {
 	transfersAck: (acks: AckSpec[]) => __TAURI_INVOKE<void>("transfers_ack", { acks }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles_Deserialize>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
-	/**
-	 *  Checks the readings of a command line about to run on a saved host
-	 *  against its prod guard. Lines are never logged: they may hold a secret
-	 *  typed on the command line.
-	 */
-	guardCheck: (id: string, lines: string[]) => typedError<GuardVerdict, CommandError>(__TAURI_INVOKE("guard_check", { id, lines })),
 	/**  Opens an `http` or `https` link in the default browser. */
 	openLink: (url: string) => typedError<null, CommandError>(__TAURI_INVOKE("open_link", { url })),
 	/**  The clipboard's text, or "" when it holds none. */
@@ -1104,7 +1086,7 @@ export const commands = {
 	 * 
 	 *  With `expected`, the file is compared with it before staging and again
 	 *  before the rename (ADR 0041). Without it the save never replaces a file:
-	 *  Save as. An automatic save also passes the host's policy twice.
+	 *  Save as. An automatic save also passes the sync review twice.
 	 */
 	inspectorWrite: (request: TAURI_REQUEST) => typedError<InspectorSaveView, CommandError>(__TAURI_INVOKE("inspector_write", { request })),
 	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
@@ -1260,7 +1242,6 @@ export type AgentCapabilitiesView = {
 	id: string,
 	name: string,
 	launch: SupportView,
-	guardedLaunch: SupportView,
 	status: StatusSourceView,
 	/**  What limits the status source. */
 	statusNote: string | null,
@@ -1342,11 +1323,7 @@ export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
 /**  One agent session of the Agents list. */
 export type AgentRowView_Deserialize = {
 	agent?: string | null,
-	guardHeld?: boolean | null,
 	launchMode?: LaunchModeView | null,
-	guardedFullAccess?: boolean,
-	/**  The helper acknowledged this exact launch on its original broker run. */
-	guardRegistrationConfirmed?: boolean | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1399,11 +1376,7 @@ export type AgentRowView_Deserialize = {
 /**  One agent session of the Agents list. */
 export type AgentRowView_Serialize = {
 	agent?: string | null,
-	guardHeld?: boolean | null,
 	launchMode?: LaunchModeView | null,
-	guardedFullAccess?: boolean,
-	/**  The helper acknowledged this exact launch on its original broker run. */
-	guardRegistrationConfirmed?: boolean | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1502,26 +1475,6 @@ export type AnswerSpec = { kind: "trustHostKey"; remember: boolean } | { kind: "
 
 export type ApplyModeSpec = "now" | "apply" | "newSessions" | "reconnect" | "restart";
 
-/**  A call that waits for the user, once. */
-export type ApprovalView = {
-	hostId: string,
-	/**
-	 *  The channel run and the broker's request id: a call is named by the two,
-	 *  and a run number is never used twice.
-	 */
-	run: string,
-	id: string,
-	/**  The policy revision the call was held under. */
-	revision: string,
-	/**  An Allow needs the typed host name; the name is not here. */
-	confirmRequired: boolean,
-	agent: string,
-	session: string | null,
-	cwd: string,
-	command: string,
-	findings: FindingView[],
-};
-
 export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
 
 export type AzureAsk = {
@@ -1587,16 +1540,6 @@ export type BranchSnapshot = {
 	maxPathBytes: number,
 	maxPathsBytes: number,
 };
-
-export type BrokerStateView = 
-/**  No broker runs for the host. */
-{ state: "none" } | { state: "starting" } | { state: "live" } | 
-/**  The channel ended; the next try is after a wait. */
-{ state: "waiting"; reason: string } | 
-/**  A retry cannot cure it. */
-{ state: "needsAttention"; reason: string } | 
-/**  The host cannot run a broker until the user acts. */
-{ state: "blocked"; reason: string };
 
 /**  One opened folder of the folder browser. */
 export type BrowseView = {
@@ -2241,11 +2184,6 @@ export type FillOfferView = {
 	login: string,
 };
 
-export type FindingView = {
-	rule: string,
-	command: string,
-};
-
 /**
  *  A trigger that fired: rule `rule` matched line `line` first from
  *  `start` to `end`. `text` is the line with secrets of a known shape
@@ -2650,46 +2588,13 @@ export type GroupView = {
 	settings: SettingsSpec,
 };
 
-export type GuardActionView = "install" | "update" | "retry";
-
-export type GuardApprovalEventView = { kind: "request"; approval: ApprovalView } | 
-/**  A call the view showed is over, with the sentence for the dialog. */
-{ kind: "withdrawn"; hostId: string; run: string; id: string; reason: string } | 
-/**
- *  The subscription ended: the backend dropped it because the view fell
- *  behind, or a newer subscription took its place. Subscribing again gives
- *  the calls that wait, once more.
- */
-{ kind: "closed" } | 
-/**
- *  Nothing happened: sent now and then so a channel whose window is gone is
- *  noticed and its subscription released.
- */
-{ kind: "alive" };
-
-/**
- *  What a verdict asks of the user, from least to most. On a host tagged
- *  `prod`, `highImpact` and `unread` ask for the typed host name; the
- *  others ask with the confirm dialog, or not at all for `clean`.
- */
-export type GuardClass = "clean" | "ask" | "unread" | "highImpact";
-
-export type GuardDecisionView = "allow" | "deny";
-
-export type GuardFinding = {
-	/**  A stable rule name such as `recursive-delete`. */
-	rule: string,
-	reason: string,
-	/**  The command as the shell would run it, at most 200 characters. */
-	command: string,
-};
+export type GuardActionView = "install" | "update";
 
 export type GuardHelperStatusView = {
 	hostId: string,
 	/**  `null` when the host could not be reached: no advice is given then. */
 	login: CheckedLoginView | null,
 	helper: HelperStateView,
-	broker: BrokerStateView,
 };
 
 export type GuardInstallResultView = {
@@ -2704,52 +2609,10 @@ export type GuardInstallResultView = {
 	message: string,
 };
 
-/**  The reply of the user to one call that waits. */
-export type GuardReplyView = {
-	hostId: string,
-	/**  The run and request id the approval named, as it gave them. */
-	run: string,
-	id: string,
-	/**  The policy revision the approval named. */
-	revision: string,
-	decision: GuardDecisionView,
-	/**
-	 *  The host name the user typed. An Allow on a host that asks for it
-	 *  (`ApprovalView::confirm_required`) is refused without the right one; a
-	 *  Deny never needs it.
-	 */
-	confirmName: string | null,
-};
-
-/**  The prod guard's settings on a host or group. */
-export type GuardSpec = {
-	/**
-	 *  `null` inherits; with no level setting it, hosts tagged `prod` are
-	 *  guarded.
-	 */
-	enabled?: boolean | null,
-	/**  Command globs the built-in rules never ask about. */
-	allow?: string[],
-	/**  Command globs that always ask. */
-	deny?: string[],
-};
-
-/**  Why a command line needs confirmation, empty when it may run. */
-export type GuardVerdict = {
-	findings: GuardFinding[],
-	/**  The shell waits for another line before running this one. */
-	incomplete: boolean,
-	/**
-	 *  Which question the pane asks, as the domain decides it for this
-	 *  host (`pane_decision`).
-	 */
-	class: GuardClass,
-};
-
 export type HelperStateView = { state: "installed"; path: string; version: string } | 
 /**
- *  Agents are unavailable on the host: `reason` says why in words and `code`
- *  is a fixed id. `action` is what the user can do, and `offer` is the
+ *  The helper is not usable on the host: `reason` says why in words and
+ *  `code` is a fixed id. `action` is what the user can do, and `offer` is the
  *  install that action confirms. `remove` is the step the user takes by
  *  hand when a file that fails its check is at the helper's path: the app
  *  never replaces it.
@@ -2962,8 +2825,6 @@ export type HostView = {
 	 */
 	target: SshTargetSpec | null,
 	problem: string | null,
-	/**  Commands typed into this host are checked by the prod guard. */
-	guarded: boolean,
 	/**  The agent is forwarded, by the host's setting or a group's. */
 	forwardsAgent: boolean,
 	forwards: ForwardSpec[],
@@ -3126,16 +2987,10 @@ export type InstallOfferView = {
 	/**  The read-only lookups, in summary. */
 	lookups: HostActionView[],
 	/**
-	 *  The guard is on for the host: the install asks for its typed name. The
-	 *  name is not here, so a caller has nothing to echo: the backend compares
-	 *  what was typed with the host's own name.
-	 */
-	confirmRequired: boolean,
-	/**
 	 *  The digest of this offer (host, version, bundled digest, size, account,
-	 *  path, folders, the host's policy revision and the steps). The install must carry it
-	 *  back and the backend recomputes it, so an install is bound to the offer
-	 *  the user was shown.
+	 *  path, folders and the steps). The install must carry it back and the
+	 *  backend recomputes it, so an install is bound to the offer the user was
+	 *  shown.
 	 */
 	digest: string,
 	update: boolean,
@@ -3152,18 +3007,16 @@ export type InstallPlanView = {
 	permission: string,
 	changes: string,
 	commands: string[],
-	confirmName: string | null,
 	expiresMs: number | null,
 };
 
 /**
  *  What the user confirmed in the dialog: the digest of the offer as it was
- *  shown, and the host name typed when the offer asks for it.
+ *  shown.
  */
 export type InstallRequestView = {
 	hostId: string,
 	digest: string,
-	confirmName: string | null,
 };
 
 export type InstallStatusView = {
@@ -4414,7 +4267,6 @@ export type SettingsSpec = {
 	 *  or empty inherits.
 	 */
 	identityAgent?: string | null,
-	guard?: GuardSpec | null,
 	/**  `ssh -A`; `null` inherits. */
 	forwardAgent?: boolean | null,
 	/**  Record commands in the history; `null` inherits (on at the root). */

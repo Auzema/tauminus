@@ -130,7 +130,7 @@ fn worker_never_gains_more_rights_than_parent() {
     .unwrap();
     assert_eq!(inherited.mode, AgentMode::Supervised);
 
-    let mut full_grant = grant_for(AgentMode::FullAccess);
+    let full_grant = grant_for(AgentMode::FullAccess);
     let downgraded_worker = authorize_worker_spawn(
         &full_grant,
         &WorkerSpawnRequest {
@@ -154,19 +154,6 @@ fn worker_never_gains_more_rights_than_parent() {
     )
     .unwrap();
     assert_eq!(full_worker.mode, AgentMode::FullAccess);
-
-    full_grant.downgrade_to_supervised();
-    let after_guard = authorize_worker_spawn(
-        &full_grant,
-        &WorkerSpawnRequest {
-            parent_session: full_grant.parent_session.clone(),
-            project_id: full_grant.project_id.clone(),
-            host_id: full_grant.host_id.clone(),
-            requested_mode: Some(AgentMode::FullAccess),
-        },
-    )
-    .unwrap_err();
-    assert_eq!(after_guard, OrchestrationError::ModeExceedsParent);
 }
 
 #[test]

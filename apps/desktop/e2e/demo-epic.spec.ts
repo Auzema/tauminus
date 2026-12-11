@@ -9,7 +9,7 @@ import { frame, settings } from "./pages/index.ts";
 
 test.use({ hasTouch: true, serviceWorkers: "block" });
 
-test("the project keeps its tmux session through a guard review, commit, transfer, preview and postponed update", async ({
+test("the project keeps its tmux session through a commit, transfer, preview and postponed update", async ({
   page,
   baseURL,
 }, info) => {
@@ -33,8 +33,8 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   );
 
   const host = "dev-box";
-  const commandMarker = "fixture-228-private-review";
   const readme = "# Demo\n";
+  const sessionNote = "Checked the project session.";
   const repository = await demoRepository(page, info.outputPath("repository"), readme);
   repository.finishSave();
   const seed: Seed = {
@@ -95,56 +95,6 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   const terminalTab = ui.tabs.filter({
     has: page.getByRole("img", { name: "tmux session on dev-box" }),
   });
-  await test.step("Review and deny a held tool call from the attached project", async () => {
-    const command = `pwd # ${commandMarker}`;
-    const call = await page.evaluate(
-      ({ hostId, line }) => {
-        const guard = window.tauminusFakeGuard;
-        const inventory = window.tauminusFakeRuntime?.inventory(hostId);
-        const session = inventory?.sessions.find((row) => row.attached > 0);
-        const cwd = session?.windows[0]?.startDir;
-        if (!guard || !session || !cwd) throw new Error("Missing attached project fixture");
-        guard.setHost(hostId, { installed: true });
-        guard.startBroker(hostId);
-        return guard.hold(hostId, {
-          agent: "project-agent",
-          cwd,
-          command: line,
-          session: session.name,
-        });
-      },
-      { hostId: host, line: command },
-    );
-    const held = page.getByRole("button", { name: "1 held tool call", exact: true });
-    await held.click();
-    await page
-      .getByRole("dialog", { name: "Needs input" })
-      .getByRole("button", { name: /project-agent.*Permission/u })
-      .click();
-    const review = page.getByRole("dialog", { name: "Review held tool call" });
-    await expect(review.getByText(host, { exact: true })).toBeVisible();
-    await expect(review.getByText("Working directory /srv/demo", { exact: true })).toBeVisible();
-    await expect(review.getByText(command, { exact: true })).toBeVisible();
-    expect(await page.evaluate(() => window.tauminusFakeGuard?.answers)).toEqual([]);
-    await review.getByRole("button", { name: "Deny", exact: true }).click();
-    await expect(review).toBeHidden();
-    await expect(held).toBeHidden();
-    await expectWorkspace();
-    expect(await page.evaluate(() => window.tauminusFakeGuard?.answers)).toEqual([
-      {
-        hostId: host,
-        run: call.run,
-        id: call.id,
-        revision: call.revision,
-        decision: "deny",
-        confirmName: null,
-      },
-    ]);
-    await expect(terminalTab).toHaveAttribute("aria-selected", "true");
-    await expect(ui.focusedScreen).toContainText("window 0: editor");
-    await expect.poll(attached).toEqual(expected);
-  });
-
   await test.step("Save and commit from the attached project", async () => {
     const inspector = page.getByRole("region", { name: "Project Inspector" });
     await inspector.getByRole("tab", { name: "Files" }).click();
@@ -153,9 +103,8 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(editor).toHaveText("# Demo");
     await expectWorkspace();
     await editor.press("ControlOrMeta+End");
-    const line = "Checked the project session.";
-    await page.keyboard.insertText(line + "\n");
-    await expect.poll(repository.contents).toBe(readme + line + "\n");
+    await page.keyboard.insertText(sessionNote + "\n");
+    await expect.poll(repository.contents).toBe(readme + sessionNote + "\n");
     await inspector.getByRole("tab", { name: "Changes" }).click();
     // With nothing staged, every tracked change starts included in the commit.
     await expect(
@@ -166,7 +115,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
       .fill("Record session check");
     await inspector.getByRole("button", { name: "Commit", exact: true }).click();
     await expect(inspector.getByText("Working tree clean")).toBeVisible();
-    expect(await repository.git("show", "HEAD:README.md")).toBe(readme + line + "\n");
+    expect(await repository.git("show", "HEAD:README.md")).toBe(readme + sessionNote + "\n");
     expect(await repository.git("log", "-1", "--format=%s")).toBe("Record session check\n");
     await expectWorkspace();
     await expect.poll(attached).toEqual(expected);
@@ -233,7 +182,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   const diagnostics = prefs.dialog.getByLabel("Diagnostics", { exact: true });
   await expect(diagnostics).toContainText("Hosts: 1 (1 SSH)");
   const report = await diagnostics.innerText();
-  for (const privateText of [commandMarker, "reconnect.test", "/srv/demo"]) {
+  for (const privateText of ["reconnect.test", "/srv/demo"]) {
     expect(report).not.toContain(privateText);
   }
   await expect.poll(attached).toEqual(expected);
@@ -277,7 +226,7 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await expect(location.getByText(host, { exact: true })).toBeVisible();
     await expect(location.getByText("demo", { exact: true })).toBeVisible();
     const editor = page.getByRole("textbox", { name: "Edit README.md" });
-    await expect(editor).toContainText("Checked the project session.");
+    await expect(editor).toContainText(sessionNote);
     await editor.press("ControlOrMeta+End");
     await page.keyboard.insertText("Reviewed from the phone.\n");
     await expect.poll(repository.contents).toBe(phoneText);
@@ -473,6 +422,6 @@ test("the project keeps its tmux session through a guard review, commit, transfe
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
     ),
   ).toEqual(["attach $0"]);
-  await expectCleanBrowserStorage(page, commandMarker);
+  await expectCleanBrowserStorage(page, sessionNote);
   expect(external).toEqual([]);
 });

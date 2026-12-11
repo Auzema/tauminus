@@ -1,6 +1,6 @@
 # ADR 0011: Snippets
 
-- Status: accepted, amended 2026-12-01 (startup snippets and reconnect)
+- Status: accepted, amended 2026-12-01 (startup snippets and reconnect), amended 2026-12-11 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -99,3 +99,10 @@ attached tmux or Herdr session: a command that may already have changed the host
 is never sent again by itself. The user can run it again by choice. This
 replaces the sentence above that startup snippets take the same path each time
 the session comes up, reconnects included.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-11 for issue #815. A run still types the snippet through
+`TerminalController.type`. The guard question on a `prod` host, and the
+consequence that a prod host asks before each snippet, are deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814).

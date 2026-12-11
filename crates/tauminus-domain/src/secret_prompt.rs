@@ -6,7 +6,7 @@
 //! as `*`, and they are not a command, so no automatic input may go there.
 //!
 //! The same rule as the renderer's `SECRET_PROMPT`
-//! (`apps/desktop/src/features/terminal/command-guard.ts`). Both are tested
+//! (`apps/desktop/src/features/terminal/screen-line.ts`). Both are tested
 //! against `tests/secret_prompt/lines.txt`, so neither drifts alone.
 //!
 //! Unlike [`crate::password_prompt`], which names whose login a prompt asks

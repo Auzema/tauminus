@@ -29,6 +29,7 @@ vi.mock("./bindings.ts", () => {
       projectSetPath: record("projectSetPath"),
       projectRemove: record("projectRemove"),
       projectMove: record("projectMove"),
+      projectOpenFolder: record("projectOpenFolder"),
       projectCheck: record("projectCheck"),
       projectBrowse: record("projectBrowse"),
       projectCheckPath: record("projectCheckPath"),
@@ -64,6 +65,7 @@ describe("tauriProjects", () => {
     await tauriProjects.setPath("p1", "/srv/web");
     await tauriProjects.remove("p1");
     await tauriProjects.move("p1", 2);
+    await tauriProjects.openFolder("p1");
     await tauriProjects.check("p1");
     await tauriProjects.browse("web", null);
     await tauriProjects.checkPath({ kind: "project", id: "p1" }, "/srv");
@@ -76,6 +78,7 @@ describe("tauriProjects", () => {
       ["projectSetPath", ["p1", "/srv/web"]],
       ["projectRemove", ["p1"]],
       ["projectMove", ["p1", 2]],
+      ["projectOpenFolder", ["p1"]],
       ["projectCheck", ["p1"]],
       ["projectBrowse", ["web", null]],
       ["projectCheckPath", [{ kind: "project", id: "p1" }, "/srv"]],

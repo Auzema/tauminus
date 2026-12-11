@@ -49,22 +49,20 @@ it("tells the editor when the auto save setting changes, as when the host list d
   expect(policy.autoSave?.()).toBe(true);
   expect(told).toBe(2);
 
-  // A host that turns guarded: the host list tells it too, with why.
+  // A host edit reaches the editor too. A production host saves by itself
+  // as any other host does; an unknown one saves by hand.
   await shell.hosts.saveHost({ label: "web", address: "web.test", tags: [] });
   const id = shell.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")?.id;
   if (!id) throw new Error("no host");
   expect(told).toBeGreaterThan(2);
   expect(policy.hostManual?.(id)).toBeUndefined();
   const before = told;
-  await shell.hosts.saveHost({
-    id,
-    label: "web",
-    address: "web.test",
-    tags: [],
-    settings: { guard: { enabled: true } },
-  });
+  await shell.hosts.saveHost({ id, label: "web", address: "web.test", tags: ["prod"] });
   expect(told).toBeGreaterThan(before);
-  expect(policy.hostManual?.(id)).toBe("web is guarded, so it saves by hand.");
+  expect(policy.hostManual?.(id)).toBeUndefined();
+  expect(policy.hostManual?.("gone")).toBe(
+    "The host's policy is not known here, so this file saves by hand.",
+  );
   expect(policy.hostManual?.(null)).toBeUndefined();
 
   // Stopped, it hears neither.

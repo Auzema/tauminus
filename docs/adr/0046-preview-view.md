@@ -1,6 +1,6 @@
 # ADR 0046: The preview is a bare child webview behind a checked forward
 
-- Status: accepted
+- Status: accepted, amended 2026-12-11 (the prod guard is deferred to #814)
 - Date: 2026-12-01
 
 ## Context
@@ -526,3 +526,11 @@ page and printing. Previews of remote origins that are not a Tauminus forward.
   handlers sit in `apps/desktop/src-tauri`, the only crate that knows Tauri.
 - Tests ship in `M8-10`: the table above, the head cases, and a fixture server
   with a page that reports its own checks.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-11 for issue #815. The prod guard is deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814), so text a preview
+page writes to the clipboard and the user pastes into a terminal on a `prod`
+host meets no guard at Enter. The confirmation and method restriction of "A
+preview of a prod host" are unchanged.

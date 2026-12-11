@@ -28,17 +28,17 @@ import { HostTree, type HostTreeProps, PLACE_LABEL, VIRTUAL_AT } from "./HostTre
 import { type MoveOutcome, reorder } from "./reorder.ts";
 import { TreeState, hostKey, projectKey } from "./tree-state.ts";
 
-const LOCAL: HostNode = { id: null, label: "This computer", guarded: false, saved: undefined };
+const LOCAL: HostNode = { id: null, label: "This computer", prod: false, saved: undefined };
 const WEB: HostNode = {
   id: "web",
   label: "web",
-  guarded: true,
+  prod: true,
   saved: savedView("web", "web.test", "ops"),
 };
 const DB: HostNode = {
   id: "db",
   label: "db",
-  guarded: false,
+  prod: false,
   saved: savedView("db", "db.test", "ops"),
 };
 
@@ -137,7 +137,6 @@ function savedView(label: string, address: string, user: string): HostView {
       identitiesOnly: false,
     },
     problem: null,
-    guarded: false,
     forwardsAgent: false,
     forwards: [],
     startup: [],
@@ -301,9 +300,7 @@ describe("HostTree", () => {
     const tag = () => item("web").element().querySelector<HTMLElement>(".tm-host-tag");
     expect(tag()?.textContent).toBe("prod");
     expect(tag()?.dataset["color"]).toBe("neutral");
-    expect(tag()?.dataset["tip"]).toBe(
-      "Production host: the prod guard checks commands and agent tool calls",
-    );
+    expect(tag()?.dataset["tip"]).toBe("Production host");
     const style = getComputedStyle(tag()!);
     expect(style.fontFamily).toContain("JetBrains Mono");
     expect([style.fontSize, style.fontWeight]).toEqual(["11px", "500"]);
@@ -367,6 +364,8 @@ describe("HostTree", () => {
     expect(actions()).toBe("0");
     await web.hover();
     expect(actions()).toBe("1");
+    const end = web.element().querySelector("[data-row-actions]")!.parentElement!;
+    expect(getComputedStyle(end).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     await page.getByText("db", { exact: true }).hover();
     expect(actions()).toBe("0");
     const addProject = page.getByRole("button", { name: "Add project on web" });
@@ -531,7 +530,7 @@ describe("HostTree", () => {
     const gone: HostNode = {
       id: "lost",
       label: "old-box",
-      guarded: false,
+      prod: false,
       saved: undefined,
       gone: "This saved host was deleted",
     };
@@ -1496,7 +1495,7 @@ describe("HostTree reordering", () => {
       ...Array.from({ length: 12 }, (_, i): HostNode => {
         const id = `h-${i + 1}`;
         const label = `host-${i + 1}`;
-        return { id, label, guarded: false, saved: savedView(id, `${label}.test`, "ops") };
+        return { id, label, prod: false, saved: savedView(id, `${label}.test`, "ops") };
       }),
     ];
     await render(<StatefulTree initialHosts={manyHosts} initialProjects={[]} boxHeight={240} />);

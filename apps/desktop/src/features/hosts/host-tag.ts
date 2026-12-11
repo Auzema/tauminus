@@ -6,7 +6,8 @@
  * colours, kept as the host's own `connections.tag` and `connections.tagColor`
  * settings. Without an own text, a production host shows `prod` in the
  * neutral colour and other hosts none; an empty own text removes the tag.
- * The prod guard follows the host's production environment, never its tag.
+ * A production host is one whose saved tags include `prod`; this display tag
+ * never changes that.
  */
 
 export const TAG_COLORS = ["neutral", "red", "amber", "green", "blue", "purple"] as const;
