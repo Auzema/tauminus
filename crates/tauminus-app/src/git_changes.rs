@@ -5910,15 +5910,11 @@ impl GitRunner<'_> {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect::<Vec<_>>();
         if readonly && isolated {
-            let null_device = if self.cwd.family() == OsFamily::Windows {
-                "NUL"
-            } else {
-                "/dev/null"
-            };
+            // Git for Windows also recognizes /dev/null as an empty config source.
             env.extend([
                 ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-                ("GIT_CONFIG_GLOBAL".into(), null_device.into()),
-                ("GIT_CONFIG_SYSTEM".into(), null_device.into()),
+                ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+                ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
             ]);
         }
         if readonly {
