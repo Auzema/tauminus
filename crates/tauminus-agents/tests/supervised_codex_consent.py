@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A loopback Responses API fixture for one human denial on the 0.174.0 TUI."""
+"""Exercise an ordinary shell read and a human denial in the official TUI."""
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,11 @@ class ApprovalRequest(BaseHTTPRequestHandler):
         assert self.path == "/v1/responses", self.path
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         for item in payload["input"]:
-            if item.get("type") == "function_call_output" and item.get("call_id") == "consent":
+            if item.get("type") != "function_call_output":
+                continue
+            if item.get("call_id") == "shell-read":
+                self.server.shell_output = item["output"]
+            if item.get("call_id") == "consent":
                 self.server.results.put(item["output"])
         tools = {}
         for tool in payload.get("tools", []):
@@ -38,11 +42,18 @@ class ApprovalRequest(BaseHTTPRequestHandler):
                 tools[tool["name"]] = None
         if ("exec_command" in tools and PROMPT in json.dumps(payload["input"])
                 and not self.server.asked.is_set()):
-            self.server.asked.set()
+            if self.server.shell_output is None:
+                call_id, args = "shell-read", {"cmd": "printf 'tauminus-shell-ready\\n'"}
+            else:
+                self.server.asked.set()
+                call_id, args = "consent", {
+                    "cmd": "touch tauminus-consent-marker",
+                    "sandbox_permissions": "require_escalated",
+                    "justification": "Allow this offline fixture to create its marker?",
+                }
             item = {
-                "type": "function_call", "call_id": "consent", "name": "exec_command",
-                "arguments": json.dumps({"cmd": "true", "sandbox_permissions": "require_escalated",
-                                         "justification": "Allow this harmless offline consent fixture?"}),
+                "type": "function_call", "call_id": call_id, "name": "exec_command",
+                "arguments": json.dumps(args),
             }
             if tools["exec_command"]:
                 item["namespace"] = tools["exec_command"]
@@ -78,10 +89,11 @@ class ApprovalRequest(BaseHTTPRequestHandler):
 
 @contextmanager
 def approval_provider(version):
-    if version != "0.174.0":
+    if version not in {"0.174.0", "0.175.0"}:
         yield None
         return
     with ThreadingHTTPServer(("127.0.0.1", 0), ApprovalRequest) as server:
+        server.shell_output = None
         server.asked = threading.Event()
         server.results = queue.Queue()
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -102,6 +114,7 @@ def decline(server, key, wait):
     key("Enter")
     wait(r"Would you like to run the following command\?")
     assert server.asked.is_set() and server.results.empty()
+    assert "tauminus-shell-ready" in server.shell_output.splitlines(), server.shell_output
     key("Escape")
     result = server.results.get(timeout=90)
     assert "rejected by user" in result.lower(), result

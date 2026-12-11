@@ -9,3 +9,5 @@ installs it in that version's directory on the host. The release workflow downlo
 and tauri.conf.json bundles this folder's files as resources. This file only
 keeps the folder in the repository, so a build without the helpers still has a
 folder to bundle.
+
+The Windows x64 desktop uses tauminus-guard-x86_64-pc-windows.exe for local supervised Codex 0.175.0. The Windows release build places the native helper here before compiling its SHA-256 into the desktop. This executable is never installed on a saved host.

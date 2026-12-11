@@ -299,6 +299,14 @@ jobs:
           umask 077
           printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/apple-api-key.p8"
 
+      - name: Build the Windows local approval helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --profile guard-helper --target x86_64-pc-windows-msvc --package tauminus-guard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/guard-helper/tauminus-guard.exe -Destination apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe
+
       - name: Build, signed and notarized
         if: env.SIGN_MACOS == 'true'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0

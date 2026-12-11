@@ -27,7 +27,7 @@
 mod broker;
 #[cfg(unix)]
 mod check;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod codex;
 #[cfg(all(unix, feature = "fuzzing"))]
 pub mod fuzz;
@@ -53,6 +53,8 @@ mod sys;
 mod tail;
 #[cfg(all(test, unix))]
 mod testdir;
+#[cfg(windows)]
+pub mod windows_image;
 #[cfg(unix)]
 mod wire;
 
@@ -241,19 +243,6 @@ pub fn main_entry() -> ExitCode {
         );
         return ExitCode::from(USAGE);
     };
-    #[cfg(not(unix))]
-    if matches!(
-        mode,
-        Mode::Broker { .. }
-            | Mode::Journal { .. }
-            | Mode::Codex { .. }
-            | Mode::SupervisedCodex { .. }
-    ) {
-        say(
-            io::stderr(),
-            format_args!("platform-unsupported: tauminus-guard runs on Linux and macOS"),
-        );
-    }
     run(mode)
 }
 
@@ -404,12 +393,14 @@ fn run_journal(from: Option<Position>) -> ExitCode {
     }
 }
 
-/// The helper runs on Linux and macOS hosts only. Elsewhere every check
-/// denies.
+/// Windows also supports local supervised Codex. Guarded modes require Unix.
 #[cfg(not(unix))]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the same signature as the Unix version"
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::needless_pass_by_value,
+        reason = "the platform implementations share this signature"
+    )
 )]
 fn run(mode: Mode) -> ExitCode {
     match mode {
@@ -424,10 +415,19 @@ fn run(mode: Mode) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::Broker { .. }
-        | Mode::Journal { .. }
-        | Mode::Codex { .. }
-        | Mode::SupervisedCodex { .. } => ExitCode::from(1),
+        #[cfg(windows)]
+        Mode::SupervisedCodex { executable, args } => {
+            codex::supervised(&executable, &args).unwrap_or_else(|reason| {
+                say(io::stderr(), format_args!("Cannot verify supervised Codex startup ({}). Check the Codex and helper versions and the host's approval requirements.", reason.id()));
+                ExitCode::from(DENY)
+            })
+        }
+        #[cfg(not(windows))]
+        Mode::SupervisedCodex { .. } => ExitCode::from(1),
+        Mode::Broker { .. } | Mode::Journal { .. } | Mode::Codex { .. } => {
+            say(io::stderr(), format_args!("platform-unsupported: the guarded helper runs on Linux and macOS"));
+            ExitCode::from(1)
+        }
         // The status hook never fails a CLI, also where it cannot write.
         Mode::Status => ExitCode::SUCCESS,
         Mode::Check { .. } => {

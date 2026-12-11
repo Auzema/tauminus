@@ -30,6 +30,11 @@ nix = { version = "0.31.3", default-features = false, features = ["fs", "poll", 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "net", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+getrandom = "0.4.3"
+uds_windows = "=1.2.1"
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
 [dev-dependencies]
 # The launcher supplies the real argv and environment for the hook integration test.
 tauminus-agents.workspace = true

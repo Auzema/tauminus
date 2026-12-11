@@ -285,6 +285,11 @@ async fn the_supervised_helper_is_upgraded_for_guarded_codex_without_replacing_i
     check_side_by_side_upgrade("0.0.2").await;
 }
 
+#[tokio::test]
+async fn updating_for_supervised_codex_0_175_keeps_the_previous_helper() {
+    check_side_by_side_upgrade("0.0.3").await;
+}
+
 async fn check_side_by_side_upgrade(previous: &str) {
     use tauminus_domain::agent_journal::{HELPER_FILE, HELPER_FOLDER, HELPER_VERSION};
     let rig = super::fake_host::rig_for_version(HELPER_VERSION);

@@ -1109,10 +1109,12 @@ fn manage_agents<R: tauri::Runtime>(
         || Arc::new(agents::NoHelperKnown) as Arc<dyn tauminus_app::ports::HelperLocator>,
         |saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::HelperLocator>,
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let helper: Arc<dyn tauminus_app::ports::HelperLocator> = Arc::new(agents::AgentHelpers {
         saved: helper,
         resources: app.path().resource_dir().ok(),
+        #[cfg(windows)]
+        native_image: std::sync::OnceLock::new(),
     });
     let sources = agents::Sources {
         process: saved.map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::ProcessCheck>),

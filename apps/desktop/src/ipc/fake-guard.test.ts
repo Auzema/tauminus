@@ -63,7 +63,7 @@ it("offers the install of a host with no helper, with the reason and the action"
 });
 
 it("offers an update when an older helper is there, and keeps the older one", async () => {
-  guard.setHost("web", { older: "0.0.2" });
+  guard.setHost("web", { older: "0.0.3" });
   const status = await guard.helperStatus("web");
   expect(status.helper).toMatchObject({ code: "too-old", action: "update" });
   expect((await offer()).update).toBe(true);

@@ -3,8 +3,8 @@
 
 //! The RFC 6455 transport used by the local Codex TUI. No extensions are negotiated.
 
+use super::UnixStream;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 
 pub(super) const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 const MAX_HEADERS: usize = 8192;
@@ -72,6 +72,9 @@ impl Reader {
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n",
             accept(&key)
         )?;
+        // A duplicated Winsock socket can retain its own timeout. Startup is
+        // bounded, but waiting for the human at the TUI has no deadline.
+        stream.get_ref().set_read_timeout(None)?;
         Ok(Self {
             stream,
             fragment: None,

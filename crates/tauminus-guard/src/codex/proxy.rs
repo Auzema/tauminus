@@ -4,9 +4,11 @@
 //! The proxy owns both RPC directions and releases an approval only after
 //! matching it to a pending server request and the broker's current policy.
 
+use super::{ServerInput, UnixStream};
 use std::collections::HashMap;
-use std::io::{self, Cursor};
-use std::os::unix::net::UnixStream;
+use std::io;
+#[cfg(unix)]
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -17,9 +19,11 @@ use serde_json::{Value, json};
 use super::admission::ThreadAdmission;
 use super::history::{Packet, Request};
 use super::{ApprovalPath, Rules, WAIT, config_params, enabled_mcp, invalid, websocket, write_rpc};
+#[cfg(unix)]
 use crate::{check, wire::Num};
 
 const MAX_PENDING: usize = 64;
+#[cfg(unix)]
 const MAX_CHECKS: usize = 8;
 const INTERNAL: &str = "tauminus-config/";
 const REQUIREMENTS: &str = "tauminus-config/requirements/";
@@ -27,6 +31,7 @@ const REQUIREMENTS: &str = "tauminus-config/requirements/";
 pub(super) enum Event {
     Server(io::Result<Packet>),
     Client(io::Result<websocket::Message>),
+    #[cfg(unix)]
     Checked {
         id: String,
         sequence: u64,
@@ -36,7 +41,7 @@ pub(super) enum Event {
 
 pub(super) fn run(
     mut stream: UnixStream,
-    input: UnixStream,
+    input: ServerInput,
     send: SyncSender<Event>,
     events: &Receiver<Event>,
     approval: ApprovalPath,
@@ -47,7 +52,10 @@ pub(super) fn run(
     stream.set_write_timeout(Some(WAIT))?;
     let mut reader = websocket::Reader::handshake(stream.try_clone()?)?;
     stream.set_read_timeout(None)?;
+    #[cfg(unix)]
     let read = send.clone();
+    #[cfg(windows)]
+    let read = send;
     thread::Builder::new().spawn(move || {
         loop {
             let message = reader.read();
@@ -60,6 +68,7 @@ pub(super) fn run(
     let mut proxy = Proxy {
         input,
         stream: &mut stream,
+        #[cfg(unix)]
         send,
         approval,
         threads: ThreadAdmission::default(),
@@ -71,6 +80,7 @@ pub(super) fn run(
         preflight: HashMap::new(),
         policy_deadlines: HashMap::new(),
         approvals: HashMap::new(),
+        #[cfg(unix)]
         checks: 0,
         sequence: 0,
     };
@@ -83,7 +93,7 @@ pub(super) fn run(
             },
             Event::Client(message) => match message? {
                 websocket::Message::Text(bytes) => {
-                    let value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
                     proxy.client(value)?;
                 }
                 websocket::Message::Ping(bytes) => websocket::write(proxy.stream, 10, &bytes)?,
@@ -92,6 +102,7 @@ pub(super) fn run(
                     return websocket::write(proxy.stream, 8, &bytes);
                 }
             },
+            #[cfg(unix)]
             Event::Checked {
                 id,
                 sequence,
@@ -120,8 +131,9 @@ fn next_event(events: &Receiver<Event>, deadline: Option<Instant>) -> io::Result
 }
 
 struct Proxy<'a> {
-    input: UnixStream,
+    input: ServerInput,
     stream: &'a mut UnixStream,
+    #[cfg(unix)]
     send: SyncSender<Event>,
     approval: ApprovalPath,
     rules: Rules,
@@ -133,6 +145,7 @@ struct Proxy<'a> {
     preflight: HashMap<String, Value>,
     policy_deadlines: HashMap<String, Instant>,
     approvals: HashMap<String, Approval>,
+    #[cfg(unix)]
     checks: usize,
     sequence: u64,
 }
@@ -150,15 +163,18 @@ struct Approval {
 }
 
 enum Phase {
+    #[cfg(unix)]
     Checking {
         sequence: u64,
         call: CommandCall,
         request: Value,
     },
+    #[cfg(unix)]
     Command {
         call: CommandCall,
         revision: u64,
     },
+    #[cfg(unix)]
     Rechecking {
         sequence: u64,
         revision: u64,
@@ -166,6 +182,7 @@ enum Phase {
     User(Option<String>),
 }
 
+#[cfg(unix)]
 #[derive(Clone)]
 struct CommandCall {
     cwd: Option<String>,
@@ -301,6 +318,7 @@ impl Proxy<'_> {
             params.remove(field);
         }
         let policy = match self.approval {
+            #[cfg(unix)]
             ApprovalPath::Broker(_) => "untrusted",
             ApprovalPath::User => "on-request",
         };
@@ -447,18 +465,30 @@ impl Proxy<'_> {
         {
             return self.send_server(&decision(&message["id"], dialect, false));
         }
-        let phase = if command && matches!(self.approval, ApprovalPath::Broker(_)) {
+        #[cfg(unix)]
+        if command && !matches!(self.approval, ApprovalPath::User) {
             if self.checks >= MAX_CHECKS {
                 return self.send_server(&decision(&message["id"], dialect, false));
             }
             let call = CommandCall::from_params(&message["params"]);
             let sequence = self.check(id.clone(), call.clone(), 0, false)?;
-            Phase::Checking {
-                sequence,
-                call,
-                request,
-            }
-        } else {
+            self.approvals.insert(
+                id,
+                Approval {
+                    id: message["id"].clone(),
+                    dialect,
+                    phase: Phase::Checking {
+                        sequence,
+                        call,
+                        request,
+                    },
+                },
+            );
+            return Ok(());
+        }
+        #[cfg(windows)]
+        let _ = command;
+        let phase = {
             self.send_client(&request)?;
             Phase::User(if matches!(self.approval, ApprovalPath::User) {
                 Some(
@@ -483,17 +513,24 @@ impl Proxy<'_> {
     }
 
     fn approval_response(&mut self, id: &str, message: &Value) -> io::Result<()> {
+        #[cfg(unix)]
         let Some(approval) = self.approvals.get(id) else {
             return Ok(());
         };
+        #[cfg(unix)]
         if matches!(
             approval.phase,
             Phase::Checking { .. } | Phase::Rechecking { .. }
         ) {
             return Ok(());
         }
-        let mut approval = self.approvals.remove(id).ok_or_else(invalid)?;
+        let Some(approval) = self.approvals.remove(id) else {
+            return Ok(());
+        };
+        #[cfg(unix)]
+        let mut approval = approval;
         let accepted = accepted_response(&approval.phase, &self.threads, message);
+        #[cfg(unix)]
         if accepted && let Phase::Command { call, revision } = approval.phase {
             if self.checks >= MAX_CHECKS {
                 return self.send_server(&decision(&approval.id, approval.dialect, false));
@@ -506,6 +543,7 @@ impl Proxy<'_> {
         self.send_server(&decision(&approval.id, approval.dialect, accepted))
     }
 
+    #[cfg(unix)]
     fn check(
         &mut self,
         id: String,
@@ -535,6 +573,7 @@ impl Proxy<'_> {
         Ok(sequence)
     }
 
+    #[cfg(unix)]
     fn checked(&mut self, id: &str, sequence: u64, outcome: check::Outcome) -> io::Result<()> {
         self.checks -= 1;
         let Some(mut approval) = self.approvals.remove(id) else {
@@ -570,6 +609,7 @@ impl Proxy<'_> {
     }
 }
 
+#[cfg(unix)]
 impl CommandCall {
     fn from_params(params: &Value) -> Self {
         let cwd = params["cwd"]
@@ -612,11 +652,12 @@ fn rpc_id(value: &Value) -> Option<String> {
 }
 
 fn accepted_response(phase: &Phase, threads: &ThreadAdmission, message: &Value) -> bool {
-    let current = match phase {
-        Phase::User(Some(thread)) => threads.is_current(thread),
-        _ => true,
-    };
-    current && message.get("error").is_none() && accepts(&message["result"]["decision"])
+    if let Phase::User(Some(thread)) = phase
+        && !threads.is_current(thread)
+    {
+        return false;
+    }
+    message.get("error").is_none() && accepts(&message["result"]["decision"])
 }
 
 fn accepts(decision: &Value) -> bool {
@@ -745,7 +786,7 @@ mod supervised_tests {
             .reply(
                 "1",
                 &json!({"result":{
-                    "thread":{"id":"fixture"},"cwd":"/work","approvalPolicy":"on-request",
+                    "thread":{"id":"fixture"},"cwd":std::env::temp_dir().join("work"),"approvalPolicy":"on-request",
                     "approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}
                 }}),
             )

@@ -605,7 +605,7 @@ impl Launcher {
             }
             return direct_plan(&found.executable, request);
         }
-        guarded_codex::check_supervised(found, request)?;
+        guarded_codex::check_supervised(found, request, *host == HostRef::Local)?;
         let locator = self
             .helper
             .as_ref()
