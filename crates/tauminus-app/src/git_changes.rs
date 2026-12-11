@@ -860,10 +860,6 @@ impl GitChanges {
     ///
     /// # Errors
     /// Returns an error when the reviewed status, branch, index or selected content changed.
-    #[expect(
-        clippy::similar_names,
-        reason = "the paths to stage and the project state are different things"
-    )]
     pub async fn select_commit_tree(
         &self,
         id: &ProjectId,
@@ -886,10 +882,10 @@ impl GitChanges {
         if stage.iter().any(|p| unstage.binary_search(p).is_ok()) {
             return Err(GitError::InvalidSelection);
         }
-        let state = self.project(id, scope)?;
+        let project = self.project(id, scope)?;
         let exec = Arc::clone(&self.exec);
-        mutate(state, move |state, cancel| async move {
-            let host = GitHost::inspect(&*exec, &state, false).await?;
+        mutate(project, move |project, cancel| async move {
+            let host = GitHost::inspect(&*exec, &project, false).await?;
             host.select_commit_tree(&stage, &unstage, &review, &status_id, expected, cancel)
                 .await
         })

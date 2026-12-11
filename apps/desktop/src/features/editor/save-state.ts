@@ -50,7 +50,7 @@ export const FAILED_SAVE = "Auto save is off until a save by hand succeeds.";
 
 /**
  * Whether automatic saves run for a document (spec 11-R12, 11-R13), and why
- * not when the setting is on: the host's policy (guarded or production), or a
+ * not when the setting is on: a host the host list does not know, or a
  * save that failed, which keeps auto save off until a manual save succeeds.
  * A read-only file is never saved in place.
  */

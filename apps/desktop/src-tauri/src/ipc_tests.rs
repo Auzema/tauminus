@@ -2335,26 +2335,13 @@ fn share_a_host(a: &App<tauri::test::MockRuntime>, target: &Value) -> String {
     host
 }
 
-/// What an open session on a host waiting for review gets: the guard on,
-/// and no history.
+/// What an open session on a host waiting for review gets: no history.
 fn held_until_reviewed(b: &App<tauri::test::MockRuntime>, host: &str) {
-    // An open session on it keeps the safe values until then: the guard
-    // on, and no history.
+    // An open session on it keeps the safe values until then: no history.
     let duplicate = call(b, "host_duplicate", json!({"id": host})).unwrap_err();
     assert_eq!(duplicate["code"], "needs_review", "{duplicate}");
     let hosts = call(b, "hosts_list", json!({})).unwrap();
     assert_eq!(hosts["hosts"].as_array().unwrap().len(), 1);
-    let verdict = call(
-        b,
-        "guard_check",
-        json!({"id": host, "lines": ["rm -rf /srv"]}),
-    )
-    .unwrap();
-    assert_eq!(
-        verdict["findings"].as_array().unwrap().len(),
-        1,
-        "{verdict}"
-    );
     let recorded = call(
         b,
         "history_record",
@@ -2484,13 +2471,6 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
         json!({"seen": [{"host": host, "fingerprint": review["fingerprint"]}]}),
     );
     assert_eq!(stale.unwrap(), json!([]));
-    let verdict = call(
-        &b,
-        "guard_check",
-        json!({"id": host, "lines": ["rm -rf /srv"]}),
-    )
-    .unwrap();
-    assert_eq!(verdict["findings"], json!([]), "not a prod host");
     // The user's own edit after accepting is no change to review.
     call(
         &b,
@@ -2551,12 +2531,6 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     check().unwrap();
     check().unwrap();
     let publish = tauminus_app::SaveGate::admission(&pending);
-    let marks = b
-        .state::<crate::hosts::Hosts>()
-        .book()
-        .unwrap()
-        .policy_marks();
-    let guard_before = marks.revision(&id);
     let snippet = call(&a, "snippets_list", json!({})).unwrap()[0]["id"].clone();
     call(
         &a,
@@ -2571,7 +2545,6 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
         page["reviews"][0]["startup"], "",
         "the old selection never approves the edited body"
     );
-    assert_eq!(marks.revision(&id), guard_before);
     assert!(
         publish().is_err(),
         "a pending save must honour the new review"
@@ -3833,19 +3806,16 @@ fn project_move_relative_resolves_anchor_after_a_concurrent_sync() {
 }
 
 #[test]
-fn project_order_syncs_to_disk_after_a_host_policy_revision_advances() {
-    use tauminus_app::ports::{HostStore, ProjectStore};
-    use tauminus_domain::{HostId, PolicyRevision};
-    use tauminus_store::{JsonHostStore, JsonProjectStore};
+fn project_order_syncs_to_disk_after_a_local_host_edit() {
+    use tauminus_app::ports::ProjectStore;
+    use tauminus_store::JsonProjectStore;
 
-    if sync_pair_canaries()
-        .checked_child(project_order_syncs_to_disk_after_a_host_policy_revision_advances)
-    {
+    if sync_pair_canaries().checked_child(project_order_syncs_to_disk_after_a_local_host_edit) {
         return;
     }
     let (a, _dir_a, b, dir_b) = synced_project_pair("project-policy-rev");
 
-    // Advance the saved host's local guard policy revision on receiving device B.
+    // Edit a saved host on receiving device B.
     call(
         &b,
         "host_save",
@@ -3859,19 +3829,9 @@ fn project_order_syncs_to_disk_after_a_host_policy_revision_advances() {
         }),
     )
     .unwrap();
-    let (hosts_b, _) = tauri::async_runtime::block_on(
-        JsonHostStore::new(dir_b.0.join("config/hosts.json")).load(),
-    )
-    .unwrap();
-    assert!(
-        hosts_b
-            .policy_revision(&HostId::parse("saved").unwrap())
-            .unwrap()
-            > PolicyRevision::FIRST
-    );
 
     // Reorder projects on device A, sync A, then sync B: B must save and adopt the new project
-    // order rather than retrying to Busy because of its device-local host policy revision.
+    // order after its local host edit.
     call(
         &a,
         "project_move_relative",
@@ -6273,7 +6233,7 @@ fn inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one() {
 }
 
 #[test]
-fn an_automatic_save_runs_only_on_a_host_whose_policy_allows_it() {
+fn an_automatic_save_runs_on_a_prod_host_and_stops_once_the_host_is_removed() {
     let (app, _dir) = app_with_builder("auto-save-gate", |_| {}, mock_builder());
     let save = |host: Value| {
         let saved = call(&app, "host_save", json!({ "host": host })).unwrap();
@@ -6290,11 +6250,6 @@ fn an_automatic_save_runs_only_on_a_host_whose_policy_allows_it() {
     };
     let plain = save(json!({ "label": "plain", "address": "plain.internal" }));
     let web = save(json!({ "label": "web", "address": "web.internal", "tags": ["prod"] }));
-    let db = save(json!({
-        "label": "db",
-        "address": "db.internal",
-        "settings": { "guard": { "enabled": true } }
-    }));
     let gate = |id: &str| {
         crate::inspector::AutoSaveGate::new(
             app.handle().clone(),
@@ -6305,54 +6260,32 @@ fn an_automatic_save_runs_only_on_a_host_whose_policy_allows_it() {
         tauri::async_runtime::block_on(tauminus_app::SaveGate::check(gate))
     };
 
-    assert_eq!(
-        check(&gate(&web)).unwrap_err(),
-        "Auto save is off on a production host. Save by hand"
-    );
-    assert_eq!(
-        check(&gate(&db)).unwrap_err(),
-        "Auto save is off on a guarded host. Save by hand"
-    );
+    // A host tagged `prod` saves automatically as any other host does.
+    assert_eq!(check(&gate(&web)), Ok(()));
     let local =
         crate::inspector::AutoSaveGate::new(app.handle().clone(), tauminus_domain::HostRef::Local);
     assert_eq!(check(&local), Ok(()));
 
-    // Allowed at the first check; the policy changes before the second.
+    // Allowed at the first check; the host is removed before the second.
     let pending = gate(&plain);
     assert_eq!(check(&pending), Ok(()));
-    assert_eq!(check(&pending), Ok(()), "an unchanged policy passes again");
-    // The last word, asked with nothing awaited, passes while it is as it was
-    // and refuses once a policy change was published, though no check ran.
+    assert_eq!(check(&pending), Ok(()), "an unchanged host passes again");
+    // The last word, asked with nothing awaited, passes while the host is as
+    // it was and refuses once its removal was published, though no check ran.
     let word = tauminus_app::SaveGate::admission(&pending);
     let late = tauminus_app::SaveGate::admission(&pending);
     assert_eq!(word(), Ok(()));
     let never_checked = gate(&plain);
     assert!(tauminus_app::SaveGate::admission(&never_checked)().is_err());
     assert_eq!(tauminus_app::SaveGate::admission(&local)(), Ok(()));
-    save(json!({
-        "id": plain,
-        "label": "plain",
-        "address": "plain.internal",
-        "settings": { "guard": { "allow": ["ls *"] } }
-    }));
+    call(&app, "host_delete", json!({ "id": plain })).unwrap();
     assert_eq!(
         late().unwrap_err(),
         "The host's policy changed during the save, so it did not finish. Save by hand"
     );
     assert_eq!(
         check(&pending).unwrap_err(),
-        "The host's policy changed during the save, so it did not finish. Save by hand"
-    );
-    // The host turns guarded: a new save is refused from its first check.
-    save(json!({
-        "id": plain,
-        "label": "plain",
-        "address": "plain.internal",
-        "settings": { "guard": { "enabled": true } }
-    }));
-    assert_eq!(
-        check(&gate(&plain)).unwrap_err(),
-        "Auto save is off on a guarded host. Save by hand"
+        "The host's policy could not be read, so auto save did not run. Save by hand"
     );
 }
 
@@ -6600,6 +6533,7 @@ fn keys_page_ipc_exposes_only_public_metadata() {
             "publicKey",
             "certificateValidity",
             "sync",
+            "deviceOnly",
             "references"
         ])
     );

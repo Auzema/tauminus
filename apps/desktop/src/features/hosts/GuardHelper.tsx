@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The guard helper of a guarded host (ADR 0045): what the host has, and the
+// The guard helper of an SSH host (ADR 0045): what the host has, and the
 // Install helper and Update helper actions. The install starts only from a
 // click here, in Host tools or in the launcher's reason for an unavailable
-// agent, and runs only after the user confirms the offer the dialog shows
-// (and types the host name when the offer asks for it). A file that fails its
-// check at the helper's path is never replaced: the dialog shows the command
-// that removes it by hand.
+// agent, and runs only after the user confirms the offer the dialog shows.
+// A file that fails its check at the helper's path is never replaced: the
+// dialog shows the command that removes it by hand.
 //
 // A status is about the server the host's login reached when it was read.
 // The backend names that login (its binding covers every jump host, the
@@ -24,7 +23,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { Button, Dialog, Field, TextInput } from "@/design/index.ts";
+import { Button, Dialog } from "@/design/index.ts";
 import {
   type CheckedLoginView,
   type GuardClient,
@@ -56,8 +55,8 @@ type HelperAction =
  * The action a helper status offers. No helper gives Install helper, an older
  * one gives Update helper, each with the offer it confirms. A file that fails
  * its check at the helper's path gives Check again, for after the user removed
- * it by hand: no action replaces it. A host whose files could not be read, or
- * a guard that asks for a retry, gives Check again too. A noexec home, a
+ * it by hand: no action replaces it. A host whose files could not be read
+ * gives Check again too. A noexec home, a
  * Windows host, a server without the link extension and the other refusals
  * give nothing: their reason is all the user can act on. An installed helper
  * gives nothing. The backend's `action` decides, never the offer alone: a
@@ -68,7 +67,7 @@ export function helperAction(helper: HelperState): HelperAction {
   const { action, offer, code, remove } = helper;
   if (action === "update" && offer) return { kind: "offer", label: "Update helper", offer };
   if (action === "install" && offer) return { kind: "offer", label: "Install helper", offer };
-  if (remove || action === "retry" || code === "unchecked") {
+  if (remove || code === "unchecked") {
     return { kind: "check", label: "Check again" };
   }
   return null;
@@ -82,7 +81,7 @@ const RETARGETED: HelperState = {
   state: "unavailable",
   code: "unchecked",
   reason: RETARGETED_REASON,
-  action: "retry",
+  action: null,
   offer: null,
   remove: null,
 };
@@ -422,8 +421,7 @@ function shownUnder(view: View, gate: LoginGate): Shown {
  * The install of the guard helper on one host. It reads the host, shows the
  * offer (host, account, path, version, size, SHA-256, the backend's steps in
  * order with their transport, and the read-only lookups) and runs
- * the install after one click, with the host name typed when the offer asks
- * for it. After the run it reads the host again: the helper shows as
+ * the install after one click. After the run it reads the host again: the helper shows as
  * installed, or the dialog offers Review again with the new offer.
  */
 function GuardHelperDialog({
@@ -441,7 +439,7 @@ function GuardHelperDialog({
    * a status shows advice only under a `known` login that is its own.
    */
   current: LoginGate;
-  /** The host's name, which a guarded install asks the user to type. */
+  /** The host's name. */
   label: string;
   onClose: () => void;
   /** An install ran, whatever its outcome: what shows the status reads it again. */
@@ -449,7 +447,6 @@ function GuardHelperDialog({
 }) {
   const [stored, setView] = useState<View>({ step: "loading" });
   const view = shownUnder(stored, current);
-  const [typed, setTyped] = useState("");
   const alive = useRef(true);
   const onChangedRef = useRef(onChanged);
   useEffect(() => {
@@ -483,17 +480,15 @@ function GuardHelperDialog({
   });
   const load = () => {
     setView({ step: "loading" });
-    setTyped("");
     fetchStatus();
   };
 
   const confirm = (offer: InstallOfferView) => {
     setView({ step: "running", offer });
-    const name = offer.confirmRequired ? typed.trim() : null;
     void client().then(async (guard) => {
       let result: GuardInstallResultView;
       try {
-        result = await guard.installHelper(installRequest(hostId, offer, name));
+        result = await guard.installHelper(installRequest(hostId, offer));
       } catch (error) {
         onChangedRef.current();
         if (alive.current) {
@@ -520,8 +515,6 @@ function GuardHelperDialog({
   const title = offered
     ? `${offered.update ? "Update" : "Install"} guard helper on ${label}`
     : `Guard helper on ${label}`;
-  const needsName = view.step === "review" && view.offer.confirmRequired;
-  const matches = !needsName || typed.trim() === label;
   // What the host offers after a run, or in a status with no offer.
   const next =
     view.step === "ended" && view.after
@@ -548,12 +541,7 @@ function GuardHelperDialog({
         view.step === "review" ? (
           <>
             <Button onClick={onClose}>Cancel</Button>
-            <Button
-              variant="primary"
-              disabled={!matches}
-              reason={`Type ${label} to confirm`}
-              onClick={() => confirm(view.offer)}
-            >
+            <Button variant="primary" onClick={() => confirm(view.offer)}>
               {view.offer.update ? "Update helper" : "Install helper"}
             </Button>
           </>
@@ -591,13 +579,7 @@ function GuardHelperDialog({
         ) : null}
         {manual ? <ManualStep step={manual} /> : null}
         {view.step === "review" ? (
-          <Review
-            offer={view.offer}
-            reason={view.reason}
-            label={label}
-            typed={typed}
-            onTyped={setTyped}
-          />
+          <Review offer={view.offer} reason={view.reason} label={label} />
         ) : null}
         {view.step === "running" ? (
           <output>
@@ -653,14 +635,10 @@ function Review({
   offer,
   reason,
   label,
-  typed,
-  onTyped,
 }: {
   offer: InstallOfferView;
   reason: string;
   label: string;
-  typed: string;
-  onTyped: (value: string) => void;
 }) {
   return (
     <>
@@ -689,21 +667,6 @@ function Review({
         Nothing is written to the host until you confirm. The upload is read back and checked
         against this SHA-256 before it is used.
       </p>
-      {offer.confirmRequired ? (
-        <Field label={`Type ${label} to confirm`}>
-          {(control) => (
-            <TextInput
-              {...control}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              value={typed}
-              onChange={(event) => onTyped(event.target.value)}
-            />
-          )}
-        </Field>
-      ) : null}
     </>
   );
 }

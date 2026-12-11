@@ -990,7 +990,7 @@ const ROW_INSET = 6;
 
 /** A production host's tag when it set none of its own: `prod`, neutral. */
 function defaultTag(host: HostNode): HostTag | null {
-  return hostTag(host.guarded, undefined);
+  return hostTag(host.prod, undefined);
 }
 
 /** One treeitem: its indent and its content. */
@@ -1324,11 +1324,7 @@ function HostRow({
         <span
           className="tm-host-tag"
           data-color={tag.color}
-          data-tip={
-            host.guarded
-              ? "Production host: the prod guard checks commands and agent tool calls"
-              : "Host tag"
-          }
+          data-tip={host.prod ? "Production host" : "Host tag"}
         >
           {tag.label}
         </span>

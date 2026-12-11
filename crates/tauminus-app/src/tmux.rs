@@ -14,9 +14,9 @@
 //! A session whose windows each hold one pane attaches through control mode
 //! (path A): one channel with no PTY carries the control client. Each shown
 //! pane is a session of its own in the [`SessionManager`], so output
-//! batching, flow control, recording, triggers, and the prod guard work on
-//! it unchanged. Any other session attaches with tmux's own client in a PTY
-//! (path B) and keeps tmux's layout.
+//! batching, flow control, recording and triggers work on it unchanged. Any
+//! other session attaches with tmux's own client in a PTY (path B) and keeps
+//! tmux's layout.
 //!
 //! One task reads the channel and hands each pane's output to that pane's
 //! queue without waiting: a pane the view falls behind on never holds up

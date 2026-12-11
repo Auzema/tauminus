@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { HeldCallNotice } from "@/features/agents/HeldCallNotice.tsx";
 import {
   lazy,
   Suspense,
@@ -38,7 +37,6 @@ import {
 import { SIDEBAR_ROW } from "@/features/sidebar/sidebar-style.ts";
 import { layerOpen } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
-import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
 import { PasteConfirmDialog } from "@/features/terminal/PasteConfirmDialog.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
@@ -405,7 +403,7 @@ export function Root({
         }
       : statusHostOf(focusedSpec);
   const prod = currentHost !== undefined && isProd(currentHost);
-  // Each pane names its own project in the guard's question: a split can
+  // Each pane names its own project in the paste question: a split can
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
@@ -442,8 +440,8 @@ export function Root({
         name: h.label,
         ssh: h.protocol === "ssh",
         online: connectionOf(hostLinks.get(h.id))?.kind === "connected",
-        endpoint: JSON.stringify([h.protocol, h.target, h.guarded]),
-        prod: h.guarded,
+        endpoint: JSON.stringify([h.protocol, h.target]),
+        prod: isProd(h),
       })),
     [hostSnapshot.view.hosts, hostLinks],
   );
@@ -486,7 +484,6 @@ export function Root({
             )}
             <ShareStatus shell={shell} />
             <WorkStatus shell={shell} />
-            <HeldCallNotice shell={shell} />
             <ConnectionCounts client={shell.hostLinks} hosts={sshHosts} />
             <NeedsInputButton shell={shell} phone={phone} />
             {clipboardSkipped && (
@@ -1188,7 +1185,7 @@ function ShellToasts({ shell }: { shell: Workbench }) {
 }
 
 /**
- * Renders command-guard or paste confirmations for background panes whose
+ * Renders paste confirmations for background panes whose
  * `<PaneTree>` is currently unmounted (for example while viewing a diff tab).
  */
 function UnmountedPanePrompts({
@@ -1237,7 +1234,7 @@ function UnmountedPanePrompts({
         if (mountedPanes.has(id)) continue;
         const controller = workspace.terminal(id);
         if (!controller) continue;
-        if (controller.getGuardRequest() || controller.getPasteRequest()) {
+        if (controller.getPasteRequest()) {
           return `${tab.id}:${id}`;
         }
       }
@@ -1251,20 +1248,9 @@ function UnmountedPanePrompts({
   const tab = workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
   const controller = workspace.terminal(paneId);
   if (!tab || !controller) return null;
-  const guardRequest = controller.getGuardRequest();
   const pasteRequest = controller.getPasteRequest();
   const projectPath = paneProjectPath(controller.spec, tab, projects);
   const tabTitle = names.get(tab.id) ?? tab.name;
-  if (guardRequest) {
-    return (
-      <GuardQuestion
-        request={guardRequest}
-        project={projectPath}
-        tab={tabTitle}
-        onAnswer={(run) => controller.answerGuard(run)}
-      />
-    );
-  }
   if (pasteRequest) {
     return (
       <PasteConfirmDialog

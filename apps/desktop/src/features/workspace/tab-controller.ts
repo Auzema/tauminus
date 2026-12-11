@@ -1171,7 +1171,7 @@ export class TabController {
 
   /**
    * A pane hidden by a maximised tab that asks a question (a password, a
-   * failed connect, a production check) shows every pane again, so the
+   * failed connect, a paste) shows every pane again, so the
    * question is seen and can take focus. Focus stays where it was. O(p).
    */
   surface(paneId: PaneId): void {

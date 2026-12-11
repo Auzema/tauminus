@@ -68,6 +68,7 @@ import { SettingRow } from "./SettingRow.tsx";
 import { type ShortcutsSetup, ShortcutsPage } from "./ShortcutsPage.tsx";
 import { isStale, runSettled } from "./write.ts";
 import { TAG_COLOR_SETTING, TAG_SETTING } from "@/features/hosts/host-tag.ts";
+import { isProd } from "@/features/hosts/hosts-store.ts";
 import { TagEditor } from "./TagEditor.tsx";
 import "./settings-dialog.css";
 
@@ -511,10 +512,11 @@ export function SettingsDialog({
       .then(() => send(forHost, () => client.clearOverride(forHost, TAG_COLOR_SETTING)))
       .catch((error: unknown) => fail(key, error));
   };
-  const hostProd = (id: string): boolean =>
-    host?.prod ??
-    historyShell?.hosts.getSnapshot().view.hosts.find((h) => h.id === id)?.guarded ??
-    false;
+  const hostProd = (id: string): boolean => {
+    if (host?.prod !== undefined) return host.prod;
+    const saved = historyShell?.hosts.getSnapshot().view.hosts.find((h) => h.id === id);
+    return saved !== undefined && isProd(saved);
+  };
 
   const entriesOf = (g: GroupId) => catalog.filter((e) => e.group === g);
   const keymapText = views && hostId === undefined ? readKeymap(views) : undefined;

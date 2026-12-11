@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reporting what a guarded host has of the guard helper, and installing it
+//! Reporting what a host has of the guard helper, and installing it
 //! on the user's yes (ADR 0045, "Installing and checking the version", ADR 0043).
 //!
 //! Two parts:
@@ -9,7 +9,7 @@
 //! - [`Install`] is the install as a sequence of decisions with no I/O. The
 //!   executor in [`HelperInstaller::install`] carries out each [`Step`] and
 //!   reports what happened as an [`Event`], so every ordering of results is a
-//!   function call, and the model in `tests/model.rs` runs all of them.
+//!   function call, and the model in `tests/model_install.rs` runs all of them.
 //! - [`HelperInstaller`] reads a host (`status`, read-only, safe in the
 //!   background) and writes to it (`install`, only for a click).
 //!
@@ -52,11 +52,9 @@
 //!    never over a connection looked up again by the host's id. Before each
 //!    step that reaches the host, the host must still resolve to the login the
 //!    offer was for.
-//! 9. Before each step that reaches the host, the first write after the
-//!    consent record included, the host's guard is read again (the policy and
-//!    the name in one read): a revision other than the one the user confirmed
-//!    under, or a typed name the guard asks for now and the confirmation did
-//!    not carry, ends the install with nothing more written.
+//! 9. Every change goes out under the install's fence, which withholds it
+//!    until the user confirmed the offer: a look that never installs changes
+//!    nothing on the host.
 //!
 //! One deviation from the ADR text: a folder this install creates gets the
 //! host's default mode (the filesystem port has no `chmod` for a folder), and is
@@ -65,7 +63,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -75,13 +73,12 @@ use tauminus_domain::{HostId, HostRef, OsFamily};
 
 use super::Unavailable;
 use super::ports::{
-    Bundled, ConsentRecord, ExpectedHelper, GuardRecords, HelperSource, InstallLink, InstallLinks,
-    RunOutcome, Target, Unsupported, expected, hex,
+    Bundled, ConsentRecord, GuardRecords, HelperSource, InstallLink, InstallLinks, RunOutcome,
+    Target, Unsupported, hex,
 };
-use crate::host_install::InstallGuard;
 use crate::ports::{
-    BoxFuture, Clock, EntryKind, ExecError, ExecRequest, FsError, FsStat, HelperLocator,
-    HostAction, ProjectFs, ProjectStage, QueueFence, Transport, Withheld,
+    Clock, EntryKind, ExecError, ExecRequest, FsError, FsStat, HelperLocator, HostAction,
+    ProjectFs, ProjectStage, QueueFence, Transport, Withheld,
 };
 
 /// The mode of the helper file.
@@ -232,21 +229,6 @@ pub enum Event {
     Final(ExecVerdict),
 }
 
-impl Event {
-    /// The step consumed the stage and could not remove the staged file: it
-    /// may remain at the partial path, and no stage is left for `settle` to
-    /// remove. Whatever ends the install next has to name the file.
-    #[must_use]
-    pub const fn left_partial(&self) -> bool {
-        match self {
-            Self::UploadFailed { left } => *left,
-            Self::Published(published) => published.left(),
-            Self::Discarded(removed) => !*removed,
-            _ => false,
-        }
-    }
-}
-
 /// How publishing the partial file came out. `left`, where it is: the
 /// adapter's own cleanup failed too, so the staged file may remain at its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,14 +273,10 @@ pub enum ExecVerdict {
 pub enum Rejected {
     /// What the user confirmed is not what this app would install now.
     Differs,
-    /// The typed host name is not the host's.
-    Name,
     /// Another install of the host is running.
     Busy,
     /// The install was not asked for by a click.
     NotAsked,
-    /// The host's guard policy changed after the user confirmed.
-    PolicyChanged,
     /// Something is at the helper's path: it was there when the install
     /// began, before anything was written, or it arrived before the link and
     /// the server refused the link. It was left as it is.
@@ -369,16 +347,11 @@ impl InstallOutcome {
             Self::Rejected(Rejected::Differs) => {
                 "What you confirmed no longer matches. Review the install again.".to_owned()
             }
-            Self::Rejected(Rejected::Name) => "The host name you typed does not match.".to_owned(),
             Self::Rejected(Rejected::Busy) => {
                 "An install is already running on this host.".to_owned()
             }
             Self::Rejected(Rejected::NotAsked) => {
                 "The helper is installed only when you ask for it.".to_owned()
-            }
-            Self::Rejected(Rejected::PolicyChanged) => {
-                "The guard policy of this host changed after you confirmed. Review the install again."
-                    .to_owned()
             }
             Self::Rejected(Rejected::TargetChanged) => {
                 "A file is at the helper's path, and it was left as it is. Check the helper again \
@@ -684,34 +657,28 @@ pub struct InstallOffer {
     /// The read-only lookups, before the offer and during the install, said
     /// in summary.
     pub lookups: Vec<HostAction>,
-    /// The guard is on for the host: the install asks for its typed name. The
-    /// name is not in the offer, so a caller has nothing to echo back; the
-    /// backend compares what was typed with the host's own name.
-    pub confirm_required: bool,
     /// SHA-256 of the offer's facts (host, version, bundled digest, size,
-    /// account, path, folders, the host's policy revision and the steps), which the install recomputes and compares before it writes anything.
+    /// account, path, folders and the steps), which the install recomputes
+    /// and compares before it writes anything.
     pub digest: String,
     /// An older version is on the host: the action is **Update helper**.
     pub update: bool,
 }
 
-/// What the user confirmed: the digest of the offer as it was shown, and the
-/// host name typed when the offer asks for it.
+/// What the user confirmed: the digest of the offer as it was shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallRequest {
     pub host: HostId,
     pub digest: String,
-    pub confirm_name: Option<String>,
 }
 
-/// The digest of what an install would do on `plan.host` under policy
-/// `revision`, taking `steps`.
+/// The digest of what an install would do on `plan.host`, taking `steps`.
 /// The random name of the partial file is not in it (the steps name it by
 /// [`NEW_PARTIAL`]), so two reads of the same host give the same digest.
 /// O(folders + length of the steps).
 #[must_use]
-pub fn offer_digest(plan: &Plan, revision: u64, steps: &[HostAction]) -> String {
-    let mut text = String::from("tauminus-guard-install-offer-4");
+pub fn offer_digest(plan: &Plan, steps: &[HostAction]) -> String {
+    let mut text = String::from("tauminus-guard-install-offer-5");
     for part in [
         plan.host.as_str(),
         &plan.version,
@@ -720,7 +687,6 @@ pub fn offer_digest(plan: &Plan, revision: u64, steps: &[HostAction]) -> String 
         &plan.account,
         &plan.path,
         &plan.binding,
-        &revision.to_string(),
     ]
     .into_iter()
     .chain(plan.folders.iter().map(String::as_str))
@@ -794,7 +760,6 @@ pub struct HelperInstaller {
     source: Arc<dyn HelperSource>,
     locator: Arc<dyn HelperLocator>,
     records: Arc<dyn GuardRecords>,
-    guard: Arc<dyn InstallGuard>,
     clock: Arc<dyn Clock>,
     bindings: Arc<dyn crate::preflight::HostBindings>,
     busy: Arc<Mutex<HashSet<HostId>>>,
@@ -819,7 +784,6 @@ pub struct InstallerDeps {
     pub source: Arc<dyn HelperSource>,
     pub locator: Arc<dyn HelperLocator>,
     pub records: Arc<dyn GuardRecords>,
-    pub guard: Arc<dyn InstallGuard>,
     pub clock: Arc<dyn Clock>,
     /// The login a saved host resolves to now.
     pub bindings: Arc<dyn crate::preflight::HostBindings>,
@@ -863,19 +827,15 @@ impl Drop for ForgetOnEnd {
 }
 
 /// What the user confirmed an install under: the login the host resolved
-/// to, the guard's revision and the host name typed. Checked again before each
-/// step that reaches the host.
+/// to. Checked again before each step that reaches the host.
 struct Confirmed {
     host: HostId,
     binding: String,
-    revision: u64,
-    typed: Option<String>,
 }
 
 /// A host seen over its live link: what the steps work on, and the one
 /// connection they go over.
 struct Seen {
-    target: Target,
     bundled: Bundled,
     link: Arc<dyn InstallLink>,
     fs: Arc<dyn ProjectFs>,
@@ -884,39 +844,27 @@ struct Seen {
     plan: Plan,
 }
 
-/// The fence every change of one install goes out under: the guard's fence
-/// over the revision the user confirmed under, once the install is confirmed.
-/// Until then, and for a look that never installs, it withholds every change.
-/// It remembers that it withheld one, so the install ends as a policy change
-/// and not as the failure of the step.
+/// The fence every change of one install goes out under. Until the install
+/// is confirmed, and for a look that never installs, it withholds every change.
 #[derive(Default)]
 struct ConsentFence {
-    confirmed: OnceLock<Arc<dyn QueueFence>>,
-    withheld: AtomicBool,
+    confirmed: AtomicBool,
 }
 
 impl ConsentFence {
-    /// Lets changes go out under `fence` from now on.
-    fn confirm(&self, fence: Arc<dyn QueueFence>) {
-        let _ = self.confirmed.set(fence);
-    }
-
-    /// Whether a change was withheld: the policy moved after the confirmation.
-    fn withheld(&self) -> bool {
-        self.withheld.load(Ordering::SeqCst)
+    /// Lets changes go out from now on.
+    fn confirm(&self) {
+        self.confirmed.store(true, Ordering::SeqCst);
     }
 }
 
 impl QueueFence for ConsentFence {
     fn hold(&self, queue: &mut dyn FnMut()) -> Result<(), Withheld> {
-        let held = match self.confirmed.get() {
-            Some(fence) => fence.hold(queue),
-            None => Err(Withheld::Stale),
-        };
-        if held.is_err() {
-            self.withheld.store(true, Ordering::SeqCst);
+        if !self.confirmed.load(Ordering::SeqCst) {
+            return Err(Withheld::Stale);
         }
-        held
+        queue();
+        Ok(())
     }
 }
 
@@ -930,7 +878,6 @@ impl HelperInstaller {
             source: deps.source,
             locator: deps.locator,
             records: deps.records,
-            guard: deps.guard,
             clock: deps.clock,
             bindings: deps.bindings,
             busy: Arc::default(),
@@ -971,24 +918,12 @@ impl HelperInstaller {
     }
 
     /// Whether what the user confirmed still holds: the host resolves to the
-    /// same login, and its guard (policy and name, one read) is at the same
-    /// revision and asks for no typed name other than the one given. A guard
-    /// that cannot be read refuses. O(1) reads.
+    /// same login. O(1) reads.
     async fn still_confirmed(&self, confirmed: &Confirmed) -> Result<(), Rejected> {
-        if !self.on_target(&confirmed.host, &confirmed.binding).await {
-            return Err(Rejected::Differs);
-        }
-        let read = self
-            .guard
-            .read(&HostRef::Saved(confirmed.host.clone()))
-            .await
-            .map_err(|()| Rejected::Unavailable(Unavailable::NoPolicy))?;
-        if read.revision != confirmed.revision {
-            return Err(Rejected::PolicyChanged);
-        }
-        match &read.confirm_name {
-            Some(name) if confirmed.typed.as_ref() != Some(name) => Err(Rejected::Name),
-            _ => Ok(()),
+        if self.on_target(&confirmed.host, &confirmed.binding).await {
+            Ok(())
+        } else {
+            Err(Rejected::Differs)
         }
     }
 
@@ -1066,7 +1001,6 @@ impl HelperInstaller {
         let partial = format!("{version}/{}", new_partial_name((self.new_nonce)()));
         let size = bundled.bytes().len() as u64;
         Ok(Seen {
-            target,
             plan: Plan {
                 host: host.clone(),
                 account,
@@ -1125,9 +1059,7 @@ impl HelperInstaller {
             },
             Err((why, cure)) => {
                 let (offer, remove) = match cure {
-                    Cure::Install { update } => {
-                        (self.offer(&seen, update).await.map(Box::new), None)
-                    }
+                    Cure::Install { update } => (Some(Box::new(Self::offer(&seen, update))), None),
                     Cure::Remove => (None, Some(seen.plan.path.clone())),
                     Cure::Nothing => (None, None),
                 };
@@ -1166,9 +1098,9 @@ impl HelperInstaller {
         }
     }
 
-    /// The one diagnosis of a seen host, shared by `status` and the launch gate
-    /// so both say the same: the verified helper's path, or why there is none
-    /// and what the user can do about it. Read-only.
+    /// The diagnosis of a seen host that `status` reports: the verified
+    /// helper's path, or why there is none and what the user can do about it.
+    /// Read-only.
     ///
     /// Every read and run below goes over the lease `seen` holds, the one
     /// connection [`Self::see`] took: a host retargeted meanwhile is never
@@ -1309,27 +1241,21 @@ impl HelperInstaller {
         }
     }
 
-    async fn offer(&self, seen: &Seen, update: bool) -> Option<InstallOffer> {
+    fn offer(seen: &Seen, update: bool) -> InstallOffer {
         let plan = &seen.plan;
-        let read = self
-            .guard
-            .read(&HostRef::Saved(plan.host.clone()))
-            .await
-            .ok()?;
         let steps = steps(seen);
-        Some(InstallOffer {
+        InstallOffer {
             host: plan.host.clone(),
             version: plan.version.clone(),
             sha256: plan.sha256.clone(),
             size: plan.size,
             account: plan.account.clone(),
             path: plan.path.clone(),
-            confirm_required: read.confirm_name.is_some(),
-            digest: offer_digest(plan, read.revision, &steps),
+            digest: offer_digest(plan, &steps),
             steps,
             lookups: lookups(plan),
             update,
-        })
+        }
     }
 
     /// Installs the helper on `host`, for a click. Re-reads the host and
@@ -1360,39 +1286,24 @@ impl HelperInstaller {
                 return InstallOutcome::Rejected(Rejected::Unavailable(Unavailable::Unchecked));
             }
         }
-        let at = HostRef::Saved(request.host.clone());
-        let Ok(read) = self.guard.read(&at).await else {
-            return InstallOutcome::Rejected(Rejected::Unavailable(Unavailable::NoPolicy));
-        };
         let plan = seen.plan.clone();
         // What this install will do, as the offer showed it: the digest holds
         // it, and the consent record keeps it.
         let shown = steps(&seen);
-        if request.digest != offer_digest(&plan, read.revision, &shown) {
+        if request.digest != offer_digest(&plan, &shown) {
             return InstallOutcome::Rejected(Rejected::Differs);
-        }
-        if let Some(name) = &read.confirm_name
-            && request.confirm_name.as_ref() != Some(name)
-        {
-            return InstallOutcome::Rejected(Rejected::Name);
         }
         let confirmed = Confirmed {
             host: request.host.clone(),
             binding: plan.binding.clone(),
-            revision: read.revision,
-            typed: request.confirm_name.clone(),
         };
         // The connection was taken for this login; a host that resolves to
         // another one since gets no consent record.
         if let Err(why) = self.still_confirmed(&confirmed).await {
             return InstallOutcome::Rejected(why);
         }
-        // From here every change the install makes is queued only while the
-        // policy is at the confirmed revision, checked under the lock a policy
-        // save moves the revision under: a save during a step's read withholds
-        // the step's change instead of letting it out under the old consent.
-        seen.fence
-            .confirm(self.guard.fence(&request.host, confirmed.revision));
+        // From here the changes the install makes go out.
+        seen.fence.confirm();
         let mut machine = Install::new(plan.clone(), origin);
         // One install per host.
         let _busy = {
@@ -1411,9 +1322,8 @@ impl HelperInstaller {
         let outcome = loop {
             // Every step goes over the connection `see` took. Before each one
             // that reaches the host, the host still resolves to the login the
-            // offer was for and its guard is the one the user confirmed under:
-            // a host retargeted meanwhile, or a policy saved while the consent
-            // record was being stored, is refused, and nothing more is written.
+            // offer was for: a host retargeted meanwhile is refused, and
+            // nothing more is written.
             // Removing this install's own partial is not refused: it goes over
             // the same connection to the same host. Nor is the final run: the
             // helper is published by then, and the run writes nothing.
@@ -1444,17 +1354,6 @@ impl HelperInstaller {
                 }
                 Step::Final => Event::Final(self.verdict(&seen, &plan.path, false).await),
             };
-            // A change the fence withheld: the policy was saved during the
-            // step, and the withheld change did not reach the host. A step
-            // that consumed the stage and could not take the file back still
-            // says so: the policy change is the cause, and the file is named.
-            if seen.fence.withheld() {
-                break left_behind(
-                    &event,
-                    &plan.partial,
-                    InstallOutcome::Rejected(Rejected::PolicyChanged),
-                );
-            }
             step = machine.next(event);
         };
         self.settle(&plan, stage, record, outcome).await
@@ -1676,8 +1575,7 @@ impl HelperInstaller {
                 .modified
                 .is_some_and(|since| now.saturating_sub(since) >= PARTIAL_AGE_SECS);
             // The removal goes over the connection the file was looked at on,
-            // and only while what the user confirmed holds: the same login and
-            // the same guard.
+            // and only while what the user confirmed holds: the same login.
             if stat.entry.kind == EntryKind::File && file_owned(&stat, &plan.account) && old {
                 if self.still_confirmed(confirmed).await.is_err() {
                     return;
@@ -1738,18 +1636,6 @@ impl HelperInstaller {
 /// The adapter's error says its own cleanup failed: the staged file may remain.
 fn may_remain(error: &FsError) -> bool {
     error.to_string().contains(crate::ports::STAGE_MAY_REMAIN)
-}
-
-/// `outcome`, naming the partial when `event` says the step left it behind.
-fn left_behind(event: &Event, partial: &str, outcome: InstallOutcome) -> InstallOutcome {
-    if event.left_partial() {
-        InstallOutcome::Left {
-            path: partial.to_owned(),
-            cause: Box::new(outcome),
-        }
-    } else {
-        outcome
-    }
 }
 
 /// The noexec mark of a plan: the login, account, version and path it holds.
@@ -1998,24 +1884,4 @@ fn file_fact(stat: &FsStat, account: &str) -> Fact {
 /// A file of the account. O(1).
 fn file_owned(stat: &FsStat, account: &str) -> bool {
     stat.entry.uid.is_some_and(|uid| uid.to_string() == account)
-}
-
-impl ExpectedHelper for HelperInstaller {
-    fn expected<'a>(
-        &'a self,
-        host: &'a HostId,
-    ) -> BoxFuture<'a, Result<super::core::Expected, Unavailable>> {
-        Box::pin(async move {
-            // The launch gate says what `status` says: one diagnosis.
-            let seen = self.see(host).await?;
-            let found = self.diagnose(&seen).await;
-            if !self.on_target(host, &seen.plan.binding).await {
-                return Err(Unavailable::Unchecked);
-            }
-            match found {
-                Ok(_) => Ok(expected(seen.target, &seen.bundled)),
-                Err((why, _)) => Err(why),
-            }
-        })
-    }
 }

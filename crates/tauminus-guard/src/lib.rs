@@ -1,17 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `tauminus-guard`: the helper that guards agent tool calls on a host
-//! (ADR 0045), and writes and streams the hook journal of agent status
-//! (ADR 0037).
+//! `tauminus-guard`: the helper the desktop installs on a host (ADR 0045).
+//! It writes and streams the hook journal of agent status (ADR 0037),
+//! supervises Codex sessions and carries the agent's run requests.
 //!
-//! - `broker --socket <path>`: started by the desktop over SSH, holds the
-//!   policy snapshot and answers checks on a Unix socket.
-//! - `check --socket <path> --spool <path> [--probe]`: what a pre-tool hook
-//!   runs. Exit 0 allows and prints nothing; exit 2 denies and prints
-//!   `<code>: <sentence>` on stderr.
-//! - `codex --socket P --spool P --codex P [-- ARGS]`: mediates the
-//!   guarded Codex session through its app server.
+//! - `codex-supervised --codex P [-- ARGS]`: runs Codex behind a private app
+//!   server that releases only human approvals on a verified read-only thread.
 //! - `status`: what the status hook runs on each agent event. It appends one
 //!   line to the journal, always exits 0 and prints nothing.
 //! - `journal [--generation <n> --offset <n>]`: started by the desktop over
@@ -24,27 +19,11 @@
 //! No mode prints a caller's command, working directory or frame.
 
 #[cfg(unix)]
-mod broker;
-#[cfg(unix)]
-mod check;
-#[cfg(unix)]
 mod codex;
-#[cfg(all(unix, feature = "fuzzing"))]
-pub mod fuzz;
 #[cfg(unix)]
 mod journal;
-#[cfg_attr(
-    not(unix),
-    allow(
-        dead_code,
-        reason = "off Unix the helper only denies; the rest of the reasons are unused"
-    )
-)]
-mod reason;
 #[cfg(target_os = "linux")]
 mod run_receiver;
-#[cfg(unix)]
-mod spool;
 #[cfg(unix)]
 mod status;
 #[cfg(unix)]
@@ -53,8 +32,6 @@ mod sys;
 mod tail;
 #[cfg(all(test, unix))]
 mod testdir;
-#[cfg(unix)]
-mod wire;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -62,29 +39,15 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tauminus_domain::agent_journal::Position;
+use tauminus_domain::agent_journal::{HELPER_PROTOCOL, Position};
 
-/// Exit code of a denied check, which hooks read as "block".
+/// Exit code of a refused supervised start or run request.
 const DENY: u8 = 2;
 /// Exit code of a usage error.
 const USAGE: u8 = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
-    Broker {
-        socket: PathBuf,
-    },
-    Check {
-        socket: PathBuf,
-        spool: PathBuf,
-        probe: bool,
-    },
-    Codex {
-        socket: PathBuf,
-        spool: PathBuf,
-        executable: PathBuf,
-        args: Vec<OsString>,
-    },
     SupervisedCodex {
         executable: PathBuf,
         args: Vec<OsString>,
@@ -146,62 +109,40 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
         }
         _ => {}
     }
-    let mut socket = None;
-    let mut spool = None;
+    let codex = mode == "codex-supervised";
     let mut executable = None;
     let mut codex_args = Vec::new();
-    let mut probe = false;
     let mut generation = None;
     let mut offset = None;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
-            "--socket" if socket.is_none() => socket = Some(PathBuf::from(args.next()?)),
-            "--spool" if spool.is_none() => spool = Some(PathBuf::from(args.next()?)),
-            "--codex"
-                if (mode == "codex" || mode == "codex-supervised") && executable.is_none() =>
-            {
+            "--codex" if codex && executable.is_none() => {
                 executable = Some(PathBuf::from(args.next()?));
             }
-            "--" if mode == "codex" || mode == "codex-supervised" => {
+            "--" if codex => {
                 codex_args.extend(args);
                 break;
             }
-            "--probe" if !probe => probe = true,
             "--generation" if generation.is_none() => generation = Some(number(&args.next()?)?),
             "--offset" if offset.is_none() => offset = Some(number(&args.next()?)?),
             _ => return None,
         }
     }
     let position = generation.is_some() || offset.is_some();
-    let guard_flags = socket.is_some() || spool.is_some() || probe;
     match mode.to_str()? {
-        "codex" if !probe && !position => Some(Mode::Codex {
-            socket: socket?,
-            spool: spool?,
+        "codex-supervised" if !position => Some(Mode::SupervisedCodex {
             executable: executable?,
             args: codex_args,
         }),
-        "codex-supervised" if !guard_flags && !position => Some(Mode::SupervisedCodex {
-            executable: executable?,
-            args: codex_args,
-        }),
-        "broker" if spool.is_none() && !probe && !position => {
-            Some(Mode::Broker { socket: socket? })
-        }
-        "check" if !position => Some(Mode::Check {
-            socket: socket?,
-            spool: spool?,
-            probe,
-        }),
-        "status" if !guard_flags && !position => Some(Mode::Status),
-        "journal" if !guard_flags => Some(Mode::Journal {
+        "status" if !position => Some(Mode::Status),
+        "journal" => Some(Mode::Journal {
             from: match (generation, offset) {
                 (Some(generation), Some(offset)) => Some(Position { generation, offset }),
                 (None, None) => None,
                 _ => return None,
             },
         }),
-        "version" if !guard_flags && !position => Some(Mode::Version),
+        "version" if !position => Some(Mode::Version),
         _ => None,
     }
 }
@@ -224,8 +165,7 @@ fn say(mut out: impl Write, line: fmt::Arguments<'_>) {
 
 /// Binary entry point for `tauminus-guard`.
 pub fn main_entry() -> ExitCode {
-    // A panic message may quote a value; print a fixed line instead. In
-    // `check` a panic exits non-zero, which the hook reads as a deny.
+    // A panic message may quote a value; print a fixed line instead.
     std::panic::set_hook(Box::new(|_| {
         say(
             io::stderr(),
@@ -236,36 +176,19 @@ pub fn main_entry() -> ExitCode {
         say(
             io::stderr(),
             format_args!(
-                "usage: tauminus-guard <broker --socket P | check --socket P --spool P [--probe] | codex --socket P --spool P --codex P [-- ARGS] | codex-supervised --codex P [-- ARGS] | status | journal [--generation N --offset N] | version>"
+                "usage: tauminus-guard <codex-supervised --codex P [-- ARGS] | status | journal [--generation N --offset N] | version>"
             ),
         );
         return ExitCode::from(USAGE);
     };
     #[cfg(not(unix))]
-    if matches!(
-        mode,
-        Mode::Broker { .. }
-            | Mode::Journal { .. }
-            | Mode::Codex { .. }
-            | Mode::SupervisedCodex { .. }
-    ) {
+    if matches!(mode, Mode::Journal { .. } | Mode::SupervisedCodex { .. }) {
         say(
             io::stderr(),
             format_args!("platform-unsupported: tauminus-guard runs on Linux and macOS"),
         );
     }
     run(mode)
-}
-
-#[cfg(unix)]
-fn codex_exit(result: Result<ExitCode, reason::Reason>) -> ExitCode {
-    result.unwrap_or_else(|reason| {
-        say(
-            io::stderr(),
-            format_args!("{}: {}", reason.id(), reason.sentence()),
-        );
-        ExitCode::from(DENY)
-    })
 }
 
 #[cfg(target_os = "linux")]
@@ -294,50 +217,17 @@ fn run(mode: Mode) -> ExitCode {
             say(
                 io::stdout(),
                 format_args!(
-                    "tauminus-guard {} protocol {}",
+                    "tauminus-guard {} protocol {HELPER_PROTOCOL}",
                     env!("CARGO_PKG_VERSION"),
-                    wire::PROTOCOL
                 ),
             );
             ExitCode::SUCCESS
         }
-        Mode::Broker { socket } => {
-            let code = broker::run(&socket);
-            ExitCode::from(u8::try_from(code).unwrap_or(1))
-        }
-        Mode::Codex {
-            socket,
-            spool,
-            executable,
-            args,
-        } => codex_exit(codex::run(socket, spool, &executable, &args, check_env())),
         Mode::SupervisedCodex { executable, args } => {
             codex::supervised(&executable, &args).unwrap_or_else(|reason| {
                 say(io::stderr(), format_args!("Cannot verify supervised Codex startup ({}). Check the Codex and helper versions and the host's approval requirements.", reason.id()));
                 ExitCode::from(DENY)
             })
-        }
-        Mode::Check {
-            socket,
-            spool,
-            probe,
-        } => {
-            let args = check::Args {
-                socket,
-                spool,
-                probe,
-                revision: None,
-            };
-            match check::run(&args, io::stdin(), &check_env()) {
-                check::Outcome::Allow | check::Outcome::AllowAt(_) => ExitCode::SUCCESS,
-                check::Outcome::Deny(reason) => {
-                    say(
-                        io::stderr(),
-                        format_args!("{}: {}", reason.id(), reason.sentence()),
-                    );
-                    ExitCode::from(DENY)
-                }
-            }
         }
         Mode::Status => {
             let env = status::Env {
@@ -350,18 +240,6 @@ fn run(mode: Mode) -> ExitCode {
             ExitCode::SUCCESS
         }
         Mode::Journal { from } => run_journal(from),
-    }
-}
-
-#[cfg(unix)]
-fn check_env() -> check::Env {
-    check::Env {
-        agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
-        session: match std::env::var_os("TAUMINUS_SESSION").map(OsString::into_string) {
-            None => check::Session::Unset,
-            Some(Ok(text)) => check::Session::Set(text),
-            Some(Err(_)) => check::Session::NotText,
-        },
     }
 }
 
@@ -404,8 +282,8 @@ fn run_journal(from: Option<Position>) -> ExitCode {
     }
 }
 
-/// The helper runs on Linux and macOS hosts only. Elsewhere every check
-/// denies.
+/// The helper runs on Linux and macOS hosts only. Elsewhere only `version`
+/// and `status` succeed.
 #[cfg(not(unix))]
 #[expect(
     clippy::needless_pass_by_value,
@@ -417,27 +295,15 @@ fn run(mode: Mode) -> ExitCode {
             say(
                 io::stdout(),
                 format_args!(
-                    "tauminus-guard {} protocol {}",
+                    "tauminus-guard {} protocol {HELPER_PROTOCOL}",
                     env!("CARGO_PKG_VERSION"),
-                    tauminus_domain::agent_journal::HELPER_PROTOCOL
                 ),
             );
             ExitCode::SUCCESS
         }
-        Mode::Broker { .. }
-        | Mode::Journal { .. }
-        | Mode::Codex { .. }
-        | Mode::SupervisedCodex { .. } => ExitCode::from(1),
+        Mode::Journal { .. } | Mode::SupervisedCodex { .. } => ExitCode::from(1),
         // The status hook never fails a CLI, also where it cannot write.
         Mode::Status => ExitCode::SUCCESS,
-        Mode::Check { .. } => {
-            let reason = reason::Reason::CheckFailed;
-            say(
-                io::stderr(),
-                format_args!("{}: {}", reason.id(), reason.sentence()),
-            );
-            ExitCode::from(DENY)
-        }
     }
 }
 
@@ -450,6 +316,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test runs its own binary as a child process and waits on it"
+    )]
     fn a_guard_panic_keeps_its_payload_out_of_the_process_output() {
         const CHILD: &str = "TAUMINUS_TEST_PANIC_RECEIVER";
         const MARKER: &str = "fixture-228-guard-panic";
@@ -488,20 +358,6 @@ mod tests {
     fn modes_parse_with_their_flags_only() {
         assert_eq!(args(&["version"]), Some(Mode::Version));
         assert_eq!(
-            args(&["broker", "--socket", "/s"]),
-            Some(Mode::Broker {
-                socket: "/s".into()
-            })
-        );
-        assert_eq!(
-            args(&["check", "--spool", "/p", "--socket", "/s", "--probe"]),
-            Some(Mode::Check {
-                socket: "/s".into(),
-                spool: "/p".into(),
-                probe: true
-            })
-        );
-        assert_eq!(
             args(&[
                 "codex-supervised",
                 "--codex",
@@ -525,7 +381,8 @@ mod tests {
             ])
             .is_none()
         );
-        assert!(args(&["codex", "--codex", "/bin/codex"]).is_none());
+        assert!(args(&["codex-supervised", "--probe", "--codex", "/bin/codex"]).is_none());
+        assert!(args(&["codex-supervised"]).is_none());
         assert_eq!(args(&["status"]), Some(Mode::Status));
         assert_eq!(args(&["journal"]), Some(Mode::Journal { from: None }));
         assert_eq!(
@@ -547,17 +404,14 @@ mod tests {
             &["journal", "--generation", "+1", "--offset", "0"],
             &["journal", "--generation", "1", "--offset", "x"],
             &["journal", "--socket", "/s"],
-            &["check", "--socket", "/s", "--spool", "/p", "--offset", "1"],
-            &["broker"],
-            &["broker", "--socket"],
-            &["broker", "--socket", "/s", "--socket", "/t"],
-            &["broker", "--socket", "/s", "--probe"],
-            &["check", "--socket", "/s"],
-            &[
-                "check", "--socket", "/s", "--spool", "/p", "--probe", "--probe",
-            ],
-            &["check", "--socket", "/s", "--spool", "/p", "-x"],
+            &["journal", "--codex", "/bin/codex"],
+            &["status", "--", "x"],
             &["version", "--socket", "/s"],
+            &["version", "--probe"],
+            // The guard modes left the helper with the prod guard (#815).
+            &["broker", "--socket", "/s"],
+            &["check", "--socket", "/s", "--spool", "/p"],
+            &["codex", "--codex", "/bin/codex"],
             &["other"],
         ] {
             assert_eq!(args(bad), None, "{bad:?}");

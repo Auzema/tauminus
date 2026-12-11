@@ -28,7 +28,8 @@ import { type NodeKey, hostKey, projectKey } from "./tree-state.ts";
 export interface HostNode {
   readonly id: string | null;
   readonly label: string;
-  readonly guarded: boolean;
+  /** The host is tagged `prod`: a visual cue, nothing more. */
+  readonly prod: boolean;
   readonly saved: HostView | undefined;
   readonly gone?: string | undefined;
   /**

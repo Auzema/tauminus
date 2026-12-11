@@ -12,19 +12,14 @@ import {
   changedFields,
   envEntry,
   envList,
-  guardFields,
   hostFields,
   hostFieldsFor,
   identityAgentProblem,
   inheritedConnection,
-  inheritedGroupGuardText,
-  inheritedGuard,
-  inheritedGuardText,
   inheritedHighlightSets,
   keyFilesProblem,
   mergedEnvProblem,
   ownsPath,
-  patternsProblem,
   problemsOf,
   merged,
   mergedEntries,
@@ -34,7 +29,6 @@ import {
   tagsProblem,
   userProblem,
   withEdits,
-  withGuard,
   withHiddenSaved,
   withSession,
 } from "./host-edit.ts";
@@ -83,19 +77,6 @@ describe("withEdits", () => {
       "~/a.sock",
     );
     expect(withEdits(base, fields).identityAgent).toBe("none");
-  });
-});
-
-describe("withGuard", () => {
-  it("round-trips the guard settings and drops an empty one", () => {
-    const guard = { enabled: false, allow: ["ls *"], deny: ["reboot", "rm -rf /x, y"] };
-    expect(withGuard({ user: "u" }, guardFields(guard))).toEqual({ user: "u", guard });
-    expect(withGuard({ guard }, guardFields(null))).toEqual({ guard: null });
-    expect(withGuard({}, { enabled: "on", allow: "  \n a \n\n", deny: "" }).guard).toEqual({
-      enabled: true,
-      allow: ["a"],
-      deny: [],
-    });
   });
 });
 
@@ -354,9 +335,6 @@ const numbered = (n: number, entry: (i: number) => string, separator: string) =>
   Array.from({ length: n }, (_, i) => entry(i)).join(separator);
 const tags = (n: number) => numbered(n, (i) => `t${i}`, ",");
 const files = (n: number) => numbered(n, (i) => `~/.ssh/k${i}`, ", ");
-const many = (n: number) => numbered(n, (i) => `stop ${i}`, "\n");
-const invalid = (line: string) =>
-  `${line}: a pattern is 1 to 256 characters with no control characters and at most 16 *`;
 
 describe("field checks, as the backend parses what the form sends", () => {
   it("reads tags as Tag::parse does", () => {
@@ -408,33 +386,9 @@ describe("field checks, as the backend parses what the form sends", () => {
     expect(identityAgentProblem("$1X")).toBe("$1X is not a variable name");
   });
 
-  it("reads guard patterns as Pattern::parse and GuardSettings::new do", () => {
-    expect(patternsProblem("", false)).toBeUndefined();
-    expect(patternsProblem("systemctl stop *\n\n  rm -rf *  ", false)).toBeUndefined();
-    expect(patternsProblem("*".repeat(16), false)).toBeUndefined();
-    expect(patternsProblem("*".repeat(17), false)).toBe(invalid("*".repeat(17)));
-    expect(patternsProblem("x".repeat(256), false)).toBeUndefined();
-    expect(patternsProblem("x".repeat(257), false)).toBe(invalid("x".repeat(257)));
-    expect(patternsProblem("rm\u0007 *", false)).toBe(invalid("rm\u0007 *"));
-    // Sent, then trimmed to nothing by the backend.
-    expect(patternsProblem("\u0085", false)).toBe(invalid("\u0085"));
-    expect(patternsProblem(many(100), true)).toBeUndefined();
-    expect(patternsProblem(many(101), false)).toBe("At most 100 patterns");
-    // Deny takes a leading wildcard; allow wants a command name first.
-    expect(patternsProblem("* --force", false)).toBeUndefined();
-    expect(patternsProblem("* --force", true)).toBe(
-      "* --force: an allow pattern starts with a command name, such as rm -rf /tmp/*",
-    );
-    expect(patternsProblem("rm? -rf", true)).toMatch(/^rm\? -rf: an allow pattern/u);
-    expect(patternsProblem("rm -rf /tmp/*", true)).toBeUndefined();
-    // The first word after Rust's trim, split on Rust's white space.
-    expect(patternsProblem("\u0085rm\u00a0*", true)).toBeUndefined();
-  });
-
   it("names each refused field once, and skips the fields left out", () => {
-    const guard = { enabled: "inherit", deny: "", allow: "" } as const;
     expect(
-      problemsOf({ label: "web", emptyLabel: "Name it", port: "", guard, proxyCommand: false }),
+      problemsOf({ label: "web", emptyLabel: "Name it", port: "", proxyCommand: false }),
     ).toEqual({});
     expect(
       problemsOf({
@@ -447,7 +401,6 @@ describe("field checks, as the backend parses what the form sends", () => {
         jumps: "bastion",
         identityFiles: "",
         identityAgent: "relative",
-        guard: { enabled: "on", deny: "*".repeat(17), allow: "*" },
         proxyCommand: true,
       }),
     ).toEqual({
@@ -459,8 +412,6 @@ describe("field checks, as the backend parses what the form sends", () => {
       jumps:
         "This host connects through a ProxyCommand from ~/.ssh/config, which takes no jump hosts",
       identityAgent: "relative is not an absolute path",
-      deny: `${"*".repeat(17)}: a pattern is 1 to 256 characters with no control characters and at most 16 *`,
-      allow: "*: an allow pattern starts with a command name, such as rm -rf /tmp/*",
     });
   });
 });
@@ -525,43 +476,6 @@ describe("ownsPath", () => {
   });
 });
 
-describe("inheritedGuard, as Inventory::guarded and guard_policy read it", () => {
-  const groups = [
-    group("all", null, { guard: { enabled: true, allow: ["ls *"], deny: ["reboot"] } }),
-    group("ops", "all", { guard: { enabled: false, allow: [], deny: ["rm *"] } }),
-  ];
-
-  it("takes on or off from the nearest group, and every group's patterns", () => {
-    expect(inheritedGuard(groups, "ops")).toEqual({
-      enabled: { on: false, group: "ops" },
-      allow: [{ pattern: "ls *", group: "all" }],
-      deny: [
-        { pattern: "rm *", group: "ops" },
-        { pattern: "reboot", group: "all" },
-      ],
-    });
-    expect(inheritedGuard(groups, "")).toEqual({ enabled: undefined, allow: [], deny: [] });
-  });
-
-  it("says a group's off beats the prod tag, and the tag decides when no group does", () => {
-    expect(inheritedGuardText(inheritedGuard(groups, "ops"), "prod")).toBe(
-      "Inherit: Off (from ops)",
-    );
-    expect(inheritedGuardText(inheritedGuard(groups, "all"), "")).toBe("Inherit: On (from all)");
-    const none = inheritedGuard([], "");
-    // `Tag::parse` stores tags in lower case.
-    expect(inheritedGuardText(none, "web, Prod")).toBe("Inherit: On (tagged prod)");
-    expect(inheritedGuardText(none, "production")).toBe("Inherit: Off (not tagged prod)");
-    expect(inheritedGroupGuardText(none)).toBe("Inherit: On for hosts tagged prod");
-    expect(inheritedGroupGuardText(inheritedGuard(groups, "ops"))).toBe("Inherit: Off (from ops)");
-  });
-
-  it("stops at a loop in the group parents", () => {
-    const loop = [group("a", "b", { guard: { deny: ["x"] } }), group("b", "a", {})];
-    expect(inheritedGuard(loop, "a").deny).toEqual([{ pattern: "x", group: "a" }]);
-  });
-});
-
 /** A saved host in group `ops` with `settings`, and `extra` over the rest. */
 const savedHost = (settings: HostView["settings"], extra: Partial<HostView> = {}): HostView => ({
   id: "h1",
@@ -574,7 +488,6 @@ const savedHost = (settings: HostView["settings"], extra: Partial<HostView> = {}
   favourite: false,
   target: null,
   problem: null,
-  guarded: false,
   forwardsAgent: false,
   forwards: [],
   startup: [],
@@ -585,36 +498,14 @@ const savedHost = (settings: HostView["settings"], extra: Partial<HostView> = {}
 describe("merged", () => {
   it("moves untouched fields onto the saved host and keeps the changed ones", () => {
     const before = hostFields(savedHost({}));
-    const after = hostFields(
-      savedHost(
-        { port: 2222, user: "ops", guard: { enabled: true, allow: [], deny: ["reboot"] } },
-        { group: null },
-      ),
-    );
+    const after = hostFields(savedHost({ port: 2222, user: "ops" }, { group: null }));
     const draft = { ...before, user: "me", notes: "typed" };
     const next = merged(before, draft, after);
     expect(next.port).toBe("2222");
-    expect(next.guard).toEqual({ enabled: "on", allow: "", deny: "reboot" });
     expect(next.group).toBe("");
     expect(next.user).toBe("me");
     expect(next.notes).toBe("typed");
     expect(changedFields(next, after)).toEqual(["user", "notes"]);
-  });
-
-  it("keeps the guard a delete copied when the person only added a pattern", () => {
-    const before = hostFields(savedHost({}));
-    const after = hostFields(
-      savedHost({ guard: { enabled: true, allow: ["ls *"], deny: ["reboot"] } }, { group: null }),
-    );
-    const draft = { ...before, guard: { ...before.guard, deny: "rm *" } };
-    expect(merged(before, draft, after).guard).toEqual({
-      enabled: "on",
-      allow: "ls *",
-      deny: "rm *\nreboot",
-    });
-    // A choice the person made wins over the copied one.
-    const off = { ...draft, guard: { ...draft.guard, enabled: "off" as const } };
-    expect(merged(before, off, after).guard.enabled).toBe("off");
   });
 
   it("keeps the variables a delete copied when the person changed another session field", () => {

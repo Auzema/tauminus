@@ -19,8 +19,6 @@ import {
   agentKeyId,
   applyAgentEvent,
 } from "@/ipc/agents.ts";
-import { heldAgentId } from "./held-calls.ts";
-import type { ApprovalView } from "@/ipc/guard.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
 import {
@@ -113,12 +111,6 @@ export class AgentsStore {
   readonly #attention = new Set<(row: AgentRowView, edge: AgentAttentionView) => void>();
   readonly #chromeListeners = new Set<() => void>();
   #rows = new Map<string, AgentRowView>();
-  #held = new Set<string>();
-
-  setHeldCalls(calls: readonly ApprovalView[]): void {
-    this.#held = new Set(calls.map((call) => heldAgentId(call.hostId, call.agent)));
-    this.#rebuild();
-  }
   /** The rows with the backend's own unseen mark, ignoring the memory-only override. O(1) to read. */
   #rawRows: AgentRowView[] = [];
   #snapshot: AgentsSnapshot = EMPTY;
@@ -282,14 +274,12 @@ export class AgentsStore {
       if (
         !next ||
         next.cancelReport !== previous.cancelReport ||
-        (!next.guardHeld &&
-          !previous.guardHeld &&
-          (next.activity !== previous.activity ||
-            next.result !== previous.result ||
-            next.inputKind !== previous.inputKind ||
-            next.source !== previous.source ||
-            next.changedMs !== previous.changedMs ||
-            (previous.stale && !next.stale)))
+        next.activity !== previous.activity ||
+        next.result !== previous.result ||
+        next.inputKind !== previous.inputKind ||
+        next.source !== previous.source ||
+        next.changedMs !== previous.changedMs ||
+        (previous.stale && !next.stale)
       ) {
         this.#endCancel(id);
       }
@@ -327,36 +317,12 @@ export class AgentsStore {
    * Apply device-local presentation to the backend's rows. O(n).
    */
   #viewRows(rows: AgentRowView[]): ListedAgent[] {
-    if (!this.#held.size && this.#unread.size === 0 && this.#cancels.size === 0) return rows;
+    if (this.#unread.size === 0 && this.#cancels.size === 0) return rows;
     return rows.map((row) => {
       const id = agentKeyId(row.key);
       const unseen = row.unseen || this.#unread.has(id);
       const cancel = this.#cancels.get(id);
-      if (cancel) {
-        // A broker overlay does not confirm cancellation or replace the pending CLI question.
-        const prompt = row.guardHeld ? cancel.row : row;
-        return {
-          ...row,
-          activity: prompt.activity,
-          inputKind: prompt.inputKind,
-          question: prompt.question,
-          askedMs: prompt.askedMs,
-          changedMs: prompt.changedMs,
-          unseen,
-          cancelling: true,
-        };
-      }
-      if (this.#held.has(heldAgentId(row.key.hostId, row.agent)))
-        return {
-          ...row,
-          activity: "needsInput",
-          inputKind: "permission",
-          question: null,
-          askedMs: null,
-          changedMs: row.guardHeld ? row.changedMs : null,
-          stale: false,
-          unseen,
-        };
+      if (cancel) return { ...row, unseen, cancelling: true };
       return unseen === row.unseen ? row : { ...row, unseen };
     });
   }

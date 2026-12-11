@@ -53,11 +53,6 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
   const available: SupportView = { state: "available" };
   const notMeasured = unavailable("not measured for this agent yet");
   const custom = unavailable("a custom command is not a known agent");
-  const codexGuard: SupportView = family
-    ? family === "posix"
-      ? available
-      : unavailable("Codex guarded launch is not supported on Windows hosts yet.")
-    : { state: "limited", reason: "POSIX guarded hosts only; not measured on Windows hosts yet." };
   const claudeHook: SupportView = family
     ? family === "posix"
       ? available
@@ -68,9 +63,6 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
       id: "claude-code",
       name: "Claude Code",
       launch: available,
-      guardedLaunch: unavailable(
-        "Claude Code is unavailable on guarded hosts. A signal can interrupt its check, managed settings can disable its hooks, and an installed mod can override a denial.",
-      ),
       status: family === "windows" ? "osc7501" : "hook",
       statusNote:
         family === "windows"
@@ -84,7 +76,6 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
       id: "codex",
       name: "Codex",
       launch: available,
-      guardedLaunch: codexGuard,
       status: "osc7501",
       statusNote:
         "Codex runs per-run hooks only with a flag that needs your yes for this host and folder",
@@ -101,7 +92,6 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
       id,
       name,
       launch: available,
-      guardedLaunch: unavailable(name + " has no verified tool-call guard integration."),
       status: "process",
       statusNote: "no hook, status report or screen rule is known for this agent yet",
       structured: notMeasured,
@@ -112,7 +102,6 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
       id: "custom",
       name: "Custom command",
       launch: available,
-      guardedLaunch: unavailable("A custom command cannot enforce the host's guard policy."),
       status: "process",
       statusNote: "a custom command reports nothing but its process",
       structured: custom,
@@ -151,7 +140,6 @@ export class FakeAgents implements AgentsClient {
   readonly seenCalls: AgentKeyView[] = [];
   capabilityRows?: AgentCapabilitiesView[];
   readonly #hostModes = new Map<string | null, LaunchModeView>();
-  readonly #guardedHosts = new Set<string>();
   /** Optional test hook for native full-access consent; defaults to approved. */
   confirmFullAccess: ((hostId: string | null) => boolean | Promise<boolean>) | undefined;
 
@@ -202,11 +190,7 @@ export class FakeAgents implements AgentsClient {
     const row = this.#rows.get(agentKeyId(key));
     if (!row) return skipUserSend("the terminal session is no longer open");
 
-    // The broker reservation takes priority, then agent_gate::check_user_send applies.
-    if (row.guardHeld) {
-      this.#offers.delete(session);
-      return skipUserSend("the agent is waiting for your input");
-    }
+    // agent_gate::check_user_send applies.
     if (row.activity === "needsInput") {
       let confirmation: AgentInputConfirmationView | null = null;
       if (offerConfirmation && !row.stale && row.source && key.instance.startsWith("plain:")) {
@@ -239,37 +223,17 @@ export class FakeAgents implements AgentsClient {
     this.#awaitingReport.clear();
     this.seenCalls.length = 0;
     this.#hostModes.clear();
-    this.#guardedHosts.clear();
     this.confirmFullAccess = undefined;
   }
 
-  /** Marks `hostId` as guarded or unguarded for fake mode checks. */
-  setHostGuarded(hostId: string, guarded: boolean): void {
-    if (guarded) {
-      this.#guardedHosts.add(hostId);
-      this.#hostModes.set(hostId, "supervised");
-    } else {
-      this.#guardedHosts.delete(hostId);
-    }
-  }
-
   hostMode(hostId: string | null): Promise<LaunchModeView> {
-    if (hostId !== null && this.#guardedHosts.has(hostId)) {
-      return Promise.resolve("supervised");
-    }
     return Promise.resolve(this.#hostModes.get(hostId) ?? "supervised");
   }
 
   async setHostMode(hostId: string | null, mode: LaunchModeView): Promise<LaunchModeView> {
     if (mode === "fullAccess") {
-      if (hostId !== null && this.#guardedHosts.has(hostId)) {
-        throw failure("not_allowed", "Guarded hosts can only run supervised.");
-      }
       if (hostId !== null) {
-        throw failure(
-          "not_allowed",
-          "This adapter cannot enforce guard changes on a running agent.",
-        );
+        throw failure("not_allowed", "Full access is available only for agents on this computer.");
       }
       if (this.confirmFullAccess && !(await this.confirmFullAccess(hostId))) {
         throw failure("cancelled", "Full access confirmation was cancelled.");
@@ -339,7 +303,7 @@ export class FakeAgents implements AgentsClient {
     };
     this.starts.push(request);
     const mode =
-      row.guardedFullAccess || key.hostId !== null || (await this.hostMode(null)) === "supervised"
+      key.hostId !== null || (await this.hostMode(null)) === "supervised"
         ? "supervised"
         : (row.launchMode ?? "supervised");
     return this.#add(request, row.conversation, false, mode);
@@ -358,21 +322,6 @@ export class FakeAgents implements AgentsClient {
     for (const row of this.#rows.values()) {
       if (row.key.hostId === hostId) this.#change(row.key, { tracked: HOOKS_TRACKED });
     }
-  }
-
-  /** A broker reservation updates the displayed row without confirming a pending cancel. */
-  publishHeldPermission(key: AgentKeyView): void {
-    this.#change(key, {
-      guardHeld: true,
-      activity: "needsInput",
-      inputKind: "permission",
-      question: null,
-      askedMs: null,
-      source: "hook",
-      changedMs: this.now,
-      confirmedMs: this.now,
-      stale: false,
-    });
   }
 
   /** Evidence arrived for `key`: the fields it changed. */
@@ -462,7 +411,7 @@ export class FakeAgents implements AgentsClient {
       resumeMode ??
       (request.hostId === null ? (this.#hostModes.get(null) ?? "supervised") : "supervised");
     if (mode === "fullAccess" && request.hostId !== null) {
-      throw failure("not_allowed", "This adapter cannot enforce guard changes on a running agent.");
+      throw failure("not_allowed", "Full access is available only for agents on this computer.");
     }
     const hasApprovalMode = ["claude-code", "codex", "gemini-cli"].includes(request.cli);
     if (mode === "fullAccess" && !hasApprovalMode) {
@@ -584,7 +533,6 @@ export function connectFakeQuestion(
           row.activity === "needsInput" &&
           row.inputKind === "question" &&
           row.source === "osc7501" &&
-          !row.guardHeld &&
           !row.stale,
       );
   const offer = { revision: "1", session: String(terminal.id), keys: question.keys };

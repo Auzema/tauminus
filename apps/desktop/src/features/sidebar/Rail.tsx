@@ -221,7 +221,7 @@ export function Rail({ shell }: RailProps) {
                   "tm-rail-host",
                   current && "is-current",
                   open && "is-open",
-                  host.guarded && "is-prod",
+                  host.prod && "is-prod",
                 )}
                 onFocus={() => setFocusKey(key)}
                 onKeyDown={onHostKey}

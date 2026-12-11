@@ -56,7 +56,6 @@ function makeHost(id: string, label: string): HostView {
     settings: {},
     target: null,
     problem: null,
-    guarded: false,
     forwardsAgent: false,
     forwards: [],
     startup: [],

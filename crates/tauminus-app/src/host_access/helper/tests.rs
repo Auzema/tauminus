@@ -11,7 +11,6 @@ use tauminus_domain::HostRef;
 use tauminus_domain::agent_journal::{HELPER_PROTOCOL, HELPER_VERSION, Position};
 
 use super::*;
-use crate::SshBroker;
 use crate::helper_host::{HelperHosts, helper_hosts};
 use crate::ports::{AgentEventSource, EntryKind, HelperLocator, TerminalEvent};
 
@@ -287,14 +286,6 @@ async fn an_intact_helper_with_no_modification_time_is_verified_by_its_run_and_n
         );
         assert_eq!(version_runs(&hosts), runs, "a verdict was kept");
     }
-    // The broker runs it, checked right before as any helper is.
-    let _feed = hosts.host.next_journal();
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    assert!(
-        crate::guard_broker::BrokerTransport::open(&broker, &hosts.id)
-            .await
-            .is_ok()
-    );
 
     let hosts = helper_hosts("web").await;
     hosts.host.install_helper();
@@ -410,27 +401,6 @@ async fn none_is_only_a_file_or_folder_the_server_says_is_not_there() {
         Located::None
     );
     assert_eq!(version_runs(&hosts), 0);
-}
-
-/// A "none" kept from before another desktop installed the helper does not
-/// park the broker as having none: the file found there drops the verdict, the
-/// open is a retried failure, and the next open runs the helper.
-#[tokio::test]
-async fn a_kept_none_contradicted_by_a_file_is_dropped_and_never_parks_the_broker() {
-    use crate::guard_broker::{BrokerTransport, OpenError};
-    let hosts = helper_hosts("web").await;
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    assert_eq!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::NoHelper)
-    );
-    hosts.host.install_helper();
-    assert!(matches!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::Failed(_))
-    ));
-    let _feed = hosts.host.next_journal();
-    assert!(broker.open(&hosts.id).await.is_ok());
 }
 
 /// A helper found is trusted for 30 s and no longer: past it the planning of a
@@ -691,152 +661,6 @@ async fn the_journal_stream_ends_when_the_host_is_disabled() {
         "{:?}",
         refused.err()
     );
-}
-
-/// The broker's channel: the verified helper's `broker --socket <path>`, one
-/// channel, a socket named by digests of the device and the host.
-#[tokio::test]
-async fn the_broker_runs_the_verified_helper_with_a_socket_named_by_digests() {
-    use crate::guard_broker::BrokerTransport;
-    use sha2::Digest as _;
-    let digest =
-        |text: &str| crate::guard_broker::ports::hex(&sha2::Sha256::digest(text.as_bytes())[..8]);
-    let hosts = helper_hosts("web").await;
-    hosts.host.install_helper();
-    let path = hosts.host.helper_path();
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    let feed = hosts.host.next_journal();
-    let mut stream = broker.open(&hosts.id).await.unwrap();
-    let commands = hosts.host.record(|s| s.journals.clone());
-    assert_eq!(commands.len(), 1);
-    let socket = format!(
-        "/home/dev/.local/state/tauminus/guard/{}-{}.sock",
-        digest("device-a"),
-        digest("web")
-    );
-    assert!(commands[0].contains(&path), "{}", commands[0]);
-    assert!(
-        commands[0].contains(&format!("'broker' '--socket' '{socket}'")),
-        "{}",
-        commands[0]
-    );
-    // The channel carries the helper's frames and ends with the link.
-    feed.send(TerminalEvent::Output(b"x".to_vec()))
-        .await
-        .unwrap();
-    assert!(matches!(
-        stream.stream.events.recv().await,
-        Some(TerminalEvent::Output(_))
-    ));
-    // Another device gets another socket on the same host.
-    let other = SshBroker::new(Arc::clone(&hosts.hosts), "device-b");
-    let _second = hosts.host.next_journal();
-    drop(other.open(&hosts.id).await.unwrap());
-    let commands = hosts.host.record(|s| s.journals.clone());
-    assert!(commands[1].contains(&digest("device-b")), "{}", commands[1]);
-    assert!(!commands[1].contains(&digest("device-a")));
-    // Dropping the stream's terminator asks the helper to stop.
-    let before = hosts.host.record(|s| s.terminated);
-    drop(stream);
-    assert!(hosts.host.record(|s| s.terminated) > before);
-}
-
-/// No broker without a verified helper, or when it changed since it was
-/// verified, or when the host is not connected.
-#[tokio::test]
-async fn no_broker_channel_opens_without_a_verified_helper() {
-    use crate::guard_broker::{BrokerTransport, OpenError};
-    let hosts = helper_hosts("web").await;
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    assert_eq!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::NoHelper)
-    );
-    assert!(hosts.host.record(|s| s.journals.is_empty()));
-    hosts.host.install_helper();
-    // The "none" kept for the host is stale after an install: `forget` ends it.
-    assert_eq!(
-        HelperLocator::path(&*hosts.hosts, &reference(&hosts)).await,
-        None
-    );
-    HelperLocator::forget(&*hosts.hosts, &reference(&hosts));
-    assert!(
-        HelperLocator::path(&*hosts.hosts, &reference(&hosts))
-            .await
-            .is_some()
-    );
-    hosts.host.change_file(|m| m.mode = Some(0o775));
-    let _feed = hosts.host.next_journal();
-    // Not run, and not a host with no helper: the check is tried again, and then
-    // finds a file that cannot be used.
-    assert!(matches!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::Failed(_))
-    ));
-    assert_eq!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::Unusable)
-    );
-    assert!(
-        hosts.host.record(|s| s.journals.is_empty()),
-        "it was not run"
-    );
-    hosts.host.drop_link();
-    assert_eq!(broker.open(&hosts.id).await.err(), Some(OpenError::NoLink));
-}
-
-/// The channel ends when the host is disabled, as the journal does.
-#[tokio::test]
-async fn the_broker_channel_is_ended_when_the_host_is_disabled() {
-    use crate::guard_broker::BrokerTransport;
-    let hosts = helper_hosts("web").await;
-    hosts.host.install_helper();
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    let _feed = hosts.host.next_journal();
-    let _stream = broker.open(&hosts.id).await.unwrap();
-    assert_eq!(hosts.host.record(|s| s.terminated), 0);
-    hosts.hosts.connections.set_disabled(&hosts.id, true);
-    for _ in 0..1000 {
-        if hosts.host.record(|s| s.terminated) > 0 {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("the channel was not ended");
-}
-
-/// What stands behind "no verified helper" decides what the broker does: a
-/// host that has no file is parked as having none, a file that cannot be used is
-/// said so, and a look that failed is tried again.
-#[tokio::test]
-async fn a_failed_look_at_the_helper_is_a_retried_failure_and_only_no_file_means_none() {
-    use crate::guard_broker::{BrokerTransport, OpenError};
-    // No file at all.
-    let hosts = helper_hosts("web").await;
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    assert_eq!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::NoHelper)
-    );
-    // A file that is there and says another version.
-    let hosts = helper_hosts("web").await;
-    hosts.host.install_helper();
-    hosts.host.say_version("tauminus-guard 9.9.9 protocol 1\n");
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    assert_eq!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::Unusable)
-    );
-    // The channel to the host drops while it is looked at: not a missing file.
-    let hosts = helper_hosts("web").await;
-    hosts.host.install_helper();
-    hosts.host.record(|_| ());
-    hosts.host.set_fail_metadata(true);
-    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
-    assert!(matches!(
-        broker.open(&hosts.id).await.err(),
-        Some(OpenError::Failed(_))
-    ));
 }
 
 /// A look that fails partway is not a verdict: the locator says it is unknown,

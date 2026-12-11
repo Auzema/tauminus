@@ -11,7 +11,7 @@ import type { HostNode } from "@/features/hosts/host-tree.ts";
 
 import { HostFlyout, type HostFlyoutProps } from "./HostFlyout.tsx";
 
-const web: HostNode = { id: "web", label: "web", saved: undefined, guarded: false };
+const web: HostNode = { id: "web", label: "web", saved: undefined, prod: false };
 
 afterEach(async () => {
   // The default viewport of the browser tests.

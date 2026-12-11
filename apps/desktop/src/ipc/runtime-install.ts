@@ -31,7 +31,7 @@ export type InstallRuntime = "tmux" | "herdr-core";
 
 /**
  * Installing a runtime on a host (ADR 0043). Every call starts from a click and names the host;
- * the commands, the account and the name to type come from the backend, never from here.
+ * the commands and the account come from the backend, never from here.
  */
 export interface InstallClient {
   /** Reads the host and offers one plan. Changes nothing on the host. */
@@ -44,7 +44,6 @@ export interface InstallClient {
   run(
     hostId: string | null,
     planId: string,
-    typedName: string | null,
     onEvent: (event: InstallEvent) => void,
   ): Promise<RunReply>;
   status(hostId: string | null): Promise<InstallStatusView>;
@@ -72,10 +71,10 @@ export function tauriInstalls(): InstallClient {
           ? commands.runtimeUpdatePlan(hostId, runtime)
           : commands.runtimeInstallPlan(hostId, runtime),
       ),
-    run(hostId, planId, typedName, onEvent) {
+    run(hostId, planId, onEvent) {
       const channel = new Channel<InstallEvent>();
       channel.onmessage = onEvent;
-      return unwrap(commands.runtimeInstall(hostId, planId, typedName, channel));
+      return unwrap(commands.runtimeInstall(hostId, planId, channel));
     },
     status: (hostId) => unwrap(commands.runtimeInstallStatus(hostId)),
     postpone: (hostId, planId) =>

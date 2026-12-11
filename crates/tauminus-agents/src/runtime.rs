@@ -58,7 +58,7 @@ pub struct TmuxAgentRuntime {
     tmux: Arc<dyn AgentTmux>,
     entropy: Entropy,
     attempts: Mutex<Registry>,
-    /// Where the guard helper is, and the launch keys the journal reader
+    /// Where the helper is, and the launch keys the journal reader
     /// watches. `None`: no journal is read, so no hook is planned.
     journal: Option<Journal>,
 }
@@ -91,7 +91,6 @@ struct AttemptKey {
     folder: Option<String>,
     executable: Option<String>,
     resume: Option<AgentRef>,
-    guard: Option<tauminus_app::ports::GuardSession>,
     project: Option<ProjectId>,
     orchestration: Option<tauminus_app::ports::AgentOrchestration>,
     worker_dispatch: Option<tauminus_app::agents::WorkerDispatch>,
@@ -124,7 +123,6 @@ impl AttemptKey {
             folder: start.folder.clone(),
             executable: start.executable.clone(),
             resume: start.resume.clone(),
-            guard: start.guard.clone(),
             project: start.project.clone(),
             orchestration: start.orchestration.clone(),
             worker_dispatch: start.worker_dispatch.clone(),
@@ -769,37 +767,13 @@ impl TmuxAgentRuntime {
             session: Some(session.clone()),
             // A hook is planned where the host's helper is known, and only
             // there: status comes from the other sources elsewhere.
-            hook: if start.guard.is_none() {
-                self.status_hook(&start.host, agent).await?
-            } else {
-                None
-            },
+            hook: self.status_hook(&start.host, agent).await?,
             // tmux runs on POSIX hosts only.
             family: OsFamily::Posix,
             executable: start.executable.clone(),
             conversation: conversation.new_id(),
         };
         let name = host_name(&start.host);
-        let helper = if start.guard.is_some() {
-            if start.cli != AgentCli::Codex {
-                return Err(AgentRuntimeError::Unavailable(
-                    "This CLI cannot launch with the host guard.".into(),
-                ));
-            }
-            let helper = match &self.journal {
-                Some(journal) => journal.helper.path(&start.host).await,
-                None => None,
-            }
-            .ok_or_else(|| {
-                AgentRuntimeError::Unavailable(
-                    "The verified guard helper is missing on this host.".into(),
-                )
-            })?;
-            Some(helper)
-        } else {
-            None
-        };
-        let guarded = helper.as_deref().zip(start.guard.as_ref());
         let plan = if let Some(tauminus_app::ports::AgentOrchestration::Parent(policy)) =
             &start.orchestration
         {
@@ -807,11 +781,7 @@ impl TmuxAgentRuntime {
                 AgentRuntimeError::Unavailable("The parent program has not been reviewed.".into())
             })?;
             self.launcher
-                .plan_parent(&start.host, &request, reviewed, guarded)
-                .await
-        } else if let Some((helper, guard)) = guarded {
-            self.launcher
-                .plan_guarded(&start.host, &name, &request, helper, guard)
+                .plan_parent(&start.host, &request, reviewed)
                 .await
         } else {
             self.launcher.plan(&start.host, &name, &request).await
@@ -1059,7 +1029,6 @@ fn launch_error(error: LaunchError) -> AgentRuntimeError {
         }
         LaunchError::Inventory(error) => AgentRuntimeError::Unavailable(error.to_string()),
         LaunchError::UnsupportedCodexApproval(_)
-        | LaunchError::UnsupportedCodexVersion
         | LaunchError::NotPosixSupervisedCodex
         | LaunchError::SupervisedCodexHelper
         | LaunchError::LocalSupervisedCodexHelper

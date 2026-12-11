@@ -26,7 +26,7 @@ function project(id: string, host: string | null): ProjectView {
 const node = (id: string | null, label: string, extra: Partial<HostNode> = {}): HostNode => ({
   id,
   label,
-  guarded: false,
+  prod: false,
   saved: undefined,
   ...extra,
 });
@@ -60,7 +60,7 @@ describe("rail", () => {
     const user = saved?.target?.destination.user || saved?.settings.user;
     const at = `${user ? `${user}@` : ""}web.test`;
     expect(railLabel(node("web", "web", { saved }))).toBe(`web, ${at}, status unknown`);
-    expect(railLabel(node("web", "web", { saved, guarded: true }))).toBe(
+    expect(railLabel(node("web", "web", { saved, prod: true }))).toBe(
       `web, ${at}, status unknown, production`,
     );
     expect(railLabel(local)).toBe("This computer, local");

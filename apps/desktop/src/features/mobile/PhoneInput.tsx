@@ -80,7 +80,6 @@ function questionFor(rows: readonly ListedAgent[] | undefined, session: number |
       row.attached &&
       !row.stale &&
       !row.cancelling &&
-      !row.guardHeld &&
       row.activity === "needsInput" &&
       row.inputKind === "question" &&
       (row.source === "osc7501" || row.source === "hook") &&

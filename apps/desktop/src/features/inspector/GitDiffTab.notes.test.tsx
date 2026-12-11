@@ -69,8 +69,21 @@ interface AgentHarness {
   }): { tabId: string; paneId: string; getKey: () => AgentKeyView };
 }
 
+/** Runs `during` once, after a send is admitted and before its bytes are written. */
+function beforeWrite(harness: AgentHarness, session: number, during: () => Promise<void>): void {
+  const inner = harness.sessionsById.get(session)!;
+  const write = inner.writeUserSend!.bind(inner);
+  let done = false;
+  inner.writeUserSend = async (...args) => {
+    if (!done) {
+      done = true;
+      await during();
+    }
+    return write(...args);
+  };
+}
+
 function createHarness(options?: {
-  guardedHost?: boolean;
   files?: FilesClient;
   clipboard?: TextClipboard;
   bracketedTmuxPane?: number;
@@ -1162,45 +1175,6 @@ describe("GitDiffTab diff line notes", () => {
     },
   );
 
-  it("keeps a broker permission out of the selected path confirmation flow", async () => {
-    const harness = createHarness();
-    const { agents, projects, shell, writesBySession } = harness;
-    const { added } = await projects.add({
-      host: null,
-      path: "/home/me/app",
-      name: "app",
-      origin: "manual",
-    });
-    await shell.projects.load();
-    const agent = harness.openAgent({
-      hostId: null,
-      hostLabel: "This computer",
-      projectId: added.id,
-      label: "Claude Code",
-      activity: "needsInput",
-    });
-    const view = await render(<Root shell={shell} />);
-    const controller = shell.workspace.terminal(agent.paneId)!;
-    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
-    shell.agentContext.showAgentPath(added.id, "docs/build.md");
-    const dialog = view.getByRole("dialog", { name: "Send path to agent" });
-    const send = dialog.getByRole("button", { name: "Send to agent" });
-    const confirm = dialog.getByRole("button", { name: /Confirm paste into Claude Code/ });
-    await send.click();
-    await expect.element(confirm).toBeVisible();
-    agents.publishHeldPermission(agent.getKey());
-    await confirm.click();
-    await expect
-      .element(dialog.getByRole("alert"))
-      .toHaveTextContent("status changed since confirmation");
-    await send.click();
-    await expect
-      .element(dialog.getByRole("alert"))
-      .toHaveTextContent("the agent is waiting for your input");
-    expect(confirm.elements()).toHaveLength(0);
-    expect(writesBySession.get(controller.sessionId!)).toEqual([]);
-  });
-
   it("pastes the relative path and the reported upload destination into only the selected agent", async () => {
     const files = fakeFiles();
     const remote = "/tmp/tauminus-agent-fixture/flight_plan.txt";
@@ -2194,12 +2168,12 @@ describe("GitDiffTab diff line notes", () => {
     expect(options).toEqual(["App Claude (Failed)"]);
   });
 
-  it("guards notes sent from the active diff to a background pane: denying retains the note and allowing delivers it once (AC #7)", async () => {
+  it("sends notes from the active diff to a background pane on a production host once (AC #7)", async () => {
     const harness = createHarness();
     const savedView = await harness.hosts.saveHost({
       label: "staging-box",
       address: "reconnect.test",
-      settings: { guard: { enabled: true } },
+      tags: ["prod"],
     });
     const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
     await harness.shell.hosts.load();
@@ -2232,53 +2206,23 @@ describe("GitDiffTab diff line notes", () => {
     await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
     await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
     harness.shell.workspace.openDiff(remoteProject, "src/auth.ts");
-    expect(controller.guarded).toBe(true);
+    expect(controller.prod).toBe(true);
     await view.getByRole("button", { name: "Add note on line 10" }).click();
-    await view.getByRole("textbox", { name: "Note" }).fill("Check guarded paste behavior.");
+    await view.getByRole("textbox", { name: "Note" }).fill("Check production paste behavior.");
     await view.getByRole("button", { name: "Save note" }).click();
 
-    // Open Send notes dialog and trigger send -> CommandGuard intercepts as kind: "paste".
     await view.getByRole("button", { name: "Send notes" }).click();
     const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await sendDialog.getByRole("button", { name: "Send notes" }).click();
-
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const guardDialog = view.getByTestId("guard-dialog");
-    await expect.element(guardDialog).toBeVisible();
-    expect(guardDialog.elements()).toHaveLength(1);
-    expect(harness.shell.workspace.activeTab?.diff?.path).toBe("src/auth.ts");
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-
-    // 1. Deny the guard prompt -> nothing written, notes kept!
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Cancel" }).click();
-    await expect
-      .element(view.getByTestId("send-notes-error"))
-      .toHaveTextContent("Paste was cancelled");
-    expect(harness.shell.terminalInput.automaticInput.getSnapshot()).toMatchObject([
-      {
-        action: "Paste",
-        reason: "Paste was cancelled",
-        session: controller.sessionId,
-        confirmable: false,
-      },
-    ]);
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-    expect(await harness.diffNotes.list(remoteProject.id)).toHaveLength(1);
-
-    // 2. Retry and allow the guard prompt -> paste delivered, notes cleared!
-    await sendDialog.getByRole("button", { name: "Send notes" }).click();
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const guardModalRetry = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModalRetry.getByRole("button", { name: "Paste" }).click();
 
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(1),
     );
     const [delivered] = harness.writesBySession.get(controller.sessionId!)!;
     expect(delivered).toBe(
-      "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nCheck guarded paste behavior.\u001b[201~",
+      "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nCheck production paste behavior.\u001b[201~",
     );
+    expect(harness.shell.workspace.activeTab?.diff?.path).toBe("src/auth.ts");
     expect(await harness.diffNotes.list(remoteProject.id)).toHaveLength(0);
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("0 notes");
   });
@@ -2516,7 +2460,7 @@ describe("GitDiffTab diff line notes", () => {
     const savedView = await harness.hosts.saveHost({
       label: "staging-box",
       address: "reconnect.test",
-      settings: { guard: { enabled: true } },
+      tags: ["prod"],
     });
     const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
     await harness.shell.hosts.load();
@@ -2566,25 +2510,23 @@ describe("GitDiffTab diff line notes", () => {
     await view.getByRole("textbox", { name: "Note" }).fill("First snapshot note.");
     await view.getByRole("button", { name: "Save note" }).click();
 
+    // Save an intervening second note after the send is admitted, before its bytes go out.
+    let intervening: Awaited<ReturnType<typeof harness.diffNotes.save>> | undefined;
+    beforeWrite(harness, controller.sessionId!, async () => {
+      intervening = await harness.diffNotes.save({
+        id: null,
+        projectId: project.id,
+        path: "src/api.ts",
+        side: "new",
+        startLine: 4,
+        endLine: 4,
+        quoted: "const retries = 3;",
+        body: "Intervening note added during send.",
+      });
+    });
     await view.getByRole("button", { name: "Send notes" }).click();
     const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await sendDialog.getByRole("button", { name: "Send notes" }).click();
-
-    // While CommandGuard holds the in-flight paste, save an intervening second note.
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const intervening = await harness.diffNotes.save({
-      id: null,
-      projectId: project.id,
-      path: "src/api.ts",
-      side: "new",
-      startLine: 4,
-      endLine: 4,
-      quoted: "const retries = 3;",
-      body: "Intervening note added during send.",
-    });
-
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
 
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(1),
@@ -2595,7 +2537,7 @@ describe("GitDiffTab diff line notes", () => {
 
     // Only the sent note (id, revision) was consumed; the intervening note is preserved!
     const remaining = await harness.diffNotes.list(project.id);
-    expect(remaining.map((note) => note.id)).toEqual([intervening.id]);
+    expect(remaining.map((note) => note.id)).toEqual([intervening!.id]);
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
 
     // Now simulate a post-delivery cleanup failure: delivery succeeds once, dialog closes (non-retryable), and alert warns.
@@ -2606,9 +2548,6 @@ describe("GitDiffTab diff line notes", () => {
     await view.getByRole("button", { name: "Send notes" }).click();
     const secondDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await secondDialog.getByRole("button", { name: "Send notes" }).click();
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const secondGuard = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await secondGuard.getByRole("button", { name: "Paste" }).click();
 
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(2),
@@ -2699,66 +2638,6 @@ describe("GitDiffTab diff line notes", () => {
       reason: "Target session is not an agent in this project",
     });
     expect(harness.writesBySession.get(agentController.sessionId!)).toEqual([]);
-  });
-
-  it("classifies a 1-line explicit paste on a guarded host as kind: 'paste' in CommandGuard (Blocker 4)", async () => {
-    const harness = createHarness();
-    const savedView = await harness.hosts.saveHost({
-      label: "staging-box",
-      address: "reconnect.test",
-      settings: { guard: { enabled: true } },
-    });
-    const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
-    await harness.shell.hosts.load();
-    harness.projects.setFolder({ host: savedHost.id, path: "/srv/app" });
-    const remoteProject = (
-      await harness.projects.add({
-        host: savedHost.id,
-        path: "/srv/app",
-        name: "remote-app",
-        origin: "manual",
-      })
-    ).added;
-    await harness.shell.projects.load();
-
-    const agent = harness.openAgent({
-      hostId: savedHost.id,
-      hostLabel: "staging-box",
-      projectId: remoteProject.id,
-      label: "Remote Claude",
-      activity: "idle",
-    });
-    const controller = harness.shell.workspace.terminal(agent.paneId)!;
-
-    const view = await render(
-      <div style={{ width: 680, height: 240 }}>
-        <TerminalView controller={controller} className="h-full w-full" />
-      </div>,
-    );
-
-    await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
-    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
-    expect(controller.guarded).toBe(true);
-
-    // 1-line explicit paste through sendDiffNotes -> must still trigger CommandGuard kind: "paste".
-    const sendPromise = harness.shell.diffNotes.send(
-      remoteProject.id,
-      agent.paneId,
-      "src/auth.ts:L10 check token",
-      [],
-    );
-
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    expect(controller.getGuardRequest()?.text).toBe("src/auth.ts:L10 check token");
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-
-    const guardModal = view.getByRole("dialog", { name: "Paste 1 line into staging-box?" });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
-
-    await expect(sendPromise).resolves.toEqual({ ok: true });
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([
-      "\u001b[200~src/auth.ts:L10 check token\u001b[201~",
-    ]);
   });
 
   it("resets notes on project prop change without late-response overwrite and renders delete/preview errors in role='alert' (R3)", async () => {
@@ -2926,93 +2805,12 @@ describe("GitDiffTab diff line notes", () => {
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
   });
 
-  it("refuses delivery at write time when bracketed paste mode is turned off while CommandGuard is open, writing zero bytes and retaining notes (PR #384 Blocker 1b)", async () => {
+  it("preserves a note edited during a send by checking revision on consume (PR #384 Blocker 2a)", async () => {
     const harness = createHarness();
     const savedView = await harness.hosts.saveHost({
       label: "staging-box",
       address: "reconnect.test",
-      settings: { guard: { enabled: true } },
-    });
-    const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
-    await harness.shell.hosts.load();
-    harness.projects.setFolder({ host: savedHost.id, path: "/srv/app" });
-    const project = (
-      await harness.projects.add({
-        host: savedHost.id,
-        path: "/srv/app",
-        name: "remote-app",
-        origin: "manual",
-      })
-    ).added;
-    await harness.shell.projects.load();
-    mockPatch(harness.git, SAMPLE_HUNKS);
-
-    const agent = harness.openAgent({
-      hostId: savedHost.id,
-      hostLabel: "staging-box",
-      projectId: project.id,
-      label: "Remote Claude",
-      activity: "idle",
-      bracketedPaste: true,
-    });
-    const controller = harness.shell.workspace.terminal(agent.paneId)!;
-
-    const view = await render(
-      <div style={{ width: 680, height: 620 }}>
-        <div style={{ height: 120 }}>
-          <TerminalView controller={controller} className="h-full w-full" />
-        </div>
-        <GitDiffTab
-          git={harness.git}
-          project={project.id}
-          path="src/auth.ts"
-          location="staging-box / remote-app"
-          diffNotes={harness.diffNotes}
-          agentTargets={() => harness.shell.diffNotes.targets(project.id)}
-          sendNotes={(paneId, payload, sentNotes) =>
-            harness.shell.diffNotes.send(project.id, paneId, payload, sentNotes)
-          }
-        />
-      </div>,
-    );
-
-    await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
-    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
-    await view.getByRole("button", { name: "Add note on line 10" }).click();
-    await view.getByRole("textbox", { name: "Note" }).fill("Mode toggled off during guard.");
-    await view.getByRole("button", { name: "Save note" }).click();
-
-    await view.getByRole("button", { name: "Send notes" }).click();
-    const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
-    await sendDialog.getByRole("button", { name: "Send notes" }).click();
-
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-
-    // Turn off bracketed paste mode in the target terminal while CommandGuard is waiting for approval.
-    await new Promise<void>((resolve) => controller.terminal.write("\u001b[?2004l", resolve));
-    expect(controller.terminal.modes.bracketedPasteMode).toBe(false);
-
-    // Approve CommandGuard -> write-time check refuses cleanly without sending any bytes.
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
-
-    await expect
-      .element(view.getByTestId("send-notes-error"))
-      .toHaveTextContent(
-        "Could not verify bracketed paste. Your notes are saved. Enable bracketed paste in this agent while the tab is open, or choose another agent.",
-      );
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-    expect(await harness.diffNotes.list(project.id)).toHaveLength(1);
-    await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
-  });
-
-  it("preserves a note edited while CommandGuard is open by checking revision on consume (PR #384 Blocker 2a)", async () => {
-    const harness = createHarness();
-    const savedView = await harness.hosts.saveHost({
-      label: "staging-box",
-      address: "reconnect.test",
-      settings: { guard: { enabled: true } },
+      tags: ["prod"],
     });
     const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
     await harness.shell.hosts.load();
@@ -3065,31 +2863,28 @@ describe("GitDiffTab diff line notes", () => {
     const [created] = await harness.diffNotes.list(project.id);
     expect(created?.revision).toBe(1);
 
+    // Edit the same note after the send is admitted, incrementing its revision from 1 to 2.
+    let edited: Awaited<ReturnType<typeof harness.diffNotes.save>> | undefined;
+    beforeWrite(harness, controller.sessionId!, async () => {
+      edited = await harness.diffNotes.save({
+        id: created!.id,
+        projectId: project.id,
+        path: created!.path,
+        side: created!.side,
+        startLine: created!.startLine,
+        endLine: created!.endLine,
+        quoted: created!.quoted,
+        body: "Updated revision 2 body edited during the send.",
+      });
+    });
     await view.getByRole("button", { name: "Send notes" }).click();
     const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await sendDialog.getByRole("button", { name: "Send notes" }).click();
 
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-
-    // Edit the same note while CommandGuard is open, incrementing its revision from 1 to 2.
-    const edited = await harness.diffNotes.save({
-      id: created!.id,
-      projectId: project.id,
-      path: created!.path,
-      side: created!.side,
-      startLine: created!.startLine,
-      endLine: created!.endLine,
-      quoted: created!.quoted,
-      body: "Updated revision 2 body edited while guard was open.",
-    });
-    expect(edited.revision).toBe(2);
-
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
-
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(1),
     );
+    expect(edited?.revision).toBe(2);
     expect(harness.writesBySession.get(controller.sessionId!)).toEqual([
       "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nOriginal revision 1 body.\u001b[201~",
     ]);
@@ -3100,11 +2895,11 @@ describe("GitDiffTab diff line notes", () => {
     expect(remaining[0]).toMatchObject({
       id: created!.id,
       revision: 2,
-      body: "Updated revision 2 body edited while guard was open.",
+      body: "Updated revision 2 body edited during the send.",
     });
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
     await expect
-      .element(view.getByText("Updated revision 2 body edited while guard was open."))
+      .element(view.getByText("Updated revision 2 body edited during the send."))
       .toBeVisible();
   });
 

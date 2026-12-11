@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // What the editor store reads from the app when it decides whether a save
-// runs by itself: the `files.autoSave` setting and each host's policy.
+// runs by itself: the `files.autoSave` setting and whether the host is known.
 
-import { isProd } from "@/features/hosts/hosts-store.ts";
 import type { HostView } from "@/ipc/index.ts";
 
 import type { EditorStoreOptions } from "./editor-store.ts";
@@ -25,8 +24,8 @@ interface PolicySource {
 /**
  * The store's options over `app`. It watches the setting and the host list
  * both, so a document with unsaved text that may save by itself again, such
- * as when auto save is turned on or a host's guard is removed, starts its
- * wait without another edit.
+ * as when auto save is turned on or its host's list loads, starts its wait
+ * without another edit.
  */
 export function editorPolicy(app: PolicySource): EditorStoreOptions {
   return {
@@ -35,10 +34,7 @@ export function editorPolicy(app: PolicySource): EditorStoreOptions {
     hostManual: (hostId) => {
       if (hostId === null) return undefined;
       const host = app.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId);
-      if (!host) return "The host's policy is not known here, so this file saves by hand.";
-      if (isProd(host)) return `${host.label} is a production host, so it never auto saves.`;
-      if (host.guarded) return `${host.label} is guarded, so it saves by hand.`;
-      return undefined;
+      return host ? undefined : "The host's policy is not known here, so this file saves by hand.";
     },
     watch: (changed) => {
       const hosts = app.hosts.subscribe(changed);

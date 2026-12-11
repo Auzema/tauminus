@@ -1,7 +1,8 @@
 # ADR 0042: Device state lives in a local database; projects and settings sync as documents
 
 - Status: accepted, amended 2026-12-01 (install runs; editor save cleanup
-  records) and 2026-12-02 (guard helper records)
+  records), 2026-12-02 (guard helper records) and 2026-12-11 (guard events
+  are deferred to #814)
 - Date: 2026-12-01
 
 ## Context
@@ -260,3 +261,11 @@ Amended 2026-12-02 for [ADR 0045](0045-guard-helper.md).
 - A verified agent registration persists its launch session and project
   sealed to the recordings key. Replay can attach that registration to
   an offline denial while locked, including after a desktop restart.
+
+## Amendment: guard events are deferred to #814
+
+Amended 2026-12-11 for issue #815. The agent probe state, the guard event
+database with its spool marks and sealed events, and the registrations it
+keeps for replay are deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814). The helper's
+install records stay.

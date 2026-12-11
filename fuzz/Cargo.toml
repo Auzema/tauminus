@@ -22,13 +22,7 @@ libfuzzer-sys = "=0.4.13"
 tauminus-agents = { path = "../crates/tauminus-agents" }
 tauminus-app = { path = "../crates/tauminus-app" }
 tauminus-domain = { path = "../crates/tauminus-domain" }
-tauminus-guard = { path = "../crates/tauminus-guard", features = ["fuzzing"] }
 tauminus-runtime = { path = "../crates/tauminus-runtime" }
-
-[[bin]]
-name = "broker_wire"
-path = "fuzz_targets/broker_wire.rs"
-doc = false
 
 [[bin]]
 name = "hook_journal"

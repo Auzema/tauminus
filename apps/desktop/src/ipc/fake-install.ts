@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // An in-memory install flow for tests and the `e2e` build. It keeps the backend's rules: one
-// claim per plan, the typed name checked here against the name the host gives, one install per
-// host, and a result that is success only when the script says the check found tmux.
+// claim per plan, one install per host, and a result that is success only when the script says the check found tmux.
 
 import type {
   InstallClient,
@@ -39,8 +38,6 @@ type FakeEnd =
 interface FakeInstallScript {
   /** Refuse the plan with this cause. */
   refusal?: RefusalView;
-  /** The host name to type, when the guard is on. */
-  confirmName?: string | null;
   commands?: readonly string[];
   sessions?: readonly string[];
   sessionsAtRisk?: boolean;
@@ -80,8 +77,6 @@ export class FakeInstalls implements InstallClient {
   script: FakeInstallScript = {};
   /** Every call, in order, as `name host`. */
   readonly calls: string[] = [];
-  /** Every typed name the run was given. */
-  readonly typed: (string | null)[] = [];
   #slots = new Map<string | null, InstallStatusView>();
   #counter = 0;
   #cancelled = new Set<string | null>();
@@ -141,7 +136,6 @@ export class FakeInstalls implements InstallClient {
             : "'sudo' '-n' '/usr/bin/apt-get' 'install' '-y' 'tmux'",
         ]),
       ],
-      confirmName: this.script.confirmName ?? null,
       expiresMs: 1_700_000_300_000,
     };
     this.#slots.set(host, { ...IDLE, phase: "offered", plan });
@@ -151,17 +145,12 @@ export class FakeInstalls implements InstallClient {
   async run(
     host: string | null,
     planId: string,
-    typedName: string | null,
     onEvent: (event: InstallEvent) => void,
   ): Promise<RunReply> {
     this.calls.push(`run ${host ?? "local"} ${planId}`);
-    this.typed.push(typedName);
     const slot = this.#slot(host);
     if (slot.phase !== "offered" || slot.plan?.id !== planId) {
       return refusedRun("plan-gone", "This approval was already used or replaced.");
-    }
-    if (slot.plan.confirmName !== null && typedName?.trim() !== slot.plan.confirmName) {
-      return refusedRun("name-mismatch", "The typed name does not match the host.");
     }
     const plan = slot.plan;
     this.#slots.set(host, {

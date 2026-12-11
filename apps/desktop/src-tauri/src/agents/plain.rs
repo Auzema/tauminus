@@ -8,16 +8,12 @@ use serde::Serialize;
 use specta::Type;
 use tauminus_agents::{LaunchPlan, LaunchRequest, Launcher};
 use tauminus_app::agents::{AgentError, StartRequest};
-use tauminus_app::ports::AgentRuntimeError;
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
-use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
 use tauri::ipc::Channel;
 use tauri::{Manager as _, State};
 
-use super::{
-    AgentKeyView, AgentStartView, AgentsState, HostGuards, PreflightInventory, guarded_start,
-};
+use super::{AgentKeyView, AgentStartView, AgentsState, PreflightInventory};
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
 };
@@ -122,38 +118,6 @@ fn start_of(
     ))
 }
 
-async fn check_plain_host(
-    agents: &AgentsState,
-    hosts: &crate::hosts::Hosts,
-    host: &HostRef,
-    cli: AgentCli,
-) -> Result<(), CommandError> {
-    if let HostRef::Saved(id) = host
-        && hosts
-            .book()?
-            .guarded(id)
-            .await
-            .map_err(|_| AgentError::Runtime(guarded_start()))?
-    {
-        if cli == AgentCli::ClaudeCode
-            && let Some(guard) = &agents.launch_guard
-        {
-            guard
-                .admit(id, cli)
-                .await
-                .map_err(|why| AgentError::Runtime(AgentRuntimeError::Unavailable(why)))?;
-        }
-        if cli == AgentCli::Codex {
-            return Err(AgentError::Runtime(AgentRuntimeError::Unavailable(
-                "Guarded Codex requires a tmux session.".into(),
-            ))
-            .into());
-        }
-        return Err(AgentError::Runtime(guarded_start()).into());
-    }
-    Ok(())
-}
-
 impl Start {
     async fn open(
         self,
@@ -254,7 +218,6 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     let host = request.host.clone();
     let mut link = super::launch_link(&hosts, &links, &host).await?;
     let size = TerminalSize::try_from(size)?;
-    check_plain_host(&agents, &hosts, &host, request.cli).await?;
     request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &host).await;
     let (preflight_book, folders) = preflight
         .0

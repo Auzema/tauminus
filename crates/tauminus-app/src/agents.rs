@@ -294,16 +294,10 @@ pub enum Applied {
 
 /// One agent session as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent display and guard-state flags for the agent list row"
-)]
 pub struct AgentRow {
     pub key: SessionKey,
-    /// The launch token the guard broker registered, if this session has one.
+    /// The launch token of a start this device made, if this session has one.
     pub agent: Option<LaunchToken>,
-    /// An active broker request supplies the displayed permission status.
-    pub guard_held: bool,
     /// `None` for a session found without a launch of Tauminus.
     pub cli: Option<AgentCli>,
     /// The CLI of a start this device observed, including an acknowledged retry.
@@ -312,9 +306,6 @@ pub struct AgentRow {
     /// The approval mode of a start this device observed, or updated while attached.
     /// Rediscovery of a session on the host cannot establish its launch mode.
     pub launch_mode: Option<AgentMode>,
-    /// The session was launched in full-access mode and its host has since become guarded.
-    /// Shell calls are refused until the session is restarted supervised.
-    pub guarded_full_access: bool,
     pub project: Option<ProjectId>,
     pub state: AgentState,
     pub confirmed_rule: Option<crate::ports::RuleRef>,
@@ -822,7 +813,7 @@ impl OrchestrationPermit {
             || record.state.has_exited()
             || !grant.is_active()
             || (self.mode == Some(AgentMode::FullAccess)
-                && (record.guarded_full_access || grant.parent_mode != AgentMode::FullAccess))
+                && grant.parent_mode != AgentMode::FullAccess)
         {
             return Err(crate::ports::Withheld::Stale);
         }
@@ -863,7 +854,6 @@ struct Record {
     cli: Option<AgentCli>,
     launch_cli: Option<AgentCli>,
     launch_mode: Option<AgentMode>,
-    guarded_full_access: bool,
     project: Option<ProjectId>,
     folder: Option<String>,
     state: AgentState,
@@ -894,10 +884,6 @@ struct Record {
 }
 
 impl Record {
-    fn state_with_guard(&self, permission: Option<HostTime>) -> AgentState {
-        permission.map_or(self.state, |since| self.state.awaiting_guard(since))
-    }
-
     /// Publish one fresh confirmation to the requester even when it repeats the
     /// current status. Other repeated confirmations can wait for the next flush.
     fn accept_evidence(&mut self, state: AgentState) -> bool {
@@ -1022,7 +1008,6 @@ struct Book {
     /// Within one server and second, session numbers bound the local time of a new row.
     tmux_starts: HashMap<(HostRef, tauminus_domain::RuntimeInstance, u64), BTreeMap<u64, u32>>,
     by_agent: HashMap<LaunchToken, SessionKey>,
-    guard_permissions: HashMap<(HostRef, LaunchToken), HostTime>,
     by_stream: HashMap<SessionId, SessionKey>,
     prompt_tickets: HashMap<SessionId, PromptTicket>,
     next_ticket: u64,
@@ -1086,14 +1071,6 @@ impl OrchestrationBook {
     fn remove_session(&mut self, key: &SessionKey) {
         self.grants.remove(key);
         self.receivers.remove(key);
-    }
-
-    fn host_became_guarded(&mut self, host: &HostRef) {
-        for grant in self.grants.values_mut().flatten() {
-            if &grant.host_id == host {
-                grant.downgrade_to_supervised();
-            }
-        }
     }
 }
 
@@ -1201,8 +1178,7 @@ impl Book {
 
     fn cancellable_record(&mut self, key: &SessionKey) -> Result<&mut Record, AgentError> {
         let record = self.records.get(key).ok_or(AgentError::NotFound)?;
-        let permission = self.guard_permission_since(key, record);
-        if !record.state_with_guard(permission).can_cancel() {
+        if !record.state.can_cancel() {
             return Err(AgentRuntimeError::Unavailable(
                 "the agent must have a current, active task to cancel".into(),
             )
@@ -1330,14 +1306,6 @@ impl Book {
         self.tracking.get(host).copied().unwrap_or_default()
     }
 
-    fn guard_permission_since(&self, key: &SessionKey, record: &Record) -> Option<HostTime> {
-        record.agent.as_ref().and_then(|token| {
-            self.guard_permissions
-                .get(&(key.host.clone(), token.clone()))
-                .copied()
-        })
-    }
-
     /// Derive attention from the last published row while the book is locked.
     fn publish_row(&mut self, key: &SessionKey, changes: &broadcast::Sender<AgentChange>) {
         if let Some(record) = self.records.get(key) {
@@ -1350,17 +1318,14 @@ impl Book {
     }
 
     fn row(&self, key: &SessionKey, record: &Record) -> AgentRow {
-        let permission = self.guard_permission_since(key, record);
         AgentRow {
             key: key.clone(),
             agent: record.agent.clone(),
             cli: record.cli,
             launch_cli: record.launch_cli,
             launch_mode: record.launch_mode,
-            guarded_full_access: record.guarded_full_access,
             project: record.project.clone(),
-            guard_held: permission.is_some(),
-            state: record.state_with_guard(permission),
+            state: record.state,
             confirmed_rule: record
                 .confirmed_rule
                 .as_ref()
@@ -1375,10 +1340,8 @@ impl Book {
                 .question
                 .as_ref()
                 .and_then(|(revision, asked, text)| {
-                    (permission.is_none()
-                        && record.state.prompt_revision() == *revision
-                        && !record.state.is_stale())
-                    .then(|| (*asked, text.clone()))
+                    (record.state.prompt_revision() == *revision && !record.state.is_stale())
+                        .then(|| (*asked, text.clone()))
                 }),
             attached: record.attached,
             unseen: record.state.is_unseen(record.seen_serial[0]),
@@ -1463,53 +1426,10 @@ impl AgentSessions {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Updates permissions from the broker's authoritative pending set. Multiple
-    /// calls from one agent are a single status until its last call is gone.
-    pub fn set_guard_permissions(&self, waiting: HashSet<(HostRef, LaunchToken)>) {
-        let mut book = self.book();
-        let now = (self.clock)();
-        let old = std::mem::take(&mut book.guard_permissions);
-        let changed: Vec<_> = old
-            .keys()
-            .filter(|id| !waiting.contains(*id))
-            .chain(waiting.iter().filter(|id| !old.contains_key(*id)))
-            .filter_map(|(host, token)| {
-                book.by_agent
-                    .get(token)
-                    .filter(|key| &key.host == host)
-                    .cloned()
-            })
-            .collect();
-        book.guard_permissions = waiting
-            .into_iter()
-            .map(|id| {
-                let since = old.get(&id).copied().unwrap_or(now);
-                (id, since)
-            })
-            .collect();
-        for key in changed {
-            // A second permission can arrive within the same clock tick. Its
-            // matching timestamp cannot extend consent for the previous one.
-            if let Some(id) = book.records.get(&key).and_then(|record| record.attached) {
-                book.prompt_tickets.remove(&id);
-            }
-            self.publish(&mut book, &key);
-        }
-    }
-
     /// Sends the row of `key` to subscribers, if it has a record. Called
     /// with the book locked, so changes go out in the order they happened.
     fn publish(&self, book: &mut Book, key: &SessionKey) {
         book.publish_row(key, &self.changes);
-    }
-
-    /// Refresh guard evidence on the existing ordered list stream. A run
-    /// change must not replace subscriptions and lose pending attention edges.
-    pub(crate) fn guard_registrations_changed(&self, keys: &[SessionKey]) {
-        let mut book = self.book();
-        for key in keys {
-            self.publish(&mut book, key);
-        }
     }
 
     /// Publish changes immediately. Coalesce repeat confirmations across all rows
@@ -1631,7 +1551,6 @@ impl AgentSessions {
                 .clone_from(&checked.root_directories);
         }
         let mut start = AgentStart {
-            guard: None,
             host: request.host.clone(),
             retry_binding: None,
             link,
@@ -1669,7 +1588,6 @@ impl AgentSessions {
                 cli: Some(request.cli),
                 launch_cli: Some(request.cli),
                 launch_mode: started.mode,
-                guarded_full_access: false,
                 project: request.project,
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -1740,7 +1658,6 @@ impl AgentSessions {
         let (authorized, permit) =
             self.worker_dispatch(&request, checked_checkout.as_ref(), caller)?;
         let mut start = AgentStart {
-            guard: None,
             host: authorized.host_id.clone(),
             retry_binding: None,
             link,
@@ -1769,7 +1686,6 @@ impl AgentSessions {
                 cli: Some(request.cli),
                 launch_cli: Some(request.cli),
                 launch_mode: started.mode,
-                guarded_full_access: false,
                 project: Some(authorized.project_id),
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -1813,14 +1729,6 @@ impl AgentSessions {
         if parent_exited {
             book.orchestration.revoke_grant(&request.parent_session);
             return Err(AgentError::Orchestration(OrchestrationError::Revoked));
-        }
-        if book
-            .records
-            .get(&request.parent_session)
-            .is_some_and(|record| record.guarded_full_access)
-            && let Some(Some(grant)) = book.orchestration.grants.get_mut(&request.parent_session)
-        {
-            grant.downgrade_to_supervised();
         }
         let grant = book
             .orchestration
@@ -1975,7 +1883,6 @@ impl AgentSessions {
                             cli: Some(found.cli),
                             launch_cli: Some(found.cli),
                             launch_mode: found.started.mode,
-                            guarded_full_access: false,
                             project: found.project,
                             folder: found.folder,
                             state: AgentState::launched(HostTime::default()),
@@ -2042,13 +1949,12 @@ impl AgentSessions {
             let (Some(cli), Some(conversation)) = (record.cli, record.conversation.clone()) else {
                 return Err(AgentError::NoConversation);
             };
-            let mode = if record.guarded_full_access || current_default == AgentMode::Supervised {
+            let mode = if current_default == AgentMode::Supervised {
                 AgentMode::Supervised
             } else {
                 record.launch_mode.unwrap_or_default()
             };
             let start = AgentStart {
-                guard: None,
                 host: key.host.clone(),
                 retry_binding: None,
                 link,
@@ -2074,7 +1980,6 @@ impl AgentSessions {
                 cli: Some(start.cli),
                 launch_cli: Some(start.cli),
                 launch_mode: started.mode,
-                guarded_full_access: false,
                 project,
                 folder: start.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -2117,7 +2022,6 @@ impl AgentSessions {
                 cli,
                 launch_cli: None,
                 launch_mode: None,
-                guarded_full_access: false,
                 project,
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
@@ -2168,7 +2072,6 @@ impl AgentSessions {
                 cli,
                 launch_cli: None,
                 launch_mode: None,
-                guarded_full_access: false,
                 project: None,
                 folder: None,
                 state: AgentState::discovered(HostTime::default()),
@@ -2351,32 +2254,6 @@ impl AgentSessions {
         conversation: AgentRef,
     ) -> Result<(), AgentError> {
         self.update(key, |record| record.conversation = Some(conversation))
-    }
-
-    /// Marks every full-access session running on `host` as guarded and returns
-    /// their launch tokens so callers can unregister or deny them in the guard
-    /// broker.
-    pub fn host_became_guarded(&self, host: &HostRef) -> Vec<LaunchToken> {
-        let mut book = self.book();
-        let mut changed = Vec::new();
-        let mut tokens = Vec::new();
-        for (key, record) in &mut book.records {
-            if &key.host == host
-                && record.launch_mode == Some(AgentMode::FullAccess)
-                && !record.guarded_full_access
-            {
-                record.guarded_full_access = true;
-                changed.push(key.clone());
-                if let Some(token) = &record.agent {
-                    tokens.push(token.clone());
-                }
-            }
-        }
-        book.orchestration.host_became_guarded(host);
-        for key in &changed {
-            self.publish(&mut book, key);
-        }
-        tokens
     }
 
     /// What reports status on `host` now. Records keep their state: a
@@ -3154,7 +3031,6 @@ impl AgentSessions {
                 cli: Some(request.cli),
                 launch_cli: Some(request.cli),
                 launch_mode,
-                guarded_full_access: false,
                 project: request.project,
                 folder: request.folder,
                 state: AgentState::launched(HostTime::default()),
@@ -3502,11 +3378,7 @@ impl AgentSessions {
             && self.sessions.meta(id).is_ok()
             && book.records.get(&ticket.offer.key).is_some_and(|record| {
                 let state = record.state;
-                !record.guarded_full_access
-                    && book
-                        .guard_permission_since(&ticket.offer.key, record)
-                        .is_none()
-                    && !state.is_stale()
+                !state.is_stale()
                     && agent_gate::check(&state) == Err(Refusal::NeedsInput)
                     && ticket.revision == state.prompt_revision()
                     && ticket.changed_at == state.changed_at()
@@ -3549,26 +3421,6 @@ impl AgentSessions {
 
         let refused =
             |refusal, confirmation| InputRefused::new(id, Some(key.clone()), refusal, confirmation);
-        if record.guarded_full_access {
-            book.prompt_tickets.remove(&id);
-            let reason = if confirmed.is_some() {
-                Refusal::Changed
-            } else {
-                Refusal::Unknown
-            };
-            return Err(refused(reason, None));
-        }
-        // A broker permission is resolved through the guard UI. It cannot
-        // use a terminal prompt confirmation, even if one was already offered.
-        if book.guard_permission_since(&key, record).is_some() {
-            book.prompt_tickets.remove(&id);
-            let reason = if confirmed.is_some() {
-                Refusal::Changed
-            } else {
-                Refusal::NeedsInput
-            };
-            return Err(refused(reason, None));
-        }
         if matches!(mode, GateMode::UserSend) {
             return agent_gate::check_user_send(&state).map_err(|reason| refused(reason, None));
         }
@@ -3727,14 +3579,6 @@ impl AgentSessions {
         let check: crate::ports::BeginWrite = Box::new(move |write| {
             let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
             if book.current_stream_key(id).as_ref() != Some(&key) {
-                return false;
-            }
-            if book
-                .records
-                .get(&key)
-                .and_then(|record| book.guard_permission_since(&key, record))
-                .is_some()
-            {
                 return false;
             }
             let Some(record) = book.records.get_mut(&key) else {
@@ -3976,15 +3820,6 @@ impl AgentSessions {
     /// a session flags it, so no password or agent forwarding goes to it.
     pub fn is_agent(&self, key: &SessionKey) -> bool {
         self.book().records.contains_key(key)
-    }
-
-    /// The stream currently attached to this launch on this host.
-    #[must_use]
-    pub fn recording_stream(&self, host: &HostRef, launch: &LaunchToken) -> Option<SessionId> {
-        let book = self.book();
-        let key = book.by_agent.get(launch).filter(|key| &key.host == host)?;
-        let stream = book.records.get(key)?.attached?;
-        (book.current_stream_key(stream).as_ref() == Some(key)).then_some(stream)
     }
 
     /// The observed launch attached to this exact terminal stream.

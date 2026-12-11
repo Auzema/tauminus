@@ -315,13 +315,13 @@ export interface EditorStoreOptions {
   /** The `files.autoSave` setting. Off when not given. */
   readonly autoSave?: () => boolean;
   /**
-   * Why a host saves only by hand (guarded or production), as the host list
-   * says now; none when it may auto save. The backend checks again.
+   * Why a host saves only by hand (one the host list does not know), as the
+   * host list says now; none when it may auto save. The backend checks again.
    */
   readonly hostManual?: (hostId: string | null) => string | undefined;
   /**
-   * Calls back when what `hostManual` says may have changed, such as a host
-   * turning guarded. The store reads both again on every change of its own,
+   * Calls back when what `hostManual` says may have changed, such as the
+   * host list loading. The store reads both again on every change of its own,
    * and once more when an automatic save is due.
    */
   readonly watch?: (changed: () => void) => unknown;
@@ -873,7 +873,7 @@ export class EditorStore {
     if (!this.#autoSaveOf(this.#snapshot.docs.get(projectId)).on) return;
     const timer = setTimeout(() => {
       this.#timers.delete(projectId);
-      // Asked again when it is due: the host may have turned guarded meanwhile.
+      // Asked again when it is due: the host may have been removed meanwhile.
       if (this.#autoSaveOf(this.#snapshot.docs.get(projectId)).on)
         void this.save(projectId, "auto");
       else this.#refresh();

@@ -217,7 +217,7 @@ function linkWord(link: LinkView | undefined): string {
  * never changes and the row is not highlighted; on success the sheet
  * dismisses.
  */
-export function useOpenRow(shell: Workbench, dismiss: () => void, dismissForApproval = dismiss) {
+export function useOpenRow(shell: Workbench, dismiss: () => void) {
   const [opening, setOpening] = useState<string | null>(null);
   const busy = useRef(false);
   const mounted = useRef(true);
@@ -232,14 +232,6 @@ export function useOpenRow(shell: Workbench, dismiss: () => void, dismissForAppr
   const open = async (target: OpenRow, accept?: () => boolean) => {
     if (busy.current || herdr || (accept && !accept())) return;
     const { row } = target;
-    const call = shell.heldCalls
-      .getSnapshot()
-      .find((item) => item.hostId === row.key.hostId && item.agent === row.agent);
-    if (call) {
-      dismissForApproval();
-      shell.heldCalls.open(call);
-      return;
-    }
     const hostId = row.key.hostId;
     const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
     // a. A live tab for the key, even when the row is stale: the agent's own

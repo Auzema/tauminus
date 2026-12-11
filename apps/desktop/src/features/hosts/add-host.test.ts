@@ -76,7 +76,6 @@ function saved(settings: HostView["settings"] = {}): HostView {
     settings,
     target: null,
     problem: null,
-    guarded: false,
     forwardsAgent: false,
     forwards: [],
     startup: [],

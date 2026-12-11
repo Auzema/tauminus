@@ -1472,15 +1472,15 @@ struct Rig {
     topology: Topology,
     /// The pane the last agent start answered with.
     pane: StdMutex<Option<LaunchPane>>,
-    /// What admits an agent start: open until a test turns the guard on.
+    /// What admits an agent start: open until a test removes the host.
     admission: Arc<Admission>,
 }
 
-/// The saved hosts' decision whether an agent may start: the guard is off
-/// until [`Admission::guard`] turns it on, which also bumps the revision the
-/// decision's fence watches, as an edit of the host list does.
+/// The saved hosts' decision whether an agent may start: the host is there
+/// until [`Admission::remove_host`] removes it, which also bumps the revision
+/// the decision's fence watches, as an edit of the host list does.
 struct Admission {
-    guarded: StdMutex<bool>,
+    removed: StdMutex<bool>,
     revision: tokio::sync::watch::Sender<u64>,
     /// The lock the list publishes a change under, which the fence holds from
     /// its check to the end of the queueing.
@@ -1490,9 +1490,9 @@ struct Admission {
 }
 
 impl Admission {
-    fn guard(&self) {
+    fn remove_host(&self) {
         let _order = lock(&self.order);
-        *lock(&self.guarded) = true;
+        *lock(&self.removed) = true;
         self.revision.send_modify(|revision| *revision += 1);
         lock(&self.log).push("edit published");
     }
@@ -1511,9 +1511,9 @@ impl crate::ports::AgentAdmission for Admission {
         _host: &'a tauminus_domain::HostId,
     ) -> BoxFuture<'a, Result<crate::ports::AdmissionFence, crate::ports::AgentRuntimeError>> {
         Box::pin(async move {
-            if *lock(&self.guarded) {
+            if *lock(&self.removed) {
                 return Err(crate::ports::AgentRuntimeError::Unavailable(
-                    "agents wait for the guard on guarded hosts".into(),
+                    "the host was removed".into(),
                 ));
             }
             Ok(crate::ports::AdmissionFence::new(
@@ -1529,7 +1529,7 @@ fn rig(server: Server) -> Rig {
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let connections = Arc::new(Connections::new(Arc::new(Connector(host.clone()))));
     let admission = Arc::new(Admission {
-        guarded: StdMutex::new(false),
+        removed: StdMutex::new(false),
         revision: tokio::sync::watch::channel(0).0,
         order: Arc::default(),
         log: StdMutex::default(),
@@ -5068,9 +5068,9 @@ mod agent {
     /// that came before, the host was still one that takes agents. The
     /// decision is a fence on the whole start, not a check made first.
     #[tokio::test]
-    async fn a_guard_turned_on_while_the_preflight_is_paused_sends_nothing() {
+    async fn a_host_removed_while_the_preflight_is_paused_sends_nothing() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = Arc::new(rig(Server::new("3.4")));
@@ -5096,13 +5096,13 @@ mod agent {
             assert!(!rig.host.created_any());
             assert!(rig.server().sessions.is_empty());
         }
-        // Once the guard is on, a start is refused at the decision, before the
-        // host is asked anything.
+        // Once the host is removed, a start is refused at the decision, before
+        // the host is asked anything.
         let rig = rig(Server::new("3.4"));
-        rig.admission.guard();
+        rig.admission.remove_host();
         let refused = rig.start_agent(&start_of(&["/usr/bin/claude"])).await;
         assert!(
-            matches!(&refused, Err(TmuxError::CheckFailed(why)) if why.contains("guard")),
+            matches!(&refused, Err(TmuxError::CheckFailed(why)) if why.contains("removed")),
             "{refused:?}"
         );
         assert_eq!(rig.host.seen(), []);
@@ -5114,7 +5114,7 @@ mod agent {
     #[tokio::test]
     async fn an_edit_after_the_send_leaves_the_start_to_finish_with_a_row() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = rig(Server::new("3.4"));
@@ -5156,7 +5156,7 @@ mod agent {
     #[tokio::test]
     async fn a_change_published_between_the_fence_poll_and_the_queueing_sends_nothing() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             for nth in [1, 2, 3] {
@@ -5181,7 +5181,7 @@ mod agent {
     #[tokio::test]
     async fn a_change_published_as_the_create_is_handed_to_the_channel_sends_nothing() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = rig(Server::new("3.4"));
@@ -5266,7 +5266,7 @@ mod agent {
     #[tokio::test]
     async fn a_change_that_comes_while_the_create_is_queued_waits_for_it_and_follows_it() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = rig(Server::new("3.4"));
@@ -5307,7 +5307,7 @@ mod agent {
         let admission = Arc::clone(&rig.admission);
         // The change comes as the fourth channel opens: the probe after the
         // create, long after the command was queued.
-        rig.host.state().edit_on_open = Some((4, Box::new(move || admission.guard())));
+        rig.host.state().edit_on_open = Some((4, Box::new(move || admission.remove_host())));
         let made = rig.start_agent(&start_of(&["/usr/bin/claude"])).await;
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(rig.server().sessions.len(), 1);

@@ -354,8 +354,6 @@ fn the_refusal_messages_are_fixed_and_free_of_connectors() {
         Refusal::InProgress,
         Refusal::NoLiveLink,
         Refusal::ProbeFailed,
-        Refusal::GuardUnavailable,
-        Refusal::NameMismatch,
         Refusal::NothingToCancel,
         Refusal::Stopping,
         Refusal::Finishing,

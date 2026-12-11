@@ -19,7 +19,6 @@ mod flow;
 pub mod forge;
 mod forward;
 pub mod git_status;
-mod guard;
 mod history;
 pub mod host_install;
 mod host_status;
@@ -71,11 +70,6 @@ pub use forward::{
     Bind, BindAddress, Destination, Exposure, Forward, ForwardError, ForwardHost, ForwardKind,
     ForwardRule, MAX_FORWARDS, MAX_PROCESS_NAME, PortConflict, PortOwner, ProcessName,
     SUGGESTED_PORTS, ServiceState, clean_text, suggest_port, suggestion_window,
-};
-pub use guard::{
-    CheckFailure, Decision, DenyReason, Finding, GuardSettings, MAX_LINE, MAX_PATTERNS,
-    MAX_POLICY_PATTERNS, Pattern, PatternError, Policy, PolicyRevision, Rule, Verdict,
-    VerdictClass, agent_decision, pane_decision,
 };
 pub use history::{
     EXCERPT_FROM, ExitFilter, HistoryEntry, HistoryHit, HistoryQuery, HistoryQueryError,

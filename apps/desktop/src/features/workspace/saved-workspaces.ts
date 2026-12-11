@@ -72,12 +72,12 @@ function unavailablePane(label: string, message: string, saved: PaneLaunchSpec):
   return { kind: "unavailable", label, message, saved };
 }
 
-/** Whether a pane shows a question: a password or host key, a failed connect, a production check. */
+/** Whether a pane shows a question: a password or host key, a paste, or a failed connect. */
 export function asksUser(terminal: TerminalController | undefined): boolean {
   if (!terminal) return false;
   return (
     terminal.getPrompt() !== undefined ||
-    terminal.getGuardRequest() !== undefined ||
+    terminal.getPasteRequest() !== undefined ||
     terminal.getStatus().kind === "failed"
   );
 }

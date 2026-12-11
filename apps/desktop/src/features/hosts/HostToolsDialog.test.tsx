@@ -216,21 +216,6 @@ async function nested() {
 }
 
 describe("Host tools edit form", () => {
-  it("turns the prod guard on with a deny pattern", async () => {
-    const client = fakeHosts();
-    await client.saveHost({ label: "db", address: "db.internal" });
-    const { screen, hosts, left } = await open(client, { host: "db" });
-    expect(hosts()[0]!.guarded).toBe(false);
-    await screen.getByText("Prod guard").click();
-    await choose(picker(screen, "Check commands before they run"), "on");
-    await screen.getByLabelText(/Always ask before/).fill("systemctl stop *");
-    await screen.getByRole("button", { name: "Save" }).click();
-    await expect.poll(left).toBe(true);
-    const saved = hosts()[0]!;
-    expect(saved.guarded).toBe(true);
-    expect(saved.settings.guard).toEqual({ enabled: true, allow: [], deny: ["systemctl stop *"] });
-  });
-
   it("orders startup snippets, and keeps them when the library is not loaded", async () => {
     const client = fakeHosts();
     await client.saveHost({ label: "db", address: "db.internal", startup: ["tmux"] });
@@ -629,18 +614,6 @@ describe("Host tools edit form", () => {
       value: "agent/socket",
       message: "agent/socket is not an absolute path",
     },
-    {
-      field: /^Always ask before/u,
-      value: "rm *".repeat(17),
-      message: `${"rm *".repeat(17)}: a pattern is 1 to 256 characters with no control characters and at most 16 *`,
-      section: "Prod guard",
-    },
-    {
-      field: /^Never ask before/u,
-      value: "* --help",
-      message: "* --help: an allow pattern starts with a command name, such as rm -rf /tmp/*",
-      section: "Prod guard",
-    },
   ])('shows "$message" at its field and saves nothing', async (test) => {
     const client = fakeHosts();
     await client.saveHost({
@@ -808,8 +781,7 @@ describe("Host tools edit form", () => {
   });
   it("keeps what a host inherited when its group is deleted from the host form", async () => {
     const client = fakeHosts();
-    const guard = { enabled: true, allow: [], deny: ["reboot"] };
-    await client.saveGroup({ name: "ops", settings: { port: 2222, user: "ops", guard } });
+    await client.saveGroup({ name: "ops", settings: { port: 2222, user: "ops" } });
     const group = (await client.list()).groups[0]!.id;
     await client.saveHost({ label: "db", address: "db.lan", group });
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
@@ -819,8 +791,8 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await expect.poll(groups).toEqual([]);
-    // The delete copied port and guard onto the host; the draft takes them,
-    // and the user typed before stays.
+    // The delete copied port and user onto the host; the draft takes the
+    // port, and the user typed before stays.
     await expect.element(screen.getByLabelText("Port", { exact: true })).toHaveValue("2222");
     await expectPicked(picker(screen, "Group"), "");
     await expect.element(user).toHaveValue("me");
@@ -828,8 +800,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     const saved = hosts()[0]!;
-    expect(saved.settings).toMatchObject({ port: 2222, user: "me", guard });
-    expect(saved.guarded).toBe(true);
+    expect(saved.settings).toMatchObject({ port: 2222, user: "me" });
     expect(saved.group).toBeNull();
     expect(saved.notes).toBe("moved");
   });
@@ -889,31 +860,6 @@ describe("Host tools edit form", () => {
       expect(hosts().find((item) => item.label === "web")?.group).toBe("parent");
     },
   );
-
-  it("keeps the guard a deleted group gave an untagged host beside a pattern typed here", async () => {
-    const client = fakeHosts();
-    await client.saveGroup({
-      name: "ops",
-      settings: { guard: { enabled: true, allow: ["ls *"], deny: ["reboot"] } },
-    });
-    const group = (await client.list()).groups[0]!.id;
-    await client.saveHost({ label: "db", address: "db.lan", group });
-    const { screen, hosts, groups, left } = await open(client, { host: "db" });
-    expect(hosts()[0]!.guarded).toBe(true);
-    await screen.getByText("Prod guard").click();
-    await screen.getByLabelText(/Always ask before/u).fill("rm *");
-    await screen.getByRole("button", { name: "Edit group" }).click();
-    await screen.getByRole("button", { name: "Delete" }).click();
-    await screen.getByRole("button", { name: "Confirm delete" }).click();
-    await expect.poll(groups).toEqual([]);
-    await screen.getByRole("button", { name: "Save" }).click();
-    await expect.poll(left).toBe(true);
-    const saved = hosts()[0]!;
-    expect(saved.settings.guard?.enabled).toBe(true);
-    expect(saved.settings.guard?.allow).toEqual(["ls *"]);
-    expect(saved.settings.guard?.deny?.toSorted()).toEqual(["reboot", "rm *"]);
-    expect(saved.guarded).toBe(true);
-  });
 
   it("keeps the variables a deleted group gave when only the history choice changed", async () => {
     const client = fakeHosts();
@@ -1305,14 +1251,12 @@ describe("Host tools edit form", () => {
     const client = fakeHosts();
     await client.saveGroup({
       name: "ops",
-      settings: { port: 2222, guard: { enabled: true, allow: [], deny: [] } },
+      settings: { port: 2222 },
     });
     const group = (await client.list()).groups[0]!.id;
     await client.saveHost({ label: "db", address: "db.lan", group });
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
     await screen.getByRole("textbox", { name: /^Port/u }).fill("2200");
-    await screen.getByText("Prod guard").click();
-    await choose(picker(screen, "Check commands before they run"), "off");
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
@@ -1321,8 +1265,6 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     expect(hosts()[0]!.settings.port).toBe(2200);
-    expect(hosts()[0]!.settings.guard?.enabled).toBe(false);
-    expect(hosts()[0]!.guarded).toBe(false);
   });
 
   it("shows the highlight sets a host gets from its groups apart from its own", async () => {
@@ -1381,49 +1323,6 @@ describe("Host tools edit form", () => {
 
     const db = await open(client, { host: "db" });
     await expect.element(db.screen.getByText("Inherited from ops: bastion")).toBeVisible();
-  });
-
-  it("shows the guard a prod host inherits, and its groups' patterns apart from its own", async () => {
-    const client = fakeHosts();
-    await client.saveGroup({
-      name: "all",
-      settings: { guard: { enabled: true, allow: ["ls *"], deny: ["reboot"] } },
-    });
-    const all = (await client.list()).groups[0]!.id;
-    await client.saveGroup({
-      name: "ops",
-      parent: all,
-      settings: { guard: { enabled: false, allow: [], deny: ["rm *"] } },
-    });
-    const ops = (await client.list()).groups.find((item) => item.name === "ops")!.id;
-    await client.saveHost({
-      label: "db",
-      address: "db.lan",
-      group: ops,
-      tags: ["prod"],
-      settings: { guard: { enabled: null, allow: [], deny: ["shutdown *"] } },
-    });
-    const { screen, hosts } = await open(client, { host: "db" });
-    expect(hosts()[0]!.guarded).toBe(false);
-    await screen.getByText("Prod guard").click();
-    const choice = picker(screen, "Check commands before they run");
-    await expect.element(choice).toHaveTextContent("Inherit: Off (from ops)");
-    await expect.element(screen.getByLabelText(/Always ask before/u)).toHaveValue("shutdown *");
-    const items = (name: string) =>
-      screen
-        .getByRole("list", { name })
-        .getByRole("listitem")
-        .elements()
-        .map((item) => item.textContent);
-    await expect
-      .element(screen.getByRole("list", { name: "Groups also ask before" }))
-      .toBeVisible();
-    expect(items("Groups also ask before")).toEqual(["rm * from ops", "reboot from all"]);
-    expect(items("Groups also never ask before")).toEqual(["ls * from all"]);
-    // Without a group the prod tag decides.
-    await choose(picker(screen, "Group"), "");
-    await expect.element(choice).toHaveTextContent("Inherit: On (tagged prod)");
-    expect(screen.getByRole("list", { name: "Groups also ask before" }).query()).toBeNull();
   });
 
   it.each(["save", "delete"] as const)(
@@ -1564,18 +1463,6 @@ describe("Host tools group form", () => {
       value: Array.from({ length: 9 }, (_, i) => `j${i}.lan`).join(", "),
       message: "At most 8 jump hosts",
     },
-    {
-      field: /^Never ask before/u,
-      value: "rm? -rf",
-      message: "rm? -rf: an allow pattern starts with a command name, such as rm -rf /tmp/*",
-      section: "Prod guard",
-    },
-    {
-      field: /^Always ask before/u,
-      value: Array.from({ length: 101 }, (_, i) => `stop ${i}`).join("\n"),
-      message: "At most 100 patterns",
-      section: "Prod guard",
-    },
   ])('shows a group\'s "$message" at its field and saves nothing', async (test) => {
     const client = fakeHosts();
     await client.saveGroup({ name: "ops", settings: {} });
@@ -1606,7 +1493,7 @@ describe("Host tools group form", () => {
   });
 });
 
-async function guardedTools(settings: { user?: string } = {}) {
+async function helperTools(settings: { user?: string } = {}) {
   const client = fakeHosts();
   await client.saveHost({ label: "prod-web", address: "10.0.0.5", tags: ["prod"], settings });
   const guard = new FakeGuard();
@@ -1630,7 +1517,7 @@ async function guardedTools(settings: { user?: string } = {}) {
 
 describe("Host tools guard helper", () => {
   it("offers the supervised helper an update and records the confirmed versioned destination", async () => {
-    const { app, guard, shown } = await guardedTools();
+    const { app, guard, shown } = await helperTools();
     guard.setHost(shown.id, { older: "0.0.2" });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);
     const part = page.getByRole("region", { name: "Guard helper" });
@@ -1650,7 +1537,7 @@ describe("Host tools guard helper", () => {
     ]);
   });
 
-  it("offers confirmed helper installation for guarded and unguarded SSH hosts only", async () => {
+  it("offers confirmed helper installation for SSH hosts only, prod or not", async () => {
     const client = fakeHosts();
     await client.saveHost({ label: "prod-web", address: "p.lan", tags: ["prod"] });
     await client.saveHost({ label: "dev", address: "d.lan", tags: [] });
@@ -1716,7 +1603,7 @@ describe("Host tools guard helper", () => {
   });
 
   it("hides a manual step from a reconnect until the login it goes through is read", async () => {
-    const { app, guard, shown } = await guardedTools();
+    const { app, guard, shown } = await helperTools();
     guard.setHost(shown.id, {
       checkFailed: true,
       login: loginAt("me@10.0.0.5:22", ["j@a.lan:22"]),
@@ -1753,8 +1640,8 @@ describe("Host tools guard helper", () => {
     expect(manual.elements()).toHaveLength(0);
   });
 
-  it("says a guarded host whose link is down is not connected, and offers the install once it reconnects", async () => {
-    const { app, guard, shown } = await guardedTools();
+  it("says an SSH host whose link is down is not connected, and offers the install once it reconnects", async () => {
+    const { app, guard, shown } = await helperTools();
     guard.setHost(shown.id, { checkFailed: true, noLink: true });
     setFakeLink(shown.id, {
       kind: "unreachable",
@@ -1779,7 +1666,7 @@ describe("Host tools guard helper", () => {
   });
 
   it("shows why a connected Windows host has no helper, with nothing to retry", async () => {
-    const { app, guard, shown } = await guardedTools();
+    const { app, guard, shown } = await helperTools();
     // The backend stops at the host's system: its status names no login.
     guard.setHost(shown.id, { windows: true });
     expect((await guard.helperStatus(shown.id)).login).toBeNull();
@@ -1793,7 +1680,7 @@ describe("Host tools guard helper", () => {
 
   it("keeps the offer for the user a vault identity logs in as", async () => {
     // The list says ops; the host's identity logs in as deploy, without a helper.
-    const { app, guard, shown } = await guardedTools({ user: "ops" });
+    const { app, guard, shown } = await helperTools({ user: "ops" });
     expect(shown.target?.destination.user).toBe("ops");
     guard.setHost(shown.id, { login: loginAt("deploy@10.0.0.5:22") });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);

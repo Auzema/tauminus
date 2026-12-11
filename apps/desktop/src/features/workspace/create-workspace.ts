@@ -175,7 +175,7 @@ export function createWorkspace(
             }
           : {}),
         ...(spec ? { spec } : {}),
-        ...(savedHostId(spec) ? { guard: app.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
+        ...(savedHostId(spec) ? { prod: app.hosts.prodMarkFor(savedHostId(spec) ?? "") } : {}),
         ...(app.terminalTools.historyClient
           ? { beginRecord: () => app.terminalTools.recorderFor(paneId, spec) }
           : {}),

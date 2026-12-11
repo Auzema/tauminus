@@ -279,7 +279,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 8-R6 Font, size, colour scheme, cursor, shortcuts.
 - 8-R7 Shell integration where supported: working directory, command boundaries, completion time, exit code.
 - 8-R8 New output, errors and interaction requests are marked.
-- 8-R9 Pasting several lines, or sending input to another session, always shows the target. On a production host a multi-line paste asks first.
+- 8-R9 Pasting several lines, or sending input to another session, always shows the target. On a production host a multi-line paste asks first. Deferred to #814.
 
 ## 9 Coding agents and the Agents list (spec:595-665)
 
@@ -354,7 +354,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 11-R10 Previews for text, code and images; metadata for formats that cannot be shown. A file too large or binary shows its information or can be downloaded.
 - 11-R11 Editor: syntax highlighting per language, line numbers, find and replace, undo and redo, save, save as; knows encoding, line endings, read-only files, unsaved changes (ADR 0041). Enter keeps the indent and adds a level after an opener. Status bar shows language, line and column, indent, encoding, line endings.
 - 11-R12 Auto save writes shortly after typing stops and can be turned off. The backend checks eligibility before starting the save and again before replacing the destination.
-- 11-R13 Guarded and production hosts and failed saves require manual save. A read-only file can only be saved to a new writable path. If eligibility cannot be verified, the edits stay unsaved.
+- 11-R13 Failed saves require manual save; manual save on guarded and production hosts is deferred to #814. A read-only file can only be saved to a new writable path. If eligibility cannot be verified, the edits stay unsaved.
 - 11-R14 Save state reads Saved with the time, Saving, Unsaved, or Not saved.
 - 11-R15 Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary files show their information, **Download** and **Open in terminal**.
 - 11-R16 Before replacing a file, check for external changes against its last confirmed saved version or, if not saved yet, the opened version. On a conflict, keep the edits and offer Reload, Compare or Overwrite.
@@ -499,7 +499,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 19-R9 A lost connection or reconnect updates control and participant state.
 - 19-R10 Team logs: viewing and export rights, retention. Team sign-in policy, 2FA, SSO, member lifecycle.
 - 19-R11 An admin log (rights changes, shares) is searchable by those allowed and holds no secret.
-- 19-R12 Admins can enforce prod guard rules for the team, and they apply to agents too.
+- 19-R12 Admins can enforce prod guard rules for the team, and they apply to agents too. Moved to #814.
 
 ## 20 Import, export, cloud inventory (spec:999-1011)
 
@@ -590,11 +590,11 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 25.1 Saved configuration, the client connection, the remote process and a running task are four separate states.
 - 25.2 A state is shown only with data that confirms it; without that data the app says Unknown or "last known at…".
 - 25.3 Overwriting or deleting data, ending a process, changing rights and running a command on several targets always state their scope.
-- 25.4 A command with a large impact on a production host shows the command and its project and asks the user to type the host name. This holds for commands an agent runs as well as commands a person types (section 27).
+- 25.4 A command with a large impact on a production host shows the command and its project and asks the user to type the host name. This holds for commands an agent runs as well as commands a person types (section 27). Deferred to #814.
 - 25.5 Losing the network or a permission keeps unsaved data and reports the cause; a failed action is never reported as done.
 - 25.6 Viewing a file or a diff, changing project, closing a preview or a dialog, or collapsing the queue runs no command, changes no data on the host and changes no task's lifecycle.
 - 25.7 Nothing is installed, upgraded or reconfigured on a host, and no session is ended, by itself.
-- 25.8 No agent gains rights by itself. Orchestration (worktrees, fan-out, workers an agent starts, automations) runs only on the user's action or an automation the user set up. A worker never gets more rights than the agent that started it. An automation always runs supervised and never targets a host the prod guard protects (sections 26, 27, 29).
+- 25.8 No agent gains rights by itself. Orchestration (worktrees, fan-out, workers an agent starts, automations) runs only on the user's action or an automation the user set up. A worker never gets more rights than the agent that started it. An automation always runs supervised and never targets a host the prod guard protects (sections 26, 27, 29). The prod guard clause is deferred to #814.
 - 25.9 Every action targets the right host and scope.
 - 25.10 "Not known" is never shown as "stopped", "done" or "succeeded".
 
@@ -614,14 +614,14 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 27-R1 Modes: supervised (every action the agent's CLI holds for approval in its supervised mode waits for the user) or full access. The mode is stored per device and never synced.
 - 27-R2 Full access needs the user's yes in a system dialog that names the host; the web view cannot grant it.
-- 27-R3 The prod guard covers agents. On a guarded host the agent runs only in supervised mode, and full access is refused.
-- 27-R4 On a guarded host every shell command an agent's tool call would run is checked by the same rules as a typed command, through the agent's approval step. A flagged command waits for confirmation on the desktop or the phone. Other tools (file edits, MCP calls) go through the CLI's supervised approval.
-- 27-R5 If the check is missing, fails, times out or cannot verify the current policy revision, the call is denied. Approval from an older revision requires another check. If the policy owner is offline, the agent gets the reason and the refused call is not replayed on reconnect.
-- 27-R6 An agent CLI that cannot enforce the required approvals or disable unsupported tools cannot run on a guarded host.
+- 27-R3 The prod guard covers agents. On a guarded host the agent runs only in supervised mode, and full access is refused. Deferred to #814.
+- 27-R4 On a guarded host every shell command an agent's tool call would run is checked by the same rules as a typed command, through the agent's approval step. A flagged command waits for confirmation on the desktop or the phone. Other tools (file edits, MCP calls) go through the CLI's supervised approval. Deferred to #814.
+- 27-R5 If the check is missing, fails, times out or cannot verify the current policy revision, the call is denied. Approval from an older revision requires another check. If the policy owner is offline, the agent gets the reason and the refused call is not replayed on reconnect. Deferred to #814.
+- 27-R6 An agent CLI that cannot enforce the required approvals or disable unsupported tools cannot run on a guarded host. Deferred to #814.
 - 27-R7 Tauminus passes the approval settings on the command line at every start. For each CLI, a test checks that an edit to the agent's own settings file cannot turn approvals off; a CLI where it can is treated as having no approval step.
 - 27-R8 Agent sessions get no agent forwarding, no password fill and no vault secret in their environment.
 - 27-R9 Agent CLI tokens stay in the vault. Copying a token to a host needs a per-host confirmation that warns when the host has other users. Tokens never sync.
-- 27-R10 Every tool call, approval and denial is recorded as a sealed event, written even while the vault is locked.
+- 27-R10 Every tool call, approval and denial is recorded as a sealed event, written even while the vault is locked. Deferred to #814.
 - 27-R11 `@skill` invokes a skill the agent CLI provides.
 
 ## 28 Chat view (spec:1244-1255)
@@ -708,15 +708,17 @@ Each rule lists its source. Treat these as acceptance criteria on every issue.
 
 ## 2.5 Prod guard
 
-- G1 A guarded host (`prod` tag or guard set On) checks every Enter; a multi-line paste always asks; the dialog shows the exact command and host; Cancel has focus (`docs/prod-guard.md`, ADR 0006).
-- G2 A command with a large impact on a production host shows the command and its project and asks the user to type the host name, for typed and agent-run commands alike (25.4).
-- G3 Every path that types into a pane goes through `TerminalController.type` so the guard and the history see it: snippets, startup snippets, broadcast, trigger send, AI command, completion and suggestion accept (ADR 0011, 0012, 0020, 0022, 0023).
-- G4 The guard never logs a line it checks (ADR 0006). A refused command is never recorded in history (ADR 0008).
-- G5 On a guarded host agents run supervised only; every shell command of a tool call is checked by the same rules; the helper fails closed; a policy change invalidates a held approval (27, ADR 0038).
+Issue #815 takes the prod guard out of the first release, and #814 brings it back. A production host keeps its `prod` tag as a visual cue only. G3 stays in force.
+
+- G1 A guarded host (`prod` tag or guard set On) checks every Enter; a multi-line paste always asks; the dialog shows the exact command and host; Cancel has focus (ADR 0006). Deferred to #814.
+- G2 A command with a large impact on a production host shows the command and its project and asks the user to type the host name, for typed and agent-run commands alike (25.4). Deferred to #814.
+- G3 Every path that types into a pane goes through `TerminalController.type` so the history sees it: snippets, startup snippets, broadcast, trigger send, AI command, completion and suggestion accept (ADR 0011, 0012, 0020, 0022, 0023).
+- G4 The guard never logs a line it checks (ADR 0006). A refused command is never recorded in history (ADR 0008). Deferred to #814.
+- G5 On a guarded host agents run supervised only; every shell command of a tool call is checked by the same rules; the helper fails closed; a policy change invalidates a held approval (27, ADR 0038). Deferred to #814.
 - G6 Automations and triggered runs are always supervised, never target a guarded host, never run in full access (25.8, 29, ADR 0039).
-- G7 Auto save is off on guarded and production hosts (11, ADR 0041).
-- G8 A cloud tag never sets `prod`; only the user does (ADR 0032). A host waiting for sync review keeps the guard on without allow patterns (ADR 0030).
-- G9 Admin-enforced guard rules apply to agents too (19).
+- G7 Auto save is off on guarded and production hosts (11, ADR 0041). Deferred to #814.
+- G8 A cloud tag never sets `prod`; only the user does (ADR 0032). A host waiting for sync review keeps the guard on without allow patterns (ADR 0030); this part is deferred to #814.
+- G9 Admin-enforced guard rules apply to agents too (19). Moved to #814 with 19-R12.
 
 ## 2.6 Agents and input
 
@@ -724,7 +726,7 @@ Each rule lists its source. Treat these as acceptance criteria on every issue.
 - A2 No automatic input goes into a session in Needs input without a confirmation for that session. Re-check status at the point of sending; skip Unknown or cached and report why (9.1, 15, ADR 0038). Idle does not authorise sending (2.1).
 - A3 Full access is granted only in a native dialog naming the host; the webview cannot grant it; mode is per device and never synced (27).
 - A4 Agent sessions get no agent forwarding, no password fill, no vault secret in the environment (27).
-- A5 Every tool call, approval and denial is a sealed event, written even while the vault is locked (27).
+- A5 Every tool call, approval and denial is a sealed event, written even while the vault is locked (27). Deferred to #814 with 27-R10.
 - A6 Chat view is never built from the CLI's screen; content is sanitised, links ask, remote images do not load (28). Design Mode payloads are labelled untrusted (14.3).
 - A7 Broadcast input at an authentication prompt stays local; destinations at such a prompt are skipped and reported (15, ADR 0012).
 
@@ -737,7 +739,7 @@ Each rule lists its source. Treat these as acceptance criteria on every issue.
 - X5 Clipboard: no session may read or write the system clipboard by default (8).
 - X6 Hosted relay and Hub store and log only ciphertext and wrapped keys; push carries only a wake-up; each hosted part has a canary test (31, ADR 0039). The app works fully with no service (31, ADR 0002).
 - X7 Host-written content is hostile input: names from servers are sanitised before becoming local paths; no transfer starts before the user agrees; nothing sent to a host can run as a shell line (ADR 0010, 0025, 0026, 0031). Marks and prompts a host prints gate convenience, never a secret (ADR 0023).
-- X8 The backend, not the view, makes security decisions: guard policy, presence check, AI leave, password fill, file dialogs, updater, full access (ADR 0006, 0009, 0021, 0022, 0026, 0033, 0038).
+- X8 The backend, not the view, makes security decisions: presence check, AI leave, password fill, file dialogs, updater, full access (ADR 0009, 0021, 0022, 0026, 0033, 0038). The guard policy decision returns with #814.
 - X9 A tunnel never binds every interface when only this device needs access; non-loopback binds are marked (14.1, ADR 0010).
 - X10 Diagnostics are copied with addresses, user names and secrets removed; logs are never sent by themselves (22.1).
 

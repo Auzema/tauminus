@@ -101,6 +101,12 @@ domain and app crates: `nix`, `serde`, `serde_json`, `sha2` and
 `tauminus-domain`. No crate depends on it; the desktop installs its built
 binary and talks to it over the wire format of ADR 0045.
 
+Amended 2026-12-11 for issue #815: the guard rules and the helper's broker and
+check modes are deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814). The helper stays a
+host binary outside the adapters, for the status hook, the journal and
+supervised Codex.
+
 ### Managed worktree VM service and client
 
 The `tauminus-managed` operator service composes its SQLite lease ledger and

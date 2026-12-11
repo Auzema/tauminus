@@ -17,7 +17,6 @@ import type {
 } from "./controller.ts";
 import { BlockLayer } from "./BlockLayer.tsx";
 import { Composer } from "./Composer.tsx";
-import { GuardQuestion } from "./GuardQuestion.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
@@ -30,7 +29,7 @@ interface TerminalViewProps {
   onReview?: (retry: () => void, host: string | undefined) => void;
   /** Opens where the host's runtime is updated, for a core too old to use. */
   onFixRuntime?: (host: string | undefined) => void;
-  /** The folder of the pane's own project, for the prod guard and paste questions. */
+  /** The folder of the pane's own project, for the paste question. */
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
@@ -64,7 +63,6 @@ export function TerminalView({
   );
   const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
-  const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
   const recording = useSyncExternalStore(controller.subscribe, controller.getRecording);
   const taskPortConflict = useSyncExternalStore(
@@ -340,15 +338,7 @@ export function TerminalView({
       )}
       {receive && <Receive controller={controller} state={receive} />}
       {prompt && <PromptDialog prompt={prompt} onAnswer={(answer) => controller.answer(answer)} />}
-      {guardRequest && (
-        <GuardQuestion
-          request={guardRequest}
-          project={project}
-          tab={tab}
-          onAnswer={(run) => controller.answerGuard(run)}
-        />
-      )}
-      {!guardRequest && pasteRequest && (
+      {pasteRequest && (
         <PasteConfirmDialog
           request={pasteRequest}
           host={controller.spec.kind === "local" ? "This computer" : controller.defaultTitle}

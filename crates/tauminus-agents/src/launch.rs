@@ -28,10 +28,6 @@
 //! these flags is refused even where it is the value of another flag.
 //! Checking stops at `--`, after which every word is an operand.
 //!
-//! [`plan_guarded_claude`] composes the shell checks of ADR 0045 with these
-//! flags and any status hooks. The capability matrix reports whether the CLI
-//! can enforce those checks on a guarded host.
-//!
 //! # Environment
 //!
 //! `TAUMINUS_AGENT` with the launch's key, and `TAUMINUS_SESSION` with the
@@ -60,11 +56,8 @@ pub use tauminus_domain::agent_launch::{MAX_ARG_BYTES, MAX_ARGS};
 /// Bytes in a hook command, program and arguments together.
 pub const MAX_HOOK_BYTES: usize = 1024;
 
-mod guarded_claude;
-use guarded_claude::GuardCheck;
-pub use guarded_claude::plan_guarded_claude;
-mod guarded_codex;
-pub use guarded_codex::{check_guarded_codex_args, plan_guarded_codex, plan_supervised_codex};
+mod supervised_codex;
+pub use supervised_codex::plan_supervised_codex;
 
 /// The hook events a Claude Code launch reports to the journal (ADR 0037,
 /// spike `M5-01`).
@@ -102,20 +95,6 @@ pub enum LaunchError {
     Reserved { cli: AgentCli, flag: String },
     #[error("the hook command is not an absolute plain path, or is too long or holds a NUL")]
     BadHook,
-    #[error("the guard needs an absolute helper, socket and spool path on a POSIX host")]
-    BadGuardPaths,
-    #[error("guarded Claude settings can only be built for Claude Code on a POSIX host")]
-    NotPosixClaude,
-    #[error("guarded shell hooks require Claude Code 2.1.332 or later on this host")]
-    UnsupportedClaudeVersion,
-    #[error("guarded Codex can only launch on a POSIX host")]
-    NotPosixCodex,
-    #[error("guarded Codex requires Codex CLI 0.172.0 or 0.174.0")]
-    UnsupportedCodexVersion,
-    #[error(
-        "Remove --no-daemon from the preset. Guarded Codex uses --remote to connect to the guard helper."
-    )]
-    GuardedCodexNoDaemon,
     #[error(
         "No verified supervised approval policy for Codex {0}. Choose another agent or run the host check again after updating Codex."
     )]
@@ -140,9 +119,7 @@ pub enum LaunchError {
         "Supervised Codex requires an absolute executable path from the host check. Correct the path and run the host check again."
     )]
     BadCodexExecutable,
-    #[error(
-        "Full access is unavailable because this adapter cannot enforce later host guard changes."
-    )]
+    #[error("Full access is available only for agents on this computer.")]
     NoRevocableMode,
     #[error("this CLI has no approval-mode arguments")]
     NoApprovalMode,
@@ -310,14 +287,13 @@ fn direct_plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, 
         AgentMode::Supervised => supervised_args(request.cli),
         AgentMode::FullAccess => full_access_args(request.cli),
     };
-    build_plan(executable, request, mode_args, None)
+    build_plan(executable, request, mode_args)
 }
 
 fn build_plan(
     executable: &str,
     request: &LaunchRequest,
     mode_args: &[&str],
-    guard: Option<GuardCheck<'_>>,
 ) -> Result<LaunchPlan, LaunchError> {
     check_args(request.cli, &request.args)?;
     if let Some(id) = &request.conversation
@@ -342,8 +318,8 @@ fn build_plan(
         if journal.is_none() {
             status = Source::Osc7501;
         }
-        if journal.is_some() || guard.is_some() {
-            argv.extend(["--settings".into(), claude_settings(journal, guard)]);
+        if let Some(journal) = journal {
+            argv.extend(["--settings".into(), claude_settings(journal)]);
         }
     }
     argv.extend(request.args.iter().cloned());
@@ -360,33 +336,16 @@ fn build_plan(
     })
 }
 
-/// Compose journal and guard hooks into the same inline settings argument.
-fn claude_settings(journal: Option<&HookCommand>, guard: Option<GuardCheck<'_>>) -> String {
-    let mut hooks = BTreeMap::<_, Vec<_>>::new();
-    if let Some(hook) = journal {
-        let entry =
-            serde_json::json!({ "hooks": [{ "type": "command", "command": hook.posix_line() }] });
-        for event in CLAUDE_HOOK_EVENTS {
-            hooks.entry(event).or_default().push(entry.clone());
-        }
-    }
-    let mut settings = serde_json::json!({});
-    if let Some(guard) = guard {
-        for (event, entry) in guard.entries() {
-            hooks.entry(event).or_default().push(entry);
-        }
-        settings["disableAllHooks"] = false.into();
-        settings["disableAutoMode"] = "disable".into();
-        // An ask rule still prompts when a user-level rule allows the edit.
-        // Shell tools have their own blocking check (ADR 0045).
-        settings["permissions"] = serde_json::json!({
-            "defaultMode": "default",
-            "disableBypassPermissionsMode": "disable",
-            "ask": ["Edit", "Write", "NotebookEdit", "mcp__*"]
-        });
-    }
-    settings["hooks"] = serde_json::json!(hooks);
-    settings.to_string()
+/// The journal hook as the inline settings argument: one command entry for
+/// every event in [`CLAUDE_HOOK_EVENTS`].
+fn claude_settings(journal: &HookCommand) -> String {
+    let entry =
+        serde_json::json!({ "hooks": [{ "type": "command", "command": journal.posix_line() }] });
+    let hooks: BTreeMap<_, Vec<_>> = CLAUDE_HOOK_EVENTS
+        .into_iter()
+        .map(|event| (event, vec![entry.clone()]))
+        .collect();
+    serde_json::json!({ "hooks": hooks }).to_string()
 }
 
 fn check_args(cli: AgentCli, args: &[String]) -> Result<(), LaunchError> {
@@ -605,7 +564,7 @@ impl Launcher {
             }
             return direct_plan(&found.executable, request);
         }
-        guarded_codex::check_supervised(found, request)?;
+        supervised_codex::check_supervised(found, request)?;
         let locator = self
             .helper
             .as_ref()
@@ -621,7 +580,7 @@ impl Launcher {
                 HostRef::Saved(_) => LaunchError::SupervisedCodexHelper,
             });
         };
-        guarded_codex::supervised_with_helper(found, request, &helper, *host == HostRef::Local)
+        supervised_codex::supervised_with_helper(found, request, &helper, *host == HostRef::Local)
     }
 
     /// Use the same inventory entry and preset that the operator approved.
@@ -630,7 +589,6 @@ impl Launcher {
         host: &HostRef,
         request: &LaunchRequest,
         reviewed: &tauminus_app::agents::ReviewedParentLaunch,
-        guarded: Option<(&str, &tauminus_app::ports::GuardSession)>,
     ) -> Result<LaunchPlan, LaunchError> {
         check_mode(host, request.cli, request.mode)?;
         if request.cli != reviewed.cli
@@ -641,19 +599,8 @@ impl Launcher {
         {
             return Err(LaunchError::ParentChanged);
         }
-        match guarded {
-            Some((helper, guard)) => plan_guarded_codex(
-                &reviewed.agent,
-                request,
-                helper,
-                &guard.socket,
-                &guard.spool,
-            ),
-            None => {
-                self.plan_installed(host, &reviewed.agent, request, false)
-                    .await
-            }
-        }
+        self.plan_installed(host, &reviewed.agent, request, false)
+            .await
     }
 
     /// Plans from stored inventory and resolves the verified helper on the
@@ -681,26 +628,6 @@ impl Launcher {
             Some(found) => self.plan_installed(host, &found, request, false).await,
             None => Err(not_installed(request.cli, host_name)),
         }
-    }
-
-    /// Plans the guarded invocation from the host's stored Codex inventory.
-    ///
-    /// # Errors
-    /// Refuses missing inventory and any invocation `plan_guarded_codex` refuses.
-    pub async fn plan_guarded(
-        &self,
-        host: &HostRef,
-        host_name: &str,
-        request: &LaunchRequest,
-        helper: &str,
-        guard: &tauminus_app::ports::GuardSession,
-    ) -> Result<LaunchPlan, LaunchError> {
-        let found = self
-            .inventory
-            .find(host, request.cli)
-            .await?
-            .ok_or_else(|| not_installed(request.cli, host_name))?;
-        plan_guarded_codex(&found, request, helper, &guard.socket, &guard.spool)
     }
 
     /// After a launch of `request` failed with not found: checks that one

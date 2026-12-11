@@ -8,7 +8,7 @@
 // Unavailable rows stay, and Up, Down, Home and End stop on them so their
 // reasons are read (24-R4).
 
-import type { AgentCapabilitiesView, AgentStartResultView, AgentStartView } from "@/ipc/agents.ts";
+import type { AgentStartResultView, AgentStartView } from "@/ipc/agents.ts";
 import { parseAgentArguments } from "@/ipc/agent-arguments.ts";
 import { HOME_PROJECT } from "./workspace.ts";
 import { tauriLinks } from "@/ipc/links.ts";
@@ -27,7 +27,6 @@ import {
   WebPage,
 } from "@/design/icons.tsx";
 import { AgentIcon, ShellIcon } from "@/design/BrandMark.tsx";
-import { type HelperState, helperAction } from "@/features/hosts/GuardHelper.tsx";
 import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
 import type { InventoryView, LocalShellView } from "@/ipc/index.ts";
@@ -60,7 +59,6 @@ function launcherEntries(
   shells: readonly LocalShellView[],
   actions: LaunchActions,
   agents?: MenuEntry[],
-  guard: MenuEntry[] = [],
 ): MenuEntry[] {
   const why = place.unavailable;
   const runs = (run: () => void) => (why === undefined ? { run } : { reason: why });
@@ -91,32 +89,11 @@ function launcherEntries(
     ...terminals,
     { heading: "Coding agents" },
     ...(agents ?? [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
-    ...guard,
     actions.worktree,
     { heading: "Preview & settings" },
     actions.preview,
     { label: "Host settings", icon: <Preferences />, hint: place.host, ...settings },
   ];
-}
-
-/**
- * What a guarded host's helper adds to the Coding agents group (ADR 0045):
- * the reason agents are unavailable, and the Install helper or Update helper
- * row that opens the install. A helper with no install to offer (a noexec
- * home, a Windows host) gives the reason only. `undefined` while the host is
- * not guarded or its helper is installed or not read yet: the backend still
- * refuses a start it cannot guard.
- */
-export function guardEntries(
-  helper: HelperState | undefined,
-  open: () => void,
-): { reason: string | undefined; rows: MenuItem[] } {
-  if (helper?.state !== "unavailable") return { reason: undefined, rows: [] };
-  const action = helperAction(helper);
-  return {
-    reason: helper.reason,
-    rows: action?.kind === "offer" ? [{ label: action.label, hint: "Guard", run: open }] : [],
-  };
 }
 
 const agentTools = [
@@ -289,41 +266,6 @@ export function Launcher({
       active = false;
     };
   }, [shell, hostId]);
-  // A guarded host's agents wait for its guard helper: its status says why,
-  // and which action installs or updates it.
-  const guarded =
-    hostId !== null &&
-    shell.hosts.getSnapshot().view.hosts.some((host) => host.id === hostId && host.guarded);
-  const [helper, setHelper] = useState<{
-    host: string;
-    helper?: HelperState;
-    readFailed?: boolean;
-    capabilities?: AgentCapabilitiesView[];
-  }>();
-  useEffect(() => {
-    if (!guarded || hostId === null) return undefined;
-    let active = true;
-    void shell
-      .guard()
-      .then((guard) => guard.helperStatus(hostId))
-      .then(async ({ helper: status }) => {
-        if (!active) return;
-        setHelper({ host: hostId, helper: status });
-        if (status.state !== "installed") return;
-        // The guard helper is only available on POSIX hosts.
-        const capabilities = await (await shell.agents()).capabilities("posix");
-        if (active) setHelper({ host: hostId, helper: status, capabilities });
-      })
-      .catch(() => {
-        if (active) setHelper({ host: hostId, readFailed: true });
-      });
-    return () => {
-      active = false;
-    };
-  }, [shell, hostId, guarded]);
-  const guard = guardEntries(guarded && helper?.host === hostId ? helper.helper : undefined, () => {
-    if (hostId !== null) shell.hostActions.openGuardHelper(hostId);
-  });
   const [shells, setShells] = useState<LocalShellView[]>([]);
   useEffect(() => {
     if (hostId !== null) return undefined;
@@ -586,7 +528,7 @@ export function Launcher({
     openHostSettings: () => shell.hostActions.openHostSettings(hostId),
     settings: shell.settings.available,
   };
-  // Why no agent row runs: the place, or the host's guard helper.
+  // Why no agent row runs.
   const reasonForAgent = (group: string) => {
     const waiting = retries.find(
       ([, agent]) => agent.request.cli === cliId(group) && agent.request.orchestration,
@@ -594,23 +536,7 @@ export function Launcher({
     if (waiting) return `Choose Retry attaching ${waiting[1].label} to open its existing session.`;
     if (orchestration && (group === "custom" || group === "opencode"))
       return "This agent cannot enforce the run mode required for worktree and worker access.";
-    if (place.unavailable || !guarded) return place.unavailable;
-    if (guard.reason) return guard.reason;
-    if (helper?.host === hostId && helper.readFailed)
-      return "Could not read guarded launch availability. Reopen New tab to retry.";
-    const row =
-      helper?.host === hostId
-        ? helper.capabilities?.find((entry) => entry.id === cliId(group))
-        : undefined;
-    if (!row) return "Guarded launch support has not been verified for this host.";
-    if (row.guardedLaunch.state !== "available") return row.guardedLaunch.reason;
-    if (group === "codex" && inventory?.host === hostId) {
-      const version = inventory.value.probes.find((p) => p.group === "codex")?.data[0]?.version;
-      if (version !== "0.172.0" && version !== "0.174.0") {
-        return "Guarded Codex requires Codex CLI 0.172.0 or 0.174.0.";
-      }
-    }
-    return undefined;
+    return place.unavailable;
   };
   const agents: MenuEntry[] = [
     ...retries.map(([identity, agent]) => {
@@ -663,7 +589,7 @@ export function Launcher({
           (group) => void launch(group),
         )
       : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
-    ...(!guarded && customExecutable
+    ...(customExecutable
       ? [
           {
             label: "Custom command",
@@ -676,9 +602,7 @@ export function Launcher({
         ]
       : []),
   ];
-  const items = taskCheckout
-    ? [...agents, ...guard.rows]
-    : launcherEntries(place, shells, actions, agents, guard.rows);
+  const items = taskCheckout ? agents : launcherEntries(place, shells, actions, agents);
   const head = (
     <>
       <strong>{place.host}</strong>

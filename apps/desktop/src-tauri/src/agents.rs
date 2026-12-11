@@ -11,11 +11,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_agents::journal::{JournalReader, ReadEnd, Watched, journal_channel};
 use tauminus_agents::{Capabilities, Support, matrix};
-use tauminus_app::HostBook;
 use tauminus_app::agents::{
     AgentChange, AgentError, AgentRow, AgentSessions, ListEvent, OrchestrationStart, StartRequest,
 };
-use tauminus_app::guard_broker::LaunchGuard;
 use tauminus_app::ports::{
     AgentEventSource, AgentInventory, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted,
     BoxFuture, EventSourceError, FoundAgent, HelperLocator, InventoryError, ProcessCheck,
@@ -118,7 +116,6 @@ pub(crate) struct AgentCapabilitiesView {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) launch: SupportView,
-    pub(crate) guarded_launch: SupportView,
     pub(crate) status: StatusSourceView,
     /// What limits the status source.
     pub(crate) status_note: Option<String>,
@@ -128,12 +125,11 @@ pub(crate) struct AgentCapabilitiesView {
 }
 
 impl AgentCapabilitiesView {
-    fn from_capabilities(caps: Capabilities, family: Option<OsFamily>) -> Self {
+    fn from_capabilities(caps: Capabilities) -> Self {
         Self {
             id: caps.cli.id().to_owned(),
             name: caps.cli.name().to_owned(),
             launch: caps.launch.into(),
-            guarded_launch: tauminus_agents::capability::guarded_launch(caps.cli, family).into(),
             status: caps.status.into(),
             status_note: caps.status_note.map(str::to_owned),
             structured: caps.structured.into(),
@@ -169,13 +165,12 @@ pub(crate) fn agent_capabilities(family: Option<HostFamilyView>) -> Vec<AgentCap
     let family = family.map(Into::into);
     matrix(family)
         .into_iter()
-        .map(|caps| AgentCapabilitiesView::from_capabilities(caps, family))
+        .map(AgentCapabilitiesView::from_capabilities)
         .collect()
 }
 
 /// The agent sessions of every host, and the subscriptions to their list.
 pub(crate) struct AgentsState {
-    launch_guard: Option<Arc<LaunchGuard>>,
     pub(crate) sessions: Arc<AgentSessions>,
     /// Native confirmations for launch privileges.
     pub(crate) consent: Arc<dyn AgentConsent>,
@@ -446,10 +441,8 @@ impl AgentsState {
         sessions: Arc<AgentSessions>,
         screens: Arc<dyn ScreenModel>,
         sources: Sources,
-        launch_guard: Option<Arc<LaunchGuard>>,
     ) -> Self {
         Self {
-            launch_guard,
             sessions,
             consent: Arc::new(DenyAgentConsent),
             state_store: None,
@@ -1175,139 +1168,9 @@ fn found_agent(
     }
 }
 
-/// Whether a saved host's prod guard is on.
-pub(crate) trait HostGuards: Send + Sync + 'static {
-    /// `Err` when the host cannot be looked up.
-    fn guarded<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<bool, String>>;
-}
-
-impl HostGuards for HostBook {
-    fn guarded<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async move {
-            self.reading()
-                .await
-                .guarded(host)
-                .map_err(|error| error.to_string())
-        })
-    }
-}
-
-/// Starts an agent on a guarded host only through the guard (ADR 0006,
-/// ADR 0038): the launch asks the guard broker of the host, and the refusal
-/// carries the broker's reason. Without a broker (a build whose state database
-/// did not open) a guarded host starts nothing. A host whose guard state cannot
-/// be read counts as guarded, and is refused before the broker is asked. Every
-/// start goes through here, a resume included, since both are
-/// [`AgentRuntime::start`]; a cancel stops a turn the user already runs and
-/// passes.
-///
-/// A live broker still refuses Claude Code under ADR 0045, and the other CLIs
-/// until their launch can enforce the guard.
-pub(crate) struct GuardedHostGate {
-    inner: Arc<dyn AgentRuntime>,
-    guards: Arc<dyn HostGuards>,
-    launch: Option<Arc<LaunchGuard>>,
-}
-
-impl GuardedHostGate {
-    pub(crate) fn new(inner: Arc<dyn AgentRuntime>, guards: Arc<dyn HostGuards>) -> Self {
-        Self {
-            inner,
-            guards,
-            launch: None,
-        }
-    }
-
-    /// Asks `launch` for the broker of a guarded host before it starts.
-    pub(crate) fn with_launch(mut self, launch: Arc<LaunchGuard>) -> Self {
-        self.launch = Some(launch);
-        self
-    }
-}
-
-/// A missing saved host cannot supply a guard decision either.
-fn guarded_start() -> AgentRuntimeError {
-    AgentRuntimeError::Unavailable("agents wait for the guard on guarded hosts".into())
-}
-
-impl AgentRuntime for GuardedHostGate {
-    fn start<'a>(
-        &'a self,
-        start: &'a AgentStart,
-    ) -> BoxFuture<'a, Result<AgentStarted, AgentRuntimeError>> {
-        Box::pin(async move {
-            tauminus_agents::launch::check_mode(&start.host, start.cli, start.mode)
-                .map_err(|error| AgentRuntimeError::Unavailable(error.to_string()))?;
-            // This computer has no prod guard.
-            let HostRef::Saved(id) = &start.host else {
-                return self.inner.start(start).await;
-            };
-            match self.guards.guarded(id).await {
-                Ok(false) => self.inner.start(start).await,
-                Ok(true) => match &self.launch {
-                    Some(launch) => {
-                        if start.cli == AgentCli::Codex {
-                            tauminus_agents::launch::check_guarded_codex_args(&start.args)
-                                .map_err(|error| AgentRuntimeError::Failed(error.to_string()))?;
-                        }
-                        launch
-                            .start_guarded(id, start.project.as_ref(), start.cli, |info| {
-                                let mut guarded = start.clone();
-                                guarded.guard = Some(tauminus_app::ports::GuardSession {
-                                    socket: info.socket.clone(),
-                                    spool: info.spool.clone(),
-                                });
-                                async move { self.inner.start(&guarded).await }
-                            })
-                            .await
-                    }
-                    None => Err(guarded_start()),
-                },
-                Err(_) => Err(guarded_start()),
-            }
-        })
-    }
-
-    fn cancel<'a>(
-        &'a self,
-        key: &'a SessionKey,
-        cli: Option<AgentCli>,
-        pane: Option<LaunchPane>,
-        launch: Option<&'a LaunchToken>,
-    ) -> BoxFuture<'a, Result<(), AgentRuntimeError>> {
-        self.inner.cancel(key, cli, pane, launch)
-    }
-
-    /// Finding the pane of an agent sends nothing, so the guard has nothing
-    /// to decide: the wrapper forwards it, or a start with no recorded pane
-    /// could never recover it through Cancel.
-    fn locate_pane<'a>(
-        &'a self,
-        key: &'a SessionKey,
-        launch: Option<&'a LaunchToken>,
-    ) -> BoxFuture<'a, Result<Option<LaunchPane>, AgentRuntimeError>> {
-        self.inner.locate_pane(key, launch)
-    }
-
-    /// Settling an earlier start sends nothing new to the host: it only looks
-    /// for what an unconfirmed start made, so the guard has nothing to decide.
-    fn reconcile_one<'a>(
-        &'a self,
-        host: &'a HostRef,
-        binding: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>> {
-        self.inner.reconcile_one(host, binding)
-    }
-
-    /// What the runtime kept of the host's unconfirmed starts goes with the
-    /// host: the wrapper hides the runtime from the link watcher, so it
-    /// passes the removal on.
-    fn host_removed(&self, host: &HostRef) {
-        if let (HostRef::Saved(id), Some(launch)) = (host, &self.launch) {
-            launch.host_removed(id);
-        }
-        self.inner.host_removed(host);
-    }
+/// A start on a saved host whose link is not up, or that is not in the list.
+fn no_link() -> AgentRuntimeError {
+    AgentRuntimeError::Unavailable("The host is not connected.".into())
 }
 
 /// The runtime of a build where the saved hosts or the host checks could not
@@ -1525,22 +1388,11 @@ pub(crate) struct AgentAnswersView {
 /// One agent session of the Agents list.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent display and guard-state flags for the agent list row"
-)]
 pub(crate) struct AgentRowView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    guard_held: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     launch_mode: Option<LaunchModeView>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) guarded_full_access: bool,
-    /// The helper acknowledged this exact launch on its original broker run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    guard_registration_confirmed: Option<bool>,
     pub(crate) key: AgentKeyView,
     /// The agent CLI's id; `null` for a session found without a launch.
     pub(crate) cli: Option<String>,
@@ -1600,10 +1452,7 @@ impl From<&AgentRow> for AgentRowView {
             row.question.as_ref().map(|(at, _)| at.0 as f64),
         );
         Self {
-            guard_held: row.guard_held.then_some(true),
             launch_mode: row.launch_mode.map(Into::into),
-            guarded_full_access: row.guarded_full_access,
-            guard_registration_confirmed: None,
             agent: row.agent.as_ref().map(|token| token.as_str().to_owned()),
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1639,7 +1488,7 @@ impl From<&AgentRow> for AgentRowView {
                 TurnResult::Unconfirmed => TurnResultView::Unconfirmed,
             }),
             source: state.source().map(Into::into),
-            explanation: explanation::AgentExplanationView::for_row(row, confirmed_ms),
+            explanation: explanation::AgentExplanationView::for_row(row),
             stale: state.is_stale(),
             changed_ms,
             confirmed_ms,
@@ -1695,16 +1544,8 @@ pub(crate) enum AgentListEventView {
 }
 
 impl AgentListEventView {
-    fn for_list(event: ListEvent, guard: Option<&LaunchGuard>) -> Self {
-        let view = |row: &AgentRow| {
-            let mut view = AgentRowView::from(row);
-            view.guard_registration_confirmed = row.agent.as_ref().and_then(|agent| {
-                guard
-                    .filter(|g| g.registration_confirmed(&row.key, agent.as_str()))
-                    .map(|_| true)
-            });
-            view
-        };
+    fn for_list(event: ListEvent) -> Self {
+        let view = AgentRowView::from;
         match event {
             ListEvent::Rows(rows) => Self::Rows {
                 rows: rows.iter().map(view).collect(),
@@ -1809,8 +1650,8 @@ impl TryFrom<AgentStartView> for StartRequest {
 }
 
 /// Reads the stored default launch mode for `host` from `state.db`, failing
-/// closed to [`AgentMode::Supervised`] when `state.db` is unavailable, the
-/// host is guarded, or a saved host is unknown.
+/// closed to [`AgentMode::Supervised`] when `state.db` is unavailable or the
+/// host is a saved host.
 pub(crate) async fn resolved_host_mode(
     store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
     host: &HostRef,
@@ -1845,9 +1686,10 @@ async fn stored_host_mode(
     }
 }
 
-/// Verifies `host` is known and unguarded, returning its display label for the
-/// full-access confirmation dialog. Fails closed if the host book cannot be
-/// read, the host does not exist, or the host is guarded.
+/// Verifies `host` is known, returning its display label for the full-access
+/// confirmation dialog. Fails closed if the host book cannot be read or the
+/// host does not exist; a saved host is refused, since full access runs on
+/// this computer only.
 async fn full_access_host_label(
     hosts: &crate::hosts::Hosts,
     host: &HostRef,
@@ -1861,12 +1703,6 @@ async fn full_access_host_label(
                 return Err(CommandError::new(
                     ErrorCode::InvalidArgument,
                     "Unknown host.",
-                ));
-            }
-            if reading.guarded(id).unwrap_or(true) {
-                return Err(CommandError::new(
-                    ErrorCode::InvalidArgument,
-                    "Full access is not allowed on guarded hosts.",
                 ));
             }
             Err(CommandError::new(
@@ -1892,7 +1728,7 @@ pub(crate) async fn agent_host_mode(
 }
 
 /// Sets the device-local default agent launch mode for a host. Enabling
-/// `fullAccess` is refused on guarded or unknown hosts and requires an explicit
+/// `fullAccess` is refused on saved or unknown hosts and requires an explicit
 /// native confirmation dialog naming the host.
 #[tauri::command]
 #[specta::specta]
@@ -1924,7 +1760,7 @@ pub(crate) async fn agent_set_host_mode(
                 "Full access was not confirmed.",
             ));
         }
-        // Re-check guard state after the dialog closes.
+        // Check the host again after the dialog closes.
         let _ = full_access_host_label(&hosts, &host).await?;
     }
     let store = state_db
@@ -2210,10 +2046,10 @@ async fn launch_link(
     let link = crate::host_links::with_ssh_host(hosts, id.as_str(), |id| {
         links
             .agent_link(&id)
-            .ok_or_else(|| AgentError::Runtime(guarded_start()).into())
+            .ok_or_else(|| AgentError::Runtime(no_link()).into())
     })
     .await
-    .map_err(|_| AgentError::Runtime(guarded_start()))?;
+    .map_err(|_| AgentError::Runtime(no_link()))?;
     Ok(Some(link))
 }
 
@@ -2259,13 +2095,9 @@ pub(crate) fn agent_list(
         ));
     }
     let mut list = agents.sessions.subscribe();
-    let guard = agents.launch_guard.clone();
     streams.push(tauri::async_runtime::spawn(async move {
         while let Some(event) = list.next().await {
-            if on_event
-                .send(AgentListEventView::for_list(event, guard.as_deref()))
-                .is_err()
-            {
+            if on_event.send(AgentListEventView::for_list(event)).is_err() {
                 break;
             }
         }

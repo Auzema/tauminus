@@ -442,7 +442,7 @@ impl Sim {
                     self.r.host.set_facts(SUDO_ASKS);
                     let refused = self
                         .installs
-                        .run(&self.r.web, &plan.id, None, &*self.r.events)
+                        .run(&self.r.web, &plan.id, &*self.r.events)
                         .await;
                     self.r.host.set_facts(&self.facts());
                     assert!(refused.is_err(), "{:?}", self.log);
@@ -572,7 +572,7 @@ impl Sim {
             let events = Arc::clone(&self.r.events);
             let web = self.r.web.clone();
             self.run = Some(tokio::spawn(async move {
-                let _ = installs.run(&web, &plan.id, None, &*events).await;
+                let _ = installs.run(&web, &plan.id, &*events).await;
             }));
             settle().await;
             if slow {
@@ -666,7 +666,7 @@ impl Sim {
         let events = Arc::clone(&self.r.events);
         let web = self.r.web.clone();
         self.run = Some(tokio::spawn(async move {
-            let _ = installs.run(&web, &plan.id, None, &*events).await;
+            let _ = installs.run(&web, &plan.id, &*events).await;
         }));
         settle().await;
         // The run is at the channel. If its first write was refused it never got there, and the
@@ -717,7 +717,7 @@ impl Sim {
         let events = Arc::clone(&self.r.events);
         let web = self.r.web.clone();
         self.run = Some(tokio::spawn(async move {
-            let _ = installs.run(&web, &plan.id, None, &*events).await;
+            let _ = installs.run(&web, &plan.id, &*events).await;
         }));
         settle().await;
         // The check completes: its close queues behind the handoff and is held.
@@ -826,7 +826,7 @@ impl Sim {
         let events = Arc::clone(&self.r.events);
         let web = self.r.web.clone();
         self.run = Some(tokio::spawn(async move {
-            let _ = installs.run(&web, &plan.id, None, &*events).await;
+            let _ = installs.run(&web, &plan.id, &*events).await;
         }));
         settle().await;
         // Nothing was sent: no installer exists, whatever the record says.
@@ -1000,7 +1000,7 @@ impl Sim {
         });
         self.installs = Arc::new(HostInstalls::new(
             Arc::clone(&self.leases) as Arc<dyn InstallLeases>,
-            Arc::clone(&self.r.guard) as Arc<dyn InstallGuard>,
+            Arc::clone(&self.r.hosts) as Arc<dyn InstallHosts>,
             Arc::clone(&self.r.preflight),
             Arc::clone(&self.r.clock) as Arc<dyn Clock>,
             Arc::clone(&self.r.runs) as Arc<dyn InstallRuns>,
@@ -1212,7 +1212,7 @@ impl Sim {
         });
         let replay = Arc::new(HostInstalls::new(
             dead as Arc<dyn InstallLeases>,
-            Arc::clone(&self.r.guard) as Arc<dyn InstallGuard>,
+            Arc::clone(&self.r.hosts) as Arc<dyn InstallHosts>,
             Arc::clone(&self.r.preflight),
             Arc::clone(&self.r.clock) as Arc<dyn Clock>,
             Arc::clone(&copy) as Arc<dyn InstallRuns>,

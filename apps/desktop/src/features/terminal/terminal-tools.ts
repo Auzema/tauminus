@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { inheritedConnection } from "@/features/hosts/host-edit.ts";
-import type { GuardRequest } from "@/features/terminal/command-guard.ts";
 import type { SendReport } from "@/features/terminal/auto-input.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
@@ -288,12 +287,7 @@ export class TerminalTools {
     target: SnippetTarget,
     text: string,
     paste: boolean,
-    ask: (request: GuardRequest) => Promise<boolean>,
-    report: (row: {
-      outcome: "sent" | "skipped" | "declined";
-      reason: string;
-      confirmId?: number;
-    }) => void,
+    report: (row: { outcome: "sent" | "skipped"; reason: string; confirmId?: number }) => void,
     current: () => boolean,
   ): Promise<void> {
     const controller = this.#app.workspace.terminal(target.pane);
@@ -321,34 +315,16 @@ export class TerminalTools {
       });
       return;
     }
-    let declined = false;
-    let confirmedHost: string | undefined;
-    let confirmedPrompt: object | undefined;
-    const guard = target.host ? this.#app.hosts.guardFor(target.host) : undefined;
-    const unknownLine = () => !paste && guard?.prod() && controller.snippetLineUnknown;
-    const clearLine = "Clear the current input with Ctrl+C before running a production snippet";
-    if (unknownLine()) {
-      report({ outcome: "skipped", reason: clearLine });
-      return;
-    }
-    const confirm = async (request: GuardRequest) => {
-      if (!live()) return false;
-      confirmedPrompt = controller.snippetPrompt;
-      const accepted = await ask(request);
-      declined = !accepted;
-      if (accepted && request.typed) confirmedHost = request.host;
-      return accepted && live();
-    };
     const observe = (entry: SendReport) =>
       report({
-        outcome: declined ? "declined" : entry.outcome,
-        reason: declined ? "Guard declined" : entry.reason,
+        outcome: entry.outcome,
+        reason: entry.reason,
         ...(entry.confirmable && { confirmId: entry.id }),
       });
     await this.#app.terminalInput.automaticInput.send(
       controller,
       paste ? "Paste snippet" : "Snippet",
-      () => controller.type(text, paste ? undefined : { snippetAsk: confirm }),
+      () => controller.type(text),
       () => live() && this.#app.terminalInput.takesKeys(controller),
       true,
       true,
@@ -356,14 +332,6 @@ export class TerminalTools {
       undefined,
       [],
       observe,
-      () => {
-        if (unknownLine()) return clearLine;
-        if (!paste && guard?.prod() && confirmedPrompt !== controller.snippetPrompt)
-          return "The shell prompt changed. Run the snippet again to confirm.";
-        return !paste && guard?.prod() && confirmedHost !== guard.name()
-          ? "Production confirmation required"
-          : undefined;
-      },
     );
   }
 

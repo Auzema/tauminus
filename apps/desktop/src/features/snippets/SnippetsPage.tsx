@@ -13,8 +13,6 @@ import {
 } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import type { SnippetTarget } from "@/app/window-state.ts";
-import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
-import type { GuardRequest } from "@/features/terminal/command-guard.ts";
 import type { HostView, SnippetView } from "@/ipc/index.ts";
 import { SnippetEditor } from "./SnippetEditor.tsx";
 import { SnippetHostTargets } from "./SnippetHostTargets.tsx";
@@ -39,13 +37,7 @@ type Choice = {
   mode: "Run" | "Paste" | "Run on sessions";
   targets: SnippetTarget[];
 };
-type Outcome = { outcome: "sent" | "skipped" | "declined"; reason: string; confirmId?: number };
-type Question = {
-  id: number;
-  request: GuardRequest;
-  target: SnippetTarget;
-  resolve: (answer: boolean) => void;
-};
+type Outcome = { outcome: "sent" | "skipped"; reason: string; confirmId?: number };
 const keyOf = (target: SnippetTarget) => JSON.stringify([target.pane, target.session]);
 
 export function SnippetsPage({
@@ -90,13 +82,10 @@ export function SnippetsPage({
   const [running, setRunning] = useState(false);
   const [changingStartup, setChangingStartup] = useState(false);
   const [draft, setDraft] = useState<{ target: SnippetTarget; text: string }>();
-  const [questions, setQuestions] = useState<Question[]>([]);
   useEffect(() => {
     onEditing(!!editor);
     return () => onEditing(false);
   }, [editor, onEditing]);
-  const pendingQuestions = useRef(new Set<Question>());
-  const lastQuestion = useRef(0);
   const generation = useRef(0);
   const invalidate = useCallback(() => {
     generation.current++;
@@ -107,11 +96,8 @@ export function SnippetsPage({
     if (!store.getSnapshot().loaded) void store.load();
   }, [store]);
   useEffect(() => {
-    const pending = pendingQuestions.current;
     return () => {
       invalidate();
-      for (const question of pending) question.resolve(false);
-      pending.clear();
       onDirty(false);
     };
   }, [onDirty, invalidate]);
@@ -120,19 +106,6 @@ export function SnippetsPage({
     setInitialChoice(undefined);
     if (snippet) setChoice({ snippet, mode: "Run", targets: [initialChoice.target] });
   }
-  const ask = (request: GuardRequest, target: SnippetTarget, epoch: number): Promise<boolean> => {
-    if (epoch !== generation.current) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      const question = { id: ++lastQuestion.current, request, target, resolve };
-      pendingQuestions.current.add(question);
-      setQuestions((q) => [...q, question]);
-    });
-  };
-  const answer = (question: Question, accepted: boolean) => {
-    pendingQuestions.current.delete(question);
-    setQuestions((q) => q.filter((item) => item !== question));
-    question.resolve(accepted);
-  };
   const send = async (selected: SnippetTarget[], text: string, paste: boolean, epoch: number) => {
     const valid = () => epoch === generation.current;
     if (!valid()) return;
@@ -143,7 +116,6 @@ export function SnippetsPage({
           target,
           text,
           paste,
-          (request) => ask(request, target, epoch),
           (result) => {
             if (valid())
               setResults((rows) =>
@@ -531,15 +503,6 @@ export function SnippetsPage({
             Close results
           </Button>
         </section>
-      )}
-      {questions[0] && (
-        <GuardQuestion
-          key={questions[0].id}
-          request={questions[0].request}
-          tab={questions[0].target.label}
-          project={questions[0].target.project}
-          onAnswer={(ok) => answer(questions[0]!, ok)}
-        />
       )}
     </div>
   );

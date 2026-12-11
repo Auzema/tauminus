@@ -32,7 +32,7 @@ Spec sections 0 to 18 and 20 to 25 and 27 as far as the UI reference shows them 
 - Coding agents, the Agents list, status from evidence (2, 9). Lifecycle, tray, Quit (10).
 - File tree and the CodeMirror 6 editor (11). Git changes and diff tabs (12). SFTP and the queue (13). Tunnels, services, preview tab (14.1, 14.2, isolation rules of 14.3).
 - Snippets, history suggestions, broadcast entry points (15). Session logs and history surfaces (16). Notifications (17). Keys, vault and sync surfaces (18). SSH config import (20). Host tools (21). Settings and updates (22).
-- The phone layout as a responsive layout of the same webview (23). Interaction and accessibility rules (24). Rules of section 25. Agent modes and the guard on agent tool calls (27).
+- The phone layout as a responsive layout of the same webview (23). Interaction and accessibility rules (24). Rules of section 25. Agent modes (27). The guard on agent tool calls is deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814).
 
 ### 1.4 Out of scope
 
@@ -53,8 +53,8 @@ The EPIC closes when every line below holds on Linux, macOS and Windows in CI.
 3. Deletion: every path in the deletion map (section 3.11) is gone or reshaped as stated. `M11-10` proves it with a scripted search that returns 0 hits for the removed symbols.
 4. Terminal budgets (`docs/benchmarks.md`): dropped frames under 5% in the flood scenarios, input latency under 50 ms at p99, webview RSS stable within 50 MB after a run.
 5. Editor budgets (ADR 0041): a 50 000 line file opens under 200 ms after its bytes arrive, a key renders under 16 ms, a terminal pane beside it keeps 60 fps.
-6. Standing budgets hold: history search over 1 million lines under 100 ms, the guard's slowest 64 KiB line under 0.1 s, host search under 60 ms at 10 000 hosts.
-7. Guard: the 528 dangerous corpus lines, sent through each supported agent's hook on a guarded host, run 0 times without a confirmation. The safe corpus stays at or under 3% false positives.
+6. Standing budgets hold: history search over 1 million lines under 100 ms, host search under 60 ms at 10 000 hosts. The guard's budget (slowest 64 KiB line under 0.1 s) is deferred to #814.
+7. Guard: the 528 dangerous corpus lines, sent through each supported agent's hook on a guarded host, run 0 times without a confirmation. The safe corpus stays at or under 3% false positives. Deferred to #814: issue #815 takes the guard out of the first release.
 8. Status honesty tests pass: a silent agent never changes status by time alone, a turn seen only by screen rules ends Unconfirmed, an older report from the same source changes nothing.
 9. Reconnect test passes: the network is cut for 30 s, the agent keeps running in tmux, the session reattaches with the same key, journal events arrive in order.
 10. Screens: `e2e/screens.spec.ts` captures the listed screens at 1440 x 900 and 390 x 844, light and dark, and `theme-contrast.test.ts` passes on the new tokens (text tokens at 4.5:1).
@@ -106,15 +106,17 @@ Targets and scope
 
 Prod guard
 
-- G1 A guarded host checks every Enter. A multi-line paste asks. The dialog shows the exact command and host. Cancel has focus.
-- G2 A high-impact command on a production host shows the command and its project and asks for the typed host name, for people and agents alike.
+Issue #815 takes the prod guard out of the first release, and #814 brings it back. A `prod` host keeps its tag as a visual cue only. G3 stays in force.
+
+- G1 A guarded host checks every Enter. A multi-line paste asks. The dialog shows the exact command and host. Cancel has focus. Deferred to #814.
+- G2 A high-impact command on a production host shows the command and its project and asks for the typed host name, for people and agents alike. Deferred to #814.
 - G3 Every path that types into a pane goes through `TerminalController.type`.
-- G4 The guard never logs a line it checks. A refused command is never recorded in history.
-- G5 On a guarded host agents run supervised only. Every shell command of a tool call is checked. The helper fails closed. A policy change invalidates a held approval.
+- G4 The guard never logs a line it checks. A refused command is never recorded in history. Deferred to #814.
+- G5 On a guarded host agents run supervised only. Every shell command of a tool call is checked. The helper fails closed. A policy change invalidates a held approval. Deferred to #814.
 - G6 Triggered runs are supervised and never target a guarded host. This EPIC ships no triggered run.
-- G7 Auto save is off on guarded and production hosts.
-- G8 A cloud tag never sets `prod`. A host waiting for sync review keeps the guard on without allow patterns.
-- G9 Admin-enforced guard rules apply to agents too. This EPIC ships no admin tier.
+- G7 Auto save is off on guarded and production hosts. Deferred to #814.
+- G8 A cloud tag never sets `prod`. A host waiting for sync review keeps the guard on without allow patterns; this part is deferred to #814.
+- G9 Admin-enforced guard rules apply to agents too. This EPIC ships no admin tier. Moved to #814 with 19-R12.
 
 Agents and input
 
@@ -122,7 +124,7 @@ Agents and input
 - A2 No automatic input goes into a session in Needs input without a confirmation for that session. Status is re-checked at the point of sending. Unknown or cached targets are skipped and reported.
 - A3 Full access is granted only in a native dialog that names the host. The mode is per device and never synced.
 - A4 Agent sessions get no agent forwarding, no password fill and no vault secret in the environment.
-- A5 Every tool call, approval and denial is a sealed event, written while the vault is locked.
+- A5 Every tool call, approval and denial is a sealed event, written while the vault is locked. Deferred to #814 with 27-R10.
 - A6 Applies to the chat view epic.
 - A7 Broadcast input at an authentication prompt stays local. Destinations at such a prompt are skipped and reported.
 
@@ -135,7 +137,7 @@ Secrets and trust boundaries
 - X5 No session may read or write the system clipboard by default.
 - X6 The app works fully with no service.
 - X7 Host-written content is hostile input: names are sanitised, nothing a host sends can run as a shell line, no transfer starts before the user agrees.
-- X8 The backend makes security decisions: guard policy, presence check, password fill, file dialogs, updater, full access.
+- X8 The backend makes security decisions: presence check, password fill, file dialogs, updater, full access. The guard policy joins the list again with #814.
 - X9 A tunnel never binds every interface when only this device needs access. Non-loopback binds are marked.
 - X10 Diagnostics are copied with addresses, user names and secrets removed. Logs are never sent by themselves.
 
@@ -336,6 +338,8 @@ Cost: O(1) per event per host. Memory: one small record per host. Limit: status 
 
 ### 3.6 Guard on agent tool calls
 
+Deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-12-11: issue #815 takes the guard out of the first release. The `tauminus-guard` helper stays for the status hook, the journal and supervised Codex. The design below is where #814 starts.
+
 - Evaluation order in `Policy`: deny patterns, then built-in rules, then allow patterns. A command that matches deny and allow asks. Each simple command of a line is checked. Cost O(n) over the lexed line within the ADR 0006 budget of 8 x 64 KiB.
 - The desktop backend owns the policy and its `PolicyRevision`. A save of host or group guard settings increments it.
 - Broker: on a guarded host with an agent session, the desktop opens one exec channel and runs `tauminus-guard broker`. It sends the policy snapshot and revision over stdin and a heartbeat every 5 s. The broker listens on `$XDG_RUNTIME_DIR/tauminus/guard.sock` (or `~/.local/state/tauminus/guard.sock`), mode 0600, owner checked.
@@ -530,6 +534,8 @@ Each milestone ends in an app a user can use. Until a legacy dialog is replaced,
 
 ### M6 Guarded hosts and agent safety
 
+Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exit criteria 1, 2, 3, 6 and 7, the refusal on a guarded host in 5 and the demo script are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). Criterion 4 and the native dialog of 5 stay.
+
 - Outcome: after this milestone a user can run an agent on a production host knowing every shell command it tries is checked, and that a dangerous one waits for the typed host name.
 - Entry: M5 exit criteria hold. ADR 0045 is merged.
 - Exit criteria:
@@ -544,11 +550,11 @@ Each milestone ends in an app a user can use. Until a legacy dialog is replaced,
 
 ### M7 Files, editor and Git
 
-- Outcome: after this milestone a user can browse a project's files on any host, edit a file with auto save off production hosts, stage and commit changes, read a diff in its own tab and send line notes to an agent.
+- Outcome: after this milestone a user can browse a project's files on any host, edit a file with auto save, stage and commit changes, read a diff in its own tab and send line notes to an agent.
 - Entry: M5 exit criteria hold (line notes need agent sessions). M6 is needed for the guarded-host save rule.
 - Exit criteria:
   1. The file tree lists folders first, moves by keyboard as in 11-R7, and offers no Delete (test).
-  2. A pending auto save stays unsaved when the host becomes guarded. A same-size external edit with an unchanged mtime stops a save (test).
+  2. A pending auto save stays unsaved when the host becomes guarded (deferred to #814). A same-size external edit with an unchanged mtime stops a save (test).
   3. Where the transport cannot replace safely, the original and the edits survive and Save as is offered (test).
   4. Opening the same file's diff twice focuses one tab. Closing it returns to the tab the user was on (test).
   5. A commit needs staged files and a message. Viewing a diff runs no write command (test).
@@ -625,7 +631,7 @@ Worktrees and the task loop with forge integrations. A Git worktree per task on 
 
 Chat view and the in-app browser with Design Mode. Each agent session can show a chat view as a second process that resumes the same conversation from structured output, never from the screen. Content is sanitised, links ask, remote images do not load. The preview tab of this EPIC grows into a browser with Design Mode, which sends a picked element's selector, HTML and styles to an agent after showing the payload. A mobile emulator view and PDF preview belong here.
 
-Hub, teams and automations. The Hub serves team vaults on the finished team protocol, with roles, revocation, SSO, provisioning, team session logs, an admin log and admin-enforced guard rules that apply to agents. Live terminal sharing with one controller at a time arrives with it. Automations start supervised agent runs from outside events and schedules, never on a guarded host and never in full access. Export of hosts, groups, snippets and workspaces, vault backup and restore, and private key export ship as the data portability item.
+Hub, teams and automations. The Hub serves team vaults on the finished team protocol, with roles, revocation, SSO, provisioning, team session logs, an admin log and admin-enforced guard rules that apply to agents (moved to #814 with 19-R12). Live terminal sharing with one controller at a time arrives with it. Automations start supervised agent runs from outside events and schedules, never on a guarded host and never in full access. Export of hosts, groups, snippets and workspaces, vault backup and restore, and private key export ship as the data portability item.
 
 Cloud machines and the hosted offering. A cloud VM per worktree through the user's own cloud command-line tools, with a quota, an expiry, a tag, cleanup of leftovers and a host key pinned from console output. The hosted offering provides the relay with push, the Hub, webhook intake and managed VMs for users who prefer not to run them. Both speak the same protocol as the self-hosted parts, and each hosted part ships with a test that proves it stores only ciphertext.
 
@@ -691,6 +697,8 @@ The table below lists the plan's issues. It maps each spec section to the issues
 
 Check result: 435 requirement IDs in requirements.md, 0 in-scope IDs without an issue, 65 IDs deferred in full and listed below.
 
+On 2026-12-11 issue #815 deferred the prod guard requirements to #814. The two rows that name #814 below list them, and the counts above predate them.
+
 ### Requirements deferred on purpose
 
 Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 deferred requirements in 18 groups. Check a requirement there when its owning epic opens an implementation issue, and link that issue. Moving a requirement into this EPIC requires an owner decision recorded in #233.
@@ -707,12 +715,14 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 d
 | 16-R5 | The sealed events exist after `M6-09`. The timeline view is part of agent-run replay. | Worktrees and the task loop |
 | 16-R6 | No team log exists before the Hub. | Hub, teams and automations |
 | 18.1-R2 (private key part), 18.2-R7, 18.2-R1 (lock by policy) | Not in the UI reference and without a roadmap version. | Hub, teams and automations |
-| 19-R1 to 19-R12 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations |
+| 19-R1 to 19-R11 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations |
+| 19-R12 | Admin-enforced guard rules come back with the prod guard. | Moved to #814 |
 | 20-R2 (field mapping for file imports), 20-R4 | SSH config import has a preview (`M3-08`). Other imports keep their report. Export is unscheduled before the Hub. | Hub, teams and automations |
 | 22.1-R3 (language) | The interface is English only. The language setting in Appearance waits for translations (D25). | Daemon, relay and phone apps |
 | 22.2-R2 | Needs a process on the host. Default runtime and rule overrides are host-scope settings on the device here. | Daemon, relay and phone apps |
 | 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps |
 | 27-R9 | Tauminus stores and copies no agent token in this EPIC, so the rule holds by absence. | Worktrees and the task loop |
+| 8-R9 (production paste), 11-R13 (guarded and production save), 25.4, 25.8 (guard clause), 27-R3 to 27-R6, 27-R10 | Issue #815 takes the prod guard out of the first release. | #814 |
 | 28-R1 to 28-R5 | Structured chat and its diff-note delivery need the second agent view. | Chat view and browser |
 | 29-R1 | Forge issues, worktrees and pull requests share the task review flow. | Worktrees and the task loop |
 | 29-R2 to 29-R7 | Event- and schedule-driven runs need the automation service and its authority checks. | Hub, teams and automations |
@@ -727,7 +737,7 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 d
 |---|---|
 | 0-R2, 23-R1 to 23-R6, 23-R11 | The phone layout is a responsive layout of the desktop webview. It is tested at 390 x 844 and is the layout the native apps will load. |
 | 25.8, A1 | Tauminus starts an agent only from New tab. No orchestration exists. |
-| 27-R4 (phone part) | The held-call dialog works at phone width. Approval from a paired phone needs the relay. |
+| 27-R4 (phone part) | Deferred to #814 with 27-R4. Approval from a paired phone needs the relay. |
 | 27-R11 | `@skill` is typed into the agent's own CLI in the terminal pane. |
 | 31-R1 | No feature of this EPIC calls a service. `M11-11` runs with the network limited to the fixtures. |
 | 4.1-R3 | Groups, tags and inheritance stay in the model and are edited in Host tools. The sidebar shows a flat list by the owner's decision. Frequent hosts on the rail are the hosts that have projects. |

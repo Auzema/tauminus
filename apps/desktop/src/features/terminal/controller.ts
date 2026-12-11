@@ -49,14 +49,7 @@ import {
   startOptions,
   takeConfig,
 } from "./config.ts";
-import {
-  CommandGuard,
-  type GuardDelivery,
-  type GuardRequest,
-  type GuardSource,
-  atSecretPrompt,
-  isPasswordPrompt,
-} from "./command-guard.ts";
+import { atSecretPrompt, isPasswordPrompt } from "./screen-line.ts";
 import type { AutomaticAdmission } from "./auto-input.ts";
 import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
 import type { ZmodemHub, ZmodemState } from "./zmodem.ts";
@@ -65,7 +58,7 @@ import { sanitizeTitle } from "./title.ts";
 import { ForegroundWatch } from "./foreground.ts";
 import { BlockTracker, lastLine } from "./command-blocks.ts";
 import { placeOf, remember, runTime } from "./term-input.ts";
-import { ShellMarks, SnippetPromptMarks } from "./shell-marks.ts";
+import { ShellMarks } from "./shell-marks.ts";
 import {
   historySuffix,
   suggestionWord,
@@ -128,6 +121,18 @@ function cursorQueries(data: Uint8Array): number {
     if (data[at] === 0x36 && data[at + 1] === 0x6e) count += 1;
   }
   return count;
+}
+
+/** Where automatic input goes: sent through its admission, or dropped. */
+interface Delivery {
+  send(data: string): Promise<boolean>;
+  drop(): void;
+}
+
+/** Whether a saved host is tagged `prod`, as it changes. A visual cue only. */
+export interface ProdMark {
+  prod(): boolean;
+  subscribe(listener: () => void): () => void;
 }
 
 interface PendingCompletion {
@@ -468,7 +473,7 @@ export class TerminalController {
         parsed: (chunk: Uint8Array) => void;
       }
     | undefined;
-  #phoneInput: { paste: boolean; accepted: (() => void) | undefined } | undefined;
+  #phoneInput: { accepted: (() => void) | undefined } | undefined;
   #answeredQuestion:
     | { session: number; agent: string; revision: string; status: "pending" | "accepted" }
     | undefined;
@@ -476,7 +481,7 @@ export class TerminalController {
   /** Phone controls name a single recipient, including when broadcast is active. */
   inputToPane(data: string, paste = false, accepted?: () => void): void {
     if (this.#status.kind !== "running" || this.inputLocked) return;
-    this.#phoneInput = { paste, accepted };
+    this.#phoneInput = { accepted };
     try {
       if (paste) this.terminal.paste(data);
       else this.terminal.input(data, true);
@@ -711,7 +716,6 @@ export class TerminalController {
     shell: undefined,
     folder: undefined,
   };
-  readonly #snippetMarks: SnippetPromptMarks;
   readonly #suggestions: HistorySuggestionSource | undefined;
   readonly #paths: PathSource | undefined;
   #directoryReportsAllowed = true;
@@ -779,32 +783,24 @@ export class TerminalController {
    * opens again.
    */
   #started = false;
-  /** Checks commands before they run on a guarded host. */
-  readonly #guard: CommandGuard | undefined;
   readonly #recorder: CommandRecorder | undefined;
   readonly #highlighter: Highlighter | undefined;
   readonly #watcher: TriggerWatcher | undefined;
-  readonly #guardSource: GuardSource | undefined;
-  /** Output parses so far, and who waits for the next; for the guard's echo wait. */
-  #parses = 0;
-  readonly #parseWaiters = new Set<() => void>();
-  /** The guard's question, while the user decides. */
-  #guardRequest: { request: GuardRequest; resolve: (run: boolean) => void } | undefined;
+  /** Whether the saved host behind this terminal is tagged `prod`, for the visual cue. */
+  readonly #prodMark: ProdMark | undefined;
   /** Pending multi-line paste confirmations and input queued behind them, oldest first. */
   #pasteQueue: (
     | {
         readonly kind: "paste";
         readonly request: PasteRequest;
         readonly data: string;
-        readonly explicitPaste?: boolean;
-        readonly delivery?: GuardDelivery;
+        readonly delivery?: Delivery;
         readonly broadcast?: () => void;
       }
     | {
         readonly kind: "input";
         readonly data: string;
-        readonly explicitPaste?: boolean;
-        readonly delivery?: GuardDelivery;
+        readonly delivery?: Delivery;
         readonly broadcast?: () => void;
       }
   )[] = [];
@@ -877,8 +873,8 @@ export class TerminalController {
       mac?: boolean;
       /** Shares parsing time with other panes; one per window by default. */
       output?: OutputScheduler;
-      /** The prod guard for the saved host behind this terminal. */
-      guard?: GuardSource;
+      /** Whether the saved host behind this terminal is tagged `prod`. */
+      prod?: ProdMark;
       /** Where the commands this terminal runs are recorded. */
       beginRecord?: () => ((entry: RecordedCommand) => void) | undefined;
       /** The highlight rules for this pane's host, or the defaults. */
@@ -1083,35 +1079,7 @@ export class TerminalController {
       this.#notify();
     });
     hardenParser(this.terminal);
-    this.#guardSource = options.guard;
-    this.#guard = options.guard
-      ? new CommandGuard(options.guard, {
-          // The history hears what the guard lets through, not what it holds back.
-          send: (data) => {
-            this.#sent(data);
-            this.#recorder?.input(data);
-            this.#input.push({ kind: "text", data });
-          },
-          screen: () => this.terminal.buffer.active,
-          mark: () => this.terminal.registerMarker(0),
-          promptMarker: () => this.#snippetMarks.promptMarker,
-          emptyPrompt: () => this.#typedLine(this.#snippetMarks) === "",
-          ask: (request) => this.#askGuard(request),
-          parsed: () => this.#parses,
-          nextParse: (ms) =>
-            new Promise((resolve) => {
-              const timer = setTimeout(() => {
-                this.#parseWaiters.delete(done);
-                resolve(false);
-              }, ms);
-              const done = () => {
-                clearTimeout(timer);
-                resolve(true);
-              };
-              this.#parseWaiters.add(done);
-            }),
-        })
-      : undefined;
+    this.#prodMark = options.prod;
     this.#highlighter = options.highlights
       ? new Highlighter(this.terminal, options.highlights)
       : undefined;
@@ -1141,7 +1109,6 @@ export class TerminalController {
     });
     this.terminal.onWriteParsed(() => {
       this.#checkFill();
-      this.#parses += 1;
       // The input steps aside once the shell's own line holds text, and back when it clears.
       if (this.#composerState.active !== this.#composerActive()) this.#notify();
       const listing = this.#readingDirectory;
@@ -1153,8 +1120,6 @@ export class TerminalController {
         }
       }
       this.#checkPathEcho?.();
-      for (const waiter of this.#parseWaiters) waiter();
-      this.#parseWaiters.clear();
     });
     const beginRecord = options.beginRecord;
     this.#recorder = beginRecord
@@ -1170,7 +1135,6 @@ export class TerminalController {
     const mark = () => this.terminal.registerMarker(0);
     const cursorX = () => this.terminal.buffer.active.cursorX;
     this.#marks = new ShellMarks(mark, cursorX);
-    this.#snippetMarks = new SnippetPromptMarks(mark, cursorX);
     this.#blocks = new BlockTracker({
       mark,
       cursorX,
@@ -1237,11 +1201,6 @@ export class TerminalController {
       }
       return false;
     });
-    this.terminal.parser.registerOscHandler(633, (data) => {
-      if (this.#config.shellIntegration && this.#guard && this.#parsingCurrentOutput())
-        this.#snippetMarks.handle633(data);
-      return false;
-    });
     this.terminal.parser.registerOscHandler(133, (data) => {
       // Shell integration off for this session: its marks mean nothing here.
       if (!this.#config.shellIntegration) return false;
@@ -1292,7 +1251,6 @@ export class TerminalController {
           this.#notify();
         }
       }
-      if (this.#guard && this.#parsingCurrentOutput()) this.#snippetMarks.handle(data);
       this.#recorder?.shellMark(data);
       // A new prompt waits for input; a command that ended with a
       // non-zero status failed.
@@ -1364,26 +1322,19 @@ export class TerminalController {
       }
       // Wheel scrolling and Alt+click send arrow keys worked out from this
       // pane's screen; they mean nothing in another. Pastes that require
-      // confirmation — and any input typed behind them while pending — hold
+      // confirmation, and any input typed behind them while pending, hold
       // broadcast delivery until confirmed or dropped so peers stay in order.
       const broadcast = !this.#fromPointer && !this.#phoneInput;
       const holdBroadcast =
         broadcast &&
         data !== "\u0003" &&
-        (this.#pasteQueue.length > 0 ||
-          this.#guard?.pending === true ||
-          (this.#guard !== undefined &&
-            this.#guardSource?.active() === true &&
-            (isMultiLinePaste(data) || pastedText(data) !== undefined)) ||
-          ((this.#config.paste === "ask" || this.#guardSource?.prod() === true) &&
-            isMultiLinePaste(data)));
+        (this.#pasteQueue.length > 0 || (this.#config.paste === "ask" && isMultiLinePaste(data)));
       if (broadcast && !holdBroadcast) this.#onInput?.(data);
       if (data === "\u0003") this.interrupt();
       else
         this.#typeInput(data, {
           checkPaste: true,
           broadcast: holdBroadcast,
-          explicitPaste: this.#phoneInput?.paste === true,
           accepted: this.#phoneInput?.accepted,
         });
     });
@@ -2004,8 +1955,8 @@ export class TerminalController {
   }
 
   /**
-   * Types text a trigger sends, as `type` does (through the prod guard,
-   * into the history, not broadcast), unless the shell is asking for a
+   * Types text a trigger sends, as `type` does (into the history, not
+   * broadcast), unless the shell is asking for a
    * secret or a full-screen program has the screen: there, keys would be a
    * password or an editor's commands. `false` when it was not sent.
    */
@@ -2196,7 +2147,6 @@ export class TerminalController {
       !this.#config.historySuggestions ||
       this.#completion ||
       !this.#watched ||
-      this.#guard?.pending ||
       this.#pasteQueue.length
     )
       return undefined;
@@ -2402,14 +2352,10 @@ export class TerminalController {
   }
 
   /**
-   * Keys on their way to the shell, past the guard: a line sent leaves the
+   * Keys on their way to the shell: a line sent leaves the
    * prompt until the shell marks another, for a shell that sends no C mark.
    */
-  #sent(
-    data: string,
-    promptRevision = this.#snippetMarks.revision,
-    original633Prompt = this.#snippetMarks.original633Prompt,
-  ): void {
+  #sent(data: string): void {
     const listing = this.#readingDirectory;
     if (data && listing?.current()) {
       this.#closeCompletion();
@@ -2474,16 +2420,6 @@ export class TerminalController {
     }
     if (/[\r\n]/u.test(data)) {
       this.#marks.submitted();
-      if (!original633Prompt) this.#snippetMarks.unmarkedSubmission();
-      // A fast shell may already have started or completed this command
-      // before the native write acknowledgement reached the pane.
-      if (promptRevision === this.#snippetMarks.revision) this.#snippetMarks.localInput();
-    } else if (data === "\u0003") {
-      this.#snippetMarks.reset();
-    } else if (data !== "") {
-      // A local edit can reach the shell before it echoes. This prompt can
-      // no longer prove the editable line is empty.
-      this.#snippetMarks.localInput();
     }
   }
 
@@ -2672,14 +2608,6 @@ export class TerminalController {
   #typing = false;
   #typingRevision = 0;
 
-  get snippetLineUnknown(): boolean {
-    return this.#guard?.uncheckedLine ?? false;
-  }
-
-  get snippetPrompt(): object | undefined {
-    return this.#snippetMarks.promptMarker;
-  }
-
   #noteTyping(data: string): void {
     const end = Math.max(
       data.lastIndexOf("\r"),
@@ -2743,7 +2671,7 @@ export class TerminalController {
     }
   }
 
-  #claimDelivery(): GuardDelivery | undefined {
+  #claimDelivery(): Delivery | undefined {
     const operation = this.#automatic;
     if (!operation) return undefined;
     operation.claimed = true;
@@ -2763,14 +2691,12 @@ export class TerminalController {
                 this.inputLocked
               )
                 return false;
-              const promptRevision = this.#snippetMarks.revision;
-              const original633Prompt = this.#snippetMarks.original633Prompt;
               const sent = await admission.write(session, data);
               if (sent && this.#session === session && !this.#disposed) {
                 // Keys typed while the write waited describe the newer line.
                 if (this.#typingRevision === typingRevision) this.#noteTyping(data);
                 this.#checkFill();
-                this.#sent(data, promptRevision, original633Prompt);
+                this.#sent(data);
                 this.#recorder?.input(data);
               }
               return sent;
@@ -2784,7 +2710,7 @@ export class TerminalController {
     };
   }
 
-  /** Ctrl+C at once, ahead of input the prod guard holds for a check. */
+  /** Ctrl+C at once, ahead of input held behind a paste question. */
   interrupt(): void {
     if (this.inputLocked || this.#automatic?.claimed || (this.#automatic && !this.#input.idle))
       return;
@@ -2792,28 +2718,14 @@ export class TerminalController {
     const delivery = this.#claimDelivery();
     this.#used = true;
     this.#clearPasteQueue();
-    if (this.#guard) {
-      this.#guard.interrupt(delivery);
-    } else if (delivery) {
-      void delivery.send("\u0003");
-    } else {
-      this.#recorder?.input("\u0003");
-      this.#input.push({ kind: "text", data: "\u0003" });
-    }
-  }
-
-  /** A routine startup command on production also requires the typed host name. */
-  typeStartupSnippet(text: string): void {
-    this.type(text, { snippetAsk: (request) => this.#askGuard(request) });
+    this.#deliver("\u0003", delivery);
   }
 
   /**
-   * Sends `data` as typed keys: through the prod guard when the host has
-   * one, which asks before anything with Enter in it runs, and into the
-   * history as the user's own input would go. Multi-line paste input on
-   * non-guarded hosts asks when `terminal.paste` is `"ask"` (and always on
-   * production hosts); programmatic calls such as startup snippets are not
-   * gated by `terminal.paste`. When `broadcast` is set, pastes are held from
+   * Sends `data` as typed keys, into the history as the user's own input
+   * would go. Multi-line paste input asks when `terminal.paste` is `"ask"`;
+   * programmatic calls such as startup snippets are not gated by
+   * `terminal.paste`. When `broadcast` is set, pastes are held from
    * broadcast peers until this pane confirms and delivers them.
    */
   type(
@@ -2822,14 +2734,10 @@ export class TerminalController {
       paste?: boolean;
       pasteConfirmed?: boolean;
       broadcast?: boolean;
-      snippetAsk?: (request: GuardRequest) => Promise<boolean>;
     },
   ): void {
-    const explicitPaste = options?.paste === true;
     this.#typeInput(data, {
-      checkPaste: explicitPaste,
-      explicitPaste,
-      ...(options?.snippetAsk ? { snippetAsk: options.snippetAsk } : {}),
+      checkPaste: options?.paste === true,
       ...(options?.pasteConfirmed ? { pasteConfirmed: true } : {}),
       ...(options?.broadcast ? { broadcast: true } : {}),
     });
@@ -2839,11 +2747,9 @@ export class TerminalController {
     data: string,
     options?: {
       checkPaste?: boolean;
-      explicitPaste?: boolean;
       pasteConfirmed?: boolean;
       broadcast?: boolean;
       accepted?: (() => void) | undefined;
-      snippetAsk?: (request: GuardRequest) => Promise<boolean>;
     },
   ): void {
     if (this.inputLocked || this.#automatic?.claimed || (this.#automatic && !data)) return;
@@ -2870,69 +2776,33 @@ export class TerminalController {
       this.#checkFill();
     }
     const fromPaste = options?.checkPaste === true;
-    const explicitPaste = options?.explicitPaste === true;
     const pasteConfirmed = options?.pasteConfirmed === true;
     const broadcast =
       options?.accepted ?? (options?.broadcast === true ? () => this.#onInput?.(data) : undefined);
-    if (
-      options?.snippetAsk &&
-      this.#guard &&
-      (this.#guardSource?.active() || this.#guardSource?.prod())
-    ) {
-      if (this.#pasteQueue.length > 0) {
-        delivery?.drop();
-        return;
-      }
-      this.#guard.input(data, undefined, delivery, options.snippetAsk);
-      return;
-    }
+    const asks =
+      fromPaste && !pasteConfirmed && this.#config.paste === "ask" && isMultiLinePaste(data);
     if (this.#pasteQueue.length > 0) {
-      if (
-        fromPaste &&
-        ((!pasteConfirmed && this.#config.paste === "ask") || this.#guardSource?.prod()) &&
-        isMultiLinePaste(data)
-      ) {
-        this.#enqueuePaste(data, broadcast, delivery, explicitPaste);
+      if (asks) {
+        this.#enqueuePaste(data, broadcast, delivery);
       } else {
         this.#pasteQueue.push({
           kind: "input",
           data,
-          ...(explicitPaste ? { explicitPaste: true } : {}),
           ...(delivery ? { delivery } : {}),
           ...(broadcast ? { broadcast } : {}),
         });
       }
       return;
     }
-    if (this.#guard && this.#guardSource?.active()) {
-      const defer =
-        broadcast !== undefined &&
-        (options?.accepted !== undefined ||
-          this.#guard.pending ||
-          explicitPaste ||
-          (fromPaste && (isMultiLinePaste(data) || pastedText(data) !== undefined)));
-      if (defer) {
-        this.#guard.input(data, broadcast, delivery, undefined, explicitPaste);
-      } else {
-        broadcast?.();
-        this.#guard.input(data, undefined, delivery, undefined, explicitPaste);
-      }
-    } else if (
-      fromPaste &&
-      ((!pasteConfirmed && this.#config.paste === "ask") || this.#guardSource?.prod()) &&
-      isMultiLinePaste(data)
-    ) {
-      this.#enqueuePaste(data, broadcast, delivery, explicitPaste);
-    } else if (this.#guard) {
-      broadcast?.();
-      this.#guard.input(data, undefined, delivery, undefined, explicitPaste);
+    if (asks) {
+      this.#enqueuePaste(data, broadcast, delivery);
     } else {
       broadcast?.();
       this.#deliver(data, delivery);
     }
   }
 
-  #deliver(data: string, delivery?: GuardDelivery): void {
+  #deliver(data: string, delivery?: Delivery): void {
     if (delivery) {
       void delivery.send(data);
       return;
@@ -2942,12 +2812,7 @@ export class TerminalController {
     this.#input.push({ kind: "text", data });
   }
 
-  #enqueuePaste(
-    data: string,
-    broadcast?: () => void,
-    delivery?: GuardDelivery,
-    explicitPaste?: boolean,
-  ): void {
+  #enqueuePaste(data: string, broadcast?: () => void, delivery?: Delivery): void {
     const request: PasteRequest = {
       text: pasteBody(data),
       lines: pasteLineCount(data),
@@ -2956,7 +2821,6 @@ export class TerminalController {
       kind: "paste",
       request,
       data,
-      ...(explicitPaste ? { explicitPaste: true } : {}),
       ...(delivery ? { delivery } : {}),
       ...(broadcast ? { broadcast } : {}),
     });
@@ -2985,39 +2849,21 @@ export class TerminalController {
     const pending = this.#pasteQueue.shift();
     if (!pending || pending.kind !== "paste") return;
     if (paste && !this.#disposed && !this.inputLocked) {
-      this.#flushHeldInput(
-        pending.data,
-        pending.broadcast,
-        pending.delivery,
-        pending.explicitPaste,
-      );
+      this.#flushHeldInput(pending.data, pending.broadcast, pending.delivery);
     } else pending.delivery?.drop();
     while (this.#pasteQueue[0]?.kind === "input") {
       const next = this.#pasteQueue.shift();
       if (paste && next && !this.#disposed && !this.inputLocked) {
-        this.#flushHeldInput(next.data, next.broadcast, next.delivery, next.explicitPaste);
+        this.#flushHeldInput(next.data, next.broadcast, next.delivery);
       } else next?.delivery?.drop();
     }
     this.#notify();
     if (this.#pasteQueue.length === 0) this.focus();
   }
 
-  #flushHeldInput(
-    data: string,
-    broadcast?: () => void,
-    delivery?: GuardDelivery,
-    explicitPaste?: boolean,
-  ): void {
-    if (this.#guard && this.#guardSource?.active()) {
-      this.#guard.input(data, broadcast, delivery, undefined, explicitPaste);
-    } else {
-      broadcast?.();
-      if (this.#guard) {
-        this.#guard.input(data, undefined, delivery, undefined, explicitPaste);
-      } else {
-        this.#deliver(data, delivery);
-      }
-    }
+  #flushHeldInput(data: string, broadcast?: () => void, delivery?: Delivery): void {
+    broadcast?.();
+    this.#deliver(data, delivery);
   }
 
   /** Quiet notice when an OSC 52 request was denied by clipboard policy. */
@@ -3489,8 +3335,8 @@ export class TerminalController {
   }
 
   /**
-   * Sends what the input holds as one command, as typed keys (the prod guard,
-   * history and broadcast see it as they see keys). Several lines go as one
+   * Sends what the input holds as one command, as typed keys (the history
+   * and broadcast see it as they see keys). Several lines go as one
    * bracketed paste where the shell asked for it, so Enter runs them all;
    * otherwise line by line. `false` when the shell is not at its prompt.
    */
@@ -3531,7 +3377,7 @@ export class TerminalController {
 
   /** Focuses the terminal itself, past the command input: raw keys reach the shell. */
   focusTerminal(): void {
-    if (this.#prompts.length > 0 || this.#guardRequest || this.#pasteQueue.length > 0) return;
+    if (this.#prompts.length > 0 || this.#pasteQueue.length > 0) return;
     this.terminal.focus();
   }
 
@@ -3626,27 +3472,14 @@ export class TerminalController {
   /** The question waiting for the user, if any. For `useSyncExternalStore`. */
   getPrompt = (): PromptKind | undefined => this.#prompts[0]?.prompt;
 
-  /** Whether the prod guard checks this terminal's commands now. */
-  get guarded(): boolean {
-    return this.#guardSource?.active() ?? false;
+  /** Whether the saved host behind this terminal is tagged `prod`: a visual cue only. */
+  get prod(): boolean {
+    return this.#prodMark?.prod() ?? false;
   }
 
-  /** For `useSyncExternalStore`: changes when the host's guard is turned on or off. */
-  subscribeGuard = (listener: Listener): (() => void) =>
-    this.#guardSource?.subscribe(listener) ?? (() => {});
-
-  /** The prod guard's question, if any. For `useSyncExternalStore`. */
-  getGuardRequest = (): GuardRequest | undefined => this.#guardRequest?.request;
-
-  /** Answers the question `getGuardRequest` returned; true runs it. */
-  answerGuard(run: boolean): void {
-    const pending = this.#guardRequest;
-    if (!pending) return;
-    this.#guardRequest = undefined;
-    pending.resolve(run);
-    this.#notify();
-    this.focus();
-  }
+  /** For `useSyncExternalStore`: changes when the host's tags change. */
+  subscribeProd = (listener: Listener): (() => void) =>
+    this.#prodMark?.subscribe(listener) ?? (() => {});
 
   /** Answers the question `getPrompt` returned. */
   answer(answer: AnswerSpec): void {
@@ -3913,7 +3746,7 @@ export class TerminalController {
 
   /** Focuses the terminal, unless a prompt is open: the prompt keeps focus. */
   focus(): void {
-    if (this.#prompts.length > 0 || this.#guardRequest || this.#pasteQueue.length > 0) return;
+    if (this.#prompts.length > 0 || this.#pasteQueue.length > 0) return;
     // A shell at its prompt takes commands in the input under it.
     if (this.#composerFocus && this.#composerChosen && this.getComposer().active) {
       this.#composerFocus();
@@ -3941,7 +3774,6 @@ export class TerminalController {
     this.#stopLink?.();
     this.#marks.dispose();
     this.#blocks.dispose();
-    this.#snippetMarks.dispose();
     this.#stopZmodem?.();
     this.detach();
     clearTimeout(this.#ackRetry);
@@ -3952,14 +3784,11 @@ export class TerminalController {
     this.#clipboardSkipped = undefined;
     this.#openingAbort?.abort();
     this.#retireWebgl();
-    this.#guard?.dispose();
     this.#highlighter?.dispose();
     this.#watcher?.dispose();
     // A tab closed with a command running keeps what it printed so far.
     this.#recorder?.flush();
     this.#recorder?.dispose();
-    this.#guardRequest?.resolve(false);
-    this.#guardRequest = undefined;
     this.#clearPasteQueue();
     this.#clipboardBlocked = undefined;
     this.#input.close();
@@ -4045,7 +3874,6 @@ export class TerminalController {
     // The backend counts output per session, from its first byte, which
     // may be parsed before `open` returns.
     this.#parsedBytes = 0;
-    this.#snippetMarks.reset();
     this.agentReady = false;
     this.agentResponded = false;
     this.#awaitingAgentResponse = false;
@@ -4285,11 +4113,8 @@ export class TerminalController {
   /** Keep the screen and close terminal modes and pending work from the old stream. */
   #lost(): void {
     this.terminal.write(`${plainModes(this.terminal)}\r\n\u001b[2m[connection lost]\u001b[0m\r\n`);
-    this.#guardRequest?.resolve(false);
-    this.#guardRequest = undefined;
     this.#clearPasteQueue();
     this.#clipboardBlocked = undefined;
-    this.#guard?.reset();
     this.#closeCompletion();
     this.#input.clear();
     const now = Date.now();
@@ -4399,15 +4224,6 @@ export class TerminalController {
       );
       // A connect waiting on a password or a host key waits on the user.
       const before = this.#activity;
-      this.#mark("waiting");
-      this.#notify();
-    });
-  }
-
-  #askGuard(request: GuardRequest): Promise<boolean> {
-    if (this.#disposed) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      this.#guardRequest = { request, resolve };
       this.#mark("waiting");
       this.#notify();
     });

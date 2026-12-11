@@ -23,7 +23,7 @@ crates/
   tauminus-cloud/          adapter: hosts from cloud accounts through the providers' CLIs
   tauminus-fido/           leaf: FIDO2 assertions from USB security keys (ctap-hid-fido2)
   tauminus-forge/          adapter: GitHub project avatars and their local cache
-  tauminus-guard/          executable: the host guard helper and approval broker
+  tauminus-guard/          executable: the host helper for agent status hooks, the journal and supervised Codex
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
   tauminus-managed/        executable: manages EC2 worktree machines through tauminus-cloud
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
@@ -145,8 +145,9 @@ direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
 
 `tauminus-desktop` composes the adapters and registers the Tauri commands. It is the only workspace crate that depends on
 Tauri or Specta.
-The host runs `tauminus-guard` as a separate executable. Its broker handles
-approval requests from agent hooks. [ADR 0045](adr/0045-guard-helper.md)
+The host runs `tauminus-guard` as a separate executable. It serves the agent
+status hook, the journal stream and supervised Codex. Its broker and check
+modes are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). [ADR 0045](adr/0045-guard-helper.md)
 
 ### Removed in the rebuild
 
@@ -1115,29 +1116,19 @@ view, and saving a host may keep a stored ProxyCommand but not add or change
 it; saved hosts connect through `host_connect`, which reads the target from
 the store.
 
-### Prod guard
+### Production hosts
 
-On a guarded host, `CommandGuard` in the view holds back Enter, reads the
-line from the screen (from a marker set when the user started typing, and
-the whole wrapped line), and sends both to `guard_check`. The backend reads
-the host's policy from `HostBook` and runs `Policy::check` in the domain: a
-lexer that never fails splits the line into every simple command it may
-run, and the rules check each. Findings come back to a dialog over the
-pane; Enter goes on only if the user picks Run. Later input waits behind
-the check, so keystrokes stay in order. Details in
-[ADR 0006](adr/0006-prod-guard.md) and [the guide](prod-guard.md).
-
-For supported agents on guarded hosts, the pre-tool hook calls the
-`tauminus-guard` host helper before a shell command runs. The helper checks
-the command against the host policy. A failed check or timeout denies the
-command. [ADR 0038](adr/0038-agents-on-guarded-hosts.md)
+A host tagged `prod` shows the tag, a Production pill and a 2 px line at the
+top of the work area. The tag changes no behaviour: Enter, paste, saving and
+agent launches work as on any other host. Issue #815 took the prod guard out
+of the first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back
+([ADR 0006](adr/0006-prod-guard.md), [ADR 0038](adr/0038-agents-on-guarded-hosts.md)).
 
 ### Complexity
 
 | Operation | Time | Space |
 |---|---|---|
 | Registry lookup per write, resize, or ack | O(1) expected | O(s) for s sessions |
-| Guard check of a line of n characters, w words | O(n·d + w·64) for nesting d ≤ 8, plus O(n·m) per pattern of m characters | O(n) |
 | Batching a chunk of c bytes | O(c); full chunks pass through uncopied, others are copied into the buffer and once more into the batch | O(F) per session |
 | Flow control update | O(1) | O(1) |
 | Input queue, n bytes in m chunks | O(n + m) | O(n) until sent |
@@ -1176,7 +1167,7 @@ holds the window buttons and is the drag region (`data-tauri-drag-region`;
 
 | Folder | Holds |
 |---|---|
-| `terminal` | `TerminalController`, `TerminalView`, broadcast input, input queue, ack batching, output scheduler, WebGL budget, command guard, zmodem and trigger watchers |
+| `terminal` | `TerminalController`, `TerminalView`, broadcast input, input queue, ack batching, output scheduler, WebGL budget, zmodem and trigger watchers |
 | `workspace` | `TabController`, split-pane layout tree, `PaneTree`, tab strip and saved workspaces |
 | `agents`, `lifecycle` | Agent sessions and activity, notification targets and window lifecycle events |
 | `sidebar`, `inspector`, `editor` | Window layout, file browsing and project editing |

@@ -10,7 +10,7 @@ export const MAX_OSC52_PAYLOAD = 1024 * 1024;
 /**
  * A bracketed paste with every ESC and CSI removed from inside it. Pasted
  * text that held `ESC [201~` would end the paste early, and the shell would
- * run what follows as typed keys. Applies to every terminal, guarded or not.
+ * run what follows as typed keys. Applies to every terminal.
  */
 export function defusePaste(data: string): string {
   if (!data.startsWith(PASTE_START) || !data.endsWith(PASTE_END)) return data;

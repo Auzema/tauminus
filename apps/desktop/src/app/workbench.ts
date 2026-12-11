@@ -29,8 +29,6 @@ import { type Opened } from "@/features/workspace/workspace.ts";
 import { HostsStore } from "@/features/hosts/hosts-store.ts";
 import { CloudMachinesStore } from "@/features/hosts/cloud-machines-store.ts";
 import { InventoryStore } from "@/features/hosts/inventory-store.ts";
-import { agentKeyId } from "@/ipc/agents.ts";
-import { HeldCalls } from "@/features/agents/held-calls.ts";
 import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
 import { HostSystems } from "@/features/hosts/host-systems.ts";
@@ -125,31 +123,7 @@ export class Workbench {
     this.agentSessions = options.agentSessions
       ? new AgentsStore(options.agentSessions, options.initialLayoutClass)
       : undefined;
-    this.heldCalls = new HeldCalls(
-      this.guard,
-      (reason) => this.toast(reason),
-      (call) => {
-        const row = this.agentSessions
-          ?.backendRows()
-          .find((agent) => agent.key.hostId === call.hostId && agent.agent === call.agent);
-        const key = row && agentKeyId(row.key);
-        if (key && (this.agentActivity.shownAgent === key || this.agentSessions?.isCancelling(key)))
-          return;
-        const scope = JSON.stringify([
-          "held tool call",
-          call.hostId,
-          row?.projectId ?? key ?? call.agent,
-        ]);
-        if (this.terminalTools.notices.allow(scope, Date.now()) === true)
-          this.toast("An agent needs permission to run a tool call.");
-      },
-    );
-    if (this.agentSessions) {
-      const agents = this.agentSessions;
-      this.heldCalls.subscribe(() => agents.setHeldCalls(this.heldCalls.getSnapshot()));
-      this.heldCalls.start();
-      agents.start();
-    }
+    this.agentSessions?.start();
     this.projects = new ProjectsStore(options.projects);
     this.avatars = new AvatarStore(options.projects);
     // Each list the backend sends drops the avatars of projects and paths
@@ -345,8 +319,6 @@ export class Workbench {
    */
   readonly agentSessions: AgentsStore | undefined;
 
-  readonly heldCalls: HeldCalls;
-
   /** The projects the host tree shows. */
   readonly projects: ProjectsStore;
 
@@ -415,7 +387,7 @@ export class Workbench {
   /** The agent client factory the tab strip reads an agent tab's live status through. */
   readonly agents: () => Promise<AgentsClient>;
 
-  /** The guard of guarded hosts: the helper's status and its install. */
+  /** The guard helper: its status on each host and its install. */
   readonly guard: () => Promise<GuardClient>;
 
   readonly dependencies: HostDependenciesClient | undefined;
@@ -521,7 +493,6 @@ export class Workbench {
     this.#stopHostSystems();
     this.inventory?.dispose();
     this.agentActivity.dispose();
-    this.heldCalls.dispose();
     this.agentSessions?.dispose();
     this.tabNames.dispose();
     this.workspace.dispose();

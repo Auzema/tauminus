@@ -79,12 +79,10 @@ pub use git_changes::{
     CommittedPreview, GitChanges, GitError, MAX_COMMITTED_FILES, ProjectScopeFence, PushResult,
     ScopeFenceGuard,
 };
-pub use host_access::{
-    BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshBroker, SshHosts,
-};
+pub use host_access::{BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshHosts};
 pub use hosts::{
     ConfigState, Duplicated, FileImportRow, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP,
-    ImportReport, PolicyMarks, Reading, config_states_in,
+    ImportReport, Reading, config_states_in,
 };
 pub use local::{LocalShells, UnknownShell};
 pub use mosh::{MoshOpenError, MoshSessions};

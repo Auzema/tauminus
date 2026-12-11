@@ -59,7 +59,9 @@ impl Inventory {
             line("address", address.as_str().to_owned()),
             line("protocol", format!("{protocol:?}")),
         ];
-        // The one tag a connect acts on: it turns the prod guard on.
+        // The one tag a person reads before typing: the red frame of a
+        // production host. Another device that adds or drops it changes
+        // that cue, so the review shows it.
         if tags.iter().any(|t| t.as_str() == super::PROD_TAG) {
             out.push(line("tag", super::PROD_TAG.to_owned()));
         }
@@ -88,7 +90,6 @@ fn settings_lines(out: &mut Vec<Exposed>, level: usize, place: &str, settings: &
         identity_files,
         identities_only,
         identity_agent,
-        guard,
         forward_agent,
         env,
         identity,
@@ -125,9 +126,6 @@ fn settings_lines(out: &mut Vec<Exposed>, level: usize, place: &str, settings: &
         history,
         encoding
     );
-    if *guard != super::GuardSettings::default() {
-        push("guard", format!("{guard:?}"));
-    }
     if !env.is_empty() {
         push("env", format!("{env:?}"));
     }

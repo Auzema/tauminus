@@ -1,6 +1,6 @@
 # ADR 0041: The light editor is CodeMirror 6
 
-- Status: accepted
+- Status: accepted, amended 2026-12-11 (manual save on guarded and production hosts is deferred to #814)
 - Date: 2026-11-30
 
 ## Context
@@ -589,3 +589,12 @@ location.
   match. Auto save on such a file is the user's choice to leave on.
 - The staged file may leak on a disconnect. The cost is one hidden file of at
   most 10 MB per failed save, and the Not saved message names it.
+
+## Amendment: manual save on production hosts is deferred to #814
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release. The rules of "Prod guard" above for guarded and production hosts, and
+the abort when a host turns guarded between steps, are deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814). A host tagged
+`prod` saves as any other host: auto save follows the setting, and a failed
+save still turns it to Manual save.

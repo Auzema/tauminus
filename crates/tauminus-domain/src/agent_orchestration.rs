@@ -94,12 +94,6 @@ impl OrchestrationGrant {
         self.active = false;
     }
 
-    /// Restricts the grant's parent mode to [`AgentMode::Supervised`] (for
-    /// example when the host becomes guarded while the parent is running).
-    pub const fn downgrade_to_supervised(&mut self) {
-        self.parent_mode = AgentMode::Supervised;
-    }
-
     /// Whether `command` is one of the project's configured setup commands
     /// authorized by this grant.
     pub fn authorizes_setup_command(&self, command: &str) -> bool {

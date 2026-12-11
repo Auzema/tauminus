@@ -4503,13 +4503,6 @@ impl PartialEq for AgentLink {
 
 impl Eq for AgentLink {}
 
-/// The broker paths for this guarded launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuardSession {
-    pub socket: String,
-    pub spool: String,
-}
-
 /// The authority attached to the original launch, also used when settling a lost reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentOrchestration {
@@ -4631,7 +4624,6 @@ impl Eq for CheckedAgentCheckout {}
 /// What to start: one agent CLI in a new runtime session (spec 9.1-R1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStart {
-    pub guard: Option<GuardSession>,
     pub host: HostRef,
     /// The login of the first dispatch when retrying after capacity recovery.
     pub retry_binding: Option<String>,
@@ -4816,8 +4808,8 @@ pub struct AgentTmuxCreated {
 /// start, and a start that has not been sent when it goes stale is not sent.
 pub trait AgentAdmission: Send + Sync + 'static {
     /// Decides now. `Ok` carries the fence of the decision. `Err` is the
-    /// reason the host takes no agent now, such as a guard that is on; a host
-    /// whose state cannot be read is refused too.
+    /// reason the host takes no agent now, such as a host that was removed; a
+    /// host whose state cannot be read is refused too.
     fn admit<'a>(
         &'a self,
         host: &'a tauminus_domain::HostId,
@@ -4841,9 +4833,9 @@ pub enum Withheld {
 /// step relative to every change. The list publishes a change (it becomes the
 /// list in force and the revision moves) while holding `order`; a start holds
 /// `order` from its check of the revision to the end of the single poll that
-/// queues its command, a poll that never waits. So a guard turned on is
-/// either published before the check, and the command is not queued, or after
-/// the command was queued, which is a start that was admitted. No lock is held
+/// queues its command, a poll that never waits. So a host removed or changed
+/// is either published before the check, and the command is not queued, or
+/// after the command was queued, which is a start that was admitted. No lock is held
 /// across an await, and none across any I/O.
 #[derive(Debug, Clone)]
 pub struct AdmissionFence {

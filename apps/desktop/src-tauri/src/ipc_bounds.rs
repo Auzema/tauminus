@@ -368,7 +368,7 @@ mod tests {
         let body = InvokeBody::Json(json!({
             "items": vec![one_mib; 9]
         }));
-        let err = check_invoke_body("guard_check", &body).unwrap_err();
+        let err = check_invoke_body("hosts_list", &body).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
         assert!(
             err.message.contains(&MAX_TOTAL_STRING_BYTES.to_string()),

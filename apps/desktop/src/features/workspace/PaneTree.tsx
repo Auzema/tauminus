@@ -59,7 +59,7 @@ interface PaneTreeProps {
   shell?: Workbench | undefined;
   /** The room the panes have, in px, each time it changes. */
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
-  /** The folder of a pane's own project, which the prod guard's question names. */
+  /** The folder of a pane's own project, which the paste question names. */
   projectOf?: ((paneId: PaneId) => string | undefined) | undefined;
   /** The Git branch of a pane's project, for its command input. */
   branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
@@ -495,9 +495,9 @@ function TerminalPane({
     () => controller?.title ?? "",
   );
 
-  const guarded = useSyncExternalStore(
-    (listener) => controller?.subscribeGuard(listener) ?? (() => {}),
-    () => controller?.guarded ?? false,
+  const prod = useSyncExternalStore(
+    (listener) => controller?.subscribeProd(listener) ?? (() => {}),
+    () => controller?.prod ?? false,
   );
 
   const broadcasting = useSyncExternalStore(
@@ -521,7 +521,7 @@ function TerminalPane({
       aria-label={paneName || title || "Terminal"}
       data-pane-id={paneId}
       data-focused={focused}
-      data-guarded={guarded}
+      data-prod-host={prod}
       data-broadcast={broadcasting}
       data-maximized={fills}
       data-share-preview={sharePreview}

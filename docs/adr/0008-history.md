@@ -1,6 +1,6 @@
 # ADR 0008: Command history in SQLCipher, sealed while the vault is locked
 
-- Status: accepted
+- Status: accepted, amended 2026-12-11 (the prod guard is deferred to #814)
 - Date: 2026-10-22
 
 ## Context
@@ -196,3 +196,11 @@ index, seconds on a large history, and records wait for it.
 - Timestamps are when a command started, kept within the last day of the
   backend's clock.
 - Replacing `history.db` with an older copy is not detected.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-11 for issue #815. With the prod guard deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814), no command is
+refused before it reaches the shell, so the rule that a refused command is
+never recorded has nothing to act on until then. The view still reads the
+command from the screen at Enter.

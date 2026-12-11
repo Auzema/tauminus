@@ -91,31 +91,6 @@ pub(super) fn finish_status(
 }
 
 #[test]
-fn replacing_a_guard_subscription_closes_the_oldest_renderer_callback() {
-    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
-    let (app, _scratch, events) = app_with_events("guard-subscription-limit");
-    let subscribe = |callback: u32| {
-        call(
-            &app,
-            "guard_approvals",
-            json!({"onEvent": format!("__CHANNEL__:{callback}")}),
-        )
-        .unwrap();
-    };
-    for callback in 1..=8 {
-        subscribe(callback);
-    }
-    // Reload through a second generation. Each new callback is admitted at
-    // the tail and eventually receives the same closure as the original ones.
-    for oldest in 1..=9 {
-        subscribe(oldest + 8);
-        expect_delivery(&events, &canaries, [oldest], |event| {
-            event["kind"] == "closed"
-        });
-    }
-}
-
-#[test]
 fn status_subscription_limit_is_per_host_and_releases_one_slot() {
     let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD]);
     if canaries.checked_child(status_subscription_limit_is_per_host_and_releases_one_slot) {
