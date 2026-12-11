@@ -487,20 +487,22 @@ describe("reset", () => {
     const cancel = group.getByRole("button", { name: "Cancel" });
     const reset = group.getByRole("button", { name: "Reset", exact: true });
     await expect.element(cancel).toHaveFocus();
-    const buttons = [cancel.element(), reset.element()];
+    const cancelButton = cancel.element();
+    const resetButton = reset.element();
     // Exercise longer translations in the real layout without changing the product copy.
     const labels = ["Änderungen vorerst beibehalten", "Standardeinstellungen wiederherstellen"];
-    buttons.forEach((button, index) => {
+    [cancelButton, resetButton].forEach((button, index) => {
       const text = button.querySelector<HTMLElement>(".tm-btn-text")!;
       text.textContent = labels[index]!;
       expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth + 1);
       expect(text.scrollHeight).toBeLessThanOrEqual(text.clientHeight + 1);
     });
-    const [a, b] = buttons.map((button) => button.getBoundingClientRect()) as [DOMRect, DOMRect];
-    expect(b.top).toBeCloseTo(a.top);
-    expect(b.left).toBeGreaterThanOrEqual(a.right);
-    expect(a.left).toBeGreaterThanOrEqual(0);
-    expect(b.right).toBeLessThanOrEqual(innerWidth);
+    const cancelRect = cancelButton.getBoundingClientRect();
+    const resetRect = resetButton.getBoundingClientRect();
+    expect(resetRect.top).toBeCloseTo(cancelRect.top);
+    expect(resetRect.left).toBeGreaterThanOrEqual(cancelRect.right);
+    expect(cancelRect.left).toBeGreaterThanOrEqual(0);
+    expect(resetRect.right).toBeLessThanOrEqual(innerWidth);
     expect(group.element().scrollWidth).toBeLessThanOrEqual(group.element().clientWidth + 1);
     await userEvent.keyboard("{Tab}{Enter}");
     await expect.poll(() => value(client, "terminal.scrollback", host.id)).not.toBe(30000);
