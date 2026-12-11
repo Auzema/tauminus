@@ -587,7 +587,7 @@ describe("An import under way", () => {
         .element(page.getByRole("status").filter({ hasText: "still finalizing" }))
         .toBeVisible();
       await tab("File or cloud").click();
-      const source = page.getByRole("button", { name: "PuTTY on this computer" });
+      const source = page.getByRole("button", { name: "A PuTTY .reg export…" });
       await source.click();
       await expect.poll(() => writes).toBe(1);
       await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
@@ -892,6 +892,28 @@ describe("File or cloud", () => {
     expect(preview.element().textContent).not.toContain(secret);
   });
 
+  it("shows the local session scan limit as a lower bound in the preview and report", async () => {
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        async puttyPreview() {
+          return { ...(await client.puttyPreview()), omittedRows: 1 };
+        },
+        async csvImport(token, chosen) {
+          return { ...(await client.csvImport(token, chosen)), omittedRows: 1 };
+        },
+      }),
+    });
+    await open(made, { mode: "fileOrCloud" });
+    await page.getByRole("button", { name: "PuTTY on this computer" }).click();
+    const preview = page.getByRole("region", { name: "PuTTY import preview" });
+    const note = "At least 1 more source entry omitted at the local session scan limit";
+    await expect.element(preview.getByText(note + ".", { exact: true })).toBeVisible();
+    expect(savedHosts(made)).toEqual([]);
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect.poll(() => page.getByRole("alert").element().textContent).toContain(note);
+  });
+
   it("shows a shortened MobaXterm folder in preview and in the saved host report", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
@@ -917,6 +939,44 @@ describe("File or cloud", () => {
     expect(made.app.hosts.getSnapshot().view.groups.find((g) => g.id === host?.group)?.name).toBe(
       "d".repeat(128),
     );
+  });
+
+  it("reviews local PuTTY and KiTTY sessions and saves only the confirmed rows", async () => {
+    const made = await setup();
+    await open(made);
+    await tab("File or cloud").click();
+    const source = page.getByRole("button", { name: "PuTTY on this computer" });
+    const preview = page.getByRole("region", { name: "PuTTY import preview" });
+    await source.click();
+    await expect
+      .element(preview.getByRole("checkbox", { name: /serial-console.*serial session/ }))
+      .toBeDisabled();
+    await expect
+      .element(preview.getByRole("checkbox", { name: /kitty-db.*private key omitted/ }))
+      .toBeChecked();
+    expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
+    await preview.getByRole("button", { name: "Cancel preview" }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    await made.app.hosts.load();
+    expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
+
+    await source.click();
+    await preview.getByRole("checkbox", { name: /second\.kitty\.internal/ }).click();
+    await expect
+      .element(preview.getByRole("checkbox", { name: /web\.putty\.internal/ }))
+      .not.toBeChecked();
+    await preview.getByRole("checkbox", { name: /db\.kitty\.internal/ }).click();
+    expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Imported 1 host from PuTTY; skipped 3: putty-web (item 1: duplicate name), " +
+          "kitty-db (item 2: not selected), serial-console (item 4: a serial session, not SSH)",
+      );
+    expect(savedHosts(made).map(({ label, address }) => [label, address])).toEqual([
+      ["putty-web", "second.kitty.internal"],
+    ]);
   });
 
   it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {

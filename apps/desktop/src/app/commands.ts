@@ -92,7 +92,6 @@ export function runCommand(command: Command, beforeRun?: () => void): CommandRes
 
 /** The palette's import commands, and the source each reads. */
 const IMPORTS = {
-  "hosts.importPutty": "putty",
   "hosts.importPuttyExport": "puttyExport",
   "hosts.importSecureCrt": "secureCrt",
 } as const satisfies Record<string, ImportKind>;
@@ -565,28 +564,17 @@ export function registerCommands(shell: Workbench): void {
   add("hosts.import", "Import hosts from ~/.ssh/config", "Host tools", ["import", "migrate"], () =>
     shell.hostActions.addHost("sshConfig"),
   );
-  add(
-    "hosts.importCsv",
-    "Import hosts from a CSV file",
-    "Host tools",
-    ["import", "migrate"],
-    () => {
-      shell.windowLayout.showTree();
-      shell.hostActions.addHost("fileOrCloud");
-    },
-  );
-  add(
-    "hosts.importMobaXterm",
-    "Import hosts from MobaXterm",
-    "Host tools",
-    ["import", "migrate"],
-    () => {
-      shell.windowLayout.showTree();
-      shell.hostActions.addHost("fileOrCloud");
-    },
-  );
   for (const [id, label] of [
+    ["hosts.importCsv", "Import hosts from a CSV file"],
+    ["hosts.importMobaXterm", "Import hosts from MobaXterm"],
     ["hosts.importPutty", "Import hosts from PuTTY on this computer"],
+  ] as const) {
+    add(id, label, "Host tools", ["import", "migrate"], () => {
+      shell.windowLayout.showTree();
+      shell.hostActions.addHost("fileOrCloud");
+    });
+  }
+  for (const [id, label] of [
     ["hosts.importPuttyExport", "Import hosts from a PuTTY .reg export"],
     ["hosts.importSecureCrt", "Import hosts from SecureCRT"],
   ] as const) {

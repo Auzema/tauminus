@@ -662,12 +662,7 @@ export const commands = {
 	preview: SshConfigPreview,
 	durabilityWarning: string | null,
 } | null, CommandError>(__TAURI_INVOKE("hosts_import_ssh_config_chosen", { token, chosen, onSettled })),
-	/**
-	 *  Imports hosts from `kind`: from the file or folder the user picks, or
-	 *  for [`ImportKind::Putty`] from PuTTY's own store. `None` when the user
-	 *  picked nothing. The read and the save after the pick take at most
-	 *  [`IMPORT_LIMIT`] (see [`import_read`]).
-	 */
+	/**  Imports a picked PuTTY registry export or SecureCRT folder. */
 	hostsImportFrom: (kind: ImportKind) => typedError<{
 	added: number,
 	/**
@@ -701,6 +696,7 @@ export const commands = {
 	omittedRows: number,
 	omittedColumns: number,
 } | null, CommandError>(__TAURI_INVOKE("moba_preview")),
+	puttyPreview: () => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("putty_preview")),
 	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
 	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
 	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),

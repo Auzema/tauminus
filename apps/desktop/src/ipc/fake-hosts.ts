@@ -212,6 +212,38 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     csvList = { previewId: ++csvToken, columns, rows, omittedColumns: 0, omittedRows: 0 };
     return csvList;
   };
+  function sessionPreview(
+    group: string,
+    sessions: {
+      name: string;
+      address: string;
+      folder?: string[];
+      keyOmitted?: boolean;
+      folderShortened?: boolean;
+      problem?: string;
+    }[],
+  ): CsvPreview {
+    fileGroup = group;
+    fileSettings = [];
+    const rows = sessions.map((session, at) => {
+      const folder = session.folder ?? [];
+      return {
+        sourceItem: at + 1,
+        name: session.name,
+        address: session.address,
+        ...fileLogin(folder),
+        group: folder,
+        folderAvailable: true,
+        folderShortened: session.folderShortened ?? false,
+        keyOmitted: session.keyOmitted ?? false,
+        problem:
+          session.problem ??
+          (hosts.some((host) => host.label === session.name) ? "already saved" : null),
+      };
+    });
+    csvList = { previewId: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
+    return csvList;
+  }
   let cloudToken = 0;
   let configToken = 0;
 
@@ -604,45 +636,26 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       };
     },
     csvPreview: async () => observeCsv(["name", null, "user", "port", "group", null]),
-    mobaPreview: async () => {
-      fileGroup = "MobaXterm";
-      fileSettings = [];
-      const sessions = [
-        ["moba-web", "web.moba.internal"],
-        ["moba-db", "db.moba.internal"],
-        ["moba-web", "second.moba.internal"],
-        ["desk", ""],
-      ] as const;
-      const rows = sessions.map(([name, address], at) => {
-        const folderShortened = name === "moba-db";
-        const group = folderShortened
-          ? ["a", "b", "c", "d"].map((part) => part.repeat(128))
-          : at === 2
-            ? ["Build"]
-            : [];
-        const { identity, user, port } = fileLogin(group);
-        return {
-          sourceItem: at + 1,
-          name,
-          address,
-          identity,
-          user,
-          port,
-          group,
-          folderAvailable: true,
-          folderShortened,
-          keyOmitted: name === "moba-db",
-          problem:
-            name === "desk"
-              ? "a RDP session, not SSH"
-              : hosts.some((host) => host.label === name)
-                ? "already saved"
-                : null,
-        };
-      });
-      csvList = { previewId: ++csvToken, columns: [], rows, omittedColumns: 0, omittedRows: 0 };
-      return csvList;
-    },
+    mobaPreview: async () =>
+      sessionPreview("MobaXterm", [
+        { name: "moba-web", address: "web.moba.internal" },
+        {
+          name: "moba-db",
+          address: "db.moba.internal",
+          keyOmitted: true,
+          folderShortened: true,
+          folder: ["a", "b", "c", "d"].map((part) => part.repeat(128)),
+        },
+        { name: "moba-web", address: "second.moba.internal", folder: ["Build"] },
+        { name: "desk", address: "", problem: "a RDP session, not SSH" },
+      ]),
+    puttyPreview: async () =>
+      sessionPreview("PuTTY", [
+        { name: "putty-web", address: "web.putty.internal" },
+        { name: "kitty-db", address: "db.kitty.internal", keyOmitted: true },
+        { name: "putty-web", address: "second.kitty.internal" },
+        { name: "serial-console", address: "", problem: "a serial session, not SSH" },
+      ]),
     csvRemap: async (token, fields) => {
       if (fileGroup !== "CSV import" || !csvList || csvList.previewId !== token)
         throw new Error("this CSV preview has changed");

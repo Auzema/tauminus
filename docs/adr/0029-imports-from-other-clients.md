@@ -83,7 +83,12 @@ IPC and the view cannot name a file to read. A file is read only if it is
 a regular file, checked before it is opened, so a pipe picked by mistake
 does not hang the import. SecureCRT's folder is walked without
 following links, at most 16 levels, 20 000 files and 64 MiB in all.
-PuTTY's own sessions need no dialog.
+To import sessions saved on this computer, Add host opens a preview from
+the local PuTTY session store. The user chooses the hosts to save and
+confirms the import. On Windows the scan shares one 20 000-entry limit
+across the PuTTY and KiTTY registries. On Unix it uses the first existing
+PuTTY session directory. If another entry exists at the limit, the
+preview and the import report say that at least one entry was omitted.
 
 ## Consequences
 

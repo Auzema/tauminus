@@ -62,6 +62,7 @@ export {
   type HostsClient,
   type HostsView,
   type ImportKind,
+  type PreviewImportKind,
   type SshConfigHost,
   type SshConfigImported,
   type SshConfigPreview,

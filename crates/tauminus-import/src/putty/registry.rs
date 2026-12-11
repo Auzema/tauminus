@@ -61,43 +61,65 @@ fn open(parent: HKEY, path: &str) -> std::io::Result<Option<Key>> {
 /// # Errors
 /// The registry refusing to open or list the key.
 pub fn read_registry(path: &str) -> std::io::Result<Vec<ConfigHost>> {
-    let Some(root) = open(HKEY_CURRENT_USER, path)? else {
-        return Ok(Vec::new());
-    };
+    Ok(read_registries(&[path], MAX_SESSIONS)?.0)
+}
+
+/// Reads at most `limit` source entries across the stores, in order.
+/// Returns 1 when a further entry exists. Its values and the rest of the
+/// store are left unread, so the omission count is a lower bound.
+///
+/// # Errors
+/// The registry refusing to open or enumerate a key.
+pub fn read_registries(paths: &[&str], limit: usize) -> std::io::Result<(Vec<ConfigHost>, usize)> {
+    let mut remaining = limit.min(MAX_SESSIONS);
     let mut hosts = Vec::new();
-    for index in 0..u32::try_from(MAX_SESSIONS).unwrap_or(u32::MAX) {
-        // Key names are at most 255 characters.
-        let mut name = [0u16; NAME];
-        let mut len = NAME_LEN;
-        // SAFETY: `name` holds `len` characters; the other pointers may be
-        // null, as the API allows.
-        let status = unsafe {
-            RegEnumKeyExW(
-                root.0,
-                index,
-                name.as_mut_ptr(),
-                &raw mut len,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        if status == ERROR_NO_MORE_ITEMS {
-            break;
-        }
-        if status != ERROR_SUCCESS {
-            return Err(std::io::Error::from_raw_os_error(status.cast_signed()));
-        }
-        let escaped = String::from_utf16_lossy(&name[..len as usize]);
-        let Some(key) = open(root.0, &escaped)? else {
+    for path in paths {
+        let Some(root) = open(HKEY_CURRENT_USER, path)? else {
             continue;
         };
-        if let Some(host) = session(&unescape(&escaped), &values(&key)) {
-            hosts.push(host);
+        let last = u32::try_from(remaining).unwrap_or(u32::MAX);
+        for index in 0..=last {
+            // Key names are at most 255 characters.
+            let mut name = [0u16; NAME];
+            let mut len = NAME_LEN;
+            // SAFETY: `name` holds `len` characters; the other pointers may be
+            // null, as the API allows.
+            let status = unsafe {
+                RegEnumKeyExW(
+                    root.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &raw mut len,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status != ERROR_SUCCESS {
+                return Err(std::io::Error::from_raw_os_error(status.cast_signed()));
+            }
+            if index == last {
+                return Ok((hosts, 1));
+            }
+            remaining -= 1;
+            let escaped = String::from_utf16_lossy(&name[..len as usize]);
+            let name = unescape(&escaped);
+            if name == "Default Settings" {
+                continue;
+            }
+            let Some(key) = open(root.0, &escaped)? else {
+                continue;
+            };
+            if let Some(host) = session(&name, &values(&key)) {
+                hosts.push(host);
+            }
         }
     }
-    Ok(hosts)
+    Ok((hosts, 0))
 }
 
 /// A session key's string and number values; any other kind is left out.
@@ -220,10 +242,13 @@ mod tests {
         );
         write(&path, "Default%20Settings", &[("HostName", "x")], &[]);
         let hosts = read_registry(&path).unwrap();
+        let limited = read_registries(&[&path], 0).unwrap();
         let parent = wide(&path[..path.rfind('\\').unwrap()]);
         // SAFETY: deletes this test's own key tree.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, parent.as_ptr()) };
         assert_eq!(hosts.len(), 1, "{hosts:?}");
+        assert!(limited.0.is_empty());
+        assert_eq!(limited.1, 1, "at least one source entry was left unread");
         assert_eq!(hosts[0].alias, "prod db");
         assert_eq!(hosts[0].hostname, "10.0.0.5");
         assert_eq!(hosts[0].port, Some(2222));

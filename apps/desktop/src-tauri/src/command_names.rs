@@ -174,6 +174,7 @@ const COMMANDS: &[&str] = &[
     "hosts_import_from",
     "csv_preview",
     "moba_preview",
+    "putty_preview",
     "csv_remap",
     "csv_import_chosen",
     "csv_discard",
