@@ -151,9 +151,21 @@ fn session(name: &str, kind: usize, fields: &str, home: &Path) -> Session {
         if host.trim().is_empty() {
             continue;
         }
+        let port = match crate::port(hop_ports.get(i).copied().unwrap_or_default()) {
+            Ok(Some(0)) | Err(_) => {
+                session.problem.get_or_insert_with(|| {
+                    format!(
+                        "the port for jump host {} must be between 1 and 65535",
+                        i + 1
+                    )
+                });
+                break;
+            }
+            Ok(port) => port,
+        };
         session.jumps.push(Jump {
             host,
-            port: hop_ports.get(i).and_then(|p| p.trim().parse().ok()),
+            port,
             user: hop_users
                 .get(i)
                 .map(|u| unescape(u))
