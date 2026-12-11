@@ -1170,6 +1170,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moba_jump_ports_report_the_skipped_bookmark_and_save_the_reviewed_route() {
+        let dir = scratch("moba-jump-ports");
+        let path = dir.join("sessions.mxtsessions");
+        std::fs::write(
+            &path,
+            "[Bookmarks]\n\
+             app=#109#0%app.example%22%operator%%%%%edge.example__PIPE__relay.example%__PIPE__2222%__PIPE__ops\n\
+             batch=#109#0%batch.example%22%operator%%%%%edge.example__PIPE__relay.example%22__PIPE__99999\n",
+        )
+        .unwrap();
+        let book = book_in(&dir).await;
+        let import = CsvImport::default();
+        let preview = {
+            let mut session = import.0.lock().await;
+            preview_rows(
+                &mut session,
+                &book,
+                Source::MobaXterm,
+                vec![],
+                moba_rows(&path, &dir).unwrap(),
+                None,
+            )
+            .await
+            .unwrap()
+        };
+        let reason = "the port for jump host 2 must be between 1 and 65535";
+        assert_eq!(preview.rows.len(), 2);
+        assert_eq!(preview.rows[0].problem, None);
+        assert_eq!(preview.rows[1].problem.as_deref(), Some(reason));
+        assert!(apply(&import, &book, preview.token, vec![1]).await.is_err());
+        assert!(!dir.join("hosts.json").exists());
+        let done = apply(&import, &book, preview.token, vec![0]).await.unwrap();
+        assert_eq!(done.result.added, 1);
+        assert_eq!(done.result.skipped_count, 1);
+        assert_eq!(done.result.skipped[0].alias, "batch");
+        assert_eq!(done.result.skipped[0].reason, format!("item 2: {reason}"));
+        let inventory = book_in(&dir).await.snapshot().await;
+        let hosts: Vec<_> = inventory.hosts().collect();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].label.as_str(), "app");
+        let hops = hosts[0].settings.jumps.as_deref().unwrap();
+        assert_eq!(hops.len(), 2);
+        assert_eq!(hops[0].to_string(), "edge.example");
+        assert_eq!(hops[1].to_string(), "ops@relay.example:2222");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn moba_confirmation_saves_only_chosen_bookmarks_and_rechecks_other_writes() {
         let dir = scratch("moba-confirm");
         let path = dir.join("sessions.mxtsessions");
