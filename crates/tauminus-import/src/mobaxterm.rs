@@ -78,7 +78,7 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
             folder_truncated = false;
             continue;
         }
-        if !in_bookmarks {
+        if !in_bookmarks || line.starts_with(';') {
             continue;
         }
         let Some((name, value)) = line.split_once('=') else {
@@ -101,9 +101,10 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
                     continue;
                 };
                 let kind = fields.split('%').next().and_then(|s| s.trim().parse().ok());
-                // A missing type is reportable when the #icon# prefix identifies a
-                // bookmark. Other settings in this section are not session rows.
-                if kind.is_none() && (!prefix.trim().is_empty() || icon.parse::<u32>().is_err()) {
+                // Disabling the reconnection message puts ";  logout" before the icon.
+                if kind.is_none()
+                    && (!matches!(prefix.trim(), "" | ";  logout") || icon.parse::<u32>().is_err())
+                {
                     continue;
                 }
                 if hosts.len() == MAX_SESSIONS {

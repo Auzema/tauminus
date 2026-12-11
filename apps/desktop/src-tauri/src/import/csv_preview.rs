@@ -1239,7 +1239,7 @@ mod tests {
         let path = dir.join("sessions.mxtsessions");
         std::fs::write(
             &path,
-            "[Bookmarks]\napp=#109#0%app.example%22\nbad=#109#wrong%private-payload\n",
+            "[Bookmarks]\napp=#109#0%app.example%22\n;retired=#109#bad\nbad=;  logout#109#wrong%private-payload\n",
         )
         .unwrap();
         let book = book_in(&dir).await;

@@ -128,7 +128,8 @@ fn moba_jump_ports_preserve_defaults_and_reject_invalid_values() {
 fn moba_invalid_types_preserve_bookmarks_without_reading_their_connection_fields() {
     let text = "[Bookmarks]\nSubRep=Lab\nImgNum=42\n\
         Extra=not a bookmark#here#either\ncolour=#fallback#value\n\
-        invalid__PTVIRG__type= #109#bad%private-address%22%private-user\n\
+        ;retired=#109#bad\n  ;old=#109#0%retired.example\nunknown=;  logout#fallback#bad\n\
+        invalid__PTVIRG__type=;  logout#109#bad%private-address%22%private-user\n\
         empty=#109#%private-address\nvalid=#109#0%ok.example%22\n";
     let (rows, beyond_limit) = bookmarks_with_omissions(text, Path::new("."));
     let names: Vec<_> = rows.iter().map(|row| row.alias.as_str()).collect();
